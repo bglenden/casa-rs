@@ -54,8 +54,8 @@ pub(crate) use masks::slice_mask_array;
 pub(crate) use masks::validate_mask_slice_write;
 pub(crate) use masks::validate_new_mask_name;
 pub use replacement::{ImageReplacementError, ImageReplacementLock};
-pub use storage::image_pixel_type;
 use storage::*;
+pub use storage::{PagedImageReadHeader, image_pixel_type};
 
 const MAP_COLUMN: &str = "map";
 pub(crate) const REGIONS_KEYWORD: &str = "regions";

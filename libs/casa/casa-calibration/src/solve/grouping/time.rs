@@ -277,6 +277,7 @@ impl SolveAccumulator {
 impl super::SolveGroupOptions {
     pub(super) fn legacy_intervals(&self) -> bool {
         self.legacy_chan_selection()
+            || self.gain_type == super::GainType::GSpline
             || matches!(
                 self.input_rows,
                 SolveInputRows::LegacyAccor
@@ -301,7 +302,8 @@ impl super::SolveGroupOptions {
 ///
 /// CASA's iteration sorts by the axes `combine` keeps apart and then by
 /// time, so the rows of a group come in time order whatever their fields
-/// and scans, and a `solint` interval starts at its group's earliest time.
+/// and scans. The modern iterator can also split a group's times at an
+/// enforced scan or field time boundary.
 pub(super) fn bucketed_rows(
     rows: &[SelectedSolveRow],
     solve_interval: GainSolveInterval,
@@ -310,6 +312,11 @@ pub(super) fn bucketed_rows(
     legacy_intervals: bool,
     baseline_solve: bool,
 ) -> Vec<BucketedRow<'_>> {
+    let boundaries = if legacy_intervals || solve_interval == GainSolveInterval::Integration {
+        Vec::new()
+    } else {
+        enforced_time_boundaries(rows, combine)
+    };
     let mut keyed = rows
         .iter()
         .filter(|row| include_autocorrelations || row.antenna1 != row.antenna2)
@@ -327,11 +334,25 @@ pub(super) fn bucketed_rows(
     });
 
     let mut bucket_starts = BTreeMap::<SolveBaseKey, (f64, u64)>::new();
+    let mut current_base = None;
+    let mut first_boundary = 0;
+    let mut next_boundary = 0;
     keyed
         .into_iter()
         .map(|(row, base_key)| {
+            if !boundaries.is_empty() {
+                let past_boundary = |&boundary: &f64| boundary < row.time_seconds;
+                if current_base != Some(base_key) {
+                    current_base = Some(base_key);
+                    next_boundary = boundaries.partition_point(past_boundary);
+                    first_boundary = next_boundary;
+                } else if boundaries.get(next_boundary).is_some_and(past_boundary) {
+                    next_boundary += boundaries[next_boundary..].partition_point(past_boundary);
+                }
+            }
+            let region = next_boundary - first_boundary;
             let bucket_key = match solve_interval {
-                GainSolveInterval::Infinite => SolveBucketKey::Infinite,
+                GainSolveInterval::Infinite => SolveBucketKey::Infinite(region),
                 GainSolveInterval::Integration => SolveBucketKey::Integration {
                     time_bits: row.time_seconds.to_bits(),
                     interval_bits: if combine.spectral_windows {
@@ -359,16 +380,54 @@ pub(super) fn bucketed_rows(
                             *number += 1;
                         }
                         SolveBucketKey::Seconds(*number)
-                    } else {
+                    } else if region == 0 {
                         // MSIter2 uses a fixed grid whose origin is 10 ms
                         // before the first timestamp.
                         SolveBucketKey::Seconds(time_bin(row.time_seconds, *start, seconds))
+                    } else {
+                        let origin = boundaries[next_boundary - 1];
+                        SolveBucketKey::SecondsAfterBoundary {
+                            region,
+                            index: time_bin(row.time_seconds, origin, seconds),
+                        }
                     }
                 }
             };
             (row, base_key, bucket_key)
         })
         .collect()
+}
+
+/// The forced scan and field cuts in MSIter2. The first selected row of
+/// each scan/field group supplies TIME, even if that row is later excluded
+/// from the solve. These cuts can split one base group when the scans or
+/// fields have overlapping times.
+fn enforced_time_boundaries(rows: &[SelectedSolveRow], combine: GainSolveCombine) -> Vec<f64> {
+    if combine.scans && combine.fields {
+        return Vec::new();
+    }
+    let mut first_rows = BTreeMap::<(i32, i32), &SelectedSolveRow>::new();
+    for row in rows {
+        let field = if combine.fields { 0 } else { row.field_id };
+        let first = first_rows.entry((row.scan_number, field)).or_insert(row);
+        if row.row_index < first.row_index {
+            *first = row;
+        }
+    }
+    let mut boundaries = Vec::new();
+    let mut prior_key = None;
+    for ((scan, field), row) in first_rows {
+        if prior_key.is_some_and(|(prior_scan, prior_field)| {
+            (!combine.scans && scan != prior_scan) || field != prior_field
+        }) && row.time_seconds.is_finite()
+        {
+            boundaries.push(time_bin_origin(row.time_seconds));
+        }
+        prior_key = Some((scan, field));
+    }
+    boundaries.sort_unstable_by(f64::total_cmp);
+    boundaries.dedup();
+    boundaries
 }
 
 pub(crate) fn time_bin_origin(first_time: f64) -> f64 {

@@ -683,6 +683,7 @@ pub fn compile(input: ProblemInput) -> Result<CompiledProblem, CompileProblemErr
     )?;
     let numerics = specification.numerics.canonicalize()?;
     validate_science(&science)?;
+    validate_domain_gridders(&geometry, &science)?;
     validate_reconstruction(&specification.reconstruction, &geometry)?;
     if visibility_transform.is_some()
         && !matches!(
@@ -797,6 +798,27 @@ fn validate_science(science: &ScientificContract) -> Result<(), CompileProblemEr
     {
         return Err(CompileProblemError::InvalidScientificContract {
             reason: "mosaic conjugate beams require a mosaic instrument model",
+        });
+    }
+    Ok(())
+}
+
+fn validate_domain_gridders(
+    geometry: &CompiledGeometry,
+    science: &ScientificContract,
+) -> Result<(), CompileProblemError> {
+    let has_override = geometry.domains().iter().any(|domain| {
+        !matches!(
+            domain.gridder_override(),
+            crate::DomainGridderOverride::Inherit
+        )
+    });
+    if has_override
+        && (science.measurement_equation.instrument_response != InstrumentResponse::Scalar
+            || science.measurement_equation.aw_projection.is_some())
+    {
+        return Err(CompileProblemError::InvalidScientificContract {
+            reason: "per-domain direction-independent gridder overrides require a scalar measurement equation",
         });
     }
     Ok(())
@@ -1065,7 +1087,14 @@ fn derive_capabilities(
     if science.spectral.sampling != SpectralSamplingLaw::IDENTITY {
         capabilities.insert(RequiredCapability::SpectralResampling);
     }
-    if science.measurement_equation.w_projection.is_some() {
+    if science.measurement_equation.w_projection.is_some()
+        || geometry.domains().iter().any(|domain| {
+            matches!(
+                domain.gridder_override(),
+                crate::DomainGridderOverride::WProjection(_)
+            )
+        })
+    {
         capabilities.insert(RequiredCapability::WProjection);
     }
     if science.measurement_equation.aw_projection.is_some() {

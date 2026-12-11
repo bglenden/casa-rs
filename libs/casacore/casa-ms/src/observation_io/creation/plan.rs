@@ -26,7 +26,6 @@ use super::{
     CreationInput, CreationOptions, CreationReport, Destination, HistoryRow, Loss, PaddingRows,
     lockstep, losses, msv2_ephemeris, msv2_tables, occupancy, writing,
 };
-#[cfg(feature = "msv4")]
 use crate::MeasurementSet;
 use crate::OptionalMainColumn;
 use crate::observation_io::Msv2Observation;
@@ -175,7 +174,7 @@ impl CreationPlan {
             .collect::<Result<Vec<_>, _>>()?;
         let mut found = Vec::new();
         let mut pointing = Vec::with_capacity(inputs.len());
-        for input in &inputs {
+        for (index, input) in inputs.iter().enumerate() {
             let (path, observation) = (&input.path, input.observation());
             let catalogue = observation.catalogue();
             // An MSv2's scan opens it again and loads the subtables its
@@ -185,9 +184,11 @@ impl CreationPlan {
             found.extend(ledger.during("an input's loss scans", scans, |_| {
                 losses::inventory(path, catalogue, &groups, losses::Store::Msv2)
             })?);
-            let (plan, lost) = if options.copy_pointing && input.msv2().is_some() {
+            let (plan, lost) = if let Some(msv2) = input.msv2()
+                && (options.copy_pointing || index == 0)
+            {
                 (
-                    PointingPlan::preserve_msv2(input.msv2().expect("MSv2"))?,
+                    PointingPlan::preserve_msv2(msv2, index == 0, options.copy_pointing)?,
                     Vec::new(),
                 )
             } else if options.copy_pointing {
@@ -200,6 +201,15 @@ impl CreationPlan {
             };
             found.extend(lost);
             pointing.push(plan);
+        }
+        if pointing
+            .first()
+            .is_some_and(PointingPlan::empty_optional_schema)
+            && pointing.iter().any(|plan| plan.gathered().0 > 0)
+        {
+            return Err(request_error(
+                "appending POINTING rows to a table with optional columns is outside #939",
+            ));
         }
         // One POINTING holds one frame: the inputs' must agree.
         let mut frames = pointing.iter().filter_map(PointingPlan::frame);
@@ -430,7 +440,7 @@ impl CreationPlan {
         let optional: Vec<OptionalMainColumn> =
             self.columns.iter().map(|(column, _)| *column).collect();
         let builder = msv2_tables::builder(catalogue, &optional);
-        let (mut ms, writer) = super::Msv2MainWriter::create(staging, builder, self.main.clone())?;
+        let mut ms = MeasurementSet::create(staging, builder).map_err(storage)?;
         for (column, unit) in &self.columns {
             if let Some(unit) = unit {
                 TableQuantumDesc::with_unit(column.name(), unit)
@@ -458,7 +468,7 @@ impl CreationPlan {
                 antennas: &map.antennas,
             })
             .collect();
-        msv2_pointing::write(&mut ms, &pointed)?;
+        let generated_pointing = msv2_pointing::write(&mut ms, &pointed)?;
         // CASA starts from the first input's SOURCE, including its virtual
         // model pointers. The retained records are carried by SourceRecord.
         if let Some(source) = self
@@ -481,6 +491,7 @@ impl CreationPlan {
             .iter()
             .map(|column| column.name())
             .partition(|name| name.ends_with("_SPECTRUM"));
+        let writer = super::Msv2MainWriter::start(staging, self.main.clone())?;
         let mut main = MainRows::start(
             writer,
             catalogue,
@@ -527,7 +538,10 @@ impl CreationPlan {
                 report.samples += read.samples;
             }
         }
-        report.rows = main.finish(&mut ms)?;
+        let finished = main.finish(&mut ms, generated_pointing.subtables());
+        generated_pointing.check()?;
+        report.rows = finished?;
+        drop(generated_pointing);
         msv2_ephemeris::write_tables(staging, catalogue, &self.creation_date)?;
         Ok(report)
     }

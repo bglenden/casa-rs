@@ -875,7 +875,7 @@ impl Table {
         for (rows, mut columns) in groups {
             columns.sort_unstable();
             let columns: Vec<_> = columns.iter().map(String::as_str).collect();
-            self.persist_selected_rows(&columns, &rows, allow_rewrite)?;
+            self.persist_selected_rows(&columns, &rows, allow_rewrite, true)?;
         }
         if dirty.metadata {
             self.save_metadata_under_lock(TableOptions::new(path))?;

@@ -58,6 +58,7 @@ pub(super) struct PackInput<'a, 'batch> {
     pub batch: &'a VisibilityBatch<'batch>,
     pub store: usize,
     pub partition: &'a SelectedPartition,
+    pub partition_ordinal: u32,
     pub layout: &'a Layout,
     pub input_layout: &'a Layout,
     pub selection_bands: Option<&'a FrequencyBands>,
@@ -162,6 +163,11 @@ impl Layout {
         2 * (shape.channels() * (size_of::<usize>() + size_of::<u32>() + 2 * size_of::<f64>())
             + shape.correlations
                 * (size_of::<Correlation>() + size_of::<u32>() + size_of::<bool>()))
+    }
+
+    /// How many channels this layout carries.
+    pub(super) fn channel_count(&self) -> usize {
+        self.channel_indices.len()
     }
 
     /// The native channels a binding reads: from the first channel the
@@ -539,17 +545,108 @@ impl Packer<'_> {
             .map(|(first, second)| [first, second]))
     }
 
+    /// Whether any channel in `partition.channels` passes `(bands, rule)` at
+    /// `time`. Used both to classify prediction times against the density
+    /// selection and to advance `field_rows` when a restricted wave's layout
+    /// omits every channel of a kept time.
+    pub(super) fn any_selected_partition_channel(
+        &self,
+        (batch, store, partition): (&VisibilityBatch<'_>, usize, &SelectedPartition),
+        (bands, rule): (Option<&FrequencyBands>, Option<&ContinuumFitRule>),
+        time: usize,
+    ) -> Result<bool, SourceError> {
+        if bands.is_none() && rule.is_none() {
+            return Ok(!partition.channels.is_empty());
+        }
+        let entry = batch.catalogue.partition(partition.id);
+        let epoch = batch.time.seconds_since(time, MjdHighPrec::new(0.0, 0.0));
+        let scale = batch.time.reference();
+        let field = batch.field[time];
+        let plan = &self.plans[store];
+        let convert = plan.frequency_converter(entry.frequency_frame, field, epoch, scale)?;
+        let factor = bands
+            .map(|band| plan.frequency_factor(band.frame().frequency_ref(), field, epoch, scale))
+            .transpose()?;
+        for &channel in &partition.channels {
+            if rule.is_some_and(|fit| {
+                !fit.channel_use(channel)
+                    .is_some_and(|role| role.contributes_to_output())
+            }) {
+                continue;
+            }
+            let index = channel as usize;
+            let native = entry.frequencies_hz[index];
+            let centre = convert(native);
+            let half_width = entry.channel_widths_hz[index].abs() / 2.0;
+            if let Some((band, factor)) = bands.zip(factor)
+                && !channel_meets_band(band, factor, centre, native, half_width)
+            {
+                continue;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "builds one packed row header from sample geometry, store keys and field_row"
+    )]
+    fn build_header(
+        &self,
+        (batch, store, partition, geometry): (
+            &VisibilityBatch<'_>,
+            usize,
+            &SelectedPartition,
+            &BatchGeometry,
+        ),
+        (sample, time, per_time): (usize, usize, usize),
+        (selection_centres_hz, flagged, nonfinite_uvw, native_frequency_ratio): (
+            Option<[f64; 2]>,
+            bool,
+            bool,
+            f64,
+        ),
+        (original_uvw_m, time_s, field_row): ([f64; 3], f64, u64),
+    ) -> NativeRowHeader {
+        let (baseline, field) = (batch.baselines[sample % per_time], batch.field[time]);
+        NativeRowHeader {
+            selection_centres_hz,
+            row_flag: flagged || nonfinite_uvw,
+            context: RowContext {
+                native_frequency_ratio,
+                original_uvw_m: Some(original_uvw_m),
+                time_s,
+                antennas: [baseline.antenna1.0, baseline.antenna2.0],
+                antenna_types: antenna_types(
+                    geometry.antenna_responses(sample),
+                    &self.keys.dish_classes,
+                ),
+                parallactic_angle_rad: kernel_parallactic_angles(geometry, sample, time),
+                field: self.keys.field(store, field.0),
+                spectral_window: self.keys.window(store, partition.spectral_window),
+            },
+            field_row,
+            address: RowAddress::UNADDRESSED,
+        }
+    }
+
     /// Pack `batch`'s samples `keep` names into `out` under `layout`, with
     /// `geometry` applied to those samples; the rows are keyed as store
     /// `store`'s ([`StoreKeys`]). Unread visibilities are zero.
     /// A non-finite input fails the run under [`FiniteValuePolicy`], naming
     /// the sample.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "packs one batch with per-field row tracking beside reusable scratch"
+    )]
     pub(super) fn pack(
         &self,
         PackInput {
             batch,
             store,
             partition,
+            partition_ordinal,
             layout,
             input_layout,
             selection_bands,
@@ -558,6 +655,7 @@ impl Packer<'_> {
         geometry: &BatchGeometry,
         keep: &[bool],
         (values, writing, prediction): (bool, bool, bool),
+        field_rows: &mut [u64],
         scratch: &mut PackScratch,
         out: &mut NativeBlock,
     ) -> Result<(), SourceError> {
@@ -566,6 +664,7 @@ impl Packer<'_> {
             &layout.channel_indices,
             &layout.correlation_indices,
         );
+        out.set_partition(partition_ordinal);
         let arrays = Arrays::new(batch, values)?;
         scratch.routed.clear();
         for product in &layout.correlations {
@@ -619,7 +718,11 @@ impl Packer<'_> {
             && (spacing.is_some() || input_layout.channel_indices.len() < channels.len())
             && layout.channel_indices.len() >= 2;
         let mut selection_centres_hz = None;
-        let (mut packed_time, mut native_frequency_ratio) = (None, 1.0);
+        let (mut packed_time, mut native_frequency_ratio, mut time_in_density) = (None, 1.0, true);
+        let check_density_selection = prediction
+            && partition.prediction_channels.is_some()
+            && (partition.frequency_bands.is_some()
+                || self.problem.visibility_transform().is_some());
         for sample in (0..batch.samples()).filter(|sample| keep[*sample]) {
             let time = sample / per_time;
             if packed_time != Some(time) {
@@ -639,6 +742,18 @@ impl Packer<'_> {
                         time,
                     )?;
                 }
+                time_in_density = if check_density_selection {
+                    let time_rule = self.problem.visibility_transform().and_then(|transform| {
+                        transform.rule(batch.field[time].0 as i32, partition.spectral_window)
+                    });
+                    self.any_selected_partition_channel(
+                        (batch, store, partition),
+                        (partition.frequency_bands.as_ref(), time_rule),
+                        time,
+                    )?
+                } else {
+                    true
+                };
                 packed_time = Some(time);
             }
             let row = Row {
@@ -667,25 +782,26 @@ impl Packer<'_> {
                     layout
                 };
             let flagged = arrays.row_flagged(sample, &flag_layout.channels, &scratch.routed);
-            let (baseline, field) = (batch.baselines[sample % per_time], batch.field[time]);
-            let header = NativeRowHeader {
-                selection_centres_hz,
-                row_flag: flagged || nonfinite_uvw,
-                context: RowContext {
-                    native_frequency_ratio,
-                    original_uvw_m: Some(uvw.metres_at(sample)),
-                    time_s: row.time_s,
-                    antennas: [baseline.antenna1.0, baseline.antenna2.0],
-                    antenna_types: antenna_types(
-                        geometry.antenna_responses(sample),
-                        &self.keys.dish_classes,
-                    ),
-                    parallactic_angle_rad: kernel_parallactic_angles(geometry, sample, time),
-                    field: self.keys.field(store, field.0),
-                    spectral_window: self.keys.window(store, partition.spectral_window),
-                },
-                address: RowAddress::UNADDRESSED,
+            let field = batch.field[time];
+            let field_row = if time_in_density {
+                let slot = &mut field_rows[field.0 as usize];
+                let current = *slot;
+                *slot += 1;
+                current
+            } else {
+                u64::MAX
             };
+            let header = self.build_header(
+                (batch, store, partition, geometry),
+                (sample, time, per_time),
+                (
+                    selection_centres_hz,
+                    flagged,
+                    nonfinite_uvw,
+                    native_frequency_ratio,
+                ),
+                (uvw.metres_at(sample), row.time_s, field_row),
+            );
             let rule = self
                 .problem
                 .visibility_transform()
@@ -701,65 +817,27 @@ impl Packer<'_> {
                     (flagged, reject_flagged),
                 )?;
             }
-            let row_weights = &scratch.row_weights;
-            let routed = &scratch.routed;
-            let in_band = &scratch.in_band;
-            let fit_values = &scratch.fit_values;
-            let fit_weights = &scratch.fit_weights;
-            let fit_flags = &scratch.fit_flags;
-            let fit_positions = &scratch.fit_positions;
             out.push_row_with(
                 header,
                 &scratch.projections,
                 &scratch.frequencies_hz,
                 |values_out, weights_out, flags_out| {
-                    if prefit {
-                        for (output, input) in fit_positions.iter().copied().enumerate() {
-                            let output = output * routed.len();
-                            let input = input * routed.len();
-                            values_out[output..output + routed.len()]
-                                .copy_from_slice(&fit_values[input..input + routed.len()]);
-                            weights_out[output..output + routed.len()]
-                                .copy_from_slice(&fit_weights[input..input + routed.len()]);
-                            flags_out[output..output + routed.len()]
-                                .copy_from_slice(&fit_flags[input..input + routed.len()]);
-                        }
-                    } else {
-                        fill_samples(
-                            &row,
-                            (&arrays, row_weights, routed, layout),
-                            (values_out, weights_out, flags_out),
+                    fill_row_cells(
+                        &row,
+                        rule,
+                        layout,
+                        &arrays,
+                        scratch,
+                        (
+                            prefit,
+                            values,
+                            prediction,
+                            flagged,
+                            nonfinite_uvw,
                             reject_flagged,
-                        )?;
-                    }
-                    if !prediction {
-                        flag_channels_outside_band(flags_out, in_band, routed.len());
-                    }
-                    // A row's uvw matters only if one of its samples is imaged.
-                    let imaged = !flagged && flags_out.iter().any(|flag| !*flag);
-                    if nonfinite_uvw && (reject_flagged || imaged) {
-                        return Err(nonfinite_input("uvw", &row.at(None)));
-                    }
-                    // A model-only parent traversal does not fit or alter
-                    // continuum data; its writer applies output roles.
-                    if prefit || (prediction && !values) {
-                        return Ok(());
-                    }
-                    let Some(rule) = rule else {
-                        return Ok(());
-                    };
-                    let row = ContinuumRow {
-                        channels: &layout.channel_indices,
-                        frequencies_hz: &layout.native_hz,
-                        parallel: &layout.parallel,
-                        real: false,
-                        row_flag: flagged,
-                    };
-                    if values {
-                        subtract_continuum(rule, &row, values_out, weights_out, flags_out)
-                    } else {
-                        flag_unimaged_channels(rule, &row, flags_out)
-                    }
+                        ),
+                        (values_out, weights_out, flags_out),
+                    )
                 },
             )?;
             if prediction {
@@ -923,6 +1001,72 @@ fn nonfinite_input(what: &str, at: &str) -> SourceError {
          Flag the non-finite data (CASA `flagdata`) and run again"
     )
     .into()
+}
+
+fn fill_row_cells(
+    row: &Row<'_, '_>,
+    rule: Option<&ContinuumFitRule>,
+    layout: &Layout,
+    arrays: &Arrays<'_>,
+    scratch: &PackScratch,
+    (prefit, values, prediction, flagged, nonfinite_uvw, reject_flagged): (
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+    ),
+    (values_out, weights_out, flags_out): (&mut [Complex32], &mut [f32], &mut [bool]),
+) -> Result<(), SourceError> {
+    let routed = &scratch.routed;
+    if prefit {
+        for (output, input) in scratch.fit_positions.iter().copied().enumerate() {
+            let output = output * routed.len();
+            let input = input * routed.len();
+            values_out[output..output + routed.len()]
+                .copy_from_slice(&scratch.fit_values[input..input + routed.len()]);
+            weights_out[output..output + routed.len()]
+                .copy_from_slice(&scratch.fit_weights[input..input + routed.len()]);
+            flags_out[output..output + routed.len()]
+                .copy_from_slice(&scratch.fit_flags[input..input + routed.len()]);
+        }
+    } else {
+        fill_samples(
+            row,
+            (arrays, &scratch.row_weights, routed, layout),
+            (values_out, weights_out, flags_out),
+            reject_flagged,
+        )?;
+    }
+    if !prediction {
+        flag_channels_outside_band(flags_out, &scratch.in_band, routed.len());
+    }
+    // A row's uvw matters only if one of its samples is imaged.
+    let imaged = !flagged && flags_out.iter().any(|flag| !*flag);
+    if nonfinite_uvw && (reject_flagged || imaged) {
+        return Err(nonfinite_input("uvw", &row.at(None)));
+    }
+    // A model-only parent traversal does not fit or alter continuum data;
+    // its writer applies output roles.
+    if prefit || (prediction && !values) {
+        return Ok(());
+    }
+    let Some(rule) = rule else {
+        return Ok(());
+    };
+    let continuum_row = ContinuumRow {
+        channels: &layout.channel_indices,
+        frequencies_hz: &layout.native_hz,
+        parallel: &layout.parallel,
+        real: false,
+        row_flag: flagged,
+    };
+    if values {
+        subtract_continuum(rule, &continuum_row, values_out, weights_out, flags_out)
+    } else {
+        flag_unimaged_channels(rule, &continuum_row, flags_out)
+    }
 }
 
 /// Write one sample's selected values, weights and flags in channel and

@@ -47,7 +47,7 @@ pub(crate) fn normalize_overrides(
                 };
                 let note = error.binding_note(binding);
                 let message = if matches!(error, NormalizationError::Type(_)) && note.is_empty() {
-                    crate::runtime::casa_type_diagnostics::direct_type_refusal(
+                    crate::runtime::casa_type_diagnostics::type_refusal(
                         bundle.surface.id(),
                         name,
                         value,
@@ -158,6 +158,21 @@ mod tests {
                 format!("{{'{name}': ['must be of cInt type']}}")
             );
         }
+    }
+
+    #[test]
+    fn shared_task_overrides_preserve_casa_union_refusal_order() {
+        let bundle = builtin_surface_bundle("tclean").unwrap();
+        let overrides = BTreeMap::from([("mask".to_string(), ParameterValue::Integer(42))]);
+        let Err(ProfileError::Diagnostics(diagnostics)) = normalize_overrides(&bundle, &overrides)
+        else {
+            panic!("tclean must refuse this mask");
+        };
+        assert_eq!(diagnostics[0].code, DiagnosticCode::InvalidType);
+        assert_eq!(
+            diagnostics[0].message,
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type']}"
+        );
     }
 
     #[test]

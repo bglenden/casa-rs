@@ -16,6 +16,10 @@ impl<const N: usize> FrequencyValues<N> {
     }
 }
 impl FrequencyValues {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "per-channel Jones application inputs"
+    )]
     pub(super) fn apply(
         &self,
         kind: JonesKind,
@@ -23,11 +27,13 @@ impl FrequencyValues {
         block: usize,
         (p, q): (usize, usize),
         receptors: &[[usize; 2]],
+        first_channel: usize,
         cell: &mut [Complex32],
     ) {
         let start = self.offsets[block];
         let channels = (self.offsets[block + 1] - start) / antennas;
         for (channel, sample) in cell.chunks_exact_mut(receptors.len()).enumerate() {
+            let channel = first_channel + channel;
             debug_assert!(channel < channels);
             apply_receptors(
                 kind,
@@ -47,6 +53,7 @@ impl FrequencyValues<4> {
         block: usize,
         (p, q): (usize, usize),
         receptors: &[[usize; 2]],
+        first_channel: usize,
         cell: &mut [Complex32],
     ) {
         let start = self.offsets[block];
@@ -55,7 +62,11 @@ impl FrequencyValues<4> {
         // Full-matrix operators are checked for four products before recording.
         if receptors.len() != 4 {
             for (channel, sample) in cell.chunks_exact_mut(receptors.len()).enumerate() {
-                let channel = if channels == 1 { 0 } else { channel };
+                let channel = if channels == 1 {
+                    0
+                } else {
+                    first_channel + channel
+                };
                 let p = self.values[start + p * channels + channel];
                 let q = self.values[start + q * channels + channel];
                 for (value, &[r1, r2]) in sample.iter_mut().zip(receptors) {
@@ -71,7 +82,11 @@ impl FrequencyValues<4> {
                 .expect("full Jones application requires four correlations")
         });
         for (channel, sample) in cell.chunks_exact_mut(receptors.len()).enumerate() {
-            let channel = if channels == 1 { 0 } else { channel };
+            let channel = if channels == 1 {
+                0
+            } else {
+                first_channel + channel
+            };
             let p = self.values[start + p * channels + channel];
             let q = self.values[start + q * channels + channel].map(|value| value.conj());
             let v = positions.map(|index| sample[index]);

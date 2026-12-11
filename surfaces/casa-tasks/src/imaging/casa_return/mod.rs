@@ -15,10 +15,12 @@
 //! above the peak, or an empty mask) holds an empty `summaryminor`, `{0:
 //! {}}`, as CASA's does.
 
-mod dirty;
+pub(in crate::imaging) mod dirty;
 
 use casa_contracts::{CasaEntry, CasaKey, CasaValue};
-use casa_imaging::{ImagingRequest, PlaneCycleRow, PlaneRows, ResidualStatistics};
+use casa_imaging::{
+    DeconvolveOutcome, ImagingRequest, PlaneCycleRow, PlaneRows, ResidualStatistics,
+};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -32,6 +34,96 @@ pub struct RunReturn {
     pub statistics: Option<ResidualStatistics>,
     /// Each plane's part of each minor cycle.
     pub plane_rows: PlaneRows,
+}
+
+/// Convert a `deconvolve` outcome into CASA's `deconvolve` return dictionary.
+pub fn deconvolve_record(
+    outcome: &DeconvolveOutcome,
+    imagename: &std::path::Path,
+    mask: Option<&std::path::Path>,
+    values: &Map<String, Value>,
+) -> CasaValue {
+    let dirty = outcome.niter == 0;
+    let float_or_zero = |value: f64| {
+        if dirty {
+            CasaValue::Int { value: 0 }
+        } else {
+            CasaValue::float(value)
+        }
+    };
+    let single = |value: f64| f64::from(value as f32);
+    let iterations = int(outcome.total_minor_iterations);
+    let (stopcode, description) = if outcome.zero_iterations_stop {
+        (3, Some("Zero iterations performed"))
+    } else {
+        (
+            outcome.stop.map_or(0, |s| i64::from(s.code())),
+            outcome.stop.map(|s| s.name()),
+        )
+    };
+    let threshold = if dirty {
+        given_threshold(values)
+    } else {
+        CasaValue::float(single(outcome.threshold_jy))
+    };
+    let cycle_threshold = outcome
+        .minor_cycles
+        .first()
+        .and_then(|c| c.cycle_threshold)
+        .unwrap_or(outcome.threshold_jy);
+    let summary_minor_val = if outcome.zero_iterations_stop || outcome.minor_cycles.is_empty() {
+        dirty::summary_minor(&[imagename.to_path_buf()], mask, outcome.fullsummary)
+    } else {
+        let diag: Vec<ImagerMinorCycleDiagnostic> = outcome
+            .minor_cycles
+            .iter()
+            .map(super::project_minor_cycle)
+            .collect();
+        summary_minor_cycles(&diag, &outcome.plane_rows, outcome.fullsummary)
+    };
+    CasaValue::dict([
+        ("cleanstate", CasaValue::string("running")),
+        ("cyclefactor", CasaValue::float(1.0)),
+        ("cycleiterdone", int(0)),
+        ("cycleniter", int(if dirty { 0 } else { outcome.niter })),
+        ("cyclethreshold", float_or_zero(single(cycle_threshold))),
+        ("interactiveiterdone", iterations.clone()),
+        ("interactivemode", CasaValue::Bool { value: false }),
+        ("interactiveniter", int(0)),
+        ("interactivethreshold", float_or_zero(0.0)),
+        ("iterdone", iterations),
+        ("loopgain", float_or_zero(f64::from(outcome.gain))),
+        (
+            "maxpsffraction",
+            float_or_zero(f64::from(outcome.max_psf_fraction)),
+        ),
+        (
+            "maxpsfsidelobe",
+            float_or_zero(single(outcome.max_psf_sidelobe)),
+        ),
+        (
+            "minpsffraction",
+            float_or_zero(f64::from(outcome.min_psf_fraction)),
+        ),
+        ("niter", int(outcome.niter)),
+        ("nmajordone", int(0)),
+        (
+            "nsigma",
+            CasaValue::float(if dirty { 0.0 } else { outcome.nsigma }),
+        ),
+        ("stopcode", CasaValue::Int { value: stopcode }),
+        ("summarymajor", CasaValue::int64_vector(Vec::new())),
+        ("summaryminor", summary_minor_val),
+        ("threshold", threshold),
+        (
+            "stopDescription",
+            if outcome.zero_iterations_stop {
+                description.map_or(CasaValue::None, CasaValue::string)
+            } else {
+                CasaValue::None
+            },
+        ),
+    ])
 }
 
 /// `tclean`'s return for `request`, made from tclean's resolved `values`
@@ -213,11 +305,19 @@ fn stop(run: &ImagerRunReport, dirty: bool) -> (i64, Option<&'static str>) {
 /// counts the planes before it, and a field's `cycleStartIters` the fields
 /// before it.
 fn summary_minor(run: &ImagerRunReport, rows: &PlaneRows, fullsummary: bool) -> CasaValue {
+    summary_minor_cycles(&run.minor_cycles, rows, fullsummary)
+}
+
+fn summary_minor_cycles(
+    cycles: &[ImagerMinorCycleDiagnostic],
+    rows: &PlaneRows,
+    fullsummary: bool,
+) -> CasaValue {
     if rows.cycles.iter().all(Vec::is_empty) {
         return keyed([(0, CasaValue::dict(Vec::<(&str, CasaValue)>::new()))]);
     }
     let mut planes = BTreeMap::new();
-    for (cycle, cycle_rows) in run.minor_cycles.iter().zip(&rows.cycles) {
+    for (cycle, cycle_rows) in cycles.iter().zip(&rows.cycles) {
         let mut done = cycle.iterations_entering;
         let mut field = (usize::MAX, done);
         for row in cycle_rows {
@@ -513,9 +613,20 @@ mod tests {
             clark_refreshes: 0,
             associated_replay_ordinal: 1,
             components: Vec::new(),
-            mask_support: vec![true; 4],
+            mask_support: vec![true; 4].into(),
             auto_mask: None,
         }
+    }
+
+    #[test]
+    fn shared_support_projects_as_a_boolean_array() {
+        let mut record = cycle(0);
+        record.mask_support = [true, false, true].into();
+        let json = serde_json::to_value(&record).expect("serialize the record");
+        assert_eq!(json["mask_support"], serde_json::json!([true, false, true]));
+        let restored: ImagerMinorCycleDiagnostic =
+            serde_json::from_value(json).expect("deserialize the record");
+        assert_eq!(restored, record);
     }
 
     /// A row of `[domain, channel, polarization]` with `iterations` adding

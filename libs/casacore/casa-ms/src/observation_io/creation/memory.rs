@@ -9,9 +9,10 @@
 //! pointing, each output partition's grids while they are combined, their
 //! combined times until the rows are counted and, with padding omitted, a
 //! weights batch and the cells acquired. Writing then holds, beside what
-//! the plan keeps, the subtables, `HISTORY` and `POINTING` until the save
-//! (#950), the pointing reads, the MAIN writers and one batch of every
-//! selected group. Each is admitted before it is allocated, so a plan that
+//! the plan keeps, the subtables and `HISTORY` until the save, the pointing
+//! reads, the MAIN writers and one batch of every selected group. Both
+//! gathered MSv4 pointing and preserved MSv2 `POINTING` stream through column
+//! overrides during save rather than retaining row records. Each is admitted before it is allocated, so a plan that
 //! would exceed the budget is refused
 //! ([`ObservationError::OverBudget`]) with nothing more held, and the plan
 //! states what it admitted ([`MemoryCharges`]).
@@ -53,9 +54,9 @@ pub struct MemoryCharges {
     pub kept: usize,
     /// The most making the plan held, `kept` included.
     pub planning: usize,
-    /// What writing holds beyond `kept`: the subtables, `HISTORY` and
-    /// `POINTING` until the save, then the largest of the pointing reads,
-    /// the MAIN writers with one batch, and an ephemeris table.
+    /// What writing holds beyond `kept`: resident subtables and `HISTORY`,
+    /// plus the largest of the pointing gather, MAIN writers with one batch
+    /// and any generated `POINTING` columns, and an ephemeris table.
     pub writing: usize,
     /// Of `writing`, the MAIN writers': their tile bands and I/O buffers,
     /// and the keys of one batch's rows.
@@ -248,6 +249,7 @@ pub(super) fn combined_bytes(combined: &Combined) -> usize {
                 states,
                 partitions,
                 weight_scale: _,
+                baseline_order: _,
             } = map;
             plain(antennas)
                 + plain(fields)
@@ -281,6 +283,7 @@ fn placement_bytes(placement: &Placement) -> usize {
         scan_offset: _,
         groups,
         columns,
+        reversed: _,
     } = placement;
     let states = match state {
         StateIds::PerRow(states) => plain(states),

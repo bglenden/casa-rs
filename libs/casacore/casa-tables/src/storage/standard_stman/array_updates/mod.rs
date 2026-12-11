@@ -2,18 +2,69 @@
 //! Replace array cells without decoding untouched StandardStMan columns.
 
 use super::*;
+use crate::storage::cell_elements::Cell;
 
-type ArrayColumns = Vec<Option<Vec<(usize, Option<ArrayValue>)>>>;
+type ArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 
-struct ArrayMutation {
+/// Per selected array cell, including the bucket tree, mutation vector,
+/// sparse row slots and lookups. Only buckets containing requested rows
+/// receive tree entries.
+pub(crate) const ARRAY_UPDATE_BYTES_PER_CELL: usize = 1024;
+
+struct ArrayMutation<'a> {
     offset: usize,
     data_type: CasacoreDataType,
     direct_elements: Option<usize>,
-    value: Option<Value>,
+    value: Option<&'a ArrayValue>,
 }
 
 #[cfg(test)]
 mod tests;
+
+/// Whether this descriptor uses an eligible indirect array file or a
+/// fixed-shape inline Complex32 cell.
+fn array_update_indirect(desc: &ColumnDescContents) -> Option<bool> {
+    if is_ssm_array_file_indirect(desc) && !desc.is_record() {
+        Some(true)
+    } else if !is_ssm_indirect(desc)
+        && desc.is_array
+        && desc.data_type == CasacoreDataType::TpComplex
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn supports_sparse_array_update(
+    path: &Path,
+    desc: &ColumnDescContents,
+) -> Result<bool, StorageError> {
+    match array_update_indirect(desc) {
+        None => Ok(false),
+        Some(false) => Ok(true),
+        Some(true) => has_supported_array_version(&indirect_array_path(path)),
+    }
+}
+
+fn indirect_array_path(path: &Path) -> std::path::PathBuf {
+    let mut array_path = path.as_os_str().to_os_string();
+    array_path.push("i");
+    std::path::PathBuf::from(array_path)
+}
+
+fn has_supported_array_version(path: &Path) -> Result<bool, StorageError> {
+    match File::open(path) {
+        Ok(mut file) => {
+            let mut version = [0; 4];
+            file.read_exact(&mut version)?;
+            // Zero is the same in either byte order.
+            Ok(version == [0; 4])
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
 
 /// Append replacement records and patch their bucket offsets. SSMBase uses
 /// version zero array files (no reference counts). Appending, rather than
@@ -23,7 +74,7 @@ pub(crate) fn save_ssm_array_rows_in_place(
     path: &Path,
     dm_blob: &[u8],
     descs: &[ColumnDescContents],
-    columns: ArrayColumns,
+    columns: ArrayColumns<'_>,
     big_endian: bool,
 ) -> Result<bool, StorageError> {
     if columns.len() != descs.len() {
@@ -37,13 +88,9 @@ pub(crate) fn save_ssm_array_rows_in_place(
     let mut has_indirect = false;
     for (desc, values) in descs.iter().zip(&columns) {
         if let Some(values) = values {
-            let indirect = is_ssm_array_file_indirect(desc) && !desc.is_record();
-            let direct = !is_ssm_indirect(desc)
-                && desc.is_array
-                && desc.data_type == CasacoreDataType::TpComplex;
-            if !indirect && !direct {
+            let Some(indirect) = array_update_indirect(desc) else {
                 return Ok(false);
-            }
+            };
             has_indirect |= indirect;
             for (_, value) in values {
                 if let Some(value) = value
@@ -57,16 +104,9 @@ pub(crate) fn save_ssm_array_rows_in_place(
             }
         }
     }
-    let mut array_path = path.as_os_str().to_os_string();
-    array_path.push("i");
-    let array_path = std::path::PathBuf::from(array_path);
-    if has_indirect && array_path.exists() {
-        let mut version = [0; 4];
-        File::open(&array_path)?.read_exact(&mut version)?;
-        // Zero is the same in either byte order.
-        if version != [0; 4] {
-            return Ok(false);
-        }
+    let array_path = indirect_array_path(path);
+    if has_indirect && !has_supported_array_version(&array_path)? {
+        return Ok(false);
     }
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let header = parse_ssm_header(&mut file)?;
@@ -78,7 +118,7 @@ pub(crate) fn save_ssm_array_rows_in_place(
     let dm = parse_ssm_dm_blob(dm_blob)?;
     let indices = parse_ssm_indices(&mut file, &header)?;
     // Complete layout validation before appending or modifying any bucket.
-    let mut buckets: BTreeMap<u32, Vec<ArrayMutation>> = BTreeMap::new();
+    let mut buckets: BTreeMap<u32, Vec<ArrayMutation<'_>>> = BTreeMap::new();
     for (column, values) in columns.into_iter().enumerate() {
         let Some(values) = values else { continue };
         let (Some(&offset), Some(&index)) =
@@ -116,7 +156,7 @@ pub(crate) fn save_ssm_array_rows_in_place(
                 offset: at,
                 data_type,
                 direct_elements,
-                value: value.map(Value::Array),
+                value,
             });
         }
     }
@@ -148,7 +188,7 @@ pub(crate) fn save_ssm_array_rows_in_place(
 fn write_buckets(
     file: &mut File,
     header: &SsmHeader,
-    buckets: BTreeMap<u32, Vec<ArrayMutation>>,
+    buckets: BTreeMap<u32, Vec<ArrayMutation<'_>>>,
     mut writer: Option<&mut StManArrayFileWriter>,
 ) -> Result<(), StorageError> {
     // Patch adjacent touched buckets together, without rewriting a bucket
@@ -188,7 +228,7 @@ fn write_buckets(
                 if let Some(elements) = mutation.direct_elements {
                     encode_fixed_cell(
                         destination,
-                        mutation.value.as_ref().into(),
+                        mutation.value.map_or(Cell::Undefined, Cell::Array),
                         mutation.data_type,
                         elements,
                         header.big_endian,
@@ -199,7 +239,7 @@ fn write_buckets(
                     Some(value) => writer
                         .as_mut()
                         .expect("indirect arrays have a writer")
-                        .write_array(&value, mutation.data_type)?,
+                        .write_array_value(value, mutation.data_type)?,
                     None => 0,
                 };
                 if header.big_endian {

@@ -413,6 +413,13 @@ fn get_complex64_from_row(row: &RecordValue, col_name: &str) -> Option<Complex64
 }
 
 /// Extract a string keyword value.
+pub(super) fn scaled_array_stored_column(
+    keywords: &RecordValue,
+    column: &str,
+) -> Result<String, StorageError> {
+    get_string_keyword(keywords, KW_STORED_COL, column)
+}
+
 fn get_string_keyword(kw: &RecordValue, key: &str, col_name: &str) -> Result<String, StorageError> {
     match kw.get(key) {
         Some(Value::Scalar(ScalarValue::String(s))) => Ok(s.clone()),
@@ -542,6 +549,7 @@ mod tests {
         ])];
         let ctx = VirtualContext {
             col_descs: std::slice::from_ref(&col_desc),
+            table_keywords: None,
             rows: &source_rows,
             table_path: Path::new("."),
             nrrow: 1,
@@ -603,6 +611,7 @@ mod tests {
         ])];
         let ctx = VirtualContext {
             col_descs: std::slice::from_ref(&col_desc),
+            table_keywords: None,
             rows: &source_rows,
             table_path: Path::new("."),
             nrrow: 1,
@@ -658,6 +667,7 @@ mod tests {
         let source_rows = vec![RecordValue::default()];
         let ctx = VirtualContext {
             col_descs: std::slice::from_ref(&col_desc),
+            table_keywords: None,
             rows: &source_rows,
             table_path: Path::new("."),
             nrrow: 1,

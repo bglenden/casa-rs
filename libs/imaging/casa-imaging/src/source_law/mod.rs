@@ -42,8 +42,8 @@ pub struct SourceDrive {
 /// own state (its storage managers' column caches, which the run's law
 /// bounds by the MeasurementSet's size) and the process caches as a run's
 /// later passes find them, so what a caller counts from `mark` on is the
-/// source's: its batches, survey, pointing, geometry and packing, and the
-/// block it fills. The admission is held until this returns. Kernel sets do
+/// source's: its batches, I/O staging, survey, pointing, geometry and
+/// packing, and the block it fills. The admission is held until this returns. Kernel sets do
 /// not ramp to the pointing here.
 ///
 /// # Errors
@@ -85,6 +85,57 @@ pub fn drive_batch_source(
         block,
         blocks,
     })
+}
+
+/// Like [`drive_batch_source`], but constructs a [`casa_imaging_runtime::pass::WorkerTeam`]
+/// with `context`'s streaming worker count before calling `mark` and drives
+/// [`BoundedSource::fill_with`] with it; returns the drive summary and the
+/// admitted parallel decode lanes.
+///
+/// # Errors
+///
+/// As [`drive_batch_source`].
+pub fn drive_batch_source_with_team(
+    request: &ImagingRequest,
+    context: &RunContext,
+    planes_per_wave: u32,
+    mark: &mut dyn FnMut(),
+) -> Result<(SourceDrive, usize), ApplicationDispatchError> {
+    let resolved = std::cell::Cell::new(None);
+    let (problem, input, native, _resident) = crate::compile_run(request, context, &resolved)?;
+    let admitted = crate::native::batch_route(
+        &problem,
+        input.observation,
+        (false, false, false),
+        &native.runtime,
+    )?;
+    let decode_lanes = admitted.value.batching.decode_lanes();
+    let team = casa_imaging_runtime::pass::WorkerTeam::new(
+        context.policy.cores(&context.host).streaming_workers,
+    )
+    .map_err(|error| ApplicationDispatchError::Native(error.to_string().into()))?;
+    let planes = planes(&problem);
+    let source = || {
+        ObservationSource::new(
+            &problem,
+            &admitted.value,
+            planes,
+            imaging::plane_bounds(&problem),
+            false,
+        )
+    };
+    read_with_team(source(), planes, planes_per_wave, Some(&team))?;
+    mark();
+    let (blocks, block) = read_with_team(source(), planes, planes_per_wave, Some(&team))?;
+    let passes = source_block_bytes(source().maximum_block());
+    Ok((
+        SourceDrive {
+            charged: admitted.reservation.memory().saturating_sub(passes),
+            block,
+            blocks,
+        },
+        decode_lanes,
+    ))
 }
 
 /// Compile `request`, which writes visibilities back, admit its batch
@@ -323,16 +374,25 @@ pub fn gridding_layouts(
 /// `planes_per_wave` included, into one block: the blocks filled, and the
 /// block's bytes.
 fn read(
+    source: ObservationSource<'_>,
+    planes: u32,
+    planes_per_wave: u32,
+) -> Result<(usize, u64), ApplicationDispatchError> {
+    read_with_team(source, planes, planes_per_wave, None)
+}
+
+fn read_with_team(
     mut source: ObservationSource<'_>,
     planes: u32,
     planes_per_wave: u32,
+    team: Option<&casa_imaging_runtime::pass::WorkerTeam>,
 ) -> Result<(usize, u64), ApplicationDispatchError> {
     let mut block = NativeBlock::with_capacity(source.maximum_block());
     let capacity = block.capacity_bytes();
     let mut blocks = 0;
     let mut traverse = |range: PlaneRange, restrict: bool, content: SampleContent| {
         source.begin(range, restrict, content)?;
-        while source.fill(&mut block)? {
+        while source.fill_with(&mut block, team)? {
             blocks += 1;
         }
         Ok::<_, casa_imaging_runtime::pass::SourceError>(())

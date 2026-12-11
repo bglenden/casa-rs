@@ -12,6 +12,7 @@
 //! held at one channel and 522,792 at 512 against 21,184 admitted at
 //! every count). A global allocator applies to this test binary alone.
 
+mod minor_cycle_memory_cases;
 #[path = "../../casa-imaging-deconvolution/tests/support/problems.rs"]
 mod problems;
 #[path = "../../casa-imaging-deconvolution/tests/support/synthetic_pass.rs"]
@@ -183,6 +184,8 @@ fn a_minor_cycle_holds_at_most_its_admission_whatever_its_planes() {
             primary_beam: None,
             residual_pixel_mask: false,
             pbmask: 0.0,
+            retain_end_residual: false,
+            saved_primary_beam: None,
         };
         let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
             coordinate: problem.geometry().domains()[0].direction(),
@@ -205,7 +208,7 @@ fn a_minor_cycle_holds_at_most_its_admission_whatever_its_planes() {
             &POLICY,
             &Demand {
                 phase: "minor cycle",
-                memory: run_bytes(&completion, &setup, &controls, &cache, 1),
+                memory: run_bytes(&completion, &masks, &setup, &controls, &cache, 1),
             },
         )
         .expect("admitted");
@@ -295,6 +298,8 @@ fn a_solve_measuring_through_a_beam_holds_at_most_its_admission() {
         .expect("L band"),
         residual_pixel_mask: true,
         pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
     };
     assert!(setup.primary_beam.is_some());
     let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
@@ -318,7 +323,7 @@ fn a_solve_measuring_through_a_beam_holds_at_most_its_admission() {
         &POLICY,
         &Demand {
             phase: "minor cycle",
-            memory: run_bytes(&completion, &setup, &controls, &cache, 1),
+            memory: run_bytes(&completion, &masks, &setup, &controls, &cache, 1),
         },
     )
     .expect("admitted");
@@ -714,6 +719,8 @@ fn a_preparation_that_reads_the_beam_holds_at_most_its_admission() {
             .expect("L and S band"),
             residual_pixel_mask: !mask_only,
             pbmask,
+            retain_end_residual: false,
+            saved_primary_beam: None,
         };
         let full = ReconstructionMaskPlan::FullPlane {
             coordinate: problem.geometry().domains()[0].direction(),
@@ -807,6 +814,8 @@ fn automask_setup<'a>(
             .flatten(),
         residual_pixel_mask: with_beam,
         pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
     }
 }
 
@@ -906,18 +915,20 @@ fn measure_clark(
         primary_beam: None,
         residual_pixel_mask: false,
         pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
     };
-    let layout = MinorLayout::of(completion.normal_state());
-    let empty_budget = run_bytes_for(&layout, &setup, 0, 0, workers);
-    let component_budget = run_bytes_for(&layout, &setup, 300, 0, workers);
-    assert!(
-        component_budget > empty_budget,
-        "more possible components need a larger solve admission: {empty_budget} vs {component_budget}"
-    );
     let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
         coordinate: problem.geometry().domains()[0].direction(),
     }])
     .expect("mask");
+    let layout = MinorLayout::of(completion.normal_state());
+    let empty_budget = run_bytes_for(&layout, &masks, &setup, 0, 0, workers);
+    let component_budget = run_bytes_for(&layout, &masks, &setup, 300, 0, workers);
+    assert!(
+        component_budget > empty_budget,
+        "more possible components need a larger solve admission: {empty_budget} vs {component_budget}"
+    );
     let controls = CycleControls {
         iterations: 300,
         threshold: 0.0,
@@ -935,7 +946,7 @@ fn measure_clark(
         &POLICY,
         &Demand {
             phase: "minor cycle",
-            memory: run_bytes(&completion, &setup, &controls, &cache, workers),
+            memory: run_bytes(&completion, &masks, &setup, &controls, &cache, workers),
         },
     )
     .expect("admit");
@@ -965,11 +976,7 @@ fn measure_clark(
                 .all(|entry| entry.cell.polarization() == 0),
             "blank polarizations must not acquire components"
         );
-        assert_eq!(
-            cache.refresh_bytes(&completion),
-            0,
-            "unadmitted retained refresh"
-        );
+        assert_eq!(cache.solver_cache_bytes(), 0, "unadmitted retained refresh");
     }
     let excess = EXCESS.load(Ordering::Relaxed);
     assert!(
@@ -1037,6 +1044,8 @@ fn settling_a_refused_psf_fits_its_admission() {
             primary_beam: None,
             residual_pixel_mask: false,
             pbmask: 0.0,
+            retain_end_residual: false,
+            saved_primary_beam: None,
         };
         let plans = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
             coordinate: problem.geometry().domains()[0].direction(),
@@ -1128,6 +1137,8 @@ fn a_dense_mem_cycle_stays_within_solve_and_result_admissions() {
             primary_beam: None,
             residual_pixel_mask: false,
             pbmask: 0.0,
+            retain_end_residual: false,
+            saved_primary_beam: None,
         };
         let masks = ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
             coordinate: problem.geometry().domains()[0].direction(),
@@ -1145,8 +1156,8 @@ fn a_dense_mem_cycle_stays_within_solve_and_result_admissions() {
         let prepared = prepare_minor_cycle(&completion, &masks, &setup, &mut cache, &team).unwrap();
         let mut no_solver = setup.clone();
         no_solver.algorithm = ReconstructionAlgorithm::Dirty;
-        let planned = run_bytes(&completion, &setup, &controls, &cache, 1);
-        let base = run_bytes(&completion, &no_solver, &controls, &cache, 1);
+        let planned = run_bytes(&completion, &masks, &setup, &controls, &cache, 1);
+        let base = run_bytes(&completion, &masks, &no_solver, &controls, &cache, 1);
         assert_eq!(
             planned - base,
             casa_imaging_deconvolution::mem_plane_bytes(
@@ -1160,7 +1171,7 @@ fn a_dense_mem_cycle_stays_within_solve_and_result_admissions() {
             &POLICY,
             &Demand {
                 phase: "minor cycle",
-                memory: run_bytes(&completion, &setup, &controls, &cache, 1),
+                memory: run_bytes(&completion, &masks, &setup, &controls, &cache, 1),
             },
         )
         .unwrap();
@@ -1187,7 +1198,285 @@ fn a_dense_mem_cycle_stays_within_solve_and_result_admissions() {
         assert_eq!(outcome.dense.len(), channels);
         assert_eq!(
             outcome.results.memory(),
-            MinorLayout::of(completion.normal_state()).result_bytes(&setup, controls.iterations)
+            MinorLayout::of(completion.normal_state()).result_bytes(
+                &setup,
+                &masks,
+                controls.iterations
+            )
         );
     }
+}
+
+/// #675: single-plane Multiscale and MT-MFS retain prepared PSF products across
+/// minor cycles, reduce subsequent minor-cycle admission to `warm`, stay within
+/// both cold and warm admissions, match fresh uncached solves bit-for-bit, and
+/// do not cache across multi-plane runs.
+#[test]
+fn cached_multiscale_and_mtmfs_fit_admission_and_match_fresh_solves() {
+    let _measurement = MEASUREMENT.lock().expect("measurement lock");
+    let width = 128;
+    let scales = vec![0.0, 6.0, 24.0];
+    let controls = CycleControls {
+        iterations: 40,
+        threshold: 0.0,
+        threshold_reached: true,
+        gain: 0.1,
+        nsigma: 0.0,
+    };
+
+    // Multi-plane Multiscale must retain no prepared solver cache.
+    {
+        let algorithm = ReconstructionAlgorithm::Multiscale {
+            scales_px: scales.clone(),
+            small_scale_bias: 0.6,
+        };
+        let problem = reconstruction_problem(
+            31,
+            width,
+            2,
+            ReconstructionBasis::ChannelLocal { channels: 2 },
+            algorithm.clone(),
+            ReconstructionControls::new(40, 0.0, 0.0),
+        );
+        let scene = Scene::new(&problem).with_point([64, 64], &[1.0, 0.8]);
+        let lifecycle = model_lifecycle(&problem);
+        let mut cycle = MajorCycle::initial(
+            &problem,
+            empty_final_model(&lifecycle),
+            scene.resident_storage(),
+        )
+        .unwrap();
+        let (model, mut pass) = cycle.parts();
+        pass.append(scene.pass_images(model, true)).unwrap();
+        let completion = cycle.finish(SAMPLES, BLOCKS).unwrap();
+        let setup = test_solver_setup(algorithm);
+        let masks = full_plane_mask(&problem);
+        let team = WorkerTeam::new(2).unwrap();
+        let mut cache = PsfCache::default();
+        let prepared = prepare_minor_cycle(&completion, &masks, &setup, &mut cache, &team).unwrap();
+        let _solving = admit(
+            &HOST,
+            &POLICY,
+            &Demand {
+                phase: "minor cycle",
+                memory: run_bytes(&completion, &masks, &setup, &controls, &cache, 2),
+            },
+        )
+        .unwrap();
+        let _outcome = run_minor_cycle(
+            prepared,
+            &completion,
+            &setup,
+            &controls,
+            &mut cache,
+            &team,
+            (&HOST, &POLICY),
+        )
+        .unwrap();
+        assert_eq!(cache.solver_cache_bytes(), 0);
+        assert_eq!(
+            MinorLayout::of(completion.normal_state()).solver_cache_bytes(&setup, 2),
+            0
+        );
+    }
+
+    for (label, basis, algorithm, fluxes) in [
+        (
+            "multiscale",
+            ReconstructionBasis::ChannelLocal { channels: 1 },
+            ReconstructionAlgorithm::Multiscale {
+                scales_px: scales.clone(),
+                small_scale_bias: 0.6,
+            },
+            vec![1.0],
+        ),
+        (
+            "mtmfs",
+            ReconstructionBasis::Taylor { terms: 2 },
+            ReconstructionAlgorithm::Mtmfs {
+                scales_px: scales,
+                small_scale_bias: 0.6,
+            },
+            vec![1.0, -0.4],
+        ),
+    ] {
+        for workers in [1, 2] {
+            assert_cached_single_plane_cycles(
+                label, width, basis, &algorithm, &fluxes, &controls, workers,
+            );
+        }
+    }
+}
+
+fn test_solver_setup(algorithm: ReconstructionAlgorithm) -> MinorCycleSetup<'static> {
+    MinorCycleSetup {
+        psf_cutoff: 0.35,
+        psf_beams: None,
+        outlier_psf_beams: Vec::new(),
+        mask_beams: None,
+        algorithm,
+        accounting: HogbomIterationAccounting::Strict,
+        response: None,
+        saved_weighted_residual: false,
+        nsigma: 0.0,
+        noise: casa_imaging_deconvolution::NoiseEstimate::Fast,
+        automask: false,
+        primary_beam: None,
+        residual_pixel_mask: false,
+        pbmask: 0.0,
+        retain_end_residual: false,
+        saved_primary_beam: None,
+    }
+}
+
+fn full_plane_mask(
+    problem: &casa_imaging_model::CompiledProblem,
+) -> ImageDomainReconstructionMaskPlans {
+    ImageDomainReconstructionMaskPlans::new([ReconstructionMaskPlan::FullPlane {
+        coordinate: problem.geometry().domains()[0].direction(),
+    }])
+    .expect("full-plane mask")
+}
+
+fn assert_cached_single_plane_cycles(
+    label: &str,
+    width: usize,
+    basis: ReconstructionBasis,
+    algorithm: &ReconstructionAlgorithm,
+    fluxes: &[f64],
+    controls: &CycleControls,
+    workers: usize,
+) {
+    let problem = reconstruction_problem(
+        31,
+        width,
+        1,
+        basis,
+        algorithm.clone(),
+        ReconstructionControls::new(controls.iterations, 0.0, 0.0),
+    );
+    let scene = Scene::new(&problem).with_point([64, 64], fluxes);
+    let lifecycle = model_lifecycle(&problem);
+    let mut cycle = MajorCycle::initial(
+        &problem,
+        empty_final_model(&lifecycle),
+        scene.resident_storage(),
+    )
+    .unwrap();
+    let (model, mut pass) = cycle.parts();
+    pass.append(scene.pass_images(model, true)).unwrap();
+    let completion = cycle.finish(SAMPLES, BLOCKS).unwrap();
+    let setup = test_solver_setup(algorithm.clone());
+    let mask_plans = full_plane_mask(&problem);
+    let team = WorkerTeam::new(workers).unwrap();
+    let mut cache = PsfCache::default();
+
+    // Cycle 1: cold solve builds and retains Prepared.
+    let prepared =
+        prepare_minor_cycle(&completion, &mask_plans, &setup, &mut cache, &team).unwrap();
+    let cold_admit = run_bytes(&completion, &mask_plans, &setup, controls, &cache, workers);
+    ADMITTED.store(held(), Ordering::Relaxed);
+    let mut solving = admit(
+        &HOST,
+        &POLICY,
+        &Demand {
+            phase: "minor cycle cold",
+            memory: cold_admit,
+        },
+    )
+    .unwrap();
+    EXCESS.store(i64::MIN, Ordering::Relaxed);
+    BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+    MEASURING.store(true, Ordering::Relaxed);
+    let cold = run_minor_cycle(
+        prepared,
+        &completion,
+        &setup,
+        controls,
+        &mut cache,
+        &team,
+        (&HOST, &POLICY),
+    );
+    MEASURING.store(false, Ordering::Relaxed);
+    let cached = cache.solver_cache_bytes();
+    let planned = MinorLayout::of(completion.normal_state()).solver_cache_bytes(&setup, workers);
+    assert!(cached > 0, "{label} workers={workers}: must cache Prepared");
+    assert_eq!(
+        cached, planned,
+        "{label} workers={workers}: cache matches plan"
+    );
+    let solver_charge = solving.split(cached);
+    drop(solving);
+    let cold = cold.unwrap();
+    assert!(cold.summary.components > 0);
+    let cold_excess = EXCESS.load(Ordering::Relaxed);
+    assert!(
+        cold_excess <= 0,
+        "{label} cold workers={workers} exceeded admission by {cold_excess}"
+    );
+
+    // Cycle 2: warm solve reuses Prepared with smaller solve admission.
+    let prepared2 =
+        prepare_minor_cycle(&completion, &mask_plans, &setup, &mut cache, &team).unwrap();
+    let warm_admit = run_bytes(&completion, &mask_plans, &setup, controls, &cache, workers);
+    assert!(
+        warm_admit < cold_admit,
+        "{label} workers={workers}: warm admission {warm_admit} must be below cold {cold_admit}"
+    );
+    ADMITTED.store(held(), Ordering::Relaxed);
+    let solving2 = admit(
+        &HOST,
+        &POLICY,
+        &Demand {
+            phase: "minor cycle warm",
+            memory: warm_admit,
+        },
+    )
+    .unwrap();
+    EXCESS.store(i64::MIN, Ordering::Relaxed);
+    BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+    MEASURING.store(true, Ordering::Relaxed);
+    let warm = run_minor_cycle(
+        prepared2,
+        &completion,
+        &setup,
+        controls,
+        &mut cache,
+        &team,
+        (&HOST, &POLICY),
+    );
+    MEASURING.store(false, Ordering::Relaxed);
+    drop(solving2);
+    let warm = warm.unwrap();
+    let warm_excess = EXCESS.load(Ordering::Relaxed);
+    assert!(
+        warm_excess <= 0,
+        "{label} warm workers={workers} exceeded admission by {warm_excess}"
+    );
+
+    // Fresh solve parity check.
+    let mut fresh_cache = PsfCache::default();
+    let prepared_fresh =
+        prepare_minor_cycle(&completion, &mask_plans, &setup, &mut fresh_cache, &team).unwrap();
+    let fresh = run_minor_cycle(
+        prepared_fresh,
+        &completion,
+        &setup,
+        controls,
+        &mut fresh_cache,
+        &team,
+        (&HOST, &POLICY),
+    )
+    .unwrap();
+    assert_eq!(warm.terms, fresh.terms, "{label} workers={workers} terms");
+    assert_eq!(
+        warm.summary.trace, fresh.summary.trace,
+        "{label} workers={workers} trace"
+    );
+    assert_eq!(
+        warm.summary.peak, fresh.summary.peak,
+        "{label} workers={workers} peak"
+    );
+
+    drop((cache, solver_charge));
 }

@@ -3,7 +3,8 @@
 
 use super::{
     Inputs, MinorCycleRunError, PlaneData, PlaneKey, PolarizedSlot, PsfCache, Solved,
-    TracedComponent, clean, holds_data, load, plane_pixels, plane_shape, result_bytes,
+    TracedComponent, clean, encode_delta_term, holds_data, load, plan_delta_updates, plane_pixels,
+    plane_shape,
 };
 use crate::pass::WorkerTeam;
 use crate::{Demand, HostResources, ResourcePolicy, admit};
@@ -11,7 +12,7 @@ use casa_imaging_deconvolution::{
     ClarkPolarized, Component, CycleControls, MinorCycleView, PlaneStatistics, PsfSummary, Support,
     peak_magnitude,
 };
-use casa_imaging_model::{ModelCell, ModelDeltaTerm, ModelValue};
+use casa_imaging_model::ModelCell;
 
 pub(super) fn solve<const N: usize>(
     inputs: &Inputs<'_>,
@@ -49,65 +50,59 @@ pub(super) fn solve<const N: usize>(
         support: &first.support,
     };
     let combined = combine_statistics(statistics.iter());
-    let mut outcome = clean(&ClarkPolarized::<N>::new(None), &view, controls, &combined)?;
-    let end = std::mem::take(&mut outcome.end_residual);
+    let mut outcome = clean(&ClarkPolarized::<N>::new(), &view, controls, &combined)?;
+    let mut end = std::mem::take(&mut outcome.end_residual).into_iter();
     let mut peak_no_mask = 0.0_f64;
+    let mut end_residuals = Vec::new();
+    let mut retained_residual_bytes = 0_u64;
     for (p, plane) in planes.iter().enumerate() {
-        let Some(values) = end.get(p) else {
+        let Some(values) = end.next() else {
             peak_no_mask = peak_no_mask.max(statistics[p].peak_no_mask);
             continue;
         };
         let pixels = plane_pixels(inputs, keys[p], plane)?;
         peak_no_mask = peak_no_mask.max(peak_magnitude(
-            values,
+            &values,
             pixels.residual_mask(inputs.setup.residual_pixel_mask),
         ));
+        let (mut kept, bytes) =
+            super::retain_end_residuals(inputs.setup, keys[p], vec![values], None);
+        end_residuals.append(&mut kept);
+        retained_residual_bytes = retained_residual_bytes.saturating_add(bytes);
     }
-    let delta = std::mem::take(&mut outcome.delta);
-    let entries = (0..N).map(|p| delta.term(p).count()).sum::<usize>();
+    let mut delta = std::mem::take(&mut outcome.delta);
+    let (use_dense, sparse_entries, dense_count, admit_bytes) =
+        plan_delta_updates(&delta, first.shape);
     let charge = admit(
         admission.0,
         admission.1,
         &Demand {
             phase: "minor-cycle results",
-            memory: result_bytes(entries),
+            memory: admit_bytes.saturating_add(retained_residual_bytes),
         },
     )?;
-    let mut terms = Vec::with_capacity(entries);
+    let mut terms = Vec::with_capacity(sparse_entries);
+    let mut dense = Vec::with_capacity(dense_count);
     for p in 0..N {
         let physical = planes[p].physical()?;
-        for (index, flux) in delta.term(p) {
-            let value = physical.apply(flux, index)?;
-            if value == 0.0 {
-                continue;
-            }
-            let key = keys[p];
-            let cell = ModelCell::new(
-                key.domain,
-                key.channel,
-                key.polarization,
-                planes[p].shape.pixel(index),
-            );
-            let flat = inputs
-                .base
-                .shape()
-                .flat_index(cell)
-                .ok_or(super::ModelLifecycleError::CellOutsideShape)?;
-            terms.push((
-                flat,
-                ModelDeltaTerm::new(
-                    cell,
-                    ModelValue::new(value).map_err(super::ModelLifecycleError::Contract)?,
-                ),
-            ));
-        }
+        encode_delta_term(
+            &mut delta,
+            p,
+            (keys[p], keys[p].channel),
+            planes[p].shape,
+            &physical,
+            inputs,
+            use_dense[p],
+            (&mut terms, &mut dense),
+        )?;
     }
     let trace = group_trace(&outcome.trace, &planes, keys);
     Ok(Solved {
         outcome,
         peak_no_mask,
         terms,
-        dense: None,
+        dense,
+        end_residuals,
         mem_alpha: None,
         trace,
         charge,

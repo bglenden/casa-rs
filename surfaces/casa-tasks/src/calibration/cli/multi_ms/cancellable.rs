@@ -86,7 +86,8 @@ fn prepare(
     physical: &[PathBuf],
     cancellation: &Cancellation,
 ) -> Result<Vec<Member>, TaskFailure> {
-    let mut scratch = ApplyPartitionScratch::from_system_memory().map_err(failure)?;
+    let mut scratch =
+        ApplyPartitionScratch::from_system_memory(std::env::temp_dir()).map_err(failure)?;
     let base = partition_session(
         task,
         request.flagbackup && request.apply_mode.writes_flags(),

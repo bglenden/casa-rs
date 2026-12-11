@@ -4,8 +4,9 @@
 
 use casa_core::Correlation;
 use casa_imaging_model::{
-    AntennaResponseClass, CompiledImageDomain, CompiledProblem, DensityCells, FrequencyFrame,
-    InstrumentModel, NativeSpacingSelection, ReconstructionBasis, SpectralKernel, SpectralWcs,
+    AntennaResponseClass, CompiledImageDomain, CompiledProblem, DensityCells,
+    DomainGridderOverride, FrequencyFrame, InstrumentModel, NativeSpacingSelection,
+    ReconstructionBasis, SpectralKernel, SpectralWcs, WProjectionContract,
 };
 use casa_imaging_operator::{
     AiryDish, AwCatalog, Awp2Sampling, Basis, CacheBound, CacheCharge, ConvolutionFunctionSet,
@@ -98,11 +99,24 @@ impl DomainOperator {
         {
             let holders = workers.clamp(1, *ceiling);
             if *automatic {
-                charge.raise_within(holders, bound, spare);
+                let floor_bytes = bound.bytes() as u64;
+                let spare_before_bytes = *spare;
+                let charged_before_bytes = charge.bytes(holders, bound.bytes());
+                let charged_after_bytes = charge.raise_within(holders, bound, spare);
+                let every_bytes = charge.every_bytes();
+                let raised_bytes = bound.bytes().min(every_bytes as usize) as u64;
                 tracing::info!(
+                    target: "casa_imaging::aw_cell_cache",
+                    floor_bytes,
+                    raised_bytes,
+                    every_bytes,
+                    charged_before_bytes,
+                    charged_after_bytes,
+                    spare_before_bytes,
+                    holders = holders as u64,
                     "AW cell cache: {:.0} MB of {:.0} MB of cells resident at most (auto)",
-                    bound.bytes().min(charge.every_bytes() as usize) as f64 / 1e6,
-                    charge.every_bytes() as f64 / 1e6
+                    raised_bytes as f64 / 1e6,
+                    every_bytes as f64 / 1e6
                 );
             }
             let memory = charge.bytes(holders, bound.bytes());
@@ -148,12 +162,16 @@ pub(crate) fn selected_correlations(
 /// ([`SpectralResampler::samples_per_row`],
 /// [`SpectralResampler::prediction_samples_per_row`]).
 pub(crate) fn row_samples(problem: &CompiledProblem) -> Result<RowSamples, ImagingError> {
-    let resampler = resampler(problem, basis(problem)?)?;
+    let basis = basis(problem)?;
     let spectrum = row_layout(problem).spectrum;
-    Ok(RowSamples {
-        placed: resampler.samples_per_row(spectrum),
-        predicted: resampler.prediction_samples_per_row(spectrum.channels),
-    })
+    let mut placed = 0_usize;
+    let mut predicted = 0_usize;
+    for domain in problem.geometry().domains() {
+        let resampler = resampler(problem, domain, basis, 1.0)?;
+        placed = placed.max(resampler.samples_per_row(spectrum));
+        predicted = predicted.max(resampler.prediction_samples_per_row(spectrum.channels));
+    }
+    Ok(RowSamples { placed, predicted })
 }
 
 /// The grid basis of the compiled reconstruction basis. A Taylor basis
@@ -205,40 +223,51 @@ pub(crate) const fn precision(
     }
 }
 
-/// Whether the problem grids with the standard kernel set, the one facets
-/// take.
+/// Whether every image domain grids with the standard kernel set.
 pub(crate) fn standard_kernel_set(problem: &CompiledProblem) -> bool {
-    kernel_set_kind(problem) == KernelSetKind::Standard
+    problem
+        .geometry()
+        .domains()
+        .iter()
+        .all(|domain| domain_kernel_set_kind(problem, domain) == KernelSetKind::Standard)
 }
 
-/// Whether the installed gridder images polarized Taylor families.
+/// Whether faceted domains grid with the standard kernel set.
+pub(crate) fn faceted_standard_kernel_set(problem: &CompiledProblem) -> bool {
+    problem
+        .geometry()
+        .domains()
+        .iter()
+        .filter(|domain| domain.facets().len() > 1)
+        .all(|domain| domain_kernel_set_kind(problem, domain) == KernelSetKind::Standard)
+}
+
+/// Whether the installed gridders image polarized Taylor families across
+/// all domains.
 pub(crate) fn polarized_taylor_kernel_set(problem: &CompiledProblem) -> bool {
-    matches!(
-        kernel_set_kind(problem),
-        KernelSetKind::Standard
-            | KernelSetKind::Mosaic
-            | KernelSetKind::WPlanes
-            | KernelSetKind::Aw
-    )
+    problem.geometry().domains().iter().all(|domain| {
+        matches!(
+            domain_kernel_set_kind(problem, domain),
+            KernelSetKind::Standard
+                | KernelSetKind::Mosaic
+                | KernelSetKind::WPlanes
+                | KernelSetKind::Aw
+        )
+    })
 }
 
-/// Whether the Metal backend grids the problem's kernel set: the standard
-/// spheroidal set, and the mosaic primary beams (#787). The mosaic's PSF
-/// and prediction cells are its imaging cells, and its weight cells share
-/// their support, so Metal's one tap route per mode serves it. Its weight
-/// image keeps f32 precision because the weight owner sums it by
-/// contribution first (#792). Each Metal backend of a pass copies the
-/// cells it meets to the device, which the wave demand admits per backend
-/// (`casa_imaging_metal::kernel_bytes`, #793 review). W-planes and the AW
-/// catalog run on the CPU until #653's rows for them.
+/// Whether the Metal backend grids the problem's kernel sets across all
+/// domains: the standard spheroidal set, and the mosaic primary beams (#787).
 pub(crate) fn metal_kernel_set(problem: &CompiledProblem) -> bool {
-    match kernel_set_kind(problem) {
-        KernelSetKind::Standard => true,
-        // Metal predicts with the cells it grids with, which a mosaic's
-        // conjugate beams part.
-        KernelSetKind::Mosaic => !mosaic_conjugate_beams(problem),
-        KernelSetKind::WPlanes | KernelSetKind::Aw | KernelSetKind::Awp2 => false,
-    }
+    problem.geometry().domains().iter().all(|domain| {
+        match domain_kernel_set_kind(problem, domain) {
+            KernelSetKind::Standard => true,
+            // Metal predicts with the cells it grids with, which a mosaic's
+            // conjugate beams part.
+            KernelSetKind::Mosaic => !mosaic_conjugate_beams(problem),
+            KernelSetKind::WPlanes | KernelSetKind::Aw | KernelSetKind::Awp2 => false,
+        }
+    })
 }
 
 /// Whether the problem's mosaic grids with its conjugate beams.
@@ -249,17 +278,19 @@ fn mosaic_conjugate_beams(problem: &CompiledProblem) -> bool {
         .mosaic_conjugate_beams()
 }
 
-/// Whether the problem's kernel set grids several MeasurementSets: the
+/// Whether the problem's kernel sets grid several MeasurementSets: the
 /// standard set and the W planes, which key no row on its MeasurementSet,
 /// and the mosaic set, which keys its beams on each row's window key and
 /// dish classes over every MeasurementSet ([`StoreKeys`]). The AW catalog
 /// keys its cells on the first MeasurementSet's frequencies and first
 /// cross-correlation sample.
 pub(crate) fn multi_store_kernel_set(problem: &CompiledProblem) -> bool {
-    matches!(
-        kernel_set_kind(problem),
-        KernelSetKind::Standard | KernelSetKind::WPlanes | KernelSetKind::Mosaic
-    )
+    problem.geometry().domains().iter().all(|domain| {
+        matches!(
+            domain_kernel_set_kind(problem, domain),
+            KernelSetKind::Standard | KernelSetKind::WPlanes | KernelSetKind::Mosaic
+        )
+    })
 }
 
 /// Which kernel set the compiled problem's measurement equation names.
@@ -303,8 +334,19 @@ fn kernel_set_kind(problem: &CompiledProblem) -> KernelSetKind {
     }
 }
 
+fn domain_kernel_set_kind(
+    problem: &CompiledProblem,
+    domain: &CompiledImageDomain,
+) -> KernelSetKind {
+    match domain.gridder_override() {
+        DomainGridderOverride::Inherit => kernel_set_kind(problem),
+        DomainGridderOverride::Standard => KernelSetKind::Standard,
+        DomainGridderOverride::WProjection(_) => KernelSetKind::WPlanes,
+    }
+}
+
 /// The operator of a chart of `extent` (an image domain, or one of its
-/// facets) with the kernel set the problem names: the
+/// facets) with the kernel set the domain names: the
 /// standard spheroidal set, W-projection planes sized by the W contract,
 /// the mosaic primary beams of the selected windows, or the AW catalog of
 /// `aw_catalog`, in the requested precision or the one `backend` grids at.
@@ -318,7 +360,9 @@ fn kernel_set_kind(problem: &CompiledProblem) -> KernelSetKind {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn domain_operator(
     problem: &CompiledProblem,
+    domain: &CompiledImageDomain,
     extent: ImageExtent,
+    frequency_scale: f64,
     correlations: &[Correlation],
     backend: BackendChoice,
     requested_precision: Option<GridPrecision>,
@@ -327,7 +371,12 @@ pub(crate) fn domain_operator(
     keys: &StoreKeys,
     admission: KernelAdmission<'_>,
 ) -> Result<DomainOperator, ImagingError> {
-    let kind = kernel_set_kind(problem);
+    let kind = domain_kernel_set_kind(problem, domain);
+    let w_contract = match domain.gridder_override() {
+        DomainGridderOverride::Inherit => problem.science().measurement_equation().w_projection(),
+        DomainGridderOverride::Standard => None,
+        DomainGridderOverride::WProjection(contract) => Some(contract),
+    };
     // Each CASA facet's GridFT pads its own facet grid.
     let padding = match kind {
         KernelSetKind::Standard => {
@@ -342,7 +391,7 @@ pub(crate) fn domain_operator(
         problem.reconstruction().polarization().coordinates(),
     )?;
     let basis = basis(problem)?;
-    let mut resampler = resampler(problem, basis)?;
+    let mut resampler = resampler(problem, domain, basis, frequency_scale)?;
     if super::rest_aw_uses_native_wavelengths(problem)
         && problem.weighting().casa_cube_density_padding().is_some()
     {
@@ -361,6 +410,7 @@ pub(crate) fn domain_operator(
     let (cf, kernels) = kernel_set(
         problem,
         kind,
+        w_contract,
         (&geometry, &polarization),
         deployment,
         keys,
@@ -437,6 +487,7 @@ fn w_kernel_set(
 fn kernel_set(
     problem: &CompiledProblem,
     kind: KernelSetKind,
+    w_contract: Option<WProjectionContract>,
     (geometry, polarization): (&GridGeometry, &PolarizationRouting),
     (aw_catalog, awp2): (Option<(&AwCatalogDeployment, f64)>, Option<&Awp2Deployment>),
     keys: &StoreKeys,
@@ -452,11 +503,7 @@ fn kernel_set(
             )
         }
         KernelSetKind::WPlanes => {
-            let contract = problem
-                .science()
-                .measurement_equation()
-                .w_projection()
-                .expect("the kind names a W contract");
+            let contract = w_contract.expect("the kind names a W contract");
             let count = match (contract.planes(), contract.statistics()) {
                 (Some(planes), _) => WPlaneCount::Fixed(planes.get() as u32),
                 (None, Some(statistics)) => WPlaneCount::Auto {
@@ -496,7 +543,14 @@ fn kernel_set(
             let frequency_hz = reference_frequency_hz(problem)?;
             let rest = problem.geometry().spectral().output_frame() == FrequencyFrame::Rest;
             let rest_resampler = rest
-                .then(|| resampler(problem, basis(problem)?))
+                .then(|| {
+                    resampler(
+                        problem,
+                        &problem.geometry().domains()[0],
+                        basis(problem)?,
+                        1.0,
+                    )
+                })
                 .transpose()?;
             let windows = mosaic_windows(problem, keys, rest_resampler.as_ref())?;
             let rules = if mosaic_conjugate_beams(problem) {
@@ -684,7 +738,12 @@ pub(crate) fn image_extent(domain: &CompiledImageDomain) -> Result<ImageExtent, 
 
 /// CASA `FTMachine` channel mapping for a channel-local basis; every native
 /// channel on plane 0 otherwise.
-fn resampler(problem: &CompiledProblem, basis: Basis) -> Result<SpectralResampler, ImagingError> {
+fn resampler(
+    problem: &CompiledProblem,
+    domain: &CompiledImageDomain,
+    basis: Basis,
+    frequency_scale: f64,
+) -> Result<SpectralResampler, ImagingError> {
     let Basis::ChannelLocal { planes } = basis else {
         return Ok(SpectralResampler::direct(basis)?);
     };
@@ -700,7 +759,7 @@ fn resampler(problem: &CompiledProblem, basis: Basis) -> Result<SpectralResample
             });
         }
     };
-    let spectral = problem.geometry().spectral();
+    let spectral = problem.geometry().domain_spectral(domain);
     let mut axis = match spectral.wcs() {
         SpectralWcs::Tabular {
             channel_centres_hz,
@@ -710,16 +769,26 @@ fn resampler(problem: &CompiledProblem, basis: Basis) -> Result<SpectralResample
                 [_, second, ..] => *second - channel_centres_hz[0],
                 _ => channel_boundaries_hz[1] - channel_boundaries_hz[0],
             };
-            SpectralAxis::tabular(channel_centres_hz, step)?
+            if frequency_scale == 1.0 {
+                SpectralAxis::tabular(channel_centres_hz, step)?
+            } else {
+                let scaled = channel_centres_hz
+                    .iter()
+                    .map(|hz| hz * frequency_scale)
+                    .collect::<Vec<_>>();
+                SpectralAxis::tabular(&scaled, step * frequency_scale)?
+            }
         }
         SpectralWcs::Linear { .. } => {
             let [reference_pixel, reference_hz, increment_hz] =
                 spectral.linear_grid().expect("a linear spectral grid");
-            SpectralAxis::new(
-                reference_hz - reference_pixel * increment_hz,
-                increment_hz,
-                planes,
-            )?
+            let first = reference_hz - reference_pixel * increment_hz;
+            let (first, step) = if frequency_scale == 1.0 {
+                (first, increment_hz)
+            } else {
+                (first * frequency_scale, increment_hz * frequency_scale)
+            };
+            SpectralAxis::new(first, step, planes)?
         }
     };
     if let Some([to_lsrk, to_reporting]) = spectral.reporting_conversions()
@@ -796,11 +865,13 @@ pub(crate) fn density_shape(
     let cells = problem.weighting().density_cells();
     let ([width, height], increment_rad, box_half_width) =
         density_cells(cells, rule, [width, height], increment);
-    // The grid is charged by its bytes ([`DensityGridShape::bytes`]): every
-    // field's planes, each numbered in `u32`.
-    fields
-        .as_ref()
-        .map_or(Some(planes), |fields| planes.checked_mul(fields.count()))
+    // The grid is charged by its bytes ([`DensityGridShape::bytes`]): for a
+    // per-field cube density (#1085) only one field's cube is held at once.
+    let grid_planes = match (&fields, rule) {
+        (Some(fields), DensityCellRule::Standard) => planes.checked_mul(fields.count()),
+        _ => Some(planes),
+    };
+    grid_planes
         .filter(|planes| u32::try_from(*planes).is_ok())
         .and_then(|planes| {
             width

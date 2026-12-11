@@ -13,8 +13,8 @@
 mod aw_plan_tests;
 mod awp2;
 mod continuation;
-mod direction;
-mod domains;
+pub(crate) mod direction;
+pub(crate) mod domains;
 mod envelope;
 mod error;
 mod frequency_bands;
@@ -45,6 +45,8 @@ mod time_selection;
 mod virtual_selection;
 mod vptable;
 
+pub(crate) use direction::ImageSpectralCoordinate;
+pub(crate) use domains::{DomainMask, PreparedImageDomain};
 pub(crate) use mvc::{CompiledTaylorView, MvcSavedPsf, MvcStart, TaylorView};
 pub(crate) use opening::OpenedStore;
 pub(crate) use start_model::StartModel;
@@ -80,7 +82,6 @@ use crate::{
     NativeAwCachePolicy, RunContext, SaveModel, SpecMode, Weighting,
 };
 use direction::Centre;
-use domains::PreparedImageDomain;
 pub use error::{OutlierProblem, PrepareError};
 pub(crate) use partitions::{PartitionSelectionError, resolve_partitions};
 use selection::WindowChannels;
@@ -262,12 +263,16 @@ pub(crate) fn prepare_with_input(
         .fields
         .get(stores[0].survey.earliest_field_id)
         .map_or("", |field| field.name.as_str());
-    let mut domains = domains::prepare_domains(
+    let projection = projection_inputs(surveyed);
+    let mut domains = prepare_run_domains(
         request,
         &centre,
-        (&spectral.image, spectral.output_channels),
+        &spectral,
+        (&stores, reference),
+        &frame,
+        moving_rest_frame.is_some(),
         (&observation_info, object_name),
-        domains::MaskPreparation::ForRun,
+        projection,
     )?;
     let mut deployment = deployment(
         request,
@@ -375,15 +380,7 @@ pub(crate) fn prepare_with_input(
         outlier_models: continuation.outlier_models,
         outlier_psfs: continuation.outlier_psfs,
         existing: continuation.existing,
-        minor_cycle_image_response: match &request.gridder {
-            Gridder::Mosaic { .. } | Gridder::Awproject(_) | Gridder::Awp2 { .. } => {
-                Some(MinorCycleImageResponse::new(
-                    specification::normalization(request),
-                    specification::primary_beam_validity(request)?,
-                )?)
-            }
-            Gridder::Standard { .. } | Gridder::Wproject { .. } => None,
-        },
+        minor_cycle_image_response: minor_cycle_image_response(request)?,
         snapshot,
         observation: OpenedObservation {
             stores,
@@ -396,6 +393,20 @@ pub(crate) fn prepare_with_input(
         virtual_model,
         deployment,
         survey: survey_charge,
+    })
+}
+
+fn minor_cycle_image_response(
+    request: &ImagingRequest,
+) -> Result<Option<MinorCycleImageResponse>, PrepareError> {
+    Ok(match &request.gridder {
+        Gridder::Mosaic { .. } | Gridder::Awproject(_) | Gridder::Awp2 { .. } => {
+            Some(MinorCycleImageResponse::new(
+                specification::normalization(request),
+                specification::primary_beam_validity(request)?,
+            )?)
+        }
+        Gridder::Standard { .. } | Gridder::Wproject { .. } => None,
     })
 }
 
@@ -483,10 +494,12 @@ fn survey_observation(
         row_selection,
         image_row_epoch: request.specmode == SpecMode::Cube
             && request.outframe == FrequencyRef::TOPO,
-        w_range: matches!(
-            request.gridder,
-            Gridder::Wproject { .. } | Gridder::Awproject(_)
-        ) || matches!(request.gridder, Gridder::Awp2 { wprojplanes: Some(count), .. } if count.get() > 1),
+        w_range: request.outlierfile.is_some()
+            || matches!(
+                request.gridder,
+                Gridder::Wproject { .. } | Gridder::Awproject(_)
+            )
+            || matches!(request.gridder, Gridder::Awp2 { wprojplanes: Some(count), .. } if count.get() > 1),
         track_pb_antennas: request.vis.len() == 1
             && request.specmode == SpecMode::Mfs
             && matches!(request.gridder, Gridder::Standard { .. })
@@ -609,6 +622,25 @@ fn continuum_selection(
     ))
 }
 
+/// Frequency range and W range across every selected MeasurementSet for
+/// domain and equation W/AW projection contracts.
+fn projection_inputs(surveyed: &Surveyed<'_>) -> ([f64; 2], survey::WRange) {
+    let frequency_range = projection_frequency_range(surveyed.stores.iter().flat_map(|store| {
+        store
+            .survey
+            .spectral_windows
+            .iter()
+            .flat_map(|window| window.frequencies_hz.iter().copied())
+    }));
+    let w = surveyed
+        .stores
+        .iter()
+        .map(|store| store.survey.w)
+        .reduce(survey::WRange::union)
+        .expect("a request images at least one MeasurementSet");
+    (frequency_range, w)
+}
+
 /// The specification's inputs beyond the request: the instrument, the
 /// W and AW projections over the observed W range of every store, the
 /// cube's density padding and the continuum transform.
@@ -619,21 +651,7 @@ fn specification_inputs(
     primary_beam: bool,
     continuum_transform: Option<SequentialContinuumTransform>,
 ) -> Result<SpecificationInputs, PrepareError> {
-    let frequency_range = || {
-        projection_frequency_range(surveyed.stores.iter().flat_map(|store| {
-            store
-                .survey
-                .spectral_windows
-                .iter()
-                .flat_map(|window| window.frequencies_hz.iter().copied())
-        }))
-    };
-    let w = surveyed
-        .stores
-        .iter()
-        .map(|store| store.survey.w)
-        .reduce(survey::WRange::union)
-        .expect("a request images at least one MeasurementSet");
+    let (frequency_range, w) = projection_inputs(surveyed);
     let density_fields = match request.gridder {
         Gridder::Mosaic {
             mosweight: true, ..
@@ -651,13 +669,13 @@ fn specification_inputs(
         w_projection: match &request.gridder {
             Gridder::Wproject { wprojplanes, .. } => Some(specification::w_projection(
                 *wprojplanes,
-                frequency_range(),
+                frequency_range,
                 w,
             )?),
             _ => None,
         },
         aw_projection: match &request.gridder {
-            Gridder::Awproject(aw) => Some(specification::aw_projection(aw, frequency_range(), w)?),
+            Gridder::Awproject(aw) => Some(specification::aw_projection(aw, frequency_range, w)?),
             _ => None,
         },
         mosaic_conjugate_beams: matches!(
@@ -749,16 +767,90 @@ fn snapshot_input(
         )?;
         let selection =
             selection::observation_selection(store.survey, channels, &beam_factors, bands)?;
-        sources.push(ObservationSourceInput::new(
-            ObservationSourceProvenance::new(store.selection.vis.display().to_string()),
-            selection,
-            SelectedColumns::new(visibility, FlagPolicy::FlagOrFlagRow, weights),
-            store.columns.corrected_data_present,
-        ));
+        let create_corrected =
+            request.save_continuum_residual && matches!(&store.opened.value, OpenedStore::V2(_));
+        sources.push(
+            ObservationSourceInput::new(
+                ObservationSourceProvenance::new(store.selection.vis.display().to_string()),
+                selection,
+                SelectedColumns::new(visibility, FlagPolicy::FlagOrFlagRow, weights),
+                store.columns.corrected_data_present,
+            )
+            .with_corrected_data_creation(create_corrected),
+        );
         opened.push(store.opened);
         charge.join(store.survey_charge);
     }
     Ok((ObservationSnapshotInput::new(sources), opened, charge))
+}
+
+/// Prepare domains and re-evaluate cube spectral coordinates and LSRK
+/// conversion anchors at each outlier's own `phasecenter` when it differs from
+/// the main field's (`SynthesisUtilMethods::buildCoordinateSystem` and
+/// `FTMachine::initMaps`).
+#[allow(clippy::too_many_arguments)]
+fn prepare_run_domains(
+    request: &ImagingRequest,
+    centre: &Centre,
+    spectral: &PreparedSpectralAxis<'_>,
+    (stores, reference): (&[stores::SurveyedStore], usize),
+    frame: &FrameContext<'_>,
+    has_moving_rest_frame: bool,
+    (observation_info, object_name): (&casa_coordinates::ObsInfo, &str),
+    projection: ([f64; 2], survey::WRange),
+) -> Result<Vec<PreparedImageDomain>, PrepareError> {
+    let mut domains = domains::prepare_domains(
+        request,
+        centre,
+        (
+            &spectral.image,
+            spectral.output_channels,
+            spectral.reference_frequency_hz,
+        ),
+        (observation_info, object_name),
+        projection,
+        domains::MaskPreparation::ForRun,
+    )?;
+    if request.specmode != SpecMode::Cube || has_moving_rest_frame || domains.len() < 2 {
+        return Ok(domains);
+    }
+    let main_direction = domains[0].direction.reference_direction();
+    for domain in domains.iter_mut().skip(1) {
+        let ref_dir = domain.direction.reference_direction();
+        if ref_dir == main_direction {
+            continue;
+        }
+        let outlier_frame = FrameContext {
+            anchor_time_mjd_seconds: frame.anchor_time_mjd_seconds,
+            field_id: frame.field_id,
+            phase: casa_core::measures::direction::MDirection::from_angles(
+                ref_dir.longitude_rad(),
+                ref_dir.latitude_rad(),
+                ref_dir.frame().direction_ref(),
+            ),
+            direction: domain.direction,
+            engine: frame.engine,
+        };
+        let outlier_spectral = spectral::prepare_axis(
+            request,
+            (stores, reference),
+            None,
+            &outlier_frame,
+            None,
+            None,
+        )?;
+        if outlier_spectral.output_channels == spectral.output_channels {
+            domain.coordinates = direction::image_coordinates(
+                domain.direction,
+                domain.image_size,
+                &request.stokes,
+                &outlier_spectral.image,
+                observation_info,
+            );
+            domain.spectral = Some(outlier_spectral.coordinate());
+        }
+    }
+    Ok(domains)
 }
 
 /// The image geometry: the domains, the centre laws and the spectral axis.
@@ -947,6 +1039,41 @@ struct AwPlan {
 /// The cell cache's bound for `cf_resident_mb = auto` before the run raises
 /// it into the memory its workers leave (#449).
 const AUTOMATIC_CELL_CACHE_FLOOR: usize = 256 << 20;
+
+#[cfg(test)]
+static AUTOMATIC_CELL_CACHE_FLOOR_OVERRIDE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn automatic_cell_cache_floor() -> usize {
+    #[cfg(test)]
+    {
+        let overridden =
+            AUTOMATIC_CELL_CACHE_FLOOR_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+        if overridden != 0 {
+            return overridden;
+        }
+    }
+    AUTOMATIC_CELL_CACHE_FLOOR
+}
+
+/// RAII test guard lowering `cf_resident_mb = auto`'s starting floor (#807).
+#[cfg(test)]
+pub(crate) struct AutomaticCellCacheFloorGuard(usize);
+
+#[cfg(test)]
+impl Drop for AutomaticCellCacheFloorGuard {
+    fn drop(&mut self) {
+        AUTOMATIC_CELL_CACHE_FLOOR_OVERRIDE.store(self.0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn override_automatic_cell_cache_floor(bytes: usize) -> AutomaticCellCacheFloorGuard {
+    assert!(bytes > 0, "automatic cell cache floor must be positive");
+    let previous =
+        AUTOMATIC_CELL_CACHE_FLOOR_OVERRIDE.swap(bytes, std::sync::atomic::Ordering::Relaxed);
+    AutomaticCellCacheFloorGuard(previous)
+}
 
 impl Deployment {
     /// Create every domain's output directory, settle the spill directory
@@ -1233,7 +1360,7 @@ fn aw_plan(
             Some(megabytes) => megabytes
                 .checked_mul(1 << 20)
                 .ok_or(PrepareError::CfResidentSize { megabytes })?,
-            None => AUTOMATIC_CELL_CACHE_FLOOR,
+            None => automatic_cell_cache_floor(),
         },
         automatic: aw.cf_resident_mb.is_none(),
     })

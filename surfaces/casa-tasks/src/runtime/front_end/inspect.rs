@@ -8,7 +8,8 @@ use casa_contracts::{
 };
 
 use crate::runtime::{
-    ParameterSession, ParameterSessionError, ProfileError, parse_profile, resolve_profile,
+    Diagnostic, DiagnosticCode, ParameterSession, ParameterSessionError, ProfileError,
+    parse_profile, resolve_profile,
 };
 
 /// Every resolved value with its origin, in the surface's order, and the
@@ -186,23 +187,48 @@ pub fn validate_profile_text(
 /// A profile error as its located, suggestion-bearing lines.
 pub fn format_profile_error(error: ProfileError) -> String {
     match error {
-        ProfileError::Diagnostics(diagnostics) => diagnostics
-            .into_iter()
-            .map(|diagnostic| {
-                let location = diagnostic.location.map_or_else(String::new, |location| {
-                    format!("{}:{}: ", location.line, location.column)
-                });
-                let suggestions = if diagnostic.suggestions.is_empty() {
-                    String::new()
-                } else {
-                    format!("; did you mean {}?", diagnostic.suggestions.join(" or "))
-                };
-                format!("{location}{}{suggestions}", diagnostic.message)
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+        ProfileError::Diagnostics(diagnostics) => format_profile_diagnostics(diagnostics),
         other => other.to_string(),
     }
+}
+
+fn format_profile_diagnostics(diagnostics: Vec<Diagnostic>) -> String {
+    if diagnostics.len() > 1
+        && let Some(messages) = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                if diagnostic.code != DiagnosticCode::InvalidType
+                    || diagnostic.location.is_some()
+                    || !diagnostic.suggestions.is_empty()
+                {
+                    return None;
+                }
+                Some((
+                    diagnostic.parameter.as_deref()?,
+                    diagnostic.message.as_str(),
+                ))
+            })
+            .collect::<Option<Vec<_>>>()
+        && let Some(combined) =
+            crate::runtime::casa_type_diagnostics::combine_type_refusals(messages)
+    {
+        return combined;
+    }
+    diagnostics
+        .into_iter()
+        .map(|diagnostic| {
+            let location = diagnostic.location.map_or_else(String::new, |location| {
+                format!("{}:{}: ", location.line, location.column)
+            });
+            let suggestions = if diagnostic.suggestions.is_empty() {
+                String::new()
+            } else {
+                format!("; did you mean {}?", diagnostic.suggestions.join(" or "))
+            };
+            format!("{location}{}{suggestions}", diagnostic.message)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A session error, with a profile error's located lines.

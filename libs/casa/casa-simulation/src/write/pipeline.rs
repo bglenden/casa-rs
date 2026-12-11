@@ -357,7 +357,7 @@ impl Rows<'_> {
                         .value,
                     (&self.rows, pending.runs),
                     (first_row, data),
-                    (self.samples, &scales),
+                    (0, self.samples, &scales),
                     &noised,
                 )
                 .into_iter()
@@ -466,7 +466,7 @@ pub(super) fn noise_jobs<'a>(
     receptors: &'a [Vec<[usize; 2]>],
     (rows, runs): (&'a [RowGeometry], &[(usize, usize, usize)]),
     (first_row, data): (u64, &'a mut [Complex32]),
-    (samples, scales): (usize, &'a BatchScales),
+    (first_channel, samples, scales): (usize, usize, &'a BatchScales),
     noised: &dyn Fn(usize) -> bool,
 ) -> Vec<NoiseJob<'a>> {
     let batch_rows: usize = runs.iter().map(|&(_, _, count)| count).sum();
@@ -514,6 +514,7 @@ pub(super) fn noise_jobs<'a>(
             jobs.push(NoiseJob {
                 scan,
                 first_row: context.row_offset + first_row + start as u64,
+                first_channel,
                 cells,
                 rows: &rows[start..],
                 noise,
@@ -603,6 +604,8 @@ pub(super) struct NoiseJob<'a> {
     scan: usize,
     /// The MAIN row of the first cell.
     first_row: u64,
+    /// The first channel index stored in `cells`.
+    first_channel: usize,
     cells: &'a mut [Complex32],
     /// The geometry of the rows, from the first.
     rows: &'a [RowGeometry],
@@ -646,10 +649,11 @@ impl NoiseJob<'_> {
         {
             for term in jones {
                 for (cell, row) in self.cells.chunks_exact_mut(samples).zip(self.rows) {
-                    term.apply(
+                    term.apply_channels(
                         (corruption.window, row.time_s, corruption.scan),
                         (row.antenna1, row.antenna2),
                         (corruption.receptors, self.scales),
+                        self.first_channel,
                         cell,
                     );
                 }
@@ -695,26 +699,40 @@ impl NoiseJob<'_> {
                 if let Some(fixed) = fixed {
                     if let Some(scale) = &scale {
                         let sigma = scale.fixed_sigma(&row.noise(self.antennas), &mut scratch);
-                        fixed.add_scaled_to_cell(
+                        fixed.add_scaled_to_cell_channels(
                             query,
                             antennas,
                             self.receptors,
+                            self.first_channel,
                             output,
                             |channel| sigma.at(channel),
                         );
                     } else {
-                        fixed.add_to_cell(query, antennas, self.receptors, output);
+                        fixed.add_to_cell_channels(
+                            query,
+                            antennas,
+                            self.receptors,
+                            self.first_channel,
+                            output,
+                        );
                     }
                 } else {
-                    drawn.as_ref().expect("drawn noise").add_to_row(
+                    drawn.as_ref().expect("drawn noise").add_to_row_channels(
                         (self.first_row + offset as u64, &row.noise(self.antennas)),
                         (row.antenna1 == row.antenna2, correlations),
+                        self.first_channel,
                         output,
                         &mut scratch,
                     );
                 }
                 for baseline in &application.baseline {
-                    baseline.multiply_cell(query, antennas, self.receptors, output);
+                    baseline.multiply_cell_channels(
+                        query,
+                        antennas,
+                        self.receptors,
+                        self.first_channel,
+                        output,
+                    );
                 }
                 if corrected {
                     for (value, noise) in cell.iter_mut().zip(additive.iter()) {

@@ -248,6 +248,7 @@ mod tests {
 
         let ctx = VirtualContext {
             col_descs: &[desc],
+            table_keywords: None,
             rows: &rows.clone(),
             table_path: Path::new("/tmp/test"),
             nrrow: 2,
@@ -276,6 +277,7 @@ mod tests {
 
         let ctx = VirtualContext {
             col_descs: &[desc],
+            table_keywords: None,
             rows: &rows.clone(),
             table_path: Path::new("/tmp/test"),
             nrrow: 2,
@@ -315,6 +317,7 @@ mod tests {
 
         let ctx = VirtualContext {
             col_descs: &[desc],
+            table_keywords: None,
             rows: &rows.clone(),
             table_path: Path::new("/tmp/test"),
             nrrow: 1,
@@ -332,6 +335,7 @@ mod tests {
         let mut rows = vec![RecordValue::default()];
         let ctx = VirtualContext {
             col_descs: &[desc],
+            table_keywords: None,
             rows: &rows.clone(),
             table_path: Path::new("/tmp/test"),
             nrrow: 1,
@@ -353,6 +357,7 @@ mod tests {
         let parse_desc = make_col_desc("bad_parse", "flux +");
         let parse_ctx = VirtualContext {
             col_descs: &[parse_desc],
+            table_keywords: None,
             rows: &rows.clone(),
             table_path: Path::new("/tmp/test"),
             nrrow: 1,
@@ -366,6 +371,7 @@ mod tests {
         let eval_desc = make_col_desc("bad_eval", "missing_col + 1");
         let eval_ctx = VirtualContext {
             col_descs: &[eval_desc],
+            table_keywords: None,
             rows: &rows.clone(),
             table_path: Path::new("/tmp/test"),
             nrrow: 1,
@@ -417,6 +423,7 @@ mod tests {
         )])];
         let ctx = VirtualContext {
             col_descs: &[desc],
+            table_keywords: None,
             rows: &rows.clone(),
             table_path: Path::new("/tmp/test"),
             nrrow: 1,

@@ -5,6 +5,56 @@
 
 use super::*;
 
+#[test]
+fn numeric_phase_centre_uses_an_unselected_field_direction() {
+    let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
+    let root = tempfile::tempdir().expect("test root");
+    let path = thirty_two_channel_multi_row_measurement_set(root.path());
+    let numeric_path = root.path().join("numeric");
+    let literal_path = root.path().join("literal");
+    let numeric = execute(&request(
+        &path,
+        &numeric_path,
+        json!({ "niter": 0, "field": "1", "phasecenter": 0 }),
+    ))
+    .expect("the phase centre may be outside the visibility selection");
+    let literal = execute(&request(
+        &path,
+        &literal_path,
+        json!({ "niter": 0, "field": "1", "phasecenter": "J2000 1rad 0.5rad" }),
+    ))
+    .expect("the same fixed sky direction");
+    let samples = |outcome: &ImagingOutcome| {
+        outcome.problem.observation().sources()[0]
+            .selection()
+            .samples()
+    };
+    assert!(samples(&literal) > 0);
+    assert_eq!(samples(&numeric), samples(&literal));
+    for suffix in [".psf", ".residual", ".sumwt"] {
+        assert_eq!(
+            product_plane(&numeric_path, suffix),
+            product_plane(&literal_path, suffix),
+            "{suffix}"
+        );
+    }
+
+    let error = execute(&request(
+        &path,
+        &root.path().join("bad-field"),
+        json!({ "niter": 0, "field": "1", "phasecenter": 2 }),
+    ))
+    .err()
+    .expect("a nonexistent FIELD row is refused");
+    assert!(matches!(
+        error,
+        ApplicationDispatchError::Preparation(PrepareError::PhaseCentreField {
+            field: 2,
+            field_count: 2,
+        })
+    ));
+}
+
 /// A λ or intent selection that leaves data descriptions without a row
 /// drops them with their spectral windows, and images exactly what an
 /// explicit selection of the remaining windows images. Spectral windows

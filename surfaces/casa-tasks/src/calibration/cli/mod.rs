@@ -561,6 +561,16 @@ pub(crate) fn refuse_msv4(parameter: &'static str, what: &'static str) -> TaskFa
         .at(parameter)
 }
 
+pub(crate) fn ssl_cert_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("SSL_CERT_FILE")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+pub(crate) fn jyperk_url() -> Option<String> {
+    std::env::var("JYPERKDB_URL").ok()
+}
+
 #[cfg(test)]
 mod casa_tests;
 #[cfg(test)]

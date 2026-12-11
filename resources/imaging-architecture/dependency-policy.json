@@ -289,6 +289,7 @@
     "libs/imaging/casa-imaging-singledish/src",
     "libs/imaging/casa-imaging-metal/src",
     "libs/imaging/casa-imaging/src",
+    "libs/casa/casa-calibration/src",
     "libs/casa/casa-simulation/src",
     "libs/casacore/casa-fft/src",
     "libs/casacore/casa-ms/src",
@@ -325,6 +326,7 @@
     "libs/imaging/casa-imaging-singledish/src",
     "libs/imaging/casa-imaging-metal/src",
     "libs/imaging/casa-imaging/src",
+    "libs/casa/casa-calibration/src",
     "libs/casa/casa-simulation/src",
     "libs/casacore/casa-fft/src",
     "libs/casacore/casa-ms/src",
@@ -395,6 +397,7 @@
  ],
  "test_target_exceptions": [
   "libs/casa/casa-atmosphere/tests/allocation.rs",
+  "libs/casa/casa-components/tests/read_memory.rs",
   "libs/casa/casa-mstransform/tests/creation_plan_msv4_memory.rs",
   "libs/casa/casa-mstransform/tests/msv4_opening_memory.rs",
   "libs/casa/casa-simulation/tests/session_memory.rs",

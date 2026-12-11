@@ -114,6 +114,58 @@ impl<'a> ChannelAverages<'a> {
     }
 }
 
+#[inline]
+fn scale_corr_noise(
+    (observed, corrected, model, floating): (bool, bool, bool, bool),
+    (width, root_width): (f64, f64),
+    weight: &mut f32,
+    sigma: &mut f32,
+) {
+    if observed || floating {
+        *sigma = (f64::from(*sigma) / root_width) as f32;
+        if !corrected {
+            *weight = if *sigma > 0.0 {
+                (1.0 / f64::from(*sigma).powi(2)) as f32
+            } else {
+                f32::EPSILON
+            };
+        }
+    }
+    if corrected || model {
+        *weight = (f64::from(*weight) * width) as f32;
+        if !observed {
+            *sigma = if *weight > 0.0 {
+                1.0 / weight.sqrt()
+            } else {
+                f32::MAX
+            };
+        }
+    }
+}
+
+/// Scale flat `[row][corr]` correlation weights and sigmas by the width of the first bin.
+pub(super) fn scale_channel_noise_slices(
+    columns: &VisibilityColumns,
+    width: usize,
+    weight: &mut [f32],
+    sigma: &mut [f32],
+) {
+    use OptionalMainColumn::{CorrectedData, Data, FloatData, ModelData};
+
+    let contains = |name| columns.copies().iter().any(|column| column.source == name);
+    let flags = (
+        contains(Data),
+        contains(CorrectedData),
+        contains(ModelData),
+        contains(FloatData),
+    );
+    let width = width as f64;
+    let scales = (width, width.sqrt());
+    for (weight, sigma) in weight.iter_mut().zip(sigma.iter_mut()) {
+        scale_corr_noise(flags, scales, weight, sigma);
+    }
+}
+
 /// Scale each correlation by the width of the first bin. A shorter final
 /// bin changes spectral weights but has no separate row WEIGHT or SIGMA.
 pub(super) fn scale_channel_noise(
@@ -125,40 +177,48 @@ pub(super) fn scale_channel_noise(
     use OptionalMainColumn::{CorrectedData, Data, FloatData, ModelData};
 
     let contains = |name| columns.copies().iter().any(|column| column.source == name);
-    let observed = contains(Data);
-    let corrected = contains(CorrectedData);
-    let model = contains(ModelData);
-    let floating = contains(FloatData);
+    let flags = (
+        contains(Data),
+        contains(CorrectedData),
+        contains(ModelData),
+        contains(FloatData),
+    );
     let (ArrayValue::Float32(weight), ArrayValue::Float32(sigma)) = (weight, sigma) else {
         return Err(TableError::Schema(
             "WEIGHT and SIGMA must hold Float32".into(),
         ));
     };
     let width = width as f64;
-    let root_width = width.sqrt();
+    let scales = (width, width.sqrt());
     for (weight, sigma) in weight.iter_mut().zip(sigma) {
-        if observed || floating {
-            *sigma = (f64::from(*sigma) / root_width) as f32;
-            if !corrected {
-                *weight = if *sigma > 0.0 {
-                    (1.0 / f64::from(*sigma).powi(2)) as f32
-                } else {
-                    f32::EPSILON
-                };
-            }
-        }
-        if corrected || model {
-            *weight = (f64::from(*weight) * width) as f32;
-            if !observed {
-                *sigma = if *weight > 0.0 {
-                    1.0 / weight.sqrt()
-                } else {
-                    f32::MAX
-                };
-            }
-        }
+        scale_corr_noise(flags, scales, weight, sigma);
     }
     Ok(())
+}
+
+/// Align flat `[row][corr]` WEIGHT and SIGMA using split's convention.
+pub(super) fn align_row_noise_slices(
+    columns: &VisibilityColumns,
+    weight: &mut [f32],
+    sigma: &mut [f32],
+) {
+    if columns.corrected_becomes_data() {
+        for (sigma, &weight) in sigma.iter_mut().zip(weight.iter()) {
+            *sigma = if weight > 0.0 {
+                (1.0 / f64::from(weight).sqrt()) as f32
+            } else {
+                f32::MAX
+            };
+        }
+    } else {
+        for (weight, &sigma) in weight.iter_mut().zip(sigma.iter()) {
+            *weight = if sigma > 0.0 {
+                (1.0 / f64::from(sigma).powi(2)) as f32
+            } else {
+                f32::EPSILON
+            };
+        }
+    }
 }
 
 /// Split persists weights from sigma, except when CORRECTED_DATA is written as DATA.
@@ -172,6 +232,12 @@ pub(super) fn align_row_noise(
             "WEIGHT and SIGMA must hold Float32".into(),
         ));
     };
+    if let (Some(w), Some(s)) = (weight.as_slice_mut(), sigma.as_slice_mut())
+        && w.len() == s.len()
+    {
+        align_row_noise_slices(columns, w, s);
+        return Ok(());
+    }
     if columns.corrected_becomes_data() {
         for (sigma, &weight) in sigma.iter_mut().zip(weight.iter()) {
             *sigma = if weight > 0.0 {

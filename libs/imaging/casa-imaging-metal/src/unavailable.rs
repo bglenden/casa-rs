@@ -9,6 +9,29 @@ use casa_imaging_operator::{
     GridBackend, OperatorError, SampleBlock, Work,
 };
 
+/// Shared Metal device buffers and lookup tables for one kernel set; this
+/// host has no Metal, so [`DeviceKernels::new`] always fails with
+/// [`DeviceFailure::Unavailable`].
+#[derive(Clone)]
+pub struct DeviceKernels<'cf> {
+    never: Infallible,
+    kernels: PhantomData<&'cf ()>,
+}
+
+impl<'cf> DeviceKernels<'cf> {
+    /// Always [`DeviceFailure::Unavailable`] on this host.
+    pub fn new(_kernels: &'cf dyn ConvolutionFunctionSet) -> Result<Self, OperatorError> {
+        Err(OperatorError::Device(DeviceFailure::Unavailable))
+    }
+
+    /// Unreachable: no kernel store exists on this host.
+    #[must_use]
+    pub fn bytes_held(&self) -> u64 {
+        let _ = self.kernels;
+        match self.never {}
+    }
+}
+
 /// The Metal gridding backend; this host has no Metal, so
 /// [`MetalBackend::new`] always fails with [`DeviceFailure::Unavailable`].
 pub struct MetalBackend<'cf> {
@@ -20,6 +43,14 @@ impl<'cf> MetalBackend<'cf> {
     /// Always [`DeviceFailure::Unavailable`] on this host.
     pub fn new(
         _kernels: &'cf dyn ConvolutionFunctionSet,
+        _stage_timing: bool,
+    ) -> Result<Self, OperatorError> {
+        Err(OperatorError::Device(DeviceFailure::Unavailable))
+    }
+
+    /// Always [`DeviceFailure::Unavailable`] on this host.
+    pub fn with_kernels(
+        _kernels: &DeviceKernels<'cf>,
         _stage_timing: bool,
     ) -> Result<Self, OperatorError> {
         Err(OperatorError::Device(DeviceFailure::Unavailable))

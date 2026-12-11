@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Shapes come from storage headers, with row order and undefinedness intact.
-use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, Value};
+use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
 use casa_tables::{
-    ColumnBinding, ColumnOptions, ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema,
+    ColumnBinding, ColumnOptions, ColumnSchema, DataManagerKind, Table, TableError, TableOptions,
+    TableSchema,
 };
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use std::path::Path;
@@ -110,12 +111,276 @@ fn metadata_shapes_preserve_rows_duplicates_and_undefined_cells() {
         assert!(column.array_shapes_uncached(&[4]).is_err());
         for (row, shape) in shapes.iter().enumerate() {
             assert_eq!(
+                column.array_cell_has_content_uncached(row).unwrap(),
+                shape.is_some(),
+                "{manager:?} row {row}"
+            );
+            assert_eq!(
                 reopened.array_shape(row, "DATA").unwrap(),
                 *shape,
                 "{manager:?} row {row}"
             );
         }
     }
+}
+
+#[test]
+fn array_content_uses_resident_and_pending_shapes() {
+    let in_memory = table(&[None, Some(vec![0, 2]), Some(vec![2, 3])], false);
+    let column = in_memory.column_accessor("DATA").unwrap();
+    assert!(!column.array_cell_has_content_uncached(0).unwrap());
+    assert!(!column.array_cell_has_content_uncached(1).unwrap());
+    assert!(column.array_cell_has_content_uncached(2).unwrap());
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("edited-shapes");
+    save(&in_memory, &path, DataManagerKind::StandardStMan);
+    let mut reopened = Table::open(TableOptions::new(&path)).unwrap();
+    reopened
+        .row_accessor_mut()
+        .set_cell(
+            2,
+            "DATA",
+            Value::Array(ArrayValue::Float32(ArrayD::zeros(IxDyn(&[2, 0])))),
+        )
+        .unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    for row in 0..3 {
+        assert!(!column.array_cell_has_content_uncached(row).unwrap());
+    }
+}
+
+#[test]
+fn array_content_uses_the_backing_shape_for_scaled_float_columns() {
+    for compressed in [false, true] {
+        let virtual_type = if compressed {
+            PrimitiveType::Float32
+        } else {
+            PrimitiveType::Float64
+        };
+        let schema = TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", virtual_type, Some(2)),
+            ColumnSchema::array_variable("STORED", PrimitiveType::Int16, Some(2)),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        if compressed {
+            table
+                .bind_compress_float_column("DATA", "STORED", 1.0, 0.0)
+                .unwrap();
+        } else {
+            table
+                .bind_scaled_array_column("DATA", "STORED", 1.0, 0.0)
+                .unwrap();
+        }
+        for shape in [[2, 0], [2, 3]] {
+            let stored = Value::Array(ArrayValue::Int16(ArrayD::from_elem(IxDyn(&shape), 1)));
+            table
+                .add_row(RecordValue::new(vec![RecordField::new("STORED", stored)]))
+                .unwrap();
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mapped-shapes");
+        table
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let column = reopened.column_accessor("DATA").unwrap();
+        assert!(!column.array_cell_has_content_uncached(0).unwrap());
+        assert!(column.array_cell_has_content_uncached(1).unwrap());
+    }
+}
+
+#[test]
+fn array_content_uses_the_shape_at_the_forwarded_table() {
+    let directory = tempfile::tempdir().unwrap();
+    let origin = directory.path().join("stored");
+    let forward = directory.path().join("forward");
+    let manager = DataManagerKind::StandardStMan;
+    save(
+        &table(&[Some(vec![2, 0]), Some(vec![2, 7])], false),
+        &origin,
+        manager,
+    );
+    let mut forwarded = table(&[None, None], false);
+    forwarded.bind_forward_column("DATA", &origin).unwrap();
+    forwarded
+        .save(TableOptions::new(&forward).with_data_manager(manager))
+        .unwrap();
+    let reopened = Table::open(TableOptions::new(&forward)).unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    assert!(!column.array_cell_has_content_uncached(0).unwrap());
+    assert!(column.array_cell_has_content_uncached(1).unwrap());
+}
+
+#[test]
+fn indexed_forward_shapes_follow_selected_rows_without_reading_tiles() {
+    let directory = tempfile::tempdir().unwrap();
+    let origin = directory.path().join("tiled");
+    save(
+        &table(&[Some(vec![2, 3]), None, Some(vec![1, 4096])], false),
+        &origin,
+        DataManagerKind::TiledShapeStMan,
+    );
+    let projection = directory.path().join("projected");
+    Table::open(TableOptions::new(&origin))
+        .unwrap()
+        .select_rows(&[2, 1, 0])
+        .unwrap()
+        .save(TableOptions::new(&projection))
+        .unwrap();
+    let first_hop = directory.path().join("first_hop");
+    let second_hop = directory.path().join("second_hop");
+    for (path, backing) in [(&first_hop, &origin), (&second_hop, &first_hop)] {
+        let mut forwarded = table(&[None, None, None], false);
+        forwarded.bind_forward_column("DATA", backing).unwrap();
+        forwarded
+            .save(TableOptions::new(path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+    }
+
+    let mut count = 0;
+    for entry in std::fs::read_dir(&origin).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().contains("_TSM") {
+            std::fs::remove_file(entry.path()).unwrap();
+            count += 1;
+        }
+    }
+    assert!(count > 0);
+
+    for (name, backing, first, last) in [
+        ("indexed", origin, vec![2, 3], vec![1, 4096]),
+        ("forwarded_indexed", second_hop, vec![2, 3], vec![1, 4096]),
+        ("projected_indexed", projection, vec![1, 4096], vec![2, 3]),
+    ] {
+        let path = directory.path().join(name);
+        let mut forward = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+                ColumnSchema::scalar("source_row", PrimitiveType::UInt32),
+            ])
+            .unwrap(),
+        );
+        forward
+            .bind_forward_column_indexed("DATA", &backing, "source_row")
+            .unwrap();
+        for index in [2, 1, 0, u32::MAX] {
+            forward
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "source_row",
+                    Value::Scalar(ScalarValue::UInt32(index)),
+                )]))
+                .unwrap();
+        }
+        forward
+            .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+            .unwrap();
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        let column = reopened.column_accessor("DATA").unwrap();
+        assert_eq!(
+            column.array_shapes_uncached(&[2, 0, 1, 3, 0]).unwrap(),
+            [Some(first), Some(last.clone()), None, None, Some(last)],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn indexed_forward_shapes_follow_concat_members_without_reading_tiles() {
+    assert_indexed_concat_member_shapes(false);
+}
+
+#[test]
+fn indexed_forward_shapes_follow_saved_reference_members_without_reading_tiles() {
+    assert_indexed_concat_member_shapes(true);
+}
+
+fn assert_indexed_concat_member_shapes(reference: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let left = directory.path().join("left");
+    let right = directory.path().join("right");
+    let left_shapes = if reference {
+        vec![Some(vec![3, 7]), None, Some(vec![2, 3])]
+    } else {
+        vec![Some(vec![2, 3]), None]
+    };
+    save(
+        &table(&left_shapes, false),
+        &left,
+        DataManagerKind::TiledShapeStMan,
+    );
+    save(
+        &table(&[Some(vec![2, 0]), Some(vec![2, 8192])], false),
+        &right,
+        DataManagerKind::StandardStMan,
+    );
+    let left_member = if reference {
+        let projection = directory.path().join("left_reference");
+        Table::open(TableOptions::new(&left))
+            .unwrap()
+            .select_rows(&[2, 1])
+            .unwrap()
+            .save(TableOptions::new(&projection))
+            .unwrap();
+        projection
+    } else {
+        left.clone()
+    };
+    let backing = directory.path().join("concat");
+    Table::concat(vec![
+        Table::open(TableOptions::new(&left_member)).unwrap(),
+        Table::open(TableOptions::new(&right)).unwrap(),
+    ])
+    .unwrap()
+    .save(TableOptions::new(&backing))
+    .unwrap();
+    let path = directory.path().join("indexed");
+    let mut forward = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+            ColumnSchema::scalar("source_row", PrimitiveType::UInt32),
+        ])
+        .unwrap(),
+    );
+    forward
+        .bind_forward_column_indexed("DATA", &backing, "source_row")
+        .unwrap();
+    for index in [3, 0, 1, 2, u32::MAX] {
+        forward
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "source_row",
+                Value::Scalar(ScalarValue::UInt32(index)),
+            )]))
+            .unwrap();
+    }
+    forward
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let tiled_data = std::fs::read_dir(&left)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_name().to_string_lossy().contains("_TSM"))
+        .collect::<Vec<_>>();
+    assert!(!tiled_data.is_empty());
+    for entry in tiled_data {
+        std::fs::remove_file(entry.path()).unwrap();
+    }
+
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    assert_eq!(
+        column.array_shapes_uncached(&[1, 0, 3, 2, 4, 0]).unwrap(),
+        [
+            Some(vec![2, 3]),
+            Some(vec![2, 8192]),
+            Some(vec![2, 0]),
+            None,
+            None,
+            Some(vec![2, 8192])
+        ]
+    );
+    assert!(!column.array_cell_has_content_uncached(3).unwrap());
 }
 
 #[test]
@@ -272,6 +537,21 @@ fn cpp_incremental_shapes_include_carried_forward_and_undefined_rows() {
     );
     for (row, shape) in expected.iter().enumerate() {
         assert_eq!(&table.array_shape(row, "DATA").unwrap(), shape);
+        assert_eq!(
+            table
+                .column_accessor("DATA")
+                .unwrap()
+                .array_cell_has_content_uncached(row)
+                .unwrap(),
+            shape.is_some()
+        );
+        let column = table.column_accessor("DATA").unwrap();
+        for (row, shape) in expected.iter().enumerate() {
+            assert_eq!(
+                column.array_shapes_uncached(&[row]).unwrap(),
+                vec![shape.clone()]
+            );
+        }
     }
 }
 
@@ -380,4 +660,124 @@ fn large_aipsio_files_keep_shape_headers_and_active_64_bit_offsets_readable() {
             vec![shapes[1].clone(), shapes[0].clone(), shapes[1].clone()]
         );
     }
+}
+
+#[test]
+fn indexed_forward_writes_row_map_under_the_engine_sequence() {
+    let directory = tempfile::tempdir().unwrap();
+    let origin = directory.path().join("origin");
+    save(
+        &table(&[Some(vec![2, 3]), Some(vec![1, 7])], false),
+        &origin,
+        DataManagerKind::StandardStMan,
+    );
+    let mut forward = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+            ColumnSchema::scalar("source_row", PrimitiveType::UInt32),
+            ColumnSchema::scalar("marker", PrimitiveType::Int32),
+        ])
+        .unwrap(),
+    );
+    forward
+        .bind_forward_column_indexed("DATA", &origin, "source_row")
+        .unwrap();
+    forward
+        .add_row(RecordValue::new(vec![
+            RecordField::new("source_row", Value::Scalar(ScalarValue::UInt32(1))),
+            RecordField::new("marker", Value::Scalar(ScalarValue::Int32(42))),
+        ]))
+        .unwrap();
+
+    for (name, sequence) in [("one_manager", 1), ("two_managers", 2)] {
+        let path = directory.path().join(name);
+        let options = TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan);
+        if sequence == 1 {
+            forward.save(options).unwrap();
+        } else {
+            let bindings = std::collections::HashMap::from([(
+                "source_row".to_string(),
+                ColumnBinding {
+                    data_manager: DataManagerKind::IncrementalStMan,
+                    tile_shape: None,
+                },
+            )]);
+            forward.save_with_bindings(options, &bindings).unwrap();
+        }
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        assert_eq!(
+            reopened
+                .keywords()
+                .get(&format!("_ForwardColumn_RowName_{sequence}")),
+            Some(&Value::Scalar(ScalarValue::String("source_row".into()))),
+        );
+        let column = reopened.column_accessor("DATA").unwrap();
+        assert_eq!(
+            column.array_shapes_uncached(&[0]).unwrap(),
+            [Some(vec![1, 7])]
+        );
+    }
+}
+
+#[test]
+fn indexed_forward_through_ordinary_forward_to_ref_skips_row_map() {
+    let directory = tempfile::tempdir().unwrap();
+    let origin = directory.path().join("origin");
+    save(
+        &table(&[Some(vec![2, 3])], false),
+        &origin,
+        DataManagerKind::StandardStMan,
+    );
+    let projected = directory.path().join("projected");
+    Table::open(TableOptions::new(&origin))
+        .unwrap()
+        .select_rows(&[0])
+        .unwrap()
+        .save(TableOptions::new(&projected))
+        .unwrap();
+    let forwarded = directory.path().join("forwarded");
+    let mut forward_hop = table(&[None], false);
+    forward_hop.bind_forward_column("DATA", &projected).unwrap();
+    forward_hop
+        .save(TableOptions::new(&forwarded).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let indexed = directory.path().join("indexed");
+    let mut index_table = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+            ColumnSchema::scalar("source_row", PrimitiveType::UInt32),
+        ])
+        .unwrap(),
+    );
+    index_table
+        .bind_forward_column_indexed("DATA", &forwarded, "source_row")
+        .unwrap();
+    index_table
+        .add_row(RecordValue::new(vec![RecordField::new(
+            "source_row",
+            Value::Scalar(ScalarValue::UInt32(0)),
+        )]))
+        .unwrap();
+    index_table
+        .save(TableOptions::new(&indexed).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+
+    // Truncate the RefTable row-map tail after saving; shape probing must stop
+    // at the RefTable link header instead of loading its row map.
+    let ref_control = projected.join("table.dat");
+    let len = std::fs::metadata(&ref_control).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&ref_control)
+        .unwrap()
+        .set_len(len - 4)
+        .unwrap();
+
+    let reopened = Table::open(TableOptions::new(&indexed)).unwrap();
+    let column = reopened.column_accessor("DATA").unwrap();
+    let err = column.array_shapes_uncached(&[0]).unwrap_err();
+    assert!(
+        matches!(err, TableError::ArrayShapeUnavailable { .. }),
+        "expected ArrayShapeUnavailable, got {err:?}"
+    );
 }

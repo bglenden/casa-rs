@@ -30,6 +30,34 @@ use serde_json::json;
 const PRODUCT_SUFFIXES: [&str; 6] = [".psf", ".residual", ".model", ".image", ".sumwt", ".mask"];
 const DIRTY_PRODUCT_SUFFIXES: [&str; 5] = [".psf", ".residual", ".model", ".image", ".sumwt"];
 
+/// The staged MAIN array read shared by the alternative pass configurations.
+/// Keep a fixture's imaging budget independent of its physical tile shape.
+fn source_tile_staging(measurement_set: &Path) -> u64 {
+    let measurement_set = MeasurementSet::open(measurement_set).expect("open fixture");
+    let main = measurement_set.main_table();
+    [
+        "DATA",
+        "FLAG",
+        "UVW",
+        "WEIGHT",
+        "WEIGHT_SPECTRUM",
+        "SIGMA",
+        "SIGMA_SPECTRUM",
+    ]
+    .into_iter()
+    .filter(|name| {
+        main.schema()
+            .is_some_and(|schema| schema.contains_column(name))
+    })
+    .map(|name| {
+        main.column_accessor(name)
+            .and_then(|column| column.array_batch_read_buffer_bytes())
+            .expect("fixture tile staging") as u64
+    })
+    .max()
+    .unwrap_or(0)
+}
+
 fn assert_real_agreement<T: Copy + Into<f64>>(expected: &[T], actual: &[T]) {
     assert_eq!(expected.len(), actual.len());
     let scale = expected
@@ -129,6 +157,8 @@ mod domains_and_waves;
 mod selections;
 
 mod facets;
+
+mod outliers;
 
 mod run_summary;
 
@@ -1010,13 +1040,14 @@ fn t31_application_executes_recentered_domains_through_one_scientific_route() {
 
 /// Image domains are independent measurements of one observation: a dirty
 /// cube's main domain is the same with or without a recentred outlier cube,
-/// and the outlier carries the same spectral axis.
+/// and the outlier matches the same cube imaged alone at its own phase centre
+/// (with its own TOPO-to-LSRK conversion anchor).
 #[test]
 fn outlier_cube_domains_image_independently_of_the_main_cube() {
     let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
     let root = tempfile::tempdir().expect("test root");
     let measurement_set = thirty_two_channel_multi_row_measurement_set(root.path());
-    let cube = |image_name: &Path, outlier_file: Option<PathBuf>| {
+    let cube = |image_name: &Path, phasecenter: Option<&str>, outlier_file: Option<PathBuf>| {
         let imaging = request(
             &measurement_set,
             image_name,
@@ -1024,6 +1055,7 @@ fn outlier_cube_domains_image_independently_of_the_main_cube() {
                 "niter": 0,
                 "imsize": 32,
                 "field": "0,1",
+                "phasecenter": phasecenter,
                 "outlierfile": outlier_file,
                 "spw": "0:0~31",
                 "channel_count": 32,
@@ -1034,19 +1066,22 @@ fn outlier_cube_domains_image_independently_of_the_main_cube() {
         execute(&imaging).expect("dirty cube execution")
     };
     let alone = root.path().join("cube-alone");
-    cube(&alone, None);
+    cube(&alone, None, None);
+    let outlier_phasecenter = "J2000 1.001rad 0.499rad";
+    let outlier_alone = root.path().join("cube-outlier-alone");
+    cube(&outlier_alone, Some(outlier_phasecenter), None);
     let main = root.path().join("cube-main");
     let outlier = root.path().join("cube-outlier");
     let outlier_file = root.path().join("cube.outlier");
     std::fs::write(
         &outlier_file,
         format!(
-            "imagename={}\nimsize=[32,32]\ncell=[1arcsec,1arcsec]\nphasecenter=J2000 1.001rad 0.499rad\n",
+            "imagename={}\nimsize=[32,32]\ncell=[1arcsec,1arcsec]\nphasecenter={outlier_phasecenter}\n",
             outlier.display()
         ),
     )
     .expect("write recentred outlier cube");
-    let result = cube(&main, Some(outlier_file));
+    let result = cube(&main, None, Some(outlier_file));
     assert_eq!(result.scientific().normal_state().domain_count(), 2);
     let read = |base: &Path, suffix: &str| {
         let image = PagedImage::<f32>::open(PathBuf::from(format!("{}{suffix}", base.display())))
@@ -1070,13 +1105,24 @@ fn outlier_cube_domains_image_independently_of_the_main_cube() {
             values.iter().all(|value| value.is_finite()),
             "outlier {suffix}"
         );
+        let (alone_shape, alone_values) = read(&outlier_alone, suffix);
+        assert_eq!(shape, alone_shape, "outlier vs alone shape {suffix}");
+        let values_vec: Vec<f32> = values.iter().copied().collect();
+        let alone_vec: Vec<f32> = alone_values.iter().copied().collect();
+        assert_real_agreement(&alone_vec, &values_vec);
     }
-    // Natural weights do not depend on the phase centre: the outlier
-    // grids every sample of every channel the main cube does.
+    // Natural weights do not depend on the phase centre, except that an
+    // anchored TOPO-to-LSRK cube evaluates its conversion anchor at each
+    // domain's own phase centre, shifting edge channels while matching that
+    // phase centre imaged alone.
     let (_, outlier_sumwt) = read(&outlier, ".sumwt");
+    let (_, outlier_alone_sumwt) = read(&outlier_alone, ".sumwt");
     let (_, main_sumwt) = read(&main, ".sumwt");
     assert!(main_sumwt.iter().all(|value| *value > 0.0));
-    assert_eq!(outlier_sumwt, main_sumwt);
+    assert_eq!(outlier_sumwt, outlier_alone_sumwt);
+    for ch in 1..31 {
+        assert_eq!(outlier_sumwt[[0, 0, 0, ch]], main_sumwt[[0, 0, 0, ch]]);
+    }
 }
 
 #[test]

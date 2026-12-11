@@ -163,28 +163,21 @@ pub(crate) fn apply_spectral_record(
             };
             let frame = frame_of(frame).unwrap_or(tabular.frame());
             let frequencies = record.get("tabFreqVal").and_then(real_array);
-            let ival = record.get("ival").and_then(real_array);
+            let ival = record.get("ival").filter(|v| real_array_len(v).is_some());
             *tabular = match (frequencies, ival) {
                 (Some(frequencies), Some(ival)) => {
-                    let other = |name: &str| {
-                        record
-                            .get(name)
-                            .and_then(real_array)
-                            .unwrap_or_else(|| vec![0.0; ival.len()])
-                    };
-                    let (qval, uval, vval) = (other("qval"), other("uval"), other("vval"));
-                    if [qval.len(), uval.len(), vval.len()]
-                        .iter()
-                        .any(|length| *length != ival.len())
-                    {
-                        return Err(ComponentError::Spectrum {
-                            spectrum: "tabular",
-                            reason: "the record's Stokes columns differ in length".to_string(),
-                        });
+                    let count = real_array_len(ival).expect("checked real array");
+                    let mut flux = vec![[0.0; 4]; count];
+                    for (stokes, column) in [(0, "ival"), (1, "qval"), (2, "uval"), (3, "vval")] {
+                        if let Some(value) = record.get(column)
+                            && !fill_stokes_column(value, stokes, &mut flux)
+                        {
+                            return Err(ComponentError::Spectrum {
+                                spectrum: "tabular",
+                                reason: "the record's Stokes columns differ in length".to_string(),
+                            });
+                        }
                     }
-                    let flux = (0..ival.len())
-                        .map(|k| [ival[k], qval[k], uval[k], vval[k]])
-                        .collect();
                     TabularSpectrum::new(frame, frequencies, flux)?
                 }
                 _ => TabularSpectrum::new(
@@ -349,6 +342,48 @@ fn real_array(value: &Value) -> Option<Vec<f64>> {
     match value {
         Value::Array(array) => super::measures::array_f64(array),
         _ => None,
+    }
+}
+
+fn real_array_len(value: &Value) -> Option<usize> {
+    match value {
+        Value::Array(ArrayValue::Float64(values)) => Some(values.len()),
+        Value::Array(ArrayValue::Float32(values)) => Some(values.len()),
+        Value::Array(ArrayValue::Int32(values)) => Some(values.len()),
+        _ => None,
+    }
+}
+
+fn fill_stokes_column(value: &Value, stokes: usize, flux: &mut [[f64; 4]]) -> bool {
+    match value {
+        Value::Array(ArrayValue::Float64(values)) => {
+            if values.len() != flux.len() {
+                return false;
+            }
+            for (dst, &v) in flux.iter_mut().zip(values.iter()) {
+                dst[stokes] = v;
+            }
+            true
+        }
+        Value::Array(ArrayValue::Float32(values)) => {
+            if values.len() != flux.len() {
+                return false;
+            }
+            for (dst, &v) in flux.iter_mut().zip(values.iter()) {
+                dst[stokes] = f64::from(v);
+            }
+            true
+        }
+        Value::Array(ArrayValue::Int32(values)) => {
+            if values.len() != flux.len() {
+                return false;
+            }
+            for (dst, &v) in flux.iter_mut().zip(values.iter()) {
+                dst[stokes] = f64::from(v);
+            }
+            true
+        }
+        _ => true,
     }
 }
 

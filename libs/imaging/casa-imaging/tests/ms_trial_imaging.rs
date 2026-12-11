@@ -209,6 +209,7 @@ fn trial(
         backend: BackendChoice::Cpu,
         metal_stage_timing: false,
         weights: None,
+        cube_weights: None,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
     };

@@ -306,6 +306,15 @@ impl StManArrayFileReader {
         offset: i64,
         shape: &mut Vec<usize>,
     ) -> Result<bool, StorageError> {
+        self.read_shape_into_with_rank(offset, shape, None)
+    }
+
+    fn read_shape_into_with_rank(
+        &mut self,
+        offset: i64,
+        shape: &mut Vec<usize>,
+        expected_rank: Option<usize>,
+    ) -> Result<bool, StorageError> {
         shape.clear();
         if offset == 0 {
             return Ok(false);
@@ -328,6 +337,13 @@ impl StManArrayFileReader {
             let _ref_count = read_u32(&mut self.file, self.bo)?;
         }
         let ndim = read_u32(&mut self.file, self.bo)? as usize;
+        if let Some(expected) = expected_rank
+            && ndim.max(1) != expected
+        {
+            return Err(StorageError::FormatMismatch(format!(
+                "indirect array rank {ndim}, expected {expected}"
+            )));
+        }
         shape.reserve_exact(ndim);
         for _ in 0..ndim {
             let dimension = read_i32(&mut self.file, self.bo)?;
@@ -351,18 +367,47 @@ impl StManArrayFileReader {
         let Some(shape) = self.read_shape_at(offset)? else {
             return Ok(None);
         };
+        self.read_array_data(dt, &shape).map(Some)
+    }
+
+    pub(crate) fn read_array_at_with_shape(
+        &mut self,
+        offset: i64,
+        dt: CasacoreDataType,
+        expected: &[usize],
+    ) -> Result<Option<ArrayValue>, StorageError> {
+        let mut shape = Vec::new();
+        if !self.read_shape_into_with_rank(offset, &mut shape, Some(expected.len()))? {
+            return Ok(None);
+        }
+        if shape != expected {
+            return Err(StorageError::FormatMismatch(format!(
+                "indirect array shape {shape:?}, expected {expected:?}"
+            )));
+        }
+        let Value::Array(array) = self.read_array_data(dt, &shape)? else {
+            unreachable!("indirect array data decodes to an array");
+        };
+        Ok(Some(array))
+    }
+
+    fn read_array_data(
+        &mut self,
+        dt: CasacoreDataType,
+        shape: &[usize],
+    ) -> Result<Value, StorageError> {
         let total = shape.iter().try_fold(1usize, |size, &dimension| {
             size.checked_mul(dimension).ok_or_else(|| {
                 StorageError::FormatMismatch("indirect array shape overflows usize".to_string())
             })
         })?;
         if total == 0 {
-            return Ok(Some(make_empty_array(dt, &shape)));
+            return Ok(make_empty_array(dt, shape));
         }
         // Typed reads can fail after consuming part of a cell, including
         // strings that seek internally. Restore knowledge only on success.
         let data_position = std::mem::replace(&mut self.pos, u64::MAX);
-        let (array_value, sequential) = self.read_typed_data(dt, total, &shape)?;
+        let (array_value, sequential) = self.read_typed_data(dt, total, shape)?;
         // String offset zero reads no external payload and preserves buffering.
         // Nonzero offsets can seek even when their decoded string is empty.
         self.pos = if sequential {
@@ -370,7 +415,7 @@ impl StManArrayFileReader {
         } else {
             u64::MAX
         };
-        Ok(Some(Value::Array(array_value)))
+        Ok(Value::Array(array_value))
     }
 
     fn read_typed_data(
@@ -596,18 +641,21 @@ impl StManArrayFileWriter {
         value: &Value,
         dt: CasacoreDataType,
     ) -> Result<i64, StorageError> {
-        let (shape, total) = match value {
-            Value::Array(av) => {
-                let s = stored_shape_ref(av.shape());
-                let t: usize = s.iter().product();
-                (s, t)
-            }
-            _ => {
-                return Err(StorageError::FormatMismatch(
-                    "write_array expects Value::Array".to_string(),
-                ));
-            }
+        let Value::Array(value) = value else {
+            return Err(StorageError::FormatMismatch(
+                "write_array expects Value::Array".to_string(),
+            ));
         };
+        self.write_array_value(value, dt)
+    }
+
+    pub(super) fn write_array_value(
+        &mut self,
+        value: &ArrayValue,
+        dt: CasacoreDataType,
+    ) -> Result<i64, StorageError> {
+        let shape = stored_shape_ref(value.shape());
+        let total: usize = shape.iter().product();
 
         // Align to 8 bytes.
         self.file_length = (self.file_length + 7) / 8 * 8;
@@ -653,11 +701,11 @@ impl StManArrayFileWriter {
 
     fn write_typed_data(
         &mut self,
-        value: &Value,
+        value: &ArrayValue,
         dt: CasacoreDataType,
     ) -> Result<bool, StorageError> {
         match (value, dt) {
-            (Value::Array(ArrayValue::Bool(arr)), CasacoreDataType::TpBool) => {
+            (ArrayValue::Bool(arr), CasacoreDataType::TpBool) => {
                 let flat = fortran_flat_iter(arr);
                 let byte_count = flat.len().div_ceil(8);
                 let mut buf = vec![0u8; byte_count];
@@ -668,58 +716,58 @@ impl StManArrayFileWriter {
                 }
                 self.file.write_all(&buf)?;
             }
-            (Value::Array(ArrayValue::UInt8(arr)), CasacoreDataType::TpUChar) => {
+            (ArrayValue::UInt8(arr), CasacoreDataType::TpUChar) => {
                 let flat = fortran_flat_iter(arr);
                 self.file.write_all(&flat)?;
             }
-            (Value::Array(ArrayValue::Int16(arr)), CasacoreDataType::TpShort) => {
+            (ArrayValue::Int16(arr), CasacoreDataType::TpShort) => {
                 for &v in fortran_flat_iter(arr).iter() {
                     write_i16(&mut self.file, v, self.bo)?;
                 }
             }
-            (Value::Array(ArrayValue::UInt16(arr)), CasacoreDataType::TpUShort) => {
+            (ArrayValue::UInt16(arr), CasacoreDataType::TpUShort) => {
                 for &v in fortran_flat_iter(arr).iter() {
                     write_u16(&mut self.file, v, self.bo)?;
                 }
             }
-            (Value::Array(ArrayValue::Int32(arr)), CasacoreDataType::TpInt) => {
+            (ArrayValue::Int32(arr), CasacoreDataType::TpInt) => {
                 for &v in fortran_flat_iter(arr).iter() {
                     write_i32(&mut self.file, v, self.bo)?;
                 }
             }
-            (Value::Array(ArrayValue::UInt32(arr)), CasacoreDataType::TpUInt) => {
+            (ArrayValue::UInt32(arr), CasacoreDataType::TpUInt) => {
                 for &v in fortran_flat_iter(arr).iter() {
                     write_u32(&mut self.file, v, self.bo)?;
                 }
             }
-            (Value::Array(ArrayValue::Int64(arr)), CasacoreDataType::TpInt64) => {
+            (ArrayValue::Int64(arr), CasacoreDataType::TpInt64) => {
                 for &v in fortran_flat_iter(arr).iter() {
                     write_i64(&mut self.file, v, self.bo)?;
                 }
             }
-            (Value::Array(ArrayValue::Float32(arr)), CasacoreDataType::TpFloat) => {
+            (ArrayValue::Float32(arr), CasacoreDataType::TpFloat) => {
                 for &v in fortran_flat_iter(arr).iter() {
                     write_f32(&mut self.file, v, self.bo)?;
                 }
             }
-            (Value::Array(ArrayValue::Float64(arr)), CasacoreDataType::TpDouble) => {
+            (ArrayValue::Float64(arr), CasacoreDataType::TpDouble) => {
                 for &v in fortran_flat_iter(arr).iter() {
                     write_f64(&mut self.file, v, self.bo)?;
                 }
             }
-            (Value::Array(ArrayValue::Complex32(arr)), CasacoreDataType::TpComplex) => {
+            (ArrayValue::Complex32(arr), CasacoreDataType::TpComplex) => {
                 for &v in fortran_flat_iter(arr).iter() {
                     write_f32(&mut self.file, v.re, self.bo)?;
                     write_f32(&mut self.file, v.im, self.bo)?;
                 }
             }
-            (Value::Array(ArrayValue::Complex64(arr)), CasacoreDataType::TpDComplex) => {
+            (ArrayValue::Complex64(arr), CasacoreDataType::TpDComplex) => {
                 for &v in fortran_flat_iter(arr).iter() {
                     write_f64(&mut self.file, v.re, self.bo)?;
                     write_f64(&mut self.file, v.im, self.bo)?;
                 }
             }
-            (Value::Array(ArrayValue::String(arr)), CasacoreDataType::TpString) => {
+            (ArrayValue::String(arr), CasacoreDataType::TpString) => {
                 // Write u32 offset placeholders, then append strings.
                 let flat = fortran_flat_iter(arr);
                 if flat.iter().all(String::is_empty) {

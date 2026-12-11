@@ -204,6 +204,31 @@ impl<'o> Traversal<'o> {
         }
     }
 
+    /// The next event of the partitions in order, borrowing `buffers`,
+    /// decoding parallelizable chunk work on `executor` when given.
+    ///
+    /// # Errors
+    ///
+    /// As [`VisibilityCursor::fill_with`].
+    pub fn next_with<'b>(
+        &'b mut self,
+        buffers: &'b mut BatchBuffers,
+        executor: Option<&dyn ReadExecutor>,
+    ) -> Result<Option<ReadEvent<'b>>, ObservationError> {
+        match self.turn() {
+            Turn::End => Ok(None),
+            Turn::GroupEnd(key) => Ok(Some(ReadEvent::GroupEnd(key))),
+            Turn::Batch(index) => {
+                self.cursors[index].fill_with(buffers, executor)?;
+                let buffers: &'b BatchBuffers = buffers;
+                buffers
+                    .batch()
+                    .map(|batch| Some(ReadEvent::Batch(batch)))
+                    .ok_or_else(unfinished)
+            }
+        }
+    }
+
     /// The next event of the partitions in order, a batch filled into a
     /// buffer of `pool` ([`VisibilityCursor::next_owned`]).
     ///
@@ -231,6 +256,26 @@ impl<'o> Traversal<'o> {
         }
         total
     }
+}
+
+/// Bounded worker executor provided by a consumer so storage cursors can
+/// decode independent chunk subsets in parallel without falling back to an
+/// unbudgeted global thread pool.
+pub trait ReadExecutor: Send + Sync {
+    /// Maximum number of concurrent jobs (including the calling thread).
+    fn concurrency(&self) -> usize;
+
+    /// Run `operation` for every index in `0..count`, returning the first
+    /// error in index order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error reported by `operation`.
+    fn run_indexed(
+        &self,
+        count: usize,
+        operation: &(dyn Fn(usize) -> Result<(), ObservationError> + Sync),
+    ) -> Result<(), ObservationError>;
 }
 
 /// What a cursor will do next.
@@ -289,6 +334,20 @@ pub trait VisibilityCursor {
     /// not admit.
     fn fill(&mut self, buffers: &mut BatchBuffers) -> Result<(), ObservationError>;
 
+    /// Fill `buffers` with the next batch, decoding independent chunks on
+    /// `executor` when given. Defaults to [`Self::fill`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fill`].
+    fn fill_with(
+        &mut self,
+        buffers: &mut BatchBuffers,
+        _executor: Option<&dyn ReadExecutor>,
+    ) -> Result<(), ObservationError> {
+        self.fill(buffers)
+    }
+
     /// What the traversal has read so far.
     fn counters(&self) -> IoCounters;
 
@@ -302,11 +361,25 @@ pub trait VisibilityCursor {
         &'b mut self,
         buffers: &'b mut BatchBuffers,
     ) -> Result<Option<ReadEvent<'b>>, ObservationError> {
+        self.next_with(buffers, None)
+    }
+
+    /// The next event, borrowing `buffers` and passing `executor` to
+    /// [`Self::fill_with`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fill_with`].
+    fn next_with<'b>(
+        &'b mut self,
+        buffers: &'b mut BatchBuffers,
+        executor: Option<&dyn ReadExecutor>,
+    ) -> Result<Option<ReadEvent<'b>>, ObservationError> {
         match self.step() {
             Step::End => Ok(None),
             Step::GroupEnd(key) => Ok(Some(ReadEvent::GroupEnd(key))),
             Step::Batch => {
-                self.fill(buffers)?;
+                self.fill_with(buffers, executor)?;
                 let buffers: &'b BatchBuffers = buffers;
                 buffers
                     .batch()
@@ -355,6 +428,14 @@ impl<C: VisibilityCursor + ?Sized> VisibilityCursor for Box<C> {
 
     fn fill(&mut self, buffers: &mut BatchBuffers) -> Result<(), ObservationError> {
         (**self).fill(buffers)
+    }
+
+    fn fill_with(
+        &mut self,
+        buffers: &mut BatchBuffers,
+        executor: Option<&dyn ReadExecutor>,
+    ) -> Result<(), ObservationError> {
+        (**self).fill_with(buffers, executor)
     }
 
     fn counters(&self) -> IoCounters {

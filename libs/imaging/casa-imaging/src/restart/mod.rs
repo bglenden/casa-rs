@@ -13,7 +13,7 @@
 //! earlier products are preserved.
 
 mod existing;
-pub(crate) use existing::ExistingProducts;
+pub(crate) use existing::{ExistingProducts, complete_psf_beams, residual_pixel_beams};
 mod grid;
 pub(crate) use grid::check_grid;
 mod mask;
@@ -233,8 +233,8 @@ pub(crate) fn reuses_direction_dependent_psf(request: &ImagingRequest) -> bool {
                 supports_saved_mosaic_residual(request)
             }
         }
-        (Gridder::Mosaic { .. }, Family::Taylor { .. }) => {
-            request.calcres && !request.pbcor && request.supports_separate_psf()
+        (Gridder::Mosaic { .. }, Family::Taylor { terms }) => {
+            request.calcres && (!request.pbcor || terms == 2) && request.supports_separate_psf()
         }
         (Gridder::Awproject(_), Family::Taylor { terms }) => {
             request.specmode == crate::SpecMode::Mfs

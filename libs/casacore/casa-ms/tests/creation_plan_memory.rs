@@ -459,6 +459,45 @@ fn a_creation_plan_holds_what_it_admits() {
     warm(&long);
     holds_its_charges(&long, &destination, &options(1 << 24, generous));
 
+    // A preserved MSv2 with 20,000 POINTING rows streams in bounded memory
+    // rather than retaining ~2.3 KB/row in table records (#950).
+    let heavy_pointing = [CreationInput::new(heavy_pointing_track(root.path()))];
+    warm(&heavy_pointing);
+    let integration =
+        holds_its_charges(&heavy_pointing, &destination, &options(1 << 24, generous)).integration;
+    let at_min_batch = holds_its_charges(
+        &heavy_pointing,
+        &destination,
+        &options(integration, generous),
+    );
+    assert!(
+        at_min_batch.least < 20_000 * 1_024,
+        "20,000 POINTING rows exceeded streamed least budget: {}",
+        at_min_batch.least
+    );
+    holds_its_charges(
+        &heavy_pointing,
+        &destination,
+        &options(integration, at_min_batch.least),
+    );
+
     #[cfg(feature = "msv4")]
     msv4_estimate::holds_batch_estimate_workspace(root.path());
+}
+
+fn heavy_pointing_track(root: &Path) -> PathBuf {
+    let path = track(root, "heavy-pointing", (0.0, 1, 16));
+    let mut ms = MeasurementSet::open(&path).expect("ms");
+    let pointing = ms.subtable_mut(SubtableId::Pointing).expect("POINTING");
+    let template = pointing
+        .rows()
+        .expect("pointing rows")
+        .first()
+        .expect("template row")
+        .clone();
+    while pointing.row_count() < 20_000 {
+        pointing.add_row(template.clone()).expect("append pointing");
+    }
+    ms.save().expect("save heavy pointing");
+    path
 }

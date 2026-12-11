@@ -136,13 +136,13 @@ pub fn calibrate(
         let name = request.measurement_set.file_name().unwrap_or_default();
         read_factors(path, &name.to_string_lossy())
     };
-    let env_url = std::env::var("JYPERKDB_URL").ok();
+    let primary_url = options.primary_url.as_deref();
     let factors = if let Some(hosts) = backup_hosts {
         let mut result = Vec::new();
-        for host in env_url
-            .iter()
+        for host in primary_url
+            .into_iter()
             .filter(|url| !url.trim().is_empty())
-            .chain(hosts)
+            .chain(hosts.iter().map(String::as_str))
         {
             match service::lookup(&ms, request, options, host) {
                 Ok(factors) if !factors.is_empty() => {
@@ -165,7 +165,7 @@ pub fn calibrate(
             &ms,
             request,
             options,
-            env_url.as_deref().unwrap_or(service::DEFAULT_HOST),
+            primary_url.unwrap_or(service::DEFAULT_HOST),
         )?)?
     };
     Ok(generate(&ms, request, &factors, mode)?)

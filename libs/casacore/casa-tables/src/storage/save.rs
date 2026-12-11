@@ -14,6 +14,7 @@ impl CompositeStorage {
         rows: &[RecordValue],
         undefined_cells: &[HashSet<String>],
         keywords: &RecordValue,
+        private_keywords: &RecordValue,
         column_keywords: &HashMap<String, RecordValue>,
         schema: Option<&TableSchema>,
         table_info: &TableInfo,
@@ -81,6 +82,7 @@ impl CompositeStorage {
                         big_endian,
                         virtual_bindings,
                         control.keyword_table_path(),
+                        1,
                     )
                 } else {
                     TableDatContents::from_snapshot(
@@ -99,6 +101,12 @@ impl CompositeStorage {
                     dm_group_name.unwrap_or(&dm_type_name),
                     virtual_columns,
                 );
+                table_dat.table_desc.private_keywords =
+                    super::hypercolumn::private_keywords_for_save(
+                        private_keywords,
+                        &table_dat.table_desc.columns,
+                        &[],
+                    );
                 control.publish(&table_dat)?;
                 let stored_col_descs: Vec<_> = table_dat
                     .table_desc
@@ -128,6 +136,7 @@ impl CompositeStorage {
                         big_endian,
                         virtual_bindings,
                         control.keyword_table_path(),
+                        1,
                     )
                 } else {
                     TableDatContents::from_snapshot(
@@ -168,6 +177,7 @@ impl CompositeStorage {
                         big_endian,
                         virtual_bindings,
                         control.keyword_table_path(),
+                        1,
                     )
                 } else {
                     TableDatContents::from_snapshot(
@@ -186,6 +196,12 @@ impl CompositeStorage {
                     group_name,
                     virtual_columns,
                 );
+                table_dat.table_desc.private_keywords =
+                    super::hypercolumn::private_keywords_for_save(
+                        private_keywords,
+                        &table_dat.table_desc.columns,
+                        &[],
+                    );
                 control.publish(&table_dat)?;
             }
             DataManagerKind::IncrementalStMan => {
@@ -220,6 +236,12 @@ impl CompositeStorage {
                     dm_group_name.unwrap_or(&dm_type_name),
                     virtual_columns,
                 );
+                table_dat.table_desc.private_keywords =
+                    super::hypercolumn::private_keywords_for_save(
+                        private_keywords,
+                        &table_dat.table_desc.columns,
+                        &[],
+                    );
                 control.publish(&table_dat)?;
             }
             DataManagerKind::TiledColumnStMan
@@ -234,45 +256,20 @@ impl CompositeStorage {
                     _ => unreachable!(),
                 }
                 .to_string();
-                dm_data = Vec::new();
-                let mut table_dat = TableDatContents::from_snapshot(
+                save_tiled_single_manager(
+                    control,
                     schema,
                     keywords,
+                    private_keywords,
                     column_keywords,
-                    nrrow,
-                    &dm_type_name,
-                    &dm_data,
-                    big_endian,
-                );
-                let default_dm_group_name = table_dat
-                    .table_desc
-                    .columns
-                    .first()
-                    .map(|c| c.col_name.clone())
-                    .unwrap_or_default();
-                let dm_group_name = dm_group_name.unwrap_or(&default_dm_group_name);
-                for desc in &mut table_dat.table_desc.columns {
-                    desc.data_manager_type = dm_type_name.clone();
-                    desc.data_manager_group = dm_group_name.to_string();
-                }
-                let first_col_name = table_dat
-                    .table_desc
-                    .columns
-                    .first()
-                    .map(|c| c.col_name.as_str())
-                    .unwrap_or("");
-                tiled_stman::save_tiled_columns(
-                    table_path,
-                    0,
-                    &dm_type_name,
-                    &table_dat.table_desc.columns,
                     rows,
+                    nrrow,
+                    dm_kind,
+                    &dm_type_name,
+                    dm_group_name,
                     big_endian,
                     tile_shape,
-                    first_col_name,
-                    &table_dat.table_desc.private_keywords,
                 )?;
-                control.publish(&table_dat)?;
             }
         }
 
@@ -332,6 +329,7 @@ impl CompositeStorage {
         rows: &[RecordValue],
         undefined_cells: &[HashSet<String>],
         keywords: &RecordValue,
+        private_keywords: &RecordValue,
         column_keywords: &HashMap<String, RecordValue>,
         schema: Option<&TableSchema>,
         table_info: &TableInfo,
@@ -349,6 +347,7 @@ impl CompositeStorage {
             rows,
             undefined_cells,
             keywords,
+            private_keywords,
             column_keywords,
             schema,
             table_info,
@@ -374,6 +373,7 @@ impl CompositeStorage {
         rows: &[RecordValue],
         undefined_cells: &[HashSet<String>],
         keywords: &RecordValue,
+        private_keywords: &RecordValue,
         column_keywords: &HashMap<String, RecordValue>,
         schema: Option<&TableSchema>,
         table_info: &TableInfo,
@@ -434,15 +434,6 @@ impl CompositeStorage {
 
         // Group columns by DM kind. Columns in `bindings` get their own DM;
         // everything else goes into the default DM.
-        struct DmGroup {
-            dm_kind: DataManagerKind,
-            dm_type_name: String,
-            dm_group_name: String,
-            seq_nr: u32,
-            col_names: Vec<String>,
-            tile_shape: Option<Vec<usize>>,
-        }
-
         let mut groups: Vec<DmGroup> = Vec::new();
 
         // Default DM group (seq_nr 0).
@@ -573,6 +564,7 @@ impl CompositeStorage {
                 big_endian,
                 virtual_bindings,
                 control.keyword_table_path(),
+                next_seq,
             )
         } else {
             TableDatContents::from_snapshot(
@@ -608,6 +600,12 @@ impl CompositeStorage {
 
         // Override DM entries, filtering out empty groups that have no
         // columns and no data file to avoid "missing table.f<N>" errors.
+        apply_tiled_group_hypercolumns(
+            &mut table_dat,
+            &mut groups,
+            default_dm_group_name,
+            private_keywords,
+        );
         let non_empty_groups: Vec<&DmGroup> =
             groups.iter().filter(|g| !g.col_names.is_empty()).collect();
         table_dat.column_set.data_managers = non_empty_groups
@@ -924,8 +922,6 @@ impl CompositeStorage {
                 | DataManagerKind::TiledShapeStMan
                 | DataManagerKind::TiledCellStMan
                 | DataManagerKind::TiledDataStMan => {
-                    // Use the first column name as the hypercolumn/DM name.
-                    let first_col = group.col_names.first().map(|s| s.as_str()).unwrap_or("");
                     if let Some(group_values) = group_values.as_ref() {
                         tiled_stman::save_tiled_single_column_values(
                             table_path,
@@ -936,7 +932,7 @@ impl CompositeStorage {
                                 dm_type_name: &group.dm_type_name,
                                 big_endian,
                                 default_tile_shape: group.tile_shape.as_deref(),
-                                dm_name: first_col,
+                                dm_name: &group.dm_group_name,
                             },
                         )?;
                     } else {
@@ -950,7 +946,7 @@ impl CompositeStorage {
                                 .expect("row projection for tiled storage"),
                             big_endian,
                             group.tile_shape.as_deref(),
-                            first_col,
+                            &group.dm_group_name,
                             &table_dat.table_desc.private_keywords,
                         )?;
                     }
@@ -996,6 +992,7 @@ impl CompositeStorage {
             &snapshot.rows,
             &snapshot.undefined_cells,
             &snapshot.keywords,
+            &snapshot.private_keywords,
             &snapshot.column_keywords,
             snapshot.schema.as_ref(),
             &snapshot.table_info,
@@ -1008,4 +1005,168 @@ impl CompositeStorage {
             bindings,
         )
     }
+}
+
+struct DmGroup {
+    dm_kind: crate::table::DataManagerKind,
+    dm_type_name: String,
+    dm_group_name: String,
+    seq_nr: u32,
+    col_names: Vec<String>,
+    tile_shape: Option<Vec<usize>>,
+}
+
+fn is_tiled_dm(kind: crate::table::DataManagerKind) -> bool {
+    matches!(
+        kind,
+        crate::table::DataManagerKind::TiledColumnStMan
+            | crate::table::DataManagerKind::TiledShapeStMan
+            | crate::table::DataManagerKind::TiledCellStMan
+            | crate::table::DataManagerKind::TiledDataStMan
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_tiled_single_manager(
+    control: StagedTableDat<'_>,
+    schema: &TableSchema,
+    keywords: &RecordValue,
+    private_keywords: &RecordValue,
+    column_keywords: &HashMap<String, RecordValue>,
+    rows: &[RecordValue],
+    nrrow: u64,
+    dm_kind: crate::table::DataManagerKind,
+    dm_type_name: &str,
+    dm_group_name: Option<&str>,
+    big_endian: bool,
+    tile_shape: Option<&[usize]>,
+) -> Result<(), StorageError> {
+    let table_path = control.table_path();
+    let dm_data = Vec::new();
+    let mut table_dat = TableDatContents::from_snapshot(
+        schema,
+        keywords,
+        column_keywords,
+        nrrow,
+        dm_type_name,
+        &dm_data,
+        big_endian,
+    );
+    let filtered_private_keywords = hypercolumn::filter_hypercolumns_to_columns(
+        private_keywords,
+        &table_dat.table_desc.columns,
+    );
+    let default_dm_group_name = table_dat
+        .table_desc
+        .columns
+        .first()
+        .map(|c| c.col_name.clone())
+        .unwrap_or_default();
+    let resolved_group_name = dm_group_name
+        .map(str::to_string)
+        .or_else(|| {
+            let col_refs: Vec<_> = table_dat.table_desc.columns.iter().collect();
+            hypercolumn::matching_tiled_hypercolumn_name(
+                &filtered_private_keywords,
+                dm_kind,
+                &col_refs,
+            )
+            .map(str::to_string)
+        })
+        .unwrap_or(default_dm_group_name);
+    for desc in &mut table_dat.table_desc.columns {
+        desc.data_manager_type = dm_type_name.to_string();
+        desc.data_manager_group = resolved_group_name.clone();
+    }
+    let col_refs: Vec<_> = table_dat.table_desc.columns.iter().collect();
+    table_dat.table_desc.private_keywords = hypercolumn::private_keywords_for_save(
+        &filtered_private_keywords,
+        &table_dat.table_desc.columns,
+        &[hypercolumn::TiledGroupSpec {
+            kind: dm_kind,
+            name: &resolved_group_name,
+            columns: &col_refs,
+        }],
+    );
+    tiled_stman::save_tiled_columns(
+        table_path,
+        0,
+        dm_type_name,
+        &table_dat.table_desc.columns,
+        rows,
+        big_endian,
+        tile_shape,
+        &resolved_group_name,
+        &table_dat.table_desc.private_keywords,
+    )?;
+    control.publish(&table_dat)?;
+    Ok(())
+}
+
+fn apply_tiled_group_hypercolumns(
+    table_dat: &mut TableDatContents,
+    groups: &mut [DmGroup],
+    default_dm_group_name: Option<&str>,
+    private_keywords: &RecordValue,
+) {
+    let filtered_private_keywords = hypercolumn::filter_hypercolumns_to_columns(
+        private_keywords,
+        &table_dat.table_desc.columns,
+    );
+    let desc_by_name: HashMap<&str, &table_control::ColumnDescContents> = table_dat
+        .table_desc
+        .columns
+        .iter()
+        .map(|desc| (desc.col_name.as_str(), desc))
+        .collect();
+    for group in groups.iter_mut() {
+        if group.col_names.is_empty()
+            || !is_tiled_dm(group.dm_kind)
+            || (group.seq_nr == 0 && default_dm_group_name.is_some())
+        {
+            continue;
+        }
+        let group_descs: Vec<_> = group
+            .col_names
+            .iter()
+            .filter_map(|name| desc_by_name.get(name.as_str()).copied())
+            .collect();
+        let fallback = group
+            .col_names
+            .first()
+            .map(String::as_str)
+            .unwrap_or(&group.dm_type_name);
+        group.dm_group_name = hypercolumn::matching_tiled_hypercolumn_name(
+            &filtered_private_keywords,
+            group.dm_kind,
+            &group_descs,
+        )
+        .unwrap_or(fallback)
+        .to_string();
+    }
+    let tiled_specs_cols: Vec<_> = groups
+        .iter()
+        .filter(|group| !group.col_names.is_empty() && is_tiled_dm(group.dm_kind))
+        .map(|group| {
+            let cols: Vec<_> = group
+                .col_names
+                .iter()
+                .filter_map(|name| desc_by_name.get(name.as_str()).copied())
+                .collect();
+            (group.dm_kind, group.dm_group_name.as_str(), cols)
+        })
+        .collect();
+    let tiled_specs: Vec<_> = tiled_specs_cols
+        .iter()
+        .map(|(kind, name, cols)| hypercolumn::TiledGroupSpec {
+            kind: *kind,
+            name,
+            columns: cols,
+        })
+        .collect();
+    table_dat.table_desc.private_keywords = hypercolumn::private_keywords_for_save(
+        &filtered_private_keywords,
+        &table_dat.table_desc.columns,
+        &tiled_specs,
+    );
 }

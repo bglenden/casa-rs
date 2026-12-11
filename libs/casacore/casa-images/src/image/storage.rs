@@ -152,6 +152,21 @@ pub fn image_pixel_type(path: impl AsRef<Path>) -> Result<ImagePixelType, ImageE
     PagedImage::<f32>::pixel_type(path)
 }
 
+/// Image metadata and pixel storage needed for a subsequent slice read.
+pub struct PagedImageReadHeader {
+    /// Image pixel extents in stored axis order.
+    pub shape: Vec<usize>,
+    /// Image pixel and world coordinate system.
+    pub coordinates: CoordinateSystem,
+    /// Brightness unit of the image pixels.
+    pub units: String,
+    /// User-supplied image metadata.
+    pub misc_info: RecordValue,
+    /// Tile cache and its bookkeeping, or the row-backed read workspace.
+    /// The requested output slice is counted separately by the caller.
+    pub read_buffer_bytes: usize,
+}
+
 impl<T: ImagePixel> PagedImage<T> {
     /// Flushes pixel mutations so an owned expression can safely reopen this
     /// persistent source from worker-local handles.
@@ -180,37 +195,51 @@ impl<T: ImagePixel> PagedImage<T> {
             return Ok(data_type);
         }
 
-        let cell = table
-            .cell_accessor(0, MAP_COLUMN)?
-            .value()?
-            .ok_or_else(|| {
-                ImageError::InvalidMetadata("missing 'map' column in row 0".to_string())
-            })?;
-        match cell {
-            Value::Array(array) => Ok(array.primitive_type()),
-            _ => Err(ImageError::InvalidMetadata(
-                "'map' column is not an array".to_string(),
-            )),
-        }
+        Ok(Self::read_map_cell(table)?.primitive_type())
     }
 
     pub(super) fn map_column_shape(table: &Table) -> Result<Vec<usize>, ImageError> {
-        let cell = table
-            .cell_accessor(0, MAP_COLUMN)?
-            .value()?
-            .ok_or_else(|| {
-                ImageError::InvalidMetadata("missing 'map' column in row 0".to_string())
-            })?;
-        match cell {
-            Value::Array(array) => Ok(array.shape().to_vec()),
-            _ => Err(ImageError::InvalidMetadata(
-                "'map' column is not an array".to_string(),
-            )),
+        let map = table.column_accessor(MAP_COLUMN)?;
+        match map.array_shapes_uncached(&[0]) {
+            Ok(mut shapes) => shapes.pop().flatten().ok_or_else(Self::missing_map_cell),
+            Err(_) => Ok(Self::read_map_cell(table)?.shape().to_vec()),
         }
+    }
+
+    fn read_map_cell(table: &Table) -> Result<ArrayValue, ImageError> {
+        table
+            .column_accessor(MAP_COLUMN)?
+            .array_cells_owned_uncached(&[0])?
+            .pop()
+            .flatten()
+            .ok_or_else(Self::missing_map_cell)
+    }
+
+    fn missing_map_cell() -> ImageError {
+        ImageError::InvalidMetadata("missing 'map' column in row 0".into())
     }
 
     pub(super) fn open_tiled_io(
         path: &Path,
+        max_cache_bytes: usize,
+    ) -> Result<TiledArrayStorage, ImageError> {
+        let table = Table::open_metadata_only(TableOptions::new(path))?;
+        Self::open_tiled_map(path, &table, max_cache_bytes)
+    }
+
+    fn tiled_map_sequence(table: &Table) -> Option<u32> {
+        // The direct reader treats the first cube as the whole image.
+        // Row-oriented managers must resolve the map cell through the table.
+        table
+            .data_manager_info()
+            .iter()
+            .find(|manager| manager.dm_type == "TiledCellStMan" && manager.columns == [MAP_COLUMN])
+            .map(|manager| manager.seq_nr)
+    }
+
+    fn open_tiled_map(
+        path: &Path,
+        table: &Table,
         max_cache_bytes: usize,
     ) -> Result<TiledArrayStorage, ImageError> {
         let cache_bytes = if max_cache_bytes == 0 {
@@ -218,9 +247,82 @@ impl<T: ImagePixel> PagedImage<T> {
         } else {
             max_cache_bytes
         };
-        TiledArrayStorage::open_with_cache::<T>(path, 1, cache_bytes)
-            .or_else(|_| TiledArrayStorage::open_with_cache::<T>(path, 0, cache_bytes))
+        let sequence = Self::tiled_map_sequence(table).ok_or_else(|| {
+            ImageError::InvalidMetadata("no single-column tiled map storage".into())
+        })?;
+        Self::validate_map_type(Self::map_column_primitive_type(table, None)?)?;
+        TiledArrayStorage::open_with_cache::<T>(path, sequence, cache_bytes)
             .map_err(|e| ImageError::Io(e.to_string()))
+    }
+
+    /// Read image metadata and size the backing pixel storage for a slice.
+    /// Tiled images are inspected without allocating tile or index arrays.
+    /// A generic row-backed image decodes the map cell for each slice.
+    /// Older managers without shape-only access read the cell while
+    /// obtaining its shape.
+    ///
+    /// # Errors
+    /// The image metadata cannot be read or its cache cannot be represented.
+    pub fn read_header(
+        path: impl AsRef<Path>,
+        max_cache_bytes: usize,
+    ) -> Result<PagedImageReadHeader, ImageError> {
+        use casa_tables::TiledArrayStorageLayout;
+
+        let path = path.as_ref();
+        let cache = if max_cache_bytes == 0 {
+            DEFAULT_TILED_ARRAY_CACHE_BYTES
+        } else {
+            max_cache_bytes
+        };
+        let cached_bytes = |layout: &TiledArrayStorageLayout| {
+            layout
+                .cache_payload_bytes()
+                .and_then(|payload| {
+                    payload
+                        .checked_add(layout.cache_metadata_bytes()?)
+                        .ok_or_else(|| {
+                            casa_tables::StorageError::FormatMismatch(
+                                "image cache size overflow".into(),
+                            )
+                        })
+                })
+                .map_err(|error| ImageError::Io(error.to_string()))
+        };
+        let table = Table::open_metadata_only(TableOptions::new(path))?;
+        if let Some(sequence) = Self::tiled_map_sequence(&table) {
+            let layout =
+                TiledArrayStorageLayout::read_header::<T>(path, sequence, MAP_COLUMN, cache)
+                    .map_err(|error| ImageError::Io(error.to_string()))?;
+            let (coordinates, units, misc_info) = Self::read_table_metadata(&table)?;
+            return Ok(PagedImageReadHeader {
+                shape: layout.cube_shape().to_vec(),
+                coordinates,
+                units,
+                misc_info,
+                read_buffer_bytes: cached_bytes(&layout)?,
+            });
+        }
+
+        let table = Table::open(TableOptions::new(path))?;
+        let (coordinates, units, misc_info) = Self::read_table_metadata(&table)?;
+        Self::validate_map_type(Self::map_column_primitive_type(&table, None)?)?;
+        let shape = Self::map_column_shape(&table)?;
+        let codec_workspace = table
+            .column_accessor(MAP_COLUMN)?
+            .array_cell_read_buffer_bytes()?;
+        let read_buffer_bytes = shape
+            .iter()
+            .try_fold(2 * T::ELEM_SIZE, |bytes, &axis| bytes.checked_mul(axis))
+            .and_then(|bytes| bytes.checked_add(codec_workspace))
+            .ok_or_else(|| ImageError::InvalidMetadata("image read size overflow".into()))?;
+        Ok(PagedImageReadHeader {
+            shape,
+            coordinates,
+            units,
+            misc_info,
+            read_buffer_bytes,
+        })
     }
 
     pub(super) fn tile_pixels(&self) -> usize {
@@ -496,15 +598,18 @@ impl<T: ImagePixel> PagedImage<T> {
         max_cache_bytes: usize,
     ) -> Result<Self, ImageError> {
         let path = path.as_ref().to_path_buf();
-        let tiled_io = Self::open_tiled_io(&path, max_cache_bytes)
-            .ok()
-            .map(RefCell::new);
-        let table = if tiled_io.is_some() {
-            Table::open_metadata_only(TableOptions::new(&path))?
-        } else {
-            Table::open(TableOptions::new(&path))?
-        };
-        Self::from_disk(path, table, tiled_io, max_cache_bytes)
+        let metadata = Table::open_metadata_only(TableOptions::new(&path))?;
+        if Self::tiled_map_sequence(&metadata).is_some() {
+            let tiled_io = Self::open_tiled_map(&path, &metadata, max_cache_bytes)?;
+            return Self::from_disk(
+                path,
+                metadata,
+                Some(RefCell::new(tiled_io)),
+                max_cache_bytes,
+            );
+        }
+        let table = Table::open(TableOptions::new(&path))?;
+        Self::from_disk(path, table, None, max_cache_bytes)
     }
 
     pub(super) fn from_disk(
@@ -514,14 +619,7 @@ impl<T: ImagePixel> PagedImage<T> {
         max_cache_bytes: usize,
     ) -> Result<Self, ImageError> {
         let (coords, units, misc_info) = Self::read_table_metadata(&table)?;
-        let map_primitive = Self::map_column_primitive_type(&table, tiled_io.as_ref())?;
-        if map_primitive != T::PRIMITIVE_TYPE {
-            return Err(ImageError::InvalidMetadata(format!(
-                "image pixel type mismatch: requested {:?}, found {:?}",
-                T::PRIMITIVE_TYPE,
-                map_primitive
-            )));
-        }
+        Self::validate_map_type(Self::map_column_primitive_type(&table, tiled_io.as_ref())?)?;
         let (shape, tile_shape) = if let Some(ref tio) = tiled_io {
             let tio_ref = tio.borrow();
             (tio_ref.cube_shape().to_vec(), tio_ref.tile_shape().to_vec())
@@ -556,6 +654,16 @@ impl<T: ImagePixel> PagedImage<T> {
             }),
             _pixel: PhantomData,
         })
+    }
+
+    fn validate_map_type(pixel_type: PrimitiveType) -> Result<(), ImageError> {
+        if pixel_type != T::PRIMITIVE_TYPE {
+            return Err(ImageError::InvalidMetadata(format!(
+                "image pixel type mismatch: requested {:?}, found {pixel_type:?}",
+                T::PRIMITIVE_TYPE,
+            )));
+        }
+        Ok(())
     }
 
     pub(super) fn read_table_metadata(
@@ -666,17 +774,7 @@ impl<T: ImagePixel> PagedImage<T> {
     }
 
     pub(super) fn read_array(&self) -> Result<ArrayD<T>, ImageError> {
-        let cell = self
-            .table
-            .cell_accessor(0, MAP_COLUMN)?
-            .value()?
-            .ok_or_else(|| ImageError::InvalidMetadata("missing map cell".to_string()))?;
-        match cell {
-            Value::Array(array) => from_array_value(array.clone()),
-            _ => Err(ImageError::InvalidMetadata(
-                "map cell is not an array".to_string(),
-            )),
-        }
+        from_array_value(Self::read_map_cell(&self.table)?)
     }
 
     pub(super) fn write_array(&mut self, array: &ArrayD<T>) -> Result<(), ImageError> {

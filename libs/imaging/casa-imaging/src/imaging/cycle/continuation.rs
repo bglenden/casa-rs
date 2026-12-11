@@ -309,7 +309,17 @@ impl Run<'_> {
 
     /// Bytes a zero residual of `channels` channels holds.
     fn residual_bytes(&self, channels: usize) -> u64 {
-        let [nx, ny] = self.problem.geometry().domains()[0].shape().pixels();
+        let max_cells = self
+            .problem
+            .geometry()
+            .domains()
+            .iter()
+            .map(|domain| {
+                let [nx, ny] = domain.shape().pixels();
+                nx * ny
+            })
+            .max()
+            .unwrap_or(0);
         let terms = self.domains[0].operator.basis().data_terms();
         let polarizations = self
             .problem
@@ -317,7 +327,7 @@ impl Run<'_> {
             .polarization()
             .coordinates()
             .len();
-        (channels * terms * polarizations * nx * ny * 4) as u64
+        (channels * terms * polarizations * max_cells * 4) as u64
     }
 }
 

@@ -35,6 +35,7 @@ pub(crate) struct Batching {
     times_per_batch: Vec<Vec<usize>>,
     rows: usize,
     survey_bytes: usize,
+    decode_lanes: usize,
 }
 
 impl Batching {
@@ -56,6 +57,11 @@ impl Batching {
     pub(super) fn survey_bytes(&self) -> usize {
         self.survey_bytes
     }
+
+    /// Admitted parallel chunk-decode lanes per batch for MSv4 observations.
+    pub(crate) fn decode_lanes(&self) -> usize {
+        self.decode_lanes
+    }
 }
 
 /// One store whose batches are admitted: its observation, selection,
@@ -74,6 +80,12 @@ struct PartitionCost {
     held_per_time: usize,
     /// Bytes one time of its survey holds.
     survey_per_time: usize,
+    /// The table layer's largest transient allocation in either traversal.
+    io_staging_bytes: usize,
+    /// Marginal transient staging memory per extra parallel chunk-decode lane.
+    decode_lane_bytes: usize,
+    /// Natural time-chunk period of the store (`1` for row-based MSv2).
+    natural_times: usize,
     baselines: usize,
     /// Native channels a batch delivers: its selected channels' span.
     channels: usize,
@@ -137,6 +149,9 @@ fn partition_costs(store: &StoreBatches<'_>) -> Result<Vec<PartitionCost>, Imagi
             Ok(PartitionCost {
                 held_per_time: payload.held_bytes_per_time(),
                 survey_per_time: survey.held_bytes_per_time(),
+                io_staging_bytes: payload.io_staging_bytes.max(survey.io_staging_bytes),
+                decode_lane_bytes: payload.decode_lane_bytes.max(survey.decode_lane_bytes),
+                natural_times: payload.natural_blocks.times.max(1),
                 baselines: payload.baselines.max(1),
                 channels: last + 1 - first,
                 times: payload.times,
@@ -198,7 +213,13 @@ pub(crate) fn admit_batches(
     let workers = policy.cores(host).streaming_workers;
     let passes_per_row = passes(1) - passes(0) + chunk_bytes_per_row(layout, row, workers);
     let minimum_rows = costs.iter().map(|cost| cost.baselines).max().unwrap_or(1);
-    let minimum = minimum_rows as u64 * (source_per_row as u64 + passes_per_row);
+    let io_staging_bytes = costs
+        .iter()
+        .map(|cost| cost.io_staging_bytes)
+        .max()
+        .unwrap_or(0);
+    let minimum = (minimum_rows as u64 * (source_per_row as u64 + passes_per_row))
+        .saturating_add(io_staging_bytes as u64);
     let free = free_memory(host, policy);
     let quarter = free.saturating_sub(minimum) / 4;
     let share = u128::from(source_per_row as u64) * u128::from(quarter)
@@ -206,16 +227,19 @@ pub(crate) fn admit_batches(
     let growth = BOOTSTRAP_SOURCE_BYTES.min(usize::try_from(share).unwrap_or(usize::MAX));
     let target = (minimum_rows * source_per_row + growth) / source_per_row.max(1);
     // A batch holds at most one part in OVERLAPPED_BLOCKS of its
-    // partition's selected times, and at least one time.
+    // partition's selected times, and at least one time. For MSv4 chunked
+    // stores, align down to whole time chunks when at least one chunk fits
+    // so adjacent batches do not straddle chunks.
     let times_per_batch = store_costs
         .iter()
         .map(|costs| {
             costs
                 .iter()
                 .map(|cost| {
-                    (target / cost.baselines)
+                    let raw = (target / cost.baselines)
                         .min(cost.times.div_ceil(OVERLAPPED_BLOCKS))
-                        .max(1)
+                        .max(1);
+                    align_times_per_batch(raw, cost.natural_times, cost.decode_lane_bytes)
                 })
                 .collect::<Vec<_>>()
         })
@@ -247,9 +271,11 @@ pub(crate) fn admit_batches(
     let mut keys = 0;
     let mut kept = 0;
     let mut pointing = 0;
+    let mut max_fields = 0;
     for (store, costs) in stores.iter().zip(&store_costs) {
         let store_keys = costs.iter().map(|cost| cost.times).sum::<usize>();
         keys += store_keys;
+        max_fields = max_fields.max(store.observation.catalogue().fields.len());
         kept += store.plan.cache_bound(store_keys)
             + store.selection.predicate_bytes()
             + survey::retained_bytes(store.selection, linear);
@@ -257,25 +283,39 @@ pub(crate) fn admit_batches(
             pointing += store.pointing_budget;
         }
     }
+    kept += max_fields * size_of::<u64>();
     let geometry = stores
         .iter()
         .map(|store| store.plan.geometry_bytes(rows, longest, widest))
         .max()
         .unwrap_or(0);
-    let source = buffers
+    let base_source = (buffers
         + geometry
         + rows
         + kept
         + pointing
         + survey_bytes
         + keys * SURVEY_ENTRY_BYTES
-        + PackScratch::bound(layout);
+        + PackScratch::bound(layout))
+    .saturating_add(io_staging_bytes);
+    let lane_bytes = costs
+        .iter()
+        .map(|cost| cost.decode_lane_bytes)
+        .max()
+        .unwrap_or(0);
+    let remaining = free.saturating_sub((base_source as u64).saturating_add(passes(rows)));
+    let (decode_lanes, extra_decode_staging) =
+        select_decode_lanes(lane_bytes, workers, quarter, remaining);
+    let source = base_source.saturating_add(extra_decode_staging);
     tracing::info!(
         rows_per_block = rows,
         source_bytes = source,
         pass_bytes = passes(rows),
         pointing_bytes = pointing,
         survey_bytes,
+        io_staging_bytes,
+        decode_lanes,
+        extra_decode_staging,
         "observation-batch source plan"
     );
     let reservation = admit(
@@ -283,7 +323,7 @@ pub(crate) fn admit_batches(
         policy,
         &Demand {
             phase: "observation-batch source",
-            memory: source as u64 + passes(rows),
+            memory: (source as u64).saturating_add(passes(rows)),
         },
     )?;
     #[cfg(test)]
@@ -293,7 +333,54 @@ pub(crate) fn admit_batches(
             times_per_batch,
             rows,
             survey_bytes,
+            decode_lanes,
         },
         reservation,
     })
+}
+
+fn align_times_per_batch(raw: usize, natural_times: usize, decode_lane_bytes: usize) -> usize {
+    if decode_lane_bytes > 0 && natural_times > 1 && raw >= natural_times {
+        (raw / natural_times) * natural_times
+    } else {
+        raw
+    }
+}
+
+fn select_decode_lanes(
+    lane_bytes: usize,
+    workers: usize,
+    quarter: u64,
+    remaining: u64,
+) -> (usize, usize) {
+    if lane_bytes == 0 || workers <= 1 {
+        return (1, 0);
+    }
+    let extra_budget = usize::try_from((quarter / 2).min(remaining)).unwrap_or(usize::MAX);
+    let extra_lanes = (extra_budget / lane_bytes).min(workers - 1);
+    (1 + extra_lanes, extra_lanes.saturating_mul(lane_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{align_times_per_batch, select_decode_lanes};
+
+    #[test]
+    fn align_times_per_batch_rounds_down_msv4_chunks_when_at_least_one_fits() {
+        assert_eq!(align_times_per_batch(47, 10, 4096), 40);
+        assert_eq!(align_times_per_batch(20, 10, 4096), 20);
+        assert_eq!(align_times_per_batch(2, 3, 4096), 2);
+        assert_eq!(align_times_per_batch(47, 10, 0), 47);
+        assert_eq!(align_times_per_batch(47, 1, 4096), 47);
+    }
+
+    #[test]
+    fn select_decode_lanes_respects_worker_count_and_remaining_headroom() {
+        assert_eq!(select_decode_lanes(0, 8, 1 << 30, 1 << 30), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 1, 1 << 30, 1 << 30), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 4, 1 << 30, 512), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 4, 1024, 1 << 30), (1, 0));
+        assert_eq!(select_decode_lanes(1024, 4, 4096, 10_000), (3, 2048));
+        assert_eq!(select_decode_lanes(1024, 4, 1 << 30, 1 << 30), (4, 3072));
+    }
 }

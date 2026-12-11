@@ -492,3 +492,133 @@ pub(super) fn row_selection_error(
         },
     }
 }
+
+pub(super) struct PreparedSpectraProjection {
+    pub(super) spectra: SpectrumProjection,
+    pub(super) float_convolution: bool,
+    pub(super) read_spectral_weights: bool,
+    pub(super) writes_rows: bool,
+}
+
+pub(super) struct SpectraProjectionInput<'a, 'b> {
+    pub(super) input: &'a MeasurementSet,
+    pub(super) request: &'a MsTransformRequest,
+    pub(super) grammar: RowGrammar,
+    pub(super) options: &'a MsTransformTaskOptions,
+    pub(super) visibility: &'a VisibilityColumns,
+    pub(super) operation: Option<&'a SpectralOperation<'b>>,
+    pub(super) first_selected_row: usize,
+    pub(super) legacy: bool,
+    pub(super) has_legacy_grid: bool,
+    pub(super) convolving: bool,
+    pub(super) task_average: bool,
+    pub(super) averaging_time: bool,
+    pub(super) hanning: bool,
+    pub(super) has_polarization: bool,
+    pub(super) has_continuum: bool,
+    pub(super) has_combination: bool,
+    pub(super) has_regrid: bool,
+}
+
+pub(super) fn prepare_spectra_projection<'a, 'b>(
+    params: SpectraProjectionInput<'a, 'b>,
+) -> Result<PreparedSpectraProjection, MsTransformError> {
+    let SpectraProjectionInput {
+        input,
+        request,
+        grammar,
+        options,
+        visibility,
+        operation,
+        first_selected_row,
+        legacy,
+        has_legacy_grid,
+        convolving,
+        task_average,
+        averaging_time,
+        hanning,
+        has_polarization,
+        has_continuum,
+        has_combination,
+        has_regrid,
+    } = params;
+    let float_convolution = convolving && request.data_column == TransformDataColumn::FloatData;
+    let read_spectral_weights = has_polarization
+        || matches!(
+            operation,
+            Some(SpectralOperation { kernel: SpectrumOperator::Baseline(kernel), .. })
+                if kernel.reads_spectral_weights()
+        );
+    let mut spectra = if legacy {
+        SpectrumProjection::partition(input.main_table(), first_selected_row, averaging_time)
+    } else if has_legacy_grid {
+        Ok(SpectrumProjection::existing(input.main_table()))
+    } else {
+        SpectrumProjection::resolve(
+            input.main_table(),
+            first_selected_row,
+            grammar,
+            options.use_weight_spectrum,
+            (
+                task_average,
+                averaging_time,
+                convolving || has_combination || has_regrid,
+                hanning,
+            ),
+            visibility,
+        )
+    }
+    .map_err(|source| MsTransformError::MutateMeasurementSet {
+        path: request.input_ms.display().to_string(),
+        source: Box::new(source),
+    })?;
+    if float_convolution && !averaging_time && !has_polarization {
+        spectra.source.clear();
+    }
+    if has_continuum {
+        for name in STANDARD_SPECTRA {
+            if !spectra.source.contains(&name)
+                && input
+                    .main_table()
+                    .schema()
+                    .is_some_and(|schema| schema.contains_column(name))
+            {
+                spectra.source.push(name);
+            }
+        }
+    }
+    if read_spectral_weights
+        && !spectra.source.contains(&"WEIGHT_SPECTRUM")
+        && input
+            .main_table()
+            .schema()
+            .is_some_and(|schema| schema.contains_column("WEIGHT_SPECTRUM"))
+    {
+        spectra.source.push("WEIGHT_SPECTRUM");
+    }
+
+    let mut writes_rows = true;
+    if let Some(SpectralOperation {
+        kernel: SpectrumOperator::Baseline(kernel),
+        ..
+    }) = operation
+    {
+        writes_rows = kernel.writes_rows();
+        if kernel.updates_weight() || !writes_rows {
+            if !averaging_time && !read_spectral_weights {
+                spectra.source.clear();
+            }
+            spectra.fill_standard = false;
+            spectra.propagate_weights = false;
+            if kernel.omit_spectral_weights() {
+                spectra.output.clear();
+            }
+        }
+    }
+    Ok(PreparedSpectraProjection {
+        spectra,
+        float_convolution,
+        read_spectral_weights,
+        writes_rows,
+    })
+}

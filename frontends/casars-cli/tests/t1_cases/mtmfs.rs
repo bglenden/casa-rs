@@ -2,8 +2,12 @@
 
 //! Standard gridder, natural weighting, and Taylor spectral products.
 
+use std::sync::Arc;
+
 use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
+use casa_tables::log_table::{CasaLogLayer, CasaPriority, MemorySink};
 use serde_json::json;
+use tracing_subscriber::layer::SubscriberExt;
 
 use super::fixture::{
     CELL_ARCSEC, Component, Geometry, Observation, ProductContract, Products, Setup, SpectralAxis,
@@ -750,4 +754,222 @@ fn taylor_imaging_explains_the_fully_flagged_first_correlation() {
         );
         assert!(!other.contains("first selected correlation"), "{other}");
     }
+}
+
+fn assert_mosaic_mtmfs_pbcor_products(
+    observation: &Observation,
+    products: &Products,
+    nterms: usize,
+    niter: usize,
+    pblimit: f64,
+) {
+    let mut inventory = vec![
+        ".alpha",
+        ".alpha.error",
+        ".pb.tt0",
+        ".pb.tt1",
+        ".psf.tt0",
+        ".psf.tt1",
+        ".psf.tt2",
+        ".sumwt.tt0",
+        ".sumwt.tt1",
+        ".sumwt.tt2",
+        ".weight.tt0",
+        ".weight.tt1",
+        ".weight.tt2",
+    ];
+    if niter > 0 {
+        inventory.push(".mask");
+    }
+    if nterms > 2 {
+        inventory.extend([
+            ".beta",
+            ".pb.tt2",
+            ".psf.tt3",
+            ".psf.tt4",
+            ".sumwt.tt3",
+            ".sumwt.tt4",
+            ".weight.tt3",
+            ".weight.tt4",
+        ]);
+    }
+    let term_names: Vec<String> = (0..nterms)
+        .flat_map(|term| {
+            [
+                format!(".image.tt{term}"),
+                format!(".image.tt{term}.pbcor"),
+                format!(".model.tt{term}"),
+                format!(".residual.tt{term}"),
+            ]
+        })
+        .collect();
+    inventory.extend(term_names.iter().map(String::as_str));
+
+    observation.assert_product_contract(
+        products,
+        &ProductContract {
+            inventory: &inventory,
+            spectral: SpectralAxis::BandCentre,
+            natural: true,
+            pblimit: pblimit.abs() as f32,
+            uncorrected_masks: pblimit >= 0.0,
+        },
+    );
+    assert!(!products.suffixes().contains(".alpha.pbcor"));
+    assert!(!products.suffixes().contains(".beta.pbcor"));
+    for term in 0..nterms {
+        let restored = products.get(&format!(".image.tt{term}"));
+        let corrected = products.get(&format!(".image.tt{term}.pbcor"));
+        assert_eq!(corrected.restoring_beam(), restored.restoring_beam());
+        if term > 0 {
+            let aux_pb = products.get(&format!(".pb.tt{term}"));
+            assert!(aux_pb.values().iter().all(|value| *value == 0.0));
+            assert!(aux_pb.mask().is_none());
+        }
+    }
+}
+
+/// #819: CASA 6.7.6.14 `SIImageStoreMultiTerm::pbcor` (CAS-13814) divides
+/// every restored Taylor coefficient image by `.pb.tt0` for all telescopes,
+/// touches zero-filled auxiliary `.pb.tt1..`, writes neither `.alpha.pbcor`
+/// nor `.beta.pbcor`, and logs a warning for standard/mosaic MFS MT-MFS.
+#[test]
+fn mosaic_mtmfs_pbcor_matches_casa_products_for_alma_and_evla() {
+    let mut alma = super::mosaic::setup();
+    alma.spectral_windows[0].channel_count = 4;
+    alma.spectral_windows[0].channel_width_hz = 4.0e9;
+    let alma_obs = Observation::synthesise_setup(
+        alma,
+        &[
+            (
+                "centre",
+                Component {
+                    offset_px: [0, 0],
+                    flux_jy: 5.0,
+                    fwhm_px: None,
+                    spectral_index: -1.0,
+                },
+            ),
+            (
+                "east",
+                Component {
+                    offset_px: [-80, 0],
+                    flux_jy: 2.5,
+                    fwhm_px: None,
+                    spectral_index: -0.5,
+                },
+            ),
+        ],
+    );
+
+    let warnings = Arc::new(MemorySink::new(CasaPriority::Warn));
+    let subscriber = tracing_subscriber::registry().with(CasaLogLayer::filtered(warnings.clone()));
+    let (run, alma2) = tracing::subscriber::with_default(subscriber, || {
+        alma_obs.image(
+            "alma-mtmfs-pbcor-2",
+            json!({
+                "weighting": "natural",
+                "gridder": "mosaic",
+                "deconvolver": "mtmfs",
+                "nterms": 2,
+                "normtype": "flatnoise",
+                "pblimit": 0.2,
+                "niter": 20,
+                "pbcor": true,
+                "field": "0,1,2",
+                "phasecenter": "1",
+            }),
+        )
+    });
+    assert_eq!(run.actual_minor_iterations, 20);
+    let logged = warnings.records().expect("captured warnings");
+    assert!(
+        logged.iter().any(|record| {
+            record
+                .message
+                .contains("divides each restored Taylor coefficient image by the pb.tt0 image")
+                && record
+                    .message
+                    .contains("does not correct for PB spectral index")
+        }),
+        "expected CAS-13814 pbcor warning, got {logged:?}"
+    );
+    assert_mosaic_mtmfs_pbcor_products(&alma_obs, &alma2, 2, 20, 0.2);
+
+    let (_, alma_flatsky) = alma_obs.image(
+        "alma-mtmfs-pbcor-flatsky",
+        json!({
+            "weighting": "natural",
+            "gridder": "mosaic",
+            "deconvolver": "mtmfs",
+            "nterms": 2,
+            "normtype": "flatsky",
+            "pblimit": -0.2,
+            "niter": 0,
+            "pbcor": true,
+            "field": "0,1,2",
+            "phasecenter": "1",
+        }),
+    );
+    assert_mosaic_mtmfs_pbcor_products(&alma_obs, &alma_flatsky, 2, 0, -0.2);
+
+    let (_, alma3) = alma_obs.image(
+        "alma-mtmfs-pbcor-3",
+        json!({
+            "weighting": "natural",
+            "gridder": "mosaic",
+            "deconvolver": "mtmfs",
+            "nterms": 3,
+            "normtype": "flatnoise",
+            "pblimit": 0.2,
+            "niter": 10,
+            "pbcor": true,
+            "field": "0,1,2",
+            "phasecenter": "1",
+        }),
+    );
+    assert_mosaic_mtmfs_pbcor_products(&alma_obs, &alma3, 3, 10, 0.2);
+
+    let mut evla = super::mosaic_evla::evla_setup();
+    evla.spectral_windows[0].channel_count = 4;
+    evla.spectral_windows[0].channel_width_hz = 0.3e9;
+    let evla_obs = Observation::synthesise_setup(
+        evla,
+        &[
+            (
+                "centre",
+                Component {
+                    offset_px: [0, 0],
+                    flux_jy: 5.0,
+                    fwhm_px: None,
+                    spectral_index: -1.0,
+                },
+            ),
+            (
+                "east",
+                Component {
+                    offset_px: [-75, 0],
+                    flux_jy: 2.5,
+                    fwhm_px: None,
+                    spectral_index: -0.5,
+                },
+            ),
+        ],
+    );
+    let (_, evla2) = evla_obs.image(
+        "evla-mtmfs-pbcor-2",
+        json!({
+            "weighting": "natural",
+            "gridder": "mosaic",
+            "deconvolver": "mtmfs",
+            "nterms": 2,
+            "normtype": "flatnoise",
+            "pblimit": 0.2,
+            "niter": 10,
+            "pbcor": true,
+            "field": "0,1,2",
+            "phasecenter": "1",
+        }),
+    );
+    assert_mosaic_mtmfs_pbcor_products(&evla_obs, &evla2, 2, 10, 0.2);
 }

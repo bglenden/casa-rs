@@ -177,7 +177,7 @@ fn visit(directory: &Path, depth: usize, each: &mut impl FnMut(&Path)) {
 
 /// The bytes a table directory's storage managers' files (`table.f*`)
 /// hold on disk.
-fn storage_bytes(directory: &Path) -> usize {
+pub(in crate::observation_io) fn storage_bytes(directory: &Path) -> usize {
     let Ok(entries) = fs::read_dir(directory) else {
         return 0;
     };

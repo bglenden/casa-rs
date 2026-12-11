@@ -27,7 +27,6 @@ use std::fs::{File, OpenOptions, create_dir_all};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use casa_core::cancellation::Cancellation;
@@ -112,22 +111,11 @@ use channels::{DataChannelGrid, apply_row};
 pub use solve_priors::SolvePriorApply;
 pub(crate) use solve_priors::{PreappliedRows, PriorSolveBoundary, evaluate_solve_priors};
 
-const PERF_ENV: &str = "CASA_RS_CALIBRATION_PERF";
-const PERF_DIR_ENV: &str = "CASA_RS_CALIBRATION_PERF_DIR";
+const PROFILE_TARGET: &str = "casa_calibration::apply_profile";
 pub(crate) const SPEED_OF_LIGHT_M_PER_S: f64 = 299_792_458.0;
 
 fn calibration_profile_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| match std::env::var("CASA_RS_CALIBRATION_PROFILE") {
-        Ok(value) => {
-            let trimmed = value.trim();
-            !trimmed.is_empty()
-                && trimmed != "0"
-                && !trimmed.eq_ignore_ascii_case("false")
-                && !trimmed.eq_ignore_ascii_case("off")
-        }
-        Err(_) => false,
-    })
+    tracing::enabled!(target: PROFILE_TARGET, tracing::Level::DEBUG)
 }
 
 fn log_calibration_profile(phase: &str, seconds: f64, detail: impl Into<Option<String>>) {
@@ -138,7 +126,7 @@ fn log_calibration_profile(phase: &str, seconds: f64, detail: impl Into<Option<S
         line.push(' ');
         line.push_str(&detail);
     }
-    eprintln!("{line}");
+    tracing::debug!(target: PROFILE_TARGET, "{line}");
 }
 mod columns;
 mod gain_pairs;
@@ -259,14 +247,11 @@ struct CalibrationPerfTracer {
 }
 
 impl CalibrationPerfTracer {
-    fn from_env() -> Self {
-        if std::env::var_os(PERF_ENV).is_none() {
+    fn new(output_dir: Option<&Path>) -> Self {
+        let Some(output_dir) = output_dir else {
             return Self::disabled();
-        }
-        let output_dir = std::env::var_os(PERF_DIR_ENV)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        if create_dir_all(&output_dir).is_err() {
+        };
+        if create_dir_all(output_dir).is_err() {
             return Self::disabled();
         }
         let pid = std::process::id();
@@ -446,7 +431,7 @@ pub struct ApplyExecutionReport {
 }
 
 /// Task-level choices for one apply run that are not part of its plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApplyExecutionOptions {
     /// Save active flags to the next free `applycal_N` version before applying
     /// calibration.
@@ -455,6 +440,9 @@ pub struct ApplyExecutionOptions {
     /// validation. MSv4 backs up after validation, before writing data.
     /// Cal-only and trial modes skip flag backup.
     pub flag_backup: bool,
+    /// Optional directory for apply-performance trace files
+    /// (`casa-calibration-perf-<pid>.jsonl` and `.log`).
+    pub perf_output_dir: Option<PathBuf>,
 }
 
 /// Timing breakdown for one apply execution.

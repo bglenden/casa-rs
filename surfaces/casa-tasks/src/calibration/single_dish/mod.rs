@@ -197,7 +197,7 @@ fn tsys(
         parameter: Vec::new(),
         gaincurve_table: None,
     };
-    gencal_with_output_mode(&request, "", None, None, true, mode)
+    gencal_with_output_mode(&request, "", None, None, true, mode, Default::default())
         .map(|report| report.row_count)
         .map_err(|error| TaskFailure::execution(error.to_string()))
 }

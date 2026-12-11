@@ -253,16 +253,50 @@ impl CasaImageWriter {
             .expect("the writer binds every compiled image domain")
     }
 
-    /// Bytes the writer holds while it writes `planned` a window at a time:
-    /// the image's tile cache and serialization buffers, the pixel mask's
-    /// cache (opened with the image's budget, so up to four windows of
-    /// validity), its coordinates and beam metadata, and the record of each
-    /// staged member kept until [`Self::publish`].
+    /// Bytes the writer holds while writing windows: the image's tile cache
+    /// and serialization buffers, the pixel mask's cache (opened with the
+    /// image's budget, so up to four windows of validity), its coordinates and
+    /// beam metadata, and the record of each staged member kept until
+    /// [`Self::publish`].
     pub(crate) fn residency_bytes(
         &self,
         planned: &PlannedContinuumGeneration,
         window_payload_bytes: u64,
         window_validity_bytes: u64,
+    ) -> Result<u64, ProductsError> {
+        let overflow = || ProductsError::ResourceDemandOverflow("CASA image writer");
+        let metadata = self.metadata_residency_bytes(planned)?;
+        window_payload_bytes
+            .checked_mul(4)
+            // The validity pack and its copy, and the mask's cache.
+            .and_then(|bytes| bytes.checked_add(window_validity_bytes.checked_mul(6)?))
+            .and_then(|bytes| bytes.checked_add(metadata))
+            .ok_or_else(overflow)
+    }
+
+    /// Bytes the writer holds while member windows are prepared before
+    /// `write()`: its open metadata, the placeholder tile kept in
+    /// `self.table` (`<= 1` window payload), and across multi-window writes its
+    /// retained LRU tile (`+1` window payload). `put_mask_slice` opens,
+    /// flushes, and closes its `PagedArray<bool>` inside `write()` itself.
+    pub(crate) fn open_residency_bytes(
+        &self,
+        planned: &PlannedContinuumGeneration,
+        window_payload_bytes: u64,
+        cached_windows: bool,
+    ) -> Result<u64, ProductsError> {
+        let overflow = || ProductsError::ResourceDemandOverflow("CASA image writer");
+        let metadata = self.metadata_residency_bytes(planned)?;
+        let retained_windows = if cached_windows { 2 } else { 1 };
+        window_payload_bytes
+            .checked_mul(retained_windows)
+            .and_then(|bytes| bytes.checked_add(metadata))
+            .ok_or_else(overflow)
+    }
+
+    fn metadata_residency_bytes(
+        &self,
+        planned: &PlannedContinuumGeneration,
     ) -> Result<u64, ProductsError> {
         // The open image's table, data-manager and record metadata. An 8×8
         // PB-only member with empty coordinates measured 46 kB live against
@@ -311,12 +345,8 @@ impl CasaImageWriter {
                 .and_then(|bytes| bytes.checked_add(STAGED_MEMBER_RECORD_BYTES))
                 .ok_or_else(overflow)
         })?;
-        window_payload_bytes
-            .checked_mul(4)
-            // The validity pack and its copy, and the mask's cache.
-            .and_then(|bytes| bytes.checked_add(window_validity_bytes.checked_mul(6)?))
-            .and_then(|bytes| bytes.checked_add(IMAGE_ENVELOPE_BYTES))
-            .and_then(|bytes| bytes.checked_add(coordinate_bytes))
+        IMAGE_ENVELOPE_BYTES
+            .checked_add(coordinate_bytes)
             .and_then(|bytes| bytes.checked_add(beam_bytes))
             .and_then(|bytes| bytes.checked_add(registry_bytes))
             .ok_or_else(overflow)

@@ -92,7 +92,7 @@ fn read<T: CanonicalArrayElement>(
         ordered: true,
         stored_shape: Vec::with_capacity(2),
     };
-    let Some(defined) = array_rows::read(path, blob, descs, column, rows, &mut cells)? else {
+    let Some(defined) = array_rows::read(path, blob, None, descs, column, rows, &mut cells)? else {
         return Ok(None);
     };
     if defined.iter().any(Option::is_none) {

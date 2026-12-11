@@ -134,6 +134,130 @@ fn row(
 }
 
 #[test]
+fn infinite_solve_splits_at_the_next_selected_scan_start() {
+    // In the 3C391 guide MS, two scans share this integration time. CASA
+    // makes a second scan-2 solution from the final integration alone.
+    let end = 4_778_813_365.0;
+    let first_scan = [row(0, 0, 2, 0, end - 10.0), row(1, 0, 2, 0, end)];
+    let buckets = |rows: &[SelectedSolveRow], combine, legacy| {
+        bucketed_rows(
+            rows,
+            GainSolveInterval::Infinite,
+            combine,
+            false,
+            legacy,
+            false,
+        )
+        .into_iter()
+        .map(|(row, _, bucket)| (row.scan_number, bucket))
+        .collect::<Vec<_>>()
+    };
+    let first = SolveBucketKey::Infinite(0);
+    let tail = SolveBucketKey::Infinite(1);
+    let kept_apart = GainSolveCombine::default();
+    assert_eq!(buckets(&first_scan, kept_apart, false), [(2, first); 2]);
+
+    let [first_row, last_row] = first_scan;
+    let mut both_scans = [first_row, last_row, row(2, 0, 3, 0, end)];
+    assert_eq!(
+        buckets(&both_scans, kept_apart, false),
+        [(2, first), (2, tail), (3, first)]
+    );
+    assert_eq!(
+        buckets(&both_scans, kept_apart, true),
+        [(2, first), (2, first), (3, first)]
+    );
+    let combined = GainSolveCombine {
+        scans: true,
+        ..kept_apart
+    };
+    assert_eq!(
+        buckets(&both_scans, combined, false),
+        [(2, first), (2, first), (3, first)]
+    );
+
+    // CASA splits with a gap of 9 ms, but the previous time falls in the
+    // earlier interval when the next scan starts exactly 10 ms later.
+    both_scans[2].time_seconds = end + 0.009;
+    assert_eq!(
+        buckets(&both_scans, kept_apart, false),
+        [(2, first), (2, tail), (3, first)]
+    );
+    both_scans[2].time_seconds = end + 0.01;
+    assert_eq!(
+        buckets(&both_scans, kept_apart, false),
+        [(2, first), (2, first), (3, first)]
+    );
+}
+
+#[test]
+fn finite_solve_restarts_at_an_enforced_boundary_inside_a_scan() {
+    let rows = [
+        row(0, 0, 5, 0, 100.0),
+        row(1, 0, 5, 0, 130.0),
+        row(2, 0, 5, 0, 140.0),
+        row(3, 0, 5, 0, 160.0),
+        row(4, 1, 5, 0, 140.0),
+    ];
+    let bins = |rows: &[SelectedSolveRow]| {
+        bucketed_rows(
+            rows,
+            GainSolveInterval::Seconds(30.0),
+            GainSolveCombine::default(),
+            false,
+            false,
+            false,
+        )
+        .into_iter()
+        .filter(|(row, _, _)| row.field_id == 0)
+        .map(|(_, _, bucket)| bucket)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        bins(&rows[..4]),
+        [
+            SolveBucketKey::Seconds(0),
+            SolveBucketKey::Seconds(1),
+            SolveBucketKey::Seconds(1),
+            SolveBucketKey::Seconds(2),
+        ]
+    );
+    // Both tail integrations fall in the new 139.99--169.99 s bin.
+    let tail = SolveBucketKey::SecondsAfterBoundary {
+        region: 1,
+        index: 0,
+    };
+    assert_eq!(
+        bins(&rows),
+        [
+            SolveBucketKey::Seconds(0),
+            SolveBucketKey::Seconds(1),
+            tail,
+            tail
+        ]
+    );
+
+    // The guide's scan 5 has three 10 s integrations in its final bin.
+    // Scan 6 starts at the last of those three timestamps.
+    let scan_pair = [
+        row(0, 0, 5, 0, 100.0),
+        row(1, 0, 5, 0, 130.0),
+        row(2, 0, 5, 0, 140.0),
+        row(3, 0, 5, 0, 150.0),
+        row(4, 1, 6, 0, 150.0),
+    ];
+    let unsplit = SolveBucketKey::Seconds(1);
+    assert_eq!(
+        bins(&scan_pair[..4]),
+        [SolveBucketKey::Seconds(0), unsplit, unsplit, unsplit]
+    );
+    assert_eq!(
+        bins(&scan_pair),
+        [SolveBucketKey::Seconds(0), unsplit, unsplit, tail]
+    );
+}
+
+#[test]
 fn combined_intervals_start_at_the_earliest_row_whatever_the_field_order() {
     // Field 1 is observed first, in scan 1; field 0 thirty seconds
     // later, in scan 2. Sorting by field first would start the 20 s
@@ -204,4 +328,10 @@ fn median_with_even_mean_matches_casacore_partial_medians() {
     assert_eq!(median_with_even_mean(&mut [3.0, 0.0, 1.0]), 1.0);
     assert_eq!(median_with_even_mean(&mut [4.0, 0.0, 4.0, 4.0]), 4.0);
     assert_eq!(median_with_even_mean(&mut [2.0, 0.0]), 1.0);
+}
+
+#[test]
+fn overlap_inputs_respects_worker_limit_and_row_threshold() {
+    assert!(!overlap_inputs(256, Some(2)));
+    assert!(!overlap_inputs(512, Some(1)));
 }

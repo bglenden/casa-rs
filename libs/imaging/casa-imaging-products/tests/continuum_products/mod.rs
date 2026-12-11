@@ -8,6 +8,7 @@
 use std::mem::size_of;
 
 mod beam_grid;
+mod demand;
 #[allow(unused_imports)]
 use crate::common;
 mod mvc;
@@ -673,15 +674,18 @@ fn single_window_restoration_admits_inner_fft_workers_without_replica_buffers() 
             parallel.storage_plan().maximum_workers(),
             if cfg!(unix) { workers } else { 1 }
         );
+        let fft_plan = if cfg!(unix) {
+            casa_fft::plan_pair_bytes(workers) as u64
+        } else {
+            0
+        };
         assert_eq!(
             parallel.algorithm_scratch_bytes(),
-            serial.algorithm_scratch_bytes()
+            serial.algorithm_scratch_bytes() + fft_plan
         );
         assert_eq!(parallel.beam_scratch_bytes(), serial.beam_scratch_bytes());
-        assert_eq!(
-            parallel.peak_residency_bytes(),
-            serial.peak_residency_bytes()
-        );
+        let growth = parallel.peak_residency_bytes() - serial.peak_residency_bytes();
+        assert!(growth <= fft_plan);
         let output = ImageOutput::for_problem(&problem);
         let generated =
             produce_continuum_members(&planned, &inputs, parallel.storage_plan(), &(), &output)
@@ -736,21 +740,15 @@ fn generic_generation_demand_charges_exact_owned_arrays() {
     assert_eq!(demand.maximum_window_validity_bytes(), maximum);
     assert_eq!(
         demand.algorithm_scratch_bytes(),
-        (SHAPE[0]
-            * SHAPE[1]
-            * (2 * size_of::<f32>() + size_of::<casa_imaging_model::ModelSample>())) as u64
-            + casa_imaging_deconvolution::normal_state_window_residency_bytes(SHAPE, 1, 1).unwrap()
+        (SHAPE[0] * SHAPE[1] * (size_of::<f32>() + size_of::<casa_imaging_model::ModelSample>()))
+            as u64
             + maximum * 5
             + size_of::<Option<casa_imaging_products::ProductWindow>>() as u64,
-        "generic normalization overlaps input windows, its converted plane/result, and one output window"
+        "resident primitives are borrowed while the tight model-conversion substage, residual plane, and output window are charged"
     );
     assert_eq!(
         demand.peak_residency_bytes(),
-        demand.retained_metadata_bytes()
-            + (demand.algorithm_scratch_bytes()
-                + size_of::<Option<casa_imaging_products::RestoringBeam>>() as u64)
-                .max(demand.beam_scratch_bytes())
-            + demand.writer_bytes()
+        demand::expected_generic_peak(&demand, 1, 1, false)
     );
     let generated = produce_continuum_members(
         &planned,
@@ -826,13 +824,15 @@ fn cube_generation_demand_retains_channel_beams_and_charges_common_fit_scratch()
                         as u64
             );
         }
-        assert_eq!(
-            demand.peak_residency_bytes(),
-            demand.retained_metadata_bytes()
-                + (demand.algorithm_scratch_bytes()
-                    + (2 * size_of::<Option<RestoringBeam>>()) as u64)
-                    .max(demand.beam_scratch_bytes())
-                + demand.writer_bytes()
+        let expected_peak = demand::expected_generic_peak(&demand, 2, 1, true);
+        assert_eq!(demand.peak_residency_bytes(), expected_peak);
+        assert!(
+            demand.peak_residency_bytes()
+                < demand.retained_metadata_bytes()
+                    + (demand.algorithm_scratch_bytes()
+                        + (2 * size_of::<Option<RestoringBeam>>()) as u64)
+                        .max(demand.beam_scratch_bytes())
+                    + demand.writer_bytes()
         );
 
         let parallel_demand =
@@ -848,11 +848,7 @@ fn cube_generation_demand_retains_channel_beams_and_charges_common_fit_scratch()
         );
         assert_eq!(
             parallel_demand.peak_residency_bytes(),
-            parallel_demand.retained_metadata_bytes()
-                + (parallel_demand.algorithm_scratch_bytes()
-                    + (2 * size_of::<Option<RestoringBeam>>()) as u64)
-                    .max(parallel_demand.beam_scratch_bytes())
-                + parallel_demand.writer_bytes()
+            demand::expected_generic_peak(&parallel_demand, 2, 2, true)
         );
         let parallel_output = ImageOutput::for_problem(&problem);
         let parallel = produce_continuum_members(
@@ -1036,7 +1032,7 @@ fn a_published_masked_product_keeps_its_mask_after_the_image_is_moved() {
 }
 
 #[test]
-fn primary_beam_plan_rejects_a_cube_crossing_the_evla_c_band_boundary() {
+fn primary_beam_plan_rejects_a_cube_crossing_the_evla_x_band_boundary() {
     let products = [ProductKind::Psf, ProductKind::PrimaryBeam];
     let template = continuum_problem_with_reconstruction(
         111,
@@ -1055,7 +1051,7 @@ fn primary_beam_plan_rejects_a_cube_crossing_the_evla_c_band_boundary() {
         ReconstructionBasis::ChannelLocal { channels: 2 },
         ReconstructionAlgorithm::Dirty,
         2,
-        [7.880e9, 128.0e6],
+        [11.880e9, 128.0e6],
         vec![ImageDomainSpec::new(
             ImageDomainRole::Main,
             ImageShape::new(SHAPE[0], SHAPE[1]),
@@ -1075,7 +1071,7 @@ fn primary_beam_plan_rejects_a_cube_crossing_the_evla_c_band_boundary() {
                 model: AnalyticPrimaryBeamModel::CasaEvlaCommon,
                 output_channel: 1,
                 frequency_hz,
-            } if frequency_hz == 8.008e9
+            } if frequency_hz == 12.008e9
         )
     };
     assert!(unsupported(

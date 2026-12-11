@@ -73,31 +73,206 @@ pub(crate) fn write(session: &Simulator, scratch: [bool; 2]) -> SimulatorResult<
         .map_or(u64::MAX, |bytes| (bytes as u64).saturating_mul(2));
         resources::refusal_or(error, resources::WRITER_PHASE, required, free)
     })?;
+    if session.data_plan().has_banded_predictions() {
+        preflight_banded_runs(session, &planned, &runs.value, scratch)?;
+    }
+    let generated = subtables::subtable_overrides(session, &planned)?;
+    let target = MeasurementSetCreateTarget::prepare(session.path(), true)
+        .map_err(write_error("prepare the MeasurementSet"))?;
+    let written = if session.data_plan().has_banded_predictions() {
+        write_banded_runs(
+            session,
+            &planned,
+            &runs.value,
+            &plan,
+            &generated,
+            target.staging_path(),
+            position,
+            scratch,
+        )?
+    } else {
+        write_single_pass_runs(
+            session,
+            &planned,
+            &runs.value,
+            &plan,
+            &generated,
+            target.staging_path(),
+        )?
+    };
+    target
+        .commit()
+        .map_err(write_error("publish the MeasurementSet"))?;
+    tracing::info!(
+        rows = position,
+        runs = runs.value.len(),
+        peak_reserved_bytes = window.close(),
+        bytes_written = written.bytes_written,
+        total_s = started.elapsed().as_secs_f64(),
+        "simulation mixed-shape pass"
+    );
+    Ok(())
+}
+
+fn next_scan_scope(
+    scans: &[crate::session::observe::Scan],
+    first_scan: &mut usize,
+    rows_seen: &mut usize,
+    rows: &std::ops::Range<usize>,
+) -> std::ops::Range<usize> {
+    let start = *first_scan;
+    while *rows_seen < rows.end {
+        *rows_seen += scans[*first_scan].row_count();
+        *first_scan += 1;
+    }
+    start..*first_scan
+}
+
+fn preflight_banded_runs(
+    session: &Simulator,
+    planned: &[PlannedScan<'_>],
+    runs: &[super::patch_ranges::Run],
+    scratch: [bool; 2],
+) -> SimulatorResult<()> {
+    let (mut first_scan, mut rows_seen) = (0, 0);
+    for (rows, cell) in runs {
+        if rows.is_empty() {
+            continue;
+        }
+        let scope = next_scan_scope(session.scans(), &mut first_scan, &mut rows_seen, rows);
+        let shape = main_shape(session, &planned[scope.clone()], *cell);
+        bands::preflight_fresh_band_range(
+            session,
+            planned,
+            scope,
+            rows.clone(),
+            *cell,
+            shape.noise_scales,
+            scratch,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mixed-shape banded write helpers"
+)]
+fn write_banded_runs(
+    session: &Simulator,
+    planned: &[PlannedScan<'_>],
+    runs: &[super::patch_ranges::Run],
+    plan: &MeasurementSetWritePlan,
+    generated: &casa_ms::SubtableColumnOverrides,
+    staging: &std::path::Path,
+    position: usize,
+    scratch: [bool; 2],
+) -> SimulatorResult<MeasurementSetWriteTelemetry> {
+    let resources = &session.options().resources;
+    let written = {
+        let reservation = admit(
+            resources.host(),
+            resources.policy(),
+            &Demand {
+                phase: resources::WRITER_PHASE,
+                memory: plan.maximum_resident_bytes() as u64 + subtables::generated_bytes(planned),
+            },
+        )
+        .map_err(SimulatorError::admission)?;
+        let (mut ms, mut writer) = MainWriter::create(session, staging, plan.clone())?;
+        writer._reservation = reservation;
+        let (mut first_scan, mut rows_seen) = (0, 0);
+        for (rows, cell) in runs {
+            if rows.is_empty() {
+                continue;
+            }
+            let scope = next_scan_scope(session.scans(), &mut first_scan, &mut rows_seen, rows);
+            let skeleton_shape = MainShape {
+                noise_scales: NoiseScales::default(),
+                ..main_shape(session, &planned[scope.clone()], *cell)
+            };
+            let admission = resources::admit_pipeline(
+                resources,
+                &skeleton_shape,
+                None,
+                plan.batch_rows(),
+                Reservation::none(),
+            )?;
+            writer.variable = Some(*cell);
+            run_main(
+                session,
+                planned,
+                &skeleton_shape,
+                (&admission, None),
+                &mut writer,
+                scope,
+                rows.clone(),
+            )?;
+        }
+        writer.finish(&mut ms, generated)?
+    };
+    let opening = admit(
+        resources.host(),
+        resources.policy(),
+        &Demand {
+            phase: "opening MAIN for mixed channel-band writes",
+            memory: casa_ms::observation_io::Msv2PackedPatch::opening_bytes(staging) as u64,
+        },
+    )
+    .map_err(SimulatorError::admission)?;
+    let mut packed = casa_ms::observation_io::Msv2PackedPatch::open(staging, position, None)
+        .map_err(|e| SimulatorError::raised(e.to_string()))?;
+    let (mut first_scan, mut rows_seen) = (0, 0);
+    for (rows, cell) in runs {
+        if rows.is_empty() {
+            continue;
+        }
+        let scope = next_scan_scope(session.scans(), &mut first_scan, &mut rows_seen, rows);
+        let shape = main_shape(session, &planned[scope.clone()], *cell);
+        bands::write_fresh_band_range(
+            session,
+            planned,
+            &mut packed,
+            scope,
+            rows.clone(),
+            *cell,
+            shape.noise_scales,
+            scratch,
+        )?;
+    }
+    packed
+        .finish()
+        .map_err(|e| SimulatorError::raised(e.to_string()))?;
+    drop(opening);
+    Ok(written)
+}
+
+fn write_single_pass_runs(
+    session: &Simulator,
+    planned: &[PlannedScan<'_>],
+    runs: &[super::patch_ranges::Run],
+    plan: &MeasurementSetWritePlan,
+    generated: &casa_ms::SubtableColumnOverrides,
+    staging: &std::path::Path,
+) -> SimulatorResult<MeasurementSetWriteTelemetry> {
+    let resources = &session.options().resources;
     let reservation = admit(
         resources.host(),
         resources.policy(),
         &Demand {
             phase: resources::WRITER_PHASE,
-            memory: plan.maximum_resident_bytes() as u64 + subtables::generated_bytes(&planned),
+            memory: plan.maximum_resident_bytes() as u64 + subtables::generated_bytes(planned),
         },
     )
     .map_err(SimulatorError::admission)?;
-    let generated = subtables::subtable_overrides(session, &planned)?;
-    let target = MeasurementSetCreateTarget::prepare(session.path(), true)
-        .map_err(write_error("prepare the MeasurementSet"))?;
-    let (mut ms, mut writer) = MainWriter::create(session, target.staging_path(), plan.clone())?;
+    let (mut ms, mut writer) = MainWriter::create(session, staging, plan.clone())?;
     writer._reservation = reservation;
     let (mut first_scan, mut rows_seen) = (0, 0);
-    for (rows, cell) in &runs.value {
+    for (rows, cell) in runs {
         if rows.is_empty() {
             continue;
         }
-        let mut last_scan = first_scan;
-        while rows_seen < rows.end {
-            rows_seen += session.scans()[last_scan].row_count();
-            last_scan += 1;
-        }
-        let scope = first_scan..last_scan;
+        let scope = next_scan_scope(session.scans(), &mut first_scan, &mut rows_seen, rows);
         let prediction = DataStage::for_scans(
             session,
             *cell,
@@ -116,28 +291,15 @@ pub(crate) fn write(session: &Simulator, scratch: [bool; 2]) -> SimulatorResult<
         writer.variable = Some(*cell);
         run_main(
             session,
-            &planned,
+            planned,
             &shape,
             (&admission, prediction),
             &mut writer,
             scope,
             rows.clone(),
         )?;
-        first_scan = last_scan;
     }
-    let written = writer.finish(&mut ms, &generated)?;
-    target
-        .commit()
-        .map_err(write_error("publish the MeasurementSet"))?;
-    tracing::info!(
-        rows = position,
-        runs = runs.value.len(),
-        peak_reserved_bytes = window.close(),
-        bytes_written = written.bytes_written,
-        total_s = started.elapsed().as_secs_f64(),
-        "simulation mixed-shape pass"
-    );
-    Ok(())
+    writer.finish(&mut ms, generated)
 }
 
 fn empty(session: &Simulator, planned: &[PlannedScan<'_>]) -> SimulatorResult<()> {

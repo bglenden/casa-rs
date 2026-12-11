@@ -25,6 +25,7 @@ impl CompositeStorage {
             output.row_count += part.row_count;
         }
         output.table_info = load_table_info(path);
+        output.private_keywords = RecordValue::default();
         output.virtual_columns.clear();
         output.virtual_bindings.clear();
         output.dm_info.clear();
@@ -72,6 +73,23 @@ impl CompositeStorage {
         path: &Path,
         concat: &ConcatTableDatContents,
         selected: &[usize],
+        read: impl FnMut(&Path, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
+    ) -> Result<Vec<Option<T>>, StorageError> {
+        self.load_concat_rows_with_count(
+            path,
+            concat,
+            selected,
+            |member| Ok(self.load_metadata_only(member)?.row_count),
+            read,
+        )
+    }
+
+    pub(super) fn load_concat_rows_with_count<T>(
+        &self,
+        path: &Path,
+        concat: &ConcatTableDatContents,
+        selected: &[usize],
+        mut row_count: impl FnMut(&Path) -> Result<usize, StorageError>,
         mut read: impl FnMut(&Path, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
     ) -> Result<Vec<Option<T>>, StorageError> {
         // Group the caller's slots by physical table while retaining their
@@ -80,13 +98,15 @@ impl CompositeStorage {
         order.sort_unstable_by_key(|&(_, row)| row);
         let mut pending = order.as_slice();
         let mut values = (0..selected.len()).map(|_| None).collect::<Vec<_>>();
-        let mut offset = 0;
+        let mut offset = 0usize;
         for member in &concat.table_paths {
             if pending.is_empty() {
                 break;
             }
             let path = add_directory_for_link(member, path);
-            let row_end = offset + self.load_metadata_only(&path)?.row_count;
+            let row_end = offset.checked_add(row_count(&path)?).ok_or_else(|| {
+                StorageError::FormatMismatch("concat table row count overflows usize".to_string())
+            })?;
             let count = pending.partition_point(|&(_, row)| row < row_end);
             if count > 0 {
                 let local = pending[..count]
@@ -118,7 +138,7 @@ impl CompositeStorage {
             .map(Some)
     }
 
-    fn load_array_shapes_in_layout(
+    pub(super) fn load_array_shapes_in_layout(
         &self,
         table_path: &Path,
         layout: TableDatResult,

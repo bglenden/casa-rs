@@ -113,6 +113,32 @@ pub enum CppTableFixture {
     TiledCellMixed,
     /// [`TiledCellMixed`](Self::TiledCellMixed) written big-endian.
     TiledCellMixedBigEndian,
+    /// [`TiledShapeMixed`](Self::TiledShapeMixed) also verifying that the
+    /// `TiledMixed` hypercolumn definition and manager name stay intact.
+    TiledShapeMixedDefinition,
+    /// [`TiledCellMixed`](Self::TiledCellMixed) also verifying that the
+    /// `TiledMixed` hypercolumn definition and manager name stay intact.
+    TiledCellMixedDefinition,
+    /// `TiledColumnStMan` table with `pol` (Int \[2\]), `freq` (Double \[3\]),
+    /// and `time` (Double scalar) coordinate columns, written little-endian.
+    TiledColumnCoord,
+    /// [`TiledColumnCoord`](Self::TiledColumnCoord) written big-endian.
+    TiledColumnCoordBigEndian,
+    /// `TiledShapeStMan` table with `pol` (1-D Int), `freq` (1-D Double), and
+    /// `time` (Double scalar) coordinate columns across two hypercubes.
+    TiledShapeCoord,
+    /// [`TiledShapeCoord`](Self::TiledShapeCoord) written big-endian.
+    TiledShapeCoordBigEndian,
+    /// `TiledCellStMan` table with per-row `pol` (1-D Int) and `freq`
+    /// (1-D Double) coordinate columns.
+    TiledCellCoord,
+    /// [`TiledCellCoord`](Self::TiledCellCoord) written big-endian.
+    TiledCellCoordBigEndian,
+    /// `TiledDataStMan` table with `pol` (1-D Int), `freq` (1-D Double), `time`
+    /// (Double scalar) coordinate columns, and scalar `id` column.
+    TiledDataCoord,
+    /// [`TiledDataCoord`](Self::TiledDataCoord) written big-endian.
+    TiledDataCoordBigEndian,
     /// TiledColumnStMan `TiledCol` without a hypercolumn definition, bound
     /// count (Int), flag (Bool), value (Double), amp (Float), fixed \[2,3\],
     /// so casacore's tile is value, amp, count, flag. Three rows; at index
@@ -285,6 +311,46 @@ struct CellFixtureEntries {
 #[cfg(has_casacore_cpp)]
 fn cell_fixture_entries(fixture: CppTableFixture) -> Result<CellFixtureEntries, String> {
     let (write, verify): (CppFixtureEntry, CppFixtureEntry) = match fixture {
+        CppTableFixture::TiledShapeMixedDefinition => (
+            cpp_table_write_tiled_shape_mixed,
+            cpp_table_verify_tiled_shape_mixed_definition,
+        ),
+        CppTableFixture::TiledCellMixedDefinition => (
+            cpp_table_write_tiled_cell_mixed,
+            cpp_table_verify_tiled_cell_mixed_definition,
+        ),
+        CppTableFixture::TiledColumnCoord => (
+            cpp_table_write_tiled_column_coord,
+            cpp_table_verify_tiled_column_coord,
+        ),
+        CppTableFixture::TiledColumnCoordBigEndian => (
+            cpp_table_write_tiled_column_coord_big_endian,
+            cpp_table_verify_tiled_column_coord,
+        ),
+        CppTableFixture::TiledShapeCoord => (
+            cpp_table_write_tiled_shape_coord,
+            cpp_table_verify_tiled_shape_coord,
+        ),
+        CppTableFixture::TiledShapeCoordBigEndian => (
+            cpp_table_write_tiled_shape_coord_big_endian,
+            cpp_table_verify_tiled_shape_coord,
+        ),
+        CppTableFixture::TiledCellCoord => (
+            cpp_table_write_tiled_cell_coord,
+            cpp_table_verify_tiled_cell_coord,
+        ),
+        CppTableFixture::TiledCellCoordBigEndian => (
+            cpp_table_write_tiled_cell_coord_big_endian,
+            cpp_table_verify_tiled_cell_coord,
+        ),
+        CppTableFixture::TiledDataCoord => (
+            cpp_table_write_tiled_data_coord,
+            cpp_table_verify_tiled_data_coord,
+        ),
+        CppTableFixture::TiledDataCoordBigEndian => (
+            cpp_table_write_tiled_data_coord_big_endian,
+            cpp_table_verify_tiled_data_coord,
+        ),
         CppTableFixture::IsmElementArrays => (
             cpp_table_write_ism_element_arrays,
             cpp_table_verify_ism_element_arrays,
@@ -800,11 +866,16 @@ pub(crate) fn cpp_write_ssm_long_strings_by_column(
 /// Update the long-string table at `path` in C++ casacore, then reopen it
 /// there and check every cell.
 #[cfg(has_casacore_cpp)]
-pub(crate) fn cpp_update_ssm_long_strings(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn cpp_update_ssm_long_strings(
+    path: &std::path::Path,
+    repeat: bool,
+) -> Result<(), String> {
     let c_path =
         CasacoreOracleRuntime::c_path("table path", path).map_err(|error| error.to_string())?;
     let mut error: *mut std::ffi::c_char = std::ptr::null_mut();
-    let rc = unsafe { cpp_table_update_ssm_long_strings(c_path.as_ptr(), &mut error) };
+    let rc = unsafe {
+        cpp_table_update_ssm_long_strings(c_path.as_ptr(), i32::from(repeat), &mut error)
+    };
     unsafe {
         CasacoreOracleRuntime::cpp_status(
             "table.update_ssm_long_strings",
@@ -814,6 +885,25 @@ pub(crate) fn cpp_update_ssm_long_strings(path: &std::path::Path) -> Result<(), 
         )
     }
     .map_err(|error| error.to_string())
+}
+
+/// Append to the large-index fixture and independently verify it after reopening.
+#[cfg(has_casacore_cpp)]
+pub(crate) fn cpp_append_ssm_index_rows(
+    path: &std::path::Path,
+    count: u32,
+) -> Result<(), OracleError> {
+    let path = CasacoreOracleRuntime::c_path("table path", path)?;
+    let mut error = std::ptr::null_mut();
+    let rc = unsafe { cpp_table_append_ssm_index_rows(path.as_ptr(), count, &mut error) };
+    unsafe {
+        CasacoreOracleRuntime::cpp_status(
+            "table.append_ssm_index_rows",
+            rc,
+            error,
+            cpp_table_free_error,
+        )
+    }
 }
 
 /// C++ casacore's account of the StandardStMan holding column `NAME` of

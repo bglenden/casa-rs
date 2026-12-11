@@ -219,15 +219,30 @@ impl FinalNormalState {
         self.primitives.primary_metadata().validity
     }
 
-    /// Return the support state of polarization `polarization`'s Taylor
+    /// Return the support state of `domain`'s polarization `polarization` Taylor
     /// family: each polarization plane is a family of its own, as CASA's
     /// `SDAlgorithmMSMFS` cleans and restores one Stokes plane at a time.
     #[must_use]
-    pub fn support_validity(&self, polarization: usize) -> Option<crate::SpectralChannelValidity> {
+    pub fn domain_support_validity(
+        &self,
+        domain: usize,
+        polarization: usize,
+    ) -> Option<crate::SpectralChannelValidity> {
         if self.basis() != NormalBasis::Taylor {
             return None;
         }
-        self.channel_validity().get(polarization).copied()
+        self.primitives
+            .metadata(domain)?
+            .validity
+            .get(polarization)
+            .copied()
+    }
+
+    /// Return the support state of polarization `polarization`'s Taylor
+    /// family on the main image domain.
+    #[must_use]
+    pub fn support_validity(&self, polarization: usize) -> Option<crate::SpectralChannelValidity> {
+        self.domain_support_validity(0, polarization)
     }
 
     /// Load a channel-local window, or borrow the complete coupled coefficient
@@ -379,62 +394,33 @@ impl FinalNormalStateWindow<'_> {
         self.primitives.sensitivity()
     }
 
-    /// The plane of a Taylor family's `term` (a coefficient term or normal
-    /// moment) for `polarization`: planes are term-major and
-    /// polarization-minor ([`crate::PassImages`]), each `cells` long.
-    fn taylor_plane(&self, term: usize, polarization: usize) -> Option<(usize, usize)> {
-        if self.basis() != NormalBasis::Taylor || polarization >= self.polarization_count() {
-            return None;
-        }
-        let cells = self.shape()[0].checked_mul(self.shape()[1])?;
-        let plane = term
-            .checked_mul(self.polarization_count())?
-            .checked_add(polarization)?;
-        let start = plane.checked_mul(cells)?;
-        Some((plane, start))
-    }
-
     /// Borrow one reconstruction-coefficient residual term of one
-    /// polarization's Taylor family.
+    /// polarization's Taylor family on the main domain.
     #[must_use]
     pub fn coefficient_term(
         &self,
         coefficient: usize,
         polarization: usize,
     ) -> Option<FinalNormalStateCoefficientTerm<'_>> {
-        let (_, start) = self.taylor_plane(coefficient, polarization)?;
-        let end = start.checked_add(self.shape()[0] * self.shape()[1])?;
-        Some(FinalNormalStateCoefficientTerm {
-            owner: self.owner,
-            coefficient,
-            residual: self.primitives.dirty().complex()?.get(start..end)?,
-        })
+        self.domain(0)?.coefficient_term(coefficient, polarization)
     }
 
     /// Borrow one retained normal moment of one polarization's Taylor
-    /// family.
+    /// family on the main domain.
     #[must_use]
     pub fn normal_moment(
         &self,
         moment: usize,
         polarization: usize,
     ) -> Option<FinalNormalStateNormalMoment<'_>> {
-        let (plane, start) = self.taylor_plane(moment, polarization)?;
-        let end = start.checked_add(self.shape()[0] * self.shape()[1])?;
-        Some(FinalNormalStateNormalMoment {
-            owner: self.owner,
-            normal_approximation: self.primitives.psf().complex()?.get(start..end)?,
-            sensitivity: self.primitives.sensitivity().dense()?.get(start..end)?,
-            sum_weight: *self.primitives.sum_weights().get(plane)?,
-        })
+        self.domain(0)?.normal_moment(moment, polarization)
     }
 
     /// The sum of weights CASA publishes for `moment` of `polarization`'s
-    /// Taylor family (`.sumwt.ttN`), which normalises its residual terms.
+    /// Taylor family (`.sumwt.ttN`) on the main domain.
     #[must_use]
     pub fn published_sum_weight(&self, moment: usize, polarization: usize) -> Option<f64> {
-        let (plane, _) = self.taylor_plane(moment, polarization)?;
-        self.published_sum_weights().get(plane).copied()
+        self.domain(0)?.published_sum_weight(moment, polarization)
     }
 }
 
@@ -513,6 +499,67 @@ impl<'a> FinalNormalDomainState<'a> {
     #[must_use]
     pub const fn channel_validity(self) -> &'a [crate::SpectralChannelValidity] {
         self.domain.primitives().channel_validity()
+    }
+
+    /// The plane of a Taylor family's `term` (a coefficient term or normal
+    /// moment) for `polarization`: planes are term-major and
+    /// polarization-minor ([`crate::PassImages`]), each `cells` long.
+    fn taylor_plane(self, term: usize, polarization: usize) -> Option<(usize, usize)> {
+        let primitives = self.domain.primitives();
+        let polarizations = primitives.polarization_count();
+        if self.owner.basis() != NormalBasis::Taylor || polarization >= polarizations {
+            return None;
+        }
+        let shape = self.shape();
+        let cells = shape[0].checked_mul(shape[1])?;
+        let plane = term.checked_mul(polarizations)?.checked_add(polarization)?;
+        let start = plane.checked_mul(cells)?;
+        Some((plane, start))
+    }
+
+    /// Borrow one reconstruction-coefficient residual term of one
+    /// polarization's Taylor family in this domain.
+    #[must_use]
+    pub fn coefficient_term(
+        self,
+        coefficient: usize,
+        polarization: usize,
+    ) -> Option<FinalNormalStateCoefficientTerm<'a>> {
+        let (_, start) = self.taylor_plane(coefficient, polarization)?;
+        let shape = self.shape();
+        let end = start.checked_add(shape[0] * shape[1])?;
+        Some(FinalNormalStateCoefficientTerm {
+            owner: self.owner,
+            coefficient,
+            residual: self.residual().complex()?.get(start..end)?,
+        })
+    }
+
+    /// Borrow one retained normal moment of one polarization's Taylor
+    /// family in this domain.
+    #[must_use]
+    pub fn normal_moment(
+        self,
+        moment: usize,
+        polarization: usize,
+    ) -> Option<FinalNormalStateNormalMoment<'a>> {
+        let (plane, start) = self.taylor_plane(moment, polarization)?;
+        let shape = self.shape();
+        let end = start.checked_add(shape[0] * shape[1])?;
+        Some(FinalNormalStateNormalMoment {
+            owner: self.owner,
+            normal_approximation: self.normal_approximation().complex()?.get(start..end)?,
+            sensitivity: self.sensitivity().dense()?.get(start..end)?,
+            sum_weight: *self.sum_weights().get(plane)?,
+        })
+    }
+
+    /// The sum of weights CASA publishes for `moment` of `polarization`'s
+    /// Taylor family (`.sumwt.ttN`) in this domain.
+    #[must_use]
+    pub fn published_sum_weight(self, moment: usize, polarization: usize) -> Option<f64> {
+        let (plane, _) = self.taylor_plane(moment, polarization)?;
+        self.published_sum_weights().get(plane).copied()
     }
 }
 

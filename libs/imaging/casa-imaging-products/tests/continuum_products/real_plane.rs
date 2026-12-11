@@ -163,6 +163,22 @@ fn product_publication_reads_float_planes_without_widening() {
     let real = completion(&problem, Mode::Real, reads.clone());
     let inputs = ContinuumProductInputs::from_major_cycle(&problem, &real);
     let planned = planned_for(&inputs, &ContinuumProductControls::default());
+    let demand = demand(&planned, &inputs, ProductStoragePlan::new(1, 1).unwrap());
+    let cells = (SHAPE[0] * SHAPE[1]) as u64;
+    let plane_scratch = (size_of::<f32>() + size_of::<casa_imaging_model::ModelSample>()).max(
+        2 * size_of::<f32>()
+            + size_of::<bool>()
+            + size_of::<num_complex::Complex64>()
+            + size_of::<f64>(),
+    );
+    assert_eq!(
+        demand.algorithm_scratch_bytes(),
+        cells * plane_scratch as u64
+            + demand.maximum_window_payload_bytes()
+            + demand.maximum_window_validity_bytes()
+            + size_of::<Option<casa_imaging_products::ProductWindow>>() as u64,
+        "a cube window budgets one decoded field and its conversion at a time"
+    );
     *reads.lock().unwrap() = Reads::default();
     let products = generate_for(&planned, &inputs);
     let observed = reads.lock().unwrap();

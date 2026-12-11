@@ -787,7 +787,7 @@ fn residual_mask_bytes(image: &PagedImage<f32>, path: &Path) -> Result<u64, Prep
 
 /// CASA reuses the PSF header only when its complete beam matrix has the
 /// image's channel and polarization shape (`makeImageBeamSet`).
-fn complete_psf_beams(
+pub(crate) fn complete_psf_beams(
     set: &ImageBeamSet,
     channels: usize,
     polarizations: usize,
@@ -809,7 +809,7 @@ fn complete_psf_beams(
     Ok(Some(beams.into()))
 }
 
-fn residual_pixel_beams(
+pub(crate) fn residual_pixel_beams(
     set: &ImageBeamSet,
     channels: usize,
     polarizations: usize,

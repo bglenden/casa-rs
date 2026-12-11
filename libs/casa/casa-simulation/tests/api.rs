@@ -12,6 +12,7 @@ mod apply_remaining_priors;
 mod apply_scalar;
 mod apply_time;
 mod backends;
+mod channel_bands;
 mod component_signals;
 mod corruption_coverage;
 mod data_descriptions;

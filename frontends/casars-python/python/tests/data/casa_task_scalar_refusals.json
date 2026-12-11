@@ -2,6 +2,9 @@
   "casatasks": "6.7.6.14",
   "casatools": "6.7.6-14",
   "cases": [
+    {"task":"tclean","args":{"vis":"","mask":17},"type":"AssertionError","native_type":"AssertionError","message":"all elements of the vis vector parameter must be a path that exists (at least one element of \"['']\" does not exist)"},
+    {"task":"tclean","args":{"vis":"missing.ms","mask":17},"type":"AssertionError","native_type":"AssertionError","message":"all elements of the vis vector parameter must be a path that exists (at least one element of \"missing.ms\" does not exist)"},
+    {"task":"tclean","args":{"vis":["./missing.ms"],"mask":17},"type":"AssertionError","native_type":"AssertionError","message":"the vis parameter must be a path that exists ('['./missing.ms']' does not exist)"},
     {
       "task": "simobserve",
       "args": {
@@ -44,6 +47,42 @@
       },
       "type": "AssertionError",
       "message": "{'outputvis': ['must be of cPath type']}"
+    },
+    {
+      "task": "tclean",
+      "args": {
+        "vis": "$EXISTING",
+        "imagename": "unused.image",
+        "pbcor": 7,
+        "robust": "bad",
+        "niter": "bad",
+        "gridder": 7
+      },
+      "type": "AssertionError",
+      "message": "{'gridder': ['must be of cStr type'], 'niter': ['must be of cInt type'], 'pbcor': ['must be of cBool type'], 'robust': ['must be of cFloat type']}"
+    },
+    {
+      "task": "flagdata",
+      "args": {
+        "vis": "$EXISTING",
+        "autocorr": 5,
+        "flagbackup": 5,
+        "action": []
+      },
+      "native_type": "AssertionError",
+      "type": "AssertionError",
+      "message": "{'action': ['must be of cStr type'], 'autocorr': ['must be of cBool type'], 'flagbackup': ['must be of cBool type']}"
+    },
+    {
+      "task": "simobserve",
+      "args": {
+        "project": "unused-observe",
+        "comp_nchan": 1.25,
+        "sdant": "bad",
+        "overwrite": 4
+      },
+      "type": "AssertionError",
+      "message": "{'comp_nchan': ['must be of cInt type'], 'overwrite': ['must be of cBool type'], 'sdant': ['must be of cInt type']}"
     }
   ]
 }

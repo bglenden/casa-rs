@@ -428,326 +428,81 @@ pub struct MsPlotSpec {
 
 impl MsPlotSpec {
     /// Build the default specification for one preset.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "predates the function-length limit; #705"
-    )]
     pub fn from_preset(preset: MsPlotPreset) -> Self {
-        match preset {
-            MsPlotPreset::UvCoverage => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::U,
-                y_axes: vec![MsAxis::V],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
+        let (x_axis, y_axis, color_by) = match preset {
+            MsPlotPreset::UvCoverage => (MsAxis::U, MsAxis::V, MsColorAxis::Field),
             MsPlotPreset::AntennaLayout
             | MsPlotPreset::ScanTimeline
-            | MsPlotPreset::SpectralWindowCoverage => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::Amplitude],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::AmplitudeVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::Amplitude],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::PhaseVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::Phase],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::AmplitudePhaseVsTimeStacked => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::Amplitude],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::AmplitudeVsUvDistance => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::UvDistance,
-                y_axes: vec![MsAxis::Amplitude],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::SpectralWindow,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::WeightVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::Weight],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::SigmaVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::Sigma],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::FlagVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::Flag],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::WeightSpectrumVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::WeightSpectrum],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::SigmaSpectrumVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::SigmaSpectrum],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::FlagRowVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::FlagRow],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::ElevationVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::Elevation],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::AzimuthVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::Azimuth],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::HourAngleVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::HourAngle],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::ParallacticAngleVsTime => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Time,
-                y_axes: vec![MsAxis::ParallacticAngle],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::AzimuthVsElevation => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Elevation,
-                y_axes: vec![MsAxis::Azimuth],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::AmplitudeVsChannel => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Channel,
-                y_axes: vec![MsAxis::Amplitude],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::SpectralWindow,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::PhaseVsChannel => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Channel,
-                y_axes: vec![MsAxis::Phase],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::SpectralWindow,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::AmplitudeVsFrequency => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Frequency,
-                y_axes: vec![MsAxis::Amplitude],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::SpectralWindow,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::PhaseVsFrequency => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Frequency,
-                y_axes: vec![MsAxis::Phase],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::SpectralWindow,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::AmplitudeVsVelocity => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Velocity,
-                y_axes: vec![MsAxis::Amplitude],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::SpectralWindow,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::PhaseVsVelocity => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Velocity,
-                y_axes: vec![MsAxis::Phase],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::SpectralWindow,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
-            MsPlotPreset::RealVsImaginary => Self {
-                preset: Some(preset),
-                x_axis: MsAxis::Real,
-                y_axes: vec![MsAxis::Imaginary],
-                data_column: MsDataColumn::Data,
-                color_by: MsColorAxis::Field,
-                averaging: MsAverageSpec::default(),
-                transforms: MsTransformSpec::default(),
-                layout: MsLayoutSpec::default(),
-                iteration: MsIterationSpec::default(),
-                style: MsPlotStyleSpec::default(),
-                flag_edit: None,
-            },
+            | MsPlotPreset::SpectralWindowCoverage
+            | MsPlotPreset::AmplitudeVsTime
+            | MsPlotPreset::AmplitudePhaseVsTimeStacked => {
+                (MsAxis::Time, MsAxis::Amplitude, MsColorAxis::Field)
+            }
+            MsPlotPreset::PhaseVsTime => (MsAxis::Time, MsAxis::Phase, MsColorAxis::Field),
+            MsPlotPreset::AmplitudeVsUvDistance => (
+                MsAxis::UvDistance,
+                MsAxis::Amplitude,
+                MsColorAxis::SpectralWindow,
+            ),
+            MsPlotPreset::WeightVsTime => (MsAxis::Time, MsAxis::Weight, MsColorAxis::Field),
+            MsPlotPreset::SigmaVsTime => (MsAxis::Time, MsAxis::Sigma, MsColorAxis::Field),
+            MsPlotPreset::FlagVsTime => (MsAxis::Time, MsAxis::Flag, MsColorAxis::Field),
+            MsPlotPreset::WeightSpectrumVsTime => {
+                (MsAxis::Time, MsAxis::WeightSpectrum, MsColorAxis::Field)
+            }
+            MsPlotPreset::SigmaSpectrumVsTime => {
+                (MsAxis::Time, MsAxis::SigmaSpectrum, MsColorAxis::Field)
+            }
+            MsPlotPreset::FlagRowVsTime => (MsAxis::Time, MsAxis::FlagRow, MsColorAxis::Field),
+            MsPlotPreset::ElevationVsTime => (MsAxis::Time, MsAxis::Elevation, MsColorAxis::Field),
+            MsPlotPreset::AzimuthVsTime => (MsAxis::Time, MsAxis::Azimuth, MsColorAxis::Field),
+            MsPlotPreset::HourAngleVsTime => (MsAxis::Time, MsAxis::HourAngle, MsColorAxis::Field),
+            MsPlotPreset::ParallacticAngleVsTime => {
+                (MsAxis::Time, MsAxis::ParallacticAngle, MsColorAxis::Field)
+            }
+            MsPlotPreset::AzimuthVsElevation => {
+                (MsAxis::Elevation, MsAxis::Azimuth, MsColorAxis::Field)
+            }
+            MsPlotPreset::AmplitudeVsChannel => (
+                MsAxis::Channel,
+                MsAxis::Amplitude,
+                MsColorAxis::SpectralWindow,
+            ),
+            MsPlotPreset::PhaseVsChannel => {
+                (MsAxis::Channel, MsAxis::Phase, MsColorAxis::SpectralWindow)
+            }
+            MsPlotPreset::AmplitudeVsFrequency => (
+                MsAxis::Frequency,
+                MsAxis::Amplitude,
+                MsColorAxis::SpectralWindow,
+            ),
+            MsPlotPreset::PhaseVsFrequency => (
+                MsAxis::Frequency,
+                MsAxis::Phase,
+                MsColorAxis::SpectralWindow,
+            ),
+            MsPlotPreset::AmplitudeVsVelocity => (
+                MsAxis::Velocity,
+                MsAxis::Amplitude,
+                MsColorAxis::SpectralWindow,
+            ),
+            MsPlotPreset::PhaseVsVelocity => {
+                (MsAxis::Velocity, MsAxis::Phase, MsColorAxis::SpectralWindow)
+            }
+            MsPlotPreset::RealVsImaginary => (MsAxis::Real, MsAxis::Imaginary, MsColorAxis::Field),
+        };
+        Self {
+            preset: Some(preset),
+            x_axis,
+            y_axes: vec![y_axis],
+            data_column: MsDataColumn::Data,
+            color_by,
+            averaging: MsAverageSpec::default(),
+            transforms: MsTransformSpec::default(),
+            layout: MsLayoutSpec::default(),
+            iteration: MsIterationSpec::default(),
+            style: MsPlotStyleSpec::default(),
+            flag_edit: None,
         }
     }
 
@@ -872,12 +627,12 @@ impl MsPlotSpec {
             );
         }
         if (self.averaging.avgbaseline || self.averaging.avgantenna)
-            && self.color_by == MsColorAxis::Baseline
+            && matches!(self.color_by, MsColorAxis::Antenna1 | MsColorAxis::Baseline)
         {
-            return Err(
-                "msexplore cannot color by baseline while averaging across baselines or antennas"
-                    .to_string(),
-            );
+            return Err(format!(
+                "msexplore cannot color by {} while averaging across baselines or antennas",
+                self.color_by.as_str()
+            ));
         }
         if self.transforms.phasecenter.is_some()
             || self.transforms.xframe.is_some()
@@ -1029,7 +784,8 @@ impl MsPlotSpec {
         if (uses_extended_averaging(self)
             && !plotms_columns::uses_averaged_geometry_coordinates(self))
             || (self.averaging.avgchannel.is_some_and(|width| width > 1)
-                && !self.has_uvw_coordinate_axes())
+                && !self.has_uvw_coordinate_axes()
+                && !plotms_columns::uses_binned_time_model_wavelength(self))
         {
             return Err(
                 "averaged PlotMS interval and wavelength coordinates are pending (#1032)".into(),
@@ -1044,7 +800,8 @@ impl MsPlotSpec {
         }
         if self.y_axes.iter().copied().any(|y| {
             let uvw_pair = self.x_axis.uses_uvw() && y.uses_uvw();
-            !uvw_pair
+            let weight_pair = self.y_axes.len() == 1 && self.x_axis.is_uv_weight_pair(y);
+            !(uvw_pair || weight_pair)
                 && ((self.x_axis.is_interval_or_wavelength() && !y.is_visibility_math())
                     || (y.is_interval_or_wavelength() && !self.x_axis.is_visibility_math()))
         }) {

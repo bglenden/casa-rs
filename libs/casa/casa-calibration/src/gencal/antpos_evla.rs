@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! The VLA baseline-correction archive and antenna move history.
 
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use casa_core::{ArrayValue, ScalarValue, Value, quanta::time::MvTime};
@@ -34,6 +35,7 @@ pub(super) fn resolve(
     ms: &MeasurementSet,
     request: &GencalRequest,
     time_limit: i64,
+    ssl_cert_file: Option<&Path>,
 ) -> Result<Option<GencalRequest>, GencalError> {
     let observation = ms
         .subtable(SubtableId::Observation)
@@ -54,7 +56,8 @@ pub(super) fn resolve(
         return Ok(None);
     }
     let mut antennas = load_antennas(ms)?;
-    let agent = crate::calibration_service::agent(Duration::from_secs(30)).map_err(invalid)?;
+    let agent = crate::calibration_service::agent(Duration::from_secs(30), ssl_cert_file)
+        .map_err(invalid)?;
     let query = |scheme, year| agent.get(format!("{scheme}://{ARCHIVE}{year}")).call();
     let scheme = match query("http", FIRST_EVLA_YEAR) {
         Ok(_) => "http",

@@ -276,30 +276,73 @@ fn disk_bytes(path: &Path) -> u64 {
         .sum()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AwCellCacheRaise {
+    pub(crate) floor_bytes: u64,
+    pub(crate) raised_bytes: u64,
+    pub(crate) every_bytes: u64,
+    pub(crate) charged_before_bytes: u64,
+    pub(crate) charged_after_bytes: u64,
+    pub(crate) spare_before_bytes: u64,
+    pub(crate) holders: u64,
+}
+
 pub(crate) struct Measured {
     pub(crate) outcome: Result<ImagingOutcome, ApplicationDispatchError>,
     pub(crate) peak: i64,
     pub(crate) excess: i64,
     pub(crate) reserved: u64,
+    pub(crate) aw_raises: Vec<AwCellCacheRaise>,
 }
 
-struct SeedRecorder;
+struct LawRecorder {
+    aw_raises: std::sync::Arc<std::sync::Mutex<Vec<AwCellCacheRaise>>>,
+}
 
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for SeedRecorder {
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LawRecorder {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        if event.metadata().target() != "casa_imaging::model_seed" {
-            return;
-        }
-        struct Seed;
-        impl tracing::field::Visit for Seed {
-            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-                if field.name() == "admitted_bytes" {
-                    SEED_BYTES.store(value, Ordering::Relaxed);
+        match event.metadata().target() {
+            "casa_imaging::model_seed" => {
+                struct Seed;
+                impl tracing::field::Visit for Seed {
+                    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                        if field.name() == "admitted_bytes" {
+                            SEED_BYTES.store(value, Ordering::Relaxed);
+                        }
+                    }
+                    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {
+                    }
                 }
+                event.record(&mut Seed);
             }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            "casa_imaging::aw_cell_cache" => {
+                #[derive(Default)]
+                struct RaiseVisitor(AwCellCacheRaise);
+                impl tracing::field::Visit for RaiseVisitor {
+                    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                        match field.name() {
+                            "floor_bytes" => self.0.floor_bytes = value,
+                            "raised_bytes" => self.0.raised_bytes = value,
+                            "every_bytes" => self.0.every_bytes = value,
+                            "charged_before_bytes" => self.0.charged_before_bytes = value,
+                            "charged_after_bytes" => self.0.charged_after_bytes = value,
+                            "spare_before_bytes" => self.0.spare_before_bytes = value,
+                            "holders" => self.0.holders = value,
+                            _ => {}
+                        }
+                    }
+                    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {
+                    }
+                }
+                let mut visitor = RaiseVisitor::default();
+                event.record(&mut visitor);
+                self.aw_raises
+                    .lock()
+                    .expect("aw raises lock")
+                    .push(visitor.0);
+            }
+            _ => {}
         }
-        event.record(&mut Seed);
     }
 }
 
@@ -325,19 +368,24 @@ pub(crate) fn measure(request: &ImagingRequest, workers: usize, ceiling: u64) ->
             memory: ceiling,
         })
     };
+    let aw_raises = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorder = tracing_subscriber::layer::SubscriberExt::with(
         tracing_subscriber::registry(),
-        SeedRecorder,
+        LawRecorder {
+            aw_raises: aw_raises.clone(),
+        },
     );
     BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
     MEASURING.store(true, Ordering::Relaxed);
     let outcome = tracing::subscriber::with_default(recorder, || crate::execute(request, context));
     MEASURING.store(false, Ordering::Relaxed);
+    let aw_raises = std::mem::take(&mut *aw_raises.lock().expect("aw raises lock"));
     Measured {
         outcome,
         peak: SIGNED_PEAK.load(Ordering::Relaxed),
         excess: EXCESS.load(Ordering::Relaxed),
         reserved: RESERVED_PEAK.load(Ordering::Relaxed),
+        aw_raises,
     }
 }
 

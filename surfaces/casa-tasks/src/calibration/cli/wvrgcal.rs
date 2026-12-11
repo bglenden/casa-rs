@@ -117,6 +117,7 @@ fn request(
         max_distance_meters: task.number("maxdistm")?,
         minimum_neighbors: minimum_neighbors as usize,
         minimum_good_fraction: task.number("mingoodfrac")?,
+        dispersion_dir: std::env::var_os("WVRGCAL_DISPDIR").map(PathBuf::from),
     })
 }
 

@@ -52,62 +52,9 @@ fn remove_manager_files(table_dir: &Path, seq_nr: u32) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether a hypercolumn definition of the table description lists `name`
-/// as a coordinate or an id column (the private keyword `Hypercolumn_<name>`
-/// lists its `data`, `coord` and `id` columns).
-fn is_id_or_coordinate_column(private_keywords: &RecordValue, name: &str) -> bool {
-    private_keywords
-        .fields()
-        .iter()
-        .filter(|field| field.name.starts_with("Hypercolumn_"))
-        .filter_map(|field| match &field.value {
-            Value::Record(definition) => Some(definition),
-            _ => None,
-        })
-        .flat_map(|definition| ["coord", "id"].map(|list| definition.get(list)))
-        .any(|list| match list {
-            Some(Value::Array(ArrayValue::String(names))) => names.iter().any(|n| n == name),
-            _ => false,
-        })
-}
-
-/// Renames `old` to `new` in the hypercolumn definitions of the table
-/// description, as `TableDesc::renameColumn` does through
-/// `adjustHypercolumns` (casacore's own handling of coordinate and id
-/// columns there is not followed: they are refused, not renamed).
-fn rename_in_hypercolumns(private_keywords: &mut RecordValue, old: &str, new: &str) {
-    edit_hypercolumns(private_keywords, |names| {
-        for name in names {
-            if name == old {
-                *name = new.to_string();
-            }
-        }
-    });
-}
-
-/// Applies `edit` to each list of column names of each hypercolumn
-/// definition in `private_keywords`.
-fn edit_hypercolumns(private_keywords: &mut RecordValue, edit: impl Fn(&mut Vec<String>)) {
-    for field in private_keywords.fields_mut() {
-        if !field.name.starts_with("Hypercolumn_") {
-            continue;
-        }
-        let Value::Record(definition) = &mut field.value else {
-            continue;
-        };
-        for list in definition.fields_mut() {
-            let Value::Array(ArrayValue::String(array)) = &mut list.value else {
-                continue;
-            };
-            let mut names: Vec<String> = array.iter().cloned().collect();
-            edit(&mut names);
-            if names.len() != array.len() || names.iter().zip(array.iter()).any(|(a, b)| a != b) {
-                *array = ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[names.len()]), names)
-                    .expect("a vector's shape is its length");
-            }
-        }
-    }
-}
+use crate::storage::hypercolumn::{
+    is_id_or_coordinate_column, remove_from_hypercolumns, rename_in_hypercolumns,
+};
 
 impl Table {
     /// Check access to the control file and its declared packed manager file
@@ -479,24 +426,7 @@ fn detach_columns(dat: &mut TableDatContents, indices: Vec<usize>, names: &[&str
     dat.column_set
         .data_managers
         .retain(|manager| !gone.contains(&manager.seq_nr));
-    edit_hypercolumns(&mut dat.table_desc.private_keywords, |list| {
-        list.retain(|name| !names.contains(&name.as_str()));
-    });
-    let keywords = &mut dat.table_desc.private_keywords;
-    let emptied: Vec<_> = keywords
-        .fields()
-        .iter()
-        .filter(|field| field.name.starts_with("Hypercolumn_"))
-        .filter(|field| match &field.value {
-            Value::Record(definition) => matches!(definition.get("data"),
-                Some(Value::Array(array)) if array.shape().iter().product::<usize>() == 0),
-            _ => false,
-        })
-        .map(|field| field.name.clone())
-        .collect();
-    for name in emptied {
-        keywords.remove(&name);
-    }
+    remove_from_hypercolumns(&mut dat.table_desc.private_keywords, names);
 }
 
 fn rewrite_shared_groups<'a>(

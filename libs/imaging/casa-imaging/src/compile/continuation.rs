@@ -266,9 +266,8 @@ fn read_domain(
                         .into(),
             });
         }
-        let use_existing_mask =
-            request.usemask == UseMask::User && domain.mask == DomainMask::FullPlane;
-        let seed_automatic = request.usemask == UseMask::AutoMultithresh
+        let use_existing_mask = domain.mask == DomainMask::FullPlane;
+        let seed_automatic = matches!(domain.mask, DomainMask::AutoMultithresh { .. })
             && restart::supports_saved_automask(request);
         if suffix == "mask"
             && (request.niter > 0 || mvc_start.is_some())

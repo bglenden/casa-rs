@@ -108,6 +108,8 @@ pub(crate) struct TableDatContents {
     /// here for the writer; a column never renamed has no entry.
     pub names_on_file: std::collections::HashMap<String, String>,
     pub(super) asdm: super::asdm_stman::Managers,
+    pub(super) standard: super::standard_stman::StandardReadMetadata,
+    pub(super) incremental: super::incremental_stman::IncrementalReadMetadata,
 }
 
 impl TableDatContents {
@@ -282,13 +284,13 @@ mod encode_records;
 
 pub(crate) use decode_records::read_iposition;
 pub(crate) use decode_records::read_record;
-pub(crate) use decode_records::read_ref_table_file;
 pub(crate) use decode_records::read_table_dat;
 pub(crate) use decode_records::read_table_dat_dispatch;
 pub use decode_records::read_table_record_file;
 pub(crate) use decode_records::write_record;
 use decode_records::*;
 pub(crate) use decode_records::{TableLink, read_table_link};
+pub(crate) use decode_records::{read_ref_table_file, read_selected_ref_rows};
 pub(crate) use encode_records::deserialize_record_from_uchar;
 pub(crate) use encode_records::serialize_record_to_uchar;
 pub(crate) use encode_records::write_concat_table_dat;
@@ -428,6 +430,8 @@ impl TableDatContents {
             .name
             .capacity()
             .checked_add(asdm_bytes)?
+            .checked_add(self.standard.retained_heap_bytes()?)?
+            .checked_add(self.incremental.retained_heap_bytes()?)?
             .checked_add(table_desc.version.capacity())?
             .checked_add(table_desc.comment.capacity())?
             .checked_add(table_desc.table_keywords.retained_heap_bytes()?)?
@@ -546,6 +550,8 @@ impl TableDatContents {
             },
             names_on_file: std::collections::HashMap::new(),
             asdm: Default::default(),
+            standard: Default::default(),
+            incremental: Default::default(),
         }
     }
     /// Build `TableDatContents` with both a storage manager DM and virtual engine DMs.
@@ -568,6 +574,7 @@ impl TableDatContents {
         big_endian: bool,
         virtual_bindings: &[super::virtual_engine::VirtualColumnBinding],
         table_path: &std::path::Path,
+        first_virtual_seq: u32,
     ) -> Self {
         use super::virtual_engine::VirtualColumnBinding;
         use casa_core::{RecordField, ScalarValue, Value};
@@ -600,7 +607,7 @@ impl TableDatContents {
         let mut col_dm_map: std::collections::HashMap<String, (u32, String, String)> =
             std::collections::HashMap::new();
 
-        let mut next_seq_nr = 1u32;
+        let mut next_seq_nr = first_virtual_seq;
 
         for binding in virtual_bindings {
             match binding {
@@ -755,7 +762,7 @@ impl TableDatContents {
             }
         }
 
-        let mut columns: Vec<ColumnDescContents> = schema
+        let columns: Vec<ColumnDescContents> = schema
             .columns()
             .iter()
             .map(|col| {
@@ -772,7 +779,9 @@ impl TableDatContents {
             })
             .collect();
 
-        // Inject engine-specific keywords into virtual column descriptors.
+        let mut table_desc = TableDescContents::from_schema_header(schema, keywords, columns);
+        let columns = &mut table_desc.columns;
+        // Inject engine-specific table and column keywords.
         for binding in virtual_bindings {
             match binding {
                 VirtualColumnBinding::MappedVisibility {
@@ -968,10 +977,11 @@ impl TableDatContents {
                             "_ForwardColumn_TableName_Row".to_string(),
                             Value::Scalar(ScalarValue::String(rel_path)),
                         ));
-                        desc.keywords.push(RecordField::new(
-                            "ForwardColumnIndexedRowEngine_RowName".to_string(),
+                        let (seq, _, _) = &col_dm_map[col_name];
+                        table_desc.table_keywords.upsert(
+                            format!("_ForwardColumn_RowName_{seq}"),
                             Value::Scalar(ScalarValue::String(row_column.clone())),
-                        ));
+                        );
                     }
                 }
                 VirtualColumnBinding::TaQLColumn {
@@ -1012,7 +1022,7 @@ impl TableDatContents {
         TableDatContents {
             nrrow,
             big_endian,
-            table_desc: TableDescContents::from_schema_header(schema, keywords, columns),
+            table_desc,
             column_set: ColumnSetContents {
                 nrrow,
                 storage: None,
@@ -1022,6 +1032,8 @@ impl TableDatContents {
             },
             names_on_file: std::collections::HashMap::new(),
             asdm: Default::default(),
+            standard: Default::default(),
+            incremental: Default::default(),
         }
     }
 }

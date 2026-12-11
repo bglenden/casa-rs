@@ -317,6 +317,211 @@ impl PreparedSelectedPointingCatalog {
     }
 }
 
+struct ScannedPointingMetadata {
+    retained: Vec<CandidateMetadata>,
+    construction_peak_bytes: usize,
+    #[cfg(test)]
+    candidate_growths: usize,
+}
+
+/// Find candidate direction rows using only scalar POINTING metadata.
+fn scan_pointing_metadata(
+    table: &casa_tables::Table,
+    row_count: usize,
+    domain: &SelectedPointingQueryDomain,
+    plan: PointingReadPlan,
+) -> MsResult<ScannedPointingMetadata> {
+    let mut retained = Vec::<CandidateMetadata>::new();
+    let antenna_count = domain.antenna_ids().len();
+    let endpoint_count = antenna_count
+        .checked_mul(1 + usize::from(plan.aw_coverage))
+        .ok_or_else(byte_overflow)?;
+    let endpoint_slots = endpoint_count
+        .checked_mul(ENDPOINTS_PER_SET)
+        .ok_or_else(byte_overflow)?;
+    let endpoint_bytes = endpoint_count
+        .checked_mul(size_of::<Endpoints>())
+        .ok_or_else(byte_overflow)?;
+    let maximum_scan_bytes = plan
+        .scan_rows_per_block
+        .checked_mul(SCALAR_SCAN_BYTES_PER_ROW)
+        .and_then(|bytes| bytes.checked_add(endpoint_bytes))
+        .ok_or_else(byte_overflow)?;
+    ensure_budget(maximum_scan_bytes, plan.maximum_catalog_bytes)?;
+    let mut endpoints = Vec::new();
+    endpoints
+        .try_reserve_exact(endpoint_count)
+        .map_err(|_| MsError::InvalidInput("POINTING endpoint allocation failed".to_string()))?;
+    endpoints.resize(endpoint_count, [None; ENDPOINTS_PER_SET]);
+    let mut construction_peak_bytes = 0usize;
+    #[cfg(test)]
+    let mut candidate_growths = 0usize;
+
+    let candidate_bytes = catalog_upper_bound_bytes(1, plan.maximum_polynomial_terms)?;
+    for block_start in (0..row_count).step_by(plan.scan_rows_per_block) {
+        let block_end = (block_start + plan.scan_rows_per_block).min(row_count);
+        let rows = (block_start..block_end).collect::<Vec<_>>();
+        let antennas = table
+            .column_accessor("ANTENNA_ID")?
+            .scalar_cells_owned_for_rows(&rows)?;
+        let times = table
+            .column_accessor("TIME")?
+            .scalar_cells_owned_for_rows(&rows)?;
+        let intervals = table
+            .column_accessor("INTERVAL")?
+            .scalar_cells_owned_for_rows(&rows)?;
+        let time_origins = table
+            .column_accessor("TIME_ORIGIN")?
+            .scalar_cells_owned_for_rows(&rows)?;
+        let orders = table
+            .column_accessor("NUM_POLY")?
+            .scalar_cells_owned_for_rows(&rows)?;
+        let scan_bytes = rows.capacity() * size_of::<usize>()
+            + (antennas.capacity()
+                + times.capacity()
+                + intervals.capacity()
+                + time_origins.capacity()
+                + orders.capacity())
+                * size_of::<Option<ScalarValue>>();
+        let fixed_bytes = scan_bytes
+            .checked_add(endpoint_bytes)
+            .ok_or_else(byte_overflow)?;
+
+        for (slot, row_index) in rows.into_iter().enumerate() {
+            let antenna_id = required_i32(&antennas, slot, "ANTENNA_ID", row_index)?;
+            let Some([first_query_time, last_query_time]) =
+                domain.time_bounds_mjd_seconds(antenna_id)
+            else {
+                continue;
+            };
+            let time_mjd_seconds = required_f64(&times, slot, "TIME", row_index)?;
+            let interval_seconds = required_f64(&intervals, slot, "INTERVAL", row_index)?;
+            let time_origin_mjd_seconds =
+                required_f64(&time_origins, slot, "TIME_ORIGIN", row_index)?;
+            let order = required_i32(&orders, slot, "NUM_POLY", row_index)?;
+            let polynomial_terms = usize::try_from(order).ok()
+                .and_then(|order| order.checked_add(1))
+                .filter(|terms| *terms <= plan.maximum_polynomial_terms)
+                .ok_or_else(|| MsError::InvalidInput(format!(
+                    "POINTING row {row_index} polynomial order {order} exceeds the planned bound"
+                )))?;
+            if !time_mjd_seconds.is_finite()
+                || !interval_seconds.is_finite()
+                || !time_origin_mjd_seconds.is_finite()
+            {
+                return Err(MsError::InvalidInput(format!(
+                    "POINTING row {row_index} has non-finite time metadata"
+                )));
+            }
+            let half_interval = 0.5 * interval_seconds;
+            let candidate = CandidateMetadata {
+                row_index,
+                antenna_id,
+                time_mjd_seconds,
+                interval_seconds,
+                half_interval,
+                time_origin_mjd_seconds,
+                polynomial_terms,
+            };
+            let time_inside =
+                time_mjd_seconds >= first_query_time && time_mjd_seconds <= last_query_time;
+            let interval_intersects = interval_seconds > 0.0
+                && time_mjd_seconds + half_interval >= first_query_time
+                && time_mjd_seconds - half_interval <= last_query_time;
+            if plan.aw_coverage || time_inside || interval_intersects {
+                if retained.len() == retained.capacity() {
+                    let next = retained.len() + 1;
+                    let required = catalog_upper_bound_bytes(
+                        next.checked_add(endpoint_slots).ok_or_else(byte_overflow)?,
+                        plan.maximum_polynomial_terms,
+                    )?
+                    .checked_add(fixed_bytes)
+                    .ok_or_else(byte_overflow)?;
+                    ensure_budget(required, plan.maximum_catalog_bytes)?;
+                    let capacity = if plan.aw_coverage {
+                        let admitted = (plan.maximum_catalog_bytes - fixed_bytes) / candidate_bytes;
+                        let limit = row_count.min(admitted - endpoint_slots);
+                        // Grow geometrically within the row bound and the charge
+                        // remaining after this scalar block and its endpoints.
+                        retained.capacity().saturating_mul(2).max(next).min(limit)
+                    } else {
+                        next
+                    };
+                    retained
+                        .try_reserve_exact(capacity - retained.len())
+                        .map_err(|_| {
+                            MsError::InvalidInput(
+                                "POINTING candidate metadata allocation failed".to_string(),
+                            )
+                        })?;
+                    #[cfg(test)]
+                    {
+                        candidate_growths += 1;
+                    }
+                }
+                retained.push(candidate);
+            } else {
+                let endpoint_index = domain
+                    .antenna_ids()
+                    .position(|selected| selected == antenna_id)
+                    .expect("selected antenna was already found");
+                let endpoint = &mut endpoints[endpoint_index];
+                if time_mjd_seconds < first_query_time {
+                    retain_later(&mut endpoint[0], candidate);
+                }
+                if time_mjd_seconds > last_query_time {
+                    retain_earlier(&mut endpoint[1], candidate);
+                }
+            }
+        }
+        ensure_budget(
+            catalog_upper_bound_bytes(
+                retained
+                    .capacity()
+                    .checked_add(endpoint_slots)
+                    .ok_or_else(byte_overflow)?,
+                plan.maximum_polynomial_terms,
+            )?
+            .checked_add(if plan.aw_coverage { fixed_bytes } else { 0 })
+            .ok_or_else(byte_overflow)?,
+            plan.maximum_catalog_bytes,
+        )?;
+        construction_peak_bytes = construction_peak_bytes
+            .max(retained.capacity() * size_of::<CandidateMetadata>() + fixed_bytes);
+    }
+
+    if plan.aw_coverage {
+        let (ordinary, nonpositive) = endpoints.split_at_mut(antenna_count);
+        select_aw_rows(&mut retained, domain, ordinary, nonpositive);
+    }
+    let endpoint_rows = endpoints.iter().flatten().flatten().count();
+    let final_metadata_rows = retained
+        .len()
+        .checked_add(endpoint_rows)
+        .ok_or_else(byte_overflow)?;
+    ensure_budget(
+        catalog_upper_bound_bytes(final_metadata_rows, plan.maximum_polynomial_terms)?,
+        plan.maximum_catalog_bytes,
+    )?;
+    retained.try_reserve_exact(endpoint_rows).map_err(|_| {
+        MsError::InvalidInput("POINTING endpoint retention allocation failed".to_string())
+    })?;
+    retained.extend(endpoints.into_iter().flatten().flatten());
+    retained.sort_unstable_by(|left, right| {
+        left.antenna_id
+            .cmp(&right.antenna_id)
+            .then_with(|| left.time_mjd_seconds.total_cmp(&right.time_mjd_seconds))
+            .then_with(|| left.row_index.cmp(&right.row_index))
+    });
+    retained.dedup_by_key(|row| row.row_index);
+    Ok(ScannedPointingMetadata {
+        retained,
+        construction_peak_bytes,
+        #[cfg(test)]
+        candidate_growths,
+    })
+}
+
 impl MeasurementSet {
     /// Bound POINTING preparation from row-count metadata without reading its cells.
     ///
@@ -388,10 +593,6 @@ impl MeasurementSet {
     }
 
     /// Scan POINTING scalar metadata once, then retain and read only selected candidates.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "predates the function-length limit; #705"
-    )]
     pub(crate) fn prepare_selected_pointing_catalog(
         &self,
         column: PointingDirectionColumn,
@@ -414,191 +615,14 @@ impl MeasurementSet {
             Err(error) => return Err(error),
         };
         let table = pointing.table();
-        let mut retained = Vec::<CandidateMetadata>::new();
-        let antenna_count = domain.antenna_ids().len();
-        let endpoint_count = antenna_count
-            .checked_mul(1 + usize::from(plan.aw_coverage))
-            .ok_or_else(byte_overflow)?;
-        let endpoint_slots = endpoint_count
-            .checked_mul(ENDPOINTS_PER_SET)
-            .ok_or_else(byte_overflow)?;
-        let endpoint_bytes = endpoint_count
-            .checked_mul(size_of::<Endpoints>())
-            .ok_or_else(byte_overflow)?;
-        let maximum_scan_bytes = plan
-            .scan_rows_per_block
-            .checked_mul(SCALAR_SCAN_BYTES_PER_ROW)
-            .and_then(|bytes| bytes.checked_add(endpoint_bytes))
-            .ok_or_else(byte_overflow)?;
-        ensure_budget(maximum_scan_bytes, plan.maximum_catalog_bytes)?;
-        let mut endpoints = Vec::new();
-        endpoints.try_reserve_exact(endpoint_count).map_err(|_| {
-            MsError::InvalidInput("POINTING endpoint allocation failed".to_string())
-        })?;
-        endpoints.resize(endpoint_count, [None; ENDPOINTS_PER_SET]);
-        let mut construction_peak_bytes = 0usize;
-        #[cfg(test)]
-        let mut candidate_growths = 0usize;
-
         let row_count = pointing.row_count();
-        let candidate_bytes = catalog_upper_bound_bytes(1, plan.maximum_polynomial_terms)?;
-        for block_start in (0..row_count).step_by(plan.scan_rows_per_block) {
-            let block_end = (block_start + plan.scan_rows_per_block).min(row_count);
-            let rows = (block_start..block_end).collect::<Vec<_>>();
-            let antennas = table
-                .column_accessor("ANTENNA_ID")?
-                .scalar_cells_owned_for_rows(&rows)?;
-            let times = table
-                .column_accessor("TIME")?
-                .scalar_cells_owned_for_rows(&rows)?;
-            let intervals = table
-                .column_accessor("INTERVAL")?
-                .scalar_cells_owned_for_rows(&rows)?;
-            let time_origins = table
-                .column_accessor("TIME_ORIGIN")?
-                .scalar_cells_owned_for_rows(&rows)?;
-            let orders = table
-                .column_accessor("NUM_POLY")?
-                .scalar_cells_owned_for_rows(&rows)?;
-            let scan_bytes = rows.capacity() * size_of::<usize>()
-                + (antennas.capacity()
-                    + times.capacity()
-                    + intervals.capacity()
-                    + time_origins.capacity()
-                    + orders.capacity())
-                    * size_of::<Option<ScalarValue>>();
-            let fixed_bytes = scan_bytes
-                .checked_add(endpoint_bytes)
-                .ok_or_else(byte_overflow)?;
+        let ScannedPointingMetadata {
+            retained,
+            mut construction_peak_bytes,
+            #[cfg(test)]
+            candidate_growths,
+        } = scan_pointing_metadata(table, row_count, domain, plan)?;
 
-            for (slot, row_index) in rows.into_iter().enumerate() {
-                let antenna_id = required_i32(&antennas, slot, "ANTENNA_ID", row_index)?;
-                let Some([first_query_time, last_query_time]) =
-                    domain.time_bounds_mjd_seconds(antenna_id)
-                else {
-                    continue;
-                };
-                let time_mjd_seconds = required_f64(&times, slot, "TIME", row_index)?;
-                let interval_seconds = required_f64(&intervals, slot, "INTERVAL", row_index)?;
-                let time_origin_mjd_seconds =
-                    required_f64(&time_origins, slot, "TIME_ORIGIN", row_index)?;
-                let order = required_i32(&orders, slot, "NUM_POLY", row_index)?;
-                let polynomial_terms = usize::try_from(order).ok()
-                    .and_then(|order| order.checked_add(1))
-                    .filter(|terms| *terms <= plan.maximum_polynomial_terms)
-                    .ok_or_else(|| MsError::InvalidInput(format!(
-                        "POINTING row {row_index} polynomial order {order} exceeds the planned bound"
-                    )))?;
-                if !time_mjd_seconds.is_finite()
-                    || !interval_seconds.is_finite()
-                    || !time_origin_mjd_seconds.is_finite()
-                {
-                    return Err(MsError::InvalidInput(format!(
-                        "POINTING row {row_index} has non-finite time metadata"
-                    )));
-                }
-                let half_interval = 0.5 * interval_seconds;
-                let candidate = CandidateMetadata {
-                    row_index,
-                    antenna_id,
-                    time_mjd_seconds,
-                    interval_seconds,
-                    half_interval,
-                    time_origin_mjd_seconds,
-                    polynomial_terms,
-                };
-                let time_inside =
-                    time_mjd_seconds >= first_query_time && time_mjd_seconds <= last_query_time;
-                let interval_intersects = interval_seconds > 0.0
-                    && time_mjd_seconds + half_interval >= first_query_time
-                    && time_mjd_seconds - half_interval <= last_query_time;
-                if plan.aw_coverage || time_inside || interval_intersects {
-                    if retained.len() == retained.capacity() {
-                        let next = retained.len() + 1;
-                        let required = catalog_upper_bound_bytes(
-                            next.checked_add(endpoint_slots).ok_or_else(byte_overflow)?,
-                            plan.maximum_polynomial_terms,
-                        )?
-                        .checked_add(fixed_bytes)
-                        .ok_or_else(byte_overflow)?;
-                        ensure_budget(required, plan.maximum_catalog_bytes)?;
-                        let capacity = if plan.aw_coverage {
-                            let admitted =
-                                (plan.maximum_catalog_bytes - fixed_bytes) / candidate_bytes;
-                            let limit = row_count.min(admitted - endpoint_slots);
-                            // Grow geometrically within the row bound and the charge
-                            // remaining after this scalar block and its endpoints.
-                            retained.capacity().saturating_mul(2).max(next).min(limit)
-                        } else {
-                            next
-                        };
-                        retained
-                            .try_reserve_exact(capacity - retained.len())
-                            .map_err(|_| {
-                                MsError::InvalidInput(
-                                    "POINTING candidate metadata allocation failed".to_string(),
-                                )
-                            })?;
-                        #[cfg(test)]
-                        {
-                            candidate_growths += 1;
-                        }
-                    }
-                    retained.push(candidate);
-                } else {
-                    let endpoint_index = domain
-                        .antenna_ids()
-                        .position(|selected| selected == antenna_id)
-                        .expect("selected antenna was already found");
-                    let endpoint = &mut endpoints[endpoint_index];
-                    if time_mjd_seconds < first_query_time {
-                        retain_later(&mut endpoint[0], candidate);
-                    }
-                    if time_mjd_seconds > last_query_time {
-                        retain_earlier(&mut endpoint[1], candidate);
-                    }
-                }
-            }
-            ensure_budget(
-                catalog_upper_bound_bytes(
-                    retained
-                        .capacity()
-                        .checked_add(endpoint_slots)
-                        .ok_or_else(byte_overflow)?,
-                    plan.maximum_polynomial_terms,
-                )?
-                .checked_add(if plan.aw_coverage { fixed_bytes } else { 0 })
-                .ok_or_else(byte_overflow)?,
-                plan.maximum_catalog_bytes,
-            )?;
-            construction_peak_bytes = construction_peak_bytes
-                .max(retained.capacity() * size_of::<CandidateMetadata>() + fixed_bytes);
-        }
-
-        if plan.aw_coverage {
-            let (ordinary, nonpositive) = endpoints.split_at_mut(antenna_count);
-            select_aw_rows(&mut retained, domain, ordinary, nonpositive);
-        }
-        let endpoint_rows = endpoints.iter().flatten().flatten().count();
-        let final_metadata_rows = retained
-            .len()
-            .checked_add(endpoint_rows)
-            .ok_or_else(byte_overflow)?;
-        ensure_budget(
-            catalog_upper_bound_bytes(final_metadata_rows, plan.maximum_polynomial_terms)?,
-            plan.maximum_catalog_bytes,
-        )?;
-        retained.try_reserve_exact(endpoint_rows).map_err(|_| {
-            MsError::InvalidInput("POINTING endpoint retention allocation failed".to_string())
-        })?;
-        retained.extend(endpoints.into_iter().flatten().flatten());
-        retained.sort_unstable_by(|left, right| {
-            left.antenna_id
-                .cmp(&right.antenna_id)
-                .then_with(|| left.time_mjd_seconds.total_cmp(&right.time_mjd_seconds))
-                .then_with(|| left.row_index.cmp(&right.row_index))
-        });
-        retained.dedup_by_key(|row| row.row_index);
         let index_bytes = retained
             .len()
             .checked_mul(size_of::<usize>())

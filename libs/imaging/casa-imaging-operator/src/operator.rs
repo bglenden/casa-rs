@@ -6,15 +6,17 @@ use ndarray::Array2;
 use num_complex::{Complex, Complex64};
 
 use crate::accumulator::{
-    AccumulatorLayout, GridAccumulator, GridPrecision, GridScalar, GridStorage, Mode, ModeSet,
-    PlaneRange, Tile,
+    AccumulatorLayout, GridAccumulator, GridDomain, GridPrecision, GridScalar, GridStorage, Mode,
+    ModeSet, PlaneRange, Tile,
 };
 use crate::backend::{ModelPlaneGrids, PlaneCells, PreparedModelGrids};
-use crate::convolution::{CellHold, ConvolutionFunctionSet, ImageCorrection};
+use crate::convolution::{CellHold, ConvolutionFunctionSet, HermitianSymmetry, ImageCorrection};
 use crate::error::OperatorError;
 use crate::fft::PlaneFft;
-use crate::geometry::GridGeometry;
+use crate::geometry::{CellLocation, GridGeometry};
+use crate::half_plane::{RealPlaneFft, half_plane_anchor_row};
 use crate::polarization::{PolarizationRouting, SumwtSource};
+use crate::runner::{SerialRunner, TaskRunner};
 use crate::sample::Placement;
 
 /// Frequency-domain model basis.
@@ -111,7 +113,7 @@ pub enum ModelPrescale<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum ModelPlanePrescale<'a> {
+pub(crate) enum ModelPlanePrescale<'a> {
     Shared(Option<&'a Array2<f32>>),
     ByGridPol(&'a [Array2<f32>]),
 }
@@ -311,6 +313,29 @@ impl MeasurementOperator {
             .sum()
     }
 
+    /// Whether `modes` may accumulate or predict on Hermitian half-plane
+    /// grids with real FFTs (excludes cross-hand planes, legacy rotated
+    /// pointings, AW weight-magnitude passes and grids too small for the
+    /// half-plane halo).
+    #[must_use]
+    pub fn supports_half_plane(&self, modes: ModeSet) -> bool {
+        if self.cf.hermitian_symmetry() == HermitianSymmetry::None
+            || !self.polarization.is_hermitian_real()
+            || (modes.weight && self.cf.weight_image_magnitude())
+        {
+            return false;
+        }
+        let nx = self.geometry.grid_shape()[0];
+        nx / 2 + usize::from(self.cf.max_half_support()[0]) + 1 < nx
+    }
+
+    /// Anchor grid row on the Hermitian half-plane after reflecting samples
+    /// with `x < nx / 2` across `(nx / 2, ny / 2)`.
+    #[must_use]
+    pub fn half_plane_anchor_row(&self, location: CellLocation) -> usize {
+        half_plane_anchor_row(location, self.geometry.grid_shape())
+    }
+
     /// The layout of an accumulator holding `modes` over `planes`, covering
     /// `tile` or the whole grid.
     ///
@@ -339,6 +364,32 @@ impl MeasurementOperator {
         )
     }
 
+    /// Hermitian half-plane layout holding `modes` over `planes`, covering
+    /// `tile` or the whole half-plane domain `[nx / 2 - halo_x, nx] × [0, ny]`.
+    #[must_use]
+    pub fn accumulator_layout_half_plane(
+        &self,
+        planes: PlaneRange,
+        tile: Option<Tile>,
+        modes: ModeSet,
+    ) -> AccumulatorLayout {
+        assert!(
+            planes.end <= self.basis.planes(),
+            "plane range exceeds the basis"
+        );
+        let halo_x = usize::from(self.cf.max_half_support()[0]);
+        AccumulatorLayout::new_half_plane(
+            self.geometry.clone(),
+            planes,
+            self.polarization.grid_pols(),
+            modes,
+            self.basis.data_terms(),
+            self.basis.psf_terms(),
+            halo_x,
+            tile,
+        )
+    }
+
     /// A zeroed accumulator with [`MeasurementOperator::accumulator_layout`]'s
     /// layout at the operator's precision.
     #[must_use]
@@ -351,6 +402,22 @@ impl MeasurementOperator {
         GridAccumulator::new(self.accumulator_layout(planes, tile, modes), self.precision)
     }
 
+    /// A zeroed Hermitian half-plane accumulator with
+    /// [`MeasurementOperator::accumulator_layout_half_plane`]'s layout at the
+    /// operator's precision.
+    #[must_use]
+    pub fn accumulator_half_plane(
+        &self,
+        planes: PlaneRange,
+        tile: Option<Tile>,
+        modes: ModeSet,
+    ) -> GridAccumulator {
+        GridAccumulator::new(
+            self.accumulator_layout_half_plane(planes, tile, modes),
+            self.precision,
+        )
+    }
+
     /// Prepare `model` for degridding: expand requested polarizations to
     /// grid planes, multiply by `prescale` and the correction, embed in the
     /// padded grid and transform forward. This is
@@ -361,7 +428,61 @@ impl MeasurementOperator {
         model: &ModelImages,
         prescale: ModelPrescale<'_>,
     ) -> Result<PreparedModelGrids, OperatorError> {
-        self.prepare_model_with_correction(model, prescale, self.cf.image_correction())
+        self.prepare_model_with(model, prescale, &SerialRunner)
+    }
+
+    /// Prepare `model` for degridding, running independent `(plane, pol, term)`
+    /// forward FFTs through `runner`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::ModelShape`] when inputs or planes do not match
+    /// the operator, or [`OperatorError::Fft`] on a transform failure.
+    pub fn prepare_model_with(
+        &self,
+        model: &ModelImages,
+        prescale: ModelPrescale<'_>,
+        runner: &impl TaskRunner,
+    ) -> Result<PreparedModelGrids, OperatorError> {
+        self.prepare_model_with_correction_and_runner(
+            model,
+            prescale,
+            self.cf.image_correction(),
+            runner,
+        )
+    }
+
+    /// Transform `model` into Hermitian half-plane grids via forward real
+    /// FFTs for degridding when [`Self::supports_half_plane`] holds for
+    /// [`ModeSet::DATA`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::ModelShape`] if half-plane grids are not
+    /// supported or if `model` dimensions do not match the operator.
+    pub fn prepare_model_half_plane(
+        &self,
+        model: &ModelImages,
+        prescale: ModelPrescale<'_>,
+    ) -> Result<PreparedModelGrids, OperatorError> {
+        self.prepare_model_half_plane_with(model, prescale, &SerialRunner)
+    }
+
+    /// Transform `model` into Hermitian half-plane grids, running independent
+    /// `(plane, pol, term)` forward real FFTs through `runner`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::ModelShape`] if half-plane grids are not
+    /// supported or `model` dimensions do not match, or [`OperatorError::Fft`]
+    /// on a transform failure.
+    pub fn prepare_model_half_plane_with(
+        &self,
+        model: &ModelImages,
+        prescale: ModelPrescale<'_>,
+        runner: &impl TaskRunner,
+    ) -> Result<PreparedModelGrids, OperatorError> {
+        self.prepare_model_half_plane_with_runner(model, prescale, runner)
     }
 
     /// Transform the model with a supplied grid correction. This lets a
@@ -377,6 +498,15 @@ impl MeasurementOperator {
         prescale: ModelPrescale<'_>,
         correction: &ImageCorrection,
     ) -> Result<PreparedModelGrids, OperatorError> {
+        self.prepare_model_with_correction_and_runner(model, prescale, correction, &SerialRunner)
+    }
+
+    pub(crate) fn validate_model_inputs(
+        &self,
+        model: &ModelImages,
+        prescale: ModelPrescale<'_>,
+        correction: &ImageCorrection,
+    ) -> Result<u32, OperatorError> {
         let [nx, ny] = self.geometry.grid_shape();
         if correction.model_x().len() != nx || correction.model_y().len() != ny {
             return Err(OperatorError::ModelShape {
@@ -404,18 +534,7 @@ impl MeasurementOperator {
                 reason: "one prescale image per model plane and grid polarization",
             });
         }
-        let mut grids = self.empty_model_grids(PlaneRange::new(model.first_plane, planes))?;
-        for (index, (plane, target)) in model.planes.iter().zip(grids.planes_mut()).enumerate() {
-            let factor = match prescale {
-                ModelPrescale::Unit => ModelPlanePrescale::Shared(None),
-                ModelPrescale::Planes(factors) => ModelPlanePrescale::Shared(Some(&factors[index])),
-                ModelPrescale::GridPlanes(factors) => {
-                    ModelPlanePrescale::ByGridPol(&factors[index * grid_pols..][..grid_pols])
-                }
-            };
-            self.fill_model_plane_corrected(plane, factor, target, correction)?;
-        }
-        Ok(grids)
+        Ok(planes)
     }
 
     /// Zeroed model grids for `planes`, in the operator's precision, whose
@@ -441,6 +560,32 @@ impl MeasurementOperator {
         Ok(PreparedModelGrids::new(layout, storage))
     }
 
+    /// Zeroed Hermitian half-plane model grids for `planes` in the
+    /// operator's precision.
+    ///
+    /// # Errors
+    ///
+    /// [`OperatorError::ModelShape`] when the operator does not support
+    /// half-plane gridding for data or `planes` reaches past the basis.
+    pub fn empty_model_grids_half_plane(
+        &self,
+        planes: PlaneRange,
+    ) -> Result<PreparedModelGrids, OperatorError> {
+        if !self.supports_half_plane(ModeSet::DATA) {
+            return Err(OperatorError::ModelShape {
+                reason: "operator does not support half-plane model grids",
+            });
+        }
+        if planes.end > self.basis.planes() {
+            return Err(OperatorError::ModelShape {
+                reason: "plane range exceeds the basis",
+            });
+        }
+        let layout = self.model_layout_half_plane(planes);
+        let storage = GridStorage::zeros(self.precision, layout.cells());
+        Ok(PreparedModelGrids::new(layout, storage))
+    }
+
     /// The layout of model grids over `planes`: the data terms of every
     /// grid polarization over the whole grid.
     fn model_layout(&self, planes: PlaneRange) -> AccumulatorLayout {
@@ -451,6 +596,19 @@ impl MeasurementOperator {
             ModeSet::DATA,
             self.basis.data_terms(),
             self.basis.psf_terms(),
+            None,
+        )
+    }
+
+    fn model_layout_half_plane(&self, planes: PlaneRange) -> AccumulatorLayout {
+        AccumulatorLayout::new_half_plane(
+            self.geometry.clone(),
+            planes,
+            self.polarization.grid_pols(),
+            ModeSet::DATA,
+            self.basis.data_terms(),
+            self.basis.psf_terms(),
+            usize::from(self.cf.max_half_support()[0]),
             None,
         )
     }
@@ -483,12 +641,10 @@ impl MeasurementOperator {
         )
     }
 
-    fn fill_model_plane_corrected(
+    pub(crate) fn validate_plane_inputs(
         &self,
         plane: &ModelPlane,
         prescale: ModelPlanePrescale<'_>,
-        grids: ModelPlaneGrids<'_>,
-        correction: &ImageCorrection,
     ) -> Result<(), OperatorError> {
         let terms = self.basis.data_terms();
         let requested = self.polarization.requested().len();
@@ -517,23 +673,101 @@ impl MeasurementOperator {
                 reason: "prescale image shape must be [ny, nx] of the image extent",
             });
         }
+        Ok(())
+    }
+
+    fn fill_model_plane_corrected(
+        &self,
+        plane: &ModelPlane,
+        prescale: ModelPlanePrescale<'_>,
+        grids: ModelPlaneGrids<'_>,
+        correction: &ImageCorrection,
+    ) -> Result<(), OperatorError> {
+        self.validate_plane_inputs(plane, prescale)?;
         let layout = grids.layout;
-        if *layout != self.model_layout(layout.planes()) {
-            return Err(OperatorError::ModelShape {
-                reason: "the model grids were made for another operator",
-            });
-        }
-        match (grids.cells, self.precision) {
-            (PlaneCells::F32(cells), GridPrecision::F32) => {
-                self.fill_plane_cells(layout, plane, prescale, cells, correction)
+        match layout.domain() {
+            GridDomain::Full => {
+                if *layout != self.model_layout(layout.planes()) {
+                    return Err(OperatorError::ModelShape {
+                        reason: "the model grids were made for another operator",
+                    });
+                }
+                match (grids.cells, self.precision) {
+                    (PlaneCells::F32(cells), GridPrecision::F32) => {
+                        self.fill_plane_cells(layout, plane, prescale, cells, correction)
+                    }
+                    (PlaneCells::F64(cells), GridPrecision::F64) => {
+                        self.fill_plane_cells(layout, plane, prescale, cells, correction)
+                    }
+                    _ => Err(OperatorError::ModelShape {
+                        reason: "the model grids were made for another operator",
+                    }),
+                }
             }
-            (PlaneCells::F64(cells), GridPrecision::F64) => {
-                self.fill_plane_cells(layout, plane, prescale, cells, correction)
+            GridDomain::HalfPlane { halo_x } => {
+                if *layout != self.model_layout_half_plane(layout.planes()) {
+                    return Err(OperatorError::ModelShape {
+                        reason: "the model grids were made for another operator",
+                    });
+                }
+                match (grids.cells, self.precision) {
+                    (PlaneCells::F32(cells), GridPrecision::F32) => {
+                        let mut fft = RealPlaneFft::<f32>::new(
+                            self.geometry.grid_shape(),
+                            self.measured_fft(),
+                        )?;
+                        let mut work = vec![Complex::default(); fft.spectrum_len()];
+                        self.fill_plane_cells_half_plane_with(
+                            &mut fft, &mut work, layout, plane, prescale, cells, correction, halo_x,
+                        )
+                    }
+                    (PlaneCells::F64(cells), GridPrecision::F64) => {
+                        let mut fft = RealPlaneFft::<f64>::new(
+                            self.geometry.grid_shape(),
+                            self.measured_fft(),
+                        )?;
+                        let mut work = vec![Complex::default(); fft.spectrum_len()];
+                        self.fill_plane_cells_half_plane_with(
+                            &mut fft, &mut work, layout, plane, prescale, cells, correction, halo_x,
+                        )
+                    }
+                    _ => Err(OperatorError::ModelShape {
+                        reason: "the model grids were made for another operator",
+                    }),
+                }
             }
-            _ => Err(OperatorError::ModelShape {
-                reason: "the model grids were made for another operator",
-            }),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fill_plane_cells_half_plane_with<T: GridScalar>(
+        &self,
+        fft: &mut RealPlaneFft<T>,
+        work: &mut [Complex<T>],
+        layout: &AccumulatorLayout,
+        plane: &ModelPlane,
+        prescale: ModelPlanePrescale<'_>,
+        cells: &mut [Complex<T>],
+        correction: &ImageCorrection,
+        halo_x: usize,
+    ) -> Result<(), OperatorError> {
+        for term in 0..layout.terms() {
+            for gpol in 0..layout.pols() {
+                let offset = layout.block_offset(0, gpol, term);
+                let half_grid = &mut cells[offset..offset + layout.block_cells()];
+                self.fill_half_model_block(
+                    fft,
+                    work,
+                    plane,
+                    prescale,
+                    correction,
+                    (gpol, term),
+                    half_grid,
+                    halo_x,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// [`Self::fill_model_plane`] on the plane's `[pol][term][y][x]` cells.
@@ -545,39 +779,14 @@ impl MeasurementOperator {
         cells: &mut [Complex<T>],
         correction: &ImageCorrection,
     ) -> Result<(), OperatorError> {
-        let [nx, ny] = self.geometry.grid_shape();
-        let [ix, iy] = self.geometry.image_origin();
-        let image_shape = self.geometry.image().shape;
-        let requested = self.polarization.requested().len();
-        let mut fft = PlaneFft::<T>::new([nx, ny], self.measured_fft())?;
+        let mut fft = PlaneFft::<T>::new(self.geometry.grid_shape(), self.measured_fft())?;
         for term in 0..layout.terms() {
             for gpol in 0..layout.pols() {
-                let factor = match prescale {
-                    ModelPlanePrescale::Shared(factor) => factor,
-                    ModelPlanePrescale::ByGridPol(factors) => Some(&factors[gpol]),
-                };
                 let offset = layout.block_offset(0, gpol, term);
                 let grid = &mut cells[offset..offset + layout.block_cells()];
-                grid.fill(Complex::default());
-                for y in 0..image_shape[1] {
-                    for x in 0..image_shape[0] {
-                        let mut value = Complex64::default();
-                        for pol in 0..requested {
-                            let coefficient = self.polarization.from_requested(gpol, pol);
-                            if coefficient != Complex64::default() {
-                                value += coefficient
-                                    * f64::from(plane.images[term * requested + pol][(y, x)]);
-                            }
-                        }
-                        if let Some(factor) = factor {
-                            value *= f64::from(factor[(y, x)]);
-                        }
-                        value *= correction.model_at(ix + x, iy + y);
-                        grid[(iy + y) * nx + ix + x] =
-                            Complex::new(T::from_f64(value.re), T::from_f64(value.im));
-                    }
-                }
-                fft.transform(grid, false)?;
+                self.fill_full_model_block(
+                    &mut fft, plane, prescale, correction, gpol, term, grid, true,
+                )?;
             }
         }
         Ok(())
@@ -588,119 +797,76 @@ impl MeasurementOperator {
     /// polarization coordinates, with `sumwt` per image.
     ///
     /// The accumulator must cover the whole grid; merge tiles first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::TiledAccumulator`] when `acc` covers a sub-tile,
+    /// or [`OperatorError::Fft`] when planning or execution fails.
     pub fn finish(&self, acc: GridAccumulator) -> Result<NormalImages, OperatorError> {
+        self.finish_with(acc, &SerialRunner)
+    }
+
+    /// Transform an accumulator to unnormalised images, running independent
+    /// inverse FFTs, image cropping and polarization conversion across `runner`.
+    ///
+    /// The accumulator must cover the whole grid; merge tiles first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OperatorError::TiledAccumulator`] when `acc` covers a sub-tile,
+    /// or [`OperatorError::Fft`] when planning or execution fails.
+    pub fn finish_with(
+        &self,
+        acc: GridAccumulator,
+        runner: &impl TaskRunner,
+    ) -> Result<NormalImages, OperatorError> {
         if !acc.layout().is_full_grid() {
             return Err(OperatorError::TiledAccumulator);
         }
-        match acc.precision() {
-            GridPrecision::F32 => self.finish_planes::<f32>(&acc),
-            GridPrecision::F64 => self.finish_planes::<f64>(&acc),
+        match (acc.precision(), acc.layout().domain()) {
+            (GridPrecision::F32, GridDomain::Full) => self.finish_planes_with::<f32>(acc, runner),
+            (GridPrecision::F64, GridDomain::Full) => self.finish_planes_with::<f64>(acc, runner),
+            (GridPrecision::F32, GridDomain::HalfPlane { halo_x }) => {
+                self.finish_planes_half_plane_with::<f32>(&acc, halo_x, runner)
+            }
+            (GridPrecision::F64, GridDomain::HalfPlane { halo_x }) => {
+                self.finish_planes_half_plane_with::<f64>(&acc, halo_x, runner)
+            }
         }
     }
 
-    fn finish_planes<T: GridScalar>(
+    /// `MultiTermFTNew::finalizeToSkyNew` gives every Stokes plane of a Taylor
+    /// term the first gridded correlation's sum (`ToStokesSumWt` without
+    /// coordinates), where a single-term gridder pairs the correlations each
+    /// Stokes plane is formed from.
+    pub(crate) fn plane_sumwt(
         &self,
         acc: &GridAccumulator,
-    ) -> Result<NormalImages, OperatorError> {
-        let layout = acc.layout();
-        let [nx, ny] = self.geometry.grid_shape();
-        let mut fft = PlaneFft::<T>::new([nx, ny], self.measured_fft())?;
-        let mut work = vec![Complex::<T>::default(); nx * ny];
-        let gpols = layout.pols();
-        let pols = self.polarization.requested().len();
-        let mut gpol_images = vec![Vec::<Complex64>::new(); gpols];
-        let mut planes = Vec::with_capacity(layout.planes().len());
-        for plane_local in 0..layout.planes().len() {
-            let mut images = [Vec::new(), Vec::new(), Vec::new()];
-            let mut sumwt = Vec::new();
-            for (slot, mode) in [Mode::Data, Mode::Psf, Mode::Weight]
-                .into_iter()
-                .enumerate()
-            {
-                let Some(terms) = layout.term_range(mode) else {
-                    continue;
-                };
-                for term in terms {
-                    for (gpol, image) in gpol_images.iter_mut().enumerate() {
-                        work.copy_from_slice(acc.block::<T>(plane_local, gpol, term));
-                        fft.transform(&mut work, true)?;
-                        let correct = mode != Mode::Weight || self.cf.corrects_weight_image();
-                        *image = self.cropped_image(&work, correct);
-                    }
-                    for pol in 0..pols {
-                        images[slot].push(self.requested_image(pol, &gpol_images, mode));
-                        // `MultiTermFTNew::finalizeToSkyNew` gives every
-                        // Stokes plane of a Taylor term the first gridded
-                        // correlation's sum (`ToStokesSumWt` without
-                        // coordinates), where a single-term gridder pairs
-                        // the correlations each Stokes plane is formed from.
-                        let source = match self.basis {
-                            Basis::Taylor { .. } => SumwtSource::Plane(0),
-                            Basis::Constant | Basis::ChannelLocal { .. } => {
-                                self.polarization.sumwt_source(pol)
-                            }
-                        };
-                        sumwt.push(source.sumwt(|gpol| acc.sumwt_at(plane_local, gpol, term)));
-                    }
-                }
-            }
-            let [data, psf, weight] = images;
-            planes.push(NormalPlane {
-                data,
-                psf,
-                weight,
-                sumwt,
-            });
-        }
-        Ok(NormalImages {
-            first_plane: layout.planes().start,
-            pols,
-            data_terms: layout.term_range(Mode::Data).map_or(0, |terms| terms.len()),
-            psf_terms: layout.term_range(Mode::Psf).map_or(0, |terms| terms.len()),
-            planes,
-        })
+        plane_local: usize,
+        pol: usize,
+        term: usize,
+    ) -> f64 {
+        let source = match self.basis {
+            Basis::Taylor { .. } => SumwtSource::Plane(0),
+            Basis::Constant | Basis::ChannelLocal { .. } => self.polarization.sumwt_source(pol),
+        };
+        source.sumwt(|gpol| acc.sumwt_at(plane_local, gpol, term))
     }
 
     /// Small channel-local cubes use estimated planning, as constant and
     /// Taylor operators do: measuring a plan dominates their first pass.
     /// Cubes with more than four planes retain measured planning so its
     /// setup can be amortized over their transforms.
-    const fn measured_fft(&self) -> bool {
+    pub(crate) const fn measured_fft(&self) -> bool {
         matches!(self.basis, Basis::ChannelLocal { planes } if planes > 4)
     }
 
-    /// Correction (when `correct`) and crop of one transformed grid plane,
-    /// `[y][x]` over the image extent.
-    fn cropped_image<T: GridScalar>(&self, grid: &[Complex<T>], correct: bool) -> Vec<Complex64> {
-        let [nx, _] = self.geometry.grid_shape();
-        let [ix, iy] = self.geometry.image_origin();
-        let [width, height] = self.geometry.image().shape;
-        let correction = self.cf.image_correction();
-        let mut image = Vec::with_capacity(width * height);
-        for y in 0..height {
-            for x in 0..width {
-                let cell = grid[(iy + y) * nx + ix + x];
-                let factor = if correct {
-                    correction.at(ix + x, iy + y)
-                } else {
-                    1.0
-                };
-                image.push(Complex64::new(
-                    cell.re.into_f64() * factor,
-                    cell.im.into_f64() * factor,
-                ));
-            }
-        }
-        image
-    }
-
-    /// Real part of the polarization basis conversion of the cropped grid
-    /// planes into requested plane `pol`: the data conversion for data
-    /// images, CASA's PSF conversion for PSF and weight images.
-    fn requested_image(
+    /// Polarization basis conversion of cropped real half-plane transforms into
+    /// requested plane `pol`.
+    pub(crate) fn requested_real_image(
         &self,
         pol: usize,
-        gpol_images: &[Vec<Complex64>],
+        gpol_images: &[Vec<f64>],
         mode: Mode,
     ) -> Array2<f32> {
         let [width, height] = self.geometry.image().shape;
@@ -713,18 +879,36 @@ impl MeasurementOperator {
                     Mode::Data => self.polarization.to_requested(pol, gpol),
                     Mode::Psf | Mode::Weight => self.polarization.to_requested_psf(pol, gpol),
                 };
-                (coefficient, grid_image)
+                (coefficient.re, grid_image)
             })
-            .filter(|(coefficient, _)| *coefficient != Complex64::default())
+            .filter(|(coefficient, _)| *coefficient != 0.0)
             .collect::<Vec<_>>();
         let magnitude = mode == Mode::Weight && self.cf.weight_image_magnitude();
+        debug_assert!(
+            !magnitude,
+            "weight magnitude images require full complex grids"
+        );
         for (index, target) in image.iter_mut().enumerate() {
             let value = coefficients
                 .iter()
                 .map(|(coefficient, grid_image)| coefficient * grid_image[index])
-                .sum::<Complex64>();
-            *target = if magnitude { value.norm() } else { value.re } as f32;
+                .sum::<f64>();
+            *target = if magnitude { value.abs() } else { value } as f32;
         }
         image
+    }
+}
+
+pub(crate) fn plane_prescale<'a>(
+    prescale: ModelPrescale<'a>,
+    index: usize,
+    grid_pols: usize,
+) -> ModelPlanePrescale<'a> {
+    match prescale {
+        ModelPrescale::Unit => ModelPlanePrescale::Shared(None),
+        ModelPrescale::Planes(factors) => ModelPlanePrescale::Shared(Some(&factors[index])),
+        ModelPrescale::GridPlanes(factors) => {
+            ModelPlanePrescale::ByGridPol(&factors[index * grid_pols..][..grid_pols])
+        }
     }
 }

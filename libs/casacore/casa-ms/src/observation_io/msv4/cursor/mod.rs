@@ -8,17 +8,14 @@ use std::sync::Arc;
 use casa_observation::TimeRuns;
 use casa_observation::{
     AccessRequest, BatchArrays, BatchBuffers, BatchHeader, Catalogue, IoCounters, NaturalBlocks,
-    ObservationError, PartitionEstimate, PartitionId, ResolvedRequest, Roles, Sharing,
-    SigmaFallback, Step, VisibilityCursor, WeightRequest, WeightRule, WeightSource,
+    ObservationError, PartitionEstimate, PartitionId, ReadExecutor, ResolvedRequest, Roles,
+    Sharing, SigmaFallback, Step, VisibilityCursor, WeightRequest, WeightRule, WeightSource,
     times_per_batch,
 };
 #[cfg(unix)]
 use casa_observation::{Estimate, Traversal};
 use num_complex::Complex32;
-use zarrs::array::{
-    Array, ArrayBytesDecodeIntoTarget, ArrayBytesFixedDisjointView, ArrayMetadata, ArraySubset,
-    CodecOptions,
-};
+use zarrs::array::{Array, ArraySubset, CodecOptions};
 use zarrs::storage::ReadableStorageTraits;
 
 use super::metadata::{chunk_bytes, invalid, storage};
@@ -27,6 +24,11 @@ use super::read_store::ReadStore;
 #[cfg(unix)]
 use super::store::ReplacingStore;
 use crate::observation_io::grouping::GroupIndex;
+
+mod chunk_rows;
+mod decode;
+use chunk_rows::{BatchDecoder, CachedRows, Variable, cache_layouts};
+use decode::{ArrayTarget, IntoDecodeArray, push_time_chunk_jobs, run_decode_jobs};
 
 impl Msv4Observation {
     /// The transient codec memory needed by the largest chunk a payload
@@ -43,7 +45,7 @@ impl Msv4Observation {
                     reason: format!("partition {id:?} has no {} data group", request.data_group),
                 }
             })?;
-            for (array, _, _) in requested(dataset, &dataset.groups[index], request.roles) {
+            for (_, array, _) in requested(dataset, &dataset.groups[index], request.roles) {
                 most = most.max(chunk_bytes(array)?.saturating_mul(2));
             }
         }
@@ -103,7 +105,7 @@ impl Msv4Observation {
         let mut bytes = self
             .payload_decode_bytes(request)?
             .saturating_add(ReplacingStore::read_handle_bytes());
-        for (array, _, _) in requested(dataset, &dataset.groups[group], request.roles) {
+        for (_, array, _) in requested(dataset, &dataset.groups[group], request.roles) {
             let encoded =
                 super::bound_root::array_metadata_bytes(&self.directory, array.path().as_str())?;
             bytes = bytes.saturating_add(super::opening::handle_bytes_from_document(encoded));
@@ -204,6 +206,14 @@ struct Scratch {
     weights: Vec<f32>,
 }
 
+impl Scratch {
+    fn bytes(&self) -> usize {
+        self.flag_bytes.capacity()
+            + self.values.capacity() * size_of::<Complex32>()
+            + self.weights.capacity() * size_of::<f32>()
+    }
+}
+
 /// A bound traversal of one MSv4 dataset: whole times in time order.
 pub struct Msv4Cursor<'o> {
     observation: &'o Msv4Observation,
@@ -223,6 +233,7 @@ pub struct Msv4Cursor<'o> {
     estimate: PartitionEstimate,
     counters: IoCounters,
     scratch: Scratch,
+    chunk_rows: CachedRows,
 }
 
 impl<'o> Msv4Cursor<'o> {
@@ -243,6 +254,15 @@ impl<'o> Msv4Cursor<'o> {
             dataset.scans.as_deref(),
             &resolved.times,
         )?;
+        let chunk_rows = if estimate.chunk_row_cache_bytes == 0 {
+            CachedRows::default()
+        } else {
+            CachedRows::new(cache_layouts(
+                &requested(dataset, arrays, request.roles),
+                &request.channels,
+                &resolved.times,
+            )?)
+        };
         Ok(Self {
             observation,
             dataset,
@@ -260,6 +280,7 @@ impl<'o> Msv4Cursor<'o> {
             estimate,
             counters: IoCounters::default(),
             scratch: Scratch::default(),
+            chunk_rows,
         })
     }
 }
@@ -279,33 +300,33 @@ fn requested<'a>(
     dataset: &'a Dataset,
     arrays: &'a GroupArrays,
     roles: Roles,
-) -> Vec<(&'a Array<ReadStore>, Extent, bool)> {
+) -> Vec<(Variable, &'a Array<ReadStore>, bool)> {
     let mut read = Vec::new();
-    for (decoded, delivered, array, extent) in [
-        (roles.values, true, Some(&arrays.values), Extent::Cube),
-        (roles.flags, true, Some(&arrays.flags), Extent::Cube),
+    for (decoded, delivered, array, variable) in [
+        (roles.values, true, Some(&arrays.values), Variable::Values),
+        (roles.flags, true, Some(&arrays.flags), Variable::Flags),
         (
             roles.weights || roles.flags,
             roles.weights,
             Some(&arrays.weights),
-            Extent::Cube,
+            Variable::Weights,
         ),
-        (roles.uvw, true, Some(&arrays.uvw), Extent::Uvw),
+        (roles.uvw, true, Some(&arrays.uvw), Variable::Uvw),
         (
             roles.time_centroid,
             true,
             dataset.centroid.as_ref(),
-            Extent::TimeBaseline,
+            Variable::Centroid,
         ),
         (
             roles.exposure,
             true,
             dataset.exposure.as_ref(),
-            Extent::TimeBaseline,
+            Variable::Exposure,
         ),
     ] {
         if let (true, Some(array)) = (decoded, array) {
-            read.push((array, extent, delivered));
+            read.push((variable, array, delivered));
         }
     }
     read
@@ -422,29 +443,58 @@ fn estimate_with_times(
             + usize::from(weights_in_scratch) * 4);
     // `time.integration_time` is one constant: no interval array.
     let bytes_per_time = roles.time_bytes(0);
-    let times_per_batch = times_per_batch(
-        request.batch_bytes,
-        baselines * (bytes_per_sample + scratch_bytes_per_sample) + bytes_per_time,
-        times,
-    )?;
-    let (mut batches, mut decode_units, mut decoded, mut selected) = (0, 0, 0, 0);
+    let held_per_time = baselines * (bytes_per_sample + scratch_bytes_per_sample) + bytes_per_time;
     let variables = requested(dataset, arrays, roles);
+    let mut layouts = cache_layouts(&variables, &request.channels, &resolved.times)?;
+    let mut cache_bytes = layouts
+        .iter()
+        .map(|layout| layout.capacity())
+        .fold(0, usize::saturating_add);
+    if request.batch_bytes.saturating_sub(held_per_time) < cache_bytes {
+        // Existing small-budget requests still deliver batches, decoding the
+        // shared chunks again when there is no room to keep a decoded row.
+        layouts.fill(Default::default());
+        cache_bytes = 0;
+    }
+    let times_per_batch = times_per_batch(request.batch_bytes - cache_bytes, held_per_time, times)?;
+    let (mut batches, mut decode_units, mut decoded, mut selected) = (0, 0, 0, 0);
+    let mut last_row_end = [0; chunk_rows::VARIABLES];
     for rows in resolved.times.blocks(times_per_batch) {
         batches += 1;
-        for &(array, extent, delivered) in &variables {
-            let subset = subset(array, rows.clone(), &request.channels, extent);
-            let (units, elements) = chunk_cost(array, &subset)?;
-            decode_units += units;
-            decoded += elements;
+        for &(variable, array, delivered) in &variables {
+            let extent = variable.extent();
+            let index = variable as usize;
+            let selection = subset(array, rows.clone(), &request.channels, extent);
+            let read_start = rows.start.max(last_row_end[index]);
+            if read_start < rows.end {
+                let (units, elements) = if read_start == rows.start {
+                    chunk_cost(array, &selection)?
+                } else {
+                    chunk_cost(
+                        array,
+                        &subset(array, read_start..rows.end, &request.channels, extent),
+                    )?
+                };
+                decode_units += units;
+                decoded += elements;
+                last_row_end[index] = layouts[index].row_end(rows.end - 1);
+            }
             selected += match (delivered, extent, resolved.correlations.indices()) {
                 (false, ..) => 0,
                 (true, Extent::Cube, Some(indices)) => {
-                    subset.num_elements_usize() / entry.correlations.len() * indices.len()
+                    selection.num_elements_usize() / entry.correlations.len() * indices.len()
                 }
-                (true, ..) => subset.num_elements_usize(),
+                (true, ..) => selection.num_elements_usize(),
             };
         }
     }
+    let io_staging_bytes = if resolved.times.is_empty() {
+        0
+    } else {
+        variables.iter().try_fold(0_usize, |most, &(_, array, _)| {
+            Ok::<_, ObservationError>(most.max(chunk_staging_bytes(array)?))
+        })?
+    };
     let chunk = arrays.values.chunk_shape(&[0, 0, 0, 0]).map_err(storage)?;
     let estimate = PartitionEstimate {
         partition: id,
@@ -455,6 +505,9 @@ fn estimate_with_times(
         bytes_per_sample,
         bytes_per_time,
         scratch_bytes_per_sample,
+        chunk_row_cache_bytes: cache_bytes,
+        io_staging_bytes,
+        decode_lane_bytes: io_staging_bytes,
         times_per_batch,
         batches,
         decode_units,
@@ -469,9 +522,13 @@ fn estimate_with_times(
     Ok((estimate, resolved))
 }
 
+fn chunk_staging_bytes<S>(array: &Array<S>) -> Result<usize, ObservationError> {
+    Ok(chunk_bytes(array)?.saturating_mul(2).saturating_add(4096))
+}
+
 /// The array subset of times `rows` and, for a cube, channels `channels`.
-fn subset(
-    array: &Array<ReadStore>,
+fn subset<S: ?Sized>(
+    array: &Array<S>,
     rows: Range<usize>,
     channels: &Range<usize>,
     extent: Extent,
@@ -491,8 +548,8 @@ fn subset(
 }
 
 /// The chunks `subset` touches and the elements those chunks hold.
-fn chunk_cost(
-    array: &Array<ReadStore>,
+fn chunk_cost<S: ?Sized>(
+    array: &Array<S>,
     subset: &ArraySubset,
 ) -> Result<(usize, usize), ObservationError> {
     let chunks = array
@@ -507,55 +564,6 @@ fn chunk_cost(
         elements += shape.iter().map(|n| n.get() as usize).product::<usize>();
     }
     Ok((units, elements))
-}
-
-/// Decode `subset` of `array`, whose Zarr data type must be `data_type`,
-/// straight into `destination`, whose length is the subset's element
-/// count: zarrs writes each chunk's selected elements into place, with no
-/// intermediate whole-subset copy. The decode copies bytes, so the type
-/// check here (and the layout check at opening) is what makes the bytes
-/// `T`s.
-fn decode_into<T: bytemuck::Pod, S: ReadableStorageTraits + ?Sized + 'static>(
-    array: &Array<S>,
-    data_type: &str,
-    subset: &ArraySubset,
-    destination: &mut [T],
-    options: &CodecOptions,
-) -> Result<(), ObservationError> {
-    let ArrayMetadata::V3(metadata) = array.metadata() else {
-        return Err(invalid("not a Zarr v3 array"));
-    };
-    if metadata.data_type.name() != data_type
-        || array.data_type().fixed_size() != Some(size_of::<T>())
-        || destination.len() != subset.num_elements_usize()
-    {
-        return Err(invalid(format!(
-            "decode of {} into {data_type} elements",
-            metadata.data_type.name()
-        )));
-    }
-    let shape: Vec<u64> = subset.shape().to_vec();
-    let bytes = bytemuck::cast_slice_mut::<T, u8>(destination);
-    let cells = unsafe_cell_slice::UnsafeCellSlice::new(bytes);
-    // SAFETY: the view covers the whole destination, which this function
-    // borrows exclusively, so no other view of these bytes exists; the
-    // element size is the array's, checked above.
-    let mut view = unsafe {
-        ArrayBytesFixedDisjointView::new(
-            cells,
-            size_of::<T>(),
-            &shape,
-            ArraySubset::new_with_shape(shape.clone()),
-        )
-    }
-    .map_err(storage)?;
-    array
-        .retrieve_array_subset_into_opt(
-            subset,
-            ArrayBytesDecodeIntoTarget::Fixed(&mut view),
-            options,
-        )
-        .map_err(storage)
 }
 
 /// Keep products `keep` of every `[channel][stored]` cell of `source`.
@@ -611,13 +619,18 @@ impl Msv4Cursor<'_> {
         &mut self,
         buffers: &mut BatchBuffers,
         rows: Range<usize>,
+        executor: Option<&dyn ReadExecutor>,
     ) -> Result<(), ObservationError> {
         let dataset = self.dataset;
         let arrays = self.arrays;
         let catalogue = &self.observation.catalogue;
         let capacity = buffers.capacity_bytes();
         let header = self.header(rows.len());
-        let mut fill = buffers.begin(header, catalogue)?;
+        let mut fill = if self.estimate.chunk_row_cache_bytes == 0 {
+            buffers.begin(header, catalogue)?
+        } else {
+            buffers.begin_with_limit(header, catalogue, self.estimate.buffer_bytes())?
+        };
         let batch = fill.arrays();
         batch
             .time_offsets_s
@@ -627,7 +640,12 @@ impl Msv4Cursor<'_> {
             let scans = dataset.scans.as_ref().expect("checked at binding");
             batch.scan.extend_from_slice(&scans[rows.clone()]);
         }
-        self.decode_batch(batch, &rows)?;
+        let decoded = self.decode_batch(batch, &rows, executor);
+        let allocated = self.chunk_rows.bytes();
+        debug_assert!(allocated <= self.estimate.chunk_row_cache_bytes);
+        self.counters.peak_chunk_row_cache_bytes =
+            self.counters.peak_chunk_row_cache_bytes.max(allocated);
+        decoded?;
         if let Some(groups) = self.groups.as_mut() {
             groups.fragments(
                 rows,
@@ -641,6 +659,12 @@ impl Msv4Cursor<'_> {
             + (batch.uvw.len() + batch.centroid_offsets_s.len() + batch.exposure_s.len())
                 * size_of::<f64>();
         fill.finish()?;
+        if self.estimate.chunk_row_cache_bytes != 0 {
+            debug_assert!(
+                buffers.capacity_bytes() + self.scratch.bytes() + allocated
+                    <= self.estimate.held_bytes()
+            );
+        }
         if buffers.capacity_bytes() > capacity {
             self.counters.buffer_growths += 1;
         }
@@ -654,66 +678,56 @@ impl Msv4Cursor<'_> {
         &mut self,
         batch: &mut BatchArrays,
         rows: &Range<usize>,
+        executor: Option<&dyn ReadExecutor>,
+    ) -> Result<(), ObservationError> {
+        if self.estimate.chunk_row_cache_bytes == 0 {
+            self.decode_direct(batch, rows, executor)?;
+        } else {
+            self.decode_cached(batch, rows, executor)?;
+        }
+        self.finish_decoded_batch(batch)
+    }
+
+    fn decode_direct(
+        &mut self,
+        batch: &mut BatchArrays,
+        rows: &Range<usize>,
+        executor: Option<&dyn ReadExecutor>,
     ) -> Result<(), ObservationError> {
         let (dataset, arrays) = (self.dataset, self.arrays);
-        let options = &self.observation.options;
         let roles = self.roles;
-        let channels = &self.channels;
-        let stored = arrays.values.shape()[3] as usize;
         let keep = self.resolved.correlations.indices();
-        let counters = &mut self.counters;
         let scratch = &mut self.scratch;
-        let mut prepare = |wanted: bool,
-                           array: Option<&Array<ReadStore>>,
-                           extent: Extent|
-         -> Result<Option<ArraySubset>, ObservationError> {
-            let (true, Some(array)) = (wanted, array) else {
-                return Ok(None);
-            };
-            let subset = subset(array, rows.clone(), channels, extent);
-            counters.read_calls += 1;
-            counters.decode_units += chunk_cost(array, &subset)?.0;
-            Ok(Some(subset))
+        let mut scheduler = JobScheduler {
+            channels: &self.channels,
+            rows,
+            counters: &mut self.counters,
+            jobs: Vec::new(),
         };
-        if let Some(subset) = prepare(roles.values, Some(&arrays.values), Extent::Cube)? {
+        if roles.values {
             let target = match keep {
                 None => &mut batch.values,
                 Some(_) => &mut scratch.values,
             };
-            target.resize(subset.num_elements_usize(), Complex32::default());
-            decode_into(&arrays.values, "complex64", &subset, target, options)?;
-            if let Some(keep) = keep {
-                gather(&scratch.values, stored, keep, &mut batch.values);
-                counters.copied_elements += batch.values.len();
-            }
+            scheduler.push(Variable::Values, &arrays.values, target)?;
         }
-        // The stored weights come first whenever flags are read: XRADIO pads
-        // a cell no row filled with NaN and leaves its FLAG false, so a
-        // non-finite stored weight marks an absent acquisition, and every
-        // delivered flag carries it.
         let weights_in_place = roles.weights && keep.is_none();
-        if let Some(subset) = prepare(
-            roles.weights || roles.flags,
-            Some(&arrays.weights),
-            Extent::Cube,
-        )? {
+        if roles.weights || roles.flags {
             let target = if weights_in_place {
                 &mut batch.weights
             } else {
                 &mut scratch.weights
             };
-            target.resize(subset.num_elements_usize(), 0.0);
             #[cfg(unix)]
             let held = self.held_summary.as_ref().map(|held| &held.weights);
             #[cfg(not(unix))]
             let held = None::<&Array<ReadStore>>;
             match held {
-                Some(array) => decode_into(array, "float32", &subset, target, options)?,
-                None => decode_into(&arrays.weights, "float32", &subset, target, options)?,
+                Some(array) => scheduler.push(Variable::Weights, array, target)?,
+                None => scheduler.push(Variable::Weights, &arrays.weights, target)?,
             }
         }
-        if let Some(subset) = prepare(roles.flags, Some(&arrays.flags), Extent::Cube)? {
-            scratch.flag_bytes.resize(subset.num_elements_usize(), 0);
+        if roles.flags {
             #[cfg(unix)]
             let held = self
                 .held_summary
@@ -722,17 +736,166 @@ impl Msv4Cursor<'_> {
             #[cfg(not(unix))]
             let held = None::<&Array<ReadStore>>;
             match held {
-                Some(array) => {
-                    decode_into(array, "bool", &subset, &mut scratch.flag_bytes, options)?
-                }
-                None => decode_into(
-                    &arrays.flags,
-                    "bool",
-                    &subset,
-                    &mut scratch.flag_bytes,
-                    options,
-                )?,
+                Some(array) => scheduler.push(Variable::Flags, array, &mut scratch.flag_bytes)?,
+                None => scheduler.push(Variable::Flags, &arrays.flags, &mut scratch.flag_bytes)?,
             }
+        }
+        if roles.uvw {
+            #[cfg(unix)]
+            let held = self.held_uvw.as_deref();
+            #[cfg(not(unix))]
+            let held = None::<&Array<ReadStore>>;
+            match held {
+                Some(array) => scheduler.push(Variable::Uvw, array, &mut batch.uvw)?,
+                None => scheduler.push(Variable::Uvw, &arrays.uvw, &mut batch.uvw)?,
+            }
+        }
+        #[cfg(unix)]
+        let held_exposure = self
+            .held_summary
+            .as_ref()
+            .and_then(|held| held.exposure.as_ref());
+        #[cfg(not(unix))]
+        let held_exposure = None::<&Array<ReadStore>>;
+        for (wanted, array, held, variable, target) in [
+            (
+                roles.time_centroid,
+                dataset.centroid.as_ref(),
+                None,
+                Variable::Centroid,
+                &mut batch.centroid_offsets_s,
+            ),
+            (
+                roles.exposure,
+                dataset.exposure.as_ref(),
+                held_exposure,
+                Variable::Exposure,
+                &mut batch.exposure_s,
+            ),
+        ] {
+            if let (true, Some(array)) = (wanted, array) {
+                match held {
+                    Some(array) => scheduler.push(variable, array, target)?,
+                    None => scheduler.push(variable, array, target)?,
+                }
+            }
+        }
+        run_decode_jobs(scheduler.jobs, &self.observation.options, executor)
+    }
+
+    fn decode_cached(
+        &mut self,
+        batch: &mut BatchArrays,
+        rows: &Range<usize>,
+        executor: Option<&dyn ReadExecutor>,
+    ) -> Result<(), ObservationError> {
+        let (dataset, arrays) = (self.dataset, self.arrays);
+        let roles = self.roles;
+        let keep = self.resolved.correlations.indices();
+        let scratch = &mut self.scratch;
+        let mut decoder = BatchDecoder {
+            options: &self.observation.options,
+            executor,
+            channels: &self.channels,
+            rows,
+            next_time: self.resolved.times.next_from(rows.end),
+            cache: &mut self.chunk_rows,
+            counters: &mut self.counters,
+        };
+        if roles.values {
+            let target = match keep {
+                None => &mut batch.values,
+                Some(_) => &mut scratch.values,
+            };
+            decoder.read(Variable::Values, &arrays.values, target)?;
+        }
+        let weights_in_place = roles.weights && keep.is_none();
+        if roles.weights || roles.flags {
+            let target = if weights_in_place {
+                &mut batch.weights
+            } else {
+                &mut scratch.weights
+            };
+            #[cfg(unix)]
+            let held = self.held_summary.as_ref().map(|held| &held.weights);
+            #[cfg(not(unix))]
+            let held = None::<&Array<ReadStore>>;
+            match held {
+                Some(array) => decoder.read(Variable::Weights, array, target)?,
+                None => decoder.read(Variable::Weights, &arrays.weights, target)?,
+            }
+        }
+        if roles.flags {
+            #[cfg(unix)]
+            let held = self
+                .held_summary
+                .as_ref()
+                .and_then(|held| held.flags.as_ref());
+            #[cfg(not(unix))]
+            let held = None::<&Array<ReadStore>>;
+            match held {
+                Some(array) => decoder.read(Variable::Flags, array, &mut scratch.flag_bytes)?,
+                None => decoder.read(Variable::Flags, &arrays.flags, &mut scratch.flag_bytes)?,
+            }
+        }
+        if roles.uvw {
+            #[cfg(unix)]
+            let held = self.held_uvw.as_deref();
+            #[cfg(not(unix))]
+            let held = None::<&Array<ReadStore>>;
+            match held {
+                Some(array) => decoder.read(Variable::Uvw, array, &mut batch.uvw)?,
+                None => decoder.read(Variable::Uvw, &arrays.uvw, &mut batch.uvw)?,
+            }
+        }
+        #[cfg(unix)]
+        let held_exposure = self
+            .held_summary
+            .as_ref()
+            .and_then(|held| held.exposure.as_ref());
+        #[cfg(not(unix))]
+        let held_exposure = None::<&Array<ReadStore>>;
+        for (wanted, array, held, variable, target) in [
+            (
+                roles.time_centroid,
+                dataset.centroid.as_ref(),
+                None,
+                Variable::Centroid,
+                &mut batch.centroid_offsets_s,
+            ),
+            (
+                roles.exposure,
+                dataset.exposure.as_ref(),
+                held_exposure,
+                Variable::Exposure,
+                &mut batch.exposure_s,
+            ),
+        ] {
+            if let (true, Some(array)) = (wanted, array) {
+                match held {
+                    Some(array) => decoder.read(variable, array, target)?,
+                    None => decoder.read(variable, array, target)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_decoded_batch(&mut self, batch: &mut BatchArrays) -> Result<(), ObservationError> {
+        let roles = self.roles;
+        let stored = self.arrays.values.shape()[3] as usize;
+        let keep = self.resolved.correlations.indices();
+        let scratch = &mut self.scratch;
+        if let (true, Some(keep)) = (roles.values, keep) {
+            gather(&scratch.values, stored, keep, &mut batch.values);
+            self.counters.copied_elements += batch.values.len();
+        }
+        // The stored weights come first whenever flags are read: XRADIO pads
+        // a cell no row filled with NaN and leaves its FLAG false, so a
+        // non-finite stored weight marks an absent acquisition, and every
+        // delivered flag carries it.
+        let weights_in_place = roles.weights && keep.is_none();
+        if roles.flags {
             let weights: &[f32] = if weights_in_place {
                 &batch.weights
             } else {
@@ -766,61 +929,58 @@ impl Msv4Cursor<'_> {
                     }
                 }
             }
-            counters.copied_elements += scratch.flag_bytes.len();
+            self.counters.copied_elements += scratch.flag_bytes.len();
         }
         if let (true, Some(keep)) = (roles.weights, keep) {
             gather(&scratch.weights, stored, keep, &mut batch.weights);
-            counters.copied_elements += batch.weights.len();
-        }
-        if let Some(subset) = prepare(roles.uvw, Some(&arrays.uvw), Extent::Uvw)? {
-            batch.uvw.resize(subset.num_elements_usize(), 0.0);
-            #[cfg(unix)]
-            let held = self.held_uvw.as_deref();
-            #[cfg(not(unix))]
-            let held = None::<&Array<ReadStore>>;
-            match held {
-                Some(array) => decode_into(array, "float64", &subset, &mut batch.uvw, options)?,
-                None => decode_into(&arrays.uvw, "float64", &subset, &mut batch.uvw, options)?,
-            }
-        }
-        #[cfg(unix)]
-        let held_exposure = self
-            .held_summary
-            .as_ref()
-            .and_then(|held| held.exposure.as_ref());
-        #[cfg(not(unix))]
-        let held_exposure = None::<&Array<ReadStore>>;
-        for (wanted, array, held, extent, target) in [
-            (
-                roles.time_centroid,
-                dataset.centroid.as_ref(),
-                None,
-                Extent::TimeBaseline,
-                &mut batch.centroid_offsets_s,
-            ),
-            (
-                roles.exposure,
-                dataset.exposure.as_ref(),
-                held_exposure,
-                Extent::TimeBaseline,
-                &mut batch.exposure_s,
-            ),
-        ] {
-            if let Some(subset) = prepare(wanted, array, extent)? {
-                target.resize(subset.num_elements_usize(), 0.0);
-                match held {
-                    Some(array) => decode_into(array, "float64", &subset, target, options)?,
-                    None => decode_into(
-                        array.expect("prepared"),
-                        "float64",
-                        &subset,
-                        target,
-                        options,
-                    )?,
-                }
-            }
+            self.counters.copied_elements += batch.weights.len();
         }
         Ok(())
+    }
+}
+
+struct JobScheduler<'a, 'b> {
+    channels: &'b Range<usize>,
+    rows: &'b Range<usize>,
+    counters: &'b mut IoCounters,
+    jobs: Vec<decode::ChunkSliceJob<'a>>,
+}
+
+impl<'a> JobScheduler<'a, '_> {
+    fn push<T, S>(
+        &mut self,
+        variable: Variable,
+        array: &'a Array<S>,
+        target: &'a mut Vec<T>,
+    ) -> Result<(), ObservationError>
+    where
+        T: bytemuck::Pod + Default,
+        S: ReadableStorageTraits + ?Sized,
+        Array<S>: IntoDecodeArray,
+    {
+        let width = size_of::<T>();
+        let selected = subset(array, self.rows.clone(), self.channels, variable.extent());
+        let elements = selected.num_elements_usize();
+        self.counters.read_calls += 1;
+        self.counters.decode_units += chunk_cost(array, &selected)?.0;
+        if target.capacity() < elements {
+            *target = Vec::new();
+            target.reserve_exact(elements);
+        }
+        target.resize(elements, T::default());
+        let destination = bytemuck::cast_slice_mut(target.as_mut_slice());
+        push_time_chunk_jobs(
+            ArrayTarget {
+                array: array.as_decode_array(),
+                data_type: variable.data_type(),
+                element_bytes: width,
+                extent: variable.extent(),
+            },
+            self.rows,
+            self.channels,
+            destination,
+            &mut self.jobs,
+        )
     }
 }
 
@@ -838,6 +998,8 @@ impl VisibilityCursor for Msv4Cursor<'_> {
             return Step::GroupEnd(key);
         }
         if self.resolved.times.next_from(self.next_time).is_none() {
+            self.chunk_rows = CachedRows::default();
+            self.scratch = Scratch::default();
             Step::End
         } else {
             Step::Batch
@@ -845,6 +1007,14 @@ impl VisibilityCursor for Msv4Cursor<'_> {
     }
 
     fn fill(&mut self, buffers: &mut BatchBuffers) -> Result<(), ObservationError> {
+        self.fill_with(buffers, None)
+    }
+
+    fn fill_with(
+        &mut self,
+        buffers: &mut BatchBuffers,
+        executor: Option<&dyn ReadExecutor>,
+    ) -> Result<(), ObservationError> {
         let Some(rows) = self
             .resolved
             .times
@@ -854,7 +1024,7 @@ impl VisibilityCursor for Msv4Cursor<'_> {
                 reason: "fill after the end of the traversal".to_string(),
             });
         };
-        self.fill_batch(buffers, rows.clone())?;
+        self.fill_batch(buffers, rows.clone(), executor)?;
         self.next_time = rows.end;
         self.counters.batches += 1;
         Ok(())

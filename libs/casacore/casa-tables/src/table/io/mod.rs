@@ -6,10 +6,66 @@ use casa_core::{ArrayValue, ScalarValue};
 
 mod full_save;
 mod persist_rows;
+mod tiled_clone;
 
-type SparseArrayColumns<T> = Vec<Option<Vec<(usize, Option<T>)>>>;
+type SparseArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 type SparseScalarRowValues = Vec<(usize, Option<ScalarValue>)>;
 type SparseScalarColumns = Vec<Option<SparseScalarRowValues>>;
+
+impl TableWritePlan<'_> {
+    /// Persist the data-manager groups containing `columns`.
+    pub fn save_selected_columns(&mut self, columns: &[&str]) -> Result<(), TableError> {
+        self.validate_selection(columns, &[])?;
+        let auto_unlock = self
+            .table
+            .begin_plan_write("save selected columns", self.write_lock)?;
+        let result = self.table.persist_selected_columns_in_place(columns);
+        if result.is_ok() {
+            self.table.observe_guard_publication(self.write_lock);
+        }
+        self.table.finish_write_operation(auto_unlock, result)
+    }
+
+    /// Persist the selected rows within the data-manager groups containing
+    /// `columns`.
+    pub fn save_selected_rows(
+        &mut self,
+        columns: &[&str],
+        rows: &[usize],
+    ) -> Result<(), TableError> {
+        self.save_selected_rows_with_standard_rewrite(columns, rows, true)
+    }
+
+    /// Persist selected rows, refusing unsupported StandardStMan updates
+    /// that would otherwise load and rewrite an entire manager group.
+    #[doc(hidden)]
+    pub fn save_selected_rows_without_standard_rewrite(
+        &mut self,
+        columns: &[&str],
+        rows: &[usize],
+    ) -> Result<(), TableError> {
+        self.save_selected_rows_with_standard_rewrite(columns, rows, false)
+    }
+
+    fn save_selected_rows_with_standard_rewrite(
+        &mut self,
+        columns: &[&str],
+        rows: &[usize],
+        allow_standard_rewrite: bool,
+    ) -> Result<(), TableError> {
+        self.validate_selection(columns, rows)?;
+        let auto_unlock = self
+            .table
+            .begin_plan_write("save selected rows", self.write_lock)?;
+        let result = self
+            .table
+            .persist_selected_rows(columns, rows, true, allow_standard_rewrite);
+        if result.is_ok() {
+            self.table.observe_guard_publication(self.write_lock);
+        }
+        self.table.finish_write_operation(auto_unlock, result)
+    }
+}
 
 impl Table {
     /// Prepare a validated persistence scope.
@@ -72,6 +128,14 @@ impl Table {
         options: TableOptions,
         preloaded_sync_row_hint: Option<u64>,
     ) -> Result<Self, TableError> {
+        Self::open_disk(options, preloaded_sync_row_hint, true)
+    }
+
+    fn open_disk(
+        options: TableOptions,
+        preloaded_sync_row_hint: Option<u64>,
+        retire_cached_tiles: bool,
+    ) -> Result<Self, TableError> {
         let profile_open = crate::storage::table_open_profile_enabled();
         let open_started_at = std::time::Instant::now();
         tracing::info!(
@@ -84,13 +148,15 @@ impl Table {
                 options.path.display()
             );
         }
-        crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(&options.path);
-        if profile_open {
-            tracing::debug!(target: crate::storage::TABLE_OPEN_PROFILE,
-                "table_open_profile path={} stage=invalidate_shared_tile_cache elapsed_s={:.3}",
-                options.path.display(),
-                open_started_at.elapsed().as_secs_f64(),
-            );
+        if retire_cached_tiles {
+            crate::storage::tiled_stman::evict_shared_tile_cache_for_table(&options.path);
+            if profile_open {
+                tracing::debug!(target: crate::storage::TABLE_OPEN_PROFILE,
+                    "table_open_profile path={} stage=invalidate_shared_tile_cache elapsed_s={:.3}",
+                    options.path.display(),
+                    open_started_at.elapsed().as_secs_f64(),
+                );
+            }
         }
         let storage = CompositeStorage;
         let snapshot = storage
@@ -131,7 +197,8 @@ impl Table {
                 snapshot.schema,
                 options.path.clone(),
                 snapshot.retained_read_metadata,
-            ),
+            )
+            .with_private_keywords(snapshot.private_keywords),
             source_path: Some(options.path.clone()),
             kind: TableKind::Plain,
             virtual_columns: virtual_cols,
@@ -177,7 +244,7 @@ impl Table {
     /// This is a Rust-specific optimization; casacore C++ does not expose a
     /// direct equivalent on `Table`.
     pub fn open_metadata_only(options: TableOptions) -> Result<Self, TableError> {
-        crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(&options.path);
+        crate::storage::tiled_stman::evict_shared_tile_cache_for_table(&options.path);
         let storage = CompositeStorage;
         let snapshot = storage.load_metadata_only(&options.path)?;
         Ok(Self {
@@ -187,7 +254,8 @@ impl Table {
                 snapshot.keywords,
                 snapshot.column_keywords,
                 snapshot.schema,
-            ),
+            )
+            .with_private_keywords(snapshot.private_keywords),
             source_path: Some(options.path.clone()),
             kind: TableKind::Plain,
             virtual_columns: snapshot.virtual_columns,
@@ -214,7 +282,7 @@ impl Table {
         options: TableOptions,
         row_count: usize,
     ) -> Result<Self, TableError> {
-        crate::storage::tiled_stman::invalidate_shared_tile_cache_for_table(&options.path);
+        crate::storage::tiled_stman::evict_shared_tile_cache_for_table(&options.path);
         let storage = CompositeStorage;
         let snapshot = storage.load_metadata_only(&options.path)?;
         Ok(Self {
@@ -223,7 +291,8 @@ impl Table {
                 snapshot.keywords,
                 snapshot.column_keywords,
                 snapshot.schema,
-            ),
+            )
+            .with_private_keywords(snapshot.private_keywords),
             source_path: None,
             kind: TableKind::Plain,
             virtual_columns: snapshot.virtual_columns,
@@ -295,6 +364,7 @@ impl Table {
                 self.inner.rows()?,
                 self.inner.undefined_cells()?,
                 self.inner.keywords(),
+                self.inner.private_keywords(),
                 self.inner.all_column_keywords(),
                 self.inner.schema(),
                 &self.table_info,
@@ -338,7 +408,8 @@ impl Table {
             snapshot.keywords,
             snapshot.column_keywords,
             snapshot.schema,
-        );
+        )
+        .with_private_keywords(snapshot.private_keywords);
         table.table_info = snapshot.table_info;
         table.virtual_columns = snapshot.virtual_columns;
         table.virtual_bindings = snapshot.virtual_bindings;
@@ -432,6 +503,7 @@ impl Table {
             rows: Vec::new(),
             undefined_cells: Vec::new(),
             keywords: self.inner.keywords().clone(),
+            private_keywords: self.inner.private_keywords().clone(),
             column_keywords: self.inner.all_column_keywords().clone(),
             schema: self.inner.schema().cloned(),
             table_info: self.table_info.clone(),
@@ -548,6 +620,7 @@ impl Table {
                 self.inner.rows()?,
                 self.inner.undefined_cells()?,
                 self.inner.keywords(),
+                self.inner.private_keywords(),
                 self.inner.all_column_keywords(),
                 self.inner.schema(),
                 &self.table_info,
@@ -634,6 +707,7 @@ impl Table {
                 self.inner.rows()?,
                 self.inner.undefined_cells()?,
                 self.inner.keywords(),
+                self.inner.private_keywords(),
                 self.inner.all_column_keywords(),
                 self.inner.schema(),
                 &self.table_info,
@@ -1168,6 +1242,7 @@ impl Table {
                 &[],
                 &[],
                 self.inner.keywords(),
+                self.inner.private_keywords(),
                 self.inner.all_column_keywords(),
                 self.inner.schema(),
                 &self.table_info,
@@ -1302,14 +1377,13 @@ fn collect_sparse_scalar_group_values_from_current_cells(
     Ok(Some(columns))
 }
 
-fn collect_sparse_array_group_values_from_current_cells<'a, T>(
+fn collect_sparse_array_group_values_from_current_cells<'a>(
     table: &'a Table,
     row_indices: &[usize],
     col_descs: &[crate::storage::table_control::ColumnDescContents],
     changed_columns: &std::collections::HashSet<&str>,
     unchanged_scalars_allowed: bool,
-    payload: impl Fn(&'a ArrayValue) -> T,
-) -> Result<Option<SparseArrayColumns<T>>, TableError> {
+) -> Result<Option<SparseArrayColumns<'a>>, TableError> {
     let mut columns = Vec::with_capacity(col_descs.len());
     for col_desc in col_descs {
         let unchanged = !changed_columns.contains(col_desc.col_name.as_str());
@@ -1337,7 +1411,7 @@ fn collect_sparse_array_group_values_from_current_cells<'a, T>(
                     slot += 1;
                 }
                 if slot < pending_values.len() && pending_values[slot].0 == row_index {
-                    values.push((row_index, Some(payload(&pending_values[slot].1))));
+                    values.push((row_index, Some(&pending_values[slot].1)));
                 }
             }
         } else {
@@ -1347,8 +1421,8 @@ fn collect_sparse_array_group_values_from_current_cells<'a, T>(
                 .map(|(row_index, value)| (*row_index, value))
                 .collect();
             for &row_index in row_indices {
-                if let Some(value) = pending_by_row.get(&row_index) {
-                    values.push((row_index, Some(payload(value))));
+                if let Some(&value) = pending_by_row.get(&row_index) {
+                    values.push((row_index, Some(value)));
                 }
             }
         }

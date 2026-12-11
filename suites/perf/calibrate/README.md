@@ -3,8 +3,10 @@
 With `CASA_RS_CALIBRATION_PERF=1`, `calibrate` writes an apply-performance
 trace, `casa-calibration-perf-<pid>.jsonl`, and a text summary,
 `casa-calibration-perf-<pid>.log`, to `/tmp` or to
-`CASA_RS_CALIBRATION_PERF_DIR`. `CASA_RS_CALIBRATION_PROFILE=1` keeps the
-human-readable stderr timing summaries.
+`CASA_RS_CALIBRATION_PERF_DIR`. The human-readable timing summaries use
+the `DEBUG1` priority. Set `--log-stderr-priority DEBUG1` to display them,
+or use `--log-table` with `--log-table-priority DEBUG1` to store them in a
+CASA log table.
 
 ```bash
 CASA_RS_CALIBRATION_PERF=1 \
@@ -36,12 +38,12 @@ profile and a cumulative-time summary. The trace does not instrument CASA.
 (explicit point sources, plus gaincal's default `MODEL_DATA` input),
 opacity accumulation, flux-table append and corrected-data exports through
 both public Python APIs. Run it with the pinned CASA Python and an installed
-`casars`, on an idle host, after building release `calibrate`:
+`casars`, on an idle host.
 
 ```bash
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   "$CASA_RS_CASA_PYTHON" suites/perf/calibrate/lifecycle.py \
-  --vis target/calibration-perf.ms --native-bin target/release/calibrate \
+  --vis target/calibration-perf.ms \
   --out target/calibration-perf.json --repeats 5
 ```
 
@@ -58,8 +60,11 @@ before each call, outside timing. Block-I/O counters verify physical reads;
 user and system CPU are recorded separately. The local cold-read baseline
 records its own physical-read count too.
 
-The native solver phases use `CASA_RS_CALIBRATION_TIMING=1`; the input phase
-includes selection, read/decode and averaging. `solve_read_decode` and
+Native phase metrics are DEBUG1 records from `casa_calibration::timing`.
+`CASA_RS_CALIBRATION_TIMING=1` adds these records to the default CLI and
+Python stderr sinks while other targets retain their default thresholds.
+An explicit DEBUG1 sink can receive the metrics directly. The input phase includes
+selection, read/decode and averaging. `solve_read_decode` and
 `solve_accumulate` split batch input from accumulation. Read/decode includes
 format conversion, so its duration alone cannot establish a disk I/O limit.
 Profile it if low throughput or CPU time warrants investigation.
@@ -72,9 +77,10 @@ records the actual native worker count. Overlapping phase durations must not
 be summed to infer wall time; compare matched worker budgets for both engines.
 
 Fresh-process gaincal calls record import, first-call and process times and
-verify their products too. Linux per-call native and fresh-Python peaks use
-`/proc/self/status`'s `VmHWM`: `getrusage` can retain a parent's pre-exec peak.
-Process peaks are reported separately and are not simultaneous totals.
+verify their products too. Linux fresh-process peaks use `VmHWM` from
+`/proc/self/status`, since `getrusage` can retain a parent's pre-exec peak.
+Warm native timing diagnostics report the peak of the shared interpreter
+since startup. Compare per-engine memory using the fresh runs.
 Formal bandpass error estimates remain CAL-02's numerical work; the lifecycle
 oracle checks their preservation separately from the cross-CASA gain/flag
 comparison. `calibration_lifecycle_oracle.py` performs bidirectional table

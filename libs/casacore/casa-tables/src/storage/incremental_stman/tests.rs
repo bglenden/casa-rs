@@ -346,6 +346,7 @@ fn selected_scalar_reader_ignores_array_siblings_owned_by_same_manager() {
     let selected = read_ism_scalar_columns_rows_uncached(
         &file_path,
         &dm_blob,
+        None,
         &[&scalar_desc, &array_sibling_desc],
         &[3, 0, 2],
         false,
@@ -653,7 +654,7 @@ fn selected_scalar_rows_decode_sparse_rows_within_large_bucket() {
     let refs = [&constant_desc, &step_desc, &default_zero_desc];
     let non_contiguous = [24_999usize, 0, 14_000, 5_000, 7_000, 4_999];
     let step_vals =
-        read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 1, &non_contiguous, false)
+        read_ism_scalar_column_rows(&file_path, &dm_blob, None, &refs, 1, &non_contiguous, false)
             .expect("read step col")
             .expect("scalar result");
     assert_eq!(
@@ -670,13 +671,13 @@ fn selected_scalar_rows_decode_sparse_rows_within_large_bucket() {
 
     let contiguous: Vec<usize> = (6_998..=7_002).collect();
     let const_vals =
-        read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 0, &contiguous, false)
+        read_ism_scalar_column_rows(&file_path, &dm_blob, None, &refs, 0, &contiguous, false)
             .expect("read const col")
             .expect("scalar result");
     assert_eq!(const_vals, vec![Some(ScalarValue::Int32(7)); 5]);
 
     let masked =
-        read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 2, &non_contiguous, false)
+        read_ism_scalar_column_rows(&file_path, &dm_blob, None, &refs, 2, &non_contiguous, false)
             .expect("read masked default col")
             .expect("scalar result");
     assert_eq!(
@@ -692,7 +693,7 @@ fn selected_scalar_rows_decode_sparse_rows_within_large_bucket() {
     );
 
     let preserved =
-        read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 2, &non_contiguous, true)
+        read_ism_scalar_column_rows(&file_path, &dm_blob, None, &refs, 2, &non_contiguous, true)
             .expect("read preserved default col")
             .expect("scalar result");
     assert_eq!(
@@ -754,17 +755,19 @@ fn selected_scalar_rows_handle_multi_bucket_missing_column_and_oob() {
 
     let refs = [&val_desc];
     let across_buckets = [63usize, 1, 31, 0, 48, 17, 62, 16];
-    let got = read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 0, &across_buckets, false)
-        .expect("read across buckets")
-        .expect("scalar result");
+    let got =
+        read_ism_scalar_column_rows(&file_path, &dm_blob, None, &refs, 0, &across_buckets, false)
+            .expect("read across buckets")
+            .expect("scalar result");
     let expected: Vec<_> = across_buckets
         .iter()
         .map(|&row| Some(ScalarValue::Int32((row as i32) * 3 + 1)))
         .collect();
     assert_eq!(got, expected);
 
-    let oob_err = read_ism_scalar_column_rows(&file_path, &dm_blob, &refs, 0, &[row_count], false)
-        .expect_err("out-of-range row must error");
+    let oob_err =
+        read_ism_scalar_column_rows(&file_path, &dm_blob, None, &refs, 0, &[row_count], false)
+            .expect_err("out-of-range row must error");
     assert!(
         oob_err
             .to_string()

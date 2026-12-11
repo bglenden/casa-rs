@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use super::*;
+use super::{shared_cache::TableCacheGeneration, *};
+use crate::storage::data_file::DataFileStamp;
 
 /// Metadata for a TSM data file (maps to C++ `TSMFile`).
 #[derive(Debug, Clone)]
@@ -98,6 +99,7 @@ pub(super) struct TiledReadHeader {
     pub(super) variant: TiledVariant,
     pub(super) header: TiledStManHeader,
     pub(super) packed_read_seen: std::sync::OnceLock<()>,
+    stamp: Option<DataFileStamp>,
 }
 
 /// Immutable tiled-manager metadata retained for the lifetime of one open table.
@@ -109,6 +111,7 @@ pub(super) struct TiledReadHeader {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TiledReadMetadata {
     pub(super) headers: HashMap<u32, TiledReadHeader>,
+    generation: Option<TableCacheGeneration>,
 }
 
 impl TiledReadMetadata {
@@ -120,12 +123,16 @@ impl TiledReadMetadata {
             .iter()
             .filter(|manager| is_tiled_manager(&manager.type_name))
             .count();
+        let generation = (tiled_manager_count > 0)
+            .then(|| TableCacheGeneration::capture(table_path))
+            .flatten();
         let mut headers = HashMap::with_capacity(tiled_manager_count);
         for manager in data_managers
             .iter()
             .filter(|manager| is_tiled_manager(&manager.type_name))
         {
             let header_path = table_path.join(format!("table.f{}", manager.seq_nr));
+            let stamp = DataFileStamp::capture(&header_path);
             let (variant, header) = read_tiled_header(&header_path)?;
             headers.insert(
                 manager.seq_nr,
@@ -133,10 +140,25 @@ impl TiledReadMetadata {
                     variant,
                     header,
                     packed_read_seen: std::sync::OnceLock::new(),
+                    stamp,
                 },
             );
         }
-        Ok(Self { headers })
+        Ok(Self {
+            headers,
+            generation,
+        })
+    }
+
+    pub(super) fn current_header(&self, dm_seq_nr: u32, path: &Path) -> Option<&TiledReadHeader> {
+        if !self
+            .generation
+            .is_some_and(TableCacheGeneration::is_current)
+        {
+            return None;
+        }
+        let header = self.headers.get(&dm_seq_nr)?;
+        header.matches_file(path).then_some(header)
     }
 
     pub(super) fn header(&self, dm_seq_nr: u32) -> Result<&TiledReadHeader, StorageError> {
@@ -165,6 +187,12 @@ impl TiledReadMetadata {
 }
 
 impl TiledReadHeader {
+    /// Whole-cell reads historically opened the current physical layout.
+    /// Check the file before sharing tiles decoded using retained geometry.
+    pub(super) fn matches_file(&self, path: &Path) -> bool {
+        self.stamp.is_some() && self.stamp == DataFileStamp::read(path)
+    }
+
     fn retained_heap_bytes(&self) -> Option<usize> {
         let variant_bytes = match &self.variant {
             TiledVariant::Column { default_tile_shape }

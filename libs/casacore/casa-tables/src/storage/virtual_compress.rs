@@ -103,6 +103,14 @@ const NAN_SENTINEL_SHORT: i16 = i16::MIN;
 #[derive(Debug)]
 pub(crate) struct CompressFloatEngine;
 
+pub(super) fn compressed_float_column(
+    keywords: &RecordValue,
+    column: &str,
+) -> Result<String, StorageError> {
+    get_string_keyword(keywords, KW_MAPPED_SOURCE, column)
+        .or_else(|_| get_string_keyword(keywords, KW_CF_STORED_COL, column))
+}
+
 impl VirtualColumnEngine for CompressFloatEngine {
     fn type_name(&self) -> &str {
         "CompressFloat"
@@ -120,8 +128,7 @@ impl VirtualColumnEngine for CompressFloatEngine {
             let kw = &col_desc.keywords;
             let target_type = col_desc.require_primitive_type()?;
 
-            let stored_col_name = get_string_keyword(kw, KW_MAPPED_SOURCE, col_name)
-                .or_else(|_| get_string_keyword(kw, KW_CF_STORED_COL, col_name))?;
+            let stored_col_name = compressed_float_column(kw, col_name)?;
 
             // Scale/offset configuration.
             let fixed = get_bool_keyword(kw, KW_CF_FIXED).unwrap_or(true);
@@ -868,6 +875,7 @@ mod tests {
     ) -> VirtualContext<'a> {
         VirtualContext {
             col_descs,
+            table_keywords: None,
             rows,
             table_path: std::path::Path::new("/tmp/test_compress"),
             nrrow,

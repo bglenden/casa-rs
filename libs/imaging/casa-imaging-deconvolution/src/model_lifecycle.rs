@@ -10,6 +10,10 @@ use thiserror::Error;
 
 use crate::model_storage::{ModelSampleUpdate, ModelSamples, ModelStoragePlan, add_with_precision};
 
+/// Maximum sample window read/written at once while applying dense model updates
+/// (`1 MiB` of [`ModelSample`], matching [`ModelLifecycle::initial_empty`]).
+pub const DENSE_UPDATE_CHUNK_SAMPLES: usize = 1 << 16;
+
 /// A dense model increment for one plane, in x-major deconvolution order.
 #[derive(Debug)]
 pub struct DenseModelPlane {
@@ -35,6 +39,30 @@ impl DenseModelPlane {
             polarization,
             values,
         }
+    }
+
+    /// Compiled image domain ordinal of this plane.
+    #[must_use]
+    pub const fn domain(&self) -> usize {
+        self.domain
+    }
+
+    /// Model coefficient ordinal (channel or Taylor term) of this plane.
+    #[must_use]
+    pub const fn coefficient(&self) -> usize {
+        self.coefficient
+    }
+
+    /// Polarization ordinal of this plane.
+    #[must_use]
+    pub const fn polarization(&self) -> usize {
+        self.polarization
+    }
+
+    /// Dense x-major increment values for this plane.
+    #[must_use]
+    pub fn values(&self) -> &[f64] {
+        &self.values
     }
 }
 
@@ -306,20 +334,10 @@ impl ModelLifecycle {
     /// If `base` is not in this lifecycle's model space.
     pub fn prepare_final_model(
         &self,
-        mut base: ModelGeneration,
+        base: ModelGeneration,
         terms: impl IntoIterator<Item = ModelDeltaTerm>,
     ) -> Result<PreparedFinalModel, ModelLifecycleError> {
-        self.validate_generation(&base)?;
-        let updates = self.validate_terms(&base, terms)?;
-        if !updates.is_empty() {
-            base.samples.queue_updates(
-                updates,
-                self.contract.arithmetic_precision(),
-                self.contract.bounds().max_absolute_model_value(),
-            )?;
-        }
-        self.restore_later_domain_overlap(&mut base)?;
-        Ok(PreparedFinalModel { generation: base })
+        self.prepare_final_updates(base, terms, [])
     }
 
     /// Apply dense plane increments in canonical plane order using bounded
@@ -337,12 +355,54 @@ impl ModelLifecycle {
     /// If a plane or its samples violate the model contract or storage fails.
     pub fn prepare_final_dense_model(
         &self,
+        base: ModelGeneration,
+        planes: impl IntoIterator<Item = DenseModelPlane>,
+    ) -> Result<PreparedFinalModel, ModelLifecycleError> {
+        self.prepare_final_updates(base, [], planes)
+    }
+
+    /// Apply both dense plane updates (`planes`, in canonical plane order) and
+    /// sparse updates (`terms`, in strictly increasing canonical cell order) to
+    /// `base`, then restore overlapping domain ownership.
+    ///
+    /// # Panics
+    ///
+    /// If `base` does not belong to this lifecycle's model space.
+    ///
+    /// # Errors
+    ///
+    /// If any plane or term violates the model contract or storage fails.
+    pub fn prepare_final_updates(
+        &self,
         mut base: ModelGeneration,
+        terms: impl IntoIterator<Item = ModelDeltaTerm>,
         planes: impl IntoIterator<Item = DenseModelPlane>,
     ) -> Result<PreparedFinalModel, ModelLifecycleError> {
         self.validate_generation(&base)?;
+        let dense_terms = self.apply_dense_planes(&mut base, planes)?;
+        let updates = self.validate_terms_with_count(&base, terms, dense_terms)?;
+        if !updates.is_empty() {
+            base.samples.queue_updates(
+                updates,
+                self.contract.arithmetic_precision(),
+                self.contract.bounds().max_absolute_model_value(),
+            )?;
+        }
+        self.restore_later_domain_overlap(&mut base)?;
+        Ok(PreparedFinalModel { generation: base })
+    }
+
+    fn apply_dense_planes(
+        &self,
+        base: &mut ModelGeneration,
+        planes: impl IntoIterator<Item = DenseModelPlane>,
+    ) -> Result<usize, ModelLifecycleError> {
         let mut previous_end = 0;
         let mut terms = 0_usize;
+        let chunk = base
+            .samples
+            .window_samples()
+            .min(DENSE_UPDATE_CHUNK_SAMPLES);
         for plane in planes {
             let shape = self.contract.target();
             let [width, height] = shape
@@ -373,10 +433,8 @@ impl ModelLifecycle {
             previous_end = start
                 .checked_add(length)
                 .ok_or(ModelLifecycleError::CellOutsideShape)?;
-            for offset in (0..length).step_by(base.samples.window_samples()) {
-                let end = offset
-                    .saturating_add(base.samples.window_samples())
-                    .min(length);
+            for offset in (0..length).step_by(chunk) {
+                let end = offset.saturating_add(chunk).min(length);
                 let mut window = base.samples.read(start + offset..start + end)?;
                 for (local, sample) in window.iter_mut().enumerate() {
                     let position = offset + local;
@@ -411,24 +469,30 @@ impl ModelLifecycle {
                 base.samples.write(start + offset, &window)?;
             }
         }
-        self.restore_later_domain_overlap(&mut base)?;
-        Ok(PreparedFinalModel { generation: base })
+        Ok(terms)
     }
 
-    fn validate_terms(
+    fn validate_terms_with_count(
         &self,
         base: &ModelGeneration,
         terms: impl IntoIterator<Item = ModelDeltaTerm>,
+        prior_terms: usize,
     ) -> Result<Vec<ModelSampleUpdate>, ModelLifecycleError> {
         let terms = terms.into_iter();
         let bound = self.contract.bounds().max_delta_terms();
-        let mut updates =
-            Vec::with_capacity(terms.size_hint().0.min(bound).min(base.sample_count()));
+        let mut updates = Vec::with_capacity(
+            terms
+                .size_hint()
+                .0
+                .min(bound.saturating_sub(prior_terms))
+                .min(base.sample_count()),
+        );
         let mut prior = None;
         for term in terms {
-            if updates.len() == bound {
+            let total = prior_terms.saturating_add(updates.len());
+            if total >= bound {
                 return Err(ModelLifecycleError::DeltaTermBoundExceeded {
-                    terms: updates.len() + 1,
+                    terms: total.saturating_add(1),
                     bound,
                 });
             }

@@ -434,3 +434,62 @@ fn a_saved_mosaic_taylor_psf_family_reuses_and_reforms_one_grid() {
         assert_same(replaced.get(&suffix), ordinary.get(&suffix), &suffix);
     }
 }
+
+/// #819: a 2-term mosaic Taylor continuation with `calcpsf=False` and
+/// `pbcor=True` divides every restored Taylor term by the saved `.pb.tt0`
+/// and either creates the zero, unmasked `.pb.tt1` or keeps an existing one.
+#[test]
+fn a_saved_mosaic_taylor_psf_supports_pbcor_continuation() {
+    use super::restart::{assert_unchanged, snapshot};
+
+    let (observation, controls, _) = taylor_setup();
+    let [x, y] = [128, 128];
+    let saved_pb = 0.05;
+    for (name, initial_pbcor) in [("mosaic-pbcor-after", false), ("mosaic-pbcor-both", true)] {
+        let mut initial = controls.clone();
+        initial["pbcor"] = json!(initial_pbcor);
+        let (_, dirty) = observation.image(name, initial);
+        let pb_mask = dirty.get(".pb.tt0").mask().unwrap();
+        assert!(pb_mask[[x, y, 0, 0]]);
+        let mut beam =
+            PagedImage::<f32>::open(observation.scratch(&format!("{name}.pb.tt0"))).unwrap();
+        let pixel = ndarray::Array4::from_elem((1, 1, 1, 1), saved_pb).into_dyn();
+        beam.put_slice(&pixel, &[x, y, 0, 0]).unwrap();
+        beam.save().unwrap();
+        drop(beam);
+
+        let auxiliary = observation.scratch(&format!("{name}.pb.tt1"));
+        assert_eq!(auxiliary.exists(), initial_pbcor);
+        let before = initial_pbcor.then(|| snapshot(&auxiliary));
+        let mut restart = controls.clone();
+        restart["pbcor"] = json!(true);
+        restart["calcpsf"] = json!(false);
+        restart["niter"] = json!(10);
+        let (run, products) = observation.image(name, restart);
+        assert_eq!(run.actual_minor_iterations, 10);
+        for term in [0, 1] {
+            let image_name = format!(".image.tt{term}");
+            let image = products.get(&image_name).pixels[[x, y]];
+            assert!(
+                image.abs() > 0.01,
+                "{image_name}: test a nonzero coefficient"
+            );
+            let corrected = products.get(&format!("{image_name}.pbcor"));
+            let expected = image / saved_pb;
+            assert!(
+                (corrected.pixels[[x, y]] - expected).abs() <= 1e-6 * expected.abs(),
+                "{image_name}: corrected {}, expected {expected}",
+                corrected.pixels[[x, y]]
+            );
+            assert_eq!(corrected.mask().as_ref(), Some(&pb_mask), "{image_name}");
+        }
+        if let Some(before) = before {
+            assert!(!products.suffixes().contains(".pb.tt1"));
+            assert_unchanged(&before, &snapshot(&auxiliary));
+        } else {
+            let beam = products.get(".pb.tt1");
+            assert!(beam.values().iter().all(|value| *value == 0.0));
+            assert!(beam.mask().is_none());
+        }
+    }
+}

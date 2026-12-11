@@ -351,7 +351,7 @@ pub(crate) fn checked_value(
         let note = error.binding_note(binding);
         if matches!(error, crate::runtime::NormalizationError::Type(_))
             && note.is_empty()
-            && let Some(message) = crate::runtime::casa_type_diagnostics::direct_type_refusal(
+            && let Some(message) = crate::runtime::casa_type_diagnostics::type_refusal(
                 bundle.surface.id(),
                 &binding.name,
                 value,
@@ -641,6 +641,16 @@ mod tests {
         let imsize = ensure_parameter_binding(&imager, "imsize").unwrap();
         let refused = validated_cli_value(&imager, imsize, "abc").unwrap_err();
         assert!(refused.starts_with("parameter \"imsize\": "), "{refused}");
+        let refused = checked_value(
+            &imager,
+            imsize,
+            &ParameterValue::Array(vec![ParameterValue::String("bad".to_owned())]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            "{'imsize': ['must be of cInt type', 'must be of cIntVec type']}"
+        );
         let refused = checked_value(&imager, imsize, &ParameterValue::Bool(true)).unwrap_err();
         assert!(refused.starts_with("parameter \"imsize\": "), "{refused}");
 

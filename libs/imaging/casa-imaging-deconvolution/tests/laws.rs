@@ -7,7 +7,7 @@ use std::cell::Cell;
 use casa_imaging_deconvolution::{
     Candidate, Clark, CycleControls, Delta, Error, Hogbom, MinorCycleView, Multiscale, Next,
     PlaneShape, PlaneStatistics, PlaneStop, PsfSummary, Solver, StepEnd, Support, Taylor,
-    run_plane,
+    run_plane, run_plane_prepared,
 };
 
 /// An odd, non-square plane.
@@ -433,13 +433,38 @@ impl Scripted {
 }
 
 impl Solver for Scripted {
+    type Prepared = ();
     type State = ();
 
-    fn initialize(&self, _: &MinorCycleView<'_>, _: &[Vec<f64>], _: f64) -> Result<(), Error> {
+    fn prepare(&self, _: &MinorCycleView<'_>) -> Result<(), Error> {
         Ok(())
     }
 
-    fn next(&self, _: &mut (), _: &MinorCycleView<'_>, _: &mut [Vec<f64>]) -> Result<Next, Error> {
+    fn prepared_matches(&self, _: &(), _: &MinorCycleView<'_>) -> bool {
+        true
+    }
+
+    fn prepared_bytes(&self, _: PlaneShape, _: usize) -> u64 {
+        0
+    }
+
+    fn initialize(
+        &self,
+        _: &mut (),
+        _: &MinorCycleView<'_>,
+        _: &[Vec<f64>],
+        _: f64,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn next(
+        &self,
+        _: &mut (),
+        _: &mut (),
+        _: &MinorCycleView<'_>,
+        _: &mut [Vec<f64>],
+    ) -> Result<Next, Error> {
         Ok(Next::Clean(Candidate::Pixel {
             index: 0,
             scale: 0,
@@ -449,6 +474,7 @@ impl Solver for Scripted {
 
     fn accept(
         &self,
+        _: &mut (),
         _: &mut (),
         _: &MinorCycleView<'_>,
         _: &mut [Vec<f64>],
@@ -461,6 +487,7 @@ impl Solver for Scripted {
 
     fn finalize(
         &self,
+        _: &mut (),
         _: (),
         _: &MinorCycleView<'_>,
         _: &mut [Vec<f64>],
@@ -475,6 +502,10 @@ impl Solver for Scripted {
     }
 
     fn working_bytes(&self, _: PlaneShape, _: usize) -> u64 {
+        0
+    }
+
+    fn working_bytes_prepared(&self, _: PlaneShape, _: usize) -> u64 {
         0
     }
 
@@ -644,4 +675,244 @@ fn a_nonfinite_residual_is_refused() {
             .map(|_| ()),
         Err(Error::NonFinite)
     );
+}
+
+/// Reusing `Solver::Prepared` across minor cycles (and across steps within a
+/// multi-step cycle) produces identical results to fresh solves for Clark,
+/// Multiscale, and Taylor, and rebuilds cleanly when configuration changes.
+#[test]
+fn prepared_reuse_matches_fresh_solves_and_rebuilds_on_mismatch() {
+    let point = psf(2.0, 1.0);
+    let residual = convolve(&point, &two_points());
+    let plane = Plane::new(vec![residual.clone()], vec![point.clone()]);
+    let taylor_psf = [point.clone(), psf(2.0, 0.2), psf(2.0, 0.08)];
+    let taylor_residual = [
+        residual.clone(),
+        residual.iter().map(|v| v * 0.2).collect::<Vec<_>>(),
+    ];
+    let taylor_summary = PsfSummary::new(&taylor_psf[0], SHAPE).expect("Taylor PSF summary");
+    let taylor_support = Support::full(SHAPE);
+
+    fn check_cycles<S: Solver>(
+        solver: &S,
+        shape: PlaneShape,
+        initial_residual: Vec<Vec<f64>>,
+        psf: &[Vec<f64>],
+        summary: &PsfSummary,
+        support: &Support,
+        cycles: &[CycleControls],
+    ) {
+        let mut prepared = None;
+        let mut cached_residual = initial_residual.clone();
+        let mut fresh_residual = initial_residual;
+        for cycle in cycles {
+            let cached_view = MinorCycleView {
+                shape,
+                residual: &cached_residual,
+                psf,
+                summary,
+                support,
+            };
+            let stats_cached = statistics(&cached_residual[0], support);
+            let cached_outcome = run_plane_prepared(
+                solver,
+                &mut prepared,
+                &cached_view,
+                cycle,
+                &stats_cached,
+                64,
+            )
+            .unwrap();
+            assert!(
+                solver
+                    .prepared_matches(prepared.as_ref().expect("prepared retained"), &cached_view)
+            );
+
+            let fresh_view = MinorCycleView {
+                shape,
+                residual: &fresh_residual,
+                psf,
+                summary,
+                support,
+            };
+            let stats_fresh = statistics(&fresh_residual[0], support);
+            let fresh_outcome = run_plane(solver, &fresh_view, cycle, &stats_fresh, 64).unwrap();
+            assert_eq!(cached_outcome, fresh_outcome);
+
+            if !cached_outcome.end_residual.is_empty() {
+                cached_residual = cached_outcome.end_residual;
+                fresh_residual = fresh_outcome.end_residual;
+            }
+        }
+    }
+
+    let two_cycles = [cycle(30, 0.2), cycle(40, 0.05)];
+    check_cycles(
+        &Clark::new(),
+        SHAPE,
+        plane.residual.clone(),
+        &plane.psf,
+        &plane.summary,
+        &plane.support,
+        &two_cycles,
+    );
+    for threads in [1, 4] {
+        check_cycles(
+            &Multiscale::new(vec![0.0, 4.0], 0.6).with_fft_threads(threads),
+            SHAPE,
+            plane.residual.clone(),
+            &plane.psf,
+            &plane.summary,
+            &plane.support,
+            &two_cycles,
+        );
+        check_cycles(
+            &Taylor::new(2, vec![0.0, 4.0], 0.6).with_fft_threads(threads),
+            SHAPE,
+            taylor_residual.to_vec(),
+            &taylor_psf,
+            &taylor_summary,
+            &taylor_support,
+            &two_cycles,
+        );
+    }
+
+    // Mismatch rebuild: prepare with 1 thread and [0.0, 4.0], then run with 4
+    // threads and [0.0, 2.0].
+    let initial = Multiscale::new(vec![0.0, 4.0], 0.6);
+    let view = plane.view();
+    let mut prepared = Some(initial.prepare(&view).unwrap());
+    let changed = Multiscale::new(vec![0.0, 2.0], 0.6).with_fft_threads(4);
+    assert!(!changed.prepared_matches(prepared.as_ref().unwrap(), &view));
+    let stats = statistics(&plane.residual[0], &plane.support);
+    let rebuilt =
+        run_plane_prepared(&changed, &mut prepared, &view, &cycle(30, 0.05), &stats, 64).unwrap();
+    let fresh = run_plane(&changed, &view, &cycle(30, 0.05), &stats, 64).unwrap();
+    assert_eq!(rebuilt, fresh);
+    assert!(changed.prepared_matches(prepared.as_ref().unwrap(), &view));
+}
+
+#[test]
+fn concurrent_scale_and_term_convolutions_agree_with_serial_clean() {
+    let point = psf(2.0, 1.0);
+    let residual = convolve(&point, &two_points());
+    let plane = Plane::new(vec![residual.clone()], vec![point.clone()]);
+    let view = plane.view();
+    let stats = statistics(&plane.residual[0], &plane.support);
+    let taylor_psf = [point, psf(2.0, 0.2), psf(2.0, 0.08)];
+    let taylor_residual = [
+        residual.clone(),
+        residual.iter().map(|v| v * -0.25).collect(),
+    ];
+    let taylor_summary = PsfSummary::new(&taylor_psf[0], SHAPE).unwrap();
+    let taylor_view = MinorCycleView {
+        shape: SHAPE,
+        residual: &taylor_residual,
+        psf: &taylor_psf,
+        summary: &taylor_summary,
+        support: &plane.support,
+    };
+    let taylor_stats = statistics(&taylor_residual[0], &plane.support);
+    let scales = vec![0.0, 4.0, 8.0];
+    let controls = cycle(250, 0.01);
+
+    let assert_outcomes_close =
+        |label: &str,
+         serial: &casa_imaging_deconvolution::PlaneOutcome,
+         parallel: &casa_imaging_deconvolution::PlaneOutcome| {
+            assert_eq!(parallel.iterations, serial.iterations, "{label}");
+            assert_eq!(parallel.components, serial.components, "{label}");
+            assert_eq!(parallel.stop, serial.stop, "{label}");
+            assert!(
+                (parallel.peak - serial.peak).abs() <= 1e-10,
+                "{label}: peak {} vs {}",
+                parallel.peak,
+                serial.peak
+            );
+            for term in 0..serial.delta.term_count() {
+                let a = serial.delta.dense(term, SHAPE.len());
+                let b = parallel.delta.dense(term, SHAPE.len());
+                let max_diff = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0_f64, f64::max);
+                assert!(max_diff <= 1e-9, "{label} term {term}: max_diff {max_diff}");
+            }
+        };
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let ms_serial = Multiscale::new(scales.clone(), 0.6).with_convolution_lanes(1);
+        let ms_parallel = Multiscale::new(scales.clone(), 0.6).with_convolution_lanes(4);
+        assert_outcomes_close(
+            "multiscale cold",
+            &run_plane(&ms_serial, &view, &controls, &stats, 64).unwrap(),
+            &run_plane(&ms_parallel, &view, &controls, &stats, 64).unwrap(),
+        );
+        let mut p_serial = None;
+        let mut p_parallel = None;
+        let _ =
+            run_plane_prepared(&ms_serial, &mut p_serial, &view, &controls, &stats, 64).unwrap();
+        let _ = run_plane_prepared(&ms_parallel, &mut p_parallel, &view, &controls, &stats, 64)
+            .unwrap();
+        assert_outcomes_close(
+            "multiscale warm",
+            &run_plane_prepared(&ms_serial, &mut p_serial, &view, &controls, &stats, 64).unwrap(),
+            &run_plane_prepared(&ms_parallel, &mut p_parallel, &view, &controls, &stats, 64)
+                .unwrap(),
+        );
+
+        let mt_serial = Taylor::new(2, scales.clone(), 0.6).with_convolution_lanes(1);
+        let mt_parallel = Taylor::new(2, scales.clone(), 0.6).with_convolution_lanes(4);
+        assert_outcomes_close(
+            "taylor cold",
+            &run_plane(&mt_serial, &taylor_view, &controls, &taylor_stats, 64).unwrap(),
+            &run_plane(&mt_parallel, &taylor_view, &controls, &taylor_stats, 64).unwrap(),
+        );
+        let mut pt_serial = None;
+        let mut pt_parallel = None;
+        let _ = run_plane_prepared(
+            &mt_serial,
+            &mut pt_serial,
+            &taylor_view,
+            &controls,
+            &taylor_stats,
+            64,
+        )
+        .unwrap();
+        let _ = run_plane_prepared(
+            &mt_parallel,
+            &mut pt_parallel,
+            &taylor_view,
+            &controls,
+            &taylor_stats,
+            64,
+        )
+        .unwrap();
+        assert_outcomes_close(
+            "taylor warm",
+            &run_plane_prepared(
+                &mt_serial,
+                &mut pt_serial,
+                &taylor_view,
+                &controls,
+                &taylor_stats,
+                64,
+            )
+            .unwrap(),
+            &run_plane_prepared(
+                &mt_parallel,
+                &mut pt_parallel,
+                &taylor_view,
+                &controls,
+                &taylor_stats,
+                64,
+            )
+            .unwrap(),
+        );
+    });
 }

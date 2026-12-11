@@ -581,6 +581,10 @@ impl ConvolutionFunctionSet for WPlanes {
     fn grid_edge(&self) -> GridEdge {
         GridEdge::Sectioned
     }
+
+    fn hermitian_symmetry(&self) -> crate::convolution::HermitianSymmetry {
+        crate::convolution::HermitianSymmetry::Even
+    }
 }
 
 /// `WPConvFunc::makeGWplane`: the taper times the w-screen over the inner

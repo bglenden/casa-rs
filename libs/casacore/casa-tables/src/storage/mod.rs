@@ -10,7 +10,9 @@ pub(crate) mod column_changes;
 mod data_file;
 pub(crate) mod data_type;
 mod fixed_arrays;
+pub(crate) mod hypercolumn;
 pub(crate) mod incremental_stman;
+mod index_blocks;
 pub(crate) mod multifile;
 pub(crate) mod row_changes;
 mod scalar_sources;
@@ -34,6 +36,8 @@ pub use tiled_stman::{
     install_streamed_tiled_shape_primitive_column, install_undefined_tiled_shape_column,
     set_table_cache_budget_bytes, table_cache_budget_bytes,
 };
+#[doc(hidden)]
+pub use tiled_stman::{TiledComplex32Fill, TiledComplex32WindowPatch};
 mod concat_projection;
 pub(crate) mod virtual_bitflags;
 pub(crate) mod virtual_compress;
@@ -94,6 +98,7 @@ use self::virtual_engine::{VirtualContext, is_virtual_engine, lookup_engine};
 use self::table_control::{StagedTableDat, write_concat_table_dat, write_ref_table_dat};
 
 mod array_read;
+pub(crate) use array_read::load_standard_record_rows;
 pub(crate) mod full_save;
 mod load_columns;
 mod metadata;
@@ -131,7 +136,7 @@ pub(crate) struct RetainedTableReadMetadata {
 impl RetainedTableReadMetadata {
     pub(crate) fn open(
         table_path: &Path,
-        table_dat: TableDatContents,
+        mut table_dat: TableDatContents,
     ) -> Result<Self, StorageError> {
         if table_dat.uses_multifile()
             && table_dat
@@ -146,6 +151,9 @@ impl RetainedTableReadMetadata {
             }
         }
         table_dat.asdm.retain_indexes()?;
+        table_dat.standard = standard_stman::StandardReadMetadata::open(table_path, &table_dat);
+        table_dat.incremental =
+            incremental_stman::IncrementalReadMetadata::open(table_path, &table_dat);
         let tiled = TiledReadMetadata::open(table_path, &table_dat.column_set.data_managers)?;
         Ok(Self { table_dat, tiled })
     }
@@ -258,6 +266,9 @@ pub enum StorageError {
     /// The data manager type is not recognised or not yet implemented.
     #[error("unsupported data manager: {0}")]
     UnsupportedDataManager(String),
+    /// An otherwise readable array whose shape alone cannot be queried.
+    #[error("array shape requires evaluating storage manager {0}")]
+    ArrayShapeUnavailable(String),
     /// A fixed-shape array column bound to IncrementalStMan without the
     /// Direct option. casacore stores such a column as an `ISMIndColumn`,
     /// its cells in the `table.fNi` array file, which casa-rs does not
@@ -373,6 +384,7 @@ pub(crate) struct StorageSnapshot {
     /// per-row set of column names that are undefined cells
     pub(crate) undefined_cells: Vec<HashSet<String>>,
     pub(crate) keywords: RecordValue,
+    pub(crate) private_keywords: RecordValue,
     pub(crate) column_keywords: HashMap<String, RecordValue>,
     pub(crate) schema: Option<TableSchema>,
     pub(crate) table_info: TableInfo,

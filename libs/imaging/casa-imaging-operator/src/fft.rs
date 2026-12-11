@@ -55,11 +55,12 @@ pub(crate) fn shift_even<T>(plane: &mut [T], [nx, ny]: [usize; 2]) {
     debug_assert_eq!(plane.len(), nx * ny);
     debug_assert!(nx % 2 == 0 && ny % 2 == 0);
     let (hx, hy) = (nx / 2, ny / 2);
-    for y in 0..hy {
-        for x in 0..hx {
-            plane.swap(y * nx + x, (y + hy) * nx + x + hx);
-            plane.swap(y * nx + x + hx, (y + hy) * nx + x);
-        }
+    let (top, bottom) = plane.split_at_mut(hy * nx);
+    for (top_row, bottom_row) in top.chunks_exact_mut(nx).zip(bottom.chunks_exact_mut(nx)) {
+        let (tl, tr) = top_row.split_at_mut(hx);
+        let (bl, br) = bottom_row.split_at_mut(hx);
+        tl.swap_with_slice(br);
+        tr.swap_with_slice(bl);
     }
 }
 

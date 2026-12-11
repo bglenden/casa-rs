@@ -184,3 +184,48 @@ fn rejects_unbounded_directory_field_before_allocating_it() {
         .expect("invalid string length");
     assert!(error.to_string().contains("field exceeds its object"));
 }
+
+#[test]
+fn sparse_standard_save_refuses_multifile_container() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("ID", PrimitiveType::Int32),
+        ColumnSchema::array_variable("SAMPLES", PrimitiveType::Int32, Some(1)),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    table
+        .add_row(RecordValue::new(vec![
+            RecordField::new("ID", Value::Scalar(ScalarValue::Int32(1))),
+            RecordField::new(
+                "SAMPLES",
+                Value::Array(ArrayValue::Int32(ndarray::array![10, 20].into_dyn())),
+            ),
+        ]))
+        .unwrap();
+    table
+        .save(TableOptions::new(path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    Table::pack_staged_multifile(path, 4096).unwrap();
+    let archive = path.join("table.mf");
+    let before = fs::read(&archive).unwrap();
+
+    let mut reopened = Table::open(TableOptions::new(path)).unwrap();
+    reopened
+        .set_cell(
+            0,
+            "SAMPLES",
+            Value::Array(ArrayValue::Int32(ndarray::array![30, 40].into_dyn())),
+        )
+        .unwrap();
+    let err = reopened
+        .prepare_write()
+        .save_selected_rows_without_standard_rewrite(&["SAMPLES"], &[0])
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("MultiFile"),
+        "expected MultiFile refusal, got {err:?}"
+    );
+    assert_eq!(fs::read(&archive).unwrap(), before);
+}

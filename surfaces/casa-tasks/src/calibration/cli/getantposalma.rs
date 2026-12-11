@@ -242,8 +242,12 @@ fn retrieve(
     query: &str,
     attempts: Retry,
 ) -> Result<(String, Value), TaskFailure> {
-    let agent = casa_calibration::calibration_service::agent(Duration::from_secs(400))
-        .map_err(|error| TaskFailure::execution(error.to_string()).at("hosts"))?;
+    let cert_file = super::ssl_cert_file();
+    let agent = casa_calibration::calibration_service::agent(
+        Duration::from_secs(400),
+        cert_file.as_deref(),
+    )
+    .map_err(|error| TaskFailure::execution(error.to_string()).at("hosts"))?;
     for attempt in 0..=attempts.count {
         if attempt > 0 {
             std::thread::sleep(Duration::from_secs_f64(attempts.delay_seconds));

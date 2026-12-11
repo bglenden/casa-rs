@@ -53,8 +53,8 @@ pub(crate) fn tiled_spec(
     let header = &*tiles.header;
     let first_data_col = bound_cols
         .iter()
-        .zip(&tiles.tile_index)
-        .find_map(|(col, index)| index.map(|_| *col));
+        .zip(&tiles.roles)
+        .find_map(|(col, role)| matches!(role, super::TiledColumnRole::Data(_)).then_some(*col));
 
     let mut hypercubes = Vec::with_capacity(header.cubes.len());
     for (index, cube) in header

@@ -104,6 +104,7 @@ fn column_values(
                 read_ism_scalar_column_rows(
                     old_path,
                     manager,
+                    None,
                     &descriptors,
                     column,
                     &[last],

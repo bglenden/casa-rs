@@ -295,3 +295,85 @@ fn fitted_gridding_layout_excludes_outer_fit_channels() {
         [(16..27).collect::<Vec<_>>()],
     );
 }
+
+#[test]
+fn msv4_parallel_imaging_matches_msv2() {
+    use casa_images::PagedImage;
+    use casa_ms::observation_io::Msv4Codec;
+    use casa_mstransform::convert::{ConversionOptions, LossKind, PaddingRows, to_msv4};
+
+    let root = tempfile::tempdir().expect("test root");
+    let ms_dir = root.path().join("ms");
+    std::fs::create_dir(&ms_dir).expect("ms dir");
+    let ms_path = crate::counting_heap::synthetic_observation::observation(&ms_dir, 16);
+
+    let run_imaging = |vis: &std::path::Path, image_prefix: &std::path::Path| {
+        let req = crate::counting_heap::request(json!({
+            "vis": vis,
+            "imagename": image_prefix,
+            "imsize": 64,
+            "cell": format!("{}arcsec", crate::counting_heap::synthetic_observation::CELL_ARCSEC),
+            "spw": "0:4~11",
+            "weighting": "natural",
+            "niter": 5,
+            "backend": "cpu",
+        }));
+        let ctx = crate::RunContext {
+            host: crate::counting_heap::HOST,
+            ..context(crate::ResourcePolicy::Explicit {
+                workers: 4,
+                memory: 4 << 30,
+            })
+        };
+        crate::execute(&req, ctx).expect("execute parallel imaging");
+    };
+
+    let read_product = |prefix: &std::path::Path, suffix: &str| {
+        let path = std::path::PathBuf::from(format!("{}{suffix}", prefix.display()));
+        let image = PagedImage::<f32>::open(path).expect("open product");
+        let shape = image.shape().to_vec();
+        let data = image
+            .get_slice(&vec![0; shape.len()], &shape)
+            .expect("read product slice");
+        (shape, data)
+    };
+
+    let v2_prefix = root.path().join("out-msv2");
+    run_imaging(&ms_path, &v2_prefix);
+
+    for (label, codec) in [("blosc", Msv4Codec::BloscLz4), ("none", Msv4Codec::None)] {
+        let v4_path = root.path().join(format!("obs-{label}.ps.zarr"));
+        to_msv4(
+            &ms_path,
+            &v4_path,
+            &ConversionOptions {
+                data_groups: None,
+                accept: LossKind::ALL.to_vec(),
+                batch_bytes: 64 << 20,
+                workers: 1,
+                chunks: [2, 0, 0, 0],
+                codec,
+                padding: PaddingRows::Flagged,
+                creator: "casa-imaging t1".to_string(),
+                creation_date: "2026-12-06T00:00:00Z".to_string(),
+            },
+        )
+        .expect("convert observation to MSv4");
+        let v4_prefix = root.path().join(format!("out-{label}"));
+        run_imaging(&v4_path, &v4_prefix);
+        for suffix in [".image", ".residual", ".psf", ".sumwt"] {
+            let (v2_shape, v2_data) = read_product(&v2_prefix, suffix);
+            let (v4_shape, v4_data) = read_product(&v4_prefix, suffix);
+            assert_eq!(v4_shape, v2_shape, "{label} {suffix} shape mismatch");
+            let max_diff = v2_data
+                .iter()
+                .zip(v4_data.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_diff < 1e-5,
+                "{label} {suffix} differed from MSv2 by {max_diff}"
+            );
+        }
+    }
+}

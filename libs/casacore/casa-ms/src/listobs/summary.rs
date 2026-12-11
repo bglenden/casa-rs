@@ -318,10 +318,131 @@ impl ListObsSummary {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "predates the function-length limit; #705"
-    )]
+    fn render_scans(&self, out: &mut String, time_ref: &str, list_unflagged: bool) {
+        let mut grouped = BTreeMap::<(i32, i32), Vec<&ScanSummary>>::new();
+        for scan in &self.scans {
+            grouped
+                .entry((scan.observation_id, scan.array_id))
+                .or_default()
+                .push(scan);
+        }
+
+        for ((observation_id, array_id), scans) in grouped {
+            let _ = writeln!(
+                out,
+                "ObservationID = {observation_id}         ArrayID = {array_id}"
+            );
+            let _ = writeln!(
+                out,
+                "{}",
+                if list_unflagged {
+                    format!(
+                        "Date        Timerange ({time_ref})          Scan  FldId FieldName             nRows     nUnflRows   SpwIds   Average Interval(s)    ScanIntent"
+                    )
+                } else {
+                    format!(
+                        "Date        Timerange ({time_ref})          Scan  FldId FieldName             nRows     SpwIds   Average Interval(s)    ScanIntent"
+                    )
+                }
+            );
+            let mut previous_day = None;
+            for scan in scans {
+                let scan_start = MvTime::from_mjd_seconds(scan.start_mjd_seconds);
+                let scan_end = MvTime::from_mjd_seconds(scan.end_mjd_seconds);
+                let day = scan_start.format_dmy_date();
+                let time_start = if previous_day == Some(day.clone()) {
+                    scan_start.format_time(1)
+                } else {
+                    scan_start.format_dmy(1)
+                };
+                let spw_ids = format_i32_bracket_list(&scan.spectral_window_ids);
+                let mean_intervals = format_f64_bracket_list(&scan.mean_interval_seconds_by_spw);
+                let scan_intents = join_or_blank(&scan.scan_intents);
+                if list_unflagged {
+                    let _ = writeln!(
+                        out,
+                        "  {:<22} - {:<10} {:>4} {:>6} {:<20} {:>10} {:>13}  {:<8} {:<23} {}",
+                        time_start,
+                        scan_end.format_time(1),
+                        scan.scan_number,
+                        scan.field_id,
+                        truncate_for_column(&scan.field_name, 20),
+                        scan.row_count,
+                        format_float_compact(scan.unflagged_row_count.unwrap_or(0.0), 2),
+                        spw_ids,
+                        mean_intervals,
+                        scan_intents,
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  {:<22} - {:<10} {:>4} {:>6} {:<20} {:>10}  {:<8} {:<23} {}",
+                        time_start,
+                        scan_end.format_time(1),
+                        scan.scan_number,
+                        scan.field_id,
+                        truncate_for_column(&scan.field_name, 20),
+                        scan.row_count,
+                        spw_ids,
+                        mean_intervals,
+                        scan_intents,
+                    );
+                }
+                previous_day = Some(day);
+            }
+            let _ = writeln!(out, "           (nRows = Total number of rows per scan) ");
+            let _ = writeln!(out);
+        }
+    }
+
+    fn render_fields(&self, out: &mut String, list_unflagged: bool) {
+        let _ = writeln!(out, "Fields: {}", self.fields.len());
+        let _ = writeln!(
+            out,
+            "{}",
+            if list_unflagged {
+                "  ID   Code Name                RA               Decl           Epoch   SrcId      nRows    nUnflRows"
+            } else {
+                "  ID   Code Name                RA               Decl           Epoch   SrcId      nRows"
+            }
+        );
+        for field in &self.fields {
+            if list_unflagged {
+                let _ = writeln!(
+                    out,
+                    "  {:<5}{:<5}{:<20}{:<16}{:<16}{:<8}{:<6}{:>10}{:>13}",
+                    field.field_id,
+                    truncate_for_column(&field.code, 4),
+                    truncate_for_column(&field.name, 20),
+                    MvAngle::from_radians(field.phase_direction_radians[0])
+                        .normalized(0.0)
+                        .format_time(6),
+                    MvAngle::from_radians(field.phase_direction_radians[1]).format_angle_dig2(5),
+                    field.direction_reference.as_deref().unwrap_or("?"),
+                    field.source_id,
+                    field.row_count,
+                    format_float_compact(field.unflagged_row_count.unwrap_or(0.0), 2),
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  {:<5}{:<5}{:<20}{:<16}{:<16}{:<8}{:<6}{:>10}",
+                    field.field_id,
+                    truncate_for_column(&field.code, 4),
+                    truncate_for_column(&field.name, 20),
+                    MvAngle::from_radians(field.phase_direction_radians[0])
+                        .normalized(0.0)
+                        .format_time(6),
+                    MvAngle::from_radians(field.phase_direction_radians[1]).format_angle_dig2(5),
+                    field.direction_reference.as_deref().unwrap_or("?"),
+                    field.source_id,
+                    field.row_count,
+                );
+            }
+        }
+        let _ = writeln!(out);
+    }
+
     fn render_text_for_view(&self, options: &ListObsOptions, tool_view: bool) -> String {
         let mut out = String::new();
         let name = self
@@ -378,129 +499,10 @@ impl ListObsSummary {
         }
         let _ = writeln!(out);
 
-        if options.verbose && !self.scans.is_empty() {
-            let mut grouped = BTreeMap::<(i32, i32), Vec<&ScanSummary>>::new();
-            for scan in &self.scans {
-                grouped
-                    .entry((scan.observation_id, scan.array_id))
-                    .or_default()
-                    .push(scan);
-            }
-
-            for ((observation_id, array_id), scans) in grouped {
-                let _ = writeln!(
-                    out,
-                    "ObservationID = {observation_id}         ArrayID = {array_id}"
-                );
-                let _ = writeln!(
-                    out,
-                    "{}",
-                    if options.listunfl {
-                        format!(
-                            "Date        Timerange ({time_ref})          Scan  FldId FieldName             nRows     nUnflRows   SpwIds   Average Interval(s)    ScanIntent"
-                        )
-                    } else {
-                        format!(
-                            "Date        Timerange ({time_ref})          Scan  FldId FieldName             nRows     SpwIds   Average Interval(s)    ScanIntent"
-                        )
-                    }
-                );
-                let mut previous_day = None;
-                for scan in scans {
-                    let scan_start = MvTime::from_mjd_seconds(scan.start_mjd_seconds);
-                    let scan_end = MvTime::from_mjd_seconds(scan.end_mjd_seconds);
-                    let day = scan_start.format_dmy_date();
-                    let time_start = if previous_day == Some(day.clone()) {
-                        scan_start.format_time(1)
-                    } else {
-                        scan_start.format_dmy(1)
-                    };
-                    let spw_ids = format_i32_bracket_list(&scan.spectral_window_ids);
-                    let mean_intervals =
-                        format_f64_bracket_list(&scan.mean_interval_seconds_by_spw);
-                    let scan_intents = join_or_blank(&scan.scan_intents);
-                    if options.listunfl {
-                        let _ = writeln!(
-                            out,
-                            "  {:<22} - {:<10} {:>4} {:>6} {:<20} {:>10} {:>13}  {:<8} {:<23} {}",
-                            time_start,
-                            scan_end.format_time(1),
-                            scan.scan_number,
-                            scan.field_id,
-                            truncate_for_column(&scan.field_name, 20),
-                            scan.row_count,
-                            format_float_compact(scan.unflagged_row_count.unwrap_or(0.0), 2),
-                            spw_ids,
-                            mean_intervals,
-                            scan_intents,
-                        );
-                    } else {
-                        let _ = writeln!(
-                            out,
-                            "  {:<22} - {:<10} {:>4} {:>6} {:<20} {:>10}  {:<8} {:<23} {}",
-                            time_start,
-                            scan_end.format_time(1),
-                            scan.scan_number,
-                            scan.field_id,
-                            truncate_for_column(&scan.field_name, 20),
-                            scan.row_count,
-                            spw_ids,
-                            mean_intervals,
-                            scan_intents,
-                        );
-                    }
-                    previous_day = Some(day);
-                }
-                let _ = writeln!(out, "           (nRows = Total number of rows per scan) ");
-                let _ = writeln!(out);
-            }
+        if options.verbose {
+            self.render_scans(&mut out, time_ref, options.listunfl);
         }
-
-        let _ = writeln!(out, "Fields: {}", self.fields.len());
-        let _ = writeln!(
-            out,
-            "{}",
-            if options.listunfl {
-                "  ID   Code Name                RA               Decl           Epoch   SrcId      nRows    nUnflRows"
-            } else {
-                "  ID   Code Name                RA               Decl           Epoch   SrcId      nRows"
-            }
-        );
-        for field in &self.fields {
-            if options.listunfl {
-                let _ = writeln!(
-                    out,
-                    "  {:<5}{:<5}{:<20}{:<16}{:<16}{:<8}{:<6}{:>10}{:>13}",
-                    field.field_id,
-                    truncate_for_column(&field.code, 4),
-                    truncate_for_column(&field.name, 20),
-                    MvAngle::from_radians(field.phase_direction_radians[0])
-                        .normalized(0.0)
-                        .format_time(6),
-                    MvAngle::from_radians(field.phase_direction_radians[1]).format_angle_dig2(5),
-                    field.direction_reference.as_deref().unwrap_or("?"),
-                    field.source_id,
-                    field.row_count,
-                    format_float_compact(field.unflagged_row_count.unwrap_or(0.0), 2),
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    "  {:<5}{:<5}{:<20}{:<16}{:<16}{:<8}{:<6}{:>10}",
-                    field.field_id,
-                    truncate_for_column(&field.code, 4),
-                    truncate_for_column(&field.name, 20),
-                    MvAngle::from_radians(field.phase_direction_radians[0])
-                        .normalized(0.0)
-                        .format_time(6),
-                    MvAngle::from_radians(field.phase_direction_radians[1]).format_angle_dig2(5),
-                    field.direction_reference.as_deref().unwrap_or("?"),
-                    field.source_id,
-                    field.row_count,
-                );
-            }
-        }
-        let _ = writeln!(out);
+        self.render_fields(&mut out, options.listunfl);
 
         let _ = writeln!(
             out,

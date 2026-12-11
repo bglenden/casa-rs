@@ -8,12 +8,14 @@
 //! [`Loss`]) and refuses, before any byte is written, every loss the
 //! caller did not accept ([`CreationOptions::accept`]): creation never
 //! drops information silently, nor states what an input did not hold
-//! without saying so ([`Loss::SigmaDerived`]). What it keeps it keeps
-//! exactly: every acquisition, its flags (row flags folded in), weights,
-//! UVW and time auxiliaries, and every selected data group. Padding, a grid
+//! without saying so ([`Loss::SigmaDerived`]). Creation preserves each
+//! acquisition and its flags (with row flags folded in), weights, UVW,
+//! time auxiliaries, and every selected data group. Padding, a grid
 //! cell no acquisition filled, stays padding: a flagged row of NaN data and
 //! weights, or, by the declared policy that reproduces an original sparse
-//! MSv2, no row ([`PaddingRows`]).
+//! MSv2, no row ([`PaddingRows`]). Field directions can round by a few
+//! units in the last place when the writer converts the catalogue's
+//! direction cosines to stored angles.
 //!
 //! The selected data groups of a partition are read in lockstep, one
 //! traversal each sized to the same whole times per batch (the first with

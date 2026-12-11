@@ -61,6 +61,7 @@ pub(super) struct DataStage<'s> {
     session: &'s Simulator,
     phases: Vec<PhaseStage<'s>>,
     correlations: usize,
+    channel_range: std::ops::Range<usize>,
     samples: usize,
     backend: BackendChoice,
     scratch: Vec<Complex32>,
@@ -95,9 +96,21 @@ impl<'s> DataStage<'s> {
         scans: std::ops::Range<usize>,
         partial_rows: bool,
     ) -> SimulatorResult<Option<Self>> {
+        Self::for_scans_band(session, shape.0, 0..shape.1, backend, scans, partial_rows)
+    }
+
+    pub(super) fn for_scans_band(
+        session: &'s Simulator,
+        correlations: usize,
+        channel_range: std::ops::Range<usize>,
+        backend: BackendChoice,
+        scans: std::ops::Range<usize>,
+        partial_rows: bool,
+    ) -> SimulatorResult<Option<Self>> {
         if session.data_plan().is_empty() {
             return Ok(None);
         }
+        let band_channels = channel_range.len();
         let phases = session
             .data_plan()
             .phases()
@@ -105,9 +118,10 @@ impl<'s> DataStage<'s> {
             .map(|phase| {
                 Ok(PhaseStage {
                     phase,
-                    prediction: PredictionStage::new(
+                    prediction: PredictionStage::new_band(
                         session,
-                        shape,
+                        correlations,
+                        channel_range.clone(),
                         backend,
                         phase,
                         scans.clone(),
@@ -124,8 +138,9 @@ impl<'s> DataStage<'s> {
         Ok(Some(Self {
             session,
             phases,
-            correlations: shape.0,
-            samples: shape.0 * shape.1,
+            correlations,
+            channel_range,
+            samples: correlations * band_channels,
             backend,
             scratch: Vec::new(),
             selected_runs: Vec::new(),
@@ -344,7 +359,12 @@ impl<'s> DataStage<'s> {
                     &batch,
                     runs,
                     data,
-                    (self.samples, host_noise),
+                    (
+                        self.correlations,
+                        self.samples,
+                        self.channel_range.clone(),
+                        host_noise,
+                    ),
                 )?;
                 combine_stored(phase.phase, runs, data, batch.stored, self.samples);
             } else {
@@ -357,7 +377,12 @@ impl<'s> DataStage<'s> {
                     &batch,
                     runs,
                     &mut self.scratch,
-                    (self.samples, host_noise),
+                    (
+                        self.correlations,
+                        self.samples,
+                        self.channel_range.clone(),
+                        host_noise,
+                    ),
                 )?;
                 for &(_, start, count) in runs {
                     let range = start * self.samples..(start + count) * self.samples;
@@ -386,7 +411,7 @@ impl<'s> DataStage<'s> {
                     &batch,
                     data,
                     (&self.receptors.value, scales),
-                    (self.correlations, self.samples),
+                    (self.correlations, self.samples, self.channel_range.start),
                 )?;
             }
         }
@@ -444,7 +469,12 @@ fn predict_phase(
     batch: &DataBatch<'_>,
     runs: &[Run],
     data: &mut [Complex32],
-    (samples, host_noise): (usize, bool),
+    (correlations, samples, channel_range, host_noise): (
+        usize,
+        usize,
+        std::ops::Range<usize>,
+        bool,
+    ),
 ) -> SimulatorResult<()> {
     let plan = phase.phase;
     let scans = session.scans();
@@ -459,7 +489,12 @@ fn predict_phase(
         )?;
     }
     if plan.predicts_single_dish() {
-        super::single_dish::add_single_dish((scans, batch.rows), plan, runs, (data, samples));
+        super::single_dish::add_single_dish(
+            (scans, batch.rows),
+            plan,
+            runs,
+            (data, correlations, channel_range.clone()),
+        );
     }
     if let Some(flags) = batch.flags {
         for (value, &flag) in data.iter_mut().zip(flags) {
@@ -469,7 +504,13 @@ fn predict_phase(
         }
     }
     if plan.predicts_components() {
-        add_components(team, (scans, batch.rows), plan, runs, (data, samples))?;
+        add_components(
+            team,
+            (scans, batch.rows),
+            plan,
+            runs,
+            (data, samples, channel_range),
+        )?;
     }
     Ok(())
 }
@@ -506,7 +547,7 @@ fn apply_noise(
     batch: &DataBatch<'_>,
     data: &mut [Complex32],
     (receptors, bound): (&[Vec<[usize; 2]>], &NoiseScales),
-    (correlations, samples): (usize, usize),
+    (correlations, samples, first_channel): (usize, usize, usize),
 ) -> SimulatorResult<()> {
     let noised = |scan| pending.noised(scan);
     let scales = batch_scales(
@@ -520,7 +561,7 @@ fn apply_noise(
         receptors,
         (batch.rows, pending.runs),
         (batch.first_row, data),
-        (samples, &scales),
+        (first_channel, samples, &scales),
         &noised,
     );
     team.for_each_mut(&mut jobs, |_, job| {

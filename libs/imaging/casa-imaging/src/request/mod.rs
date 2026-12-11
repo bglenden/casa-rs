@@ -100,8 +100,8 @@ pub struct ImagingRequest {
     /// A CASA outlier file naming further image domains.
     #[serde(deserialize_with = "optional")]
     pub outlierfile: Option<PathBuf>,
-    /// The `FIELD_ID` whose phase centre is the image centre, a field of the
-    /// first MeasurementSet imaged, as CASA's `defineImage` reads it.
+    /// The `FIELD_ID` whose phase direction sets the image centre. It may
+    /// name a FIELD row outside the visibility selection.
     #[serde(deserialize_with = "optional")]
     pub phasecenter_field: Option<i32>,
     /// The selected `DATA_DESC_ID` of every MeasurementSet.
@@ -844,13 +844,6 @@ impl ImagingRequest {
         if !(0.0..1.0).contains(&self.pbmask) {
             return invalid("pbmask", "pbmask is a primary-beam level in [0, 1)");
         }
-        if self.outlierfile.is_some() && (self.usemask == UseMask::Pb || self.pbmask > 0.0) {
-            return invalid(
-                "outlierfile, usemask, pbmask",
-                "outlier fields take the main field's usemask='pb' and pbmask in CASA, which \
-                 is not implemented yet (#814)",
-            );
-        }
         if self.save_continuum_residual && self.fitspw.is_none() {
             return invalid(
                 "save_continuum_residual, fitspw",
@@ -861,15 +854,6 @@ impl ImagingRequest {
             return invalid(
                 "fitspw, specmode",
                 "continuum subtraction feeds a channel-local cube",
-            );
-        }
-        if self.outlierfile.is_some()
-            && (self.weighting != Weighting::Natural
-                || (self.solves() && self.deconvolver != Deconvolver::Hogbom))
-        {
-            return invalid(
-                "outlierfile",
-                "outlier domains are imaged with natural weighting, dirty or Högbom",
             );
         }
         // Only the measured scalar W-facet route is admitted while the

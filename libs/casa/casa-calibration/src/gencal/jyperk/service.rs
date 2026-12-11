@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Queries and responses of the ALMA Jy/K service.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use casa_ms::MeasurementSet;
@@ -54,6 +54,11 @@ pub struct ServiceOptions {
     pub attempts: i64,
     /// Delay between attempts in seconds.
     pub delay: i64,
+    /// Optional primary database URL overriding the default ALMA service host
+    /// (for example from `JYPERKDB_URL`).
+    pub primary_url: Option<String>,
+    /// Optional PEM root-certificate bundle path (for example from `SSL_CERT_FILE`).
+    pub ssl_cert_file: Option<PathBuf>,
 }
 
 impl Default for ServiceOptions {
@@ -63,6 +68,8 @@ impl Default for ServiceOptions {
             timeout: 180,
             attempts: 3,
             delay: 5,
+            primary_url: None,
+            ssl_cert_file: None,
         }
     }
 }
@@ -83,8 +90,11 @@ pub(super) fn lookup(
     let hostname = if host.is_empty() { DEFAULT_HOST } else { host };
     let url = format!("{hostname}/{}/", options.endpoint.path());
     let timeout = u64::try_from(options.timeout).map_err(service_error)?;
-    let agent =
-        crate::calibration_service::agent(Duration::from_secs(timeout)).map_err(service_error)?;
+    let agent = crate::calibration_service::agent(
+        Duration::from_secs(timeout),
+        options.ssl_cert_file.as_deref(),
+    )
+    .map_err(service_error)?;
     if options.endpoint == Endpoint::Asdm {
         let uid = asdm_uid(&request.measurement_set)?;
         let response = fetch(&agent, &url, &[("uid", uid)], options)?;

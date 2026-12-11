@@ -87,7 +87,7 @@ fs2 = "0.4"
 ndarray = { workspace = true, optional = true }
 num-complex = { workspace = true, optional = true }
 schemars = { version = "0.8", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tempfile = { version = "3", optional = true }
 thiserror.workspace = true

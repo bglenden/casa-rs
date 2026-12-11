@@ -992,6 +992,40 @@ fn configured_measures_path() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Locate the optional VLA GainCurves table in the CASA data installation.
+/// The dedicated `CASA_RS_VLA_GAINCURVES` path takes precedence over
+/// `CASA_RS_MEASURESPATH` and the conventional runtime directory. The caller
+/// opens the table and reports any missing or invalid files.
+pub fn discover_vla_gaincurve_table() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("CASA_RS_VLA_GAINCURVES") {
+        return Some(PathBuf::from(path));
+    }
+    let root = std::env::var(DEFAULT_MEASURES_ENV)
+        .map(PathBuf::from)
+        .ok()
+        .or_else(|| default_measures_path().ok())?;
+    Some(root.join("nrao/VLA/GainCurves"))
+}
+
+/// Locate the optional VLA dish surface file (`nrao/VLA/VLA.surface`) in the
+/// CASA data installation. The dedicated `CASARS_EP_VLA_SURFACE` path takes
+/// precedence over `CASA_RS_MEASURESPATH` and the conventional runtime
+/// directory.
+pub fn discover_vla_surface_file() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("CASARS_EP_VLA_SURFACE") {
+        return Some(PathBuf::from(path));
+    }
+    let relative = "nrao/VLA/VLA.surface";
+    [
+        std::env::var_os(DEFAULT_MEASURES_ENV).map(PathBuf::from),
+        default_measures_path().ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|root| root.join(relative))
+    .find(|path| path.is_file())
+}
+
 fn default_measures_path() -> Result<PathBuf, MeasuresDataError> {
     #[cfg(windows)]
     let home = std::env::var_os("HOME")
@@ -1415,5 +1449,44 @@ mod tests {
             .map(|handle| handle.join().unwrap())
             .collect::<Vec<_>>();
         assert!(lengths.iter().all(|length| *length == lengths[0]));
+    }
+
+    #[test]
+    fn vla_surface_discovery_prefers_explicit_env_over_measures_root() {
+        let _guard = ENV_LOCK.lock().expect("environment lock");
+        let temp = TempDir::new().expect("tempdir");
+        let fallback = temp.path().join("measures/nrao/VLA/VLA.surface");
+        let explicit = temp.path().join("explicit.surface");
+        std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+        std::fs::write(&fallback, b"fallback").unwrap();
+        std::fs::write(&explicit, b"explicit").unwrap();
+
+        let old_surface = std::env::var_os("CASARS_EP_VLA_SURFACE");
+        let old_measures = std::env::var_os(DEFAULT_MEASURES_ENV);
+        unsafe {
+            std::env::set_var(DEFAULT_MEASURES_ENV, temp.path().join("measures"));
+            std::env::remove_var("CASARS_EP_VLA_SURFACE");
+        }
+        assert_eq!(
+            discover_vla_surface_file().as_deref(),
+            Some(fallback.as_path())
+        );
+        unsafe {
+            std::env::set_var("CASARS_EP_VLA_SURFACE", &explicit);
+        }
+        assert_eq!(
+            discover_vla_surface_file().as_deref(),
+            Some(explicit.as_path())
+        );
+        unsafe {
+            match old_surface {
+                Some(value) => std::env::set_var("CASARS_EP_VLA_SURFACE", value),
+                None => std::env::remove_var("CASARS_EP_VLA_SURFACE"),
+            }
+            match old_measures {
+                Some(value) => std::env::set_var(DEFAULT_MEASURES_ENV, value),
+                None => std::env::remove_var(DEFAULT_MEASURES_ENV),
+            }
+        }
     }
 }

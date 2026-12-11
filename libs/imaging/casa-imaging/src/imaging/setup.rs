@@ -15,9 +15,9 @@
 //! - a minor cycle, or a refresh pass, each beside what the run keeps then:
 //!   the normal state and model, the imaging weights it kept, the masks, a
 //!   cached Clark refresh, the minor cycle's terms and the record of every
-//!   cycle before it, up to `nmajor` (#763 review). A run with no `nmajor`
-//!   is covered to its first refresh: its records grow with each cycle after
-//!   that.
+//!   cycle before it. Static primary masks share their support and use the
+//!   iteration budget when `nmajor` is absent. Evolving masks without
+//!   `nmajor` still fit the first refresh (#763 review).
 //! - the pass that writes visibilities, at every plane: the first pass of a
 //!   run that does not clean, or else a refresh pass (#778 review).
 //!
@@ -34,12 +34,15 @@
 
 use std::path::Path;
 
-use casa_imaging_model::{CompiledProblem, ReconstructionBasis, WeightingScheme};
-use casa_imaging_operator::{BandwidthTaper, ModeSet, WeightingGeneration};
+use casa_imaging_model::{
+    CompiledProblem, ReconstructionBasis, WeightDensityScope, WeightingScheme,
+};
+use casa_imaging_operator::{BandwidthTaper, DensityCellRule, ModeSet, WeightingGeneration};
 use casa_imaging_runtime::pass::{
-    BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, MeasuredRowWork, Partition,
-    PassDomain, WaveDemand, WorkerTeam, density_pass_bytes, needs_row_work, row_work_pass_bytes,
-    run_density_pass,
+    BackendChoice, BlockShape, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeDensityRule,
+    CubeWeightBacking, CubeWeightStore, MeasuredRowWork, Partition, PassDomain, WaveDemand,
+    WorkerTeam, density_pass_bytes, needs_row_work, per_field_cube_weight_pass_bytes,
+    row_work_pass_bytes, run_density_pass, run_per_field_cube_weight_pass,
 };
 use casa_imaging_runtime::{
     CoreAllocation, CubeState, Demand, HostResources, Reservation, ResourcePolicy, admit,
@@ -105,14 +108,41 @@ pub(super) fn fit_workers<E>(
     ))
 }
 
+/// Index of the image domain with strictly largest pixel area (`nx * ny`),
+/// breaking ties in favor of the earliest domain (`Main`), matching CASA's
+/// `SynthesisImagerVi2::weight` `itsMaxShape`/`itsMaxCoordSys`.
+pub(crate) fn weighting_domain_index(problem: &CompiledProblem) -> usize {
+    problem
+        .geometry()
+        .domains()
+        .iter()
+        .enumerate()
+        .fold(
+            (0_usize, 0_usize),
+            |(best_idx, best_area), (idx, domain)| {
+                let [nx, ny] = domain.shape().pixels();
+                let area = nx.saturating_mul(ny);
+                if area > best_area {
+                    (idx, area)
+                } else {
+                    (best_idx, best_area)
+                }
+            },
+        )
+        .0
+}
+
 /// The charges of a run's setup and first cycles that grow with its
 /// workers, from the operators and source the run has opened.
 pub(super) struct SetupDemand<'r> {
     pub(super) problem: &'r CompiledProblem,
     pub(super) domains: &'r [DomainOperator],
+    /// Index in `domains` of [`weighting_domain_index`]'s chart.
+    pub(super) weight_chart: usize,
     pub(super) stitch: &'r ChartStitch,
     /// The source's largest block.
     pub(super) block: BlockShape,
+    pub(super) partition_count: usize,
     pub(super) native_spacing_hz: f64,
     pub(super) backend: BackendChoice,
     /// The initial pass's modes.
@@ -133,8 +163,9 @@ pub(super) struct SetupDemand<'r> {
     pub(super) spill_directory: &'r Path,
     /// Whether the cube state keeps a weight image per plane.
     pub(super) weight_image: bool,
-    /// What a minor cycle holds on a team of so many workers.
-    pub(super) minor: &'r dyn Fn(usize) -> u64,
+    /// What a minor cycle holds on a team of so many workers, plus its
+    /// retained prepared solver cache.
+    pub(super) minor: &'r dyn Fn(usize) -> MinorDemand,
     /// What a refresh pass holds beside its own wave; `None` for a run
     /// that does not clean.
     pub(super) refresh: Option<RefreshDemand>,
@@ -152,21 +183,30 @@ pub(super) struct SetupDemand<'r> {
     pub(super) free: u64,
 }
 
+/// What a minor cycle holds beside the run's kept state on a given worker
+/// team: its peak over a cycle and any prepared solver PSF cache retained
+/// between major cycles.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct MinorDemand {
+    /// Peak memory across minor-cycle preparation and solving.
+    pub(super) cycle: u64,
+    /// Prepared solver PSF products retained between minor cycles.
+    pub(super) cached: u64,
+}
+
 /// What the run holds beside a refresh pass's own wave, from the layout
-/// the first pass forms (#763 review): the minor cycle's masks, a cached
-/// Clark refresh, the model terms the minor cycle hands the pass, and the
-/// record of every minor cycle before it, which the run keeps.
+/// the first pass forms (#763 review): the minor cycle's masks, the model
+/// terms the minor cycle hands the pass, and the record of every minor cycle
+/// before it, which the run keeps.
 pub(super) struct RefreshDemand {
     /// The latest masks and the ones an automatic mask evolves from.
     pub(super) masks: u64,
-    /// The Clark refresh a single-plane Clark run caches.
-    pub(super) cached: u64,
     /// The minor cycle's model terms, which its solve admits while it still
     /// holds its own charge and the refresh pass holds until the model
     /// takes them (#778 review).
     pub(super) results: u64,
-    /// The records of the cycles up to the last refresh `nmajor` allows,
-    /// or the first when it allows any number.
+    /// Records through the allowed refreshes, bounded by minor iterations
+    /// for static masks and by `nmajor` for evolving automasks.
     pub(super) records: u64,
 }
 
@@ -202,8 +242,23 @@ impl SetupDemand<'_> {
             .iter()
             .map(|domain| domain.pending_kernel_bytes(streaming))
             .sum::<u64>();
-        let (weighing, weights) =
-            weights_bytes(self.problem, &self.domains[0], self.block, streaming)?;
+        let (weighing, weights, cube_wave) = if let Some(plan) = per_field_cube_plan(
+            self.problem,
+            &self.domains[self.weight_chart],
+            self.block,
+            (streaming, self.partition_count),
+            (self.spill_directory, self.free.saturating_sub(kernels)),
+        )? {
+            (plan.pass_bytes, plan.retained_bytes, plan.wave_bytes)
+        } else {
+            let (weighing, weights) = weights_bytes(
+                self.problem,
+                &self.domains[self.weight_chart],
+                self.block,
+                streaming,
+            )?;
+            (weighing, weights, 0)
+        };
         let cube = if matches!(
             self.problem.reconstruction().basis(),
             ReconstructionBasis::ChannelLocal { .. }
@@ -263,16 +318,17 @@ impl SetupDemand<'_> {
         } else {
             (seeding, 0)
         };
-        let mut first =
-            wave(self.modes, self.start_model.is_some() && !self.reseeds).bytes(1) + first_seeding;
-        let mut refresh = refreshing.bytes(1) + refresh_seeding;
+        let mut first = wave(self.modes, self.start_model.is_some() && !self.reseeds).bytes(1)
+            + first_seeding
+            + cube_wave;
+        let mut refresh = refreshing.bytes(1) + refresh_seeding + cube_wave;
         // A run that cleans writes on its last refresh, or on a prediction
         // after it; one that does not, on its first major cycle
         // (`write_pass`), beside the seeding (#970 review). The pass that
         // writes holds every plane (#778 review).
         if let Some((modes, with_model, written)) = self.write {
             let demand = wave(modes, with_model);
-            let writing = demand.bytes(demand.planes()) + written;
+            let writing = demand.bytes(demand.planes()) + written + cube_wave;
             let cleans = self
                 .problem
                 .reconstruction()
@@ -286,17 +342,18 @@ impl SetupDemand<'_> {
                 first = first.max(writing + beside);
             }
         }
+        let minor = (self.minor)(cores.workers);
         let stages = StageCharges {
             weighing,
             weights,
             measuring,
             kept: weights + measured + self.kept_weights,
             first_pass: first + self.model_bytes,
-            minor: (self.minor)(cores.workers),
+            minor: minor.cycle,
             after: self.refresh.as_ref().map(|demand| AfterFirstPass {
                 normal: refreshing.resident_normal_bytes(),
                 model: self.model_bytes,
-                cached: demand.cached,
+                cached: minor.cached,
                 records: demand.records,
                 results: demand.results,
                 refresh_pass: demand.masks + refresh,
@@ -305,11 +362,12 @@ impl SetupDemand<'_> {
         let kept = self
             .refresh
             .as_ref()
-            .map_or(0, |demand| demand.masks + demand.records);
-        let products = (cube + refreshing.resident_normal_bytes() + self.model_bytes + kept)
+            .map_or(0, |demand| demand.masks.saturating_add(demand.records));
+        let products = (cube + refreshing.resident_normal_bytes() + self.model_bytes)
+            .saturating_add(kept)
             .saturating_add(self.products)
             .saturating_sub(self.source);
-        Ok((kernels + cube + stages.largest(), products))
+        Ok(((kernels + cube).saturating_add(stages.largest()), products))
     }
 }
 
@@ -328,7 +386,8 @@ struct StageCharges {
     kept: u64,
     /// The first major-cycle pass, its stitched images and the model.
     first_pass: u64,
-    /// A minor cycle: its masks and the larger of its two halves.
+    /// A minor cycle: its masks and the larger of its two halves (already
+    /// including any solver PSF cache it creates or reuses).
     minor: u64,
     /// What follows the first pass in a run that cleans; `None` otherwise.
     after: Option<AfterFirstPass>,
@@ -342,7 +401,8 @@ struct AfterFirstPass {
     normal: u64,
     /// The model.
     model: u64,
-    /// A cached Clark refresh.
+    /// Prepared solver PSF products retained across minor cycles (alive during
+    /// refresh passes, already included in [`StageCharges::minor`]).
     cached: u64,
     /// The records of the cycles up to the last refresh `nmajor` allows.
     records: u64,
@@ -357,8 +417,9 @@ impl StageCharges {
     /// The largest stage, which is what the run holds at most: the
     /// imaging-weights pass; the density grid beside the row-work pass; the
     /// first pass beside what it keeps; and after it, a minor cycle or a
-    /// refresh pass beside the kept charges, the normal state and model, a
-    /// cached refresh, the records and the minor cycle's model terms.
+    /// refresh pass beside the kept charges, the normal state and model, the
+    /// records and the minor cycle's model terms (with any retained solver PSF
+    /// cache charged beside a refresh pass, not double-counted onto `minor`).
     ///
     /// A minor cycle is charged once, after the first pass. It never runs
     /// during one: its masks are admitted and its work begins once the
@@ -366,19 +427,98 @@ impl StageCharges {
     /// too, which put B3 on one worker where its phases admit three.
     fn largest(&self) -> u64 {
         let after = self.after.map_or(0, |after| {
-            self.kept
-                + after.normal
-                + after.model
-                + after.cached
-                + after.records
-                + after.results
-                + after.refresh_pass.max(self.minor)
+            (self.kept + after.normal + after.model + after.results)
+                .saturating_add(after.records)
+                .saturating_add((after.cached + after.refresh_pass).max(self.minor))
         });
         self.weighing
             .max(self.weights + self.measuring)
             .max(self.kept + self.first_pass)
             .max(after)
     }
+}
+
+/// Whether `problem` evaluates per-field cube density weights via
+/// [`run_per_field_cube_weight_pass`].
+pub(super) fn uses_per_field_cube_weights(problem: &CompiledProblem) -> bool {
+    problem.weighting().scheme().uses_density()
+        && matches!(
+            problem.weighting().density_scope(),
+            WeightDensityScope::PerFieldAndOutputChannel { .. }
+        )
+}
+
+/// Admitted memory charges and backing choice for a field-ordered per-field
+/// cube density pass (#1085).
+pub(super) struct PerFieldCubePlan {
+    pub(super) pass_bytes: u64,
+    pub(super) retained_bytes: u64,
+    pub(super) wave_bytes: u64,
+    pub(super) backing: CubeWeightBacking,
+    pub(super) max_entries: usize,
+}
+
+/// Plan the backing, pass peak, retained charge, and per-wave transient bytes
+/// for field-ordered per-field cube density weighting when `problem` uses it.
+pub(super) fn per_field_cube_plan(
+    problem: &CompiledProblem,
+    main: &DomainOperator,
+    block: BlockShape,
+    (workers, partition_count): (usize, usize),
+    (spill_directory, available_bytes): (&Path, u64),
+) -> Result<Option<PerFieldCubePlan>, ImagingError> {
+    if !uses_per_field_cube_weights(problem) {
+        return Ok(None);
+    }
+    let shape = density_shape(
+        problem,
+        &problem.geometry().domains()[weighting_domain_index(problem)],
+    )?;
+    if shape.rule != DensityCellRule::Cube || shape.fields.is_none() {
+        return Ok(None);
+    }
+    let rows: u64 = problem
+        .observation()
+        .sources()
+        .iter()
+        .map(|source| source.selection().samples())
+        .sum();
+    let entries_u64 = rows.saturating_mul(block.channels() as u64);
+    let max_entries = usize::try_from(entries_u64).unwrap_or(usize::MAX);
+    let in_memory = usize::try_from(entries_u64).is_ok()
+        && entries_u64.saturating_mul(4) <= available_bytes / 8
+        && per_field_cube_weight_pass_bytes(
+            &main.resampler,
+            &shape,
+            block,
+            workers,
+            true,
+            max_entries,
+            partition_count,
+        )
+        .0 <= available_bytes;
+    let (pass_bytes, retained_bytes) = per_field_cube_weight_pass_bytes(
+        &main.resampler,
+        &shape,
+        block,
+        workers,
+        in_memory,
+        max_entries,
+        partition_count,
+    );
+    let backing = if in_memory {
+        CubeWeightBacking::InMemory
+    } else {
+        CubeWeightBacking::Spilled(spill_directory.to_path_buf())
+    };
+    let wave_bytes = CubeWeightStore::wave_bytes_for(!in_memory, block, workers);
+    Ok(Some(PerFieldCubePlan {
+        pass_bytes,
+        retained_bytes,
+        wave_bytes,
+        backing,
+        max_entries,
+    }))
 }
 
 /// The imaging weights' density pass on `workers` and the density grid it
@@ -393,7 +533,10 @@ fn weights_bytes(
     if !problem.weighting().scheme().uses_density() {
         return Ok((0, 0));
     }
-    let shape = density_shape(problem, &problem.geometry().domains()[0])?;
+    let shape = density_shape(
+        problem,
+        &problem.geometry().domains()[weighting_domain_index(problem)],
+    )?;
     Ok((
         density_pass_bytes(&main.resampler, &shape, block, workers),
         shape.bytes(),
@@ -401,27 +544,35 @@ fn weights_bytes(
 }
 
 /// CASA's imaging weights for the run: the input weights (natural) or the
-/// density weights of one traversal on the main domain's cells, which every
+/// density weights of one traversal on the max-area domain's cells, which every
 /// domain shares (`SynthesisImagerVi2::weight`), with the charge of the
-/// density grid the weights keep. The density pass is admitted under the
-/// run's `(host, policy)` before it allocates.
+/// density grid or stored cube weights kept across passes. The density pass
+/// is admitted under the run's `(host, policy)` before it allocates.
 pub(super) fn weighting(
     problem: &CompiledProblem,
     main: &DomainOperator,
     source: &mut dyn BoundedSource,
     team: &WorkerTeam,
     cancel: &Cancel,
-    (host, policy): (&HostResources, &ResourcePolicy),
-) -> Result<(WeightingGeneration, Reservation), ImagingError> {
+    (host, policy, spill_directory, plan_free): (&HostResources, &ResourcePolicy, &Path, u64),
+) -> Result<(WeightingGeneration, Option<CubeWeightStore>, Reservation), ImagingError> {
     let contract = problem.weighting();
     let taper = contract.uv_taper();
     let scheme = contract.scheme();
     match scheme {
         WeightingScheme::Natural => {
-            return Ok((WeightingGeneration::Natural { taper }, Reservation::none()));
+            return Ok((
+                WeightingGeneration::Natural { taper },
+                None,
+                Reservation::none(),
+            ));
         }
         WeightingScheme::Radial => {
-            return Ok((WeightingGeneration::Radial { taper }, Reservation::none()));
+            return Ok((
+                WeightingGeneration::Radial { taper },
+                None,
+                Reservation::none(),
+            ));
         }
         _ => {}
     }
@@ -429,7 +580,58 @@ pub(super) fn weighting(
         WeightingScheme::BriggsBandwidthTaper { .. } => Some(bandwidth_taper(problem)?),
         _ => None,
     };
-    let shape = density_shape(problem, &problem.geometry().domains()[0])?;
+    let shape = density_shape(
+        problem,
+        &problem.geometry().domains()[weighting_domain_index(problem)],
+    )?;
+    if let Some(plan) = per_field_cube_plan(
+        problem,
+        main,
+        source.maximum_block(),
+        (team.workers(), source.partition_count()),
+        (spill_directory, plan_free),
+    )? {
+        let mut weights = admit(
+            host,
+            policy,
+            &Demand {
+                phase: "imaging weights",
+                memory: plan.pass_bytes,
+            },
+        )?;
+        let rule = match scheme {
+            WeightingScheme::Uniform => CubeDensityRule::Uniform { taper },
+            WeightingScheme::Briggs { robust }
+            | WeightingScheme::BriggsBandwidthTaper { robust } => CubeDensityRule::Briggs {
+                robust,
+                bandwidth,
+                taper,
+            },
+            WeightingScheme::BriggsAbsolute { robust, noise_jy } => {
+                CubeDensityRule::BriggsAbsolute {
+                    robust,
+                    noise_jy,
+                    taper,
+                }
+            }
+            WeightingScheme::Natural | WeightingScheme::Radial => {
+                unreachable!("natural and radial weighting returned above")
+            }
+        };
+        let store = run_per_field_cube_weight_pass(
+            &main.operator,
+            &main.resampler,
+            shape,
+            &rule,
+            plan.backing,
+            plan.max_entries,
+            source,
+            team,
+            cancel,
+        )?;
+        weights.retain(plan.retained_bytes);
+        return Ok((WeightingGeneration::StoredCube, Some(store), weights));
+    }
     let (pass, grid) = weights_bytes(problem, main, source.maximum_block(), team.workers())?;
     let mut weights = admit(
         host,
@@ -454,7 +656,7 @@ pub(super) fn weighting(
             WeightingGeneration::density(grid_values, None, None, taper)?
         }
     };
-    Ok((weighting, weights))
+    Ok((weighting, None, weights))
 }
 
 /// CASA `briggsbwtaper`'s fractional bandwidth, from the first and last
@@ -662,5 +864,27 @@ mod tests {
             ..b3
         };
         assert_eq!(refreshing.largest(), 176 + 1_745 + 537 + 17 + 490 + 2_000);
+        // A cached solver PSF cache is already part of `minor`, and stays
+        // resident across a refresh pass without double-counting `minor`.
+        let with_cache = StageCharges {
+            after: Some(AfterFirstPass {
+                cached: 800,
+                ..after
+            }),
+            ..alone
+        };
+        assert_eq!(with_cache.largest(), following);
+        let cache_on_refresh = StageCharges {
+            minor: 2_500,
+            after: Some(AfterFirstPass {
+                cached: 800,
+                ..after
+            }),
+            ..alone
+        };
+        assert_eq!(
+            cache_on_refresh.largest(),
+            176 + 1_745 + 537 + 17 + 490 + 800 + 2_000
+        );
     }
 }
