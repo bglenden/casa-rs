@@ -55,6 +55,38 @@ pub const fn plan_pair_bytes(threads: usize) -> usize {
     threads.saturating_add(1).saturating_mul(1 << 20)
 }
 
+// Linux FFTW 3.3.10 retained ~112 bytes per point for a 131071 x 1
+// real f64 pair and ~33 with axes reversed. Allow 128 for both axes.
+// The measured square allowance covers the ordinary range through 8192².
+const fn long_axis_bytes([rows, cols]: [usize; 2]) -> usize {
+    if rows <= 8192 && cols <= 8192 {
+        0
+    } else {
+        rows.saturating_add(cols).saturating_mul(128)
+    }
+}
+
+/// C heap allowance for an explicitly owned pair, including long prime axes.
+/// Each worker can hold independent twiddle tables.
+#[must_use]
+pub const fn owned_plan_bytes(shape: [usize; 2], threads: usize) -> usize {
+    let threads = if threads == 0 { 1 } else { threads };
+    let base = plan_pair_bytes(threads);
+    let axes = long_axis_bytes(shape).saturating_mul(threads);
+    if axes > base { axes } else { base }
+}
+
+/// Plan memory outside the cache for a default transform. Single-thread
+/// plans exceeding one precision's budget live only during execution.
+#[must_use]
+pub const fn uncached_plan_bytes(shape: [usize; 2], threads: usize) -> usize {
+    if threads > 1 || long_axis_bytes(shape) > PLAN_CACHE_BYTES / 2 {
+        owned_plan_bytes(shape, threads)
+    } else {
+        0
+    }
+}
+
 /// Heap bytes planning a transform of `elements` values of `T` holds while
 /// FFTW plans it, beside the plans: the aligned scratch plane it plans on.
 /// A transform plans when its plan is not cached.
@@ -114,16 +146,7 @@ pub struct Key {
 
 impl Key {
     fn cache_bytes(&self) -> usize {
-        let [rows, cols] = self.shape;
-        // For long prime axes the twiddles grow linearly. Linux FFTW
-        // 3.3.10 retained ~112 bytes per point for 131071 x 1 real f64
-        // and ~33 with axes reversed. Charge both axes at the higher rate
-        // with headroom. Keep the measured base for shapes through 8192².
-        if rows.max(cols) <= 8192 {
-            PLAN_PAIR_BYTES
-        } else {
-            PLAN_PAIR_BYTES.max(rows.saturating_add(cols).saturating_mul(128))
-        }
+        PLAN_PAIR_BYTES.max(long_axis_bytes(self.shape))
     }
 }
 

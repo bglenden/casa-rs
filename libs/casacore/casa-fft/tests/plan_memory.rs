@@ -330,3 +330,30 @@ fn elongated_prime_plans_fit_the_cache_with_live_transforms() {
         },
     );
 }
+
+#[test]
+fn elongated_owned_plans_fit_their_shape_charge() {
+    measure_alone(
+        "plan_memory::elongated_owned_plans_fit_their_shape_charge",
+        || {
+            for (shape, threads) in [([131071, 1], 1), ([131071, 2], 2), ([2, 131071], 2)] {
+                let (alive, _) = owned(|| {
+                    let mut fft = RealFft2::<f64>::with_threads(shape, threads)
+                        .unwrap()
+                        .with_owned_plan()
+                        .with_estimated_plan();
+                    let mut data = vec![Complex::<f64>::default(); fft.storage_len()];
+                    fft.forward(&mut data).unwrap();
+                    fft.inverse(&mut data).unwrap();
+                    Box::new(fft)
+                });
+                let charge = casa_fft::owned_plan_bytes(shape, threads);
+                eprintln!("{shape:?} on {threads} threads retained {alive} of {charge} bytes");
+                assert!(alive <= charge);
+            }
+            let oversized = [262139, 1];
+            assert!(casa_fft::uncached_plan_bytes(oversized, 1) > casa_fft::PLAN_CACHE_BYTES / 2);
+            assert_eq!(casa_fft::uncached_plan_bytes([8192, 8192], 1), 0);
+        },
+    );
+}

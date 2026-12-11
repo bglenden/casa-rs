@@ -425,7 +425,7 @@ impl TermBytes {
     pub(crate) fn fbm(per_window: &[usize], slots: usize, antennas: usize) -> Self {
         let spectrum = slots / 2 + 1;
         let transform = if slots >= MINIMUM_SCREEN_SLOTS {
-            casa_fft::plan_pair_bytes(1) as u64
+            casa_fft::owned_plan_bytes([1, slots], 1) as u64
                 + casa_fft::planning_bytes::<f64>(spectrum)
                 + (spectrum * size_of::<Complex64>()) as u64
         } else {
