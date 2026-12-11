@@ -131,7 +131,7 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
             crate::calibration::cli::run_task(task)
         }
         #[cfg(feature = "imaging")]
-        "tclean" => {
+        "tclean" | "deconvolve" => {
             let cancel = task.native_options().unwrap().cancel.clone();
             crate::imaging::run_task_with_options(
                 task,

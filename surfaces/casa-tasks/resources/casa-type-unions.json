@@ -23,6 +23,16 @@
       "cInt"
     ]
   },
+  "deconvolve": {
+    "restoringbeam": [
+      "cStr",
+      "cStrVec"
+    ],
+    "mask": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
   "flagdata": {
     "inpfile": [
       "cStr",

@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-04
+Last updated: 2026-12-11
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -42,9 +42,16 @@ might be of interest if:
 1. **CASA Python task and tool compatibility with good performance.** Match
    the signatures and scientific behavior of the most recent public CASA
    release (currently 6.7.6.14) and measure representative end-to-end
-   workloads. The
+   workloads. Currently `casa-rs` implements the core synthesis, calibration,
+   imaging, flagging, simulation, and image-analysis tasks (65 of CASA's 127
+   `casatasks`, plus `plotms` and `casa-rs`-only `calibrate`, `msconvert`,
+   and `msexplore`). The
    [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
-   distinguishes signature coverage, supported modes, and measured behavior.
+   distinguishes signature coverage, supported modes, and measured behavior,
+   including the list of
+   [unimplemented CASA tasks](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tasks)
+   (valuable missing tasks and tools are tracked in
+   [#2699](https://github.com/bglenden/casa-rs/issues/2699)).
 2. **MSv2 and MSv4 across the public MeasurementSet API.** Accept either format
    where the operation and metadata permit it, let callers select the format of
    new stores, preserve the format of in-place updates, and report information

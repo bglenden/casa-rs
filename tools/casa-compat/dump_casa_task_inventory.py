@@ -55,6 +55,7 @@ TASKS: tuple[tuple[str, str], ...] = (
     ("calstat", "casatasks"),
     ("clearcal", "casatasks"),
     ("concat", "casatasks"),
+    ("deconvolve", "casatasks"),
     ("delmod", "casatasks"),
     ("exportfits", "casatasks"),
     ("feather", "casatasks"),
@@ -333,7 +334,11 @@ def probe(name: str, package: str) -> dict[str, Any]:
         except json.JSONDecodeError:
             continue
         if "message" in result:
-            result["message"] = result["message"].replace(directory, "<cwd>")
+            result["message"] = (
+                result["message"]
+                .replace(os.path.realpath(directory), "<cwd>")
+                .replace(directory, "<cwd>")
+            )
         return result
     return {"exit_code": completed.returncode}
 
@@ -366,12 +371,26 @@ def records(version: str) -> dict[str, dict[str, Any]]:
     return {name: record(name, package, version) for name, package in TASKS}
 
 
+NON_TASK_EXPORTS = frozenset({"casalog", "version", "version_string"})
+
+
+def unimplemented_casatasks(implemented: set[str]) -> list[str]:
+    import casatasks
+
+    return sorted(set(casatasks.__all__) - NON_TASK_EXPORTS - implemented)
+
+
 def write(directory: Path, version: str, tasks: dict[str, dict[str, Any]]) -> None:
     (directory / "tasks").mkdir(parents=True, exist_ok=True)
     for name, entry in tasks.items():
         path = directory / "tasks" / f"{name}.json"
         path.write_text(json.dumps(entry, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    index = {"casa_version": version, "tasks": sorted(tasks)}
+    casatasks_implemented = {name for name, package in TASKS if package == "casatasks"}
+    index = {
+        "casa_version": version,
+        "tasks": sorted(tasks),
+        "unimplemented_tasks": unimplemented_casatasks(casatasks_implemented),
+    }
     (directory / "inventory.json").write_text(
         json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -387,6 +406,10 @@ def differences(directory: Path, version: str, tasks: dict[str, dict[str, Any]])
         found.append(f"the fixtures record CASA {index.get('casa_version')}, the installed CASA is {version}")
     if sorted(index.get("tasks", [])) != sorted(tasks):
         found.append(f"the fixtures list {index.get('tasks')}, the inventory {sorted(tasks)}")
+    casatasks_implemented = {name for name, package in TASKS if package == "casatasks"}
+    expected_unimplemented = unimplemented_casatasks(casatasks_implemented)
+    if index.get("unimplemented_tasks") != expected_unimplemented:
+        found.append("the fixtures' unimplemented_tasks list differs from the installed CASA")
     for name, entry in tasks.items():
         path = directory / "tasks" / f"{name}.json"
         if not path.is_file():

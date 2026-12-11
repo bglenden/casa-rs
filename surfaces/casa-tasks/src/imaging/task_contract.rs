@@ -63,6 +63,8 @@ pub fn imager_task_schema_bundle() -> TaskProviderContract {
         parameter_surfaces: vec![
             builtin_surface_bundle("tclean")
                 .expect("built-in tclean parameter surface must remain valid"),
+            builtin_surface_bundle("deconvolve")
+                .expect("built-in deconvolve parameter surface must remain valid"),
         ],
         domain_schemas: TaskProviderSchemas {
             request_schema,
@@ -148,6 +150,47 @@ impl ImagerRunTaskResult {
                 }),
                 elapsed_ns: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
                 planes: outcome.plane_layout(),
+            },
+        }
+    }
+
+    /// The result of a completed standalone `deconvolve` run.
+    pub fn from_deconvolve(
+        parameters: ImagingParameters,
+        imagename: &std::path::Path,
+        outcome: &casa_imaging::DeconvolveOutcome,
+        elapsed: Duration,
+    ) -> Self {
+        let base_names = [imagename.to_string_lossy()];
+        let artifacts = outcome
+            .published_products
+            .iter()
+            .map(|path| artifact(path.into(), image_suffix(path, &base_names)))
+            .collect();
+        let channels = outcome.problem.geometry().spectral().output_channels();
+        let pols = outcome
+            .problem
+            .reconstruction()
+            .polarization()
+            .coordinates()
+            .len();
+        Self {
+            artifacts,
+            request: parameters,
+            run: ImagerRunReport {
+                gridded_samples: 0,
+                major_cycles: 0,
+                minor_iterations: outcome.total_minor_iterations,
+                actual_minor_iterations: outcome.total_actual_minor_iterations,
+                clean_stop_reason: outcome.stop.map(ImagerCleanStopReason::from),
+                minor_cycles: outcome
+                    .minor_cycles
+                    .iter()
+                    .map(project_minor_cycle)
+                    .collect(),
+                visibility_products: None,
+                elapsed_ns: u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
+                planes: [1, channels, pols],
             },
         }
     }
@@ -328,7 +371,7 @@ pub struct ImagerMinorCycleDiagnostic {
     pub auto_mask: Option<ImagerAutoMaskDiagnostic>,
 }
 
-fn project_minor_cycle(cycle: &NativeMinorCycleOutcome) -> ImagerMinorCycleDiagnostic {
+pub(super) fn project_minor_cycle(cycle: &NativeMinorCycleOutcome) -> ImagerMinorCycleDiagnostic {
     ImagerMinorCycleDiagnostic {
         cycle: cycle.cycle,
         iterations_entering: cycle.iterations_entering,
@@ -523,7 +566,7 @@ mod tests {
         );
         assert_eq!(bundle.protocol.surface_kind, ProviderSurfaceKind::Task);
         assert_eq!(bundle.semantic.operations[0].request_kind, "run");
-        assert_eq!(bundle.parameter_surfaces.len(), 1);
+        assert_eq!(bundle.parameter_surfaces.len(), 2);
     }
 
     #[test]

@@ -92,6 +92,21 @@ def load_inventory() -> dict[str, dict[str, Any]]:
     return tasks
 
 
+def load_unimplemented_tasks() -> list[str]:
+    index_path = INVENTORY / "inventory.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    unimplemented = index.get("unimplemented_tasks")
+    if not isinstance(unimplemented, list) or not all(isinstance(name, str) and name for name in unimplemented):
+        raise InventoryError(f"{index_path} lacks a valid unimplemented_tasks list")
+    if sorted(unimplemented) != unimplemented or len(set(unimplemented)) != len(unimplemented):
+        raise InventoryError(f"{index_path} unimplemented_tasks must be sorted and unique")
+    recorded = set(index.get("tasks", []))
+    overlap = sorted(recorded & set(unimplemented))
+    if overlap:
+        raise InventoryError(f"{index_path} lists implemented tasks as unimplemented: {overlap}")
+    return unimplemented
+
+
 def load_surfaces() -> dict[str, dict[str, Any]]:
     document = json.loads(SURFACES.read_text(encoding="utf-8"))
     return {surface["id"]: surface for surface in document["surfaces"]}
@@ -256,7 +271,12 @@ def render_tools(tools: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]
     return rows, sections
 
 
-def render(tasks: dict[str, dict[str, Any]], surfaces: dict[str, dict[str, Any]], tools: dict[str, dict[str, Any]]) -> str:
+def render(
+    tasks: dict[str, dict[str, Any]],
+    surfaces: dict[str, dict[str, Any]],
+    tools: dict[str, dict[str, Any]],
+    unimplemented_tasks: list[str] | None = None,
+) -> str:
     rows, sections = [], []
     covered = set()
     for surface_id in sorted(surfaces):
@@ -285,6 +305,27 @@ def render(tasks: dict[str, dict[str, Any]], surfaces: dict[str, dict[str, Any]]
     unused = sorted(set(tasks) - covered)
     if unused:
         raise InventoryError(f"the inventory records tasks no surface mimics: {unused}")
+    if unimplemented_tasks is None:
+        unimplemented_tasks = load_unimplemented_tasks()
+    unimplemented_rows = [
+        f"| `{name}` | unimplemented ([#2699](https://github.com/bglenden/casa-rs/issues/2699)) |"
+        for name in unimplemented_tasks
+    ]
+    unimplemented_part = [
+        "## Unimplemented CASA tasks",
+        "",
+        f"CASA {CASA_VERSION} defines {len(tasks) - 1 + len(unimplemented_tasks)} tasks in "
+        "`casatasks` (excluding `plotms`, which lives in `casaplotms`). "
+        f"`casa-rs` implements {len(tasks) - 1} of those `casatasks` (plus `plotms` and the "
+        "`casa-rs`-only tasks `calibrate`, `msconvert` and `msexplore`); the remaining "
+        f"{len(unimplemented_tasks)} `casatasks` are not implemented yet. "
+        "Valuable missing tasks are tracked in [#2699](https://github.com/bglenden/casa-rs/issues/2699).",
+        "",
+        "| CASA task | Status |",
+        "|---|---|",
+        *unimplemented_rows,
+        "",
+    ]
     tool_rows, tool_sections = render_tools(tools)
     statuses = casa_compat_semantics.TOOL_STATUSES
     tool_part = [
@@ -355,7 +396,7 @@ def render(tasks: dict[str, dict[str, Any]], surfaces: dict[str, dict[str, Any]]
         "## Tasks",
         "",
     ]
-    return "\n".join([*header, *sections, *tool_part]).rstrip() + "\n"
+    return "\n".join([*header, *sections, *unimplemented_part, *tool_part]).rstrip() + "\n"
 
 
 def type_unions(tasks: dict[str, Any], supported: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
@@ -442,7 +483,8 @@ def main() -> int:
             or SINGLE_REQUIRED_PATHS.read_text(encoding="utf-8") != required_text
         ):
             raise InventoryError(f"{SINGLE_REQUIRED_PATHS.relative_to(REPO_ROOT)} is stale; run scripts/check-casa-inventory.py --write")
-        text = render(tasks, load_surfaces(), load_tool_signatures())
+        unimplemented_tasks = load_unimplemented_tasks()
+        text = render(tasks, load_surfaces(), load_tool_signatures(), unimplemented_tasks)
         if args.write:
             DIRECT_TYPES.write_text(direct_text, encoding="utf-8")
             TYPE_UNIONS.write_text(union_text, encoding="utf-8")

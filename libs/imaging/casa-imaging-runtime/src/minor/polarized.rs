@@ -51,20 +51,25 @@ pub(super) fn solve<const N: usize>(
     };
     let combined = combine_statistics(statistics.iter());
     let mut outcome = clean(&ClarkPolarized::<N>::new(), &view, controls, &combined)?;
-    let end = std::mem::take(&mut outcome.end_residual);
+    let mut end = std::mem::take(&mut outcome.end_residual).into_iter();
     let mut peak_no_mask = 0.0_f64;
+    let mut end_residuals = Vec::new();
+    let mut retained_residual_bytes = 0_u64;
     for (p, plane) in planes.iter().enumerate() {
-        let Some(values) = end.get(p) else {
+        let Some(values) = end.next() else {
             peak_no_mask = peak_no_mask.max(statistics[p].peak_no_mask);
             continue;
         };
         let pixels = plane_pixels(inputs, keys[p], plane)?;
         peak_no_mask = peak_no_mask.max(peak_magnitude(
-            values,
+            &values,
             pixels.residual_mask(inputs.setup.residual_pixel_mask),
         ));
+        let (mut kept, bytes) =
+            super::retain_end_residuals(inputs.setup, keys[p], vec![values], None);
+        end_residuals.append(&mut kept);
+        retained_residual_bytes = retained_residual_bytes.saturating_add(bytes);
     }
-    drop(end);
     let mut delta = std::mem::take(&mut outcome.delta);
     let (use_dense, sparse_entries, dense_count, admit_bytes) =
         plan_delta_updates(&delta, first.shape);
@@ -73,7 +78,7 @@ pub(super) fn solve<const N: usize>(
         admission.1,
         &Demand {
             phase: "minor-cycle results",
-            memory: admit_bytes,
+            memory: admit_bytes.saturating_add(retained_residual_bytes),
         },
     )?;
     let mut terms = Vec::with_capacity(sparse_entries);
@@ -97,6 +102,7 @@ pub(super) fn solve<const N: usize>(
         peak_no_mask,
         terms,
         dense,
+        end_residuals,
         mem_alpha: None,
         trace,
         charge,

@@ -12,6 +12,7 @@
 //! ([`tclean_record`]).
 
 mod casa_return;
+mod deconvolve;
 mod history;
 pub mod single_dish;
 mod task_contract;
@@ -156,20 +157,7 @@ fn run_with_options(
         .map_err(|error| error.to_string())?;
     let request = &request;
     let started = Instant::now();
-    let summary = options.write_run_summary.then(|| {
-        let mut path = request.imagename.clone().into_os_string();
-        path.push(".summary.json");
-        SummaryTarget {
-            path: path.into(),
-            request: Value::Object(parameters.0.clone()),
-        }
-    });
-    let context = RunContext {
-        host: HostResources::detect().map_err(|error| error.to_string())?,
-        policy: request.resource_policy(),
-        cancel: options.cancel.clone(),
-        summary,
-    };
+    let context = build_run_context(request, options, &parameters.0).map_err(|e| e.to_string())?;
     let outcome = execute(request, context).map_err(|error| error.to_string())?;
     let result =
         ImagerRunTaskResult::from_outcome(parameters, request, &outcome, started.elapsed());
@@ -190,7 +178,7 @@ pub fn task_front_end_with_options(
     TaskFrontEnd::new_with_deferred_schema(
         "casars-imager",
         imager_task_schema_bundle(),
-        &["tclean"],
+        &["tclean", "deconvolve"],
         move |task| run_task_with_options(task, &options),
     )
     .expect("the imager contract carries its surface")
@@ -271,6 +259,9 @@ pub fn run_task_with_options(
     task: &TaskInvocation<'_>,
     options: &ImagingExecutionOptions,
 ) -> Result<TaskSuccess, TaskFailure> {
+    if task.surface() == "deconvolve" {
+        return deconvolve::run_task_with_options(task, options);
+    }
     let (parameters, request) = task_request_with_surface(task, options.evla_surface.as_ref())?;
     // The record echoes some of tclean's values: a dirty run's threshold as
     // the caller gave it, a number as a number and text as text, and
@@ -302,6 +293,27 @@ pub fn run_task_with_options(
     let value = tclean_record(&request, &result.run, &values, &held);
     history::write_tclean_history(&request.imagename, task);
     Ok(TaskSuccess::new(value, &result)?.with_text(text))
+}
+
+pub(super) fn build_run_context(
+    request: &ImagingRequest,
+    options: &ImagingExecutionOptions,
+    raw: &Map<String, Value>,
+) -> Result<RunContext, String> {
+    let summary = options.write_run_summary.then(|| {
+        let mut path = request.imagename.clone().into_os_string();
+        path.push(".summary.json");
+        SummaryTarget {
+            path: path.into(),
+            request: Value::Object(raw.clone()),
+        }
+    });
+    Ok(RunContext {
+        host: HostResources::detect().map_err(|error| error.to_string())?,
+        policy: request.resource_policy(),
+        cancel: options.cancel.clone(),
+        summary,
+    })
 }
 
 #[cfg(test)]
