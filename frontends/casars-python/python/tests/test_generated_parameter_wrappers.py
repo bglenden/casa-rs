@@ -353,3 +353,31 @@ def test_required_path_vectors_precede_later_errors(task, parameter, monkeypatch
             "all elements of the vector parameter must be a path that exists "
             f'(at least one element of "{displayed}" does not exist)'
         )
+
+
+@pytest.mark.parametrize(("task", "first", "second", "named"), [
+    ("listcal", "vis", "caltable", "vis"),
+    ("polfromgain", "vis", "tablein", "vis"),
+    ("smoothcal", "vis", "tablein", "vis"),
+    ("rerefant", "vis", "tablein", "vis"),
+    ("appendantab", "vis", "antab", "vis"),
+    ("feather", "highres", "lowres", "lowres"),
+])
+def test_required_path_pair_uses_casa_error_key_order(tmp_path, task, first, second, named):
+    call = getattr(tasks, task)
+    low = str(tmp_path / "a")
+    high = str(tmp_path / "z")
+    for left, right, parameter in [(low, high, named), (high, low, named),
+                                  (str(tmp_path), high, second), (high, str(tmp_path), first)]:
+        with pytest.raises(AssertionError) as error:
+            call(**{first: left, second: right})
+        assert str(error.value) == (
+            f"the {parameter} parameter must be a path that exists ('{high}' does not exist)"
+        )
+
+
+def test_missing_path_can_collide_with_a_parameter_name(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(AssertionError) as error:
+        tasks.listcal(vis="vis", caltable="caltable")
+    assert str(error.value) == "the path parameter must contain a path that exists ('vis' does not exist)"
