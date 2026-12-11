@@ -12,42 +12,39 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use casa_coordinates::{CoordinateModel, CoordinateSystem, CoordinateType, StokesType};
 use casa_core::Correlation;
-use casa_core::measures::frequency::FrequencyRef;
 use casa_imageanalysis::RegridTemplate;
 use casa_images::{ImageError, PagedImage};
 use casa_imaging_deconvolution::{
     CleanStop, Controller, CycleControls, ImageDomainReconstructionMaskPlans, MajorCycle,
     MajorCycleCompletion, MajorCycleError, ModelLifecycle, ModelLifecycleError, ModelStoragePlan,
-    NormalStateError, NormalStoragePlan, PassImages, PlaneShape, ReconstructionMaskSet,
-    ResidualStatistics, RestoringBeam, Support,
+    NormalStateError, NormalStoragePlan, NormalValues, PassImages, ReconstructionMaskSet,
+    ResidualStatistics,
 };
 use casa_imaging_model::{
     CompileObservationError, CompileProblemError, CompiledProblem, CorrelationProduct,
-    DeclaredInnerProducts, DirectionCoordinateSpec, DopplerConvention, FiniteValuePolicy,
-    FlagPolicy, FrequencyFrame, GeometryInput, HogbomIterationAccounting, IdSelection,
-    InstrumentResponse, IntentSelection, MeasurementEquationContract, ModelBounds,
-    ModelColumnWrite, ModelContractError, ModelInnerProduct, ModelLifecycleRequirements,
-    NumericPrecision, NumericalStage, NumericsContract, ObservationSelection,
-    ObservationSnapshotInput, ObservationSourceInput, ObservationSourceProvenance,
-    ObservationTransactionRequirements, PartitionSelection, PhaseCentreLaw, PointingCentreLaw,
-    PolarizationContract, PolarizationCoordinate, PrimaryBeamValidityPolicy, ProblemInput,
-    ProblemSpecification, ProductBlankingPolicy, ProductKind, ProductNormalization,
-    ProductRequirements, ProductSupportComparison, ProductValidityPolicies,
-    ProductValidityPolicyError, ReconstructionAlgorithm, ReconstructionBasis,
-    ReconstructionContract, ReconstructionControls, ReductionPolicy, RestFrequency,
-    RestoringBeamPolicy, RowSelection, ScientificContract, SelectedColumns, SpectralContract,
-    SpectralCoordinateSpec, SpectralCoupling, SpectralFrameAnchor, SpectralSamplingLaw,
-    SpectralWcs, SpectralWindowSelection, StageErrorBudget, TaylorSupportReference,
-    TaylorValidityPolicy, UncorrectedImageMaskPolicy, UvSelection, UvwCoordinateLaw,
-    VisibilityColumn, VisibilityInnerProduct, WeightColumn, WeightDensityScope, WeightingContract,
-    WeightingScheme, compile_observation,
+    DeclaredInnerProducts, DopplerConvention, FiniteValuePolicy, FlagPolicy, FrequencyFrame,
+    GeometryInput, HogbomIterationAccounting, IdSelection, InstrumentResponse, IntentSelection,
+    MeasurementEquationContract, ModelBounds, ModelColumnWrite, ModelContractError,
+    ModelInnerProduct, ModelLifecycleRequirements, NumericPrecision, NumericalStage,
+    NumericsContract, ObservationSelection, ObservationSnapshotInput, ObservationSourceInput,
+    ObservationSourceProvenance, ObservationTransactionRequirements, PartitionSelection,
+    PhaseCentreLaw, PointingCentreLaw, PolarizationContract, PolarizationCoordinate,
+    PrimaryBeamValidityPolicy, ProblemInput, ProblemSpecification, ProductBlankingPolicy,
+    ProductKind, ProductNormalization, ProductRequirements, ProductSupportComparison,
+    ProductValidityPolicies, ProductValidityPolicyError, ReconstructionAlgorithm,
+    ReconstructionBasis, ReconstructionContract, ReconstructionControls, ReductionPolicy,
+    RestFrequency, RestoringBeamPolicy, RowSelection, ScientificContract, SelectedColumns,
+    SpectralContract, SpectralCoordinateSpec, SpectralCoupling, SpectralFrameAnchor,
+    SpectralSamplingLaw, SpectralWcs, SpectralWindowSelection, StageErrorBudget,
+    TaylorSupportReference, TaylorValidityPolicy, UncorrectedImageMaskPolicy, UvSelection,
+    UvwCoordinateLaw, VisibilityColumn, VisibilityInnerProduct, WeightColumn, WeightDensityScope,
+    WeightingContract, WeightingScheme, compile_observation,
 };
 use casa_imaging_products::{
     CasaImageDomainOutput, CasaImageWriter, ContinuumProductControls, ContinuumProductInputs,
     DEFAULT_PSF_CUTOFF, PlannedContinuumGeneration, ProductStoragePlan, ProductsError,
-    SavedMosaicBeam, produce_continuum_members,
+    produce_continuum_members,
 };
 use casa_imaging_runtime::pass::{BackendChoice, PassError, WorkerTeams};
 use casa_imaging_runtime::{
@@ -58,18 +55,19 @@ use casa_imaging_runtime::{
 use casa_observation::PartitionId;
 use thiserror::Error;
 
-use crate::compile::domains::{direction_model_spec, mask_plans, named_with_pbmask, request_mask};
-use crate::compile::{DomainMask, ImageSpectralCoordinate, PreparedImageDomain, StartModel};
-use crate::restart::{Family, MaskInput, complete_psf_beams, product_path, residual_pixel_beams};
+use crate::compile::domains::{mask_plans, named_with_pbmask, request_mask};
+use crate::compile::{DomainMask, PreparedImageDomain, StartModel};
+use crate::restart::{Family, MaskInput, product_path};
 use crate::{
     Deconvolver, ImagingRequest, NativeMinorCycleOutcome, NativeMinorCycleStopReason, PlaneRows,
-    PrepareError, RunContext, SpecMode, UseMask,
+    PrepareError, RunContext, UseMask,
 };
 
 use super::DeconvolveRequest;
+use super::inspect::{InspectedImages, configure_imaging_from_disk, inspect_images};
 
-const CACHE_BYTES: usize = 64 * 1024;
-const DEFAULT_REST_FREQUENCY_HZ: f64 = 1.420_405_751_786e9;
+pub(super) const CACHE_BYTES: usize = 64 * 1024;
+pub(super) const DEFAULT_REST_FREQUENCY_HZ: f64 = 1.420_405_751_786e9;
 
 /// Failure running image-domain [`execute_deconvolve`].
 #[derive(Debug, Error)]
@@ -195,27 +193,6 @@ pub struct DeconvolveOutcome {
     pub summary: RunSummary,
 }
 
-struct InspectedImages {
-    family: Family,
-    shape: [usize; 2],
-    polarizations: usize,
-    channels: usize,
-    stokes: Vec<PolarizationCoordinate>,
-    direction: DirectionCoordinateSpec,
-    spectral: ImageSpectralCoordinate,
-    coordinates: CoordinateSystem,
-    object_name: String,
-    telescope: String,
-    psf_beams: Option<Arc<[RestoringBeam]>>,
-    psf_pixel_beams: Option<Arc<[RestoringBeam]>>,
-    mask_beams: Option<Arc<[RestoringBeam]>>,
-    saved_pb: Option<SavedMosaicBeam>,
-    residual_masks: Vec<Option<Support>>,
-    saved_residual_mask_bytes: Option<u64>,
-    model_paths: Vec<Option<PathBuf>>,
-    has_existing_model: bool,
-}
-
 /// Run CASA `deconvolve` on the images at `request.imaging.imagename`.
 ///
 /// # Errors
@@ -268,12 +245,11 @@ fn run_inner(
     let teams = WorkerTeams::new(context.policy.cores(&context.host))?;
     let team = teams.compute();
 
-    let (start_model, start_model_flux) = prepare_initial_model(request, &inspected, &domain)?;
+    let (start_samples, start_model_flux) = prepare_initial_model(request, &inspected, &domain)?;
     let cells = inspected.shape[0] * inspected.shape[1];
     let model_lifecycle = ModelLifecycle::new(&problem, ModelStoragePlan::resident(cells)?);
-    let model = if let Some(start) = &start_model {
-        let samples = start.main_samples()?;
-        model_lifecycle.initial_from_start_model(&samples)?
+    let model = if let Some(samples) = &start_samples {
+        model_lifecycle.initial_from_start_model(samples)?
     } else {
         model_lifecycle.initial_empty()?
     };
@@ -487,16 +463,7 @@ fn execute_minor_phase(
                 nsigma_threshold: statistics.nsigma_threshold,
                 mask_sum: statistics.mask_sum,
             };
-            let fallback_stop = if total_minor_iterations >= inputs.request.imaging.niter {
-                Some(CleanStop::Iterations)
-            } else if inputs.request.imaging.nsigma > 0.0
-                && statistics.nsigma_threshold >= inputs.request.imaging.threshold
-            {
-                Some(CleanStop::NSigma)
-            } else {
-                Some(CleanStop::Threshold)
-            };
-            stop = controller.clean_complete(&after_stats).or(fallback_stop);
+            stop = controller.clean_complete(&after_stats);
             final_residual_statistics = Some(ResidualStatistics {
                 peak: minor.summary.peak,
                 ..statistics
@@ -541,6 +508,7 @@ fn execute_minor_phase(
                 minor,
                 inputs.inspected,
                 inputs.normal_storage,
+                inputs.team.workers(),
             )?;
         }
     } else {
@@ -560,277 +528,6 @@ fn execute_minor_phase(
         total_actual_minor_iterations,
         mem_alpha,
     })
-}
-
-fn inspect_images(imaging: &ImagingRequest) -> Result<InspectedImages, DeconvolveError> {
-    let prefix = &imaging.imagename;
-    let family = Family::of(imaging);
-
-    for base in ["psf", "residual"] {
-        for name in family.names(base) {
-            let path = product_path(prefix, &name);
-            if !path.exists() {
-                return Err(DeconvolveError::MissingInputImage { path });
-            }
-        }
-    }
-    if imaging.usemask == UseMask::User {
-        for mask_path in &imaging.mask_images {
-            if !mask_path.exists() {
-                return Err(DeconvolveError::MissingMaskImage {
-                    path: mask_path.clone(),
-                });
-            }
-        }
-    }
-
-    let model_names = family.names("model");
-    let model_paths: Vec<Option<PathBuf>> = model_names
-        .iter()
-        .map(|name| {
-            let path = product_path(prefix, name);
-            path.exists().then_some(path)
-        })
-        .collect();
-    let has_existing_model = model_paths.iter().any(Option::is_some);
-    if imaging.has_start_model()
-        && let Some(path) = model_paths.iter().flatten().next()
-    {
-        return Err(DeconvolveError::StartModelWithExistingModel { path: path.clone() });
-    }
-
-    let principal_res_path = product_path(prefix, &family.names("residual")[0]);
-    let res_img = PagedImage::<f32>::open_with_cache(&principal_res_path, CACHE_BYTES)?;
-    let &[nx, ny, polarizations, channels] = res_img.shape() else {
-        return Err(DeconvolveError::InvalidImage {
-            reason: format!(
-                "{principal_res_path:?} must be 4-dimensional, found shape {:?}",
-                res_img.shape()
-            ),
-        });
-    };
-    if matches!(family, Family::Taylor { .. }) && channels != 1 {
-        return Err(DeconvolveError::InvalidImage {
-            reason: format!(
-                "mtmfs requires single-plane Taylor images; {principal_res_path:?} has {channels} channels"
-            ),
-        });
-    }
-    let expected_shape = [nx, ny, polarizations, channels];
-
-    for base in ["psf", "residual"] {
-        for name in family.names(base) {
-            let path = product_path(prefix, &name);
-            let img = PagedImage::<f32>::open_with_cache(&path, CACHE_BYTES)?;
-            if img.shape() != expected_shape {
-                return Err(DeconvolveError::InvalidImage {
-                    reason: format!(
-                        "{path:?} has shape {:?}, expected {expected_shape:?}",
-                        img.shape()
-                    ),
-                });
-            }
-        }
-    }
-
-    let coordinates = res_img.coordinates().clone();
-    let obs_info = coordinates.obs_info().clone();
-    let direction_idx = coordinates
-        .find_coordinate(CoordinateType::Direction)
-        .ok_or_else(|| DeconvolveError::InvalidImage {
-            reason: "residual image has no direction coordinate".into(),
-        })?;
-    let direction = direction_model_spec(coordinates.coordinate(direction_idx))?;
-    let stokes = extract_stokes(&coordinates)?;
-    if stokes.len() != polarizations {
-        return Err(DeconvolveError::InvalidImage {
-            reason: format!(
-                "residual image Stokes axis has {} entries, shape has {polarizations}",
-                stokes.len()
-            ),
-        });
-    }
-    let spectral = extract_spectral(&coordinates, channels);
-
-    let info = res_img.image_info()?;
-    let object_name = info.object_name.clone();
-    let telescope = obs_info.telescope.clone();
-
-    let cell_rad = direction.increment_rad()[1]
-        .abs()
-        .max(direction.increment_rad()[0].abs());
-    let mask_beams = residual_pixel_beams(&info.beam_set, channels, polarizations, cell_rad)
-        .map_err(|reason| DeconvolveError::InvalidImage { reason })?;
-
-    let mut residual_masks = Vec::with_capacity(channels);
-    let mut saved_residual_mask_bytes: Option<u64> = None;
-    if res_img.default_mask_name().is_some() {
-        for ch in 0..channels {
-            let slice = res_img.get_mask_slice(&[0, 0, 0, ch], &[nx, ny, 1, 1], &[1; 4])?;
-            residual_masks.push(
-                slice.map(|m| Support::new(PlaneShape::new(nx, ny), m.iter().copied().collect())),
-            );
-        }
-        saved_residual_mask_bytes = Some((nx * ny * 4) as u64);
-    }
-
-    let psf_path = product_path(prefix, &family.names("psf")[0]);
-    let psf_img = PagedImage::<f32>::open_with_cache(&psf_path, CACHE_BYTES)?;
-    let psf_info = psf_img.image_info()?;
-    let psf_beams =
-        complete_psf_beams(&psf_info.beam_set, channels, polarizations).map_err(|e| {
-            DeconvolveError::InvalidImage {
-                reason: e.to_string(),
-            }
-        })?;
-    let psf_pixel_beams = psf_beams
-        .as_ref()
-        .map(|beams| {
-            beams
-                .iter()
-                .map(|b| {
-                    RestoringBeam::new(
-                        b.major_fwhm_rad() / cell_rad,
-                        b.minor_fwhm_rad() / cell_rad,
-                        b.position_angle_rad(),
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map(Vec::into_boxed_slice)
-                .map(Arc::from)
-        })
-        .transpose()
-        .map_err(|e| DeconvolveError::InvalidImage {
-            reason: e.to_string(),
-        })?;
-
-    let pb_name = family
-        .names("pb")
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| "pb".to_string());
-    let pb_path = product_path(prefix, &pb_name);
-    let needs_pb = imaging.nsigma > 0.0 || imaging.usemask == UseMask::Pb || imaging.pbmask > 0.0;
-    let saved_pb = if pb_path.exists() {
-        let pb_img = PagedImage::<f32>::open_with_cache(&pb_path, CACHE_BYTES)?;
-        Some(SavedMosaicBeam::new(&pb_path, &pb_img)?)
-    } else if needs_pb {
-        return Err(DeconvolveError::MissingPrimaryBeam { path: pb_path });
-    } else {
-        None
-    };
-
-    Ok(InspectedImages {
-        family,
-        shape: [nx, ny],
-        polarizations,
-        channels,
-        stokes,
-        direction,
-        spectral,
-        coordinates,
-        object_name,
-        telescope,
-        psf_beams,
-        psf_pixel_beams,
-        mask_beams,
-        saved_pb,
-        residual_masks,
-        saved_residual_mask_bytes,
-        model_paths,
-        has_existing_model,
-    })
-}
-
-fn configure_imaging_from_disk(imaging: &mut ImagingRequest, inspected: &InspectedImages) {
-    imaging.imsize = inspected.shape;
-    imaging.stokes = inspected.stokes.clone();
-    imaging.specmode = if matches!(inspected.family, Family::Single) && inspected.channels > 1 {
-        SpecMode::Cube
-    } else {
-        SpecMode::Mfs
-    };
-}
-
-fn extract_stokes(
-    coordinates: &CoordinateSystem,
-) -> Result<Vec<PolarizationCoordinate>, DeconvolveError> {
-    let Some(idx) = coordinates.find_coordinate(CoordinateType::Stokes) else {
-        return Ok(vec![PolarizationCoordinate::StokesI]);
-    };
-    let CoordinateModel::Stokes(stokes) = coordinates.coordinate(idx) else {
-        return Ok(vec![PolarizationCoordinate::StokesI]);
-    };
-    stokes
-        .stokes()
-        .iter()
-        .map(|s| match s {
-            StokesType::I => Ok(PolarizationCoordinate::StokesI),
-            StokesType::Q => Ok(PolarizationCoordinate::StokesQ),
-            StokesType::U => Ok(PolarizationCoordinate::StokesU),
-            StokesType::V => Ok(PolarizationCoordinate::StokesV),
-            StokesType::RR => Ok(PolarizationCoordinate::CircularRr),
-            StokesType::RL => Ok(PolarizationCoordinate::CircularRl),
-            StokesType::LR => Ok(PolarizationCoordinate::CircularLr),
-            StokesType::LL => Ok(PolarizationCoordinate::CircularLl),
-            StokesType::XX => Ok(PolarizationCoordinate::LinearXx),
-            StokesType::XY => Ok(PolarizationCoordinate::LinearXy),
-            StokesType::YX => Ok(PolarizationCoordinate::LinearYx),
-            StokesType::YY => Ok(PolarizationCoordinate::LinearYy),
-            other => Err(DeconvolveError::InvalidImage {
-                reason: format!("unsupported Stokes axis value {other:?}"),
-            }),
-        })
-        .collect()
-}
-
-fn extract_spectral(coordinates: &CoordinateSystem, channels: usize) -> ImageSpectralCoordinate {
-    let Some(idx) = coordinates.find_coordinate(CoordinateType::Spectral) else {
-        return ImageSpectralCoordinate {
-            frequency_reference: FrequencyRef::LSRK,
-            reference_frequency_hz: DEFAULT_REST_FREQUENCY_HZ,
-            increment_hz: 1.0e6,
-            channel_table_hz: None,
-            rest_frequency_hz: DEFAULT_REST_FREQUENCY_HZ,
-            additional_rest_frequencies_hz: Vec::new(),
-            undefined_frame: false,
-        };
-    };
-    let CoordinateModel::Spectral(spec) = coordinates.coordinate(idx) else {
-        unreachable!("CoordinateType::Spectral must hold CoordinateModel::Spectral");
-    };
-    let ref_freq = spec
-        .world_frequency_hz(0.0)
-        .unwrap_or(DEFAULT_REST_FREQUENCY_HZ);
-    let inc = spec
-        .world_increment_hz()
-        .ok()
-        .filter(|v| v.is_finite() && *v != 0.0)
-        .unwrap_or(1.0e6);
-    let rest_freqs = spec.rest_frequencies();
-    let primary_rest = rest_freqs
-        .first()
-        .copied()
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(DEFAULT_REST_FREQUENCY_HZ);
-    let additional = rest_freqs.iter().skip(1).copied().collect();
-    let table = if !spec.has_linear_mapping() && channels > 1 {
-        (0..channels)
-            .map(|ch| spec.world_frequency_hz(ch as f64))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()
-    } else {
-        None
-    };
-    ImageSpectralCoordinate {
-        frequency_reference: spec.frequency_ref(),
-        reference_frequency_hz: ref_freq,
-        increment_hz: inc,
-        channel_table_hz: table,
-        rest_frequency_hz: primary_rest,
-        additional_rest_frequencies_hz: additional,
-        undefined_frame: spec.has_undefined_frame(),
-    }
 }
 
 fn deconvolve_algorithm(imaging: &ImagingRequest) -> ReconstructionAlgorithm {
@@ -1122,7 +819,7 @@ fn build_problem_from_parts(
     Ok((problem, domain, domain_output))
 }
 
-type PreparedStartModel = (Option<StartModel>, Vec<([usize; 3], f64)>);
+type PreparedStartModel = (Option<Vec<f32>>, Vec<([usize; 3], f64)>);
 
 fn prepare_initial_model(
     request: &DeconvolveRequest,
@@ -1146,18 +843,6 @@ fn prepare_initial_model(
             (planes, terms),
         )?)
     } else if inspected.has_existing_model {
-        for path in inspected.model_paths.iter().flatten() {
-            let img = PagedImage::<f32>::open_with_cache(path, CACHE_BYTES)?;
-            if img.shape() != [nx, ny, inspected.polarizations, inspected.channels] {
-                return Err(DeconvolveError::InvalidImage {
-                    reason: format!(
-                        "existing model {path:?} has shape {:?}, expected {:?}",
-                        img.shape(),
-                        [nx, ny, inspected.polarizations, inspected.channels]
-                    ),
-                });
-            }
-        }
         Some(StartModel::restart(
             inspected.model_paths.clone().into_boxed_slice(),
             RegridTemplate {
@@ -1169,27 +854,62 @@ fn prepare_initial_model(
         None
     };
 
+    let Some(model) = start_model else {
+        return Ok((None, Vec::new()));
+    };
+    let mut samples = model.main_samples()?;
+    let cells = nx * ny;
+    let pols = inspected.polarizations;
+    if request.imaging.has_start_model() && inspected.has_existing_model {
+        let per_plane = cells * pols;
+        for (term, existing_opt) in inspected.model_paths.iter().enumerate() {
+            if request
+                .imaging
+                .startmodel
+                .get(term)
+                .and_then(Option::as_ref)
+                .is_none()
+                && let Some(path) = existing_opt
+            {
+                let img = PagedImage::<f32>::open(path)?;
+                let values = img.get()?;
+                let offset = term * per_plane;
+                for (dst, &src) in samples[offset..offset + per_plane]
+                    .iter_mut()
+                    .zip(values.reversed_axes().iter())
+                {
+                    *dst = src;
+                }
+            }
+        }
+    }
+
     let mut fluxes = Vec::new();
-    if let Some(model) = &start_model {
-        let samples = model.main_samples()?;
-        let cells = nx * ny;
-        let pols = inspected.polarizations;
-        let reported_planes = match inspected.family {
-            Family::Single => inspected.channels,
-            Family::Taylor { .. } => 1,
-        };
-        for ch in 0..reported_planes {
+    match inspected.family {
+        Family::Single => {
+            for ch in 0..inspected.channels {
+                for pol in 0..pols {
+                    let offset = (ch * pols + pol) * cells;
+                    let sum: f64 = samples[offset..offset + cells]
+                        .iter()
+                        .map(|&v| f64::from(v))
+                        .sum();
+                    fluxes.push(([0, ch, pol], sum));
+                }
+            }
+        }
+        Family::Taylor { .. } => {
             for pol in 0..pols {
-                let offset = (ch * pols + pol) * cells;
+                let offset = pol * cells;
                 let sum: f64 = samples[offset..offset + cells]
                     .iter()
                     .map(|&v| f64::from(v))
                     .sum();
-                fluxes.push(([0, ch, pol], sum));
+                fluxes.push(([0, 0, pol], sum));
             }
         }
     }
-    Ok((start_model, fluxes))
+    Ok((Some(samples), fluxes))
 }
 
 fn read_image_x_major(
@@ -1217,6 +937,7 @@ fn read_initial_pass_images(
     };
 
     let mut residual = vec![0.0_f32; channels * terms * pols * cells];
+    let mut residual_has_finite = vec![false; channels * pols];
     for (term, name) in inspected.family.names("residual").iter().enumerate() {
         let path = product_path(prefix, name);
         let data = read_image_x_major(&path, nx, ny, pols, channels)?;
@@ -1224,15 +945,27 @@ fn read_initial_pass_images(
             for pol in 0..pols {
                 let plane = (ch * terms + term) * pols + pol;
                 let out = &mut residual[plane * cells..(plane + 1) * cells];
+                let mut any_finite = false;
                 for (index, val) in out.iter_mut().enumerate() {
                     let (x, y) = (index / ny, index % ny);
-                    *val = data[&[x, y, pol, ch][..]];
+                    let raw = data[&[x, y, pol, ch][..]];
+                    if raw.is_finite() {
+                        *val = raw;
+                        any_finite = true;
+                    } else {
+                        *val = 0.0;
+                    }
+                }
+                if term == 0 {
+                    residual_has_finite[ch * pols + pol] = any_finite;
                 }
             }
         }
     }
 
     let mut psf = vec![0.0_f32; channels * moments * pols * cells];
+    let mut plane_valid = vec![false; channels * pols];
+    let plane_shape = casa_imaging_deconvolution::PlaneShape::new(nx, ny);
     for (moment, name) in inspected.family.names("psf").iter().enumerate() {
         let path = product_path(prefix, name);
         let data = read_image_x_major(&path, nx, ny, pols, channels)?;
@@ -1242,13 +975,30 @@ fn read_initial_pass_images(
                 let out = &mut psf[plane * cells..(plane + 1) * cells];
                 for (index, val) in out.iter_mut().enumerate() {
                     let (x, y) = (index / ny, index % ny);
-                    *val = data[&[x, y, pol, ch][..]];
+                    let raw = data[&[x, y, pol, ch][..]];
+                    *val = if raw.is_finite() { raw } else { 0.0 };
+                }
+                if moment == 0 {
+                    let psf_peak_ok = casa_imaging_deconvolution::psf_peak(out, plane_shape)
+                        .is_some_and(|idx| out[idx].is_finite() && out[idx] > 0.0);
+                    plane_valid[ch * pols + pol] =
+                        residual_has_finite[ch * pols + pol] && psf_peak_ok;
                 }
             }
         }
     }
 
     let sum_count = channels * moments * pols;
+    let mut sum_weights = vec![0.0_f64; sum_count];
+    for ch in 0..channels {
+        for moment in 0..moments {
+            for pol in 0..pols {
+                if plane_valid[ch * pols + pol] {
+                    sum_weights[(ch * moments + moment) * pols + pol] = 1.0;
+                }
+            }
+        }
+    }
     Ok(PassImages {
         domain: 0,
         shape: [nx, ny],
@@ -1256,8 +1006,8 @@ fn read_initial_pass_images(
         polarizations: pols,
         residual,
         psf: Some(psf),
-        sum_weights: vec![1.0; sum_count],
-        published_sum_weights: vec![1.0; sum_count],
+        sum_weights: sum_weights.clone(),
+        published_sum_weights: sum_weights,
         weight: None,
     })
 }
@@ -1347,6 +1097,7 @@ fn apply_minor_updates_and_refresh(
     minor: MinorCycleOutcome,
     inspected: &InspectedImages,
     normal_storage: NormalStoragePlan,
+    fft_threads: usize,
 ) -> Result<MajorCycleCompletion, DeconvolveError> {
     let [nx, ny] = inspected.shape;
     let cells = nx * ny;
@@ -1357,20 +1108,52 @@ fn apply_minor_updates_and_refresh(
         Family::Taylor { terms } => terms,
     };
 
+    let (previous_normal, base_model) = scientific.into_parts();
     let mut refreshed_residual = vec![0.0_f32; channels * terms * pols * cells];
-    for plane in minor.end_residuals {
-        debug_assert_eq!(plane.domain, 0);
-        debug_assert_eq!(plane.terms.len(), terms);
-        for (term, values) in plane.terms.into_iter().enumerate() {
-            let dst_idx = (plane.channel * terms + term) * pols + plane.polarization;
-            let dst = &mut refreshed_residual[dst_idx * cells..(dst_idx + 1) * cells];
-            for (dst_val, src_val) in dst.iter_mut().zip(values) {
-                *dst_val = src_val as f32;
+    match inspected.family {
+        Family::Single => {
+            for ch in 0..channels {
+                for pol in 0..pols {
+                    let plane = previous_normal.read_reconstruction_plane(0, ch, pol)?;
+                    let dst_idx = ch * pols + pol;
+                    let dst = &mut refreshed_residual[dst_idx * cells..(dst_idx + 1) * cells];
+                    match plane.residual() {
+                        NormalValues::Real(values) => dst.copy_from_slice(values),
+                        NormalValues::Complex(values) => {
+                            for (dst_val, src_val) in dst.iter_mut().zip(values) {
+                                *dst_val = src_val.re as f32;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Family::Taylor { .. } => {
+            refresh_taylor_residual_planes(
+                &previous_normal,
+                [nx, ny],
+                terms,
+                pols,
+                &minor,
+                &mut refreshed_residual,
+                fft_threads,
+            )?;
+        }
+    }
+    if matches!(inspected.family, Family::Single) {
+        for plane in minor.end_residuals {
+            debug_assert_eq!(plane.domain, 0);
+            debug_assert_eq!(plane.terms.len(), terms);
+            for (term, values) in plane.terms.into_iter().enumerate() {
+                let dst_idx = (plane.channel * terms + term) * pols + plane.polarization;
+                let dst = &mut refreshed_residual[dst_idx * cells..(dst_idx + 1) * cells];
+                for (dst_val, src_val) in dst.iter_mut().zip(values) {
+                    *dst_val = src_val as f32;
+                }
             }
         }
     }
 
-    let (previous_normal, base_model) = scientific.into_parts();
     let updated_model =
         model_lifecycle.prepare_final_updates(base_model, minor.terms, minor.dense)?;
     let mut refresh = MajorCycle::refresh(problem, previous_normal, updated_model, normal_storage)?;
@@ -1386,6 +1169,121 @@ fn apply_minor_updates_and_refresh(
         weight: None,
     })?;
     Ok(refresh.finish_read()?)
+}
+
+fn refresh_taylor_residual_planes(
+    previous_normal: &casa_imaging_deconvolution::FinalNormalState,
+    shape_arr: [usize; 2],
+    terms: usize,
+    pols: usize,
+    minor: &MinorCycleOutcome,
+    refreshed_residual: &mut [f32],
+    fft_threads: usize,
+) -> Result<(), DeconvolveError> {
+    let [nx, ny] = shape_arr;
+    let cells = nx * ny;
+    let window = previous_normal.read_window(0..1)?;
+    let moments = 2 * terms - 1;
+    let has_updates = !minor.terms.is_empty() || !minor.dense.is_empty();
+
+    let mut deltas = if has_updates {
+        let mut planes = vec![vec![0.0_f64; cells]; terms * pols];
+        for delta in &minor.terms {
+            let cell = delta.cell();
+            if cell.domain() != 0 {
+                continue;
+            }
+            let [x, y] = cell.pixel();
+            let term = cell.coefficient();
+            let pol = cell.polarization();
+            if term < terms && pol < pols {
+                planes[term * pols + pol][x * ny + y] += delta.increment().value();
+            }
+        }
+        for dense in &minor.dense {
+            if dense.domain() != 0 {
+                continue;
+            }
+            let term = dense.coefficient();
+            let pol = dense.polarization();
+            if term < terms && pol < pols {
+                let dst = &mut planes[term * pols + pol];
+                for (dst_val, &src_val) in dst.iter_mut().zip(dense.values()) {
+                    *dst_val += src_val;
+                }
+            }
+        }
+        Some(planes)
+    } else {
+        None
+    };
+
+    let shape = casa_imaging_deconvolution::PlaneShape::new(nx, ny);
+
+    for pol in 0..pols {
+        let orig_r = (0..terms)
+            .map(|term| {
+                window
+                    .coefficient_term(term, pol)
+                    .map(|view| view.residual().iter().map(|c| c.re).collect::<Vec<f64>>())
+                    .unwrap_or_else(|| vec![0.0_f64; cells])
+            })
+            .collect::<Vec<_>>();
+
+        let updated_r = if let Some(ref mut all_deltas) = deltas {
+            let pol_has_delta =
+                (0..terms).any(|t| all_deltas[t * pols + pol].iter().any(|&v| v != 0.0));
+            if pol_has_delta {
+                let psfs = (0..moments)
+                    .map(|moment| {
+                        window
+                            .normal_moment(moment, pol)
+                            .map(|view| {
+                                view.normal_approximation()
+                                    .iter()
+                                    .map(|c| c.re)
+                                    .collect::<Vec<f64>>()
+                            })
+                            .unwrap_or_else(|| vec![0.0_f64; cells])
+                    })
+                    .collect::<Vec<_>>();
+                let peak_idx = casa_imaging_deconvolution::psf_peak(&psfs[0], shape)
+                    .filter(|&idx| psfs[0][idx].is_finite() && psfs[0][idx] > 0.0)
+                    .ok_or_else(|| {
+                        MinorCycleRunError::from(casa_imaging_deconvolution::Error::PsfPeak)
+                    })?;
+                let peak = [peak_idx / ny, peak_idx % ny];
+                let r_refs = orig_r.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                let p_refs = psfs.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                let d_refs = (0..terms)
+                    .map(|term| all_deltas[term * pols + pol].as_slice())
+                    .collect::<Vec<_>>();
+                casa_imaging_deconvolution::refresh_taylor_residuals(
+                    shape,
+                    terms,
+                    peak,
+                    &r_refs,
+                    &p_refs,
+                    &d_refs,
+                    fft_threads,
+                )
+                .map_err(MinorCycleRunError::from)?
+            } else {
+                orig_r
+            }
+        } else {
+            orig_r
+        };
+
+        for (term, values) in updated_r.into_iter().enumerate() {
+            let dst_idx = term * pols + pol;
+            let dst = &mut refreshed_residual[dst_idx * cells..(dst_idx + 1) * cells];
+            for (dst_val, src_val) in dst.iter_mut().zip(values) {
+                *dst_val = src_val as f32;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

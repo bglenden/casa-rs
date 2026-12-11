@@ -8,6 +8,7 @@
 //! `casa-imaging-model`, `casa-imaging-deconvolution`, `casa-imaging-runtime`,
 //! and `casa-imaging-products`.
 
+mod inspect;
 mod request;
 mod run;
 #[cfg(test)]

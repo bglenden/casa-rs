@@ -2,6 +2,8 @@
 
 //! Request parsing and defaults for CASA's `deconvolve` task (#2698).
 
+use std::path::Path;
+
 use serde_json::{Map, Value, json};
 
 use crate::tclean::{default_tclean_parameters, merge_tclean_defaults};
@@ -85,6 +87,7 @@ impl DeconvolveRequest {
         }
         let imagename = parse_imagename(merged.get("imagename"))?;
         merged.insert("imagename".to_string(), Value::String(imagename));
+        normalize_startmodel(&mut merged);
 
         let fullsummary = match merged.get("fullsummary") {
             Some(Value::Bool(flag)) => *flag,
@@ -117,6 +120,89 @@ impl DeconvolveRequest {
             imaging,
             fullsummary,
         })
+    }
+}
+
+fn normalize_startmodel(merged: &mut Map<String, Value>) {
+    let deconvolver = merged
+        .get("deconvolver")
+        .and_then(Value::as_str)
+        .unwrap_or("hogbom")
+        .trim()
+        .to_ascii_lowercase();
+    let nterms = merged
+        .get("nterms")
+        .and_then(Value::as_i64)
+        .unwrap_or(2)
+        .max(1) as usize;
+
+    let raw: Vec<String> = match merged.get("startmodel") {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed.to_string()]
+            }
+        }
+        Some(Value::Array(items)) if items.iter().all(Value::is_string) => items
+            .iter()
+            .filter_map(|item| {
+                let trimmed = item.as_str()?.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            })
+            .collect(),
+        _ => return,
+    };
+
+    if raw.is_empty() {
+        merged.insert("startmodel".to_string(), json!([""]));
+        return;
+    }
+
+    if deconvolver == "mtmfs" {
+        let mut positioned: Vec<Option<String>> = vec![None; nterms];
+        let mut next_pos = 0usize;
+        for entry in raw {
+            let target = match parse_model_tt_suffix(&entry).filter(|&k| k < nterms) {
+                Some(k) => k,
+                None => {
+                    while next_pos < positioned.len() && positioned[next_pos].is_some() {
+                        next_pos += 1;
+                    }
+                    let pos = next_pos;
+                    next_pos += 1;
+                    pos
+                }
+            };
+            if target < positioned.len() {
+                positioned[target] = Some(entry);
+            } else {
+                positioned.push(Some(entry));
+            }
+        }
+        while positioned.last().is_some_and(Option::is_none) {
+            positioned.pop();
+        }
+        let arr: Vec<Value> = positioned
+            .into_iter()
+            .map(|opt| Value::String(opt.unwrap_or_default()))
+            .collect();
+        merged.insert("startmodel".to_string(), Value::Array(arr));
+    } else {
+        let arr: Vec<Value> = raw.into_iter().map(Value::String).collect();
+        merged.insert("startmodel".to_string(), Value::Array(arr));
+    }
+}
+
+fn parse_model_tt_suffix(entry: &str) -> Option<usize> {
+    let base = Path::new(entry).file_name()?.to_str()?;
+    let (_, rest) = base.rsplit_once(".model.tt")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
     }
 }
 

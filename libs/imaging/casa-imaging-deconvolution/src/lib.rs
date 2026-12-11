@@ -113,7 +113,9 @@ pub use refresh::LinearRefresh;
 #[doc(hidden)]
 pub use scales::spheroidal;
 pub use solver::{Candidate, Delta, MinorCycleView, Next, Solver, StepEnd};
-pub use taylor::{Taylor, TaylorPrepared, TaylorState, invert_taylor_hessian};
+pub use taylor::{
+    Taylor, TaylorPrepared, TaylorState, invert_taylor_hessian, refresh_taylor_residuals,
+};
 
 /// Why a minor cycle could not run.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

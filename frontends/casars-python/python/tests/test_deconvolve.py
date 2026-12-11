@@ -149,3 +149,65 @@ def test_deconvolve_error_checks(tmp_path: Path) -> None:
 
     with pytest.raises(Exception, match="primary beam"):
         tasks.deconvolve(imagename=str(im), nsigma=3.0)
+
+    with pytest.raises(Exception, match="asp"):
+        tasks.deconvolve(imagename=str(im), deconvolver="asp", niter=5)
+
+
+def test_deconvolve_empty_startmodel_fullsummary_and_mtmfs_fullplane(tmp_path: Path) -> None:
+    sm_im = tmp_path / "sm_im"
+    _write_gaussian_images(sm_im)
+    ret_sm = tasks.deconvolve(
+        imagename=str(sm_im),
+        startmodel=["", "", ""],
+        niter=5,
+        fullsummary=True,
+    )
+    assert ret_sm["iterdone"] == 5
+    plane_full = ret_sm["summaryminor"][0][0][0]
+    for key in ("startIterDone", "iterDone", "startPeakRes", "peakRes", "startModelFlux", "modelFlux"):
+        assert key in plane_full, f"missing fullsummary key {key}"
+
+    brief_im = tmp_path / "brief_im"
+    _write_gaussian_images(brief_im)
+    ret_brief = tasks.deconvolve(imagename=str(brief_im), niter=5, fullsummary=False)
+    plane_brief = ret_brief["summaryminor"][0][0][0]
+    assert set(plane_brief.keys()) == {"iterDone", "peakRes", "modelFlux", "cycleThresh"}
+
+    # MT-MFS full-plane residual update outside central 80px patch on a 128x128 grid
+    mt_im = tmp_path / "mt128"
+    nx = ny = 128
+    coords = _make_csys([nx, ny, 1, 1])
+    cs_rec = coords.torecord()
+    coords.done()
+    yy, xx = np.meshgrid(np.arange(ny), np.arange(nx))
+    r2 = (xx - 64) ** 2 + (yy - 64) ** 2
+    wing_psf = (0.8 * np.exp(-r2 / (2.0 * 2.5**2)) + 0.2 * np.exp(-r2 / (2.0 * 24.0**2))).astype(
+        np.float32
+    )
+    ia = image()
+    for term, factor in [(0, 1.0), (1, 0.0), (2, 0.05)]:
+        ia.fromshape(f"{mt_im}.psf.tt{term}", [nx, ny, 1, 1], csys=cs_rec, overwrite=True)
+        ia.putchunk((factor * wing_psf)[:, :, None, None])
+        if term == 0:
+            ia.setrestoringbeam(major="6.0arcsec", minor="6.0arcsec", pa="0deg")
+        ia.close()
+    for term, amp in [(0, 2.0), (1, -0.4)]:
+        ia.fromshape(f"{mt_im}.residual.tt{term}", [nx, ny, 1, 1], csys=cs_rec, overwrite=True)
+        ia.putchunk((amp * wing_psf)[:, :, None, None])
+        ia.close()
+
+    tasks.deconvolve(
+        imagename=str(mt_im),
+        deconvolver="mtmfs",
+        nterms=2,
+        scales=[0],
+        niter=10,
+        gain=0.5,
+        restoration=False,
+    )
+    ia.open(f"{mt_im}.residual.tt0")
+    after_far = float(np.asarray(ia.getchunk())[12, 64, 0, 0])
+    ia.close()
+    ia.done()
+    assert abs(after_far) < float(2.0 * wing_psf[12, 64]) * 0.5
