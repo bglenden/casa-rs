@@ -724,7 +724,7 @@ where
         enter: Option<EnterWorkspace>,
         default_stderr_logs: bool,
     ) -> FrontEndOutput {
-        let line = match TaskCommandLine::parse(bundle, args) {
+        let line = match TaskCommandLine::parse_for_action(bundle, args, true) {
             Ok(line) => line,
             Err(error) => return FrontEndOutput::refused(error),
         };

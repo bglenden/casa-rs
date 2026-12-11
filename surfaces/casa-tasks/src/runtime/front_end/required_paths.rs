@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Required path refusals that CASA reports before other task parameters.
 
+use std::ffi::OsString;
 use std::path::Path;
+
+use crate::runtime::{BaseSource, ResolutionPatch, cli};
 
 use casa_contracts::{
     DefaultSpec, ParameterValue, SurfaceContractBundle, TaskRunRequest, python_repr,
@@ -27,10 +30,79 @@ pub(super) fn tclean_visibility_refusal(
             _ => return None,
         },
     };
-    if crate::runtime::cli::checked_value(bundle, vis_binding, &value).is_err() {
+    if cli::checked_value(bundle, vis_binding, &value).is_err() {
         return None;
     }
-    let (paths, scalar) = match &value {
+    if request
+        .values
+        .keys()
+        .any(|name| !bindings.iter().any(|binding| binding.name == *name))
+    {
+        return None;
+    }
+    visibility_refusal(&value, Path::new(""))
+}
+
+/// Resolve explicit CLI paths relative to --workspace before entering it.
+/// An inherited visibility may come from Last or a profile, so only use the
+/// empty default when we know it applies.
+pub(super) fn tclean_overrides(
+    bundle: &SurfaceContractBundle,
+    args: &[OsString],
+    workspace: &Path,
+    source: &BaseSource,
+) -> Result<ResolutionPatch, String> {
+    let mut first_error = None;
+    let mut spelling = None;
+    let patch = cli::parse_cli_values(bundle, args, |binding, text| {
+        if binding.name == "vis" {
+            // Normalization strips leading ./, which changes CASA's error text.
+            let raw = if text.is_empty() {
+                ParameterValue::String(String::new())
+            } else {
+                cli::parse_cli_value(bundle, binding, text)?
+            };
+            let value = cli::checked_value(bundle, binding, &raw)?;
+            spelling = Some(raw);
+            return Ok(Some(value));
+        }
+        match cli::validated_cli_value(bundle, binding, text) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => {
+                first_error.get_or_insert(error);
+                Ok(None)
+            }
+        }
+    })?;
+    let vis = match patch.values.get("vis") {
+        Some(ParameterValue::Array(items))
+            if items.len() > 1 && !matches!(spelling, Some(ParameterValue::Array(_))) =>
+        {
+            None
+        }
+        Some(_) => spelling.as_ref(),
+        None if matches!(source, BaseSource::Defaults) || patch.unset.contains("vis") => bundle
+            .surface
+            .bindings()
+            .iter()
+            .find(|b| b.name == "vis")
+            .and_then(|b| match &b.default {
+                DefaultSpec::Literal { value } => Some(value),
+                _ => None,
+            }),
+        None => None,
+    };
+    if let Some(message) = vis
+        .and_then(|value| visibility_refusal(value, workspace))
+        .or(first_error)
+    {
+        return Err(message);
+    }
+    Ok(patch)
+}
+
+fn visibility_refusal(value: &ParameterValue, workspace: &Path) -> Option<String> {
+    let (paths, scalar) = match value {
         ParameterValue::String(path) => (vec![path.as_str()], true),
         ParameterValue::Array(items) => (
             items
@@ -55,11 +127,7 @@ pub(super) fn tclean_visibility_refusal(
         })
         || paths
             .iter()
-            .all(|path| !path.is_empty() && Path::new(path).exists())
-        || request
-            .values
-            .keys()
-            .any(|name| !bindings.iter().any(|binding| binding.name == *name))
+            .all(|path| !path.is_empty() && workspace.join(path).exists())
     {
         return None;
     }
@@ -76,7 +144,7 @@ pub(super) fn tclean_visibility_refusal(
              (at least one element of \"{displayed}\" does not exist)"
         ))
     } else {
-        let displayed = python_repr(&value);
+        let displayed = python_repr(value);
         Some(format!(
             "the vis parameter must be a path that exists ('{displayed}' does not exist)"
         ))

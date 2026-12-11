@@ -1124,3 +1124,52 @@ fn a_front_end_hosts_only_surfaces_its_contract_carries() {
     .unwrap();
     assert!(error.contains("split"), "{error}");
 }
+
+#[test]
+fn command_line_reports_missing_tclean_visibility_before_other_parameter_errors() {
+    let surfaces = ["tclean"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("invalid parameters must not reach tclean")
+    })
+    .unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir(workspace.path().join("input.ms")).unwrap();
+    let run = |flags: &[&str]| {
+        let mut argv = args(&["--workspace", workspace.path().to_str().unwrap()]);
+        argv.extend(args(flags));
+        let output = front_end.dispatch(&argv);
+        assert_eq!(output.code, EXIT_VALIDATION_FAILED, "{flags:?}");
+        output.stderr.join("\n")
+    };
+    for flags in [
+        &["--nterms", "abc"][..],
+        &["--nterms", "abc", "--vis="],
+        &["--vis", "", "--deconvolver", "unknown"],
+    ] {
+        assert_eq!(
+            run(flags),
+            r#"Error: all elements of the vis vector parameter must be a path that exists (at least one element of "['']" does not exist)"#
+        );
+    }
+    for flags in [
+        ["--nterms=abc", "--vis=./missing.ms"],
+        ["--vis=./missing.ms", "--nterms=abc"],
+    ] {
+        assert_eq!(
+            run(&flags),
+            r#"Error: all elements of the vis vector parameter must be a path that exists (at least one element of "['./missing.ms']" does not exist)"#
+        );
+    }
+    for flags in [
+        &["--vis=input.ms", "--nterms=abc"][..],
+        &["--last", "--nterms=abc"],
+    ] {
+        let error = run(flags);
+        assert!(error.contains("nterms"), "{error}");
+    }
+    assert_eq!(
+        run(&["--vis=['./input.ms', './missing.ms']", "--nterms=abc"]),
+        "Error: the vis parameter must be a path that exists ('['./input.ms', './missing.ms']' does not exist)"
+    );
+    assert!(run(&["--vis=missing.ms", "--unknown"]).contains("unknown"));
+}

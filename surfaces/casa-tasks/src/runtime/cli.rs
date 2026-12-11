@@ -52,6 +52,18 @@ pub fn parse_parameter_cli_overrides(
     bundle: &SurfaceContractBundle,
     args: &[OsString],
 ) -> Result<ResolutionPatch, String> {
+    parse_cli_values(bundle, args, |binding, text| {
+        validated_cli_value(bundle, binding, text).map(Some)
+    })
+}
+
+/// Scan declared spellings once. A run can defer a value error until it has
+/// seen the required paths, while syntax errors always stop the scan.
+pub(super) fn parse_cli_values(
+    bundle: &SurfaceContractBundle,
+    args: &[OsString],
+    mut parse: impl FnMut(&SurfaceParameterBinding, &str) -> Result<Option<ParameterValue>, String>,
+) -> Result<ResolutionPatch, String> {
     let mut patch = ResolutionPatch::default();
     let mut positional = bundle
         .surface
@@ -125,10 +137,12 @@ pub fn parse_parameter_cli_overrides(
                         .and_then(|value| value.to_str())
                         .ok_or_else(|| format!("{flag} requires a value"))?,
                 };
-                (
-                    validated_cli_value(bundle, binding, text)?,
-                    if inline.is_some() { 1 } else { 2 },
-                )
+                let consumed = if inline.is_some() { 1 } else { 2 };
+                let Some(value) = parse(binding, text)? else {
+                    index += consumed;
+                    continue;
+                };
+                (value, consumed)
             };
             // A list without a fixed size gathers what each occurrence
             // names, as `--archivefile a.exp --archivefile b.exp` names two
@@ -152,11 +166,10 @@ pub fn parse_parameter_cli_overrides(
         let Some((_, binding)) = positional.get(positional_index) else {
             return Err(format!("unexpected positional parameter {raw:?}"));
         };
-        patch.unset.remove(&binding.name);
-        patch.values.insert(
-            binding.name.clone(),
-            validated_cli_value(bundle, binding, raw)?,
-        );
+        if let Some(value) = parse(binding, raw)? {
+            patch.unset.remove(&binding.name);
+            patch.values.insert(binding.name.clone(), value);
+        }
         positional_index += 1;
         index += 1;
     }
@@ -223,7 +236,16 @@ fn ensure_parameter_binding<'a>(
 
 /// Parse, normalize and validate one command-line value through the
 /// binding's concept and refinements.
-fn validated_cli_value(
+pub(super) fn validated_cli_value(
+    bundle: &SurfaceContractBundle,
+    binding: &SurfaceParameterBinding,
+    text: &str,
+) -> Result<ParameterValue, String> {
+    let parsed = parse_cli_value(bundle, binding, text)?;
+    checked_value(bundle, binding, &parsed)
+}
+
+pub(super) fn parse_cli_value(
     bundle: &SurfaceContractBundle,
     binding: &SurfaceParameterBinding,
     text: &str,
@@ -260,7 +282,7 @@ fn validated_cli_value(
         } = &binding.default
         && !default.is_empty()
     {
-        return checked_value(bundle, binding, &ParameterValue::String(default.clone()));
+        return Ok(ParameterValue::String(default.clone()));
     }
     // FIELD spaces are a token that can match an empty NAME or CODE.
     let exact_field_text = one_selector
@@ -321,7 +343,7 @@ fn validated_cli_value(
         parse_parameter_text(text, &concept.value_domain)
             .map_err(|error| format!("parameter {:?}: {error}", binding.name))?
     };
-    checked_value(bundle, binding, &parsed)
+    Ok(parsed)
 }
 
 fn flagdata_channel_bins(
