@@ -79,7 +79,7 @@ pub(crate) fn probe_content(
 struct ShapeReader<'a, 'g> {
     grant: Option<&'g mut dyn FnMut(usize) -> bool>,
     // Only a single-row granted probe reads cells. Keep counts, never cells.
-    counts: Vec<(Expr, (usize, usize))>,
+    counts: Vec<(Expr, IndexStyle, (usize, usize))>,
     path: &'a Path,
     metadata: &'a RetainedTableReadMetadata,
     rows: &'a [usize],
@@ -106,7 +106,7 @@ fn may_have_mask(expr: &Expr) -> bool {
     }
 }
 
-/// A comparison with a constant does not require a materialized Bool
+/// A comparison with a scalar does not require a materialized Bool
 /// array. Compare in the original operand order with TaQL scalar semantics.
 struct Comparison {
     op: BinaryOp,
@@ -119,40 +119,45 @@ enum Threshold {
     Real(f64),
 }
 
-impl Threshold {
-    fn parse(expr: &Expr) -> Result<Self, StorageError> {
-        use crate::taql::ast::UnaryOp;
-        let (constant, negative) = match expr {
-            Expr::Unary {
-                op: UnaryOp::Negate,
-                operand,
-            } => (operand.as_ref(), true),
-            _ => (expr, false),
-        };
-        match constant {
-            Expr::Literal(Literal::Int(n)) => Ok(Self::Integer(if negative {
-                n.checked_neg().ok_or_else(unavailable)?
-            } else {
-                *n
-            })),
-            Expr::Literal(Literal::Float(n)) => Ok(Self::Real(if negative { -n } else { *n })),
-            _ => Err(unavailable()),
-        }
-    }
-}
-
 impl Comparison {
-    fn operand(expr: &Expr) -> Result<(&str, Option<Self>), StorageError> {
+    fn operand<'a>(
+        expr: &'a Expr,
+        reader: &ShapeReader<'_, '_>,
+        style: IndexStyle,
+    ) -> Result<(&'a str, Option<Self>), StorageError> {
         use BinaryOp::*;
+        let table = &reader.metadata.table_dat;
+        let array = |name: &str| {
+            table
+                .table_desc
+                .columns
+                .iter()
+                .any(|d| d.col_name == name && d.is_array)
+        };
         let (column, comparison) = match expr {
             Expr::ColumnRef(reference) => (reference, None),
             Expr::Binary { left, op, right } if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) => {
-                let (column, constant, reversed) = match (left.as_ref(), right.as_ref()) {
-                    (Expr::ColumnRef(c), v) => (c, v, false),
-                    (v, Expr::ColumnRef(c)) => (c, v, true),
+                let (column, scalar, reversed) = match (left.as_ref(), right.as_ref()) {
+                    (Expr::ColumnRef(c), v) if array(&c.column) => (c, v, false),
+                    (v, Expr::ColumnRef(c)) if array(&c.column) => (c, v, true),
                     _ => return Err(unavailable()),
                 };
-                let value = Threshold::parse(constant)?;
+                // Validate every scalar dependency before reading either operand.
+                // A second array cannot enter the scalar evaluator.
+                let value = scalar_rows(
+                    scalar,
+                    style,
+                    reader.path,
+                    table,
+                    reader.rows,
+                    |v| match v {
+                        ExprValue::Int(n) => Some(Threshold::Integer(n)),
+                        ExprValue::Float(n) => Some(Threshold::Real(n)),
+                        _ => None,
+                    },
+                )?
+                .pop()
+                .ok_or_else(unavailable)?;
                 (
                     column,
                     Some(Self {
@@ -373,7 +378,7 @@ impl ShapeReader<'_, '_> {
                 if matches!(function.as_str(), "flatten" | "arrayflatten")
                     && may_have_mask(&args[0])
                 {
-                    self.flatten_masked(&args[0], &mut shapes)?;
+                    self.flatten_masked(&args[0], &mut shapes, style)?;
                     return Ok(Array(shapes));
                 }
                 for dims in shapes.iter_mut().flatten() {
@@ -457,6 +462,7 @@ impl ShapeReader<'_, '_> {
         &mut self,
         mut expr: &Expr,
         shapes: &mut [Option<Vec<usize>>],
+        style: IndexStyle,
     ) -> Result<(), StorageError> {
         let mut inverted = false;
         while let Expr::FunctionCall { name, args } = expr {
@@ -486,7 +492,7 @@ impl ShapeReader<'_, '_> {
         if !name.eq_ignore_ascii_case("marray") || args.len() != 2 || may_have_mask(&args[0]) {
             return Err(unavailable());
         }
-        let (masked, total) = self.true_count(&args[1])?;
+        let (masked, total) = self.true_count(&args[1], style)?;
         shapes[0] = Some(vec![if inverted { masked } else { total - masked }]);
         Ok(())
     }
@@ -515,7 +521,7 @@ impl ShapeReader<'_, '_> {
             (Array(mut yes), Array(no)) => {
                 if yes != no {
                     // A scalar predicate only matters when the shapes differ.
-                    let predicate = self.fold_mask_reductions(&args[0])?;
+                    let predicate = self.fold_mask_reductions(&args[0], style)?;
                     let flags = scalar_rows(
                         &predicate,
                         style,
@@ -538,19 +544,30 @@ impl ShapeReader<'_, '_> {
     /// Resolve a mask or numeric comparison with one shape-checked cell.
     /// Only the admitted path can call this. A manager without a selected
     /// reader must never silently substitute a whole-table read here.
-    fn true_count(&mut self, expr: &Expr) -> Result<(usize, usize), StorageError> {
+    fn true_count(
+        &mut self,
+        expr: &Expr,
+        style: IndexStyle,
+    ) -> Result<(usize, usize), StorageError> {
         if let Expr::Unary {
             op: crate::taql::ast::UnaryOp::Not,
             operand,
         } = expr
         {
-            let (yes, total) = self.true_count(operand)?;
+            let (yes, total) = self.true_count(operand, style)?;
             return Ok((total - yes, total));
         }
-        let (logical, comparison) = Comparison::operand(expr)?;
-        if let Some((_, counts)) = self.counts.iter().find(|(key, _)| key == expr) {
+        if self.grant.is_none() || self.rows.len() != 1 {
+            return Err(unavailable());
+        }
+        if let Some((_, _, counts)) = self
+            .counts
+            .iter()
+            .find(|(key, index, _)| key == expr && *index == style)
+        {
             return Ok(*counts);
         }
+        let (logical, comparison) = Comparison::operand(expr, self, style)?;
         let table = &self.metadata.table_dat;
         let columns = &table.table_desc.columns;
         let desc = columns
@@ -601,7 +618,7 @@ impl ShapeReader<'_, '_> {
             }
         };
         let counts = (yes, cell.len());
-        self.counts.push((expr.clone(), counts));
+        self.counts.push((expr.clone(), style, counts));
         Ok(counts)
     }
 
@@ -680,6 +697,7 @@ impl ShapeReader<'_, '_> {
     fn fold_mask_reductions<'a>(
         &mut self,
         expr: &'a Expr,
+        style: IndexStyle,
     ) -> Result<std::borrow::Cow<'a, Expr>, StorageError> {
         use std::borrow::Cow;
         if self.grant.is_none()
@@ -706,7 +724,7 @@ impl ShapeReader<'_, '_> {
                     if !matches!(function.as_str(), "any" | "all" | "ntrue" | "nfalse") {
                         continue;
                     }
-                    let (yes, total) = self.true_count(&args[0])?;
+                    let (yes, total) = self.true_count(&args[0], style)?;
                     *node = Expr::Literal(match function.as_str() {
                         "any" => Literal::Bool(yes != 0),
                         "all" => Literal::Bool(yes == total),
@@ -769,7 +787,7 @@ impl ShapeReader<'_, '_> {
                 })
                 .collect();
         }
-        let axis = self.fold_mask_reductions(axis)?;
+        let axis = self.fold_mask_reductions(axis, style)?;
         integer_rows(&axis, style, self.path, &self.metadata.table_dat, self.rows)
     }
 

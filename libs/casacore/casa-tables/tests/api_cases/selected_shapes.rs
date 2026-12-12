@@ -95,8 +95,16 @@ fn ordinary_forward_cycle_reports_a_storage_error() {
 #[test]
 fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
     let dir = tempfile::tempdir().unwrap();
-    let mut source = arrays();
+    let mut source = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
+            ColumnSchema::scalar("CUT", PrimitiveType::Int32),
+        ])
+        .unwrap(),
+    );
     for (name, expr) in [
+        ("above_cut", "array(1.,2,ntrue(DATA > CUT))"),
+        ("below_cut", "flatten(marray(DATA, CUT + 1 > DATA))"),
         ("negative", "array(1.,2,ntrue(-1. >= DATA))"),
         ("nonzero", "array(1.,2,ntrue(DATA != 0))"),
         ("positive", "array(1.,2,ntrue(DATA > 0))"),
@@ -112,19 +120,19 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
             .unwrap();
         source.bind_taql_column(name, expr).unwrap();
     }
-    for values in [
-        vec![1., 2.],
-        vec![0., -1.],
-        vec![1., 0.],
-        vec![],
-        vec![f32::NAN, 0.],
+    for (cut, values) in [
+        (2, vec![1., 2.]),
+        (-1, vec![0., -1.]),
+        (0, vec![1., 0.]),
+        (1, vec![]),
+        (1, vec![f32::NAN, 0.]),
     ] {
         let cell = ArrayD::from_shape_vec(IxDyn(&[2, values.len() / 2]), values).unwrap();
         source
-            .add_row(RecordValue::new(vec![RecordField::new(
-                "DATA",
-                Value::Array(ArrayValue::Float32(cell)),
-            )]))
+            .add_row(RecordValue::new(vec![
+                RecordField::new("CUT", Value::Scalar(casa_core::ScalarValue::Int32(cut))),
+                RecordField::new("DATA", Value::Array(ArrayValue::Float32(cell))),
+            ]))
             .unwrap();
     }
     for kind in [
@@ -134,11 +142,23 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
         DataManagerKind::StManAipsIO,
     ] {
         let path = dir.path().join(format!("{kind:?}"));
+        let bindings = std::collections::HashMap::from([(
+            "DATA".to_owned(),
+            casa_tables::ColumnBinding {
+                data_manager: kind,
+                tile_shape: None,
+            },
+        )]);
         source
-            .save(TableOptions::new(&path).with_data_manager(kind))
+            .save_with_bindings(
+                TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan),
+                &bindings,
+            )
             .unwrap();
         let table = Table::open(TableOptions::new(path)).unwrap();
         for (name, answers) in [
+            ("above_cut", [false, true, true, false, false]),
+            ("below_cut", [false, true, true, false, true]),
             ("positive", [true, false, true, false, false]),
             ("negative", [false, true, false, false, false]),
             ("nonzero", [true, true, true, false, true]),

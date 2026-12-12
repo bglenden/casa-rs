@@ -145,6 +145,7 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
     ] {
         let path = root.join(format!("{manager:?}-{bitflags}"));
         let mut columns = vec![
+            ColumnSchema::scalar("CUT", PrimitiveType::Int32),
             ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
             ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
         ];
@@ -165,7 +166,7 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
             source
                 .bind_taql_column(
                     "SIGMA_SPECTRUM",
-                    "array(1.,2,ntrue(BITS > 0) + nfalse(BITS > 0))",
+                    "array(1.,2,ntrue(BITS > CUT) + nfalse(BITS > CUT))",
                 )
                 .unwrap();
             source.bind_bitflags_column("FLAG", "BITS", 4, 1).unwrap();
@@ -187,10 +188,10 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
                 ArrayValue::Bool(ArrayD::from_elem(IxDyn(&[2, n]), false))
             };
             source
-                .add_row(RecordValue::new(vec![RecordField::new(
-                    stored,
-                    Value::Array(flags),
-                )]))
+                .add_row(RecordValue::new(vec![
+                    RecordField::new(stored, Value::Array(flags)),
+                    RecordField::new("CUT", Value::Scalar(ScalarValue::Int32(i32::from(n == 8)))),
+                ]))
                 .unwrap();
         }
         let bindings = std::collections::HashMap::from([(
