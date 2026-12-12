@@ -38,6 +38,8 @@ pub use cursor::Msv4Cursor;
 pub(crate) use pointing::POINTING_FRAMES;
 pub use read::Msv4Observation;
 pub(super) use read::antenna_catalogue;
+#[cfg(unix)]
+pub use write::{AntennaGainCurve, SystemTemperatures};
 pub use write::{check_fields, kept_samples, unix_times};
 
 // A parsed group document and a serialized copy can be live together.
