@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Keep shared imaging masks compact until the receiver needs them.
 
-use super::{Serialize, TaskFailure, TaskReplyWith, TaskSuccess, Value, to_json};
+use super::{Serialize, TaskFailure, TaskReplyWith, TaskSuccess, Value};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -18,7 +18,7 @@ impl Report {
         match self {
             Self::Json(value) => Ok(value),
             #[cfg(feature = "imaging")]
-            Self::Imaging(result) => to_json(&result),
+            Self::Imaging(result) => super::to_json(&result),
         }
     }
 }

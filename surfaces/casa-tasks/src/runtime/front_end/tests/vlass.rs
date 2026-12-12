@@ -6,22 +6,9 @@ use crate::runtime::project_provider_invocation;
 
 #[test]
 fn frozen_vlass_profiles_reach_the_same_request_through_cli_and_provider() {
-    // JSON dispatch resolves relative paths from the process directory.
-    // Isolate it so neither the fixtures nor concurrent tests need changes.
-    const CHILD: &str = "CASARS_VLASS_PROFILE_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let workspace = tempfile::tempdir().unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .current_dir(workspace.path())
-            .args(["--exact", std::thread::current().name().unwrap()])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-        return;
-    }
-    let workspace = std::env::current_dir().unwrap();
+    // Resolve relative paths in the same isolated workspace for both transports.
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path();
     for label in ["single-field", "all-fields"] {
         let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
             "../../resources/test-profiles/vlass-{label}-awproject.toml"
@@ -48,13 +35,18 @@ fn frozen_vlass_profiles_reach_the_same_request_through_cli_and_provider() {
         )
         .unwrap();
         let cli = front_end.dispatch(&in_workspace(
-            &workspace,
+            workspace,
             &["--params", profile.to_str().unwrap(), "--no-save-last"],
         ));
         assert_eq!(cli.code, 0, "{label}: {cli:?}");
         let request = workspace.join("request.json");
         std::fs::write(&request, &calls.borrow()[0].2).unwrap();
-        let json = front_end.dispatch(&args(&["--json-run", request.to_str().unwrap()]));
+        let json = front_end.run_json(
+            &front_end.surfaces[0],
+            request.to_str().unwrap(),
+            false,
+            workspace.to_owned(),
+        );
         assert_eq!(json.code, 0, "{label}: {json:?}");
         let received = calls.into_inner();
         assert_eq!(received.len(), 2);
