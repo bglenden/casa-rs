@@ -7,6 +7,10 @@ mod fit;
 mod general;
 mod interval;
 mod joint;
+#[cfg(unix)]
+mod observation;
+#[cfg(unix)]
+pub use observation::solve_msv4;
 mod output;
 mod parallactic;
 mod parallactic_fit;
@@ -478,7 +482,15 @@ fn solve_with_control(
         .map_err(GainSolveError::Polarization)?;
     drop(fitting);
     let _publication = crate::timing::Phase::start("polarization_write");
-    let rows = output::write(ms, request, &context.rows, &solutions, bin_widths, control)?;
+    let rows = output::write(
+        ms,
+        ms.path(),
+        request,
+        &context.rows,
+        &solutions,
+        bin_widths,
+        control,
+    )?;
     Ok(PolarizationSolveOutcome {
         rows,
         source,
