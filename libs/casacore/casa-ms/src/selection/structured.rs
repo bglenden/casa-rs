@@ -11,7 +11,10 @@ pub(super) fn apply_structured_selection(
     work: SelectionWork<'_>,
 ) -> MsResult<Vec<usize>> {
     let setup_started_at = Instant::now();
-    if sel.field_ids.as_ref().is_some_and(Vec::is_empty) {
+    if sel.field_ids.as_ref().is_some_and(Vec::is_empty)
+        || sel.state_ranges.as_ref().is_some_and(Vec::is_empty)
+        || sel.data_desc_ranges.as_ref().is_some_and(Vec::is_empty)
+    {
         return Ok(Vec::new());
     }
     let field_ids: HashSet<i32> = sel.field_ids.iter().flatten().copied().collect();
@@ -22,10 +25,8 @@ pub(super) fn apply_structured_selection(
         .iter()
         .copied()
         .collect();
-    let data_desc_ids: HashSet<i32> = sel.data_desc_ids.iter().copied().collect();
     let antenna_ids: HashSet<i32> = sel.antenna_ids.iter().copied().collect();
     let baselines: HashSet<(i32, i32)> = sel.baselines.iter().copied().collect();
-    let state_ids: HashSet<i32> = sel.state_ids.iter().copied().collect();
     let uv_lambda_by_ddid = if sel
         .uv_ranges
         .iter()
@@ -50,7 +51,7 @@ pub(super) fn apply_structured_selection(
     let column_request = StructuredSelectionColumnRequest {
         field: !field_ids.is_empty(),
         data_desc: !spw_ddids.is_empty()
-            || !data_desc_ids.is_empty()
+            || sel.data_desc_ranges.is_some()
             || !uv_lambda_by_ddid.is_empty()
             || sel
                 .casa_uv
@@ -60,7 +61,7 @@ pub(super) fn apply_structured_selection(
         antenna2: needs_antennas,
         time: sel.time_range.is_some() || sel.casa_time.is_some(),
         scan: sel.casa_scan_ranges.is_some(),
-        state: !state_ids.is_empty(),
+        state: sel.state_ranges.is_some(),
         observation: sel.casa_observation_ranges.is_some(),
         array: sel.casa_array_ranges.is_some(),
         feed: sel.casa_feed.is_some(),
@@ -94,10 +95,8 @@ pub(super) fn apply_structured_selection(
                 &columns,
                 &field_ids,
                 &spw_ddids,
-                &data_desc_ids,
                 &antenna_ids,
                 &baselines,
-                &state_ids,
                 &uv_lambda_by_ddid,
             ) {
                 rows.push(row);
@@ -131,7 +130,7 @@ pub(super) fn apply_structured_selection(
             needs_antennas,
             column_request.time,
             column_request.scan,
-            !state_ids.is_empty(),
+            sel.state_ranges.is_some(),
             column_request.observation,
             column_request.array,
             column_request.feed,
@@ -149,10 +148,8 @@ pub(super) fn structured_row_matches(
     columns: &StructuredSelectionColumns,
     field_ids: &HashSet<i32>,
     spw_ddids: &HashSet<i32>,
-    data_desc_ids: &HashSet<i32>,
     antenna_ids: &HashSet<i32>,
     baselines: &HashSet<(i32, i32)>,
-    state_ids: &HashSet<i32>,
     uv_lambda_by_ddid: &BTreeMap<i32, f64>,
 ) -> bool {
     if columns
@@ -165,7 +162,7 @@ pub(super) fn structured_row_matches(
     if let Some(column) = columns.data_desc.as_ref() {
         let data_desc_id = column[slot];
         if (!spw_ddids.is_empty() && !spw_ddids.contains(&data_desc_id))
-            || (!data_desc_ids.is_empty() && !data_desc_ids.contains(&data_desc_id))
+            || !row_id_matches(data_desc_id, &sel.data_desc_ranges)
         {
             return false;
         }
@@ -228,7 +225,7 @@ pub(super) fn structured_row_matches(
         && columns
             .state
             .as_ref()
-            .is_none_or(|column| state_ids.contains(&column[slot]))
+            .is_none_or(|column| row_id_matches(column[slot], &sel.state_ranges))
         && columns
             .observation
             .as_ref()

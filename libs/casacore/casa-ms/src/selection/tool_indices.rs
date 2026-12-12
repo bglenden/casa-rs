@@ -217,7 +217,12 @@ impl MeasurementSet {
         rows.msselect = taql;
         let compiled =
             rows.compile_with_row_grammar(self, RowGrammar::Transform, Some(rows_per_block))?;
-        indices.state.clone_from(&compiled.state_ids);
+        indices.state = compiled
+            .state_ranges
+            .iter()
+            .flatten()
+            .flat_map(|&(first, last)| first..=last)
+            .collect();
         indices.observation.clear();
         if let Some(text) = nonempty(request.observation.as_deref()) {
             indices.observation = observation_indices(text, self.observation()?.row_count())?;

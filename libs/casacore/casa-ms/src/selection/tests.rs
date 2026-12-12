@@ -581,3 +581,59 @@ fn apply_field_and_spw_selection_returns_only_intersection() {
     let rows = apply_for_test(&MsSelection::new().field(&[0]).spw(&[1]), &ms);
     assert_eq!(rows, vec![1]);
 }
+
+#[test]
+fn numeric_row_filters_intersect_intent_and_polarization_ids() {
+    use crate::builder::MeasurementSetBuilder;
+    use casa_core::{RecordField, RecordValue, ScalarValue, Value};
+
+    let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+    let schema = ms.main_table().schema().unwrap().clone();
+    for id in [0, 1, 2, 4] {
+        let fields = schema
+            .columns()
+            .iter()
+            .map(|col| {
+                let name = col.name();
+                let value = match name {
+                    "DATA_DESC_ID" | "STATE_ID" | "OBSERVATION_ID" | "ARRAY_ID" | "SCAN_NUMBER" => {
+                        Value::Scalar(ScalarValue::Int32(id))
+                    }
+                    _ => default_value(name),
+                };
+                RecordField::new(name, value)
+            })
+            .collect();
+        ms.main_table_mut()
+            .add_row(RecordValue::new(fields))
+            .unwrap();
+    }
+    let request = MsSelection {
+        state: Some("1~2147483647".to_string()),
+        data_description: Some("0~2147483647".to_string()),
+        scan: Some("2147483647~0".to_string()),
+        observation: Some("0,2~2147483647".to_string()),
+        array: Some("0~2,4".to_string()),
+        ..MsSelection::default()
+    };
+    assert!(!request.to_taql().contains('~'));
+    let compiled = request.compile(&ms).unwrap();
+    assert_eq!(compiled.apply(&ms).unwrap(), [2, 3]);
+    // These lists are what the intent and correlation parsers resolve.
+    let filtered = compiled
+        .clone()
+        .state(&[0, 2, 4])
+        .data_description(&[0, 1, 2]);
+    assert_eq!(filtered.apply(&ms).unwrap(), [2]);
+    let taql = filtered.to_taql();
+    assert_eq!(
+        apply_for_test(
+            &MsSelection::new().taql(taql.strip_prefix("SELECT * WHERE ").unwrap()),
+            &ms
+        ),
+        [2]
+    );
+    let disjoint = compiled.state(&[0]);
+    assert!(disjoint.apply(&ms).unwrap().is_empty());
+    assert!(disjoint.to_taql().contains("FALSE"));
+}

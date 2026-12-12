@@ -357,26 +357,51 @@ pub(super) fn window_intervals(clauses: &[SpwRange]) -> Vec<(i32, i32)> {
 /// An unresolved request can only use the numeric window IDs as a proxy
 /// for DDIDs. Keep ranges compact even when no catalogue is available.
 pub(super) fn window_predicate(clauses: &[SpwRange]) -> String {
+    id_predicate(
+        "DATA_DESC_ID",
+        clauses
+            .iter()
+            .map(|clause| (*clause.windows.start(), *clause.windows.end())),
+    )
+}
+
+pub(super) fn id_predicate(
+    column: &str,
+    intervals: impl IntoIterator<Item = (i32, i32)>,
+) -> String {
     let mut singles = Vec::new();
     let mut terms = Vec::new();
-    for clause in clauses {
-        let (first, last) = (clause.windows.start(), clause.windows.end());
+    for (first, last) in intervals {
         if first == last {
             singles.push(first.to_string());
         } else {
-            terms.push(format!(
-                "(DATA_DESC_ID >= {first} AND DATA_DESC_ID <= {last})"
-            ));
+            terms.push(format!("({column} >= {first} AND {column} <= {last})"));
         }
     }
     if !singles.is_empty() {
-        terms.push(format!("DATA_DESC_ID IN [{}]", singles.join(",")));
+        terms.push(format!("{column} IN [{}]", singles.join(",")));
     }
-    if terms.len() == 1 {
-        terms.pop().unwrap()
-    } else {
-        format!("({})", terms.join(" OR "))
+    match terms.len() {
+        0 => "FALSE".to_string(),
+        1 => terms.pop().unwrap(),
+        _ => format!("({})", terms.join(" OR ")),
     }
+}
+
+/// A second criterion narrows an existing selection. An empty intersection
+/// is distinct from the absence of either selector.
+pub(super) fn restrict_ids(ranges: &mut Option<Vec<(i32, i32)>>, ids: &[i32]) {
+    let matching = ids
+        .iter()
+        .copied()
+        .filter(|&id| {
+            ranges
+                .as_ref()
+                .is_none_or(|items| ranges_contain(items, id))
+        })
+        .map(|id| (id, id))
+        .collect();
+    *ranges = Some(canonical_numeric_ranges(matching));
 }
 
 pub(super) fn first_invalid_id(first: i32, last: i32, count: usize) -> Option<i32> {
@@ -630,6 +655,15 @@ mod tests {
             [1, 2, 3]
         );
         assert!(parse_numeric_id_selector(" ", "legacy").unwrap().is_empty());
+    }
+
+    #[test]
+    fn secondary_criteria_intersect_explicit_ids() {
+        let mut ranges = Some(parse_numeric_id_ranges("1~2147483647", "state").unwrap());
+        restrict_ids(&mut ranges, &[2, 0, 1, 4]);
+        assert_eq!(ranges.as_deref(), Some([(1, 2), (4, 4)].as_slice()));
+        restrict_ids(&mut ranges, &[3]);
+        assert_eq!(id_predicate("STATE_ID", ranges.unwrap()), "FALSE");
     }
 
     #[test]

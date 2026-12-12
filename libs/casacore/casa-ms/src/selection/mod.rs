@@ -168,7 +168,7 @@ pub(crate) struct CompiledMsSelection {
     spw_ranges: Vec<syntax::SpwRange>,
     spw_channel_selections: BTreeMap<i32, ChannelSelection>,
     spw_data_desc_ids: Option<Vec<i32>>,
-    data_desc_ids: Vec<i32>,
+    data_desc_ranges: Option<Vec<(i32, i32)>>,
     antenna_ids: Vec<i32>,
     antenna_names: Vec<String>,
     baselines: Vec<(i32, i32)>,
@@ -176,7 +176,7 @@ pub(crate) struct CompiledMsSelection {
     time_range: Option<(f64, f64)>,
     casa_time: Option<TimeSelection>,
     casa_scan_ranges: Option<Vec<(i32, i32)>>,
-    state_ids: Vec<i32>,
+    state_ranges: Option<Vec<(i32, i32)>>,
     casa_observation_ranges: Option<Vec<(i32, i32)>>,
     casa_array_ranges: Option<Vec<(i32, i32)>>,
     casa_feed: Option<feed_expr::FeedSelection>,
@@ -538,15 +538,18 @@ impl MsSelection {
             ));
         }
         let mut compiled = CompiledMsSelection::new();
-        if let Some(value) = self.data_description.as_deref() {
-            compiled = compiled.data_description(
-                &crate::selection::syntax::parse_numeric_id_selector(value, "data-description")?,
-            );
-        }
-        if let Some(value) = self.state.as_deref() {
-            compiled = compiled.state(&crate::selection::syntax::parse_numeric_id_selector(
-                value, "state",
-            )?);
+        for (text, label, target) in [
+            (
+                self.data_description.as_deref(),
+                "data-description",
+                &mut compiled.data_desc_ranges,
+            ),
+            (self.state.as_deref(), "state", &mut compiled.state_ranges),
+        ] {
+            if let Some(text) = text {
+                let ranges = syntax::parse_numeric_id_ranges(text, label)?;
+                *target = (!ranges.is_empty()).then_some(ranges);
+            }
         }
         parser::selection_from_options(
             ms,
@@ -673,20 +676,21 @@ impl MsSelection {
         {
             clauses.push(syntax::window_predicate(&clauses_spw));
         }
-        if let Some(scan) = &self.scan {
-            clauses.push(format!("SCAN_NUMBER IN [{scan}]"));
-        }
-        if let Some(observation) = &self.observation {
-            clauses.push(format!("OBSERVATION_ID IN [{observation}]"));
-        }
-        if let Some(array) = &self.array {
-            clauses.push(format!("ARRAY_ID IN [{array}]"));
-        }
-        if let Some(data_description) = &self.data_description {
-            clauses.push(format!("DATA_DESC_ID IN [{data_description}]"));
-        }
-        if let Some(state) = &self.state {
-            clauses.push(format!("STATE_ID IN [{state}]"));
+        for (column, text) in [
+            ("SCAN_NUMBER", self.scan.as_deref()),
+            ("OBSERVATION_ID", self.observation.as_deref()),
+            ("ARRAY_ID", self.array.as_deref()),
+            ("DATA_DESC_ID", self.data_description.as_deref()),
+            ("STATE_ID", self.state.as_deref()),
+        ] {
+            let Some(text) = text else { continue };
+            if text.contains('~')
+                && let Ok(ranges) = syntax::parse_numeric_id_ranges(text, column)
+            {
+                clauses.push(syntax::id_predicate(column, ranges));
+            } else {
+                clauses.push(format!("{column} IN [{text}]"));
+            }
         }
         if let Some(antenna) = &self.antenna {
             let mut ids = Vec::new();
@@ -841,7 +845,7 @@ impl CompiledMsSelection {
 
     /// Select rows matching the given DATA_DESC_IDs directly.
     pub(crate) fn data_description(mut self, ids: &[i32]) -> Self {
-        self.data_desc_ids.extend_from_slice(ids);
+        syntax::restrict_ids(&mut self.data_desc_ranges, ids);
         self
     }
 
@@ -866,7 +870,7 @@ impl CompiledMsSelection {
 
     /// Select rows matching the given STATE_IDs.
     pub(crate) fn state(mut self, ids: &[i32]) -> Self {
-        self.state_ids.extend_from_slice(ids);
+        syntax::restrict_ids(&mut self.state_ranges, ids);
         self
     }
 
@@ -1007,11 +1011,8 @@ impl CompiledMsSelection {
             });
         }
 
-        if !self.data_desc_ids.is_empty() {
-            clauses.push(format!(
-                "DATA_DESC_ID IN [{}]",
-                int_list(&self.data_desc_ids)
-            ));
+        if let Some(ranges) = &self.data_desc_ranges {
+            clauses.push(syntax::id_predicate("DATA_DESC_ID", ranges.iter().copied()));
         }
 
         if !self.antenna_ids.is_empty() {
@@ -1032,8 +1033,8 @@ impl CompiledMsSelection {
             clauses.push(format!("TIME>={start} AND TIME<={end}"));
         }
 
-        if !self.state_ids.is_empty() {
-            clauses.push(format!("STATE_ID IN [{}]", int_list(&self.state_ids)));
+        if let Some(ranges) = &self.state_ranges {
+            clauses.push(syntax::id_predicate("STATE_ID", ranges.iter().copied()));
         }
 
         for expr in &self.uv_taql_exprs {
