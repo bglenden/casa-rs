@@ -5,6 +5,8 @@ pub mod edges;
 pub mod gain;
 mod map_geometry;
 pub mod position_switch;
+#[cfg(unix)]
+pub mod position_switch_observation;
 mod spectrum;
 pub(crate) mod tool;
 

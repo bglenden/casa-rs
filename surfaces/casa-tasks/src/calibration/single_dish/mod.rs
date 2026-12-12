@@ -29,10 +29,11 @@ pub(crate) fn sdcal(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailur
     let mode = task.required_text("calmode")?;
     let generates_table = matches!(mode.as_str(), "ps" | "tsys" | "otfraster" | "otf");
     let infile = task.input_path("infile")?;
-    if casa_ms::observation_io::is_msv4_store(&infile) {
+    let msv4 = casa_ms::observation_io::is_msv4_store(&infile);
+    if msv4 && (mode != "ps" || !cfg!(unix)) {
         return Err(crate::calibration::cli::refuse_msv4(
             "infile",
-            "sdcal requires an MSv2 MeasurementSet (#1055)",
+            "MSv4 sdcal supports unselected position-switch solves only. Use MSv2 for this mode (#2600)",
         ));
     }
     let outfile = task.file_text("outfile")?.unwrap_or_default();
@@ -53,9 +54,26 @@ pub(crate) fn sdcal(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailur
         tracing::warn!("Scan and Spw input must be empty in calmode='tsys'.");
         return TaskSuccess::new(CasaValue::None, &serde_json::Value::Null);
     }
-    let ms = MeasurementSet::open(&infile)
-        .map_err(|error| TaskFailure::execution(error.to_string()).at("infile"))?;
-    let selected = resolve_selection(&ms, &selection)?;
+    let input = if msv4 {
+        casa_singledish::SingleDishSession::validate_input(&infile)
+            .map_err(|error| TaskFailure::validation(error).at("infile"))?;
+        if selection.field.is_some()
+            || selection.spw.is_some()
+            || selection.scan.is_some()
+            || selection.intent.is_some()
+        {
+            return Err(crate::calibration::cli::refuse_msv4(
+                "infile",
+                "MSv4 sdcal position-switch solves require the full dataset (#2600)",
+            ));
+        }
+        None
+    } else {
+        let ms = MeasurementSet::open(&infile)
+            .map_err(|error| TaskFailure::execution(error.to_string()).at("infile"))?;
+        let selected = resolve_selection(&ms, &selection)?;
+        Some((ms, selected))
+    };
     if !outfile.is_empty() && Path::new(&outfile).exists() && !overwrite {
         return Err(TaskFailure::execution(format!(
             "overwrite is False and output file exists: {outfile}"
@@ -73,6 +91,7 @@ pub(crate) fn sdcal(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailur
             | "otf,apply"
             | "otf,tsys,apply"
     ) {
+        let (ms, selected) = input.expect("MSv2 application");
         return application::run(task, &mode, ms, selection, selected);
     }
     if outfile.is_empty() && generates_table {
@@ -99,16 +118,31 @@ pub(crate) fn sdcal(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailur
     } else {
         Vec::new()
     };
-    let count = match mode.as_str() {
-        "ps" => generate_position_switch(task, &ms, selected, output_path, output_mode)?,
-        "otfraster" | "otf" => generate_edges(task, &ms, selected, output_path, output_mode)?,
-        "tsys" => tsys(infile, PathBuf::from(&outfile), output_mode)?,
-        _ => {
-            return Err(TaskFailure::validation(format!(
-                "sdcal mode {mode:?} is pending in #1530"
-            ))
-            .at("calmode"));
+    let count = if let Some((ms, selected)) = input {
+        match mode.as_str() {
+            "ps" => generate_position_switch(task, &ms, selected, output_path, output_mode)?,
+            "otfraster" | "otf" => generate_edges(task, &ms, selected, output_path, output_mode)?,
+            "tsys" => tsys(infile, PathBuf::from(&outfile), output_mode)?,
+            _ => {
+                return Err(TaskFailure::validation(format!(
+                    "sdcal mode {mode:?} is pending in #1530"
+                ))
+                .at("calmode"));
+            }
         }
+    } else {
+        #[cfg(unix)]
+        {
+            check_fraction(task)?;
+            casa_calibration::sd_solver::position_switch_observation::generate(
+                &infile,
+                output_path,
+                output_mode,
+            )
+            .map_err(|reason| TaskFailure::execution(reason).at("infile"))?
+        }
+        #[cfg(not(unix))]
+        unreachable!()
     };
     TaskSuccess::new(
         CasaValue::None,

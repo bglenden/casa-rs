@@ -140,3 +140,25 @@ def test_sdcal_map_sky_references_match_casa(tmp_path, calibration_reference, ca
             assert table.getkeyword("VisCal") == str(reference["type"])
             np.testing.assert_allclose(table.getcol("WEIGHT"), reference["weights"],
                                        rtol=2e-6, atol=8e-7)
+
+
+def test_msv4_position_switch_sky_matches_casa(tmp_path, calibration_reference):
+    source = calibration_reference / "tp.aca.tp.sd.ms"
+    store = tmp_path / "tp.ps.zarr"
+    tasks.msconvert(vis=str(source), outputvis=str(store), outformat="msv4", withpointing=False)
+    output = tmp_path / "sky.cal"
+    tasks.sdcal(str(store), "ps", outfile=str(output))
+    with np.load(calibration_reference / "data-linear.npz") as reference:
+        assert_solution(output, "sky", reference)
+
+    native = tmp_path / "native.cal"
+    tasks.sdcal(str(source), "ps", outfile=str(native))
+    with opened(native) as expected, opened(output) as actual:
+        assert actual.getkeyword("MSName") == store.name
+        for column in ("WEIGHT", "OBSERVATION_ID"):
+            np.testing.assert_array_equal(actual.getcol(column), expected.getcol(column))
+
+    refused = tmp_path / "selected.cal"
+    with pytest.raises(tasks.TaskParameterError, match="full dataset"):
+        tasks.sdcal(str(store), "ps", scan="1", outfile=str(refused))
+    assert not refused.exists()

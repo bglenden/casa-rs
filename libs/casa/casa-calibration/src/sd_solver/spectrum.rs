@@ -169,7 +169,34 @@ pub(super) fn write(
     average: ReferenceTimestamp,
     solutions: impl IntoIterator<Item = (i32, SkySpectrum)>,
 ) -> Result<usize, String> {
-    let scans = ScanTiming::read(ms.main_table())?;
+    write_with_scans(
+        SkyInput {
+            ms,
+            path: ms.path().unwrap_or(Path::new("none")),
+            scans: ScanTiming::read(ms.main_table())?,
+        },
+        destination,
+        mode,
+        subtype,
+        average,
+        solutions,
+    )
+}
+
+pub(super) struct SkyInput<'a> {
+    pub ms: &'a MeasurementSet,
+    pub path: &'a Path,
+    pub scans: ScanTiming,
+}
+
+pub(super) fn write_with_scans(
+    SkyInput { ms, path, scans }: SkyInput<'_>,
+    destination: &Path,
+    mode: CalibrationOutputMode,
+    subtype: &str,
+    average: ReferenceTimestamp,
+    solutions: impl IntoIterator<Item = (i32, SkySpectrum)>,
+) -> Result<usize, String> {
     let spectral = ms.spectral_window().map_err(error_text)?;
     let output = crate::output::CalibrationOutput::prepare_single_dish_solve(destination, mode)
         .map_err(error_text)?;
@@ -180,9 +207,7 @@ pub(super) fn write(
             schema: new_calibration_table_schema(false),
             subtype,
             parameter_type: Some("Float"),
-            measurement_set_name: ms
-                .path()
-                .map_or_else(|| "none".into(), |path| path.display().to_string()),
+            measurement_set_name: path.display().to_string(),
             include_polarization_basis: true,
             time_extra_precision_column: None,
         },
