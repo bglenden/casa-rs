@@ -530,12 +530,16 @@ fn apply_antenna_selector(
             )));
         }
     }
-    let first = |name: &str| name.parse::<i32>().unwrap_or_else(|_| matches[name].1[0]);
     let mut antenna_ids = Vec::new();
-    let mut baselines = Vec::new();
     for part in terms {
         if let Some((left, right)) = part.split_once("&&") {
-            baselines.push((first(left.trim()), first(right.trim())));
+            let names = [left.trim(), right.trim()];
+            let ids = names.map(|name| name.parse::<i32>().ok());
+            let [a, b] = [0, 1].map(|i| match &ids[i] {
+                Some(id) => std::slice::from_ref(id),
+                None => matches[names[i]].1.as_slice(),
+            });
+            selection.add_baseline(a, b);
         } else if let Ok(id) = part.parse::<i32>() {
             antenna_ids.push(id);
         }
@@ -547,9 +551,6 @@ fn apply_antenna_selector(
     }
     if !antenna_ids.is_empty() {
         selection = selection.antenna(&dedup_i32(antenna_ids));
-    }
-    if !baselines.is_empty() {
-        selection = selection.baseline(&baselines);
     }
     Ok(selection)
 }

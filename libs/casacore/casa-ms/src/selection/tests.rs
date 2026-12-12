@@ -252,6 +252,7 @@ fn baseline_selection() {
     let taql = sel.to_taql();
     assert!(taql.contains("ANTENNA1==0 AND ANTENNA2==1"));
     assert!(taql.contains("ANTENNA1==2 AND ANTENNA2==3"));
+    assert!(taql.contains("ANTENNA1==3 AND ANTENNA2==2"));
 }
 
 #[test]
@@ -487,6 +488,21 @@ fn apply_antenna_name_selection() {
     assert_eq!(apply_for_test(&pair, &ms), [1, 2]);
     let all = MsSelection::new().antenna_name(&["VLA01", "VLA03", "VLA01"]);
     assert_eq!(apply_for_test(&all, &ms), [0, 1, 2]);
+
+    assert_eq!(
+        apply_for_test(&MsSelection::new().baseline(&[(2, 0)]), &ms),
+        [1]
+    );
+    ms.antenna_mut().unwrap().put_name(1, "VLA01").unwrap();
+    for selector in ["VLA01&&2", "VLA03&&VLA01"] {
+        let sel = MsSelection::new().antenna_name(&[selector]);
+        assert_eq!(apply_for_test(&sel, &ms), [1, 2]);
+        let taql = sel.compile(&ms).unwrap().to_taql();
+        assert!(taql.contains("ANTENNA1 IN [0,1]"));
+        assert!(taql.contains("ANTENNA2 IN [0,1]"));
+    }
+    let same = MsSelection::new().antenna_name(&["VLA01&&VLA01"]);
+    assert_eq!(apply_for_test(&same, &ms), [0]);
 }
 
 #[test]

@@ -47,6 +47,7 @@ pub(super) fn apply_structured_selection(
     let needs_antennas = exclude_autocorrelations
         || !antenna_ids.is_empty()
         || !baselines.is_empty()
+        || !sel.baseline_groups.is_empty()
         || sel.casa_baseline.is_some();
     let column_request = StructuredSelectionColumnRequest {
         field: !field_ids.is_empty(),
@@ -173,7 +174,14 @@ pub(super) fn structured_row_matches(
         if (!antenna_ids.is_empty()
             && !antenna_ids.contains(&pair.0)
             && !antenna_ids.contains(&pair.1))
-            || (!baselines.is_empty() && !baselines.contains(&pair))
+            || ((!baselines.is_empty() || !sel.baseline_groups.is_empty())
+                && !baselines.contains(&pair)
+                && !baselines.contains(&(pair.1, pair.0))
+                && !sel.baseline_groups.iter().any(|(left, right)| {
+                    let matches =
+                        |a, b| left.binary_search(&a).is_ok() && right.binary_search(&b).is_ok();
+                    matches(pair.0, pair.1) || matches(pair.1, pair.0)
+                }))
             || sel.casa_baseline.as_ref().is_some_and(|selection| {
                 // Existing and out-of-table IDs have distinct predicate
                 // slots. Offset signed IDs into out-of-table slots without

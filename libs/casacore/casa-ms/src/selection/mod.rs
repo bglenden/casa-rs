@@ -171,6 +171,8 @@ pub(crate) struct CompiledMsSelection {
     data_desc_ranges: Option<Vec<(i32, i32)>>,
     antenna_ids: Vec<i32>,
     baselines: Vec<(i32, i32)>,
+    // Keep repeated names as sorted sets instead of expanding their Cartesian product.
+    baseline_groups: Vec<(Vec<i32>, Vec<i32>)>,
     casa_baseline: Option<BaselineSelection>,
     time_range: Option<(f64, f64)>,
     casa_time: Option<TimeSelection>,
@@ -619,7 +621,7 @@ impl MsSelection {
         self
     }
 
-    /// Select rows matching specific antenna pairs.
+    /// Select rows matching specific antenna pairs in either order.
     pub fn baseline(mut self, pairs: &[(i32, i32)]) -> Self {
         let selector = pairs
             .iter()
@@ -700,11 +702,7 @@ impl MsSelection {
             let mut baselines = Vec::new();
             for token in antenna.split(',').map(str::trim) {
                 if let Some((left, right)) = token.split_once("&&") {
-                    baselines.push(format!(
-                        "(ANTENNA1=={} AND ANTENNA2=={})",
-                        left.trim(),
-                        right.trim()
-                    ));
+                    baselines.push(baseline_clause(left.trim(), right.trim()));
                 } else if token.parse::<i32>().is_ok() {
                     ids.push(token);
                 }
@@ -858,10 +856,12 @@ impl CompiledMsSelection {
         self
     }
 
-    /// Select rows matching specific antenna pairs (baselines).
-    pub(crate) fn baseline(mut self, pairs: &[(i32, i32)]) -> Self {
-        self.baselines.extend_from_slice(pairs);
-        self
+    fn add_baseline(&mut self, left: &[i32], right: &[i32]) {
+        if let ([a], [b]) = (left, right) {
+            self.baselines.push((*a, *b));
+        } else {
+            self.baseline_groups.push((left.to_vec(), right.to_vec()));
+        }
     }
 
     /// Select rows matching the given STATE_IDs.
@@ -1005,12 +1005,16 @@ impl CompiledMsSelection {
             clauses.push(format!("(ANTENNA1 IN [{ids}] OR ANTENNA2 IN [{ids}])"));
         }
 
-        if !self.baselines.is_empty() {
-            let pairs: Vec<String> = self
+        if !self.baselines.is_empty() || !self.baseline_groups.is_empty() {
+            let mut pairs: Vec<String> = self
                 .baselines
                 .iter()
-                .map(|(a1, a2)| format!("(ANTENNA1=={a1} AND ANTENNA2=={a2})"))
+                .map(|(a, b)| baseline_clause(&a.to_string(), &b.to_string()))
                 .collect();
+            for (left, right) in &self.baseline_groups {
+                let (a, b) = (int_list(left), int_list(right));
+                pairs.push(format!("((ANTENNA1 IN [{a}] AND ANTENNA2 IN [{b}]) OR (ANTENNA1 IN [{b}] AND ANTENNA2 IN [{a}]))"));
+            }
             clauses.push(format!("({})", pairs.join(" OR ")));
         }
 
@@ -1180,6 +1184,15 @@ impl SelectionWork<'_> {
 }
 
 pub use array_expr::ArraySelection;
+
+// MSAntennaParse::selectAntennaIds tests both orientations.
+fn baseline_clause(a: &str, b: &str) -> String {
+    if a == b {
+        format!("(ANTENNA1=={a} AND ANTENNA2=={b})")
+    } else {
+        format!("((ANTENNA1=={a} AND ANTENNA2=={b}) OR (ANTENNA1=={b} AND ANTENNA2=={a}))")
+    }
+}
 
 #[cfg(test)]
 mod tests;
