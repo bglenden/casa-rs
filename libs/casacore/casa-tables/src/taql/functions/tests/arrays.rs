@@ -10,21 +10,23 @@ fn make_2d_array_f(rows: usize, cols: usize, vals: Vec<f64>) -> ExprValue {
 }
 
 #[test]
-fn sums_full_reduction() {
-    let v = call("sums", vec![make_array(vec![1.0, 2.0, 3.0])]);
-    assert_eq!(v, ExprValue::Float(6.0));
-}
-
-#[test]
-fn means_full_reduction() {
-    let v = call("means", vec![make_array(vec![2.0, 4.0, 6.0])]);
-    assert_eq!(v, ExprValue::Float(4.0));
-}
-
-#[test]
-fn mins_full_reduction() {
-    let v = call("mins", vec![make_array(vec![3.0, 1.0, 4.0])]);
-    assert_eq!(v, ExprValue::Float(1.0));
+fn partial_reductions_require_axes_and_keep_a_singleton_result() {
+    for (op, expected) in [("sums", 6.), ("means", 2.), ("mins", 1.)] {
+        let input = make_array(vec![3., 1., 2.]);
+        assert!(call_err(op, std::slice::from_ref(&input)).is_err());
+        assert_eq!(
+            call(op, vec![input, ExprValue::Int(1)]),
+            make_array(vec![expected])
+        );
+    }
+    for (op, expected) in [("anys", true), ("alls", false)] {
+        let input = make_bool_array(vec![false, true]);
+        assert!(call_err(op, std::slice::from_ref(&input)).is_err());
+        assert_eq!(
+            call(op, vec![input, ExprValue::Int(1)]),
+            make_bool_array(vec![expected])
+        );
+    }
 }
 
 #[test]
@@ -112,23 +114,11 @@ fn maxs_axis1_2d() {
 }
 
 #[test]
-fn sums_axis_out_of_range() {
-    // 1D array: axis 2 (1-based) is out of range
-    let result = call_err("sums", &[make_array(vec![1.0, 2.0]), ExprValue::Int(2)]);
-    assert!(result.is_err());
+fn sums_ignores_axes_beyond_the_rank() {
+    let input = make_array(vec![1., 2.]);
+    assert_eq!(call("sums", vec![input.clone(), ExprValue::Int(2)]), input);
 }
 
-#[test]
-fn anys_full_reduction() {
-    let v = call("anys", vec![make_array(vec![0.0, 0.0, 1.0])]);
-    assert_eq!(v, ExprValue::Bool(true));
-}
-
-#[test]
-fn alls_full_reduction() {
-    let v = call("alls", vec![make_array(vec![1.0, 1.0, 0.0])]);
-    assert_eq!(v, ExprValue::Bool(false));
-}
 #[test]
 fn transpose_2d() {
     // [[1,2,3],[4,5,6]] → [[1,4],[2,5],[3,6]]
