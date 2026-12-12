@@ -266,10 +266,6 @@ fn t55_synthetic_clark_cube_worker_scaling() {
 }
 
 /// `weightings`: label and catalog `weighting` (Briggs at robust 0.5).
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 fn real_clark_worker_cases(
     workload: &str,
     expected_filename: &str,
@@ -280,36 +276,14 @@ fn real_clark_worker_cases(
     weightings: &[(&str, &str)],
 ) {
     let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
-    let measurement_set = required_path("CASA_RS_T55_REAL_MS")
-        .canonicalize()
-        .expect("existing real MeasurementSet");
-    assert!(measurement_set.is_dir());
-    assert_eq!(
-        measurement_set.file_name().unwrap(),
-        expected_filename,
-        "this gate is bounded to its named T55 workload"
-    );
-    let memory_bytes: u64 = std::env::var("CASA_RS_T55_NATIVE_MEMORY_BYTES")
-        .expect("CASA_RS_T55_NATIVE_MEMORY_BYTES is required")
-        .parse()
-        .expect("native memory ceiling must be an integer byte count");
-    assert!(memory_bytes > 0, "native memory ceiling must be positive");
-    let worker_counts = std::env::var("CASA_RS_T55_TIMING_WORKERS")
-        .map(|value| {
-            value
-                .split(',')
-                .map(|worker| worker.parse::<usize>().expect("positive worker count"))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_else(|_| vec![1, 2, 3]);
-    assert!(!worker_counts.is_empty() && worker_counts.iter().all(|workers| *workers > 0));
-    let repetitions = std::env::var("CASA_RS_T55_TIMING_REPETITIONS")
-        .map(|value| value.parse::<usize>().expect("positive repetition count"))
-        .unwrap_or(1);
-    assert!(repetitions > 0);
-    let root = required_path("CASA_RS_T55_ARTIFACT_ROOT");
-    fs::create_dir(&root).expect("artifact root must be fresh and its parent must exist");
-    let root = root.canonicalize().unwrap();
+
+    let WorkerRun {
+        measurement_set,
+        memory_bytes,
+        worker_counts,
+        repetitions,
+        root,
+    } = worker_run(expected_filename);
     fs::write(
         root.join("request.json"),
         serde_json::to_vec_pretty(&serde_json::json!({
@@ -352,32 +326,15 @@ fn real_clark_worker_cases(
                 let directory = root.join(format!("{label}-w{workers}"));
                 fs::create_dir(&directory).unwrap();
                 let image_name = directory.join("image");
-                let imaging = request(
+
+                let imaging = clark_request(
                     &measurement_set,
                     &image_name,
-                    json!({
-                        "deconvolver": "clark",
-                        "imsize": image_size,
-                        "cell": "8arcsec",
-                        "ddid": null,
-                        "weighting": weighting,
-                        "robust": 0.5,
-                        "spw": format!("0:{first_channel}~{}", first_channel + channels - 1),
-                        "channel_count": channels,
-                        "specmode": "cube",
-                        "outframe": "LSRK",
-                        "start": first_channel.to_string(),
-                        "width": "1",
-                        "niter": iterations,
-                        "cycleniter": 1,
-                        "nmajor": 3,
-                        "gain": 0.1,
-                        "threshold": "0Jy",
-                        "psfcutoff": f64::from(casa_imaging_products::DEFAULT_PSF_CUTOFF),
-                        "pblimit": -0.2,
-                        "write_pb": true,
-                        "perchanweightdensity": true,
-                    }),
+                    image_size,
+                    first_channel,
+                    channels,
+                    iterations,
+                    weighting,
                 );
                 eprintln!(
                     "T55 real cube start: {label} workers={workers} artifacts={}",
@@ -444,71 +401,8 @@ fn real_clark_worker_cases(
                     REAL_PRODUCTS.into_iter().map(str::to_owned).collect()
                 );
                 assert_eq!(output.products.members().len(), REAL_PRODUCTS.len());
-                let products = REAL_PRODUCTS
-                    .into_iter()
-                    .map(|suffix| {
-                        let product = PagedImage::<f32>::open(PathBuf::from(format!(
-                            "{}{suffix}",
-                            image_name.display()
-                        )))
-                        .unwrap();
-                        let shape = product.shape().to_vec();
-                        assert_eq!(
-                            shape,
-                            if suffix == ".sumwt" {
-                                vec![1, 1, 1, channels]
-                            } else {
-                                vec![image_size, image_size, 1, channels]
-                            },
-                            "{suffix} cube topology"
-                        );
-                        for channel in 0..channels {
-                            for x in [0, shape[0] - 1] {
-                                for y in [0, shape[1] - 1] {
-                                    let world = product
-                                        .coordinates()
-                                        .to_world(&[x as f64, y as f64, 0.0, channel as f64])
-                                        .expect("complete channel/corner WCS must be supported");
-                                    assert!(world.iter().all(|value| value.is_finite()));
-                                }
-                            }
-                        }
-                        let pixels = product.get_slice(&[0; 4], &shape).unwrap();
-                        assert!(
-                            pixels.iter().all(|value| value.is_finite()),
-                            "nonfinite {suffix}"
-                        );
-                        let masks = product
-                            .mask_names()
-                            .into_iter()
-                            .map(|name| {
-                                let mask = product
-                                    .get_named_mask(&name)
-                                    .expect("read every named mask");
-                                assert_eq!(mask.shape(), shape);
-                                (name, mask.iter().copied().collect())
-                            })
-                            .collect();
-                        let misc = product.misc_info();
-                        let expected_misc = RecordValue::new(
-                            [("casars_imager_role", suffix[1..].to_owned())]
-                                .into_iter()
-                                .map(|(name, value)| RecordField::new(name, string(&value)))
-                                .collect(),
-                        );
-                        assert_eq!(misc, expected_misc, "{suffix} publication metadata");
-                        ProductSnapshot {
-                            suffix,
-                            shape,
-                            pixels: pixels.iter().copied().collect(),
-                            masks,
-                            default_mask: product.default_mask_name(),
-                            coordinates: product.coordinates().to_record(),
-                            units: product.units().to_owned(),
-                            image_info: product.image_info().expect("complete beam/image metadata"),
-                        }
-                    })
-                    .collect::<Vec<_>>();
+
+                let products = read_products(&image_name, image_size, channels);
                 let science = output.scientific();
                 let normal = science.normal_state();
                 let windows = (0..normal.sum_weights().len())
@@ -530,7 +424,7 @@ fn real_clark_worker_cases(
                         .collect::<Vec<_>>(),
                     normal.sum_weights().to_vec(),
                     normal.published_sum_weights().to_vec(),
-                    output.minor_cycles.clone(),
+                    output.minor_cycles.len(),
                     output.major_cycle_count,
                     output.total_minor_iterations,
                     output.total_actual_minor_iterations,
@@ -539,7 +433,7 @@ fn real_clark_worker_cases(
                     None => baseline = Some((products, evidence)),
                     Some((baseline_products, baseline_evidence)) => {
                         // Numerical reductions may round differently.
-                        assert_eq!(baseline_evidence.5.len(), evidence.5.len());
+                        assert_eq!(baseline_evidence.5, evidence.5);
                         for (expected, actual) in baseline_products.iter().zip(&products) {
                             assert_eq!(expected.suffix, actual.suffix);
                             assert_eq!(expected.shape, actual.shape);
@@ -568,4 +462,156 @@ fn real_clark_worker_cases(
             }
         }
     }
+}
+
+struct WorkerRun {
+    measurement_set: PathBuf,
+    memory_bytes: u64,
+    worker_counts: Vec<usize>,
+    repetitions: usize,
+    root: PathBuf,
+}
+
+fn worker_run(expected_filename: &str) -> WorkerRun {
+    let measurement_set = required_path("CASA_RS_T55_REAL_MS")
+        .canonicalize()
+        .expect("existing real MeasurementSet");
+    assert!(measurement_set.is_dir());
+    assert_eq!(
+        measurement_set.file_name().unwrap(),
+        expected_filename,
+        "this gate is bounded to its named T55 workload"
+    );
+    let memory_bytes: u64 = std::env::var("CASA_RS_T55_NATIVE_MEMORY_BYTES")
+        .expect("CASA_RS_T55_NATIVE_MEMORY_BYTES is required")
+        .parse()
+        .expect("native memory ceiling must be an integer byte count");
+    assert!(memory_bytes > 0, "native memory ceiling must be positive");
+    let worker_counts = std::env::var("CASA_RS_T55_TIMING_WORKERS")
+        .map(|value| {
+            value
+                .split(',')
+                .map(|worker| worker.parse::<usize>().expect("positive worker count"))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|_| vec![1, 2, 3]);
+    assert!(!worker_counts.is_empty() && worker_counts.iter().all(|workers| *workers > 0));
+    let repetitions = std::env::var("CASA_RS_T55_TIMING_REPETITIONS")
+        .map(|value| value.parse::<usize>().expect("positive repetition count"))
+        .unwrap_or(1);
+    assert!(repetitions > 0);
+    let root = required_path("CASA_RS_T55_ARTIFACT_ROOT");
+    fs::create_dir(&root).expect("artifact root must be fresh and its parent must exist");
+    let root = root.canonicalize().unwrap();
+
+    WorkerRun {
+        measurement_set,
+        memory_bytes,
+        worker_counts,
+        repetitions,
+        root,
+    }
+}
+
+fn clark_request(
+    measurement_set: &Path,
+    image_name: &Path,
+    image_size: usize,
+    first_channel: usize,
+    channels: usize,
+    iterations: usize,
+    weighting: &str,
+) -> ImagingRequest {
+    request(
+        measurement_set,
+        image_name,
+        json!({
+            "deconvolver": "clark",
+            "imsize": image_size,
+            "cell": "8arcsec",
+            "ddid": null,
+            "weighting": weighting,
+            "robust": 0.5,
+            "spw": format!("0:{first_channel}~{}", first_channel + channels - 1),
+            "channel_count": channels,
+            "specmode": "cube",
+            "outframe": "LSRK",
+            "start": first_channel.to_string(),
+            "width": "1",
+            "niter": iterations,
+            "cycleniter": 1,
+            "nmajor": 3,
+            "gain": 0.1,
+            "threshold": "0Jy",
+            "psfcutoff": f64::from(casa_imaging_products::DEFAULT_PSF_CUTOFF),
+            "pblimit": -0.2,
+            "write_pb": true,
+            "perchanweightdensity": true,
+        }),
+    )
+}
+fn read_products(image_name: &Path, image_size: usize, channels: usize) -> Vec<ProductSnapshot> {
+    REAL_PRODUCTS
+        .into_iter()
+        .map(|suffix| {
+            let product =
+                PagedImage::<f32>::open(PathBuf::from(format!("{}{suffix}", image_name.display())))
+                    .unwrap();
+            let shape = product.shape().to_vec();
+            assert_eq!(
+                shape,
+                if suffix == ".sumwt" {
+                    vec![1, 1, 1, channels]
+                } else {
+                    vec![image_size, image_size, 1, channels]
+                },
+                "{suffix} cube topology"
+            );
+            for channel in 0..channels {
+                for x in [0, shape[0] - 1] {
+                    for y in [0, shape[1] - 1] {
+                        let world = product
+                            .coordinates()
+                            .to_world(&[x as f64, y as f64, 0.0, channel as f64])
+                            .expect("complete channel/corner WCS must be supported");
+                        assert!(world.iter().all(|value| value.is_finite()));
+                    }
+                }
+            }
+            let pixels = product.get_slice(&[0; 4], &shape).unwrap();
+            assert!(
+                pixels.iter().all(|value| value.is_finite()),
+                "nonfinite {suffix}"
+            );
+            let masks = product
+                .mask_names()
+                .into_iter()
+                .map(|name| {
+                    let mask = product
+                        .get_named_mask(&name)
+                        .expect("read every named mask");
+                    assert_eq!(mask.shape(), shape);
+                    (name, mask.iter().copied().collect())
+                })
+                .collect();
+            let misc = product.misc_info();
+            let expected_misc = RecordValue::new(
+                [("casars_imager_role", suffix[1..].to_owned())]
+                    .into_iter()
+                    .map(|(name, value)| RecordField::new(name, string(&value)))
+                    .collect(),
+            );
+            assert_eq!(misc, expected_misc, "{suffix} publication metadata");
+            ProductSnapshot {
+                suffix,
+                shape,
+                pixels: pixels.iter().copied().collect(),
+                masks,
+                default_mask: product.default_mask_name(),
+                coordinates: product.coordinates().to_record(),
+                units: product.units().to_owned(),
+                image_info: product.image_info().expect("complete beam/image metadata"),
+            }
+        })
+        .collect::<Vec<_>>()
 }

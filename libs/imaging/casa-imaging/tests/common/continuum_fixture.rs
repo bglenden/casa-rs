@@ -328,26 +328,24 @@ pub(super) fn measurement_set_fixture(
     output
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 pub(super) fn populate_fixture(
     measurement_set: &mut MeasurementSet,
     options: MeasurementSetFixtureOptions,
 ) {
+    populate_observatory(measurement_set, options);
+    let correlation_count = populate_fields_and_polarization(measurement_set, options);
+    populate_spectral_windows_and_feeds(measurement_set, options);
+    populate_visibilities(measurement_set, options, correlation_count);
+}
+
+fn populate_observatory(
+    measurement_set: &mut MeasurementSet,
+    options: MeasurementSetFixtureOptions,
+) {
     let MeasurementSetFixtureOptions {
-        polarized,
-        flag_cross_hand,
-        channel_count,
-        spectral_window_count,
         antenna_count,
-        main_row_count,
-        linear_correlations,
-        parallel_hand_weights,
-        telescope_name,
         dish_diameter_m,
-        field_count,
+        telescope_name,
         ..
     } = options;
     {
@@ -398,7 +396,18 @@ pub(super) fn populate_fixture(
             ))
             .expect("add OBSERVATION row");
     }
+}
 
+fn populate_fields_and_polarization(
+    measurement_set: &mut MeasurementSet,
+    options: MeasurementSetFixtureOptions,
+) -> usize {
+    let MeasurementSetFixtureOptions {
+        polarized,
+        linear_correlations,
+        field_count,
+        ..
+    } = options;
     let correlation_codes = if !polarized {
         vec![1]
     } else if linear_correlations {
@@ -463,6 +472,19 @@ pub(super) fn populate_fixture(
         ))
         .expect("add POLARIZATION row");
 
+    correlation_count
+}
+
+fn populate_spectral_windows_and_feeds(
+    measurement_set: &mut MeasurementSet,
+    options: MeasurementSetFixtureOptions,
+) {
+    let MeasurementSetFixtureOptions {
+        spectral_window_count,
+        channel_count,
+        antenna_count,
+        ..
+    } = options;
     for spw in 0..spectral_window_count {
         let first_frequency_hz = if options.native_evla_cf {
             3.0e9
@@ -544,7 +566,24 @@ pub(super) fn populate_fixture(
                 .unwrap();
         }
     }
+}
 
+fn populate_visibilities(
+    measurement_set: &mut MeasurementSet,
+    options: MeasurementSetFixtureOptions,
+    correlation_count: usize,
+) {
+    let MeasurementSetFixtureOptions {
+        polarized,
+        flag_cross_hand,
+        channel_count,
+        spectral_window_count,
+        antenna_count,
+        main_row_count,
+        parallel_hand_weights,
+        field_count,
+        ..
+    } = options;
     let visibilities = (0..correlation_count * channel_count)
         .map(|index| Complex32::new((index % 6 + 1) as f32, 0.0))
         .collect::<Vec<_>>();
