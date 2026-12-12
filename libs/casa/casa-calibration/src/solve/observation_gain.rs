@@ -58,7 +58,8 @@ pub(crate) fn supports_point_source_bins(
     stokes: [f32; 4],
 ) -> bool {
     let predicate = selection.msselect.as_deref();
-    matches!(interval, GainSolveInterval::Seconds(seconds) if seconds.is_finite() && seconds > 0.0)
+    (interval == GainSolveInterval::Infinite
+        || matches!(interval, GainSolveInterval::Seconds(seconds) if seconds.is_finite() && seconds > 0.0))
         && model_source == GainSolveModelSource::PointSource
         && stokes[0].is_finite()
         && stokes[0] > 0.0
@@ -81,6 +82,10 @@ pub(crate) fn solve(
     control: SolveControl<'_>,
 ) -> Result<Option<GainSolveReport>, GainSolveError> {
     let is_msv4 = is_msv4_store(path);
+    // Keep MSv2 scan solves on their existing iterator and grouping rules.
+    if !is_msv4 && request.solve_interval == crate::solve::GainSolveInterval::Infinite {
+        return Ok(None);
+    }
     let opening = crate::timing::Phase::start("gain_observation_open");
     let result = with_calibration_observation(path, admit_msv2, |input| {
         drop(opening);
@@ -229,7 +234,7 @@ struct ObservationBins<'a, Finish> {
     control: SolveControl<'a>,
     options: SolveGroupOptions,
     groups: BTreeMap<GroupKey, ScanAccumulator>,
-    width_s: f64,
+    width_s: Option<f64>,
     require_finite_weights: bool,
     autocorrelations_only: bool,
     selection: SelectedDataBuilder,
@@ -377,11 +382,14 @@ pub(crate) fn read_groups_filtered<Error: From<GainSolveError>>(
     control: SolveControl<'_>,
     finish: impl FnMut(SolveAccumulator) -> Result<(), Error>,
 ) -> Result<SelectedDataBuilder, Error> {
-    let GainSolveInterval::Seconds(width_s) = options.solve_interval else {
-        return Err(GainSolveError::UnsupportedSolveInterval {
-            solve_interval: options.solve_interval,
+    // The group key already separates scans, fields, observations and
+    // spectral windows. An infinite solution never subdivides that key.
+    let width_s = match options.solve_interval {
+        GainSolveInterval::Infinite => None,
+        GainSolveInterval::Seconds(seconds) => Some(seconds),
+        solve_interval => {
+            return Err(GainSolveError::UnsupportedSolveInterval { solve_interval }.into());
         }
-        .into());
     };
     let mut state = ObservationBins {
         control,
@@ -666,18 +674,18 @@ fn advance_group<'a, Error>(
     key: GroupKey,
     time: f64,
     (field, spw, obs): (i32, i32, i32),
-    width_s: f64,
+    width_s: Option<f64>,
     finish: &mut impl FnMut(SolveAccumulator) -> Result<(), Error>,
 ) -> Result<&'a mut SolveAccumulator, Error> {
     let group = groups.entry(key).or_insert_with(|| {
         let origin = time_bin_origin(time);
         ScanAccumulator {
             origin,
-            bin: time_bin(time, origin, width_s),
+            bin: width_s.map_or(0, |width| time_bin(time, origin, width)),
             interval: SolveAccumulator::new(field, spw, obs),
         }
     });
-    let bin = time_bin(time, group.origin, width_s);
+    let bin = width_s.map_or(0, |width| time_bin(time, group.origin, width));
     if bin != group.bin {
         group.bin = bin;
         let previous =
