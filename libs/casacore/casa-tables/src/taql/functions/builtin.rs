@@ -265,43 +265,15 @@ pub(super) fn call_builtin(
         }
 
         // ── Array inspection ───────────────────────────────────────
-        "shape" => {
+        "shape" | "ndim" | "nelements" | "count" => {
             check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Array(arr) => {
-                    let data = arr
-                        .shape
-                        .iter()
-                        .map(|&d| ExprValue::Int(d as i64))
-                        .collect();
-                    Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                        shape: vec![arr.shape.len()],
-                        data,
-                    }))
-                }
-                ExprValue::Null => Ok(ExprValue::Null),
-                // Scalar values have shape []
-                _ => Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                    shape: vec![0],
-                    data: vec![],
-                })),
+            if args[0].is_null() {
+                return Ok(ExprValue::Null);
             }
-        }
-        "ndim" => {
-            check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Array(arr) => Ok(ExprValue::Int(arr.shape.len() as i64)),
-                ExprValue::Null => Ok(ExprValue::Null),
-                _ => Ok(ExprValue::Int(0)), // scalars have 0 dimensions
-            }
-        }
-        "nelements" | "count" => {
-            check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Array(arr) => Ok(ExprValue::Int(arr.data.len() as i64)),
-                ExprValue::Null => Ok(ExprValue::Null),
-                _ => Ok(ExprValue::Int(1)), // scalar is 1 element
-            }
+            let shape = args[0]
+                .array_with_mask()
+                .map(|(array, _)| array.shape.as_slice());
+            Ok(array::inspect(lower, shape).map_err(TaqlError::Table)?)
         }
 
         // ── Boolean/null ───────────────────────────────────────────

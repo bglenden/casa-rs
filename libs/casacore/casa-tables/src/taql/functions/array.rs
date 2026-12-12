@@ -18,6 +18,24 @@ pub(crate) fn element_count(shape: &[usize]) -> Result<usize, String> {
         .ok_or_else(|| format!("array shape {shape:?} exceeds addressable size"))
 }
 
+/// TaQL inspects all axes, including masked elements. Scalars have no
+/// axes and one element, distinct from an empty array.
+pub(crate) fn inspect(name: &str, shape: Option<&[usize]>) -> Result<ExprValue, String> {
+    let axes = shape.unwrap_or_default();
+    Ok(match name {
+        "shape" => ExprValue::Array(ArrayValue {
+            shape: vec![axes.len()],
+            data: axes.iter().map(|&n| ExprValue::Int(n as i64)).collect(),
+        }),
+        "ndim" => ExprValue::Int(axes.len() as i64),
+        "nelements" | "count" => ExprValue::Int(match shape {
+            Some(dims) => element_count(dims)? as i64,
+            None => 1,
+        }),
+        _ => unreachable!("not an array inspection function"),
+    })
+}
+
 pub(super) fn construct(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
     if args.len() < 2 {
         return Err(TaqlError::ArgumentCount {

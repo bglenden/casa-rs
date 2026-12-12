@@ -187,3 +187,20 @@ fn unary_math_keeps_array_axes_masks_and_empty_cells() {
     let empty = make_2d_array_f(2, 0, vec![]);
     assert_eq!(call("exp", vec![empty.clone()]), empty);
 }
+
+#[test]
+fn masked_array_inspection_counts_all_axes_and_elements() {
+    for width in [0, 3] {
+        let data = make_2d_array_f(2, width, vec![1.; 2 * width]);
+        let masked = ExprValue::from_array_with_mask(
+            data.array_with_mask().unwrap().0.clone(),
+            Some(vec![true; 2 * width]),
+        );
+        for name in ["shape", "ndim", "nelements", "count"] {
+            assert_eq!(
+                call(name, vec![masked.clone()]),
+                call(name, vec![data.clone()])
+            );
+        }
+    }
+}

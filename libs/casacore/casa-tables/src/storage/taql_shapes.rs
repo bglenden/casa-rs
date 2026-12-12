@@ -167,6 +167,22 @@ impl ShapeReader<'_> {
                 self.constructed_shapes(&args[1..], style, Some(&input))
                     .map(Array)
             }
+            Expr::FunctionCall { name, args }
+                if args.len() == 2
+                    && matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "marray" | "replacemasked" | "replaceunmasked"
+                    ) =>
+            {
+                let Array(data) = self.infer(&args[0], style)? else {
+                    return Err(unavailable());
+                };
+                match self.infer(&args[1], style)? {
+                    Array(other) if data == other => Ok(Array(data)),
+                    Scalar if !name.eq_ignore_ascii_case("marray") => Ok(Array(data)),
+                    _ => Err(unavailable()),
+                }
+            }
             Expr::FunctionCall { name, args } if args.len() == 1 => {
                 let function = name.to_ascii_lowercase();
                 if matches!(
@@ -277,6 +293,35 @@ impl ShapeReader<'_> {
         }
     }
 
+    fn axis_values(&mut self, axis: &Expr, style: IndexStyle) -> Result<Vec<i64>, StorageError> {
+        if let Expr::FunctionCall { name, args } = axis
+            && args.len() == 1
+            && matches!(
+                name.to_ascii_lowercase().as_str(),
+                "ndim" | "nelements" | "count"
+            )
+            && !crate::taql::functions::has_udf(name)
+        {
+            let name = name.to_ascii_lowercase();
+            let ResultShape::Array(shapes) = self.infer(&args[0], style)? else {
+                return Err(unavailable());
+            };
+            return shapes
+                .into_iter()
+                .map(|dims| {
+                    let dims = dims.ok_or_else(unavailable)?;
+                    match crate::taql::functions::array::inspect(&name, Some(&dims))
+                        .map_err(StorageError::FormatMismatch)?
+                    {
+                        ExprValue::Int(value) => Ok(value),
+                        _ => Err(unavailable()),
+                    }
+                })
+                .collect();
+        }
+        integer_rows(axis, style, self.path, &self.metadata.table_dat, self.rows)
+    }
+
     fn constructed_shapes(
         &mut self,
         axes: &[Expr],
@@ -285,7 +330,9 @@ impl ShapeReader<'_> {
     ) -> Result<Shapes, StorageError> {
         let axes = match axes {
             [Expr::FunctionCall { name, args }]
-                if name.eq_ignore_ascii_case("shape") && args.len() == 1 =>
+                if name.eq_ignore_ascii_case("shape")
+                    && args.len() == 1
+                    && !crate::taql::functions::has_udf(name) =>
             {
                 let ResultShape::Array(shapes) = self.infer(&args[0], style)? else {
                     return Err(unavailable());
@@ -301,7 +348,7 @@ impl ShapeReader<'_> {
         for (index, axis) in axes.iter().enumerate() {
             let values = match axis {
                 Expr::Literal(Literal::Int(_)) => Vec::new(),
-                _ => integer_rows(axis, style, self.path, &self.metadata.table_dat, self.rows)?,
+                _ => self.axis_values(axis, style)?,
             };
             for (slot, shape) in shapes.iter_mut().enumerate() {
                 let original = match input {

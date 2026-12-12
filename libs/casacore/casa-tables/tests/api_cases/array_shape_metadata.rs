@@ -904,6 +904,14 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         ("variable_slice", "DATA[:,1:WIDTH * 2:rownr() + 1]"),
         ("cycle", "cycle + DATA"),
         ("scaled", "DATA * 2.0 + DATA"),
+        (
+            "masked_values",
+            "replacemasked(marray(DATA, DATA > 0.0), 0.0)",
+        ),
+        (
+            "rank_size",
+            "array(1.0, ndim(DATA), nelements(marray(DATA, DATA > 0.0)))",
+        ),
         ("sigma", "sqrt(abs(DATA))"),
         ("log_weights", "log10(DATA)"),
         ("chained", "transpose(scaled + alias) + transpose(scaled)"),
@@ -954,6 +962,8 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         "sliced",
         "variable_slice",
         "scaled",
+        "masked_values",
+        "rank_size",
         "sigma",
         "log_weights",
         "chained",
@@ -971,6 +981,7 @@ fn computed_array_shapes_need_no_numerical_tiles() {
     ] {
         let col = reopened.column_accessor(name).unwrap();
         let (full, empty) = match name {
+            "rank_size" => (vec![2, 8192], vec![2, 0]),
             "conditional" => (vec![2, 4096], vec![0, 2]),
             "resized" => (vec![3, 4096], vec![3, 0]),
             "variable_slice" => (vec![2, 2048], vec![2, 0]),
