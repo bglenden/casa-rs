@@ -451,7 +451,7 @@ def test_msv2_only_tasks_and_tools_refuse_msv4_cleanly(tmp_path):
     antab.write_text("GAIN\n")
 
     task_calls = [
-        ("blcal", "vis", lambda: tasks.blcal(vis=str(msv4), caltable=out)),
+        ("blcal", "vis", lambda: tasks.blcal(vis=str(msv4), caltable=out, parang=True)),
         ("calibrate_export_corrected_data", "vis", lambda: tasks.calibrate(mode="export_corrected_data", vis=str(msv4), outputvis=out)),
         ("fringefit", "vis", lambda: tasks.fringefit(vis=str(msv4), caltable=out)),
         ("pccor", "vis", lambda: tasks.pccor(vis=str(msv4), pccor_caltable=out)),

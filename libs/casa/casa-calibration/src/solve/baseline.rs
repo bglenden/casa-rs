@@ -227,6 +227,157 @@ pub(crate) fn solve(
     )
 }
 
+// CASA blcal uses M for a collapsed window and MF for per-channel
+// solutions. Reuse the same accumulator and caltable writer for both stores.
+#[cfg(unix)]
+pub(crate) fn solve_msv4(
+    path: &std::path::Path,
+    request: &GainSolveRequest,
+    channelized: bool,
+    mode: CalibrationOutputMode,
+    control: SolveControl<'_>,
+) -> Result<GainSolveReport, GainSolveError> {
+    use super::observation_gain::{admit_msv2, read_groups, unrepresented_layout};
+    use super::observation_selection::GainObservationSelection;
+    use super::writer::{GainTableSpectrum, write_gain_table};
+    use casa_observation::ObservationError;
+
+    super::validate_solve_interval(request.solve_interval)?;
+    if request.combine.fields
+        || request.combine.observations
+        || request.combine.spectral_windows
+        || !request.prior_calibration_tables.is_empty()
+        || request.parang
+        || !matches!(
+            request.solve_interval,
+            super::GainSolveInterval::Infinite | super::GainSolveInterval::Seconds(_)
+        )
+    {
+        return Err(ObservationError::Unsupported {
+            what: "MSv4 blcal requires seconds or inf with no priors, parang or combined fields, observations or windows (#2599)",
+        }.into());
+    }
+    casa_ms::observation_io::with_calibration_observation(path, admit_msv2, |input| {
+        control.check()?;
+        let selection = GainObservationSelection::resolve_msv4_field_scan_spw(
+            &input,
+            &request.selection,
+            "MSv4 blcal supports field, scan and whole-window spw selection (#2599)",
+        )?;
+        let catalogue = input.observation.catalogue();
+        let budget = input
+            .available_bytes
+            .saturating_sub(selection.retained_bytes());
+        if let Some(what) = unrepresented_layout(catalogue, input.partitions, budget, &selection)? {
+            return Err(ObservationError::Unsupported { what }.into());
+        }
+        let mut scan = None;
+        for (part, stored) in catalogue.partitions.iter().zip(input.partitions) {
+            if !selection.holds_partition(part, stored) {
+                continue;
+            }
+            if part.data_group("model").is_some() {
+                return Err(ObservationError::Unsupported {
+                    what: "MSv4 blcal with an explicit model group requires MSv2 (#2599)",
+                }
+                .into());
+            }
+            // The observation reader closes groups at scan boundaries.
+            // CASA's default combine='scan' is equivalent only for one scan.
+            if request.combine.scans {
+                for &id in stored.scans.unwrap_or_default() {
+                    if selection.holds_scan(Some(id))
+                        && scan.replace(id).is_some_and(|old| old != id)
+                    {
+                        return Err(ObservationError::Unsupported {
+                            what: "MSv4 blcal across multiple scans requires combine='' (#2599)",
+                        }
+                        .into());
+                    }
+                }
+            }
+        }
+        let antennas = super::grouping::all_antenna_ids(input.subtables)?;
+        let mut solved = SolvedGains {
+            rows: Vec::new(),
+            refant_id: -1,
+            attempted_spw_ids: BTreeSet::new(),
+            channel_selections: BTreeMap::new(),
+            selected_data: SelectedData::default(),
+            solve_stats: Default::default(),
+        };
+        let options = SolveGroupOptions {
+            input_rows: SolveInputRows::Baselines,
+            gain_type: GainType::G,
+            model_source: request.model_source,
+            point_stokes: request.smodel,
+            rotate_model: false,
+            solve_interval: request.solve_interval,
+            combine: request.combine,
+            preaverage_max_span: None,
+            correlation_dependent_flags: false,
+            robust_seed: false,
+            legacy_g_receptors: false,
+            channelized,
+            polynomial_bandpass: false,
+        };
+        let selected = read_groups(
+            &input,
+            budget,
+            options,
+            false,
+            &selection,
+            control,
+            |group| -> Result<(), GainSolveError> {
+                control.check()?;
+                if group.attempted {
+                    solved.attempted_spw_ids.insert(group.spw_id);
+                    solved.rows.extend(solve_group(
+                        &group,
+                        &antennas,
+                        request.solve_mode,
+                        control,
+                    )?);
+                }
+                Ok(())
+            },
+        )?;
+        if selected.is_empty() {
+            return Err(GainSolveError::EmptySelection);
+        }
+        solved.selected_data = selected.finish(input.subtables)?;
+        if request.normalize_average_amplitude {
+            normalize(
+                &mut solved.rows,
+                channelized,
+                request.normalization_type,
+                control,
+            )?;
+        }
+        let widths = BTreeMap::new();
+        let (subtype, spectrum) = if channelized {
+            (
+                "Mf Mueller",
+                GainTableSpectrum::Channelized(GainChannelGrid {
+                    bin_widths: &widths,
+                    selected_rows: &[],
+                }),
+            )
+        } else {
+            ("M Mueller", GainTableSpectrum::Collapsed)
+        };
+        write_gain_table(
+            input.subtables,
+            path.display().to_string(),
+            request,
+            &solved,
+            (mode, control),
+            subtype,
+            spectrum,
+        )
+    })?
+}
+
 fn legacy_binned_windows(
     ms: &MeasurementSet,
     rows: &[SelectedSolveRow],

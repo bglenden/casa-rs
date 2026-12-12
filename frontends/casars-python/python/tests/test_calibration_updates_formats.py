@@ -450,7 +450,7 @@ def test_msv4_calibration_typed_refusals(tmp_path, monkeypatch):
             "MSv2",
         ),
         (lambda: tasks.polcal(vis="ms_trial.ps.zarr", caltable="pol.cal"), "MSv2"),
-        (lambda: tasks.blcal(vis="ms_trial.ps.zarr", caltable="bl.cal"), "MSv2"),
+        (lambda: tasks.blcal(vis="ms_trial.ps.zarr", caltable="bl.cal", parang=True), "MSv4"),
         (lambda: tasks.fringefit(vis="ms_trial.ps.zarr", caltable="ff.cal"), "MSv2"),
         (
             lambda: tasks.getjyperkalma(vis="ms_trial.ps.zarr", caltable="jy.cal", endpoint="asdm"),
@@ -468,3 +468,34 @@ def test_msv4_calibration_typed_refusals(tmp_path, monkeypatch):
             call()
 
     assert snapshot_tree("ms_trial.ps.zarr") == before
+
+
+@pytest.mark.parametrize("freqdep,solint", [(False, "inf"), (True, "60s")])
+def test_blcal_paired_stores(tmp_path, monkeypatch, freqdep, solint):
+    tables = []
+    for store in ("ms_trial.ms", "ms_trial.ps.zarr"):
+        prepare_store(tmp_path, monkeypatch, store)
+        output = store + ".blcal"
+        tasks.blcal(vis=store, caltable=output, freqdep=freqdep, solint=solint)
+        table = tools.table()
+        assert table.open(output)
+        try:
+            assert table.nrows() > 0
+            cols = {name: table.getcol(name) for name in (
+                "TIME", "ANTENNA1", "ANTENNA2", "FIELD_ID", "SPECTRAL_WINDOW_ID",
+                "SCAN_NUMBER", "FLAG", "CPARAM", "PARAMERR", "SNR")}
+            assert not any(table.iscelldefined("WEIGHT", r) for r in range(table.nrows()))
+        finally:
+            table.close()
+        assert table.open(output + "/SPECTRAL_WINDOW")
+        try:
+            cols["CHAN_FREQ"] = table.getcell("CHAN_FREQ", 0)
+        finally:
+            table.close()
+        tables.append(cols)
+    assert not tables[0]["FLAG"].all()
+    for key, expected in tables[0].items():
+        if key in ("CPARAM", "WEIGHT", "SNR"):
+            np.testing.assert_allclose(tables[1][key], expected, rtol=1e-5, atol=1e-6, err_msg=key)
+        else:
+            np.testing.assert_array_equal(tables[1][key], expected, err_msg=key)
