@@ -20,7 +20,8 @@ pub struct SpwSelector {
 }
 
 /// Parsed CASA channel selector such as `4~9;12~14` or `0~10^2`.
-/// A textual `^0` selects the default stride of one. Positive strides
+/// The last integer stride applies. Nonpositive strides default to one.
+/// Positive strides
 /// retain their full integer precision, even when wider than the span.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChannelSelection {
@@ -39,6 +40,17 @@ pub struct ChannelSelectionSegment {
     pub stride: usize,
 }
 
+impl ChannelSelectionSegment {
+    // Called only for previously expanded segments, whose endpoints and
+    // stride have already been validated.
+    fn contains_index(&self, index: usize) -> bool {
+        let start = self.start as usize;
+        let end = self.end as usize;
+        (start.min(end)..=start.max(end)).contains(&index)
+            && start.abs_diff(index).is_multiple_of(self.stride)
+    }
+}
+
 impl ChannelSelection {
     /// Expand the selection into concrete channel indices for a spectral window
     /// with `total_channels` channels.
@@ -54,7 +66,7 @@ impl ChannelSelection {
 
     fn expand_indices(&self, total_channels: usize, retain_overlaps: bool) -> MsResult<Vec<usize>> {
         let mut indices = Vec::<usize>::new();
-        for segment in &self.segments {
+        for (prior, segment) in self.segments.iter().enumerate() {
             if segment.stride == 0 {
                 return Err(MsError::VersionError(
                     "channel selector stride must be positive".to_string(),
@@ -71,7 +83,6 @@ impl ChannelSelection {
             // nor the step past the final channel can overflow an i32.
             let start = segment.start as usize;
             let end = segment.end as usize;
-            let prior = indices.len();
             for offset in (0..=start.abs_diff(end)).step_by(segment.stride) {
                 let index = if start <= end {
                     start + offset
@@ -85,7 +96,11 @@ impl ChannelSelection {
                     )));
                 }
                 // A positive stride never repeats within this segment.
-                if retain_overlaps || !indices[..prior].contains(&index) {
+                if retain_overlaps
+                    || !self.segments[..prior]
+                        .iter()
+                        .any(|s| s.contains_index(index))
+                {
                     indices.push(index);
                 }
             }
@@ -279,18 +294,23 @@ fn parse_channel_selection(value: &str) -> MsResult<ChannelSelection> {
         if segment.is_empty() {
             continue;
         }
-        let (base, stride) = match segment.split_once('^') {
-            Some((base, stride_text)) => {
-                let stride = stride_text.trim().parse::<usize>().map_err(|_| {
-                    MsError::VersionError(format!(
-                        "channel selector segment {segment:?} has an invalid stride"
-                    ))
-                })?;
-                // MSSpwGram uses a zero step for the default channel stride.
-                (base.trim(), stride.max(1))
-            }
-            None => (segment, 1usize),
-        };
+        // MSSpwGram IndexRange replaces the step on each CARET. Validate
+        // every token even if a later one replaces it.
+        let mut parts = segment.split('^');
+        let base = parts.next().unwrap().trim();
+        let mut stride = 1;
+        for part in parts {
+            let step = part.trim();
+            stride = match step.parse::<usize>() {
+                Ok(n) if base.contains('~') => n.max(1),
+                Err(_) if base.contains('~') && step.parse::<isize>().is_ok_and(|n| n <= 0) => 1,
+                _ => {
+                    return Err(MsError::VersionError(format!(
+                        "channel selector segment {segment:?} requires a range and integer stride"
+                    )));
+                }
+            };
+        }
         let (start, end) = match base.split_once('~') {
             Some((start, end)) => {
                 let start = start.trim().parse::<i32>().map_err(|_| {
@@ -534,6 +554,26 @@ mod tests {
             parsed[1].channels.as_ref().unwrap().indices(20).unwrap(),
             vec![0, 2, 4, 6, 8, 10]
         );
+    }
+
+    #[test]
+    fn channel_range_uses_last_stride_and_defaults_negative_steps() {
+        for (text, expected) in [
+            ("0:0~7^2^3", vec![0, 3, 6]),
+            ("0:0~7^-2", (0..8).collect()),
+            ("0:0~7^2^0", (0..8).collect()),
+            ("0:0~7^2;1~7^2;0~7^3", vec![0, 2, 4, 6, 1, 3, 5, 7]),
+            ("0:7~0^3;0~7", vec![7, 4, 1, 0, 2, 3, 5, 6]),
+        ] {
+            let parsed = parse_spw_selector(text).unwrap();
+            assert_eq!(
+                parsed[0].channels.as_ref().unwrap().indices(8).unwrap(),
+                expected
+            );
+        }
+        for text in ["0:2^2", "0:0~7^", "0:0~7^bad^2", "0:0~7^-+2"] {
+            assert!(parse_spw_selector(text).is_err(), "{text}");
+        }
     }
 
     #[test]
