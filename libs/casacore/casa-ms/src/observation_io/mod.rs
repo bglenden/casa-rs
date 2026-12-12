@@ -66,9 +66,9 @@ pub use msv2::{
     visit_msv2_main_rows, visit_msv2_scan_samples,
 };
 #[cfg(all(unix, feature = "msv4"))]
-pub use msv4::copy_held_msv4;
-#[cfg(all(unix, feature = "msv4"))]
 pub use msv4::update::remove_data_group as remove_msv4_data_group;
+#[cfg(all(unix, feature = "msv4"))]
+pub use msv4::{AntennaGainCurve, SystemTemperatures, copy_held_msv4};
 #[cfg(feature = "msv4")]
 pub use msv4::{
     Msv4CatalogueSource, Msv4Codec, Msv4Cursor, Msv4Observation, Msv4ProcessingSetWriter,

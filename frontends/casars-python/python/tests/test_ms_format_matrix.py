@@ -447,15 +447,12 @@ def _unsupported_imager_ft(store):
 def test_msv2_only_tasks_and_tools_refuse_msv4_cleanly(tmp_path):
     _, msv4 = _paired_paths(tmp_path)
     out = str(tmp_path / "out.tbl")
-    antab = tmp_path / "antab.txt"
-    antab.write_text("GAIN\n")
 
     task_calls = [
         ("blcal", "vis", lambda: tasks.blcal(vis=str(msv4), caltable=out, parang=True)),
         ("calibrate_export_corrected_data", "vis", lambda: tasks.calibrate(mode="export_corrected_data", vis=str(msv4), outputvis=out)),
         ("fringefit", "vis", lambda: tasks.fringefit(vis=str(msv4), caltable=out)),
         ("pccor", "vis", lambda: tasks.pccor(vis=str(msv4), pccor_caltable=out)),
-        ("appendantab", "vis", lambda: tasks.appendantab(vis=str(msv4), outvis=out, antab=str(antab))),
         ("getjyperkalma", "vis", lambda: tasks.getjyperkalma(vis=str(msv4), caltable=out)),
         ("wvrgcal", "vis", lambda: tasks.wvrgcal(vis=str(msv4), caltable=out)),
         ("polcal", "vis", lambda: tasks.polcal(vis=str(msv4), caltable=out)),
@@ -467,7 +464,7 @@ def test_msv2_only_tasks_and_tools_refuse_msv4_cleanly(tmp_path):
         ("sdatmcor", "infile", lambda: tasks.sdatmcor(infile=str(msv4), outfile=out)),
     ]
     for name, expected_param, call in task_calls:
-        if name in {"pccor", "appendantab", "sdfit"}:
+        if name in {"pccor", "sdfit"}:
             with pytest.raises(AssertionError) as failure:
                 call()
             assert f"parameter '{expected_param}'" in str(failure.value), name

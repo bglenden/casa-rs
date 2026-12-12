@@ -3,6 +3,8 @@
 
 mod compute;
 mod copy;
+#[cfg(unix)]
+mod observation;
 mod parse;
 mod table;
 
@@ -70,6 +72,12 @@ pub fn run_appendantab(
         return Ok(summary);
     }
     if output.symlink_metadata().is_ok() {
+        #[cfg(unix)]
+        if casa_ms::observation_io::is_msv4_store(input) {
+            casa_ms::observation_io::Msv4Observation::open_with(input, &Default::default())
+                .map_err(|e| AppendantabError::Message(message(e)))?;
+            return Ok(summary);
+        }
         // CASA reads the source metadata before declining an existing output.
         let source = MeasurementSet::open(input)
             .map_err(|error| AppendantabError::Message(message(error)))?;
@@ -94,12 +102,8 @@ pub fn run_appendantab(
     let copied = staging.path().join("product.ms");
 
     let preparation = crate::timing::Phase::start("appendantab_read");
-    #[cfg(unix)]
-    let ms = MeasurementSet::open_retained_read(&input);
-    #[cfg(not(unix))]
-    let ms = MeasurementSet::open(&input);
-    let ms = ms.map_err(|error| AppendantabError::Message(message(error)))?;
-    let metadata = Metadata::new(&ms).map_err(AppendantabError::Message)?;
+    let source = Source::open(&input)?;
+    let metadata = source.metadata().map_err(AppendantabError::Message)?;
     let text =
         fs::read_to_string(antab).map_err(|error| AppendantabError::Message(message(error)))?;
     let text = Antab::read(&text).map_err(AppendantabError::Message)?;
@@ -110,21 +114,28 @@ pub fn run_appendantab(
     })?;
     drop(preparation);
 
-    let copy = crate::timing::Phase::start("appendantab_copy_ms");
-    let subtables = copy::stage(&ms, &input, &copied, append_gain || append_tsys)
-        .map_err(AppendantabError::Message)?;
-    drop(ms);
-    drop(copy);
-
     let publication = crate::timing::Phase::start("appendantab_write");
-    table::write(
-        &copied,
-        &subtables,
-        &metadata,
-        append_gain.then_some(gains.as_slice()),
-        append_tsys.then_some(temps.as_slice()),
-        overwrite,
-    )
+    let gains_to_write = append_gain.then_some(gains.as_slice());
+    let temps_to_write = append_tsys.then_some(temps.as_slice());
+    match source {
+        Source::Table(ms) => {
+            let subtables = copy::stage(&ms, &input, &copied, append_gain || append_tsys)
+                .map_err(AppendantabError::Message)?;
+            drop(ms);
+            table::write(
+                &copied,
+                &subtables,
+                &metadata,
+                gains_to_write,
+                temps_to_write,
+                overwrite,
+            )
+        }
+        #[cfg(unix)]
+        Source::Observation(ms) => {
+            observation::write(&ms, &copied, &metadata, gains_to_write, temps_to_write)
+        }
+    }
     .map_err(AppendantabError::Message)?;
     match rename_without_replacing(&copied, &output) {
         Ok(()) => {
@@ -138,4 +149,35 @@ pub fn run_appendantab(
     drop(publication);
     crate::timing::report_process_memory();
     Ok(summary)
+}
+
+enum Source {
+    Table(Box<MeasurementSet>),
+    #[cfg(unix)]
+    Observation(Box<casa_ms::observation_io::Msv4Observation>),
+}
+
+impl Source {
+    fn open(path: &Path) -> Result<Self, AppendantabError> {
+        #[cfg(unix)]
+        if casa_ms::observation_io::is_msv4_store(path) {
+            return casa_ms::observation_io::Msv4Observation::open_with(path, &Default::default())
+                .map(|ms| Self::Observation(Box::new(ms)))
+                .map_err(|e| AppendantabError::Message(message(e)));
+        }
+        #[cfg(unix)]
+        let ms = MeasurementSet::open_retained_read(path);
+        #[cfg(not(unix))]
+        let ms = MeasurementSet::open(path);
+        ms.map(|ms| Self::Table(Box::new(ms)))
+            .map_err(|e| AppendantabError::Message(message(e)))
+    }
+
+    fn metadata(&self) -> Result<Metadata, String> {
+        match self {
+            Self::Table(ms) => Metadata::new(ms),
+            #[cfg(unix)]
+            Self::Observation(ms) => observation::metadata(ms),
+        }
+    }
 }

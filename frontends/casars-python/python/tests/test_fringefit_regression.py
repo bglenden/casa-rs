@@ -212,3 +212,60 @@ def test_pccor_native_tones_match_msv2(tmp_path, fringe_reference):
         tasks.pccor(vis=str(store), pccor_caltable=str(refused), refant="A0_P0", scan="1",
                     ff_table=str(fringe))
     assert not refused.exists()
+
+
+def test_msv4_appendantab(tmp_path, fringe_reference):
+    from datetime import datetime, timezone
+
+    vis = tmp_path / "input.ms"
+    tasks.split(vis=str(fringe_reference / "source.ms"), outputvis=str(vis), datacolumn="data")
+    store = tmp_path / "input.ps.zarr"
+    tasks.msconvert(vis=str(vis), outputvis=str(store), outformat="msv4", withpointing=False)
+    with opened(vis) as ms:
+        start = ms.getcol("TIME").min() - 40587 * 86400
+    first, last = [datetime.fromtimestamp(start + dt, timezone.utc).strftime("%j %H:%M:%S")
+                   for dt in (15, 45)]
+    antab = tmp_path / "input.antab"
+    records = [
+        f"GAIN P{i} ELEV DPFU=0.{i+1},0.2 POLY=1.0,0.25 /\n"
+        f"TSYS P{i} INDEX='R1','L1' /\n{first} {100+i} 110\n{last} 101 {111+i}\n/\n"
+        for i in range(5)]
+    antab.write_text("".join(records))
+    reference = tmp_path / "out.ms"
+    output = tmp_path / "out.ps.zarr"
+    for src, dst in [(vis, reference), (store, output)]:
+        tasks.appendantab(vis=str(src), outvis=str(dst), antab=str(antab))
+    dataset, = output.glob("*_0")
+    assert not list(store.glob("*/gain_curve_xds"))
+    with opened(reference / "GAIN_CURVE") as table:
+        gain = table.getcol("GAIN")
+        sensitivity = table.getcol("SENSITIVITY")
+    with opened(reference / "SYSCAL") as table:
+        tsys = table.getcol("TSYS")
+        epochs = table.getcol("TIME")
+    assert tsys.shape == (2, 10)
+    curve = dataset / "gain_curve_xds"
+    system = dataset / "system_calibration_xds"
+    assert json.loads((system / "time_system_cal/zarr.json").read_text())["shape"] == [2]
+    try:
+        import zarr
+    except ImportError:
+        pass  # The wheel test environment need not include a Zarr reader.
+    else:
+        times = zarr.open_array(str(system / "time_system_cal"), mode="r")
+        np.testing.assert_array_equal(times[:], epochs[:2] - 40587 * 86400)
+    for i in range(5):
+        for chunk, expected in [
+            (curve / f"GAIN_CURVE/c/{i}/0/0", gain[:, :, i].T),
+            (curve / f"GAIN_CURVE_SENSITIVITY/c/{i}/0", sensitivity[:, i]),
+            (system / f"TSYS/c/{i}/0/0", tsys[:, 2*i:2*i+2].T),
+        ]:
+            np.testing.assert_array_equal(np.fromfile(chunk, dtype="<f8"), expected.ravel())
+    refused = tmp_path / "refused.ps.zarr"
+    with pytest.raises(RuntimeError, match="Existing"):
+        tasks.appendantab(vis=str(output), outvis=str(refused), antab=str(antab))
+    assert not refused.exists()
+    antab.write_text("".join(records[:-1]))
+    with pytest.raises(RuntimeError, match="station"):
+        tasks.appendantab(vis=str(store), outvis=str(refused), antab=str(antab))
+    assert not refused.exists()

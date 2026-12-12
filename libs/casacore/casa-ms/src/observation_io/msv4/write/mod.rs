@@ -29,6 +29,10 @@
 //! processing set is built in a staging directory of its own and published
 //! only by [`Msv4ProcessingSetWriter::finish`].
 
+#[cfg(unix)]
+mod antenna_calibration;
+#[cfg(unix)]
+pub use antenna_calibration::{AntennaGainCurve, SystemTemperatures};
 mod chunks;
 mod fields;
 mod payload;

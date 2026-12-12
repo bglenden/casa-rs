@@ -7,12 +7,6 @@ use casa_contracts::CasaValue;
 
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let input = task.input_path("vis")?;
-    if casa_ms::observation_io::is_msv4_store(&input) {
-        return Err(crate::calibration::cli::refuse_msv4(
-            "vis",
-            "appendantab requires an MSv2 MeasurementSet (#1055)",
-        ));
-    }
     let request = AppendantabRequest {
         input,
         output: task.path("outvis")?,
