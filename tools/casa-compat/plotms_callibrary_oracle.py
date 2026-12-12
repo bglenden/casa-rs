@@ -82,6 +82,10 @@ def requests(root, amplitude, bandpass, flagged, flagged_gain):
                           ("list", [amplitude_inline])):
         yield f"{mode}-all", {"callib": library, "spw": "0"}
         yield f"{mode}-channel", {"callib": library}
+    yield "all-baselines-corrected-channel-order", {
+        "callib": str(callibrary), "spw": "0", "xaxis": "channel",
+        "antenna": "", "field": "", "correlation": "",
+    }
     yield "mixed-data-and-corrected", {
         "callib": str(callibrary), "xaxis": "amp", "xdatacolumn": "data",
     }
@@ -185,6 +189,8 @@ def compare(root, vis, tests, native):
         assert native(**args, plotfile=str(actual)) is None
         native_seconds = perf_counter() - start
         count = compare_text(actual, expected)
+        if name == "all-baselines-corrected-channel-order":
+            assert count == 1920
         assert count > 0
         verify_source(source, before)
         print(f"{name}: {count} points, CASA {casa_seconds:.3f}s, casa-rs {native_seconds:.3f}s",
