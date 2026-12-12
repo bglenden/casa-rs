@@ -303,7 +303,7 @@ impl ShapeReader<'_, '_> {
             return Ok(Array(shapes));
         }
         match expr {
-            Expr::Literal(_) => Ok(Scalar),
+            Expr::Literal(_) | Expr::RowNumber => Ok(Scalar),
             Expr::FunctionCall { name, .. } if crate::taql::functions::has_udf(name) => {
                 Err(unavailable())
             }
@@ -359,6 +359,11 @@ impl ShapeReader<'_, '_> {
                 if name.eq_ignore_ascii_case("array") && args.len() > 1 =>
             {
                 self.constructed_shapes(&args[1..], style, None).map(Array)
+            }
+            Expr::FunctionCall { name, args }
+                if name.eq_ignore_ascii_case("nullarray") && !args.is_empty() =>
+            {
+                self.constructed_shapes(args, style, None).map(Array)
             }
             Expr::FunctionCall { name, args }
                 if name.eq_ignore_ascii_case("resize") && args.len() > 1 =>
@@ -805,12 +810,14 @@ impl ShapeReader<'_, '_> {
                     pending.push(left);
                 }
                 Expr::FunctionCall { name, args }
-                    if args.len() == 1 && !crate::taql::functions::has_udf(name) =>
+                    if args.len() == 1
+                        && matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "any" | "all" | "ntrue" | "nfalse"
+                        )
+                        && !crate::taql::functions::has_udf(name) =>
                 {
                     let function = name.to_ascii_lowercase();
-                    if !matches!(function.as_str(), "any" | "all" | "ntrue" | "nfalse") {
-                        continue;
-                    }
                     let (yes, total) = self.true_count(&args[0], style)?;
                     *node = Expr::Literal(match function.as_str() {
                         "any" => Literal::Bool(yes != 0),
@@ -819,6 +826,7 @@ impl ShapeReader<'_, '_> {
                         _ => Literal::Int((total - yes) as i64),
                     });
                 }
+                Expr::FunctionCall { name, args } if scalar_builtin(name) => pending.extend(args),
                 _ => {}
             }
         }
@@ -952,6 +960,33 @@ impl ShapeReader<'_, '_> {
 }
 
 /// Validate a scalar-only expression before evaluating any of its inputs.
+// These deterministic builtins return a scalar when every argument is
+// scalar. The scalar walker still validates each operand and every virtual
+// dependency before evaluation. Never run a registered override here.
+fn scalar_builtin(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "rownr"
+            | "rownumber"
+            | "int"
+            | "integer"
+            | "float"
+            | "real"
+            | "double"
+            | "abs"
+            | "sign"
+            | "floor"
+            | "ceil"
+            | "round"
+            | "min"
+            | "max"
+            | "sqrt"
+            | "iif"
+            | "bool"
+            | "boolean"
+    ) && !crate::taql::functions::has_udf(name)
+}
+
 /// Array-valued operands must never enter the shape reader's evaluator.
 fn scalar_columns<'a>(
     mut pending: Vec<&Expr>,
@@ -960,16 +995,14 @@ fn scalar_columns<'a>(
     let mut columns = Vec::new();
     while let Some(node) = pending.pop() {
         match node {
-            Expr::Literal(Literal::Int(_) | Literal::Float(_) | Literal::Bool(_)) => {}
+            Expr::RowNumber
+            | Expr::Literal(Literal::Int(_) | Literal::Float(_) | Literal::Bool(_)) => {}
             Expr::Unary { operand, .. } => pending.push(operand),
             Expr::Binary { left, right, .. } => {
                 pending.push(left);
                 pending.push(right);
             }
-            Expr::FunctionCall { name, args }
-                if args.is_empty()
-                    && (name.eq_ignore_ascii_case("rownr")
-                        || name.eq_ignore_ascii_case("rownumber")) => {}
+            Expr::FunctionCall { name, args } if scalar_builtin(name) => pending.extend(args),
             Expr::ColumnRef(reference) if reference.table.is_none() => {
                 let name = &reference.column;
                 let desc = table

@@ -40,6 +40,8 @@ mod table_examples;
 mod table_quantum;
 #[path = "api_cases/taql.rs"]
 mod taql;
+#[path = "api_cases/taql_mask_probes.rs"]
+mod taql_mask_probes;
 #[path = "api_cases/taql_simulation_arithmetic.rs"]
 mod taql_simulation_arithmetic;
 #[path = "api_cases/tiled_endian_reads.rs"]
