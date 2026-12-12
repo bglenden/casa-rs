@@ -3,9 +3,11 @@
 use super::*;
 
 mod fast_arrays;
+mod metadata;
 mod publication;
 mod row_order;
 mod selection;
+use metadata::{MetadataInput, MetadataMaps, rewrite_metadata};
 use publication::{OutputRows, OutputSpectra, OutputWrite, publish_transform};
 use row_order::{RowOrderInput, order_rows};
 use selection::{
@@ -321,87 +323,34 @@ pub(super) fn mstransform_staged(
     let stage_started_at = Instant::now();
     let reindex =
         !options.preserve_ids && operation.as_ref().is_none_or(|operation| operation.reindex);
-    let reindex_spectra = reindex || combined_grid.is_some() || copies_per_row > 1;
-    let ddi_offset = if reindex_spectra {
-        i32::try_from(options.ddi_start).map_err(|_| {
-            MsTransformError::Spectrum("ddistart exceeds the data-description index limit.".into())
-        })?
-    } else {
-        0
-    };
-    let mut compact_metadata = if reindex_spectra {
-        let (metadata_spws, metadata_bins) = if let Some((all_spws, channels)) =
-            &retained_combination
-            && combined_grid.is_some()
-        {
-            (
-                all_spws,
-                Some(
-                    channels
-                        .iter()
-                        .map(|(&id, channels)| (id, vec![channels.channels.clone()]))
-                        .collect::<BTreeMap<_, _>>(),
-                ),
-            )
-        } else {
-            (&spw_selection, None)
-        };
-        compact_spectral_subtables(
-            &input,
-            &request.output_ms,
-            metadata_bins.as_ref().unwrap_or(&channel_bins),
-            &ddid_to_spw,
-            metadata_spws,
-            correlations.as_ref(),
+    let MetadataMaps {
+        compact_metadata,
+        ddi_offset,
+        field_id_map,
+        row_id_maps,
+    } = rewrite_metadata(
+        &input,
+        request,
+        &mut output_main,
+        options.ddi_start,
+        MetadataInput {
+            channel_bins: &channel_bins,
+            ddid_to_spw: &ddid_to_spw,
+            spw_selection: &spw_selection,
+            retained_combination,
+            combined_grid: combined_grid.as_ref(),
+            correlations: correlations.as_ref(),
+            polarization: polarization.as_ref(),
+            field: selection.field.as_deref(),
+            antenna_ids: antenna_ids.as_deref(),
+            time_selection: time_selection.as_ref(),
+            split_rows: splitting.then_some(selected_rows.as_slice()),
             grammar,
-        )?
-    } else {
-        preserve_spectral_ids(&input, request, &channel_bins, &ddid_to_spw)?
-    };
-    if let Some(correlations) = correlations.as_ref() {
-        correlations.write_polarizations(&input, request)?;
-    }
-    if let Some(grid) = &combined_grid {
-        combine::write_metadata(request, grid, &mut compact_metadata)?;
-    }
-    if let Some(projection) = &polarization {
-        projection.write_metadata(request, &compact_metadata.ddid_map)?;
-    }
-    let (field_id_map, row_id_maps) = if reindex {
-        let field_id_map = selection_metadata::reindex_fields_and_sources(
-            &input,
-            request,
-            selection.field.as_deref(),
-            &compact_metadata.spw_map,
-        )?;
-        let antenna_id_map = selection_metadata::reindex_antenna_subtables(
-            &input,
-            request,
-            antenna_ids.as_deref(),
-            &compact_metadata.spw_map,
-            time_selection.as_ref(),
-        )?;
-        let row_id_maps = selection_metadata::reindex_selected_row_ids(
-            &input,
-            request,
-            antenna_id_map,
-            grammar == RowGrammar::Transform,
-            splitting.then_some(selected_rows.as_slice()),
-        )?;
-        (field_id_map, row_id_maps)
-    } else {
-        (None, selection_metadata::RowIdMaps::default())
-    };
-    if combined_grid.is_some() {
-        combine::remap_subtable_references(request)?;
-    }
-    if grammar == RowGrammar::Transform && (legacy_grid.is_none() || combined_grid.is_some()) {
-        selection_metadata::remove_virtual_model_links(
-            &input,
-            &mut output_main,
-            &request.output_ms,
-        )?;
-    }
+            reindex,
+            copies_per_row,
+            has_legacy_grid: legacy_grid.is_some(),
+        },
+    )?;
     maybe_log_transform_progress(
         "compact_spectral_subtables",
         stage_started_at.elapsed(),

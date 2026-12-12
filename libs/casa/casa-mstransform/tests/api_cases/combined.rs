@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+use super::*;
+use casa_mstransform::{MsTransformTaskOptions, mstransform_task};
+
+#[test]
+fn combined_spw_retains_unselected_window_on_the_frequency_grid() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let input_ms = common::create_msexplore_averaging_fixture_ms(dir.path());
+    // Replace the generic 1x1x1 placeholder with categories matching DATA.
+    {
+        let mut input = MeasurementSet::open(&input_ms).unwrap();
+        let rows = input.row_count();
+        let mut patch = input.main_table_mut().prepare_patch().unwrap();
+        let shape = [common::NUM_CORR, common::NUM_CHAN, 1];
+        for row in 0..rows {
+            patch
+                .set_cell(
+                    row,
+                    "FLAG_CATEGORY",
+                    Value::Array(ArrayValue::Bool(ArrayD::from_elem(IxDyn(&shape), false))),
+                )
+                .unwrap();
+        }
+        patch.save_selected_columns(&["FLAG_CATEGORY"]).unwrap();
+    }
+    let output_ms = dir.path().join("combined.ms");
+    // SPW 0 starts at 1 GHz. Only the first six 1 MHz channels of SPW 1
+    // (1.1 GHz) contribute rows, but preserve_ids keeps both on the grid.
+    mstransform_task(
+        &MsTransformRequest {
+            input_ms,
+            output_ms: output_ms.clone(),
+            spw: "1:0~5".into(),
+            width: 1,
+            data_column: TransformDataColumn::Data,
+            selection: MsSelection::new().field(&[0]),
+            keep_flags: true,
+        },
+        &MsTransformTaskOptions {
+            combine_spws: true,
+            preserve_ids: true,
+            ..Default::default()
+        },
+    )
+    .expect("combine with retained windows");
+    let output = MeasurementSet::open(&output_ms).expect("open combined MS");
+    let spw = output.spectral_window().unwrap();
+    assert_eq!(spw.row_count(), 1);
+    let frequencies = spw.chan_freq(0).unwrap();
+    assert_eq!(frequencies.len(), 106);
+    assert_eq!(frequencies[0], 1.0e9);
+    assert_eq!(frequencies[105], 1.105e9);
+    assert_eq!(output.row_count(), 3);
+    let data = output.data_column(VisibilityDataColumn::Data).unwrap();
+    for row in 0..output.row_count() {
+        assert_eq!(data.shape(row).unwrap(), vec![4, frequencies.len()]);
+    }
+}
