@@ -132,7 +132,8 @@ def test_uvsub_initializes_a_fresh_msv4_corrected_group(tmp_path, monkeypatch, g
     assert not (part / "VISIBILITY_MODEL").exists()
 
 
-def test_ft_creates_a_fresh_msv4_model_group(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_ft_creates_a_fresh_msv4_model_group(tmp_path, monkeypatch, legacy):
     prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
     prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
     assert not (_partition_dir("ms_trial.ps.zarr") / "VISIBILITY_MODEL").exists()
@@ -149,7 +150,16 @@ def test_ft_creates_a_fresh_msv4_model_group(tmp_path, monkeypatch):
     assert point.rename("point.cl")
     assert point.close()
     for store in ("ms_trial.ms", "ms_trial.ps.zarr"):
-        tasks.ft(vis=store, field="0", complist="point.cl", usescratch=True)
+        if legacy:
+            imager = tools.imager()
+            assert imager.open(store, usescratch=True)
+            try:
+                assert imager.selectvis(field="0")
+                assert imager.ft(complist="point.cl")
+            finally:
+                imager.close()
+        else:
+            tasks.ft(vis=store, field="0", complist="point.cl", usescratch=True)
 
     assert (_partition_dir("ms_trial.ps.zarr") / "VISIBILITY_MODEL").is_dir()
     tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="first_ft.ms", outformat="msv2")

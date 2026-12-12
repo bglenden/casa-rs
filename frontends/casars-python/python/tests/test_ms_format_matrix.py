@@ -435,6 +435,15 @@ def test_ms_tool_msv4_selection_getdata_and_refusals(tmp_path):
         assert ms4.done()
 
 
+def _unsupported_imager_ft(store):
+    imager = tools.imager()
+    assert imager.open(str(store))
+    try:
+        imager.ft(model=["image.im"])
+    finally:
+        imager.close()
+
+
 def test_msv2_only_tasks_and_tools_refuse_msv4_cleanly(tmp_path):
     _, msv4 = _paired_paths(tmp_path)
     out = str(tmp_path / "out.tbl")
@@ -474,7 +483,7 @@ def test_msv2_only_tasks_and_tools_refuse_msv4_cleanly(tmp_path):
     tool_calls = [
         ("agentflagger", lambda: tools.agentflagger().open(str(msv4))),
         ("calibrater", lambda: tools.calibrater().open(str(msv4))),
-        ("imager", lambda: tools.imager().open(str(msv4))),
+        ("imager", lambda: _unsupported_imager_ft(msv4)),
         ("singledishms", lambda: tools.singledishms().open(str(msv4))),
         ("wvr", lambda: tools.wvr().gcal(vis=str(msv4), output=out)),
     ]

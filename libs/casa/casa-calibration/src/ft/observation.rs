@@ -472,3 +472,45 @@ fn transpose_vis_to_fortran(src: ndarray::ArrayView2<'_, Complex32>) -> ArrayD<C
     }
     ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), out).expect("valid visibility array")
 }
+
+/// Predict an MSv4 scratch model with the component-list policy shared by
+/// the ft task and the legacy imager.
+pub fn write_component_scratch_msv4(
+    path: &Path,
+    selection: &MsSelection,
+    component: Option<&Path>,
+    incremental: bool,
+) -> Result<(), ObservationError> {
+    write_model_scratch_msv4(
+        path,
+        selection,
+        "MSv4 ft only supports field, scan, and whole-window spw selection",
+        incremental,
+        true,
+        |subtables, selected| {
+            if component.is_none() || incremental {
+                return Ok(Vec::new());
+            }
+            let list =
+                casa_components::ComponentList::read_table(component.expect("checked component"))
+                    .map_err(|error| casa_observation::ObservationError::InvalidRequest {
+                    reason: error.to_string(),
+                })?;
+            let container = list.to_record().map_err(|error| {
+                casa_observation::ObservationError::InvalidRequest {
+                    reason: error.to_string(),
+                }
+            })?;
+            let entry = super::model_entry(
+                subtables,
+                selected,
+                casa_ms::VirtualModelKind::ComponentList,
+                container,
+            )
+            .map_err(|error| casa_observation::ObservationError::InvalidRequest {
+                reason: error.to_string(),
+            })?;
+            Ok(vec![entry])
+        },
+    )
+}

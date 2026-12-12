@@ -84,6 +84,21 @@ impl PyCalibrater {
         py: Python<'_>,
         operation: impl FnOnce(&mut CalibraterLifecycle) -> PyResult<T> + Send,
     ) -> PyResult<T> {
+        self.with_observation(py, |state| {
+            if state.dataset_path().is_some_and(casa_ms::observation_io::is_msv4_store) {
+                return Err(PyNotImplementedError::new_err(
+                    "This calibrater operation needs MSv2. MSv4 supports selectvis, setptmodel and point-source G solves (#2597)",
+                ));
+            }
+            operation(state)
+        })
+    }
+
+    fn with_observation<T: Send>(
+        &self,
+        py: Python<'_>,
+        operation: impl FnOnce(&mut CalibraterLifecycle) -> PyResult<T> + Send,
+    ) -> PyResult<T> {
         self.with_state(py, |state| operation(&mut state.lifecycle))
     }
 
@@ -137,18 +152,21 @@ impl PyCalibrater {
         addcorr: bool,
         addmodel: bool,
     ) -> PyResult<bool> {
-        if casa_ms::observation_io::is_msv4_store(Path::new(filename)) {
-            return Err(PyNotImplementedError::new_err(
-                "tools.calibrater requires an MSv2 MeasurementSet; use task functions (gaincal, bandpass, applycal, fluxscale, polfromgain) for MSv4 calibration (#1055)",
-            ));
-        }
         self.with_state(py, |state| {
             state.table_paths = None;
+            let observation = casa_ms::observation_io::is_msv4_store(Path::new(filename));
+            if observation && (compress || addcorr || addmodel || state.lifecycle.legacy_iterator()) {
+                state.lifecycle.close();
+                return Err(PyNotImplementedError::new_err(
+                    "MSv4 calibrater requires the modern iterator, compress=False, addcorr=False and addmodel=False (#2597)",
+                ));
+            }
             state
                 .lifecycle
                 .open_with_scratch(Path::new(filename), compress, addcorr, addmodel)
                 .map_err(runtime_error)?;
             let path = state.lifecycle.dataset_path().expect("open MeasurementSet");
+            if observation { return Ok(true); }
             let paths = match measurement_set_cache_paths(path) {
                 Ok(paths) => paths,
                 Err(error) => {
@@ -232,7 +250,7 @@ impl PyCalibrater {
             msselect: (!msselect.is_empty()).then(|| msselect.to_owned()),
             ..MsSelection::default()
         };
-        let result = self.with_lifecycle(py, |state| {
+        let result = self.with_observation(py, |state| {
             if state.dataset_path().is_none() {
                 return Ok(false);
             }
@@ -436,7 +454,7 @@ impl PyCalibrater {
 
     #[pyo3(signature = (stokes = DoubleList::of(&[0., 0., 0., 0.])), text_signature = "($self, stokes=[0.0, 0.0, 0.0, 0.0])")]
     fn setptmodel(&self, py: Python<'_>, stokes: DoubleList) -> PyResult<bool> {
-        self.with_lifecycle(py, |state| {
+        self.with_observation(py, |state| {
             state
                 .set_point_model(&stokes.0)
                 .map_err(|error| match error {
