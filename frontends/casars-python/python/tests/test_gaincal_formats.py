@@ -251,6 +251,7 @@ def test_gaincal_reports_unavailable_msv4_selectors_before_output(tmp_path, monk
     ("gaintype", "solint", "diagnostic"),
     [
         ("G", "int", "outside the time-binned G"),
+        ("K", "inf", "outside the time-binned G"),
         ("GSPLINE", "60s", "GSPLINE gaincal on an MSv4"),
         ("XY+QU", "60s", "XY\\+QU is unavailable for MSv4"),
         ("XYf+QU", "60s", "XYf\\+QU is unavailable for MSv4"),
@@ -305,12 +306,13 @@ def test_gaincal_refuses_unrepresentable_msv4_scans(tmp_path, monkeypatch, scan_
 @pytest.mark.parametrize(
     ("selectors", "expected_fields", "expected_scans", "expected_spws", "expected_rows"),
     [
+        (dict(field="trial*", scan="1", spw="0:1~4"), [0], [1], [0], 15),
         (dict(field="trial*", scan="1", spw="high_band*"), [0], [1], [1], 15),
         (dict(field="second*", scan="2", spw="45GHz~46GHz"), [1], [2], [1], 15),
         (dict(field="0", scan="2", spw="0", selectdata=False), [0], [1], [0], 15),
     ],
 )
-def test_gaincal_selects_field_scan_and_whole_spw_on_both_formats(
+def test_gaincal_selects_field_scan_and_spw_on_both_formats(
     tmp_path, monkeypatch, selectors, expected_fields, expected_scans, expected_spws, expected_rows,
 ):
     v2, v4 = prepare_multi_spw_stores(tmp_path, monkeypatch)
@@ -351,7 +353,7 @@ def test_gaincal_selects_field_scan_and_whole_spw_on_both_formats(
 
 @pytest.mark.parametrize(
     ("spw", "parameter"),
-    [("0:1~4", "vis"), ("(0)", "vis"), ("99", "spw"), ("   ", "spw")],
+    [("0:1~4^2", "vis"), ("0:1~2;4~5", "vis"), ("(0)", "vis"), ("99", "spw"), ("   ", "spw")],
 )
 def test_gaincal_refuses_unsupported_or_invalid_msv4_spw_selectors(tmp_path, monkeypatch, spw, parameter):
     store = "ms_trial.ps.zarr"
