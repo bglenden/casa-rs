@@ -1054,7 +1054,21 @@ pub(crate) fn observe_task(
 ) -> Result<TaskSuccess, TaskFailure> {
     let surface = invocation.surface();
     tracing::info!(task = surface, "{surface} started");
-    let outcome = execute(invocation);
+    let mut outcome = execute(invocation);
+    // Some selectors (e.g. tclean Stokes planes) are parsed only by the
+    // adapter. Preserve valid native extensions and execution failures.
+    if let Err(failure) = &mut outcome
+        && failure.kind == TaskFailureKind::Validation
+        && let Some(name) = failure.parameter.as_deref()
+        && let Some(state) = invocation.session().states().get(name)
+        && state.active
+        && state.explicit
+        && let Some(value @ ParameterValue::String(_)) = &state.value
+        && let Some(message) =
+            crate::runtime::casa_type_diagnostics::value_refusal(surface, name, value)
+    {
+        failure.message = message;
+    }
     match &outcome {
         Ok(_) => tracing::info!(task = surface, "{surface} completed"),
         Err(failure) if failure.kind == TaskFailureKind::Interrupted => tracing::warn!(

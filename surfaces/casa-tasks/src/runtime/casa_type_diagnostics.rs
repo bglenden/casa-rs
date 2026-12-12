@@ -358,6 +358,32 @@ mod tests {
     use super::{integer_literal_outside_i64, single_required_path, type_refusal};
 
     #[test]
+    fn adapter_choice_errors_use_casa_messages_only_on_validation_failure() {
+        use crate::runtime::ParameterSession;
+        use crate::runtime::front_end::{TaskFailure, TaskInvocation, observe_task};
+        let mut session =
+            ParameterSession::defaults(casa_contracts::builtin_surface_bundle("tclean").unwrap())
+                .unwrap();
+        for (text, expected) in [
+            ("false", "{'stokes': ['unallowed value false']}"),
+            ("pseudoI", "native limitation"),
+        ] {
+            session
+                .set("stokes", ParameterValue::String(text.to_owned()))
+                .unwrap();
+            let invocation = TaskInvocation::new(&session, std::path::Path::new("."));
+            let validation = observe_task(&invocation, |_| {
+                Err(TaskFailure::validation("native limitation").at("stokes"))
+            });
+            assert_eq!(validation.unwrap_err().message, expected);
+            let execution = observe_task(&invocation, |_| {
+                Err(TaskFailure::execution("read failure").at("stokes"))
+            });
+            assert_eq!(execution.unwrap_err().message, "read failure");
+        }
+    }
+
+    #[test]
     fn variant_json_keeps_integer_negative_zero_and_rejects_nested_overflow() {
         let value = super::parse_variant_json("[0, -0, -0.0]").unwrap();
         assert_eq!(
