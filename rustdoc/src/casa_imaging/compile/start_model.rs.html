@@ -77,7 +77,7 @@
 <a href=#77 id=77 data-nosnippet>77</a>    /// `polarizations` Stokes planes and `planes` reconstruction planes in
 <a href=#78 id=78 data-nosnippet>78</a>    /// `terms` terms (a cube's channels in one term, or one Taylor term
 <a href=#79 id=79 data-nosnippet>79</a>    /// each): the k-th path, when it is given, is term k's.
-<a href=#80 id=80 data-nosnippet>80</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>prepare(
+<a href=#80 id=80 data-nosnippet>80</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>prepare(
 <a href=#81 id=81 data-nosnippet>81</a>        paths: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;PathBuf&gt;],
 <a href=#82 id=82 data-nosnippet>82</a>        main: <span class="kw-2">&amp;</span>PreparedImageDomain,
 <a href=#83 id=83 data-nosnippet>83</a>        polarizations: usize,
@@ -175,7 +175,7 @@
 <a href=#175 id=175 data-nosnippet>175</a>    /// the requested grid, without regridding. `template` is the model's
 <a href=#176 id=176 data-nosnippet>176</a>    /// whole grid: `[nx, ny, stokes, planes]`, its planes the channels of
 <a href=#177 id=177 data-nosnippet>177</a>    /// the one image or the Taylor terms.
-<a href=#178 id=178 data-nosnippet>178</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>restart(terms: Box&lt;[<span class="prelude-ty">Option</span>&lt;PathBuf&gt;]&gt;, template: RegridTemplate) -&gt; <span class="self">Self </span>{
+<a href=#178 id=178 data-nosnippet>178</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>restart(terms: Box&lt;[<span class="prelude-ty">Option</span>&lt;PathBuf&gt;]&gt;, template: RegridTemplate) -&gt; <span class="self">Self </span>{
 <a href=#179 id=179 data-nosnippet>179</a>        <span class="self">Self </span>{
 <a href=#180 id=180 data-nosnippet>180</a>            source: Source::Direct(terms),
 <a href=#181 id=181 data-nosnippet>181</a>            template,

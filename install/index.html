@@ -872,24 +872,24 @@ require glibc 2.17 or newer. Use a native interpreter with <code>venv</code> sup
   notebooks with <code>casars.tasks</code> and <code>casars.tools</code>.</li>
 <li><a href="#use-the-rust-libraries-in-your-own-project">Use the Rust libraries</a> in
   your own Rust program.</li>
-<li><a href="#build-from-source">Build from source</a> to install before RC1 is published,
-  track <code>main</code>, use a platform without wheels, or build the standalone CLI.</li>
+<li><a href="#build-from-source">Build from source</a> to track <code>main</code>,
+  use a platform without wheels, or build the standalone CLI.</li>
 </ul>
 <p>Tasks that perform astronomical conversions also need a measures data tree; see
 <a href="#measures-data-and-antenna-configurations">Measures data and antenna configurations</a>.</p>
 <h2 id="install-a-python-wheel">Install a Python wheel<a class="headerlink" href="#install-a-python-wheel" title="Permanent link">&para;</a></h2>
-<p>Once <a href="https://github.com/bglenden/casa-rs/releases/tag/v1.0.0-rc1">RC1</a> is
-published, paste these commands into your terminal. Pip selects the matching
+<p>To install <a href="https://github.com/bglenden/casa-rs/releases/tag/v1.0.0-rc2">RC2</a>,
+paste these commands into your terminal. Pip selects the matching
 wheel. You can use <code>python3.10</code> or <code>python3.11</code> in place of <code>python3.12</code>.</p>
 <div class="codehilite"><pre><span></span><code>python3.12<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>~/venvs/casars-rc
 <span class="nb">source</span><span class="w"> </span>~/venvs/casars-rc/bin/activate
 python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prefer-binary<span class="w"> </span>--only-binary<span class="o">=</span>casa-rs-python<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--find-links<span class="w"> </span>https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.0.0-rc1<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="s1">'casa-rs-python==1.0.0rc1'</span>
+<span class="w">  </span>--find-links<span class="w"> </span>https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.0.0-rc2<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="s1">'casa-rs-python==1.0.0rc2'</span>
 python<span class="w"> </span>-c<span class="w"> </span><span class="s1">'import casars; print(casars.__version__)'</span>
 </code></pre></div>
 
-<p>The separate environment lets you try RC1 alongside an existing install.
+<p>The separate environment lets you try RC2 alongside an existing install.
 Run <code>deactivate</code> when finished, then reactivate your usual environment.
 See the <a href="../python/">Python guide</a> for plotting extras and examples.</p>
 <h2 id="use-the-rust-libraries-in-your-own-project">Use the Rust libraries in your own project<a class="headerlink" href="#use-the-rust-libraries-in-your-own-project" title="Permanent link">&para;</a></h2>
@@ -897,10 +897,10 @@ See the <a href="../python/">Python guide</a> for plotting extras and examples.<
 (for example <code>casa-tables</code>, <code>casa-ms</code>, <code>casa-images</code>, <code>casa-calibration</code>, or
 <code>casa-imaging</code>).</p>
 <p>The crates are not published on crates.io yet. Use Git dependencies pinned to
-a tag or commit, or <code>path</code> dependencies against a local checkout. Once RC1 is
-published, you can pin to its tag in <code>Cargo.toml</code>.</p>
+a tag or commit, or <code>path</code> dependencies against a local checkout. For RC2, you
+can pin to its tag in <code>Cargo.toml</code>.</p>
 <div class="codehilite"><pre><span></span><code><span class="k">[dependencies]</span>
-<span class="n">casa-tables</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">git</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"https://github.com/bglenden/casa-rs"</span><span class="p">,</span><span class="w"> </span><span class="n">tag</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"v1.0.0-rc1"</span><span class="w"> </span><span class="p">}</span>
+<span class="n">casa-tables</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">git</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"https://github.com/bglenden/casa-rs"</span><span class="p">,</span><span class="w"> </span><span class="n">tag</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"v1.0.0-rc2"</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
 
 <p>Use <a href="https://rustup.rs/">Rust</a> at least as recent as the workspace

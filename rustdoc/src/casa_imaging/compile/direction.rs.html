@@ -575,20 +575,20 @@
 <a href=#575 id=575 data-nosnippet>575</a>
 <a href=#576 id=576 data-nosnippet>576</a><span class="doccomment">/// The spectral axis an image header records.
 <a href=#577 id=577 data-nosnippet>577</a></span><span class="attr">#[derive(Clone, Debug, PartialEq)]
-<a href=#578 id=578 data-nosnippet>578</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>ImageSpectralCoordinate {
-<a href=#579 id=579 data-nosnippet>579</a>    <span class="kw">pub</span>(<span class="kw">super</span>) frequency_reference: FrequencyRef,
-<a href=#580 id=580 data-nosnippet>580</a>    <span class="kw">pub</span>(<span class="kw">super</span>) reference_frequency_hz: f64,
-<a href=#581 id=581 data-nosnippet>581</a>    <span class="kw">pub</span>(<span class="kw">super</span>) increment_hz: f64,
-<a href=#582 id=582 data-nosnippet>582</a>    <span class="kw">pub</span>(<span class="kw">super</span>) channel_table_hz: <span class="prelude-ty">Option</span>&lt;Vec&lt;f64&gt;&gt;,
-<a href=#583 id=583 data-nosnippet>583</a>    <span class="kw">pub</span>(<span class="kw">super</span>) rest_frequency_hz: f64,
+<a href=#578 id=578 data-nosnippet>578</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>ImageSpectralCoordinate {
+<a href=#579 id=579 data-nosnippet>579</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) frequency_reference: FrequencyRef,
+<a href=#580 id=580 data-nosnippet>580</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) reference_frequency_hz: f64,
+<a href=#581 id=581 data-nosnippet>581</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) increment_hz: f64,
+<a href=#582 id=582 data-nosnippet>582</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) channel_table_hz: <span class="prelude-ty">Option</span>&lt;Vec&lt;f64&gt;&gt;,
+<a href=#583 id=583 data-nosnippet>583</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) rest_frequency_hz: f64,
 <a href=#584 id=584 data-nosnippet>584</a>    <span class="doccomment">/// The rest frequencies CASA lists after the active one: tclean's
 <a href=#585 id=585 data-nosnippet>585</a>    /// `restfreq` entries after its first (`buildCoordinateSystemCore`'s
 <a href=#586 id=586 data-nosnippet>586</a>    /// `setRestFrequencies(..., 0, true)`).
-<a href=#587 id=587 data-nosnippet>587</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) additional_rest_frequencies_hz: Vec&lt;f64&gt;,
+<a href=#587 id=587 data-nosnippet>587</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) additional_rest_frequencies_hz: Vec&lt;f64&gt;,
 <a href=#588 id=588 data-nosnippet>588</a>    <span class="doccomment">/// Whether the axis declares no frame (`MFrequency::Undefined`), as
 <a href=#589 id=589 data-nosnippet>589</a>    /// CASA's `buildCoordinateSystemCore` writes a `cubedata` cube's axis
 <a href=#590 id=590 data-nosnippet>590</a>    /// unless it is in the rest frame: the data's frequencies, uncorrected.
-<a href=#591 id=591 data-nosnippet>591</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) undefined_frame: bool,
+<a href=#591 id=591 data-nosnippet>591</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) undefined_frame: bool,
 <a href=#592 id=592 data-nosnippet>592</a>}
 <a href=#593 id=593 data-nosnippet>593</a>
 <a href=#594 id=594 data-nosnippet>594</a><span class="kw">impl </span>ImageSpectralCoordinate {

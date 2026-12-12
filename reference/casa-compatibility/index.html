@@ -926,6 +926,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#deconvolve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        deconvolve
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#delmod" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -7924,6 +7935,17 @@
         
       </ul>
     </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unimplemented-casa-tasks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unimplemented CASA tasks
+      
+    </span>
+  </a>
   
 </li>
       
@@ -11953,6 +11975,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#deconvolve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        deconvolve
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#delmod" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -18955,6 +18988,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#unimplemented-casa-tasks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unimplemented CASA tasks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#tools" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -22342,6 +22386,17 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (read from CASA by <c
 <td style="text-align: right;">0</td>
 </tr>
 <tr>
+<td>deconvolve</td>
+<td>deconvolve</td>
+<td>yes</td>
+<td style="text-align: right;">30</td>
+<td style="text-align: right;">30</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
 <td>delmod</td>
 <td>delmod</td>
 <td>yes</td>
@@ -23555,6 +23610,19 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (read from CASA by <c
 <li>Accepted only at CASA's default until #939: <code>respectname</code>, <code>timesort</code>, <code>forcesingleephemfield</code></li>
 <li>casa-rs parameters CASA lacks: <code>outformat</code></li>
 <li>Shared parameters: 9, in CASA's order: yes</li>
+<li>Defaults that differ: none</li>
+</ul>
+<h3 id="deconvolve">deconvolve<a class="headerlink" href="#deconvolve" title="Permanent link">&para;</a></h3>
+<ul>
+<li>CASA source: <code>casatasks/deconvolve.py</code>, 30 parameters</li>
+<li>Implementation: <code>casatasks/private/task_deconvolve.py</code>, <code>deconvolve</code> (line 111): 1 return statements, 2 raise statements</li>
+<li>returns at line 344: <code>retrec</code></li>
+<li>Called with its defaults in an empty directory, CASA raises <code>RuntimeError</code>: Exception from deconvolve : Internal Error: missing one or more of the required images: ['.residual', '.psf']</li>
+<li>CASA's signature: yes</li>
+<li>CASA parameters casa-rs lacks: none</li>
+<li>Accepted only at CASA's default until #980: <code>interactive</code></li>
+<li>casa-rs parameters CASA lacks: none</li>
+<li>Shared parameters: 30, in CASA's order: yes</li>
 <li>Defaults that differ: none</li>
 </ul>
 <h3 id="delmod">delmod<a class="headerlink" href="#delmod" title="Permanent link">&para;</a></h3>
@@ -33272,6 +33340,266 @@ Sources: <code>resources/casa-compat/casa-6.7.6.14/</code> (read from CASA by <c
 <li>Command: <code>CASARS_CALIBRATE_BIN=&lt;calibrate&gt; python tools/casa-compat/wvrgcal_options_oracle.py --recorded-ms &lt;uid___A002_X8ca70c_X5_shortened.ms&gt; --work &lt;new-directory&gt;</code>.</li>
 <li>Receipt: <code>resources/casa-compat/evidence/wvr-calibration-20261121.json</code>.</li>
 </ul>
+<h2 id="unimplemented-casa-tasks">Unimplemented CASA tasks<a class="headerlink" href="#unimplemented-casa-tasks" title="Permanent link">&para;</a></h2>
+<p>CASA 6.7.6.14 defines 127 tasks in <code>casatasks</code> (excluding <code>plotms</code>, which lives in <code>casaplotms</code>). <code>casa-rs</code> implements 65 of those <code>casatasks</code> (plus <code>plotms</code> and the <code>casa-rs</code>-only tasks <code>calibrate</code>, <code>msconvert</code> and <code>msexplore</code>); the remaining 62 <code>casatasks</code> are not implemented yet. Valuable missing tasks are tracked in <a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>.</p>
+<table>
+<thead>
+<tr>
+<th>CASA task</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>apparentsens</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>asdmsummary</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>clearstat</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>conjugatevis</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>cvel</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>cvel2</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>defintent</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>exportasdm</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>exportuvfits</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>fixplanets</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>fixvis</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>flagcmd</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>imbaseline</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>imcollapse</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>imcontsub</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>imdev</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>imfit</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>imhistory</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>importasap</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>importatca</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>importfitsidi</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>importgmrt</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>importmiriad</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>importnro</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>importuvfits</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>imrebin</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>imreframe</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>imsmooth</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>imval</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>listfits</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>listhistory</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>listpartition</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>listsdm</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>listvis</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>makemask</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>msuvbin</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>msuvbinflag</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>nrobeamaverage</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>partition</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>phaseshift</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>plotants</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>plotprofilemap</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>rmfit</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>rmtables</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>sdfixscan</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>sdintimaging</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>sdpolaverage</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>sdsidebandsplit</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>sdtimeaverage</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>slsearch</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>specfit</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>specflux</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>specsmooth</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>splattotable</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>spxfit</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>testconcat</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>uvcontsub</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>uvcontsub_old</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>virtualconcat</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>vishead</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>visstat</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+<tr>
+<td><code>widebandpbcor</code></td>
+<td>unimplemented (<a href="https://github.com/bglenden/casa-rs/issues/2699">#2699</a>)</td>
+</tr>
+</tbody>
+</table>
 <h2 id="tools">Tools<a class="headerlink" href="#tools" title="Permanent link">&para;</a></h2>
 <p>Each CASA class casa-rs presents in Python, against the signatures recorded from CASA 6.7.6.14 (<code>frontends/casars-python/python/tests/data/casa_&lt;class&gt;_signatures.json</code>), which the Python tests hold the classes to. A reviewed class has a file under <code>resources/casa-compat/semantics/tools/</code> giving each method's status, scope and evidence; the others are not reviewed yet. The simulation classes (<code>simulator</code>, <code>componentlist</code>, <code>measures</code>, <code>quanta</code> and <code>simutil</code>) are reviewed in #1053, and <code>image</code>, <code>coordsys</code>, <code>table</code>, <code>msmetadata</code> and <code>ms</code> in #1025.</p>
 <table>

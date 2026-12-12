@@ -51,204 +51,210 @@
 <a href=#51 id=51 data-nosnippet>51</a>    };
 <a href=#52 id=52 data-nosnippet>52</a>    <span class="kw">let </span>combined = combine_statistics(statistics.iter());
 <a href=#53 id=53 data-nosnippet>53</a>    <span class="kw">let </span><span class="kw-2">mut </span>outcome = clean(<span class="kw-2">&amp;</span>ClarkPolarized::&lt;N&gt;::new(), <span class="kw-2">&amp;</span>view, controls, <span class="kw-2">&amp;</span>combined)<span class="question-mark">?</span>;
-<a href=#54 id=54 data-nosnippet>54</a>    <span class="kw">let </span>end = std::mem::take(<span class="kw-2">&amp;mut </span>outcome.end_residual);
+<a href=#54 id=54 data-nosnippet>54</a>    <span class="kw">let </span><span class="kw-2">mut </span>end = std::mem::take(<span class="kw-2">&amp;mut </span>outcome.end_residual).into_iter();
 <a href=#55 id=55 data-nosnippet>55</a>    <span class="kw">let </span><span class="kw-2">mut </span>peak_no_mask = <span class="number">0.0_f64</span>;
-<a href=#56 id=56 data-nosnippet>56</a>    <span class="kw">for </span>(p, plane) <span class="kw">in </span>planes.iter().enumerate() {
-<a href=#57 id=57 data-nosnippet>57</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(values) = end.get(p) <span class="kw">else </span>{
-<a href=#58 id=58 data-nosnippet>58</a>            peak_no_mask = peak_no_mask.max(statistics[p].peak_no_mask);
-<a href=#59 id=59 data-nosnippet>59</a>            <span class="kw">continue</span>;
-<a href=#60 id=60 data-nosnippet>60</a>        };
-<a href=#61 id=61 data-nosnippet>61</a>        <span class="kw">let </span>pixels = plane_pixels(inputs, keys[p], plane)<span class="question-mark">?</span>;
-<a href=#62 id=62 data-nosnippet>62</a>        peak_no_mask = peak_no_mask.max(peak_magnitude(
-<a href=#63 id=63 data-nosnippet>63</a>            values,
-<a href=#64 id=64 data-nosnippet>64</a>            pixels.residual_mask(inputs.setup.residual_pixel_mask),
-<a href=#65 id=65 data-nosnippet>65</a>        ));
-<a href=#66 id=66 data-nosnippet>66</a>    }
-<a href=#67 id=67 data-nosnippet>67</a>    drop(end);
-<a href=#68 id=68 data-nosnippet>68</a>    <span class="kw">let </span><span class="kw-2">mut </span>delta = std::mem::take(<span class="kw-2">&amp;mut </span>outcome.delta);
-<a href=#69 id=69 data-nosnippet>69</a>    <span class="kw">let </span>(use_dense, sparse_entries, dense_count, admit_bytes) =
-<a href=#70 id=70 data-nosnippet>70</a>        plan_delta_updates(<span class="kw-2">&amp;</span>delta, first.shape);
-<a href=#71 id=71 data-nosnippet>71</a>    <span class="kw">let </span>charge = admit(
-<a href=#72 id=72 data-nosnippet>72</a>        admission.<span class="number">0</span>,
-<a href=#73 id=73 data-nosnippet>73</a>        admission.<span class="number">1</span>,
-<a href=#74 id=74 data-nosnippet>74</a>        <span class="kw-2">&amp;</span>Demand {
-<a href=#75 id=75 data-nosnippet>75</a>            phase: <span class="string">"minor-cycle results"</span>,
-<a href=#76 id=76 data-nosnippet>76</a>            memory: admit_bytes,
-<a href=#77 id=77 data-nosnippet>77</a>        },
-<a href=#78 id=78 data-nosnippet>78</a>    )<span class="question-mark">?</span>;
-<a href=#79 id=79 data-nosnippet>79</a>    <span class="kw">let </span><span class="kw-2">mut </span>terms = Vec::with_capacity(sparse_entries);
-<a href=#80 id=80 data-nosnippet>80</a>    <span class="kw">let </span><span class="kw-2">mut </span>dense = Vec::with_capacity(dense_count);
-<a href=#81 id=81 data-nosnippet>81</a>    <span class="kw">for </span>p <span class="kw">in </span><span class="number">0</span>..N {
-<a href=#82 id=82 data-nosnippet>82</a>        <span class="kw">let </span>physical = planes[p].physical()<span class="question-mark">?</span>;
-<a href=#83 id=83 data-nosnippet>83</a>        encode_delta_term(
-<a href=#84 id=84 data-nosnippet>84</a>            <span class="kw-2">&amp;mut </span>delta,
-<a href=#85 id=85 data-nosnippet>85</a>            p,
-<a href=#86 id=86 data-nosnippet>86</a>            (keys[p], keys[p].channel),
-<a href=#87 id=87 data-nosnippet>87</a>            planes[p].shape,
-<a href=#88 id=88 data-nosnippet>88</a>            <span class="kw-2">&amp;</span>physical,
-<a href=#89 id=89 data-nosnippet>89</a>            inputs,
-<a href=#90 id=90 data-nosnippet>90</a>            use_dense[p],
-<a href=#91 id=91 data-nosnippet>91</a>            (<span class="kw-2">&amp;mut </span>terms, <span class="kw-2">&amp;mut </span>dense),
-<a href=#92 id=92 data-nosnippet>92</a>        )<span class="question-mark">?</span>;
-<a href=#93 id=93 data-nosnippet>93</a>    }
-<a href=#94 id=94 data-nosnippet>94</a>    <span class="kw">let </span>trace = group_trace(<span class="kw-2">&amp;</span>outcome.trace, <span class="kw-2">&amp;</span>planes, keys);
-<a href=#95 id=95 data-nosnippet>95</a>    <span class="prelude-val">Ok</span>(Solved {
-<a href=#96 id=96 data-nosnippet>96</a>        outcome,
-<a href=#97 id=97 data-nosnippet>97</a>        peak_no_mask,
-<a href=#98 id=98 data-nosnippet>98</a>        terms,
-<a href=#99 id=99 data-nosnippet>99</a>        dense,
-<a href=#100 id=100 data-nosnippet>100</a>        mem_alpha: <span class="prelude-val">None</span>,
-<a href=#101 id=101 data-nosnippet>101</a>        trace,
-<a href=#102 id=102 data-nosnippet>102</a>        charge,
-<a href=#103 id=103 data-nosnippet>103</a>    })
-<a href=#104 id=104 data-nosnippet>104</a>}
-<a href=#105 id=105 data-nosnippet>105</a>
-<a href=#106 id=106 data-nosnippet>106</a><span class="doccomment">/// CASA measures the mask and entry peaks over the whole polarization group;
-<a href=#107 id=107 data-nosnippet>107</a>/// Clark's component support remains the first polarization's mask.
-<a href=#108 id=108 data-nosnippet>108</a></span><span class="kw">fn </span>combine_statistics&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#109 id=109 data-nosnippet>109</a>    statistics: <span class="kw">impl </span>IntoIterator&lt;Item = <span class="kw-2">&amp;</span><span class="lifetime">'a </span>PlaneStatistics&gt;,
-<a href=#110 id=110 data-nosnippet>110</a>) -&gt; PlaneStatistics {
-<a href=#111 id=111 data-nosnippet>111</a>    <span class="kw">let </span><span class="kw-2">mut </span>statistics = statistics.into_iter();
-<a href=#112 id=112 data-nosnippet>112</a>    <span class="kw">let </span><span class="kw-2">mut </span>combined = <span class="kw-2">*</span>statistics.next().expect(<span class="string">"a polarization group is nonempty"</span>);
-<a href=#113 id=113 data-nosnippet>113</a>    <span class="kw">for </span>other <span class="kw">in </span>statistics {
-<a href=#114 id=114 data-nosnippet>114</a>        combined.mask_sum = combined.mask_sum.saturating_add(other.mask_sum);
-<a href=#115 id=115 data-nosnippet>115</a>        combined.peak_in_mask = combined.peak_in_mask.max(other.peak_in_mask);
-<a href=#116 id=116 data-nosnippet>116</a>        combined.peak_no_mask = combined.peak_no_mask.max(other.peak_no_mask);
-<a href=#117 id=117 data-nosnippet>117</a>    }
-<a href=#118 id=118 data-nosnippet>118</a>    combined
-<a href=#119 id=119 data-nosnippet>119</a>}
-<a href=#120 id=120 data-nosnippet>120</a>
-<a href=#121 id=121 data-nosnippet>121</a><span class="doccomment">/// The zero-valued residual and PSF of a polarization with no data. CASA's
-<a href=#122 id=122 data-nosnippet>122</a>/// joint Clark uses the first polarization's mask even when that plane is blank.
-<a href=#123 id=123 data-nosnippet>123</a></span><span class="kw">fn </span>blank_plane&lt;<span class="lifetime">'a</span>&gt;(inputs: <span class="kw-2">&amp;</span>Inputs&lt;<span class="lifetime">'a</span>&gt;, key: PlaneKey) -&gt; PlaneData&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#124 id=124 data-nosnippet>124</a>    <span class="kw">let </span>shape = plane_shape(inputs.normal, key);
-<a href=#125 id=125 data-nosnippet>125</a>    <span class="kw">let </span>mask = inputs
-<a href=#126 id=126 data-nosnippet>126</a>        .masks
-<a href=#127 id=127 data-nosnippet>127</a>        .get(key.domain)
-<a href=#128 id=128 data-nosnippet>128</a>        .and_then(|m| {
-<a href=#129 id=129 data-nosnippet>129</a>            m.plane(
-<a href=#130 id=130 data-nosnippet>130</a>                key.channel - inputs.normal.slab().core_range().start,
-<a href=#131 id=131 data-nosnippet>131</a>                key.polarization,
-<a href=#132 id=132 data-nosnippet>132</a>            )
-<a href=#133 id=133 data-nosnippet>133</a>        })
-<a href=#134 id=134 data-nosnippet>134</a>        .expect(<span class="string">"mask for every plane"</span>);
-<a href=#135 id=135 data-nosnippet>135</a>    PlaneData {
-<a href=#136 id=136 data-nosnippet>136</a>        shape,
-<a href=#137 id=137 data-nosnippet>137</a>        residual: <span class="macro">vec!</span>[<span class="macro">vec!</span>[<span class="number">0.0</span>; shape.len()]],
-<a href=#138 id=138 data-nosnippet>138</a>        psf: <span class="macro">vec!</span>[<span class="macro">vec!</span>[<span class="number">0.0</span>; shape.len()]],
-<a href=#139 id=139 data-nosnippet>139</a>        psf_peak: <span class="number">0.0</span>,
-<a href=#140 id=140 data-nosnippet>140</a>        support: Support::new(shape, mask.to_vec()),
-<a href=#141 id=141 data-nosnippet>141</a>        valid: Support::new(shape, <span class="macro">vec!</span>[<span class="bool-val">false</span>; shape.len()]),
-<a href=#142 id=142 data-nosnippet>142</a>        response: <span class="prelude-val">None</span>,
-<a href=#143 id=143 data-nosnippet>143</a>    }
-<a href=#144 id=144 data-nosnippet>144</a>}
-<a href=#145 id=145 data-nosnippet>145</a>
-<a href=#146 id=146 data-nosnippet>146</a><span class="kw">fn </span>group_trace(
-<a href=#147 id=147 data-nosnippet>147</a>    components: <span class="kw-2">&amp;</span>[Component],
-<a href=#148 id=148 data-nosnippet>148</a>    planes: <span class="kw-2">&amp;</span>[PlaneData&lt;<span class="lifetime">'_</span>&gt;],
-<a href=#149 id=149 data-nosnippet>149</a>    keys: <span class="kw-2">&amp;</span>[PlaneKey],
-<a href=#150 id=150 data-nosnippet>150</a>) -&gt; Vec&lt;TracedComponent&gt; {
-<a href=#151 id=151 data-nosnippet>151</a>    components
-<a href=#152 id=152 data-nosnippet>152</a>        .iter()
-<a href=#153 id=153 data-nosnippet>153</a>        .map(|component| {
-<a href=#154 id=154 data-nosnippet>154</a>            <span class="kw">let </span>key = keys[component.term];
-<a href=#155 id=155 data-nosnippet>155</a>            TracedComponent {
-<a href=#156 id=156 data-nosnippet>156</a>                cell: ModelCell::new(
-<a href=#157 id=157 data-nosnippet>157</a>                    key.domain,
-<a href=#158 id=158 data-nosnippet>158</a>                    key.channel,
-<a href=#159 id=159 data-nosnippet>159</a>                    key.polarization,
-<a href=#160 id=160 data-nosnippet>160</a>                    planes[component.term].shape.pixel(component.index),
-<a href=#161 id=161 data-nosnippet>161</a>                ),
-<a href=#162 id=162 data-nosnippet>162</a>                flux: component.flux,
-<a href=#163 id=163 data-nosnippet>163</a>                scale_px: <span class="number">0.0</span>,
-<a href=#164 id=164 data-nosnippet>164</a>            }
-<a href=#165 id=165 data-nosnippet>165</a>        })
-<a href=#166 id=166 data-nosnippet>166</a>        .collect()
-<a href=#167 id=167 data-nosnippet>167</a>}
-<a href=#168 id=168 data-nosnippet>168</a>
-<a href=#169 id=169 data-nosnippet>169</a><span class="kw">type </span>PlaneMeasurement = (PlaneKey, PlaneStatistics);
-<a href=#170 id=170 data-nosnippet>170</a><span class="kw">type </span>GroupInputs&lt;<span class="lifetime">'a</span>&gt; = (<span class="kw-2">&amp;</span><span class="lifetime">'a </span>[PlaneMeasurement], <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>Vec&lt;PlaneMeasurement&gt;);
-<a href=#171 id=171 data-nosnippet>171</a>
-<a href=#172 id=172 data-nosnippet>172</a><span class="doccomment">/// Solve the valid polarization groups and leave wholly blank channels as rows.
-<a href=#173 id=173 data-nosnippet>173</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>solve_groups(
-<a href=#174 id=174 data-nosnippet>174</a>    inputs: <span class="kw-2">&amp;</span>Inputs&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#175 id=175 data-nosnippet>175</a>    admission: (<span class="kw-2">&amp;</span>HostResources, <span class="kw-2">&amp;</span>ResourcePolicy),
-<a href=#176 id=176 data-nosnippet>176</a>    (planes, blank): GroupInputs&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#177 id=177 data-nosnippet>177</a>    cache: <span class="kw-2">&amp;</span>PsfCache,
-<a href=#178 id=178 data-nosnippet>178</a>    controls: <span class="kw-2">&amp;</span>CycleControls,
-<a href=#179 id=179 data-nosnippet>179</a>    team: <span class="kw-2">&amp;</span>WorkerTeam,
-<a href=#180 id=180 data-nosnippet>180</a>    results: <span class="kw-2">&amp;mut </span>Vec&lt;(PlaneKey, PlaneStatistics, Solved)&gt;,
-<a href=#181 id=181 data-nosnippet>181</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), MinorCycleRunError&gt; {
-<a href=#182 id=182 data-nosnippet>182</a>    <span class="kw">let </span>n_pol = inputs.normal.polarization_count();
-<a href=#183 id=183 data-nosnippet>183</a>    <span class="kw">let </span><span class="kw-2">mut </span>ordered = Vec::with_capacity(planes.len() + blank.len());
-<a href=#184 id=184 data-nosnippet>184</a>    ordered.extend_from_slice(planes);
-<a href=#185 id=185 data-nosnippet>185</a>    ordered.extend_from_slice(blank);
-<a href=#186 id=186 data-nosnippet>186</a>    ordered.sort_unstable_by_key(|(key, <span class="kw">_</span>)| (key.domain, key.channel, key.polarization));
-<a href=#187 id=187 data-nosnippet>187</a>    <span class="kw">let </span><span class="kw-2">mut </span>groups = Vec::with_capacity(ordered.len() / n_pol);
-<a href=#188 id=188 data-nosnippet>188</a>    blank.clear();
-<a href=#189 id=189 data-nosnippet>189</a>    <span class="kw">for </span>chunk <span class="kw">in </span>ordered.chunks_exact(n_pol) {
-<a href=#190 id=190 data-nosnippet>190</a>        <span class="kw">if </span>chunk
-<a href=#191 id=191 data-nosnippet>191</a>            .iter()
-<a href=#192 id=192 data-nosnippet>192</a>            .any(|(key, <span class="kw">_</span>)| holds_data(inputs.normal, <span class="bool-val">false</span>, <span class="kw-2">*</span>key))
-<a href=#193 id=193 data-nosnippet>193</a>        {
-<a href=#194 id=194 data-nosnippet>194</a>            groups.push(PolarizedSlot {
-<a href=#195 id=195 data-nosnippet>195</a>                keys: std::array::from_fn(|p| chunk[p.min(n_pol - <span class="number">1</span>)].<span class="number">0</span>),
-<a href=#196 id=196 data-nosnippet>196</a>                stats: std::array::from_fn(|p| chunk[p.min(n_pol - <span class="number">1</span>)].<span class="number">1</span>),
-<a href=#197 id=197 data-nosnippet>197</a>                solved: <span class="prelude-val">None</span>,
-<a href=#198 id=198 data-nosnippet>198</a>            });
-<a href=#199 id=199 data-nosnippet>199</a>        } <span class="kw">else </span>{
-<a href=#200 id=200 data-nosnippet>200</a>            blank.push((
-<a href=#201 id=201 data-nosnippet>201</a>                chunk[<span class="number">0</span>].<span class="number">0</span>,
-<a href=#202 id=202 data-nosnippet>202</a>                combine_statistics(chunk.iter().map(|(<span class="kw">_</span>, stats)| stats)),
-<a href=#203 id=203 data-nosnippet>203</a>            ));
-<a href=#204 id=204 data-nosnippet>204</a>        }
-<a href=#205 id=205 data-nosnippet>205</a>    }
-<a href=#206 id=206 data-nosnippet>206</a>    team.for_each_mut(<span class="kw-2">&amp;mut </span>groups, |<span class="kw">_</span>, group| {
-<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw">let </span>summary = cache
-<a href=#208 id=208 data-nosnippet>208</a>            .summaries
-<a href=#209 id=209 data-nosnippet>209</a>            .get(<span class="kw-2">&amp;</span>group.keys[<span class="number">0</span>])
-<a href=#210 id=210 data-nosnippet>210</a>            .copied()
-<a href=#211 id=211 data-nosnippet>211</a>            .unwrap_or_else(|| {
-<a href=#212 id=212 data-nosnippet>212</a>                cache
-<a href=#213 id=213 data-nosnippet>213</a>                    .summaries
-<a href=#214 id=214 data-nosnippet>214</a>                    .iter()
-<a href=#215 id=215 data-nosnippet>215</a>                    .filter(|(key, <span class="kw">_</span>)| key.domain == group.keys[<span class="number">0</span>].domain)
-<a href=#216 id=216 data-nosnippet>216</a>                    .map(|(<span class="kw">_</span>, summary)| <span class="kw-2">*</span>summary)
-<a href=#217 id=217 data-nosnippet>217</a>                    .max_by(|a, b| {
-<a href=#218 id=218 data-nosnippet>218</a>                        (a.beam().major_fwhm_rad() * a.beam().minor_fwhm_rad())
-<a href=#219 id=219 data-nosnippet>219</a>                            .total_cmp(<span class="kw-2">&amp;</span>(b.beam().major_fwhm_rad() * b.beam().minor_fwhm_rad()))
-<a href=#220 id=220 data-nosnippet>220</a>                    })
-<a href=#221 id=221 data-nosnippet>221</a>                    .expect(<span class="string">"a group with data has a measured PSF"</span>)
-<a href=#222 id=222 data-nosnippet>222</a>            });
-<a href=#223 id=223 data-nosnippet>223</a>        group.solved = <span class="prelude-val">Some</span>(<span class="kw">match </span>n_pol {
-<a href=#224 id=224 data-nosnippet>224</a>            <span class="number">2 </span>=&gt; solve::&lt;<span class="number">2</span>&gt;(
-<a href=#225 id=225 data-nosnippet>225</a>                inputs,
-<a href=#226 id=226 data-nosnippet>226</a>                admission,
-<a href=#227 id=227 data-nosnippet>227</a>                <span class="kw-2">&amp;</span>group.keys[..n_pol],
-<a href=#228 id=228 data-nosnippet>228</a>                <span class="kw-2">&amp;</span>group.stats[..n_pol],
-<a href=#229 id=229 data-nosnippet>229</a>                <span class="kw-2">&amp;</span>summary,
-<a href=#230 id=230 data-nosnippet>230</a>                controls,
-<a href=#231 id=231 data-nosnippet>231</a>            )<span class="question-mark">?</span>,
-<a href=#232 id=232 data-nosnippet>232</a>            <span class="number">4 </span>=&gt; solve::&lt;<span class="number">4</span>&gt;(
-<a href=#233 id=233 data-nosnippet>233</a>                inputs,
-<a href=#234 id=234 data-nosnippet>234</a>                admission,
-<a href=#235 id=235 data-nosnippet>235</a>                <span class="kw-2">&amp;</span>group.keys[..n_pol],
-<a href=#236 id=236 data-nosnippet>236</a>                <span class="kw-2">&amp;</span>group.stats[..n_pol],
-<a href=#237 id=237 data-nosnippet>237</a>                <span class="kw-2">&amp;</span>summary,
-<a href=#238 id=238 data-nosnippet>238</a>                controls,
-<a href=#239 id=239 data-nosnippet>239</a>            )<span class="question-mark">?</span>,
-<a href=#240 id=240 data-nosnippet>240</a>            <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(),
-<a href=#241 id=241 data-nosnippet>241</a>        });
-<a href=#242 id=242 data-nosnippet>242</a>        <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, MinorCycleRunError&gt;(())
-<a href=#243 id=243 data-nosnippet>243</a>    })<span class="question-mark">?</span>;
-<a href=#244 id=244 data-nosnippet>244</a>    results.extend(groups.into_iter().map(|<span class="kw-2">mut </span>group| {
-<a href=#245 id=245 data-nosnippet>245</a>        <span class="kw">let </span>stats = combine_statistics(group.stats[..n_pol].iter());
-<a href=#246 id=246 data-nosnippet>246</a>        (
-<a href=#247 id=247 data-nosnippet>247</a>            group.keys[<span class="number">0</span>],
-<a href=#248 id=248 data-nosnippet>248</a>            stats,
-<a href=#249 id=249 data-nosnippet>249</a>            group.solved.take().expect(<span class="string">"every group solved"</span>),
-<a href=#250 id=250 data-nosnippet>250</a>        )
-<a href=#251 id=251 data-nosnippet>251</a>    }));
-<a href=#252 id=252 data-nosnippet>252</a>    <span class="prelude-val">Ok</span>(())
-<a href=#253 id=253 data-nosnippet>253</a>}
+<a href=#56 id=56 data-nosnippet>56</a>    <span class="kw">let </span><span class="kw-2">mut </span>end_residuals = Vec::new();
+<a href=#57 id=57 data-nosnippet>57</a>    <span class="kw">let </span><span class="kw-2">mut </span>retained_residual_bytes = <span class="number">0_u64</span>;
+<a href=#58 id=58 data-nosnippet>58</a>    <span class="kw">for </span>(p, plane) <span class="kw">in </span>planes.iter().enumerate() {
+<a href=#59 id=59 data-nosnippet>59</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(values) = end.next() <span class="kw">else </span>{
+<a href=#60 id=60 data-nosnippet>60</a>            peak_no_mask = peak_no_mask.max(statistics[p].peak_no_mask);
+<a href=#61 id=61 data-nosnippet>61</a>            <span class="kw">continue</span>;
+<a href=#62 id=62 data-nosnippet>62</a>        };
+<a href=#63 id=63 data-nosnippet>63</a>        <span class="kw">let </span>pixels = plane_pixels(inputs, keys[p], plane)<span class="question-mark">?</span>;
+<a href=#64 id=64 data-nosnippet>64</a>        peak_no_mask = peak_no_mask.max(peak_magnitude(
+<a href=#65 id=65 data-nosnippet>65</a>            <span class="kw-2">&amp;</span>values,
+<a href=#66 id=66 data-nosnippet>66</a>            pixels.residual_mask(inputs.setup.residual_pixel_mask),
+<a href=#67 id=67 data-nosnippet>67</a>        ));
+<a href=#68 id=68 data-nosnippet>68</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>kept, bytes) =
+<a href=#69 id=69 data-nosnippet>69</a>            <span class="kw">super</span>::retain_end_residuals(inputs.setup, keys[p], <span class="macro">vec!</span>[values], <span class="prelude-val">None</span>);
+<a href=#70 id=70 data-nosnippet>70</a>        end_residuals.append(<span class="kw-2">&amp;mut </span>kept);
+<a href=#71 id=71 data-nosnippet>71</a>        retained_residual_bytes = retained_residual_bytes.saturating_add(bytes);
+<a href=#72 id=72 data-nosnippet>72</a>    }
+<a href=#73 id=73 data-nosnippet>73</a>    <span class="kw">let </span><span class="kw-2">mut </span>delta = std::mem::take(<span class="kw-2">&amp;mut </span>outcome.delta);
+<a href=#74 id=74 data-nosnippet>74</a>    <span class="kw">let </span>(use_dense, sparse_entries, dense_count, admit_bytes) =
+<a href=#75 id=75 data-nosnippet>75</a>        plan_delta_updates(<span class="kw-2">&amp;</span>delta, first.shape);
+<a href=#76 id=76 data-nosnippet>76</a>    <span class="kw">let </span>charge = admit(
+<a href=#77 id=77 data-nosnippet>77</a>        admission.<span class="number">0</span>,
+<a href=#78 id=78 data-nosnippet>78</a>        admission.<span class="number">1</span>,
+<a href=#79 id=79 data-nosnippet>79</a>        <span class="kw-2">&amp;</span>Demand {
+<a href=#80 id=80 data-nosnippet>80</a>            phase: <span class="string">"minor-cycle results"</span>,
+<a href=#81 id=81 data-nosnippet>81</a>            memory: admit_bytes.saturating_add(retained_residual_bytes),
+<a href=#82 id=82 data-nosnippet>82</a>        },
+<a href=#83 id=83 data-nosnippet>83</a>    )<span class="question-mark">?</span>;
+<a href=#84 id=84 data-nosnippet>84</a>    <span class="kw">let </span><span class="kw-2">mut </span>terms = Vec::with_capacity(sparse_entries);
+<a href=#85 id=85 data-nosnippet>85</a>    <span class="kw">let </span><span class="kw-2">mut </span>dense = Vec::with_capacity(dense_count);
+<a href=#86 id=86 data-nosnippet>86</a>    <span class="kw">for </span>p <span class="kw">in </span><span class="number">0</span>..N {
+<a href=#87 id=87 data-nosnippet>87</a>        <span class="kw">let </span>physical = planes[p].physical()<span class="question-mark">?</span>;
+<a href=#88 id=88 data-nosnippet>88</a>        encode_delta_term(
+<a href=#89 id=89 data-nosnippet>89</a>            <span class="kw-2">&amp;mut </span>delta,
+<a href=#90 id=90 data-nosnippet>90</a>            p,
+<a href=#91 id=91 data-nosnippet>91</a>            (keys[p], keys[p].channel),
+<a href=#92 id=92 data-nosnippet>92</a>            planes[p].shape,
+<a href=#93 id=93 data-nosnippet>93</a>            <span class="kw-2">&amp;</span>physical,
+<a href=#94 id=94 data-nosnippet>94</a>            inputs,
+<a href=#95 id=95 data-nosnippet>95</a>            use_dense[p],
+<a href=#96 id=96 data-nosnippet>96</a>            (<span class="kw-2">&amp;mut </span>terms, <span class="kw-2">&amp;mut </span>dense),
+<a href=#97 id=97 data-nosnippet>97</a>        )<span class="question-mark">?</span>;
+<a href=#98 id=98 data-nosnippet>98</a>    }
+<a href=#99 id=99 data-nosnippet>99</a>    <span class="kw">let </span>trace = group_trace(<span class="kw-2">&amp;</span>outcome.trace, <span class="kw-2">&amp;</span>planes, keys);
+<a href=#100 id=100 data-nosnippet>100</a>    <span class="prelude-val">Ok</span>(Solved {
+<a href=#101 id=101 data-nosnippet>101</a>        outcome,
+<a href=#102 id=102 data-nosnippet>102</a>        peak_no_mask,
+<a href=#103 id=103 data-nosnippet>103</a>        terms,
+<a href=#104 id=104 data-nosnippet>104</a>        dense,
+<a href=#105 id=105 data-nosnippet>105</a>        end_residuals,
+<a href=#106 id=106 data-nosnippet>106</a>        mem_alpha: <span class="prelude-val">None</span>,
+<a href=#107 id=107 data-nosnippet>107</a>        trace,
+<a href=#108 id=108 data-nosnippet>108</a>        charge,
+<a href=#109 id=109 data-nosnippet>109</a>    })
+<a href=#110 id=110 data-nosnippet>110</a>}
+<a href=#111 id=111 data-nosnippet>111</a>
+<a href=#112 id=112 data-nosnippet>112</a><span class="doccomment">/// CASA measures the mask and entry peaks over the whole polarization group;
+<a href=#113 id=113 data-nosnippet>113</a>/// Clark's component support remains the first polarization's mask.
+<a href=#114 id=114 data-nosnippet>114</a></span><span class="kw">fn </span>combine_statistics&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#115 id=115 data-nosnippet>115</a>    statistics: <span class="kw">impl </span>IntoIterator&lt;Item = <span class="kw-2">&amp;</span><span class="lifetime">'a </span>PlaneStatistics&gt;,
+<a href=#116 id=116 data-nosnippet>116</a>) -&gt; PlaneStatistics {
+<a href=#117 id=117 data-nosnippet>117</a>    <span class="kw">let </span><span class="kw-2">mut </span>statistics = statistics.into_iter();
+<a href=#118 id=118 data-nosnippet>118</a>    <span class="kw">let </span><span class="kw-2">mut </span>combined = <span class="kw-2">*</span>statistics.next().expect(<span class="string">"a polarization group is nonempty"</span>);
+<a href=#119 id=119 data-nosnippet>119</a>    <span class="kw">for </span>other <span class="kw">in </span>statistics {
+<a href=#120 id=120 data-nosnippet>120</a>        combined.mask_sum = combined.mask_sum.saturating_add(other.mask_sum);
+<a href=#121 id=121 data-nosnippet>121</a>        combined.peak_in_mask = combined.peak_in_mask.max(other.peak_in_mask);
+<a href=#122 id=122 data-nosnippet>122</a>        combined.peak_no_mask = combined.peak_no_mask.max(other.peak_no_mask);
+<a href=#123 id=123 data-nosnippet>123</a>    }
+<a href=#124 id=124 data-nosnippet>124</a>    combined
+<a href=#125 id=125 data-nosnippet>125</a>}
+<a href=#126 id=126 data-nosnippet>126</a>
+<a href=#127 id=127 data-nosnippet>127</a><span class="doccomment">/// The zero-valued residual and PSF of a polarization with no data. CASA's
+<a href=#128 id=128 data-nosnippet>128</a>/// joint Clark uses the first polarization's mask even when that plane is blank.
+<a href=#129 id=129 data-nosnippet>129</a></span><span class="kw">fn </span>blank_plane&lt;<span class="lifetime">'a</span>&gt;(inputs: <span class="kw-2">&amp;</span>Inputs&lt;<span class="lifetime">'a</span>&gt;, key: PlaneKey) -&gt; PlaneData&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#130 id=130 data-nosnippet>130</a>    <span class="kw">let </span>shape = plane_shape(inputs.normal, key);
+<a href=#131 id=131 data-nosnippet>131</a>    <span class="kw">let </span>mask = inputs
+<a href=#132 id=132 data-nosnippet>132</a>        .masks
+<a href=#133 id=133 data-nosnippet>133</a>        .get(key.domain)
+<a href=#134 id=134 data-nosnippet>134</a>        .and_then(|m| {
+<a href=#135 id=135 data-nosnippet>135</a>            m.plane(
+<a href=#136 id=136 data-nosnippet>136</a>                key.channel - inputs.normal.slab().core_range().start,
+<a href=#137 id=137 data-nosnippet>137</a>                key.polarization,
+<a href=#138 id=138 data-nosnippet>138</a>            )
+<a href=#139 id=139 data-nosnippet>139</a>        })
+<a href=#140 id=140 data-nosnippet>140</a>        .expect(<span class="string">"mask for every plane"</span>);
+<a href=#141 id=141 data-nosnippet>141</a>    PlaneData {
+<a href=#142 id=142 data-nosnippet>142</a>        shape,
+<a href=#143 id=143 data-nosnippet>143</a>        residual: <span class="macro">vec!</span>[<span class="macro">vec!</span>[<span class="number">0.0</span>; shape.len()]],
+<a href=#144 id=144 data-nosnippet>144</a>        psf: <span class="macro">vec!</span>[<span class="macro">vec!</span>[<span class="number">0.0</span>; shape.len()]],
+<a href=#145 id=145 data-nosnippet>145</a>        psf_peak: <span class="number">0.0</span>,
+<a href=#146 id=146 data-nosnippet>146</a>        support: Support::new(shape, mask.to_vec()),
+<a href=#147 id=147 data-nosnippet>147</a>        valid: Support::new(shape, <span class="macro">vec!</span>[<span class="bool-val">false</span>; shape.len()]),
+<a href=#148 id=148 data-nosnippet>148</a>        response: <span class="prelude-val">None</span>,
+<a href=#149 id=149 data-nosnippet>149</a>    }
+<a href=#150 id=150 data-nosnippet>150</a>}
+<a href=#151 id=151 data-nosnippet>151</a>
+<a href=#152 id=152 data-nosnippet>152</a><span class="kw">fn </span>group_trace(
+<a href=#153 id=153 data-nosnippet>153</a>    components: <span class="kw-2">&amp;</span>[Component],
+<a href=#154 id=154 data-nosnippet>154</a>    planes: <span class="kw-2">&amp;</span>[PlaneData&lt;<span class="lifetime">'_</span>&gt;],
+<a href=#155 id=155 data-nosnippet>155</a>    keys: <span class="kw-2">&amp;</span>[PlaneKey],
+<a href=#156 id=156 data-nosnippet>156</a>) -&gt; Vec&lt;TracedComponent&gt; {
+<a href=#157 id=157 data-nosnippet>157</a>    components
+<a href=#158 id=158 data-nosnippet>158</a>        .iter()
+<a href=#159 id=159 data-nosnippet>159</a>        .map(|component| {
+<a href=#160 id=160 data-nosnippet>160</a>            <span class="kw">let </span>key = keys[component.term];
+<a href=#161 id=161 data-nosnippet>161</a>            TracedComponent {
+<a href=#162 id=162 data-nosnippet>162</a>                cell: ModelCell::new(
+<a href=#163 id=163 data-nosnippet>163</a>                    key.domain,
+<a href=#164 id=164 data-nosnippet>164</a>                    key.channel,
+<a href=#165 id=165 data-nosnippet>165</a>                    key.polarization,
+<a href=#166 id=166 data-nosnippet>166</a>                    planes[component.term].shape.pixel(component.index),
+<a href=#167 id=167 data-nosnippet>167</a>                ),
+<a href=#168 id=168 data-nosnippet>168</a>                flux: component.flux,
+<a href=#169 id=169 data-nosnippet>169</a>                scale_px: <span class="number">0.0</span>,
+<a href=#170 id=170 data-nosnippet>170</a>            }
+<a href=#171 id=171 data-nosnippet>171</a>        })
+<a href=#172 id=172 data-nosnippet>172</a>        .collect()
+<a href=#173 id=173 data-nosnippet>173</a>}
+<a href=#174 id=174 data-nosnippet>174</a>
+<a href=#175 id=175 data-nosnippet>175</a><span class="kw">type </span>PlaneMeasurement = (PlaneKey, PlaneStatistics);
+<a href=#176 id=176 data-nosnippet>176</a><span class="kw">type </span>GroupInputs&lt;<span class="lifetime">'a</span>&gt; = (<span class="kw-2">&amp;</span><span class="lifetime">'a </span>[PlaneMeasurement], <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>Vec&lt;PlaneMeasurement&gt;);
+<a href=#177 id=177 data-nosnippet>177</a>
+<a href=#178 id=178 data-nosnippet>178</a><span class="doccomment">/// Solve the valid polarization groups and leave wholly blank channels as rows.
+<a href=#179 id=179 data-nosnippet>179</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>solve_groups(
+<a href=#180 id=180 data-nosnippet>180</a>    inputs: <span class="kw-2">&amp;</span>Inputs&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#181 id=181 data-nosnippet>181</a>    admission: (<span class="kw-2">&amp;</span>HostResources, <span class="kw-2">&amp;</span>ResourcePolicy),
+<a href=#182 id=182 data-nosnippet>182</a>    (planes, blank): GroupInputs&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#183 id=183 data-nosnippet>183</a>    cache: <span class="kw-2">&amp;</span>PsfCache,
+<a href=#184 id=184 data-nosnippet>184</a>    controls: <span class="kw-2">&amp;</span>CycleControls,
+<a href=#185 id=185 data-nosnippet>185</a>    team: <span class="kw-2">&amp;</span>WorkerTeam,
+<a href=#186 id=186 data-nosnippet>186</a>    results: <span class="kw-2">&amp;mut </span>Vec&lt;(PlaneKey, PlaneStatistics, Solved)&gt;,
+<a href=#187 id=187 data-nosnippet>187</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), MinorCycleRunError&gt; {
+<a href=#188 id=188 data-nosnippet>188</a>    <span class="kw">let </span>n_pol = inputs.normal.polarization_count();
+<a href=#189 id=189 data-nosnippet>189</a>    <span class="kw">let </span><span class="kw-2">mut </span>ordered = Vec::with_capacity(planes.len() + blank.len());
+<a href=#190 id=190 data-nosnippet>190</a>    ordered.extend_from_slice(planes);
+<a href=#191 id=191 data-nosnippet>191</a>    ordered.extend_from_slice(blank);
+<a href=#192 id=192 data-nosnippet>192</a>    ordered.sort_unstable_by_key(|(key, <span class="kw">_</span>)| (key.domain, key.channel, key.polarization));
+<a href=#193 id=193 data-nosnippet>193</a>    <span class="kw">let </span><span class="kw-2">mut </span>groups = Vec::with_capacity(ordered.len() / n_pol);
+<a href=#194 id=194 data-nosnippet>194</a>    blank.clear();
+<a href=#195 id=195 data-nosnippet>195</a>    <span class="kw">for </span>chunk <span class="kw">in </span>ordered.chunks_exact(n_pol) {
+<a href=#196 id=196 data-nosnippet>196</a>        <span class="kw">if </span>chunk
+<a href=#197 id=197 data-nosnippet>197</a>            .iter()
+<a href=#198 id=198 data-nosnippet>198</a>            .any(|(key, <span class="kw">_</span>)| holds_data(inputs.normal, <span class="bool-val">false</span>, <span class="kw-2">*</span>key))
+<a href=#199 id=199 data-nosnippet>199</a>        {
+<a href=#200 id=200 data-nosnippet>200</a>            groups.push(PolarizedSlot {
+<a href=#201 id=201 data-nosnippet>201</a>                keys: std::array::from_fn(|p| chunk[p.min(n_pol - <span class="number">1</span>)].<span class="number">0</span>),
+<a href=#202 id=202 data-nosnippet>202</a>                stats: std::array::from_fn(|p| chunk[p.min(n_pol - <span class="number">1</span>)].<span class="number">1</span>),
+<a href=#203 id=203 data-nosnippet>203</a>                solved: <span class="prelude-val">None</span>,
+<a href=#204 id=204 data-nosnippet>204</a>            });
+<a href=#205 id=205 data-nosnippet>205</a>        } <span class="kw">else </span>{
+<a href=#206 id=206 data-nosnippet>206</a>            blank.push((
+<a href=#207 id=207 data-nosnippet>207</a>                chunk[<span class="number">0</span>].<span class="number">0</span>,
+<a href=#208 id=208 data-nosnippet>208</a>                combine_statistics(chunk.iter().map(|(<span class="kw">_</span>, stats)| stats)),
+<a href=#209 id=209 data-nosnippet>209</a>            ));
+<a href=#210 id=210 data-nosnippet>210</a>        }
+<a href=#211 id=211 data-nosnippet>211</a>    }
+<a href=#212 id=212 data-nosnippet>212</a>    team.for_each_mut(<span class="kw-2">&amp;mut </span>groups, |<span class="kw">_</span>, group| {
+<a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">let </span>summary = cache
+<a href=#214 id=214 data-nosnippet>214</a>            .summaries
+<a href=#215 id=215 data-nosnippet>215</a>            .get(<span class="kw-2">&amp;</span>group.keys[<span class="number">0</span>])
+<a href=#216 id=216 data-nosnippet>216</a>            .copied()
+<a href=#217 id=217 data-nosnippet>217</a>            .unwrap_or_else(|| {
+<a href=#218 id=218 data-nosnippet>218</a>                cache
+<a href=#219 id=219 data-nosnippet>219</a>                    .summaries
+<a href=#220 id=220 data-nosnippet>220</a>                    .iter()
+<a href=#221 id=221 data-nosnippet>221</a>                    .filter(|(key, <span class="kw">_</span>)| key.domain == group.keys[<span class="number">0</span>].domain)
+<a href=#222 id=222 data-nosnippet>222</a>                    .map(|(<span class="kw">_</span>, summary)| <span class="kw-2">*</span>summary)
+<a href=#223 id=223 data-nosnippet>223</a>                    .max_by(|a, b| {
+<a href=#224 id=224 data-nosnippet>224</a>                        (a.beam().major_fwhm_rad() * a.beam().minor_fwhm_rad())
+<a href=#225 id=225 data-nosnippet>225</a>                            .total_cmp(<span class="kw-2">&amp;</span>(b.beam().major_fwhm_rad() * b.beam().minor_fwhm_rad()))
+<a href=#226 id=226 data-nosnippet>226</a>                    })
+<a href=#227 id=227 data-nosnippet>227</a>                    .expect(<span class="string">"a group with data has a measured PSF"</span>)
+<a href=#228 id=228 data-nosnippet>228</a>            });
+<a href=#229 id=229 data-nosnippet>229</a>        group.solved = <span class="prelude-val">Some</span>(<span class="kw">match </span>n_pol {
+<a href=#230 id=230 data-nosnippet>230</a>            <span class="number">2 </span>=&gt; solve::&lt;<span class="number">2</span>&gt;(
+<a href=#231 id=231 data-nosnippet>231</a>                inputs,
+<a href=#232 id=232 data-nosnippet>232</a>                admission,
+<a href=#233 id=233 data-nosnippet>233</a>                <span class="kw-2">&amp;</span>group.keys[..n_pol],
+<a href=#234 id=234 data-nosnippet>234</a>                <span class="kw-2">&amp;</span>group.stats[..n_pol],
+<a href=#235 id=235 data-nosnippet>235</a>                <span class="kw-2">&amp;</span>summary,
+<a href=#236 id=236 data-nosnippet>236</a>                controls,
+<a href=#237 id=237 data-nosnippet>237</a>            )<span class="question-mark">?</span>,
+<a href=#238 id=238 data-nosnippet>238</a>            <span class="number">4 </span>=&gt; solve::&lt;<span class="number">4</span>&gt;(
+<a href=#239 id=239 data-nosnippet>239</a>                inputs,
+<a href=#240 id=240 data-nosnippet>240</a>                admission,
+<a href=#241 id=241 data-nosnippet>241</a>                <span class="kw-2">&amp;</span>group.keys[..n_pol],
+<a href=#242 id=242 data-nosnippet>242</a>                <span class="kw-2">&amp;</span>group.stats[..n_pol],
+<a href=#243 id=243 data-nosnippet>243</a>                <span class="kw-2">&amp;</span>summary,
+<a href=#244 id=244 data-nosnippet>244</a>                controls,
+<a href=#245 id=245 data-nosnippet>245</a>            )<span class="question-mark">?</span>,
+<a href=#246 id=246 data-nosnippet>246</a>            <span class="kw">_ </span>=&gt; <span class="macro">unreachable!</span>(),
+<a href=#247 id=247 data-nosnippet>247</a>        });
+<a href=#248 id=248 data-nosnippet>248</a>        <span class="prelude-val">Ok</span>::&lt;<span class="kw">_</span>, MinorCycleRunError&gt;(())
+<a href=#249 id=249 data-nosnippet>249</a>    })<span class="question-mark">?</span>;
+<a href=#250 id=250 data-nosnippet>250</a>    results.extend(groups.into_iter().map(|<span class="kw-2">mut </span>group| {
+<a href=#251 id=251 data-nosnippet>251</a>        <span class="kw">let </span>stats = combine_statistics(group.stats[..n_pol].iter());
+<a href=#252 id=252 data-nosnippet>252</a>        (
+<a href=#253 id=253 data-nosnippet>253</a>            group.keys[<span class="number">0</span>],
+<a href=#254 id=254 data-nosnippet>254</a>            stats,
+<a href=#255 id=255 data-nosnippet>255</a>            group.solved.take().expect(<span class="string">"every group solved"</span>),
+<a href=#256 id=256 data-nosnippet>256</a>        )
+<a href=#257 id=257 data-nosnippet>257</a>    }));
+<a href=#258 id=258 data-nosnippet>258</a>    <span class="prelude-val">Ok</span>(())
+<a href=#259 id=259 data-nosnippet>259</a>}
 </code></pre></div></section></main></body></html>

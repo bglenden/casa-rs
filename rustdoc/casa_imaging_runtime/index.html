@@ -29,7 +29,9 @@ weight image beside it) and two residual epochs of every image domain,
 each domain at its own size.</dd><dt><a class="struct" href="struct.Demand.html" title="struct casa_imaging_runtime::Demand">Demand</a></dt><dd>The memory one phase holds while it runs, as its owners report it.</dd><dt><a class="struct" href="struct.Diagnostics.html" title="struct casa_imaging_runtime::Diagnostics">Diagnostics</a></dt><dd>A run’s optional diagnostic output (ADR-0016 decision 9). Each switch adds
 <code>tracing</code> events, at <code>info</code>, under its own target; none changes what the
 run computes, and with every switch off a run emits none of them. The
-provider-contracts catalog owns the defaults.</dd><dt><a class="struct" href="struct.HostResources.html" title="struct casa_imaging_runtime::HostResources">Host<wbr>Resources</a></dt><dd>The host’s capacity, detected once per process by
+provider-contracts catalog owns the defaults.</dd><dt><a class="struct" href="struct.EndResidualPlane.html" title="struct casa_imaging_runtime::EndResidualPlane">EndResidual<wbr>Plane</a></dt><dd>One plane’s final minor-cycle residual terms, retained when
+<a href="struct.MinorCycleSetup.html#structfield.retain_end_residual" title="field casa_imaging_runtime::MinorCycleSetup::retain_end_residual"><code>MinorCycleSetup::retain_end_residual</code></a> is enabled (in x-major solver
+coordinates and image units).</dd><dt><a class="struct" href="struct.HostResources.html" title="struct casa_imaging_runtime::HostResources">Host<wbr>Resources</a></dt><dd>The host’s capacity, detected once per process by
 <a href="struct.HostResources.html#method.detect" title="associated function casa_imaging_runtime::HostResources::detect"><code>HostResources::detect</code></a>; tests construct it with pinned values.</dd><dt><a class="struct" href="struct.MinorCycleOutcome.html" title="struct casa_imaging_runtime::MinorCycleOutcome">Minor<wbr>Cycle<wbr>Outcome</a></dt><dd>What one minor cycle hands to the next major cycle and to products.</dd><dt><a class="struct" href="struct.MinorCycleSetup.html" title="struct casa_imaging_runtime::MinorCycleSetup">Minor<wbr>Cycle<wbr>Setup</a></dt><dd>What every minor cycle of a run shares.</dd><dt><a class="struct" href="struct.MinorCycleSummary.html" title="struct casa_imaging_runtime::MinorCycleSummary">Minor<wbr>Cycle<wbr>Summary</a></dt><dd>What one minor cycle did, over every plane and field.</dd><dt><a class="struct" href="struct.MinorLayout.html" title="struct casa_imaging_runtime::MinorLayout">Minor<wbr>Layout</a></dt><dd>The layout of the image state a minor cycle cleans, as its charges read
 it: how many planes it loads and the largest, its image domains’
 shapes, the channel and polarization planes of each, its residual and
@@ -66,7 +68,8 @@ the cycle runs and after it (<a href="struct.MinorLayout.html#method.mask_bytes"
 materializes, what it records of every plane, and on each of the planes
 loaded at once on <code>workers</code>, the load and its measurement (the robust
 noise’s two copies under <code>nsigma</code>, the PSF fit’s single-precision copies
-for a plane not yet in <code>cache</code>, and its <code>.pb</code> support). The PSF
+for a plane not yet in <code>cache</code>, and its <code>.pb</code> support or saved <code>.pb</code>
+read budget when <code>setup.saved_primary_beam</code> is present). The PSF
 summaries it adds to <code>cache</code> are the run’s (<a href="fn.psf_cache_bytes.html" title="fn casa_imaging_runtime::psf_cache_bytes"><code>psf_cache_bytes</code></a>).</dd><dt><a class="fn" href="fn.prepare_bytes_for.html" title="fn casa_imaging_runtime::prepare_bytes_for">prepare_<wbr>bytes_<wbr>for</a></dt><dd><a href="fn.prepare_bytes.html" title="fn casa_imaging_runtime::prepare_bytes"><code>prepare_bytes</code></a> for a state of <code>layout</code>, with <code>fits</code> when some plane’s
 PSF is not yet measured, as before the first minor cycle.</dd><dt><a class="fn" href="fn.prepare_minor_cycle.html" title="fn casa_imaging_runtime::prepare_minor_cycle">prepare_<wbr>minor_<wbr>cycle</a></dt><dd>Form the masks of <code>completion</code> and measure every plane: its peak
 residual, noise and PSF sidelobe (CASA’s <code>initminorcycle</code>).</dd><dt><a class="fn" href="fn.prepare_minor_cycle_with_residual_masks.html" title="fn casa_imaging_runtime::prepare_minor_cycle_with_residual_masks">prepare_<wbr>minor_<wbr>cycle_<wbr>with_<wbr>residual_<wbr>masks</a></dt><dd>Prepare a minor cycle with the existing residual masks in domain order.
@@ -87,8 +90,10 @@ besides each plane’s terms (<a href="fn.result_bytes.html" title="fn casa_imag
 planes solved at once on <code>workers</code> (one when a single plane spreads over
 the team), the load and the solve
 (<a href="../casa_imaging_deconvolution/driver/fn.solve_bytes_in_support.html" title="fn casa_imaging_deconvolution::driver::solve_bytes_in_support"><code>casa_imaging_deconvolution::solve_bytes_in_support</code></a>), and a record of
-every plane. Prepared solver PSF products already in <code>cache</code> are charged
-with the cache, not here.</dd><dt><a class="fn" href="fn.run_bytes_for.html" title="fn casa_imaging_runtime::run_bytes_for">run_<wbr>bytes_<wbr>for</a></dt><dd><a href="fn.run_bytes.html" title="fn casa_imaging_runtime::run_bytes"><code>run_bytes</code></a> for a state of <code>layout</code>, cleaning at most <code>iterations</code> per
+every plane. When <code>setup.retain_end_residual</code> is set, also includes every
+plane’s retained residual terms (<code>terms * shape.len() * size_of::&lt;f64&gt;()</code>
+plus <code>EndResidualPlane</code> headers). Prepared solver PSF products already in
+<code>cache</code> are charged with the cache, not here.</dd><dt><a class="fn" href="fn.run_bytes_for.html" title="fn casa_imaging_runtime::run_bytes_for">run_<wbr>bytes_<wbr>for</a></dt><dd><a href="fn.run_bytes.html" title="fn casa_imaging_runtime::run_bytes"><code>run_bytes</code></a> for a state of <code>layout</code>, cleaning at most <code>iterations</code> per
 plane within <code>masks</code>, beside <code>cached</code> bytes of prepared solver PSF products
 already held in <code>PsfCache</code>. A lone plane’s scale transforms take the team’s
 threads and own their plans (<code>scale_fft_threads</code>, #780 review).</dd><dt><a class="fn" href="fn.run_minor_cycle.html" title="fn casa_imaging_runtime::run_minor_cycle">run_<wbr>minor_<wbr>cycle</a></dt><dd>Clean every plane of <code>completion</code> under <code>controls</code>.</dd><dt><a class="fn" href="fn.run_phase.html" title="fn casa_imaging_runtime::run_phase">run_<wbr>phase</a></dt><dd>Run one phase named <code>name</code>, unless <code>cancel</code> is set, and record in

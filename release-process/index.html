@@ -773,7 +773,7 @@
 
 <h1 id="release-process">Release process<a class="headerlink" href="#release-process" title="Permanent link">&para;</a></h1>
 <p>Truth class: normative
-Last reality check: 2026-12-03
+Last reality check: 2026-12-11
 Verification: just docs-check</p>
 <h2 id="define-the-release-scope-and-milestone">Define the release scope and milestone<a class="headerlink" href="#define-the-release-scope-and-milestone" title="Permanent link">&para;</a></h2>
 <p>Before feature freeze, record the public Python and CLI interfaces, MSv2 and
@@ -861,17 +861,41 @@ untagged throughout rehearsal, including in the local checkout.</p>
    creates a local tag when it bumps the version. Prepare the versioned commit
    directly for this workflow.</li>
 <li>Run the <a href="https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml">Python Release workflow</a>
-   manually on the candidate. GitHub Actions builds the Linux x86_64 wheels
-   in a manylinux2014 container with glibc 2.17. An Apple silicon runner
-   builds the macOS wheels. A separate Ubuntu job builds the source
-   distribution. Download the wheels, source distribution, and accompanying
-   FFTW source and build recipe from Actions. Verify the package versions
-   and licenses, and confirm that publication was skipped.</li>
+   manually on the candidate and download its Linux <code>x86_64</code> wheels
+   (<code>manylinux2014</code> with glibc 2.17), source distribution, and accompanying
+   FFTW source (<code>fftw-3.3.11.tar.gz</code>) and build recipe (<code>scripts/build-fftw.sh</code>)
+   from Actions. Confirm that publication was skipped.</li>
+<li><strong>Preferred macOS wheel route (local Apple silicon):</strong> Because GitHub's
+     hosted macOS <code>arm64</code> runner pool is frequently capacity-constrained,
+     building and smoke-testing the <code>macosx_11_0_arm64</code> (<code>cp310</code>–<code>cp312</code>)
+     wheels locally on an Apple silicon Mac from the exact candidate commit is
+     the preferred path for future releases (if the hosted <code>macos-arm64</code> job is
+     still queued after Linux <code>x86_64</code> and <code>sdist</code> finish, download the Linux
+     and <code>sdist</code> artifacts and cancel the rehearsal workflow run):<ol>
+<li>Build static NEON FFTW in a clean scratch prefix under <code>target/</code> using
+    <code>MACOSX_DEPLOYMENT_TARGET=11.0 bash scripts/build-fftw.sh &lt;prefix&gt;</code>.</li>
+<li>With <code>MACOSX_DEPLOYMENT_TARGET=11.0</code>, <code>CMAKE_OSX_DEPLOYMENT_TARGET=11.0</code>,
+    and <code>PKG_CONFIG_PATH=&lt;prefix&gt;/lib/pkgconfig</code>, build the <code>cp310</code>, <code>cp311</code>,
+    and <code>cp312</code> <code>aarch64-apple-darwin</code> release wheels with <code>maturin build</code>
+    against <code>frontends/casars-python/Cargo.toml</code>.</li>
+<li>Inspect the extracted <code>_core*.so</code> (<code>otool -L</code> links only <code>/usr/lib/...</code>
+    and <code>/System/Library/Frameworks/...</code>, <code>otool -l</code> shows
+    <code>LC_BUILD_VERSION</code> <code>minos 11.0</code>, <code>nm</code> confirms NEON <code>n1fv_*</code> symbols)
+    and run <code>scripts/test-release-python-wheels.sh</code> across CPython
+    3.10–3.12.</li>
+</ol>
+</li>
+<li>Alternatively, if the hosted Apple silicon runner finishes cleanly without
+     capacity delays, download its <code>release-assets-macos-arm64</code> artifact
+     instead. For every wheel and <code>sdist</code> (whether CI-built or local), verify
+     package <code>Version</code> metadata and bundled license files (<code>LICENSE</code>,
+     <code>COPYING.LESSER</code>, <code>THIRD_PARTY_NOTICES.md</code>).</li>
 <li>Dispatch CI with <code>scope=release</code> for the full hosted checks, including
    smoke and coverage. Collect the required
    <a href="https://github.com/bglenden/casa-rs/blob/main/TESTING.md#releases-and-waivers">release evidence</a>,
    including C++ interoperability and CASA parity. Run the artifact checks
-   below against the downloaded rehearsal builds.</li>
+   below against the qualified builds (running Metal and macOS checks outside
+   sandboxes on Apple silicon).</li>
 </ol>
 <h3 id="rc-acceptance-checks">RC acceptance checks<a class="headerlink" href="#rc-acceptance-checks" title="Permanent link">&para;</a></h3>
 <p>Perform these checks before tagging. Use the same checks for the affected
@@ -892,6 +916,17 @@ workflows when qualifying a final release or patch.</p>
   calibration, and imaging on CPU and Metal. Compare the outputs against
   the existing CASA or casacore reference and its established tolerances,
   including persisted data where applicable.</li>
+<li><strong>Run upstream CASA compatibility suites.</strong> Using the rehearsal wheel
+  and a <code>casatestdata</code> checkout (<code>CASA_RS_TESTDATA_ROOT</code>), run the vendored
+  CASA 6.7.6.14 test suites via
+  <a href="https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/run_upstream_release_suites.py"><code>tools/casa-compat/run_upstream_release_suites.py</code></a>
+  against the scope manifest
+  <a href="https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-release-scope.json"><code>resources/casa-compat/upstream-release-scope.json</code></a>
+  (and the separate <code>tclean</code> and <code>plotms</code> harnesses). Run paired against CASA
+  6.7.6.14 (<code>--implementation both</code>) where installed, or standalone with
+  <code>--no-casa</code>. Record the generated <code>summary.md</code> and <code>summary.json</code> (plus any
+  documented waivers or exclusions) in the release PR or milestone before
+  tagging an RC or final release.</li>
 <li><strong>Check macOS first launch.</strong> On a fresh Mac with default Gatekeeper
   settings, install a rehearsal wheel with pip, import the native Python
   extension, and run a task. Record any warnings or blocks. After publication,
@@ -934,10 +969,26 @@ tag is unused. If the series branch still needs to be created, create
 it and the version tag at that exact commit and push them together.
 For an existing release branch, verify it points to the approved
 commit, then create and push the version tag.</p>
-<p>The tagged workflow reruns the release gates, builds the assets, and
-publishes them. Add the prepared notes and tester brief to the change
-list the workflow generates for the GitHub release. RC tags publish a
-GitHub prerelease. PyPI publication is reserved for final tags.</p>
+<ul>
+<li><strong>Preferred hybrid publication route:</strong> Because the candidate commit was
+  already qualified by hosted CI (<code>scope=release</code>), hosted Linux <code>x86_64</code> +
+  <code>sdist</code> builds, and local Apple silicon <code>arm64</code> wheel builds/acceptance
+  checks, publish the GitHub release directly via <code>gh release create</code> with all
+  9 verified assets (3 CI Linux <code>manylinux2014_x86_64</code> wheels, CI <code>sdist</code>, 3
+  locally-built <code>macosx_11_0_arm64</code> wheels, <code>fftw-3.3.11.tar.gz</code>, and
+  <code>build-fftw.sh</code>) and the finished notes (<code>--prerelease</code> for RCs; <code>--generate-notes</code>
+  to append PR summaries). Cancel the redundant tag-triggered
+  <code>python-release.yml</code> run after pushing the tag so it does not queue on
+  hosted macOS runners or race with the published release. For final releases
+  when PyPI publication is enabled, upload the verified wheels and <code>sdist</code>
+  with <code>maturin upload</code>.</li>
+<li><strong>Hosted-only fallback route:</strong> When hosted macOS <code>arm64</code> capacity is
+  unconstrained or automated PyPI Trusted Publishing is used exclusively, let
+  the tag-triggered <code>python-release.yml</code> workflow rerun the release gates,
+  build the assets, and publish the release, then add the prepared notes and
+  tester brief to the generated GitHub release. RC tags always publish a GitHub
+  prerelease; PyPI publication is reserved for final tags.</li>
+</ul>
 <h2 id="verify-publication">Verify publication<a class="headerlink" href="#verify-publication" title="Permanent link">&para;</a></h2>
 <p>Check the tagged workflow, the public release type, notes, and
 asset versions. Run the public copy-and-paste command from the install

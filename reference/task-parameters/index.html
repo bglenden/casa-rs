@@ -446,6 +446,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#deconvolve-deconvolve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deconvolve (deconvolve)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#simobserve-simobserve" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1495,6 +1506,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#deconvolve-deconvolve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deconvolve (deconvolve)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#simobserve-simobserve" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2227,8 +2249,8 @@ Sources: <code>surfaces/casa-contracts/resources/parameter-catalog.json</code>, 
 <li>Parameter catalog schema version: <code>1</code></li>
 <li>Parameter surface schema version: <code>1</code></li>
 <li>Concepts: 1006</li>
-<li>Surfaces: 68 (68 task, 0 session)</li>
-<li>Surface bindings: 1518</li>
+<li>Surfaces: 69 (69 task, 0 session)</li>
+<li>Surface bindings: 1548</li>
 </ul>
 <table>
 <thead>
@@ -2273,6 +2295,14 @@ Sources: <code>surfaces/casa-contracts/resources/parameter-catalog.json</code>, 
 <td><code>imager</code></td>
 <td style="text-align: right;">114</td>
 <td>Make dirty and deconvolved images of a MeasurementSet, as CASA's tclean does.</td>
+</tr>
+<tr>
+<td><a href="#surface-deconvolve">Deconvolve</a><br><code>deconvolve</code></td>
+<td>task</td>
+<td style="text-align: right;">1</td>
+<td><code>imager</code></td>
+<td style="text-align: right;">30</td>
+<td>Perform image-domain deconvolution on existing PSF and residual images, as CASA's deconvolve does.</td>
 </tr>
 <tr>
 <td><a href="#surface-simobserve">SimObserve</a><br><code>simobserve</code></td>
@@ -4845,6 +4875,269 @@ Sources: <code>surfaces/casa-contracts/resources/parameter-catalog.json</code>, 
 <td><code>false</code>; optional</td>
 <td>Stages</td>
 <td>Log the clean controller's science quantities at each cycle</td>
+</tr>
+</tbody>
+</table>
+<p><a id="surface-deconvolve"></a></p>
+<h2 id="deconvolve-deconvolve">Deconvolve (<code>deconvolve</code>)<a class="headerlink" href="#deconvolve-deconvolve" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Kind: <code>task</code></li>
+<li>Contract version: <code>1</code></li>
+<li>Category: Imaging</li>
+<li>Provider family: <code>imager</code></li>
+<li>Summary: Perform image-domain deconvolution on existing PSF and residual images, as CASA's deconvolve does.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Concept ID / revision</th>
+<th>Type / unit</th>
+<th>Default / required</th>
+<th>Group</th>
+<th>Summary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>imagename</code></td>
+<td><code>image.output.imagename@r1</code></td>
+<td><code>path (image)</code></td>
+<td><code>""</code>; required</td>
+<td>Products</td>
+<td>Output CASA image prefix</td>
+</tr>
+<tr>
+<td><code>startmodel</code></td>
+<td><code>parameter.startmodel@r3</code></td>
+<td><code>array&lt;path (image)&gt;</code></td>
+<td><code>""</code>; optional</td>
+<td>Stage Parameters</td>
+<td>CASA image in Jy/pixel that the model starts from, or one per Taylor term</td>
+</tr>
+<tr>
+<td><code>deconvolver</code></td>
+<td><code>parameter.deconvolver@r2</code></td>
+<td><code>choice (9 values)</code></td>
+<td><code>"hogbom"</code>; optional</td>
+<td>Stages</td>
+<td>Minor-cycle algorithm used for deconvolution</td>
+</tr>
+<tr>
+<td><code>scales</code></td>
+<td><code>parameter.scales@r2</code></td>
+<td><code>array&lt;float&gt;</code></td>
+<td><code>[]</code>; optional</td>
+<td>Stages</td>
+<td>Multiscale component sizes in pixels</td>
+</tr>
+<tr>
+<td><code>nterms</code></td>
+<td><code>parameter.nterms@r1</code></td>
+<td><code>integer</code></td>
+<td><code>2</code>; optional</td>
+<td>Stages</td>
+<td>Number of Taylor terms.<br><em>Surface:</em> Used by mtmfs only, as CASA's tclean uses it.</td>
+</tr>
+<tr>
+<td><code>smallscalebias</code></td>
+<td><code>parameter.smallscalebias@r1</code></td>
+<td><code>float</code></td>
+<td><code>0.0</code>; optional</td>
+<td>Stages</td>
+<td>CASA multiscale bias in [-1, 1]</td>
+</tr>
+<tr>
+<td><code>fusedthreshold</code></td>
+<td><code>parameter.fusedthreshold@r1</code></td>
+<td><code>float</code></td>
+<td><code>0.0</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Threshold, in Jy, below which deconvolver='asp' switches to Hogbom components.<br><em>Surface:</em> Used by deconvolver='asp' only, which casa-rs refuses (#223).</td>
+</tr>
+<tr>
+<td><code>largestscale</code></td>
+<td><code>parameter.largestscale@r1</code></td>
+<td><code>integer</code></td>
+<td><code>-1</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Largest scale, in pixels, deconvolver='asp' fits; -1 for no limit.<br><em>Surface:</em> Used by deconvolver='asp' only, which casa-rs refuses (#223).</td>
+</tr>
+<tr>
+<td><code>restoration</code></td>
+<td><code>parameter.restoration@r1</code></td>
+<td><code>bool</code></td>
+<td><code>true</code>; optional</td>
+<td>Stages</td>
+<td>Restore the model with the clean beam and write the restored image.</td>
+</tr>
+<tr>
+<td><code>restoringbeam</code></td>
+<td><code>parameter.restoringbeam@r2</code></td>
+<td><code>array&lt;string&gt;</code></td>
+<td><code>[]</code>; optional</td>
+<td>Stages</td>
+<td>Restoring beam: empty for each plane's fitted beam, 'common' for one beam over all planes, or a beam's axes and angle</td>
+</tr>
+<tr>
+<td><code>niter</code></td>
+<td><code>parameter.niter@r1</code></td>
+<td><code>integer</code></td>
+<td><code>100</code>; optional</td>
+<td>Stages</td>
+<td>Minor-cycle iteration budget; ignored when Dirty Only is enabled</td>
+</tr>
+<tr>
+<td><code>gain</code></td>
+<td><code>parameter.gain@r1</code></td>
+<td><code>float</code></td>
+<td><code>0.1</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Minor-cycle loop gain</td>
+</tr>
+<tr>
+<td><code>threshold</code></td>
+<td><code>image.deconvolution.threshold@r2</code></td>
+<td><code>quantity&lt;flux_density&gt; (canonical Jy); unit dimension: flux_density</code></td>
+<td><code>0.0</code>; optional</td>
+<td>Stages</td>
+<td>Absolute CLEAN threshold in Jy/beam; ignored when Dirty Only is enabled<br><em>Surface:</em> A bare number is in Jy, as CASA's tclean reads it.</td>
+</tr>
+<tr>
+<td><code>nsigma</code></td>
+<td><code>parameter.nsigma@r1</code></td>
+<td><code>float</code></td>
+<td><code>0.0</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Robust-RMS stopping multiplier</td>
+</tr>
+<tr>
+<td><code>interactive</code></td>
+<td><code>parameter.interactive@r1</code></td>
+<td><code>bool</code></td>
+<td><code>false</code>; optional</td>
+<td>Stages</td>
+<td>Interactive clean.</td>
+</tr>
+<tr>
+<td><code>fullsummary</code></td>
+<td><code>parameter.fullsummary@r2</code></td>
+<td><code>bool</code></td>
+<td><code>false</code>; optional</td>
+<td>Stages</td>
+<td>Return each minor cycle's full detail in the summary record.<br><em>Surface:</em> Adds the per-cycle detail of summaryminor to the returned record.</td>
+</tr>
+<tr>
+<td><code>fastnoise</code></td>
+<td><code>parameter.fastnoise@r1</code></td>
+<td><code>bool</code></td>
+<td><code>true</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Estimate auto-multithresh's noise from the whole residual, unmasked.</td>
+</tr>
+<tr>
+<td><code>usemask</code></td>
+<td><code>parameter.usemask@r2</code></td>
+<td><code>choice (3 values)</code></td>
+<td><code>"user"</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Clean-mask generation mode</td>
+</tr>
+<tr>
+<td><code>mask</code></td>
+<td><code>tclean.mask@r1</code></td>
+<td><code>array&lt;string&gt;</code></td>
+<td><code>""</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Clean mask of usemask='user': a mask image, CRTF regions, or a list of them; empty to clean everywhere.<br><em>Surface:</em> A mask image, CRTF pixel boxes (box[[x0pix,y0pix],[x1pix,y1pix]]), or casa-rs's x0,y0,x1,y1 boxes separated by ';'.</td>
+</tr>
+<tr>
+<td><code>pbmask</code></td>
+<td><code>parameter.pbmask@r1</code></td>
+<td><code>float</code></td>
+<td><code>0.0</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Primary-beam level of usemask='pb', and the bound of auto-multithresh's mask.</td>
+</tr>
+<tr>
+<td><code>sidelobethreshold</code></td>
+<td><code>parameter.sidelobethreshold@r1</code></td>
+<td><code>float</code></td>
+<td><code>3.0</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Auto-multithresh sidelobe threshold factor</td>
+</tr>
+<tr>
+<td><code>noisethreshold</code></td>
+<td><code>parameter.noisethreshold@r1</code></td>
+<td><code>float</code></td>
+<td><code>5.0</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Auto-multithresh noise threshold factor</td>
+</tr>
+<tr>
+<td><code>lownoisethreshold</code></td>
+<td><code>parameter.lownoisethreshold@r1</code></td>
+<td><code>float</code></td>
+<td><code>1.5</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Auto-multithresh mask-growth threshold factor</td>
+</tr>
+<tr>
+<td><code>negativethreshold</code></td>
+<td><code>parameter.negativethreshold@r1</code></td>
+<td><code>float</code></td>
+<td><code>0.0</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Auto-multithresh negative-feature threshold factor</td>
+</tr>
+<tr>
+<td><code>smoothfactor</code></td>
+<td><code>parameter.smoothfactor@r1</code></td>
+<td><code>float</code></td>
+<td><code>1.0</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Smoothing of auto-multithresh's mask, in beams.</td>
+</tr>
+<tr>
+<td><code>minbeamfrac</code></td>
+<td><code>parameter.minbeamfrac@r1</code></td>
+<td><code>float</code></td>
+<td><code>0.3</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Auto-multithresh pruning region size as a beam fraction</td>
+</tr>
+<tr>
+<td><code>cutthreshold</code></td>
+<td><code>parameter.cutthreshold@r1</code></td>
+<td><code>float</code></td>
+<td><code>0.01</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Fraction of the smoothed mask's peak auto-multithresh keeps.</td>
+</tr>
+<tr>
+<td><code>growiterations</code></td>
+<td><code>parameter.growiterations@r1</code></td>
+<td><code>integer</code></td>
+<td><code>75</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Auto-multithresh constrained mask-growth iterations</td>
+</tr>
+<tr>
+<td><code>dogrowprune</code></td>
+<td><code>parameter.dogrowprune@r1</code></td>
+<td><code>bool</code></td>
+<td><code>true</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Prune auto-multithresh's grown mask.</td>
+</tr>
+<tr>
+<td><code>verbose</code></td>
+<td><code>parameter.verbose@r1</code></td>
+<td><code>bool</code></td>
+<td><code>false</code>; optional</td>
+<td>Stage Parameters</td>
+<td>Verbose logging.</td>
 </tr>
 </tbody>
 </table>

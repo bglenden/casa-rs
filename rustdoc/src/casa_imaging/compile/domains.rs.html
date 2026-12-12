@@ -37,7 +37,7 @@
 <a href=#37 id=37 data-nosnippet>37</a>
 <a href=#38 id=38 data-nosnippet>38</a><span class="doccomment">/// The pixels a domain's minor cycle may update.
 <a href=#39 id=39 data-nosnippet>39</a></span><span class="attr">#[derive(Clone, Debug, PartialEq)]
-<a href=#40 id=40 data-nosnippet>40</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">enum </span>DomainMask {
+<a href=#40 id=40 data-nosnippet>40</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">enum </span>DomainMask {
 <a href=#41 id=41 data-nosnippet>41</a>    <span class="doccomment">/// Every valid model pixel.
 <a href=#42 id=42 data-nosnippet>42</a>    </span>FullPlane,
 <a href=#43 id=43 data-nosnippet>43</a>    <span class="doccomment">/// The union of inclusive pixel boxes `[x0, y0, x1, y1]`.
@@ -84,35 +84,35 @@
 <a href=#84 id=84 data-nosnippet>84</a>}
 <a href=#85 id=85 data-nosnippet>85</a>
 <a href=#86 id=86 data-nosnippet>86</a><span class="doccomment">/// One image domain of the run.
-<a href=#87 id=87 data-nosnippet>87</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>PreparedImageDomain {
-<a href=#88 id=88 data-nosnippet>88</a>    <span class="kw">pub</span>(<span class="kw">super</span>) role: ImageDomainRole,
-<a href=#89 id=89 data-nosnippet>89</a>    <span class="kw">pub</span>(<span class="kw">super</span>) output: PathBuf,
+<a href=#87 id=87 data-nosnippet>87</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>PreparedImageDomain {
+<a href=#88 id=88 data-nosnippet>88</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) role: ImageDomainRole,
+<a href=#89 id=89 data-nosnippet>89</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) output: PathBuf,
 <a href=#90 id=90 data-nosnippet>90</a>    <span class="doccomment">/// Pixels along x and y.
-<a href=#91 id=91 data-nosnippet>91</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) image_size: [usize; <span class="number">2</span>],
-<a href=#92 id=92 data-nosnippet>92</a>    <span class="kw">pub</span>(<span class="kw">super</span>) direction: DirectionCoordinateSpec,
-<a href=#93 id=93 data-nosnippet>93</a>    <span class="kw">pub</span>(<span class="kw">super</span>) coordinates: CoordinateSystem,
+<a href=#91 id=91 data-nosnippet>91</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) image_size: [usize; <span class="number">2</span>],
+<a href=#92 id=92 data-nosnippet>92</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) direction: DirectionCoordinateSpec,
+<a href=#93 id=93 data-nosnippet>93</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) coordinates: CoordinateSystem,
 <a href=#94 id=94 data-nosnippet>94</a>    <span class="doccomment">/// The first selected field's name (`SynthesisImager::createIMStore`).
-<a href=#95 id=95 data-nosnippet>95</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) object_name: String,
+<a href=#95 id=95 data-nosnippet>95</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) object_name: String,
 <a href=#96 id=96 data-nosnippet>96</a>    <span class="doccomment">/// The telescope of the selected observations.
-<a href=#97 id=97 data-nosnippet>97</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) telescope: String,
-<a href=#98 id=98 data-nosnippet>98</a>    <span class="kw">pub</span>(<span class="kw">super</span>) mask: DomainMask,
+<a href=#97 id=97 data-nosnippet>97</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) telescope: String,
+<a href=#98 id=98 data-nosnippet>98</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) mask: DomainMask,
 <a href=#99 id=99 data-nosnippet>99</a>    <span class="doccomment">/// The outlier's resolved starting image. The main field takes the
 <a href=#100 id=100 data-nosnippet>100</a>    /// request's startmodel list.
-<a href=#101 id=101 data-nosnippet>101</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) outlier_start_model: <span class="prelude-ty">Option</span>&lt;PathBuf&gt;,
+<a href=#101 id=101 data-nosnippet>101</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) outlier_start_model: <span class="prelude-ty">Option</span>&lt;PathBuf&gt;,
 <a href=#102 id=102 data-nosnippet>102</a>    <span class="doccomment">/// CASA facets the first image field only (`SynthesisImager`'s
 <a href=#103 id=103 data-nosnippet>103</a>    /// `createFacetImageStoreList`); outliers are single.
-<a href=#104 id=104 data-nosnippet>104</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) facets: FacetLayout,
+<a href=#104 id=104 data-nosnippet>104</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) facets: FacetLayout,
 <a href=#105 id=105 data-nosnippet>105</a>    <span class="doccomment">/// Optional per-domain gridder override for outliers.
-<a href=#106 id=106 data-nosnippet>106</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) gridder: casa_imaging_model::DomainGridderOverride,
+<a href=#106 id=106 data-nosnippet>106</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) gridder: casa_imaging_model::DomainGridderOverride,
 <a href=#107 id=107 data-nosnippet>107</a>    <span class="doccomment">/// Optional per-domain spectral coordinate override evaluated at this
 <a href=#108 id=108 data-nosnippet>108</a>    /// domain's phase centre.
-<a href=#109 id=109 data-nosnippet>109</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) spectral: <span class="prelude-ty">Option</span>&lt;casa_imaging_model::SpectralCoordinateSpec&gt;,
+<a href=#109 id=109 data-nosnippet>109</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) spectral: <span class="prelude-ty">Option</span>&lt;casa_imaging_model::SpectralCoordinateSpec&gt;,
 <a href=#110 id=110 data-nosnippet>110</a>}
 <a href=#111 id=111 data-nosnippet>111</a>
 <a href=#112 id=112 data-nosnippet>112</a><span class="kw">impl </span>PreparedImageDomain {
 <a href=#113 id=113 data-nosnippet>113</a>    <span class="doccomment">/// The model's specification of this domain: its facets, axes
 <a href=#114 id=114 data-nosnippet>114</a>    /// direction, polarization, spectral.
-<a href=#115 id=115 data-nosnippet>115</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>spec(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; ImageDomainSpec {
+<a href=#115 id=115 data-nosnippet>115</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>spec(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; ImageDomainSpec {
 <a href=#116 id=116 data-nosnippet>116</a>        <span class="kw">let </span>spec = ImageDomainSpec::new(
 <a href=#117 id=117 data-nosnippet>117</a>            <span class="self">self</span>.role.clone(),
 <a href=#118 id=118 data-nosnippet>118</a>            ImageShape::new(<span class="self">self</span>.image_size[<span class="number">0</span>], <span class="self">self</span>.image_size[<span class="number">1</span>]),
@@ -133,7 +133,7 @@
 <a href=#133 id=133 data-nosnippet>133</a>    }
 <a href=#134 id=134 data-nosnippet>134</a>
 <a href=#135 id=135 data-nosnippet>135</a>    <span class="doccomment">/// Where the image writer writes this domain's images.
-<a href=#136 id=136 data-nosnippet>136</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>output(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; CasaImageDomainOutput {
+<a href=#136 id=136 data-nosnippet>136</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>output(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; CasaImageDomainOutput {
 <a href=#137 id=137 data-nosnippet>137</a>        CasaImageDomainOutput::new(
 <a href=#138 id=138 data-nosnippet>138</a>            <span class="self">self</span>.role.clone(),
 <a href=#139 id=139 data-nosnippet>139</a>            <span class="self">self</span>.output.clone(),
@@ -303,14 +303,14 @@
 <a href=#303 id=303 data-nosnippet>303</a>    }
 <a href=#304 id=304 data-nosnippet>304</a>}
 <a href=#305 id=305 data-nosnippet>305</a>
-<a href=#306 id=306 data-nosnippet>306</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>within_primary_beam(within: DomainMask, level: f64) -&gt; DomainMask {
+<a href=#306 id=306 data-nosnippet>306</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>within_primary_beam(within: DomainMask, level: f64) -&gt; DomainMask {
 <a href=#307 id=307 data-nosnippet>307</a>    DomainMask::WithinPrimaryBeam {
 <a href=#308 id=308 data-nosnippet>308</a>        within: Box::new(within),
 <a href=#309 id=309 data-nosnippet>309</a>        level,
 <a href=#310 id=310 data-nosnippet>310</a>    }
 <a href=#311 id=311 data-nosnippet>311</a>}
 <a href=#312 id=312 data-nosnippet>312</a>
-<a href=#313 id=313 data-nosnippet>313</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>named_with_pbmask(mask: DomainMask, pbmask: f64) -&gt; DomainMask {
+<a href=#313 id=313 data-nosnippet>313</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>named_with_pbmask(mask: DomainMask, pbmask: f64) -&gt; DomainMask {
 <a href=#314 id=314 data-nosnippet>314</a>    <span class="kw">if </span>pbmask &gt; <span class="number">0.0 </span>{
 <a href=#315 id=315 data-nosnippet>315</a>        within_primary_beam(mask, pbmask)
 <a href=#316 id=316 data-nosnippet>316</a>    } <span class="kw">else </span>{
@@ -318,7 +318,7 @@
 <a href=#318 id=318 data-nosnippet>318</a>    }
 <a href=#319 id=319 data-nosnippet>319</a>}
 <a href=#320 id=320 data-nosnippet>320</a>
-<a href=#321 id=321 data-nosnippet>321</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">const fn </span>automask_controls(request: <span class="kw-2">&amp;</span>ImagingRequest) -&gt; AutoMultithreshControls {
+<a href=#321 id=321 data-nosnippet>321</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">const fn </span>automask_controls(request: <span class="kw-2">&amp;</span>ImagingRequest) -&gt; AutoMultithreshControls {
 <a href=#322 id=322 data-nosnippet>322</a>    AutoMultithreshControls {
 <a href=#323 id=323 data-nosnippet>323</a>        sidelobe_factor: request.sidelobethreshold,
 <a href=#324 id=324 data-nosnippet>324</a>        noise_factor: request.noisethreshold,
@@ -342,7 +342,7 @@
 <a href=#342 id=342 data-nosnippet>342</a>/// mask to the primary beam at a `pbmask` above zero, and leaves every
 <a href=#343 id=343 data-nosnippet>343</a>/// pixel when no mask is named; an automatic mask reads `pbmask` as it
 <a href=#344 id=344 data-nosnippet>344</a>/// masks (the minor cycle's `MinorCycleSetup::pbmask`).
-<a href=#345 id=345 data-nosnippet>345</a></span><span class="kw">fn </span>request_mask(
+<a href=#345 id=345 data-nosnippet>345</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>request_mask(
 <a href=#346 id=346 data-nosnippet>346</a>    request: <span class="kw-2">&amp;</span>ImagingRequest,
 <a href=#347 id=347 data-nosnippet>347</a>    spectral: <span class="kw-2">&amp;</span>ImageSpectralCoordinate,
 <a href=#348 id=348 data-nosnippet>348</a>    channels: usize,
@@ -538,7 +538,7 @@
 <a href=#538 id=538 data-nosnippet>538</a>/// read for them: each image's read is admitted under `context` before it
 <a href=#539 id=539 data-nosnippet>539</a>/// is read ([`super::mask_image::MaskImage::bytes`]), and the
 <a href=#540 id=540 data-nosnippet>540</a>/// support its plan shares stays charged.
-<a href=#541 id=541 data-nosnippet>541</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>mask_plans(
+<a href=#541 id=541 data-nosnippet>541</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>mask_plans(
 <a href=#542 id=542 data-nosnippet>542</a>    domains: <span class="kw-2">&amp;</span>[PreparedImageDomain],
 <a href=#543 id=543 data-nosnippet>543</a>    channels: usize,
 <a href=#544 id=544 data-nosnippet>544</a>    context: <span class="kw-2">&amp;</span>RunContext,
@@ -713,7 +713,7 @@
 <a href=#713 id=713 data-nosnippet>713</a><span class="doccomment">/// The model's direction coordinate of a mask image's direction
 <a href=#714 id=714 data-nosnippet>714</a>/// `coordinate`: a projection casa-rs images in, with the parameters CASA
 <a href=#715 id=715 data-nosnippet>715</a>/// writes for it (`NCP` is `SIN` slanted by `[0, cot δ₀]`).
-<a href=#716 id=716 data-nosnippet>716</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>direction_model_spec(
+<a href=#716 id=716 data-nosnippet>716</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>direction_model_spec(
 <a href=#717 id=717 data-nosnippet>717</a>    coordinate: <span class="kw-2">&amp;</span>CoordinateModel,
 <a href=#718 id=718 data-nosnippet>718</a>) -&gt; <span class="prelude-ty">Result</span>&lt;DirectionCoordinateSpec, PrepareError&gt; {
 <a href=#719 id=719 data-nosnippet>719</a>    <span class="kw">let </span>CoordinateModel::Direction(direction) = coordinate <span class="kw">else </span>{
