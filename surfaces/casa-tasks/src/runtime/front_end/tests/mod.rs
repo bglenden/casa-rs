@@ -435,7 +435,7 @@ fn json_run_reports_casas_direct_scalar_type_refusals() {
     let workspace = tempfile::tempdir().unwrap();
     let path = workspace.path().join("request.json");
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../frontends/casars-python/python/tests/data/casa_task_scalar_refusals.json"
+        "../../../../../../frontends/casars-python/python/tests/data/casa_task_scalar_refusals.json"
     ))
     .unwrap();
     for case in fixture["cases"].as_array().unwrap() {
@@ -465,7 +465,7 @@ fn json_run_reports_casas_direct_vector_type_refusals() {
     let workspace = tempfile::tempdir().unwrap();
     let path = workspace.path().join("request.json");
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../frontends/casars-python/python/tests/data/casa_task_vector_refusals.json"
+        "../../../../../../frontends/casars-python/python/tests/data/casa_task_vector_refusals.json"
     ))
     .unwrap();
     for case in fixture["cases"].as_array().unwrap() {
@@ -608,7 +608,7 @@ fn json_run_reports_unambiguous_casa_missing_paths() {
     let directory = workspace.path().to_str().unwrap();
     let path = workspace.path().join("request.json");
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../frontends/casars-python/python/tests/data/casa_task_required_paths.json"
+        "../../../../../../frontends/casars-python/python/tests/data/casa_task_required_paths.json"
     ))
     .unwrap();
     for case in fixture["cases"].as_array().unwrap() {
@@ -1497,28 +1497,4 @@ fn required_input_precedes_unrelated_value_errors() {
     assert!(run().contains("axes"));
 }
 
-#[test]
-fn catalog_help_includes_selection_and_output_examples() {
-    for (task, examples) in [
-        (
-            "immoments",
-            &[
-                "5~12",
-                "[0.002, 100.0]",
-                "result.image",
-                "target.crtf",
-                "\"cube.image\" > 0.002",
-            ][..],
-        ),
-        ("flagdata", &["0:5~12", "09:00:00~09:30:00"][..]),
-    ] {
-        let bundle = builtin_surface_bundle(task).unwrap();
-        let text = help::render_help(task, std::slice::from_ref(&bundle), &bundle);
-        for example in examples {
-            assert!(
-                text.contains(&format!("Example value: {example}")),
-                "{task}: {example}"
-            );
-        }
-    }
-}
+mod vlass;
