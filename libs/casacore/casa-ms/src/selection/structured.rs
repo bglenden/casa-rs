@@ -435,25 +435,6 @@ pub(super) fn append_csv(target: &mut Option<String>, value: &str) {
     }
 }
 
-/// Resolve antenna names to IDs using the ANTENNA subtable.
-pub(super) fn resolve_antenna_names(ms: &MeasurementSet, names: &[String]) -> MsResult<Vec<i32>> {
-    let ant = ms.antenna()?;
-    let mut ids = Vec::new();
-    for row in 0..ant.row_count() {
-        let name = ant.name(row)?;
-        if names.iter().any(|n| n == &name) {
-            ids.push(row as i32);
-        }
-    }
-    if ids.is_empty() {
-        return Err(MsError::MissingColumn {
-            column: format!("antenna names {names:?}"),
-            table: "ANTENNA".to_string(),
-        });
-    }
-    Ok(ids)
-}
-
 /// Resolve spectral window IDs to DATA_DESC_IDs using the DATA_DESCRIPTION subtable.
 pub(super) fn resolve_spw_to_ddid(
     ms: &MeasurementSet,

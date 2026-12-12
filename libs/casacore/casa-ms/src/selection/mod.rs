@@ -170,7 +170,6 @@ pub(crate) struct CompiledMsSelection {
     spw_data_desc_ids: Option<Vec<i32>>,
     data_desc_ranges: Option<Vec<(i32, i32)>>,
     antenna_ids: Vec<i32>,
-    antenna_names: Vec<String>,
     baselines: Vec<(i32, i32)>,
     casa_baseline: Option<BaselineSelection>,
     time_range: Option<(f64, f64)>,
@@ -859,13 +858,6 @@ impl CompiledMsSelection {
         self
     }
 
-    /// Select by antenna name (resolved via the ANTENNA subtable).
-    pub(crate) fn antenna_name(mut self, names: &[&str]) -> Self {
-        self.antenna_names
-            .extend(names.iter().map(|s| s.to_string()));
-        self
-    }
-
     /// Select rows matching specific antenna pairs (baselines).
     pub(crate) fn baseline(mut self, pairs: &[(i32, i32)]) -> Self {
         self.baselines.extend_from_slice(pairs);
@@ -925,15 +917,6 @@ impl CompiledMsSelection {
     ) -> MsResult<Vec<usize>> {
         let apply_started_at = Instant::now();
 
-        // Resolve antenna names to IDs
-        let resolve_antenna_started_at = Instant::now();
-        if !self.antenna_names.is_empty() {
-            let resolved = resolve_antenna_names(ms, &self.antenna_names)?;
-            self.antenna_ids.extend(resolved);
-            self.antenna_names.clear();
-        }
-        let resolve_antenna_ns = resolve_antenna_started_at.elapsed().as_nanos() as u64;
-
         // Resolve SPW IDs to DATA_DESC_IDs
         let resolve_spw_started_at = Instant::now();
         if !self.spw_ranges.is_empty() {
@@ -962,9 +945,8 @@ impl CompiledMsSelection {
                 "apply_structured",
                 apply_started_at.elapsed().as_nanos() as u64,
                 Some(format!(
-                    "rows={} resolve_antenna={:.3}s resolve_spw={:.3}s structured={:.3}s",
+                    "rows={} resolve_spw={:.3}s structured={:.3}s",
                     rows.len(),
-                    resolve_antenna_ns as f64 / 1_000_000_000.0,
                     resolve_spw_ns as f64 / 1_000_000_000.0,
                     structured_started_at.elapsed().as_nanos() as f64 / 1_000_000_000.0,
                 )),
@@ -982,9 +964,8 @@ impl CompiledMsSelection {
             "apply_taql",
             apply_started_at.elapsed().as_nanos() as u64,
             Some(format!(
-                "rows={} resolve_antenna={:.3}s resolve_spw={:.3}s taql={:.3}s",
+                "rows={} resolve_spw={:.3}s taql={:.3}s",
                 rows.len(),
-                resolve_antenna_ns as f64 / 1_000_000_000.0,
                 resolve_spw_ns as f64 / 1_000_000_000.0,
                 taql_started_at.elapsed().as_nanos() as f64 / 1_000_000_000.0,
             )),

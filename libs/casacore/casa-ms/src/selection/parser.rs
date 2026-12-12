@@ -501,40 +501,56 @@ fn apply_antenna_selector(
     mut selection: CompiledMsSelection,
     value: &str,
 ) -> MsResult<CompiledMsSelection> {
-    let mut antenna_ids = Vec::new();
-    let mut antenna_names = Vec::new();
-    let mut baselines = Vec::new();
-
-    for raw_part in value.split(',') {
-        let part = raw_part.trim();
-        if part.is_empty() {
-            continue;
+    // The standard grammar treats integers as IDs, and names as exact
+    // matches. Resolve names during compilation so edits and TaQL reports
+    // see the same IDs as row selection. Scan ANTENNA at most once, even
+    // for a list of named pairs.
+    let terms = value
+        .split(',')
+        .map(str::trim)
+        .filter(|term| !term.is_empty());
+    let mut matches = BTreeMap::<&str, (bool, Vec<i32>)>::new();
+    for term in terms.clone() {
+        for name in term.splitn(2, "&&").map(str::trim) {
+            if name.parse::<i32>().is_err() {
+                matches.entry(name).or_default().0 |= name == term;
+            }
         }
-        if let Some((left, right)) = part.split_once("&&") {
-            baselines.push((
-                resolve_antenna_ref(ms, left.trim())?,
-                resolve_antenna_ref(ms, right.trim())?,
-            ));
-            continue;
-        }
-        if let Ok(id) = part.parse::<i32>() {
-            antenna_ids.push(id);
-            continue;
-        }
-        antenna_names.push(part.to_string());
     }
-
+    if !matches.is_empty() {
+        let antenna = ms.antenna()?;
+        for row in 0..antenna.row_count() {
+            if let Some((_, ids)) = matches.get_mut(antenna.name(row)?.as_str()) {
+                ids.push(row as i32);
+            }
+        }
+        if let Some((name, _)) = matches.iter().find(|(_, (_, ids))| ids.is_empty()) {
+            return Err(MsError::InvalidInput(format!(
+                "Antenna Expression: No match found for token(s) {name:?}"
+            )));
+        }
+    }
+    let first = |name: &str| name.parse::<i32>().unwrap_or_else(|_| matches[name].1[0]);
+    let mut antenna_ids = Vec::new();
+    let mut baselines = Vec::new();
+    for part in terms {
+        if let Some((left, right)) = part.split_once("&&") {
+            baselines.push((first(left.trim()), first(right.trim())));
+        } else if let Ok(id) = part.parse::<i32>() {
+            antenna_ids.push(id);
+        }
+    }
+    for (_, (standalone, ids)) in matches {
+        if standalone {
+            antenna_ids.extend(ids);
+        }
+    }
     if !antenna_ids.is_empty() {
         selection = selection.antenna(&dedup_i32(antenna_ids));
-    }
-    if !antenna_names.is_empty() {
-        let names = antenna_names.iter().map(String::as_str).collect::<Vec<_>>();
-        selection = selection.antenna_name(&names);
     }
     if !baselines.is_empty() {
         selection = selection.baseline(&baselines);
     }
-
     Ok(selection)
 }
 
@@ -1425,21 +1441,6 @@ fn build_uvdist_condition(range: &UvSelectionRange, lambda_m: Option<f64>) -> St
 fn scale_uv_bound(value: f64, lambda_m: Option<f64>) -> f64 {
     let meters = lambda_m.map(|scale| value * scale).unwrap_or(value);
     meters * meters
-}
-
-fn resolve_antenna_ref(ms: &MeasurementSet, value: &str) -> MsResult<i32> {
-    if let Ok(id) = value.parse::<i32>() {
-        return Ok(id);
-    }
-    let antenna = ms.antenna()?;
-    for row in 0..antenna.row_count() {
-        if antenna.name(row)? == value {
-            return Ok(row as i32);
-        }
-    }
-    Err(MsError::VersionError(format!(
-        "antenna selector {value:?} did not match any ANTENNA rows"
-    )))
 }
 
 pub(super) fn matches_simple_glob(pattern: &str, candidate: &str) -> bool {

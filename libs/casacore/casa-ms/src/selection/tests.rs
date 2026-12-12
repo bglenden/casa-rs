@@ -471,6 +471,22 @@ fn apply_antenna_name_selection() {
     let rows = apply_for_test(&sel, &ms);
     // VLA01 is antenna 0, which appears in rows 0 (ant1=0) and 1 (ant1=0)
     assert_eq!(rows.len(), 2);
+    let compiled = sel.compile(&ms).unwrap();
+    assert!(compiled.to_taql().contains("ANTENNA1 IN [0]"));
+    for name in ["missing", "VLA01,missing", "VLA01&&missing", "missing&&2"] {
+        let err = validate_ms_selector_edit(
+            &ms,
+            MsSelectorKind::Antenna,
+            name,
+            MsSelectorEditContext::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("missing"));
+    }
+    let pair = MsSelection::new().antenna_name(&["VLA01&&VLA03", "VLA02&&2"]);
+    assert_eq!(apply_for_test(&pair, &ms), [1, 2]);
+    let all = MsSelection::new().antenna_name(&["VLA01", "VLA03", "VLA01"]);
+    assert_eq!(apply_for_test(&all, &ms), [0, 1, 2]);
 }
 
 #[test]
