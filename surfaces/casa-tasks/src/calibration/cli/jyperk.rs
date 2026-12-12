@@ -41,12 +41,6 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         )
         .at("vis"));
     }
-    if casa_ms::observation_io::is_msv4_store(&measurement_set) {
-        return Err(super::refuse_msv4(
-            "vis",
-            "jyperk calibration requires an MSv2 MeasurementSet (#1055)",
-        ));
-    }
     let request = GencalRequest {
         measurement_set,
         output_table: caltable.into(),
@@ -99,6 +93,7 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
 
 fn input_failure(error: JyperkError, standalone: bool) -> TaskFailure {
     match error {
+        JyperkError::UnsupportedService => TaskFailure::validation(error.to_string()).at("vis"),
         JyperkError::NoFactors if !standalone => {
             TaskFailure::execution("There is no factor.").at("jyperk.no_factors")
         }

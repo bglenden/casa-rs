@@ -514,3 +514,45 @@ def test_plotweather_seasonal_model_uses_persisted_windows(tmp_path, monkeypatch
     with pytest.raises(tasks.TaskParameterError, match="station weather") as failure:
         tasks.plotweather(vis=store, doPlot=False)
     assert failure.value.completion.parameter == "vis"
+
+
+def test_local_jyperk_factors_match_persisted_antennas_and_windows(tmp_path, monkeypatch):
+    monkeypatch.delenv("JYPERKDB_URL", raising=False)
+    native, store = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    table = tools.table()
+    assert table.open(f"{native}/ANTENNA")
+    try:
+        antenna = table.getcell("NAME", 0)
+    finally:
+        table.close()
+    factors = Path("jy.csv")
+    factors.write_text(
+        "MS,Antenna,Spw,Polarization,Factor\n"
+        f"unrelated.ms,{antenna},0,I,16\n"
+        + "".join(f"{Path(vis).name},{antenna},0,I,4\n{Path(vis).name},{antenna},1,I,9\n"
+                  for vis in (native, store))
+    )
+
+    def gains(vis, output, **kwargs):
+        function = tasks.gencal if kwargs else tasks.getjyperkalma
+        function(vis=vis, caltable=output, infile=str(factors), **kwargs)
+        assert table.open(output)
+        try:
+            return {key: table.getcol(key) for key in
+                    ("ANTENNA1", "SPECTRAL_WINDOW_ID", "CPARAM", "FLAG", "TIME")}
+        finally:
+            table.close()
+
+    expected = gains(native, "native.cal")
+    for window, gain in enumerate((0.5, 1 / 3)):
+        rows = (expected["ANTENNA1"] == 0) & (expected["SPECTRAL_WINDOW_ID"] == window)
+        assert rows.any()
+        np.testing.assert_allclose(expected["CPARAM"][..., rows], gain, rtol=1e-6)
+    for actual in (gains(store, "v4.cal"), gains(store, "gencal.cal", caltype="jyperk")):
+        for key, value in expected.items():
+            np.testing.assert_array_equal(actual[key], value, err_msg=key)
+
+    with pytest.raises(tasks.TaskParameterError, match="service"):
+        tasks.getjyperkalma(vis=store, caltable="remote.cal", infile=str(factors),
+                            backup_hosts=["https://example.invalid"])
+    assert not Path("remote.cal").exists()
