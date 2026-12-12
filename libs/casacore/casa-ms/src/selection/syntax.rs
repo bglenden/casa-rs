@@ -537,6 +537,9 @@ fn parse_channel_selection(value: &str) -> MsResult<ChannelSelection> {
 pub enum IntentSelector {
     /// A state number.
     State(i32),
+    /// Inclusive state numbers in ascending order, kept compact until
+    /// the consumer can check them against its state catalogue.
+    StateRange(i32, i32),
     /// An `OBS_MODE` pattern.
     Mode(String),
 }
@@ -547,7 +550,7 @@ impl IntentSelector {
     #[must_use]
     pub fn matches(&self, obs_mode: &str) -> bool {
         match self {
-            Self::State(_) => false,
+            Self::State(_) | Self::StateRange(..) => false,
             Self::Mode(pattern) => super::parser::matches_simple_glob(pattern, obs_mode),
         }
     }
@@ -565,7 +568,7 @@ pub fn parse_intent_selector(text: &str) -> Vec<IntentSelector> {
         .filter(|part| !part.is_empty())
     {
         if let Some((start, end)) = parse_numeric_range(part) {
-            selectors.extend((start..=end).map(IntentSelector::State));
+            selectors.push(IntentSelector::StateRange(start, end));
         } else if let Ok(id) = part.parse::<i32>() {
             selectors.push(IntentSelector::State(id));
         } else {
@@ -604,6 +607,23 @@ pub(super) fn dedup_i32(values: Vec<i32>) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intent_state_ranges_remain_compact() {
+        use IntentSelector::{Mode, State, StateRange};
+        let terms = parse_intent_selector(" 2,2147483647~0, ,CAL*, -2~-1 ");
+        assert_eq!(
+            terms,
+            [
+                State(2),
+                StateRange(0, i32::MAX),
+                Mode("CAL*".into()),
+                StateRange(-2, -1)
+            ]
+        );
+        assert!(!terms[1].matches("0"));
+        assert!(terms[2].matches("CALIBRATE_PHASE"));
+    }
 
     #[test]
     fn numeric_intervals_are_bounded_by_terms_and_preserve_the_grammar() {
