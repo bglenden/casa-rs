@@ -24,6 +24,9 @@ impl<'a> Binding<'a> {
                     virtual_mapped_array::backing_column(desc, &table.table_desc.columns)?
                         .to_owned()
                 }
+                name if name.starts_with("BitFlagsEngine") => {
+                    virtual_bitflags::stored_column(&desc.keywords, &desc.col_name)?
+                }
                 "CompressFloat" | "CompressComplex" | "CompressComplexSD" => {
                     virtual_compress::compressed_array_column(&desc.keywords, &desc.col_name)?
                 }

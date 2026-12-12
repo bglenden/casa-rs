@@ -14,7 +14,7 @@
 //! - `_BitFlagsEngine_WriteMask` (UInt32) — bitmask for write direction
 //! - `_BitFlagsEngine_ReadMaskKeys` (String array) — symbolic mask names
 //! - `_BitFlagsEngine_WriteMaskKeys` (String array) — symbolic mask names
-//! - `_BaseMappedArrayEngine_StoredColumnName` (String) — stored column name
+//! - `_BaseMappedArrayEngine_Name` (String) — stored column name
 //!
 //! # DM type strings
 //!
@@ -36,10 +36,22 @@ use super::virtual_engine::{VirtualColumnEngine, VirtualContext};
 // -- Keyword name constants --------------------------------------------------
 
 /// Keyword storing the name of the underlying integer column.
-const KW_STORED_COL: &str = "_BaseMappedArrayEngine_StoredColumnName";
+const KW_STORED_COL: &str = "_BaseMappedArrayEngine_Name";
 
 /// Keyword storing the read-direction bitmask (UInt32).
 const KW_READ_MASK: &str = "_BitFlagsEngine_ReadMask";
+
+pub(super) fn stored_column(kw: &RecordValue, column: &str) -> Result<String, StorageError> {
+    // Older casa-rs tables used this spelling instead of casacore's keyword.
+    let key = if kw.get(KW_STORED_COL).is_none()
+        && kw.get("_BaseMappedArrayEngine_StoredColumnName").is_some()
+    {
+        "_BaseMappedArrayEngine_StoredColumnName"
+    } else {
+        KW_STORED_COL
+    };
+    get_string_keyword(kw, key, column)
+}
 
 // -- Engine struct -----------------------------------------------------------
 
@@ -73,7 +85,7 @@ impl VirtualColumnEngine for BitFlagsEngine {
             let kw = &col_desc.keywords;
 
             // Read stored column name from keywords.
-            let stored_col_name = get_string_keyword(kw, KW_STORED_COL, col_name)?;
+            let stored_col_name = stored_column(kw, col_name)?;
 
             // Read the bitmask (default: all bits set).
             let read_mask = get_uint32_keyword(kw, KW_READ_MASK).unwrap_or(0xFFFF_FFFF);
@@ -82,6 +94,14 @@ impl VirtualColumnEngine for BitFlagsEngine {
                 let stored_value = ctx.rows[row_idx].get(&stored_col_name);
                 let virtual_value = match stored_value {
                     Some(v) => apply_bitmask(v, read_mask)?,
+                    None if col_desc.is_array
+                        && ctx
+                            .col_descs
+                            .iter()
+                            .any(|desc| desc.col_name == stored_col_name && desc.is_array) =>
+                    {
+                        continue;
+                    }
                     None => {
                         return Err(StorageError::FormatMismatch(format!(
                             "BitFlagsEngine: stored column '{stored_col_name}' \

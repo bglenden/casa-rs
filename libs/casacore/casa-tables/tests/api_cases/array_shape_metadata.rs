@@ -1137,3 +1137,69 @@ fn scaled_complex_shapes_hide_the_stored_component_axis() {
         [Some(vec![3, 4])]
     );
 }
+
+#[test]
+fn bitflags_shapes_follow_integer_storage_without_tiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flags");
+    let mut source = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::UInt8, Some(2)),
+            ColumnSchema::array_variable("FLAGS", PrimitiveType::Bool, Some(2)),
+            ColumnSchema::array_variable("derived", PrimitiveType::Float32, Some(2)),
+        ])
+        .unwrap(),
+    );
+    source.bind_bitflags_column("FLAGS", "DATA", 3, 1).unwrap();
+    source
+        .bind_taql_column("derived", "array(1.0, shape(FLAGS))")
+        .unwrap();
+    for width in [Some(7), None, Some(0)] {
+        source
+            .add_row(RecordValue::new(
+                width
+                    .map(|w| {
+                        vec![RecordField::new(
+                            "DATA",
+                            Value::Array(ArrayValue::UInt8(ArrayD::from_elem(
+                                IxDyn(&[2, w]).f(),
+                                4,
+                            ))),
+                        )]
+                    })
+                    .unwrap_or_default(),
+            ))
+            .unwrap();
+    }
+    save(&source, &path, DataManagerKind::TiledShapeStMan);
+    let mut removed = 0;
+    for entry in std::fs::read_dir(&path).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().contains("_TSM") {
+            std::fs::remove_file(entry.path()).unwrap();
+            removed += 1;
+        }
+    }
+    assert!(removed > 0);
+    let reopened = Table::open(TableOptions::new(&path)).unwrap();
+    assert_eq!(
+        reopened
+            .column_keywords("FLAGS")
+            .unwrap()
+            .get("_BaseMappedArrayEngine_Name"),
+        Some(&Value::Scalar(ScalarValue::String("DATA".into())))
+    );
+    assert_eq!(
+        reopened
+            .column_accessor("FLAGS")
+            .unwrap()
+            .array_shapes_uncached(&[2, 1, 0, 1])
+            .unwrap(),
+        vec![Some(vec![2, 0]), None, Some(vec![2, 7]), None]
+    );
+    assert!(!reopened.is_cell_defined(1, "FLAGS").unwrap());
+    assert_eq!(
+        reopened.array_shape(0, "derived").unwrap(),
+        Some(vec![2, 7])
+    );
+}

@@ -891,7 +891,7 @@ impl TableDatContents {
                 } => {
                     if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *virtual_col) {
                         desc.keywords.push(RecordField::new(
-                            "_BaseMappedArrayEngine_StoredColumnName".to_string(),
+                            "_BaseMappedArrayEngine_Name".to_string(),
                             Value::Scalar(ScalarValue::String(stored_col.clone())),
                         ));
                         desc.keywords.push(RecordField::new(
