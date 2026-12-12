@@ -7,6 +7,8 @@ mod observation_io;
 #[cfg(feature = "transform-test-hooks")]
 #[path = "api_cases/transform_cancellation.rs"]
 mod transform_cancellation;
+#[path = "api_cases/uvbin_weights.rs"]
+mod uvbin_weights;
 #[path = "api_cases/wave2.rs"]
 mod wave2;
 

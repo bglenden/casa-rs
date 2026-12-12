@@ -153,7 +153,7 @@ pub(super) fn run(
         },
     )?;
 
-    apply_basketweaving_mask(&output, &or_mask, primary.default_mask.as_deref())?;
+    apply_basketweaving_mask(&output, &or_mask)?;
     drop(output);
     drop(inputs);
 
@@ -255,26 +255,20 @@ fn compute_fourier_weights(
         .collect()
 }
 
-fn apply_basketweaving_mask(
-    output: &AttachedImage,
-    or_mask: &ArrayD<bool>,
-    existing_default_mask: Option<&str>,
-) -> Result<(), String> {
+fn apply_basketweaving_mask(output: &AttachedImage, or_mask: &ArrayD<bool>) -> Result<(), String> {
     put_region(output, None, Some(or_mask), None, false, false, false, None)
         .map_err(|error| error.to_string())?;
-    let active_name = existing_default_mask
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| {
-            mask_handler_casa(output, "default", &[], false)
-                .ok()
-                .and_then(|names| names.into_iter().next())
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "mask0".into())
-        });
+    let existing =
+        mask_handler_casa(output, "get", &[], false).map_err(|error| error.to_string())?;
+    let active_name = mask_handler_casa(output, "default", &[], false)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .next()
+        .filter(|name| !name.is_empty() && existing.iter().any(|candidate| candidate == name))
+        .or_else(|| existing.iter().find(|name| name.as_str() != "T").cloned())
+        .ok_or_else(|| "put_region did not create an active output mask".to_string())?;
     if active_name != "basketweaving" {
-        if let Ok(existing) = mask_handler_casa(output, "get", &[], false)
-            && existing.iter().any(|name| name == "basketweaving")
-        {
+        if existing.iter().any(|name| name == "basketweaving") {
             mask_handler_casa(output, "delete", &["basketweaving".into()], false)
                 .map_err(|error| error.to_string())?;
         }

@@ -61,7 +61,14 @@ pub(super) fn run(
                 .has_mask
                 .then(|| read_mask_plane(&input, blc, trc, nx, ny))
                 .transpose()?;
-            subtract_polynomial_scan(&mut plane, mask.as_ref(), fit_axis_kind, terms, threshold)?;
+            subtract_polynomial_scan(
+                &mut plane,
+                mask.as_ref(),
+                fit_axis_kind,
+                terms,
+                threshold,
+                layout.is_float32,
+            )?;
             let out_plane = reshape_plane_to_image(&layout.shape, layout.dir_axes, plane)?;
             write_chunk_casa(
                 &output,
@@ -177,6 +184,7 @@ fn subtract_polynomial_scan(
     fit_axis_kind: usize,
     terms: usize,
     threshold: Threshold,
+    is_float32: bool,
 ) -> Result<(), String> {
     let shape = plane.shape().to_vec();
     let (line_len, other_len) = if fit_axis_kind == 0 {
@@ -232,7 +240,15 @@ fn subtract_polynomial_scan(
             } else {
                 [other, pos]
             };
-            plane[idx.as_slice()] -= model.evaluate(pos);
+            let fitted = model.evaluate(pos);
+            if is_float32 {
+                // CASA writes the f64 polynomial model into a Float image (`tmppolyname`) and
+                // subtracts via `ia.imagecalc`, matching f32 quantization before subtraction.
+                let orig = plane[idx.as_slice()] as f32;
+                plane[idx.as_slice()] = f64::from(orig - fitted as f32);
+            } else {
+                plane[idx.as_slice()] -= fitted;
+            }
         }
     }
     Ok(())

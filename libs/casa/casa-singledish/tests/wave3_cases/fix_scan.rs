@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use casa_imageanalysis::tool::AttachedImage;
 use casa_imageanalysis::tool::create::{PixelArrayInput, create_from_array};
+use casa_imageanalysis::tool::masks::mask_handler_casa;
 use casa_imageanalysis::tool::metadata::{brightness_unit, set_brightness_unit};
 use casa_imageanalysis::tool::no_external_open;
 use casa_imageanalysis::tool::ops_edit::put_region;
@@ -549,4 +550,189 @@ fn sdfixscan_basket_weaving_removes_orthogonal_and_inclined_stripes_and_merges_m
         "unexpected 3D bw sum: {}",
         stats_3d.sum
     );
+}
+
+#[test]
+fn sdfixscan_basket_weaving_handles_named_sprious_and_preexisting_basketweaving_masks() {
+    let dir = tempdir().unwrap();
+    let (nx, ny) = (128usize, 128usize);
+    let signal = gaussian_2d(nx, ny, 63.5, 63.5, 4.5, 1.0);
+    let mut scan0 = signal.clone();
+    let mut scan1 = signal.clone();
+    for ix in 0..nx {
+        for iy in 0..ny {
+            scan0[[ix, iy]] += (0.05 * (2.0 * PI * 3.0 * iy as f64 / ny as f64).sin()) as f32;
+            scan1[[ix, iy]] += (0.05 * (2.0 * PI * 3.0 * ix as f64 / nx as f64).cos()) as f32;
+        }
+    }
+
+    // Mirror test202: two 4D images each carrying a non-"mask0" default mask named "sprious".
+    let mut m0 = ArrayD::from_elem(IxDyn(&[nx, ny, 1, 1]).f(), true);
+    let mut m1 = ArrayD::from_elem(IxDyn(&[nx, ny, 1, 1]).f(), true);
+    for ix in 10..20 {
+        for iy in 10..20 {
+            m0[[ix, iy, 0, 0]] = false;
+            scan0[[ix, iy]] = 100.0;
+        }
+    }
+    for ix in 15..25 {
+        for iy in 15..25 {
+            m1[[ix, iy, 0, 0]] = false;
+            scan1[[ix, iy]] = 100.0;
+        }
+    }
+    let scan0_4d = scan0
+        .insert_axis(ndarray::Axis(2))
+        .insert_axis(ndarray::Axis(3));
+    let scan1_4d = scan1
+        .insert_axis(ndarray::Axis(2))
+        .insert_axis(ndarray::Axis(3));
+    let im0 = make_image(&dir.path().join("sp0.im"), scan0_4d, Some(m0), "K");
+    let im1 = make_image(&dir.path().join("sp1.im"), scan1_4d, Some(m1), "K");
+    for im in [&im0, &im1] {
+        let attached = AttachedImage::open(im).unwrap();
+        mask_handler_casa(
+            &attached,
+            "rename",
+            &["mask0".into(), "sprious".into()],
+            false,
+        )
+        .unwrap();
+        mask_handler_casa(&attached, "set", &["sprious".into()], false).unwrap();
+        assert_eq!(imhead(im).unwrap().default_mask.as_deref(), Some("sprious"));
+    }
+
+    let out_bw = dir.path().join("sp_bw_out.im");
+    let rep = fix_scan(&SingleDishFixScan {
+        infiles: &[&im0, &im1],
+        mode: FixScanMode::BasketWeaving {
+            maskwidth: vec![20.0],
+        },
+        direction: &[0.0, 90.0],
+        tmax: 0.0,
+        tmin: 0.0,
+        outfile: &out_bw,
+        overwrite: false,
+    })
+    .unwrap();
+    assert_eq!(rep.shape, vec![nx, ny, 1, 1]);
+    assert_eq!(
+        imhead(&out_bw).unwrap().default_mask.as_deref(),
+        Some("basketweaving")
+    );
+
+    let out_attached = AttachedImage::open(&out_bw).unwrap();
+    assert_eq!(
+        mask_handler_casa(&out_attached, "get", &[], false).unwrap(),
+        vec!["basketweaving".to_string()]
+    );
+    drop(out_attached);
+
+    let out_mask = read_all_mask(&out_bw);
+    let valid_count = out_mask.iter().filter(|&&v| v).count();
+    assert_eq!(valid_count, nx * ny - 25);
+    for iy in 0..ny {
+        for ix in 0..nx {
+            let expected = !((15..20).contains(&ix) && (15..20).contains(&iy));
+            assert_eq!(
+                out_mask[iy * nx + ix],
+                expected,
+                "mask mismatch at ({ix}, {iy})"
+            );
+        }
+    }
+
+    // Re-running on an input that already carries default mask "basketweaving" must also succeed.
+    let out_bw2 = dir.path().join("sp_bw_out2.im");
+    fix_scan(&SingleDishFixScan {
+        infiles: &[&out_bw, &im1],
+        mode: FixScanMode::BasketWeaving {
+            maskwidth: vec![20.0],
+        },
+        direction: &[0.0, 90.0],
+        tmax: 0.0,
+        tmin: 0.0,
+        outfile: &out_bw2,
+        overwrite: false,
+    })
+    .unwrap();
+    assert_eq!(
+        imhead(&out_bw2).unwrap().default_mask.as_deref(),
+        Some("basketweaving")
+    );
+}
+
+#[test]
+fn sdfixscan_pressed_out_numpoly_zero_matches_f32_model_quantization_across_dims() {
+    let dir = tempdir().unwrap();
+    let (nx, ny) = (128usize, 128usize);
+    let mut data_2d = gaussian_2d(nx, ny, 63.5, 63.5, 4.25, 0.8);
+    // Add deterministic scan stripes and small pseudo-noise so per-column means cancel near zero.
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for iy in 0..ny {
+        let stripe = 0.05 * (2.0 * PI * iy as f64 / 17.0).sin() + 0.02 * (iy as f64 / 128.0 - 0.5);
+        for ix in 0..nx {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let unit = ((state >> 33) as f64) / ((1_u64 << 31) as f64) - 0.5;
+            data_2d[[ix, iy]] += (stripe + 0.02 * unit) as f32;
+        }
+    }
+
+    let mut expected_f32 = Vec::with_capacity(nx * ny);
+    for iy in 0..ny {
+        let sum: f64 = (0..nx).map(|ix| f64::from(data_2d[[ix, iy]])).sum();
+        let mean_f32 = (sum / nx as f64) as f32;
+        for ix in 0..nx {
+            expected_f32.push(data_2d[[ix, iy]] - mean_f32);
+        }
+    }
+    let expected_sum: f64 = expected_f32.iter().map(|&v| f64::from(v)).sum();
+
+    let data_3d = data_2d.clone().insert_axis(ndarray::Axis(2));
+    let data_4d = data_3d.clone().insert_axis(ndarray::Axis(3));
+    for (tag, arr) in [("2d", data_2d), ("3d", data_3d), ("4d", data_4d)] {
+        let infile = make_image(&dir.path().join(format!("in_{tag}.im")), arr, None, "K");
+        let outfile = dir.path().join(format!("out_{tag}.im"));
+        fix_scan(&SingleDishFixScan {
+            infiles: &[&infile],
+            mode: FixScanMode::PressedOut(FixScanPressedOut {
+                numpoly: 0,
+                beamsize: FixScanSize::Numeric(300.0),
+                smoothsize: FixScanSize::Numeric(2.0),
+            }),
+            direction: &[0.0],
+            tmax: 0.0,
+            tmin: 0.0,
+            outfile: &outfile,
+            overwrite: false,
+        })
+        .unwrap();
+
+        let (_, vals) = read_all_f64(&outfile);
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let got = vals[iy * nx + ix] as f32;
+                let exp = expected_f32[iy * nx + ix];
+                assert_eq!(
+                    got.to_bits(),
+                    exp.to_bits(),
+                    "{tag} pixel ({ix}, {iy}) differed: got={got} exp={exp}"
+                );
+            }
+        }
+        let ImstatOutcome::Global(stats) = imstat(&ImstatRequest {
+            imagename: outfile,
+            ..Default::default()
+        })
+        .unwrap() else {
+            panic!("expected global stats");
+        };
+        assert!(
+            (stats.sum - expected_sum).abs() < 1e-12,
+            "{tag} sum mismatch: {} vs {expected_sum}",
+            stats.sum
+        );
+    }
 }

@@ -13,7 +13,7 @@ use casa_ms::{
     VisibilityWriteDestination, maximum_visibility_cell_elements,
 };
 use casa_tables::Table;
-use ndarray::Ix2;
+use ndarray::{ArrayD, ArrayView2, Ix2};
 
 use super::writer::{create_binned_ms, update_existing_binned_ms};
 use super::{GridSpec, MsUvBinOptions, MsUvBinReport};
@@ -133,7 +133,7 @@ pub(super) fn run_binning(
         let flag_cells = read_array_cells(main, "FLAG", chunk)?;
         let weight_cells = read_array_cells(main, "WEIGHT", chunk)?;
         let weight_spec_cells = has_weight_spectrum
-            .then(|| read_array_cells(main, "WEIGHT_SPECTRUM", chunk))
+            .then(|| read_optional_array_cells(main, "WEIGHT_SPECTRUM", chunk))
             .transpose()?;
 
         for slot in 0..chunk.len() {
@@ -190,100 +190,20 @@ pub(super) fn run_binning(
             let ArrayValue::Float32(weight_arr) = &weight_cells[slot] else {
                 continue;
             };
-            let w_spec = weight_spec_cells
-                .as_ref()
-                .and_then(|cells| match &cells[slot] {
-                    ArrayValue::Float32(arr) => arr.view().into_dimensionality::<Ix2>().ok(),
-                    _ => None,
-                });
-
-            match &vis_cells[slot] {
-                ArrayValue::Complex32(vis_arr) => {
-                    let vis_view = vis_arr
-                        .view()
-                        .into_dimensionality::<Ix2>()
-                        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-                    for &(in_ch, out_ch, freq_hz) in &mapped_chans {
-                        let Some((iu, iv)) =
-                            ref_uv.or_else(|| spec.map_uv_at_freq(uvw[0], uvw[1], freq_hz))
-                        else {
-                            continue;
-                        };
-                        let out_row = iv * spec.nx + iu;
-                        if accum.w_first[out_row].is_none() {
-                            accum.w_first[out_row] = Some(uvw[2]);
-                        }
-                        let phase_rot = if path_m != 0.0 {
-                            let angle = -std::f64::consts::TAU * path_m / super::SPEED_OF_LIGHT_M_S
-                                * freq_hz;
-                            let (s, c) = angle.sin_cos();
-                            Complex64::new(c, s)
-                        } else {
-                            Complex64::new(1.0, 0.0)
-                        };
-                        for &(in_corr, out_pol) in &pol_map {
-                            if flag_view[[in_corr, in_ch]] {
-                                continue;
-                            }
-                            let w = f64::from(match w_spec {
-                                Some(ref ws) => ws[[in_corr, in_ch]],
-                                None => weight_arr.get([in_corr]).copied().unwrap_or(1.0),
-                            });
-                            if !w.is_finite() || w <= 0.0 {
-                                continue;
-                            }
-                            let raw = vis_view[[in_corr, in_ch]];
-                            let v =
-                                Complex64::new(f64::from(raw.re), f64::from(raw.im)) * phase_rot;
-                            let cell_idx =
-                                accum.idx(out_row, out_pol, out_ch, spec.ncorr, spec.nchan);
-                            accum.data_sum[cell_idx] += v * w;
-                            accum.weight_sum[cell_idx] += w;
-                            let stat_idx = out_pol * spec.nchan + out_ch;
-                            accum.num_vis[stat_idx] += 1.0;
-                            accum.sum_weight[stat_idx] += w;
-                        }
-                    }
-                }
-                ArrayValue::Float32(vis_arr) => {
-                    let vis_view = vis_arr
-                        .view()
-                        .into_dimensionality::<Ix2>()
-                        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-                    for &(in_ch, out_ch, freq_hz) in &mapped_chans {
-                        let Some((iu, iv)) =
-                            ref_uv.or_else(|| spec.map_uv_at_freq(uvw[0], uvw[1], freq_hz))
-                        else {
-                            continue;
-                        };
-                        let out_row = iv * spec.nx + iu;
-                        if accum.w_first[out_row].is_none() {
-                            accum.w_first[out_row] = Some(uvw[2]);
-                        }
-                        for &(in_corr, out_pol) in &pol_map {
-                            if flag_view[[in_corr, in_ch]] {
-                                continue;
-                            }
-                            let w = f64::from(match w_spec {
-                                Some(ref ws) => ws[[in_corr, in_ch]],
-                                None => weight_arr.get([in_corr]).copied().unwrap_or(1.0),
-                            });
-                            if !w.is_finite() || w <= 0.0 {
-                                continue;
-                            }
-                            let v = Complex64::new(f64::from(vis_view[[in_corr, in_ch]]), 0.0);
-                            let cell_idx =
-                                accum.idx(out_row, out_pol, out_ch, spec.ncorr, spec.nchan);
-                            accum.data_sum[cell_idx] += v * w;
-                            accum.weight_sum[cell_idx] += w;
-                            let stat_idx = out_pol * spec.nchan + out_ch;
-                            accum.num_vis[stat_idx] += 1.0;
-                            accum.sum_weight[stat_idx] += w;
-                        }
-                    }
-                }
-                _ => {}
-            }
+            let w_spec =
+                extract_weight_spectrum(weight_spec_cells.as_deref(), slot, flag_view.dim());
+            let ctx = BinRowContext {
+                spec,
+                mapped_chans: &mapped_chans,
+                pol_map: &pol_map,
+                uvw,
+                ref_uv,
+                path_m,
+                flag_view,
+                weight_arr,
+                w_spec,
+            };
+            accumulate_vis_cell(&mut accum, &ctx, &vis_cells[slot])?;
         }
     }
 
@@ -302,6 +222,128 @@ pub(super) fn run_binning(
         processed_rows: selected_rows.len(),
         affected_cells,
     })
+}
+
+struct BinRowContext<'a> {
+    spec: &'a GridSpec,
+    mapped_chans: &'a [(usize, usize, f64)],
+    pol_map: &'a [(usize, usize)],
+    uvw: [f64; 3],
+    ref_uv: Option<(usize, usize)>,
+    path_m: f64,
+    flag_view: ArrayView2<'a, bool>,
+    weight_arr: &'a ArrayD<f32>,
+    w_spec: Option<ArrayView2<'a, f32>>,
+}
+
+fn extract_weight_spectrum<'a>(
+    weight_spec_cells: Option<&'a [Option<ArrayValue>]>,
+    slot: usize,
+    expected_dim: (usize, usize),
+) -> Option<ArrayView2<'a, f32>> {
+    weight_spec_cells.and_then(|cells| match cells[slot].as_ref() {
+        Some(ArrayValue::Float32(arr)) => arr
+            .view()
+            .into_dimensionality::<Ix2>()
+            .ok()
+            .filter(|v| v.dim() == expected_dim),
+        _ => None,
+    })
+}
+
+fn accumulate_vis_cell(
+    accum: &mut GridAccum,
+    ctx: &BinRowContext<'_>,
+    vis_cell: &ArrayValue,
+) -> Result<(), MsTransformError> {
+    let spec = ctx.spec;
+    match vis_cell {
+        ArrayValue::Complex32(vis_arr) => {
+            let vis_view = vis_arr
+                .view()
+                .into_dimensionality::<Ix2>()
+                .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
+            for &(in_ch, out_ch, freq_hz) in ctx.mapped_chans {
+                let Some((iu, iv)) = ctx
+                    .ref_uv
+                    .or_else(|| spec.map_uv_at_freq(ctx.uvw[0], ctx.uvw[1], freq_hz))
+                else {
+                    continue;
+                };
+                let out_row = iv * spec.nx + iu;
+                if accum.w_first[out_row].is_none() {
+                    accum.w_first[out_row] = Some(ctx.uvw[2]);
+                }
+                let phase_rot = if ctx.path_m != 0.0 {
+                    let angle =
+                        -std::f64::consts::TAU * ctx.path_m / super::SPEED_OF_LIGHT_M_S * freq_hz;
+                    let (s, c) = angle.sin_cos();
+                    Complex64::new(c, s)
+                } else {
+                    Complex64::new(1.0, 0.0)
+                };
+                for &(in_corr, out_pol) in ctx.pol_map {
+                    if ctx.flag_view[[in_corr, in_ch]] {
+                        continue;
+                    }
+                    let w = f64::from(match ctx.w_spec {
+                        Some(ref ws) => ws[[in_corr, in_ch]],
+                        None => ctx.weight_arr.get([in_corr]).copied().unwrap_or(1.0),
+                    });
+                    if !w.is_finite() || w <= 0.0 {
+                        continue;
+                    }
+                    let raw = vis_view[[in_corr, in_ch]];
+                    let v = Complex64::new(f64::from(raw.re), f64::from(raw.im)) * phase_rot;
+                    let cell_idx = accum.idx(out_row, out_pol, out_ch, spec.ncorr, spec.nchan);
+                    accum.data_sum[cell_idx] += v * w;
+                    accum.weight_sum[cell_idx] += w;
+                    let stat_idx = out_pol * spec.nchan + out_ch;
+                    accum.num_vis[stat_idx] += 1.0;
+                    accum.sum_weight[stat_idx] += w;
+                }
+            }
+        }
+        ArrayValue::Float32(vis_arr) => {
+            let vis_view = vis_arr
+                .view()
+                .into_dimensionality::<Ix2>()
+                .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
+            for &(in_ch, out_ch, freq_hz) in ctx.mapped_chans {
+                let Some((iu, iv)) = ctx
+                    .ref_uv
+                    .or_else(|| spec.map_uv_at_freq(ctx.uvw[0], ctx.uvw[1], freq_hz))
+                else {
+                    continue;
+                };
+                let out_row = iv * spec.nx + iu;
+                if accum.w_first[out_row].is_none() {
+                    accum.w_first[out_row] = Some(ctx.uvw[2]);
+                }
+                for &(in_corr, out_pol) in ctx.pol_map {
+                    if ctx.flag_view[[in_corr, in_ch]] {
+                        continue;
+                    }
+                    let w = f64::from(match ctx.w_spec {
+                        Some(ref ws) => ws[[in_corr, in_ch]],
+                        None => ctx.weight_arr.get([in_corr]).copied().unwrap_or(1.0),
+                    });
+                    if !w.is_finite() || w <= 0.0 {
+                        continue;
+                    }
+                    let v = Complex64::new(f64::from(vis_view[[in_corr, in_ch]]), 0.0);
+                    let cell_idx = accum.idx(out_row, out_pol, out_ch, spec.ncorr, spec.nchan);
+                    accum.data_sum[cell_idx] += v * w;
+                    accum.weight_sum[cell_idx] += w;
+                    let stat_idx = out_pol * spec.nchan + out_ch;
+                    accum.num_vis[stat_idx] += 1.0;
+                    accum.sum_weight[stat_idx] += w;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -594,15 +636,23 @@ fn read_bool_cells(
         .collect()
 }
 
+fn read_optional_array_cells(
+    table: &Table,
+    name: &str,
+    rows: &[usize],
+) -> Result<Vec<Option<ArrayValue>>, MsTransformError> {
+    table
+        .column_accessor(name)
+        .and_then(|c| c.array_cells_owned_uncached(rows))
+        .map_err(|e| MsTransformError::Spectrum(e.to_string()))
+}
+
 fn read_array_cells(
     table: &Table,
     name: &str,
     rows: &[usize],
 ) -> Result<Vec<ArrayValue>, MsTransformError> {
-    table
-        .column_accessor(name)
-        .and_then(|c| c.array_cells_owned_uncached(rows))
-        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?
+    read_optional_array_cells(table, name, rows)?
         .into_iter()
         .enumerate()
         .map(|(i, v)| {

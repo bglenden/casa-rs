@@ -182,20 +182,22 @@ pub(super) struct ImageLayout {
     pub(super) dir_axes: [usize; 2],
     pub(super) non_dir_axes: Vec<usize>,
     pub(super) has_mask: bool,
-    pub(super) default_mask: Option<String>,
+    pub(super) is_float32: bool,
 }
 
 pub(super) fn inspect_image_layout(path: &Path) -> Result<ImageLayout, String> {
     let summary: ImageHeaderSummary = imhead(path).map_err(|error| error.to_string())?;
-    if !matches!(
-        summary.pixel_type.to_ascii_lowercase().as_str(),
-        "float" | "float32" | "double" | "float64"
-    ) {
-        return Err(format!(
-            "sdfixscan only supports real-valued images, got {}",
-            summary.pixel_type
-        ));
-    }
+    let pixel_type = summary.pixel_type.to_ascii_lowercase();
+    let is_float32 = match pixel_type.as_str() {
+        "float" | "float32" => true,
+        "double" | "float64" => false,
+        _ => {
+            return Err(format!(
+                "sdfixscan only supports real-valued images, got {}",
+                summary.pixel_type
+            ));
+        }
+    };
     let dir_indices: Vec<usize> = summary
         .axes
         .iter()
@@ -214,7 +216,7 @@ pub(super) fn inspect_image_layout(path: &Path) -> Result<ImageLayout, String> {
         dir_axes,
         non_dir_axes,
         has_mask: summary.has_mask,
-        default_mask: summary.default_mask,
+        is_float32,
     })
 }
 
