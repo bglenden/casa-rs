@@ -425,11 +425,7 @@ fn listobs_library_summary_renders_real_fixture_with_selection() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
-fn wrapper_mutators_and_generic_type_mismatch_paths_are_exercised() {
+fn wrapper_observation_type_errors() {
     let observation_schema =
         build_table_schema(casa_ms::schema::observation::REQUIRED_COLUMNS).unwrap();
     let mut observation_table = Table::with_schema(observation_schema);
@@ -496,7 +492,10 @@ fn wrapper_mutators_and_generic_type_mismatch_paths_are_exercised() {
     assert_eq!(observation.optional_f64(0, "MISSING").unwrap(), None);
     assert_eq!(observation.optional_bool(0, "MISSING").unwrap(), None);
     assert_eq!(observation.optional_array(0, "MISSING").unwrap(), None);
+}
 
+#[test]
+fn wrapper_field_mutators() {
     let field_schema = build_table_schema(casa_ms::schema::field::REQUIRED_COLUMNS).unwrap();
     let mut field_table = Table::with_schema(field_schema);
     field_table
@@ -557,7 +556,10 @@ fn wrapper_mutators_and_generic_type_mismatch_paths_are_exercised() {
         assert_eq!(field.as_ref().time(0).unwrap(), 25.0);
         assert!(field.as_ref().flag_row(0).unwrap());
     }
+}
 
+#[test]
+fn wrapper_polarization_mutators() {
     let pol_schema = build_table_schema(casa_ms::schema::polarization::REQUIRED_COLUMNS).unwrap();
     let mut pol_table = Table::with_schema(pol_schema);
     pol_table
@@ -603,7 +605,10 @@ fn wrapper_mutators_and_generic_type_mismatch_paths_are_exercised() {
         assert_eq!(pol.as_ref().corr_type(0).unwrap(), vec![9, 10, 11, 12]);
         assert!(pol.as_ref().flag_row(0).unwrap());
     }
+}
 
+#[test]
+fn wrapper_spectral_window_mutators() {
     let spw_schema =
         build_table_schema(casa_ms::schema::spectral_window::REQUIRED_COLUMNS).unwrap();
     let mut spw_table = Table::with_schema(spw_schema);
@@ -703,7 +708,10 @@ fn wrapper_mutators_and_generic_type_mismatch_paths_are_exercised() {
         assert!(spw.as_ref().flag_row(0).unwrap());
         assert_eq!(spw.as_ref().chan_freq(0).unwrap().len(), 3);
     }
+}
 
+#[test]
+fn wrapper_antenna_optional_columns() {
     let antenna_schema = build_table_schema(casa_ms::schema::antenna::REQUIRED_COLUMNS).unwrap();
     let mut antenna_table = Table::with_schema(antenna_schema);
     {
