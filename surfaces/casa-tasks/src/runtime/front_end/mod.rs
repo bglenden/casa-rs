@@ -872,8 +872,8 @@ where
         if let Some((name, message)) = required_paths::json_pair_refusal(bundle, &request) {
             return refuse(&request.surface, message, Some(name.into()));
         }
-        if let Some(message) = required_paths::tclean_visibility_refusal(bundle, &request) {
-            return refuse(&request.surface, message, Some("vis".into()));
+        if let Some((name, message)) = required_paths::json_vector_refusal(bundle, &request) {
+            return refuse(&request.surface, message, Some(name.into()));
         }
         #[derive(Deserialize)]
         struct RawValues<'a> {

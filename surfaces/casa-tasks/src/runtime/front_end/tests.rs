@@ -1313,3 +1313,52 @@ fn required_pair_uses_sorted_error_keys_and_respects_the_workspace() {
         "Error: the lowres parameter must be a path that exists ('./a' does not exist)"
     );
 }
+
+#[test]
+fn required_vectors_report_casa_paths_in_json_and_workspace_cli() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("request.json");
+    let expected = r#"all elements of the vector parameter must be a path that exists (at least one element of "['./missing']" does not exist)"#;
+    for (task, name) in [
+        ("concat", "vis"),
+        ("tsdimaging", "infiles"),
+        ("importvla", "archivefiles"),
+    ] {
+        let surfaces = [task];
+        let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+            panic!("invalid input ran a task")
+        })
+        .unwrap();
+        for value in [json!(["./missing"]), json!("./missing"), json!(17)] {
+            let request = json!({"surface":task,"values":{(name):value}});
+            std::fs::write(&path, request.to_string()).unwrap();
+            let output = front_end.dispatch(&args(&["--json-run", path.to_str().unwrap()]));
+            let TaskReply::Failed {
+                message, parameter, ..
+            } = serde_json::from_str(&output.stdout).unwrap()
+            else {
+                panic!("expected refusal")
+            };
+            assert_eq!(parameter.as_deref(), Some(name));
+            assert_eq!(
+                message,
+                if value == 17 {
+                    expected.replace("['./missing']", "17")
+                } else {
+                    expected.into()
+                },
+                "{request}"
+            );
+        }
+        let output = front_end.dispatch(&args(&[
+            "--workspace",
+            workspace.path().to_str().unwrap(),
+            &format!("--{name}=['./missing']"),
+        ]));
+        assert_eq!(
+            output.stderr.join("\n"),
+            format!("Error: {expected}"),
+            "{task}"
+        );
+    }
+}

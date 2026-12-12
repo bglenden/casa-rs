@@ -10,22 +10,29 @@ use casa_contracts::{
     DefaultSpec, ParameterValue, SurfaceContractBundle, TaskRunRequest, python_repr,
 };
 
-/// CASA checks tclean's visibility paths before reporting other parameter
-/// errors. JSON run paths resolve in the working directory. Scalar names
-/// and literal path lists use the corresponding CASA refusal spellings.
-pub(super) fn tclean_visibility_refusal(
+fn vector_parameter(surface: &str) -> Option<&'static str> {
+    Some(match surface {
+        "tclean" | "concat" => "vis",
+        "importvla" => "archivefiles",
+        "tsdimaging" => "infiles",
+        _ => return None,
+    })
+}
+
+/// Check explicit path vectors before other task values. Only tclean also
+/// checks a scalar path alternative and has an empty scalar default.
+pub(super) fn json_vector_refusal(
     bundle: &SurfaceContractBundle,
     request: &TaskRunRequest,
-) -> Option<String> {
-    // Leave unknown parameter names to protocol validation.
-    if request.surface != "tclean" {
-        return None;
-    }
+) -> Option<(&'static str, String)> {
+    let name = vector_parameter(&request.surface)?;
+    let scalar_alternative = request.surface == "tclean";
     let bindings = bundle.surface.bindings();
-    let vis_binding = bindings.iter().find(|binding| binding.name == "vis")?;
-    let value = match request.values.get("vis") {
+    let binding = bindings.iter().find(|binding| binding.name == name)?;
+    let value = match request.values.get(name) {
         Some(value) => ParameterValue::from_plain_json(value)?,
-        None => match &vis_binding.default {
+        None if !scalar_alternative => return None,
+        None => match &binding.default {
             DefaultSpec::Literal { value } => value.clone(),
             _ => return None,
         },
@@ -37,7 +44,7 @@ pub(super) fn tclean_visibility_refusal(
     {
         return None;
     }
-    if cli::checked_value(bundle, vis_binding, &value).is_err() {
+    if cli::checked_value(bundle, binding, &value).is_err() {
         let invalid = |item: &ParameterValue| {
             matches!(
                 item,
@@ -47,17 +54,26 @@ pub(super) fn tclean_visibility_refusal(
         if invalid(&value)
             || matches!(&value, ParameterValue::Array(items) if items.iter().any(invalid))
         {
-            return Some(path_error(&python_repr(&value)));
+            let displayed = python_repr(&value);
+            return Some((
+                name,
+                if scalar_alternative {
+                    path_error(&displayed)
+                } else {
+                    vector_error(&displayed)
+                },
+            ));
         }
         return None;
     }
-    visibility_refusal(&value, Path::new(""))
+    vector_refusal(&value, Path::new(""), scalar_alternative).map(|message| (name, message))
 }
 
 /// Resolve explicit CLI paths relative to --workspace before entering it.
 /// An inherited visibility may come from Last or a profile, so only use the
 /// empty default when we know it applies.
-fn tclean_overrides(
+fn vector_overrides(
+    name: &str,
     bundle: &SurfaceContractBundle,
     args: &[OsString],
     workspace: &Path,
@@ -66,7 +82,7 @@ fn tclean_overrides(
     let mut first_error = None;
     let mut spelling = None;
     let patch = cli::parse_cli_values(bundle, args, |binding, text| {
-        if binding.name == "vis" {
+        if binding.name == name {
             // Normalization strips leading ./, which changes CASA's error text.
             let raw = if text.is_empty() {
                 ParameterValue::String(String::new())
@@ -85,26 +101,30 @@ fn tclean_overrides(
             }
         }
     })?;
-    let vis = match patch.values.get("vis") {
+    let paths = match patch.values.get(name) {
         Some(ParameterValue::Array(items))
             if items.len() > 1 && !matches!(spelling, Some(ParameterValue::Array(_))) =>
         {
             None
         }
         Some(_) => spelling.as_ref(),
-        None if matches!(source, BaseSource::Defaults) || patch.unset.contains("vis") => bundle
-            .surface
-            .bindings()
-            .iter()
-            .find(|b| b.name == "vis")
-            .and_then(|b| match &b.default {
-                DefaultSpec::Literal { value } => Some(value),
-                _ => None,
-            }),
+        None if bundle.surface.id() == "tclean"
+            && (matches!(source, BaseSource::Defaults) || patch.unset.contains(name)) =>
+        {
+            bundle
+                .surface
+                .bindings()
+                .iter()
+                .find(|b| b.name == name)
+                .and_then(|b| match &b.default {
+                    DefaultSpec::Literal { value } => Some(value),
+                    _ => None,
+                })
+        }
         None => None,
     };
-    if let Some(message) = vis
-        .and_then(|value| visibility_refusal(value, workspace))
+    if let Some(message) = paths
+        .and_then(|value| vector_refusal(value, workspace, bundle.surface.id() == "tclean"))
         .or(first_error)
     {
         return Err(message);
@@ -112,7 +132,11 @@ fn tclean_overrides(
     Ok(patch)
 }
 
-fn visibility_refusal(value: &ParameterValue, workspace: &Path) -> Option<String> {
+fn vector_refusal(
+    value: &ParameterValue,
+    workspace: &Path,
+    scalar_alternative: bool,
+) -> Option<String> {
     let (paths, scalar) = match value {
         ParameterValue::String(path) => (vec![path.as_str()], true),
         ParameterValue::Array(items) => (
@@ -149,7 +173,11 @@ fn visibility_refusal(value: &ParameterValue, workspace: &Path) -> Option<String
     } else {
         let original = python_repr(value);
         if paths.iter().all(|path| is_literal_path(path)) {
-            return Some(path_error(&original));
+            return Some(if scalar_alternative {
+                path_error(&original)
+            } else {
+                vector_error(&original)
+            });
         }
         // expand_pathvec resolves *every* entry once a non-literal vector
         // has a missing path. Keep ./ in the spelling returned by CASA.
@@ -167,6 +195,9 @@ fn visibility_refusal(value: &ParameterValue, workspace: &Path) -> Option<String
             .collect();
         (original, python_repr(&ParameterValue::Array(expanded)))
     };
+    if !scalar_alternative {
+        return Some(vector_error(&expanded));
+    }
     if original == expanded {
         return Some(path_error(&original));
     }
@@ -175,6 +206,13 @@ fn visibility_refusal(value: &ParameterValue, workspace: &Path) -> Option<String
         "all elements of the vis vector parameter must be a path that exists \
          (at least one element of \"{displayed}\" does not exist)"
     ))
+}
+
+fn vector_error(displayed: &str) -> String {
+    format!(
+        "all elements of the vector parameter must be a path that exists \
+         (at least one element of \"{displayed}\" does not exist)"
+    )
 }
 
 fn path_error(displayed: &str) -> String {
@@ -253,8 +291,8 @@ pub(super) fn run_overrides(
     workspace: &Path,
     source: &BaseSource,
 ) -> Result<ResolutionPatch, String> {
-    if bundle.surface.id() == "tclean" {
-        return tclean_overrides(bundle, args, workspace, source);
+    if let Some(name) = vector_parameter(bundle.surface.id()) {
+        return vector_overrides(name, bundle, args, workspace, source);
     }
     let Some(names) = required_pair(bundle.surface.id()) else {
         return cli::parse_parameter_cli_overrides(bundle, args);
