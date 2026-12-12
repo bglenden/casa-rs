@@ -341,7 +341,8 @@ impl CompositeStorage {
         binding: Binding<'_>,
         rows: &[usize],
     ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
-        let column = &binding.columns[binding.column].col_name;
+        // A manager can decline a shape probe for a valid layout (e.g. SSM
+        // string arrays). Only ordinary cell reads may then load the value.
         let manager = binding.manager;
         let mut shapes = match manager.type_name.as_str() {
             "ForwardColumnEngine" => {
@@ -362,11 +363,7 @@ impl CompositeStorage {
                     rows,
                     ByteOrder::BigEndian,
                 )?
-                .ok_or_else(|| {
-                    StorageError::FormatMismatch(format!(
-                        "metadata-only StManAipsIO shapes unavailable for '{column}'"
-                    ))
-                })
+                .ok_or_else(|| StorageError::ArrayShapeUnavailable(manager.type_name.clone()))
             }
             "IncrementalStMan" => {
                 let data = table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
@@ -376,11 +373,7 @@ impl CompositeStorage {
                     binding.column,
                     rows,
                 )?
-                .ok_or_else(|| {
-                    StorageError::FormatMismatch(format!(
-                        "metadata-only ISM shapes unavailable for '{column}'"
-                    ))
-                })
+                .ok_or_else(|| StorageError::ArrayShapeUnavailable(manager.type_name.clone()))
             }
             "StandardStMan" => {
                 let data = table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
@@ -391,11 +384,7 @@ impl CompositeStorage {
                     binding.column,
                     rows,
                 )?
-                .ok_or_else(|| {
-                    StorageError::FormatMismatch(format!(
-                        "metadata-only shapes unavailable for SSM column '{column}'"
-                    ))
-                })
+                .ok_or_else(|| StorageError::ArrayShapeUnavailable(manager.type_name.clone()))
             }
             "TiledColumnStMan" | "TiledShapeStMan" | "TiledCellStMan" | "TiledDataStMan" => {
                 metadata.tiled.array_shapes(
