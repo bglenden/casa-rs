@@ -1435,3 +1435,64 @@ fn copying_reopened_virtual_arrays_preserves_live_expressions() {
         );
     }
 }
+
+#[test]
+fn bitflags_engine_matches_backing_width_and_survives_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    for (dtype, engine, mask, values) in [
+        (
+            PrimitiveType::UInt8,
+            "BitFlagsEngine<uChar   ",
+            128,
+            ArrayValue::UInt8(ndarray::arr1(&[1, 128]).into_dyn()),
+        ),
+        (
+            PrimitiveType::Int16,
+            "BitFlagsEngine<Short   ",
+            32768,
+            ArrayValue::Int16(ndarray::arr1(&[1, i16::MIN]).into_dyn()),
+        ),
+        (
+            PrimitiveType::Int32,
+            "BitFlagsEngine<Int     ",
+            1u32 << 31,
+            ArrayValue::Int32(ndarray::arr1(&[1, i32::MIN]).into_dyn()),
+        ),
+    ] {
+        let mut source = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::array_variable("DATA", dtype, Some(1)),
+                ColumnSchema::array_variable("FLAGS", PrimitiveType::Bool, Some(1)),
+            ])
+            .unwrap(),
+        );
+        source
+            .bind_bitflags_column("FLAGS", "DATA", mask, 1)
+            .unwrap();
+        source
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "DATA",
+                Value::Array(values),
+            )]))
+            .unwrap();
+        for copy in 0..2 {
+            let path = dir.path().join(format!("{dtype:?}-{copy}"));
+            source.save(TableOptions::new(&path)).unwrap();
+            source = Table::open(TableOptions::new(&path)).unwrap();
+            assert!(
+                source
+                    .data_manager_info()
+                    .iter()
+                    .any(|dm| dm.dm_type == engine)
+            );
+            assert_eq!(
+                source
+                    .column_accessor("FLAGS")
+                    .unwrap()
+                    .array_cell(0)
+                    .unwrap(),
+                &ArrayValue::Bool(ndarray::arr1(&[false, true]).into_dyn())
+            );
+        }
+    }
+}

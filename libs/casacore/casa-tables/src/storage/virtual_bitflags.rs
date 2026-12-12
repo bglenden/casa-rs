@@ -18,7 +18,7 @@
 //!
 //! # DM type strings
 //!
-//! `"BitFlagsEngine<uChar"`, `"BitFlagsEngine<Short"`, `"BitFlagsEngine<Int"`
+//! `"BitFlagsEngine<uChar   "`, `"BitFlagsEngine<Short   "`, `"BitFlagsEngine<Int     "`
 //! (note: no closing `>` — this is a C++ quirk).
 //!
 //! # C++ equivalent
@@ -40,6 +40,31 @@ const KW_STORED_COL: &str = "_BaseMappedArrayEngine_Name";
 
 /// Keyword storing the read-direction bitmask (UInt32).
 const KW_READ_MASK: &str = "_BitFlagsEngine_ReadMask";
+
+/// casacore uses the full eight-byte padded valDataTypeId in className().
+pub(super) fn manager_type(
+    schema: &crate::TableSchema,
+    name: &str,
+    stored: &str,
+) -> Option<&'static str> {
+    use casa_core::PrimitiveType;
+    let view = schema.column(name)?;
+    if !matches!(view.column_type(), crate::ColumnType::Array(_))
+        || view.data_type() != Some(PrimitiveType::Bool)
+    {
+        return None;
+    }
+    let col = schema.column(stored)?;
+    if !matches!(col.column_type(), crate::ColumnType::Array(_)) {
+        return None;
+    }
+    match col.data_type()? {
+        PrimitiveType::UInt8 => Some("BitFlagsEngine<uChar   "),
+        PrimitiveType::Int16 => Some("BitFlagsEngine<Short   "),
+        PrimitiveType::Int32 => Some("BitFlagsEngine<Int     "),
+        _ => None,
+    }
+}
 
 pub(super) fn stored_column(kw: &RecordValue, column: &str) -> Result<String, StorageError> {
     // Older casa-rs tables used this spelling instead of casacore's keyword.
@@ -257,7 +282,7 @@ mod tests {
             class_name: String::new(),
             col_name: col_name.to_string(),
             comment: String::new(),
-            data_manager_type: "BitFlagsEngine<uChar".to_string(),
+            data_manager_type: "BitFlagsEngine<uChar   ".to_string(),
             data_manager_group: "BitFlagsEngine".to_string(),
             data_type: CasacoreDataType::TpBool,
             option: 0,

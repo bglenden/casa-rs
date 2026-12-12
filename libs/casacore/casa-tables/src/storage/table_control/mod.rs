@@ -575,24 +575,14 @@ impl TableDatContents {
         virtual_bindings: &[super::virtual_engine::VirtualColumnBinding],
         table_path: &std::path::Path,
         first_virtual_seq: u32,
-    ) -> Self {
+    ) -> Result<Self, StorageError> {
         use super::virtual_engine::VirtualColumnBinding;
         use casa_core::{RecordField, ScalarValue, Value};
 
         // Build set of virtual column names for quick lookup.
         let virtual_col_names: std::collections::HashSet<&str> = virtual_bindings
             .iter()
-            .map(|b| match b {
-                VirtualColumnBinding::Forward { col_name, .. } => col_name.as_str(),
-                VirtualColumnBinding::MappedVisibility { virtual_col, .. } => virtual_col.as_str(),
-                VirtualColumnBinding::ScaledArray { virtual_col, .. } => virtual_col.as_str(),
-                VirtualColumnBinding::ScaledComplexData { virtual_col, .. } => virtual_col.as_str(),
-                VirtualColumnBinding::BitFlags { virtual_col, .. } => virtual_col.as_str(),
-                VirtualColumnBinding::CompressFloat { virtual_col, .. } => virtual_col.as_str(),
-                VirtualColumnBinding::CompressComplex { virtual_col, .. } => virtual_col.as_str(),
-                VirtualColumnBinding::ForwardIndexedRow { col_name, .. } => col_name.as_str(),
-                VirtualColumnBinding::TaQLColumn { col_name, .. } => col_name.as_str(),
-            })
+            .map(VirtualColumnBinding::column_name)
             .collect();
 
         // Group virtual bindings by DM type + group name for DM entry creation.
@@ -608,158 +598,52 @@ impl TableDatContents {
             std::collections::HashMap::new();
 
         let mut next_seq_nr = first_virtual_seq;
-
         for binding in virtual_bindings {
-            match binding {
-                VirtualColumnBinding::MappedVisibility { virtual_col, .. } => {
-                    let type_name = super::virtual_mapped_array::MAPPED_VISIBILITY.to_string();
-                    let seq_nr = next_seq_nr;
-                    next_seq_nr += 1;
-                    dm_entries.push(DataManagerEntry {
-                        type_name: type_name.clone(),
-                        seq_nr,
-                        data: Vec::new(),
-                    });
-                    col_dm_map.insert(
-                        virtual_col.clone(),
-                        (seq_nr, type_name, virtual_col.clone()),
-                    );
+            use VirtualColumnBinding::*;
+            let name = binding.column_name();
+            let (type_name, group): (String, &str) = match binding {
+                Persisted { dm_type, group, .. } => (dm_type.clone(), group),
+                MappedVisibility { .. } => {
+                    (super::virtual_mapped_array::MAPPED_VISIBILITY.into(), name)
                 }
-                VirtualColumnBinding::Forward { col_name, .. } => {
-                    // Each ForwardColumnEngine binding gets its own DM entry.
-                    let seq = next_seq_nr;
-                    next_seq_nr += 1;
-                    dm_entries.push(DataManagerEntry {
-                        type_name: "ForwardColumnEngine".to_string(),
-                        seq_nr: seq,
-                        data: Vec::new(),
-                    });
-                    col_dm_map.insert(
-                        col_name.clone(),
-                        (
-                            seq,
-                            "ForwardColumnEngine".to_string(),
-                            "ForwardColumnEngine".to_string(),
-                        ),
-                    );
-                }
-                VirtualColumnBinding::ScaledArray {
-                    virtual_col,
-                    stored_col,
-                    ..
-                } => {
-                    let seq = next_seq_nr;
-                    next_seq_nr += 1;
-                    // C++ uses parameterized type name with 8-char padded type
-                    // strings from ValType::getTypeStr.
-                    let type_name = scaled_array_dm_type_name(schema, virtual_col, stored_col);
-                    dm_entries.push(DataManagerEntry {
-                        type_name: type_name.clone(),
-                        seq_nr: seq,
-                        data: Vec::new(),
-                    });
-                    col_dm_map.insert(
-                        virtual_col.clone(),
-                        (seq, type_name, "ScaledArrayEngine".to_string()),
-                    );
-                }
-                VirtualColumnBinding::ScaledComplexData {
-                    virtual_col,
-                    stored_col,
-                    ..
-                } => {
-                    let seq = next_seq_nr;
-                    next_seq_nr += 1;
-                    let type_name = scaled_complex_dm_type_name(schema, virtual_col, stored_col);
-                    dm_entries.push(DataManagerEntry {
-                        type_name: type_name.clone(),
-                        seq_nr: seq,
-                        data: Vec::new(),
-                    });
-                    col_dm_map.insert(
-                        virtual_col.clone(),
-                        (seq, type_name, "ScaledComplexData".to_string()),
-                    );
-                }
-                VirtualColumnBinding::BitFlags { virtual_col, .. } => {
-                    let seq = next_seq_nr;
-                    next_seq_nr += 1;
-                    let type_name = "BitFlagsEngine<uChar".to_string();
-                    dm_entries.push(DataManagerEntry {
-                        type_name: type_name.clone(),
-                        seq_nr: seq,
-                        data: Vec::new(),
-                    });
-                    col_dm_map.insert(
-                        virtual_col.clone(),
-                        (seq, type_name, "BitFlagsEngine".to_string()),
-                    );
-                }
-                VirtualColumnBinding::CompressFloat { virtual_col, .. } => {
-                    let seq = next_seq_nr;
-                    next_seq_nr += 1;
-                    let type_name = "CompressFloat".to_string();
-                    dm_entries.push(DataManagerEntry {
-                        type_name: type_name.clone(),
-                        seq_nr: seq,
-                        data: Vec::new(),
-                    });
-                    col_dm_map.insert(virtual_col.clone(), (seq, type_name.clone(), type_name));
-                }
-                VirtualColumnBinding::CompressComplex {
-                    virtual_col,
-                    single_dish,
-                    ..
-                } => {
-                    let seq = next_seq_nr;
-                    next_seq_nr += 1;
-                    let type_name = if *single_dish {
-                        "CompressComplexSD".to_string()
+                Forward { .. } => ("ForwardColumnEngine".into(), "ForwardColumnEngine"),
+                ScaledArray { stored_col, .. } => (
+                    scaled_array_dm_type_name(schema, name, stored_col),
+                    "ScaledArrayEngine",
+                ),
+                ScaledComplexData { stored_col, .. } => (
+                    scaled_complex_dm_type_name(schema, name, stored_col),
+                    "ScaledComplexData",
+                ),
+                BitFlags { stored_col, .. } => (
+                    super::virtual_bitflags::manager_type(schema,name, stored_col)
+                        .ok_or_else(||StorageError::FormatMismatch(format!("BitFlagsEngine requires a Bool array '{name}' backed by a UInt8, Int16 or Int32 array '{stored_col}'")))?
+                        .into(),
+                    "BitFlagsEngine",
+                ),
+                CompressFloat { .. } => ("CompressFloat".into(), "CompressFloat"),
+                CompressComplex { single_dish, .. } => {
+                    let engine = if *single_dish {
+                        "CompressComplexSD"
                     } else {
-                        "CompressComplex".to_string()
+                        "CompressComplex"
                     };
-                    dm_entries.push(DataManagerEntry {
-                        type_name: type_name.clone(),
-                        seq_nr: seq,
-                        data: Vec::new(),
-                    });
-                    col_dm_map.insert(virtual_col.clone(), (seq, type_name.clone(), type_name));
+                    (engine.into(), engine)
                 }
-                VirtualColumnBinding::ForwardIndexedRow { col_name, .. } => {
-                    let seq = next_seq_nr;
-                    next_seq_nr += 1;
-                    dm_entries.push(DataManagerEntry {
-                        type_name: "ForwardColumnIndexedRowEngine".to_string(),
-                        seq_nr: seq,
-                        data: Vec::new(),
-                    });
-                    col_dm_map.insert(
-                        col_name.clone(),
-                        (
-                            seq,
-                            "ForwardColumnIndexedRowEngine".to_string(),
-                            "ForwardColumnIndexedRowEngine".to_string(),
-                        ),
-                    );
-                }
-                VirtualColumnBinding::TaQLColumn { col_name, .. } => {
-                    let seq = next_seq_nr;
-                    next_seq_nr += 1;
-                    dm_entries.push(DataManagerEntry {
-                        type_name: "VirtualTaQLColumn".to_string(),
-                        seq_nr: seq,
-                        data: Vec::new(),
-                    });
-                    col_dm_map.insert(
-                        col_name.clone(),
-                        (
-                            seq,
-                            "VirtualTaQLColumn".to_string(),
-                            "VirtualTaQLColumn".to_string(),
-                        ),
-                    );
-                }
-            }
+                ForwardIndexedRow { .. } => (
+                    "ForwardColumnIndexedRowEngine".into(),
+                    "ForwardColumnIndexedRowEngine",
+                ),
+                TaQLColumn { .. } => ("VirtualTaQLColumn".into(), "VirtualTaQLColumn"),
+            };
+            let seq_nr = next_seq_nr;
+            next_seq_nr += 1;
+            dm_entries.push(DataManagerEntry {
+                type_name: type_name.clone(),
+                seq_nr,
+                data: Vec::new(),
+            });
+            col_dm_map.insert(name.to_owned(), (seq_nr, type_name, group.to_owned()));
         }
 
         let columns: Vec<ColumnDescContents> = schema
@@ -784,6 +668,7 @@ impl TableDatContents {
         // Inject engine-specific table and column keywords.
         for binding in virtual_bindings {
             match binding {
+                VirtualColumnBinding::Persisted { .. } => {}
                 VirtualColumnBinding::MappedVisibility {
                     virtual_col,
                     stored_col,
@@ -1019,7 +904,7 @@ impl TableDatContents {
 
         let seq_count = next_seq_nr;
 
-        TableDatContents {
+        Ok(TableDatContents {
             nrrow,
             big_endian,
             table_desc,
@@ -1034,7 +919,7 @@ impl TableDatContents {
             asdm: Default::default(),
             standard: Default::default(),
             incremental: Default::default(),
-        }
+        })
     }
 }
 

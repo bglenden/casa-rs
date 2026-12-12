@@ -92,7 +92,7 @@ impl CompositeStorage {
                         virtual_bindings,
                         control.keyword_table_path(),
                         1,
-                    )
+                    )?
                 } else {
                     TableDatContents::from_snapshot(
                         schema,
@@ -480,7 +480,7 @@ impl CompositeStorage {
                 virtual_bindings,
                 control.keyword_table_path(),
                 next_seq,
-            )
+            )?
         } else {
             TableDatContents::from_snapshot(
                 schema,

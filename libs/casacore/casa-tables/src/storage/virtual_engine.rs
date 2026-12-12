@@ -127,6 +127,12 @@ pub(crate) fn is_virtual_engine(type_name: &str) -> bool {
 /// the correct DM entries and column keywords in `table.dat`.
 #[derive(Debug, Clone)]
 pub(crate) enum VirtualColumnBinding {
+    /// Table-local engine whose complete configuration is in column keywords.
+    Persisted {
+        col_name: String,
+        dm_type: String,
+        group: String,
+    },
     /// A Complex32 view over a stored Complex64 array.
     MappedVisibility {
         virtual_col: String,
@@ -209,6 +215,23 @@ pub(crate) enum VirtualColumnBinding {
         col_name: String,
         expression: String,
     },
+}
+
+impl VirtualColumnBinding {
+    pub(crate) fn column_name(&self) -> &str {
+        match self {
+            Self::Persisted { col_name, .. }
+            | Self::Forward { col_name, .. }
+            | Self::ForwardIndexedRow { col_name, .. }
+            | Self::TaQLColumn { col_name, .. } => col_name,
+            Self::MappedVisibility { virtual_col, .. }
+            | Self::ScaledArray { virtual_col, .. }
+            | Self::ScaledComplexData { virtual_col, .. }
+            | Self::BitFlags { virtual_col, .. }
+            | Self::CompressFloat { virtual_col, .. }
+            | Self::CompressComplex { virtual_col, .. } => virtual_col,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -13,42 +13,29 @@ impl Table {
         {
             return Ok(Cow::Borrowed(&self.virtual_bindings));
         }
-        let mapped = self.mapped_columns()?;
         let mut bindings = self.virtual_bindings.clone();
-        for name in self
-            .dm_info
-            .iter()
-            .filter(|manager| manager.dm_type == "VirtualTaQLColumn")
-            .flat_map(|manager| &manager.columns)
-        {
-            if bindings.iter().any(|binding| {
-                matches!(binding, VirtualColumnBinding::TaQLColumn { col_name, .. } if col_name == name)
-            }) {
+        for manager in &self.dm_info {
+            // Forwarded tables need path rebasing. Only copy engines whose
+            // configuration travels with the table's own column keywords.
+            if !crate::storage::virtual_engine::is_virtual_engine(&manager.dm_type)
+                || manager.dm_type.starts_with("ForwardColumn")
+            {
                 continue;
             }
-            let expression = self
-                .column_keywords(name)
-                .and_then(crate::storage::virtual_taql_column::expression)
-                .ok_or_else(|| {
-                    TableError::Storage(format!("VirtualTaQLColumn '{name}' lacks its expression"))
-                })?;
-            bindings.push(VirtualColumnBinding::TaQLColumn {
-                col_name: name.clone(),
-                expression: expression.to_owned(),
-            });
-        }
-        if bindings.len() == self.virtual_bindings.len() && mapped.is_empty() {
-            return Ok(Cow::Borrowed(&self.virtual_bindings));
-        }
-        for (name, backing) in mapped {
-            if !bindings.iter().any(|binding| {
-                matches!(binding, VirtualColumnBinding::MappedVisibility { virtual_col, .. } if virtual_col == name)
-            }) {
-                bindings.push(VirtualColumnBinding::MappedVisibility {
-                    virtual_col: name.to_string(),
-                    stored_col: backing.to_string(),
-                });
+            for name in &manager.columns {
+                if self.virtual_columns.contains(name)
+                    && !bindings.iter().any(|b| b.column_name() == name)
+                {
+                    bindings.push(VirtualColumnBinding::Persisted {
+                        col_name: name.clone(),
+                        dm_type: manager.dm_type.clone(),
+                        group: manager.name.clone(),
+                    });
+                }
             }
+        }
+        if bindings.len() == self.virtual_bindings.len() {
+            return Ok(Cow::Borrowed(&self.virtual_bindings));
         }
         if bindings.len() != self.virtual_columns.len() {
             return Err(TableError::Storage(
@@ -225,7 +212,7 @@ impl Table {
     ///
     /// The column `virtual_col` produces `(stored_col & read_mask) != 0`.
     /// Both columns must exist in the schema. The stored column holds
-    /// integer data; the virtual column exposes Bool values.
+    /// a UInt8, Int16 or Int32 array. The virtual column exposes a Bool array.
     ///
     /// # C++ equivalent
     ///
