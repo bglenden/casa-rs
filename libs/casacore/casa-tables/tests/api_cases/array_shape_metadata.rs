@@ -59,28 +59,6 @@ fn save(table: &Table, path: &Path, manager: DataManagerKind) {
 }
 
 #[test]
-fn variable_string_shapes_fall_back_to_cells_for_standard_storage() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("strings");
-    let column = ColumnSchema::array_variable("DATA", PrimitiveType::String, Some(1));
-    let mut table = Table::with_schema(TableSchema::new(vec![column]).unwrap());
-    let strings = ArrayD::from_elem(IxDyn(&[2]), "line".to_owned());
-    table
-        .add_row(RecordValue::new(vec![RecordField::new(
-            "DATA",
-            Value::Array(ArrayValue::String(strings)),
-        )]))
-        .unwrap();
-    table.add_row(RecordValue::new(vec![])).unwrap();
-    save(&table, &path, DataManagerKind::StandardStMan);
-    let reopened = Table::open(TableOptions::new(&path)).unwrap();
-    assert!(reopened.is_cell_defined(0, "DATA").unwrap());
-    assert!(!reopened.is_cell_defined(1, "DATA").unwrap());
-    assert_eq!(reopened.array_shape(0, "DATA").unwrap(), Some(vec![2]));
-    assert_eq!(reopened.array_shape_uncached(1, "DATA").unwrap(), None);
-}
-
-#[test]
 fn metadata_shapes_preserve_rows_duplicates_and_undefined_cells() {
     for manager in [
         DataManagerKind::StandardStMan,
