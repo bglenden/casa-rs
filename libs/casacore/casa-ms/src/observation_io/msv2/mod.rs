@@ -175,8 +175,10 @@ impl Msv2Observation {
     /// opening with nothing more allocated.
     /// The spectral-weight probe inspects shapes without loading array values
     /// for stored arrays, forwarding chains with stored row maps and TaQL
-    /// expressions whose shapes follow from their operands. Other computed
-    /// arrays retain a value probe. Its admission is tracked in
+    /// expressions whose shapes follow from their operands. Direct flag
+    /// counts and masked flattening admit one selected Boolean cell and its
+    /// reader workspace at a time. Other computed arrays retain a value
+    /// probe. Its admission is tracked in
     /// [#1041](https://github.com/bglenden/casa-rs/issues/1041).
     ///
     /// # Errors
@@ -256,9 +258,17 @@ impl Msv2Observation {
         prefetch_catalogue: bool,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Self, ObservationError> {
+        // Boolean reduction scratch dies before the next query or index
+        // growth. Reuse the previous peak and never shrink an accepted grant.
+        let mut peak = described;
         let mut observation =
             Self::from_measurement_set(ms, options, prefetch_catalogue, &mut |total| {
-                grant(described.saturating_add(total))
+                let wanted = described.saturating_add(total);
+                if wanted > peak {
+                    grant(wanted)?;
+                    peak = wanted;
+                }
+                Ok(())
             })?;
         observation.tables_bytes += described;
         Ok(observation)
@@ -296,7 +306,9 @@ impl Msv2Observation {
         grant(read)?;
         let setups = catalogue::spectral_setups(&ms, options.visibility_frequency_frame)?;
         let modes = catalogue::read_state_modes(&ms)?;
-        let spectral_sigmas = has_content(main, "SIGMA_SPECTRUM", 0)?;
+        let spectral_sigmas = has_content(main, "SIGMA_SPECTRUM", 0, &mut |scratch| {
+            grant(read.saturating_add(scratch))
+        })?;
         let mut indexed = 0;
         let index = Index::build(
             main,
@@ -329,7 +341,8 @@ impl Msv2Observation {
             })
             .collect();
         let tile_read_bounds = metadata::TileReadBounds::new(main);
-        grant(read + indexed + entries_bytes + tile_read_bounds.held_bytes())?;
+        let opening = read + indexed + entries_bytes + tile_read_bounds.held_bytes();
+        grant(opening)?;
         let mut partitions = Vec::new();
         let mut entries = Vec::new();
         let Index {
@@ -348,7 +361,9 @@ impl Msv2Observation {
                     grids.as_slice(),
                     options.weight_spectrum_unsplit,
                 );
-                spectral_weights = has_content(main, "WEIGHT_SPECTRUM", row)?;
+                spectral_weights = has_content(main, "WEIGHT_SPECTRUM", row, &mut |scratch| {
+                    grant(opening.saturating_add(scratch))
+                })?;
                 remaining_in_weight_group = siblings;
             } else {
                 remaining_in_weight_group -= 1;
@@ -909,6 +924,7 @@ impl Msv2Observation {
                     self.measurement_set().main_table(),
                     "SIGMA_SPECTRUM",
                     partition.grid.first_time_row(),
+                    &mut |_| Ok(()),
                 )?
             } else {
                 self.spectral_sigmas
@@ -1345,6 +1361,7 @@ fn has_content(
     main: &casa_tables::Table,
     column: &str,
     row: usize,
+    grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
 ) -> Result<bool, ObservationError> {
     if row >= main.row_count()
         || !main
@@ -1361,6 +1378,9 @@ fn has_content(
         // Computed arrays and forwarding layouts without bounded shape
         // metadata retain the existing value check.
         Err(casa_tables::TableError::ArrayShapeUnavailable { .. }) => {
+            if let Some(content) = cells.probe_taql_array_content(row, grant)? {
+                return Ok(content);
+            }
             let Ok(values) = cells.array_cells_owned_uncached(&[row]) else {
                 return Ok(true);
             };

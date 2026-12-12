@@ -124,7 +124,79 @@ fn the_msv2_adapter_holds_at_most_its_bounds() {
     partially_filled_tree_nodes_fit_their_bound();
     many_small_partitions_fit_the_retained_charge(&root.path().join("partitions"));
     first_row_lookup_allocates_nothing(&root.path().join("first-row"));
+    spectral_mask_probe_fits_its_grant(&root.path().join("spectral-mask"));
     spectral_content_checks_fit_the_opening_grant(&root.path().join("spectral-content"));
+}
+
+/// A computed width uses a single admitted flag cell. Refusal must precede
+/// decoding even when the first row of the later group is substantially wider.
+fn spectral_mask_probe_fits_its_grant(root: &Path) {
+    use casa_core::{PrimitiveType, RecordField, RecordValue};
+    use casa_tables::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+
+    std::fs::create_dir(root).unwrap();
+    for manager in [
+        DataManagerKind::StandardStMan,
+        DataManagerKind::IncrementalStMan,
+        DataManagerKind::StManAipsIO,
+        DataManagerKind::TiledShapeStMan,
+    ] {
+        let path = root.join(format!("{manager:?}"));
+        let mut source = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
+                ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
+            ])
+            .unwrap(),
+        );
+        source
+            .bind_taql_column("WEIGHT_SPECTRUM", "array(1.0, 2, nfalse(FLAG))")
+            .unwrap();
+        let width = 1 << 20;
+        for n in [8, width] {
+            let flags = ArrayD::from_elem(IxDyn(&[2, n]), false);
+            source
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "FLAG",
+                    Value::Array(ArrayValue::Bool(flags)),
+                )]))
+                .unwrap();
+        }
+        let bindings = std::collections::HashMap::from([(
+            "FLAG".to_owned(),
+            casa_tables::ColumnBinding {
+                data_manager: manager,
+                tile_shape: Some(vec![2, 1024, 1]),
+            },
+        )]);
+        source
+            .save_with_bindings(
+                TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan),
+                &bindings,
+            )
+            .unwrap();
+        drop(source);
+        let table = Table::open(TableOptions::new(&path)).unwrap();
+        let column = table.column_accessor("WEIGHT_SPECTRUM").unwrap();
+        let (denied, before) = peak_of(|| column.probe_taql_array_content(1, &mut Err));
+        let required = denied.unwrap_err();
+        assert!(
+            before < width as u64,
+            "{manager:?} staged {before} bytes before admission"
+        );
+        let (accepted, peak) = peak_of(|| {
+            column.probe_taql_array_content(1, &mut |bytes| {
+                assert_eq!(bytes, required);
+                Ok::<_, ()>(())
+            })
+        });
+        assert_eq!(accepted, Ok(Some(true)));
+        eprintln!(
+            "{manager:?} mask probe: before admission {before}, peak {peak}, grant {required}"
+        );
+        assert!(peak <= required as u64);
+    }
 }
 
 fn spectral_content_checks_fit_the_opening_grant(root: &Path) {
