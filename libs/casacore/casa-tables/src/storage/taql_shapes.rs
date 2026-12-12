@@ -110,8 +110,35 @@ fn may_have_mask(expr: &Expr) -> bool {
 /// array. Compare in the original operand order with TaQL scalar semantics.
 struct Comparison {
     op: BinaryOp,
-    value: ExprValue,
+    value: Threshold,
     reversed: bool,
+}
+
+enum Threshold {
+    Integer(i64),
+    Real(f64),
+}
+
+impl Threshold {
+    fn parse(expr: &Expr) -> Result<Self, StorageError> {
+        use crate::taql::ast::UnaryOp;
+        let (constant, negative) = match expr {
+            Expr::Unary {
+                op: UnaryOp::Negate,
+                operand,
+            } => (operand.as_ref(), true),
+            _ => (expr, false),
+        };
+        match constant {
+            Expr::Literal(Literal::Int(n)) => Ok(Self::Integer(if negative {
+                n.checked_neg().ok_or_else(unavailable)?
+            } else {
+                *n
+            })),
+            Expr::Literal(Literal::Float(n)) => Ok(Self::Real(if negative { -n } else { *n })),
+            _ => Err(unavailable()),
+        }
+    }
 }
 
 impl Comparison {
@@ -121,15 +148,11 @@ impl Comparison {
             Expr::ColumnRef(reference) => (reference, None),
             Expr::Binary { left, op, right } if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) => {
                 let (column, constant, reversed) = match (left.as_ref(), right.as_ref()) {
-                    (Expr::ColumnRef(c), Expr::Literal(v)) => (c, v, false),
-                    (Expr::Literal(v), Expr::ColumnRef(c)) => (c, v, true),
+                    (Expr::ColumnRef(c), v) => (c, v, false),
+                    (v, Expr::ColumnRef(c)) => (c, v, true),
                     _ => return Err(unavailable()),
                 };
-                let value = match constant {
-                    Literal::Int(n) => ExprValue::Int(*n),
-                    Literal::Float(n) => ExprValue::Float(*n),
-                    _ => return Err(unavailable()),
-                };
+                let value = Threshold::parse(constant)?;
                 (
                     column,
                     Some(Self {
@@ -149,32 +172,38 @@ impl Comparison {
 
     fn count(&self, array: &casa_core::ArrayValue) -> Result<usize, StorageError> {
         use casa_core::ArrayValue as A;
-        let add = |count, element| {
-            let constant = self.value.clone();
-            let (left, right) = if self.reversed {
-                (constant, element)
-            } else {
-                (element, constant)
-            };
-            match crate::taql::eval::eval_binary(self.op, left, right) {
-                Ok(ExprValue::Bool(hit)) => Ok(count + usize::from(hit)),
-                _ => Err(unavailable()),
-            }
+        use std::cmp::Ordering;
+        let hit = |order: Option<Ordering>| {
+            crate::taql::eval::predicate_matches(
+                self.op,
+                if self.reversed {
+                    order.map(Ordering::reverse)
+                } else {
+                    order
+                },
+            )
         };
-        match array {
-            A::Float32(a) => a
-                .iter()
-                .map(|&v| ExprValue::Float(v.into()))
-                .try_fold(0, add),
-            A::Float64(a) => a.iter().map(|&v| ExprValue::Float(v)).try_fold(0, add),
-            A::Int32(a) => a.iter().map(|&v| ExprValue::Int(v.into())).try_fold(0, add),
-            A::Int16(a) => a.iter().map(|&v| ExprValue::Int(v.into())).try_fold(0, add),
-            A::Int64(a) => a.iter().map(|&v| ExprValue::Int(v)).try_fold(0, add),
-            A::UInt8(a) => a.iter().map(|&v| ExprValue::Int(v.into())).try_fold(0, add),
-            A::UInt16(a) => a.iter().map(|&v| ExprValue::Int(v.into())).try_fold(0, add),
-            A::UInt32(a) => a.iter().map(|&v| ExprValue::Int(v.into())).try_fold(0, add),
-            _ => Err(unavailable()),
-        }
+        let threshold = match self.value {
+            Threshold::Integer(n) => n as f64,
+            Threshold::Real(n) => n,
+        };
+        let real = |v: f64| hit(v.partial_cmp(&threshold));
+        // Keep both integers exact, even beyond the 53-bit f64 mantissa.
+        let integer = |v: i64| match self.value {
+            Threshold::Integer(n) => hit(Some(v.cmp(&n))),
+            Threshold::Real(_) => real(v as f64),
+        };
+        Ok(match array {
+            A::Float32(a) => a.iter().filter(|&&v| real(v.into())).count(),
+            A::Float64(a) => a.iter().filter(|&&v| real(v)).count(),
+            A::Int32(a) => a.iter().filter(|&&v| integer(v.into())).count(),
+            A::Int16(a) => a.iter().filter(|&&v| integer(v.into())).count(),
+            A::Int64(a) => a.iter().filter(|&&v| integer(v)).count(),
+            A::UInt8(a) => a.iter().filter(|&&v| integer(v.into())).count(),
+            A::UInt16(a) => a.iter().filter(|&&v| integer(v.into())).count(),
+            A::UInt32(a) => a.iter().filter(|&&v| integer(v.into())).count(),
+            _ => return Err(unavailable()),
+        })
     }
 }
 

@@ -97,6 +97,8 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
     let dir = tempfile::tempdir().unwrap();
     let mut source = arrays();
     for (name, expr) in [
+        ("negative", "array(1.,2,ntrue(-1. >= DATA))"),
+        ("nonzero", "array(1.,2,ntrue(DATA != 0))"),
         ("positive", "array(1.,2,ntrue(DATA > 0))"),
         ("remaining", "flatten(marray(DATA, 0. < DATA))"),
         ("mixed", "array(1.,ntrue(DATA > 0),nfalse(DATA > 0))"),
@@ -110,7 +112,13 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
             .unwrap();
         source.bind_taql_column(name, expr).unwrap();
     }
-    for values in [vec![1., 2.], vec![0., -1.], vec![1., 0.], vec![]] {
+    for values in [
+        vec![1., 2.],
+        vec![0., -1.],
+        vec![1., 0.],
+        vec![],
+        vec![f32::NAN, 0.],
+    ] {
         let cell = ArrayD::from_shape_vec(IxDyn(&[2, values.len() / 2]), values).unwrap();
         source
             .add_row(RecordValue::new(vec![RecordField::new(
@@ -131,10 +139,12 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
             .unwrap();
         let table = Table::open(TableOptions::new(path)).unwrap();
         for (name, answers) in [
-            ("positive", [true, false, true, false]),
-            ("remaining", [false, true, true, false]),
-            ("mixed", [false, false, true, false]),
-            ("different", [false, false, false, false]),
+            ("positive", [true, false, true, false, false]),
+            ("negative", [false, true, false, false, false]),
+            ("nonzero", [true, true, true, false, true]),
+            ("remaining", [false, true, true, false, true]),
+            ("mixed", [false, false, true, false, false]),
+            ("different", [false; 5]),
         ] {
             let column = table.column_accessor(name).unwrap();
             assert!(matches!(
@@ -163,4 +173,40 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
             }
         }
     }
+}
+
+#[test]
+fn integer_mask_counts_keep_adjacent_values_above_f64_precision() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("integer");
+    let mut source = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("DATA", PrimitiveType::Int64, Some(1)),
+            ColumnSchema::array_variable("mixed", PrimitiveType::Float32, Some(2)),
+        ])
+        .unwrap(),
+    );
+    source
+        .bind_taql_column(
+            "mixed",
+            "array(1.,ntrue(DATA > 9007199254740992),nfalse(DATA > 9007199254740992))",
+        )
+        .unwrap();
+    let values = ndarray::arr1(&[1_i64 << 53, (1_i64 << 53) + 1]).into_dyn();
+    source
+        .add_row(RecordValue::new(vec![RecordField::new(
+            "DATA",
+            Value::Array(ArrayValue::Int64(values)),
+        )]))
+        .unwrap();
+    source.save(TableOptions::new(&path)).unwrap();
+    let table = Table::open(TableOptions::new(path)).unwrap();
+    let mixed = table.column_accessor("mixed").unwrap();
+    assert_eq!(
+        mixed
+            .probe_taql_array_content(0, &mut |_| Ok::<_, ()>(()))
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(mixed.array_cell(0).unwrap().shape(), [1, 1]);
 }

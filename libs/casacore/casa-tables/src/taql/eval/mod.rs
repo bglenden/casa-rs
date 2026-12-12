@@ -882,7 +882,7 @@ pub(super) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlE
     }
 }
 
-pub(crate) fn eval_binary(
+pub(super) fn eval_binary(
     op: BinaryOp,
     lhs: ExprValue,
     rhs: ExprValue,
@@ -954,13 +954,22 @@ fn eval_predicate_order(
             _ => Some(lhs.compare(&rhs)?),
         }
     };
-    Ok(ExprValue::Bool(order.is_some_and(|order| match op {
-        BinaryOp::Lt => order == Ordering::Less,
-        BinaryOp::Le => order != Ordering::Greater,
-        BinaryOp::Gt => order == Ordering::Greater,
-        BinaryOp::Ge => order != Ordering::Less,
-        _ => unreachable!("ordered comparison"),
-    })))
+    Ok(ExprValue::Bool(predicate_matches(op, order)))
+}
+
+/// Compare a numeric pair in a query predicate. Unordered operands (NaN)
+/// satisfy only inequality, including in a streamed array reduction.
+pub(crate) fn predicate_matches(op: BinaryOp, order: Option<Ordering>) -> bool {
+    use Ordering::*;
+    match op {
+        BinaryOp::Eq => order == Some(Equal),
+        BinaryOp::Ne => order != Some(Equal),
+        BinaryOp::Lt => order == Some(Less),
+        BinaryOp::Le => matches!(order, Some(Less | Equal)),
+        BinaryOp::Gt => order == Some(Greater),
+        BinaryOp::Ge => matches!(order, Some(Greater | Equal)),
+        _ => unreachable!("comparison operator"),
+    }
 }
 
 fn equal_values(lhs: &ExprValue, rhs: &ExprValue) -> Result<bool, TaqlError> {
