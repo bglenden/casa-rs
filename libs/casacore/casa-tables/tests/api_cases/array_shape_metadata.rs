@@ -877,6 +877,8 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         ("reversed", "transpose(DATA)"),
         ("wide", "array(1.0, 2, 1048576)"),
         ("dynamic", "array(1.0, 2, WIDTH * 2)"),
+        ("from_shape", "array(1.0, shape(DATA))"),
+        ("vector_shape", "array(1.0, [2, WIDTH * 2])"),
     ] {
         source
             .add_column(
@@ -914,6 +916,8 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         "reversed",
         "wide",
         "dynamic",
+        "from_shape",
+        "vector_shape",
     ] {
         let col = reopened.column_accessor(name).unwrap();
         let (full, empty) = match name {

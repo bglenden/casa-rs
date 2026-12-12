@@ -8,6 +8,7 @@ use super::{
 };
 use crate::taql::ast::{Expr, IndexElement, IndexStyle, Literal};
 use crate::taql::eval::{EvalContext, ExprValue, eval_expr};
+use crate::taql::functions::array::{element_count, extent};
 use casa_core::{PrimitiveType, RecordValue, Value};
 use std::path::Path;
 
@@ -140,21 +141,20 @@ impl ShapeReader<'_> {
             Expr::FunctionCall { name, args }
                 if name.eq_ignore_ascii_case("array") && args.len() > 1 =>
             {
-                let mut shapes = vec![Vec::with_capacity(args.len() - 1); rows.len()];
-                for axis in &args[1..] {
-                    if let Expr::Literal(Literal::Int(n)) = axis {
-                        let extent = usize::try_from(*n).map_err(|_| unavailable())?;
-                        for shape in &mut shapes {
-                            shape.push(extent);
-                        }
-                    } else {
-                        let extents = integer_rows(axis, style, path, &metadata.table_dat, rows)?;
-                        for (shape, n) in shapes.iter_mut().zip(extents) {
-                            shape.push(usize::try_from(n).map_err(|_| unavailable())?);
-                        }
-                    }
+                self.constructed_shapes(&args[1..], style).map(Array)
+            }
+            Expr::FunctionCall { name, args }
+                if name.eq_ignore_ascii_case("shape") && args.len() == 1 =>
+            {
+                let Array(mut shapes) = self.infer(&args[0], style)? else {
+                    return Err(unavailable());
+                };
+                for shape in shapes.iter_mut().flatten() {
+                    let rank = shape.len();
+                    shape.clear();
+                    shape.push(rank);
                 }
-                Ok(Array(shapes.into_iter().map(Some).collect()))
+                Ok(Array(shapes))
             }
             Expr::FunctionCall { name, args }
                 if name.eq_ignore_ascii_case("transpose") && args.len() == 1 =>
@@ -169,6 +169,43 @@ impl ShapeReader<'_> {
             }
             _ => Err(unavailable()),
         }
+    }
+    fn constructed_shapes(
+        &mut self,
+        axes: &[Expr],
+        style: IndexStyle,
+    ) -> Result<Shapes, StorageError> {
+        let axes = match axes {
+            [Expr::FunctionCall { name, args }]
+                if name.eq_ignore_ascii_case("shape") && args.len() == 1 =>
+            {
+                let ResultShape::Array(shapes) = self.infer(&args[0], style)? else {
+                    return Err(unavailable());
+                };
+                return Ok(shapes);
+            }
+            [Expr::ArrayLiteral(items)] => items.as_slice(),
+            axes => axes,
+        };
+        let mut shapes = vec![Vec::with_capacity(axes.len()); self.rows.len()];
+        for axis in axes {
+            if let Expr::Literal(Literal::Int(n)) = axis {
+                let size = extent(*n).map_err(StorageError::FormatMismatch)?;
+                for shape in &mut shapes {
+                    shape.push(size);
+                }
+            } else {
+                let extents =
+                    integer_rows(axis, style, self.path, &self.metadata.table_dat, self.rows)?;
+                for (shape, n) in shapes.iter_mut().zip(extents) {
+                    shape.push(extent(n).map_err(StorageError::FormatMismatch)?);
+                }
+            }
+        }
+        for shape in &shapes {
+            element_count(shape).map_err(StorageError::FormatMismatch)?;
+        }
+        Ok(shapes.into_iter().map(Some).collect())
     }
 }
 

@@ -968,27 +968,7 @@ pub(super) fn call_builtin(
         // ══════════════════════════════════════════════════════════════
         // Wave 5c: Array manipulation
         // ══════════════════════════════════════════════════════════════
-        "array" => {
-            // array(value, shape...) — create array filled with value
-            if args.len() < 2 {
-                return Err(TaqlError::ArgumentCount {
-                    name: name.to_string(),
-                    expected: "2+".to_string(),
-                    got: args.len(),
-                });
-            }
-            let value = args[0].clone();
-            let shape: Vec<usize> = args[1..]
-                .iter()
-                .map(|a| a.to_int().map(|v| v as usize))
-                .collect::<Result<_, _>>()?;
-            let total: usize = shape.iter().product();
-            let data = vec![value; total];
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape,
-                data,
-            }))
-        }
+        "array" => array::construct(name, args),
         "transpose" => {
             // Reverse axis order of an array
             check_arity(name, args, 1)?;

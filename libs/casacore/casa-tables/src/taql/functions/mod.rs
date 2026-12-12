@@ -167,6 +167,7 @@ pub(super) fn has_udf(name: &str) -> bool {
     with_registry(|registry| registry.contains_key(&name.to_ascii_lowercase()))
 }
 
+pub(crate) mod array;
 mod builtin;
 
 use builtin::*;
