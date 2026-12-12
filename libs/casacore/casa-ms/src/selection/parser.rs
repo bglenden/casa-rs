@@ -74,7 +74,7 @@ pub(crate) fn selection_from_options(
             )?;
         }
         if !flagdata && let Some(antenna) = options.antenna.as_deref() {
-            selection = apply_antenna_selector(ms, selection, antenna)?;
+            selection = super::antenna_expr::apply_standard_selector(ms, selection, antenna)?;
         }
     }
     if grammar == RowGrammar::Transform || flagdata {
@@ -494,65 +494,6 @@ fn field_ids_by_name_or_code(
         }
     }
     Ok(ids)
-}
-
-fn apply_antenna_selector(
-    ms: &MeasurementSet,
-    mut selection: CompiledMsSelection,
-    value: &str,
-) -> MsResult<CompiledMsSelection> {
-    // The standard grammar treats integers as IDs, and names as exact
-    // matches. Resolve names during compilation so edits and TaQL reports
-    // see the same IDs as row selection. Scan ANTENNA at most once, even
-    // for a list of named pairs.
-    let terms = value
-        .split(',')
-        .map(str::trim)
-        .filter(|term| !term.is_empty());
-    let mut matches = BTreeMap::<&str, (bool, Vec<i32>)>::new();
-    for term in terms.clone() {
-        for name in term.splitn(2, "&&").map(str::trim) {
-            if name.parse::<i32>().is_err() {
-                matches.entry(name).or_default().0 |= name == term;
-            }
-        }
-    }
-    if !matches.is_empty() {
-        let antenna = ms.antenna()?;
-        for row in 0..antenna.row_count() {
-            if let Some((_, ids)) = matches.get_mut(antenna.name(row)?.as_str()) {
-                ids.push(row as i32);
-            }
-        }
-        if let Some((name, _)) = matches.iter().find(|(_, (_, ids))| ids.is_empty()) {
-            return Err(MsError::InvalidInput(format!(
-                "Antenna Expression: No match found for token(s) {name:?}"
-            )));
-        }
-    }
-    let mut antenna_ids = Vec::new();
-    for part in terms {
-        if let Some((left, right)) = part.split_once("&&") {
-            let names = [left.trim(), right.trim()];
-            let ids = names.map(|name| name.parse::<i32>().ok());
-            let [a, b] = [0, 1].map(|i| match &ids[i] {
-                Some(id) => std::slice::from_ref(id),
-                None => matches[names[i]].1.as_slice(),
-            });
-            selection.add_baseline(a, b);
-        } else if let Ok(id) = part.parse::<i32>() {
-            antenna_ids.push(id);
-        }
-    }
-    for (_, (standalone, ids)) in matches {
-        if standalone {
-            antenna_ids.extend(ids);
-        }
-    }
-    if !antenna_ids.is_empty() {
-        selection = selection.antenna(&dedup_i32(antenna_ids));
-    }
-    Ok(selection)
 }
 
 fn apply_intent_selector(

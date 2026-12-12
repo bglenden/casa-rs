@@ -616,6 +616,11 @@ impl MsSelection {
     }
 
     /// Select rows involving any named antenna.
+    ///
+    /// The standard grammar interprets integers as row IDs. Other names
+    /// select every exact ANTENNA NAME match, falling back to STATION only
+    /// when NAME has no matches. A pair written as `left&&right` matches in
+    /// either order, including when multiple antennas share a name.
     pub fn antenna_name(mut self, names: &[&str]) -> Self {
         append_csv(&mut self.antenna, &names.join(","));
         self

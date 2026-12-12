@@ -503,6 +503,19 @@ fn apply_antenna_name_selection() {
     }
     let same = MsSelection::new().antenna_name(&["VLA01&&VLA01"]);
     assert_eq!(apply_for_test(&same, &ms), [0]);
+
+    {
+        let mut antennas = ms.antenna_mut().unwrap();
+        antennas.put_station(0, "WEST").unwrap();
+        antennas.put_station(1, "WEST").unwrap();
+        antennas.put_station(2, "VLA01").unwrap();
+    }
+    let by_station = MsSelection::new().antenna_name(&["WEST&&VLA03"]);
+    assert_eq!(apply_for_test(&by_station, &ms), [1, 2]);
+    // A station named VLA01 cannot expand the exact VLA01 name match.
+    assert_eq!(apply_for_test(&same, &ms), [0]);
+    let combined = MsSelection::new().antenna_name(&["VLA01&&WEST"]);
+    assert_eq!(apply_for_test(&combined, &ms), [0]);
 }
 
 #[test]
