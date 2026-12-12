@@ -75,6 +75,13 @@ impl ShapeReader<'_> {
 
         match expr {
             Expr::Literal(_) => Ok(Scalar),
+            Expr::FunctionCall { name, args }
+                if args.is_empty()
+                    && (name.eq_ignore_ascii_case("rownr")
+                        || name.eq_ignore_ascii_case("rownumber")) =>
+            {
+                Ok(Scalar)
+            }
             Expr::ColumnRef(reference) if reference.table.is_none() => {
                 let name = &reference.column;
                 let table = &metadata.table_dat;
@@ -285,15 +292,13 @@ impl ShapeReader<'_> {
     }
 }
 
-/// Load only stored scalar operands, once per column for all bounds. Literal
-/// and row-number expressions need no per-row records.
-fn scalar_records(
+/// Validate a scalar-only expression before evaluating any of its inputs.
+/// Array-valued operands must never enter the shape reader's evaluator.
+fn scalar_columns<'a>(
     mut pending: Vec<&Expr>,
-    path: &Path,
-    table: &super::TableDatContents,
-    rows: &[usize],
-) -> Result<Vec<RecordValue>, StorageError> {
-    let mut records = Vec::<RecordValue>::new();
+    table: &'a super::TableDatContents,
+) -> Result<Vec<&'a ColumnDescContents>, StorageError> {
+    let mut columns = Vec::new();
     while let Some(node) = pending.pop() {
         match node {
             Expr::Literal(Literal::Int(_) | Literal::Float(_) | Literal::Bool(_)) => {}
@@ -308,9 +313,6 @@ fn scalar_records(
                         || name.eq_ignore_ascii_case("rownumber")) => {}
             Expr::ColumnRef(reference) if reference.table.is_none() => {
                 let name = &reference.column;
-                if records.first().is_some_and(|r| r.get(name).is_some()) {
-                    continue;
-                }
                 let desc = table
                     .table_desc
                     .columns
@@ -323,22 +325,80 @@ fn scalar_records(
                 {
                     return Err(unavailable());
                 }
-                let values = CompositeStorage
-                    .selected_stored_scalars(path, table, name, rows, true)?
-                    .ok_or_else(unavailable)?;
-                records.resize_with(rows.len(), RecordValue::default);
-                for (record, value) in records.iter_mut().zip(values) {
-                    record.upsert(name, Value::Scalar(value.ok_or_else(unavailable)?));
-                }
+                columns.push(desc);
             }
             _ => return Err(unavailable()),
+        }
+    }
+    Ok(columns)
+}
+
+/// Visit virtual scalar dependencies in postorder. A shared operand is
+/// loaded once per batch. Literal and row-number expressions need no records.
+fn scalar_records(
+    expressions: Vec<&Expr>,
+    path: &Path,
+    table: &super::TableDatContents,
+    rows: &[usize],
+) -> Result<Vec<RecordValue>, StorageError> {
+    enum Step<'a> {
+        Visit(&'a ColumnDescContents),
+        Evaluate(&'a ColumnDescContents, Box<crate::taql::ast::CalcStatement>),
+    }
+    let mut pending = scalar_columns(expressions, table)?
+        .into_iter()
+        .map(Step::Visit)
+        .collect::<Vec<_>>();
+    let mut active = std::collections::HashSet::new();
+    let mut records = Vec::<RecordValue>::new();
+    if pending.is_empty() || rows.is_empty() {
+        return Ok(records);
+    }
+    records.resize_with(rows.len(), RecordValue::default);
+    while let Some(step) = pending.pop() {
+        match step {
+            Step::Visit(desc) => {
+                let name = desc.col_name.as_str();
+                if records[0].get(name).is_some() {
+                    continue;
+                }
+                if column_manager_type(table, name) == Some("VirtualTaQLColumn") {
+                    if !active.insert(name) {
+                        return Err(unavailable());
+                    }
+                    let calc = virtual_taql_column::parse_expression(desc)?;
+                    let inputs = scalar_columns(vec![&calc.expr], table)?;
+                    pending.push(Step::Evaluate(desc, Box::new(calc)));
+                    pending.extend(inputs.into_iter().map(Step::Visit));
+                } else {
+                    let values = CompositeStorage
+                        .selected_stored_scalars(path, table, name, rows, true)?
+                        .ok_or_else(unavailable)?;
+                    for (record, value) in records.iter_mut().zip(values) {
+                        record.upsert(name, Value::Scalar(value.ok_or_else(unavailable)?));
+                    }
+                }
+            }
+            Step::Evaluate(desc, calc) => {
+                for (record, &row_index) in records.iter_mut().zip(rows) {
+                    let ctx = EvalContext {
+                        row: record,
+                        row_index,
+                        style: calc.style,
+                        measures: None,
+                    };
+                    let expr = eval_expr(&calc.expr, &ctx).map_err(|_| unavailable())?;
+                    let value = virtual_taql_column::expr_value_to_value(&expr, desc)
+                        .map_err(StorageError::FormatMismatch)?;
+                    record.upsert(&desc.col_name, value);
+                }
+                active.remove(desc.col_name.as_str());
+            }
         }
     }
     Ok(records)
 }
 
-/// Evaluate only scalar arithmetic, sharing TaQL's row numbering, type
-/// conversions and evaluation rules. Never follow virtual dependencies.
 fn integer_rows(
     expr: &Expr,
     style: IndexStyle,

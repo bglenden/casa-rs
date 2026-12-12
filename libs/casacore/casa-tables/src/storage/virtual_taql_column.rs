@@ -118,7 +118,10 @@ pub(super) fn parse_expression(
     }
 }
 
-fn expr_value_to_value(val: &ExprValue, desc: &ColumnDescContents) -> Result<Value, String> {
+pub(super) fn expr_value_to_value(
+    val: &ExprValue,
+    desc: &ColumnDescContents,
+) -> Result<Value, String> {
     match val {
         ExprValue::Array(array) if desc.is_array => materialize_array(array, desc),
         ExprValue::MaskedArray(..) if desc.is_array => {

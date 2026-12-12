@@ -868,6 +868,19 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         .set_cell(0, "WIDTH", Value::Scalar(ScalarValue::Int32(2048)))
         .unwrap();
     for (name, expression) in [
+        ("TWICE", "WIDTH + WIDTH"),
+        ("EXTENT", "TWICE + rownr() - rownr()"),
+        ("LOOP", "LOOP + 1"),
+    ] {
+        source
+            .add_column(
+                ColumnSchema::scalar(name, PrimitiveType::Int64),
+                Some(Value::Scalar(ScalarValue::Int64(0))),
+            )
+            .unwrap();
+        source.bind_taql_column(name, expression).unwrap();
+    }
+    for (name, expression) in [
         ("alias", "DATA"),
         ("sliced", "-DATA[:,::3]"),
         ("variable_slice", "DATA[:,1:WIDTH * 2:rownr() + 1]"),
@@ -877,6 +890,8 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         ("reversed", "transpose(DATA)"),
         ("wide", "array(1.0, 2, 1048576)"),
         ("dynamic", "array(1.0, 2, WIDTH * 2)"),
+        ("chain_width", "array(1.0, 2, EXTENT)"),
+        ("loop_width", "array(1.0, 2, LOOP)"),
         ("conditional", "iif(WIDTH > 0, DATA, transpose(DATA))"),
         ("broadcast", "iif(WIDTH == 0, DATA, 1.0)"),
         ("per_cell", "iif(DATA > 0.0, 1.0, DATA)"),
@@ -905,13 +920,15 @@ fn computed_array_shapes_need_no_numerical_tiles() {
     }
     assert!(removed > 0);
     let reopened = Table::open(TableOptions::new(&path)).unwrap();
-    assert!(
-        reopened
-            .column_accessor("cycle")
-            .unwrap()
-            .array_shapes_uncached(&[0])
-            .is_err()
-    );
+    for name in ["cycle", "loop_width"] {
+        assert!(
+            reopened
+                .column_accessor(name)
+                .unwrap()
+                .array_shapes_uncached(&[0])
+                .is_err()
+        );
+    }
     for name in [
         "alias",
         "sliced",
@@ -921,6 +938,7 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         "reversed",
         "wide",
         "dynamic",
+        "chain_width",
         "conditional",
         "broadcast",
         "per_cell",
