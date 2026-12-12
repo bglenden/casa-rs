@@ -95,9 +95,8 @@ impl ChannelSelection {
         self.expand_indices(total_channels, true)
     }
 
-    fn expand_indices(&self, total_channels: usize, retain_overlaps: bool) -> MsResult<Vec<usize>> {
-        let mut indices = Vec::<usize>::new();
-        for (prior, segment) in self.segments.iter().enumerate() {
+    pub(super) fn validate_bounds(&self, total_channels: usize) -> MsResult<()> {
+        for segment in &self.segments {
             if segment.stride == 0 {
                 return Err(MsError::VersionError(
                     "channel selector stride must be positive".to_string(),
@@ -110,6 +109,24 @@ impl ChannelSelection {
                 )));
             }
 
+            // The upper endpoint need not be reached by a stepped range.
+            let start = segment.start as usize;
+            let span = (segment.end as usize).saturating_sub(start);
+            let highest = start + (span - span % segment.stride);
+            if highest >= total_channels {
+                return Err(MsError::VersionError(format!(
+                    "channel selector segment {:?} exceeds spectral window with {total_channels} channels",
+                    segment
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn expand_indices(&self, total_channels: usize, retain_overlaps: bool) -> MsResult<Vec<usize>> {
+        self.validate_bounds(total_channels)?;
+        let mut indices = Vec::<usize>::new();
+        for (prior, segment) in self.segments.iter().enumerate() {
             // Walk offsets inside the interval so that neither a large stride
             // nor the step past the final channel can overflow an i32.
             let start = segment.start as usize;
@@ -120,12 +137,6 @@ impl ChannelSelection {
                 } else {
                     start - offset
                 };
-                if index >= total_channels {
-                    return Err(MsError::VersionError(format!(
-                        "channel selector segment {:?} exceeds spectral window with {total_channels} channels",
-                        segment
-                    )));
-                }
                 // A positive stride never repeats within this segment.
                 if retain_overlaps
                     || !self.segments[..prior]
@@ -321,18 +332,19 @@ pub(crate) struct SpwRange {
     pub(crate) channels: Option<ChannelSelection>,
 }
 
-#[cfg(any(unix, test))]
 impl SpwRange {
     pub(crate) fn first_invalid_window(&self, count: usize) -> Option<i32> {
-        let first = *self.windows.start();
-        let last = *self.windows.end();
-        if first < 0 || first as usize >= count {
-            Some(first)
-        } else if last as usize >= count {
-            Some(count as i32)
-        } else {
-            None
-        }
+        first_invalid_id(*self.windows.start(), *self.windows.end(), count)
+    }
+}
+
+pub(super) fn first_invalid_id(first: i32, last: i32, count: usize) -> Option<i32> {
+    if first < 0 || first as usize >= count {
+        Some(first)
+    } else if last as usize >= count {
+        Some(count as i32)
+    } else {
+        None
     }
 }
 
@@ -691,6 +703,23 @@ mod tests {
         for text in ["0:2^2", "0:0~7^", "0:0~7^bad^2", "0:0~7^-+2"] {
             assert!(parse_spw_selector(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn channel_bounds_check_only_visited_indices() {
+        let check = |value: &str, count| {
+            parse_spw_selector(value).unwrap()[0]
+                .channels
+                .as_ref()
+                .unwrap()
+                .validate_bounds(count)
+        };
+        assert!(check("0:0~2147483647", 2147483648).is_ok());
+        assert!(check("0:0~2147483647", 2147483647).is_err());
+        assert!(check("0:2~9^4", 7).is_ok());
+        assert!(check("0:2~9^4", 6).is_err());
+        assert!(check("0:9~2^4", 9).is_err());
+        assert!(check("0:9~2^4", 10).is_ok());
     }
 
     #[test]
