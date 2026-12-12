@@ -18,7 +18,7 @@ use super::table_control::ColumnDescContents;
 use super::virtual_engine::{VirtualColumnEngine, VirtualContext};
 use crate::taql;
 use crate::taql::eval::{EvalContext, ExprValue, eval_expr};
-use crate::taql::exec::expr_array_to_typed_value;
+use crate::taql::exec::{expr_array_to_typed_value, expr_scalar_to_type};
 
 /// The column keyword name that stores the TaQL expression.
 ///
@@ -83,13 +83,21 @@ impl VirtualColumnEngine for VirtualTaQLColumnEngine {
     }
 }
 
-fn parse_expression(desc: &ColumnDescContents) -> Result<taql::ast::CalcStatement, StorageError> {
-    let name = &desc.col_name;
-    let expr = desc
-        .keywords
+pub(crate) fn expression(keywords: &RecordValue) -> Option<&str> {
+    match keywords
         .get(EXPR_KEYWORD)
-        .or_else(|| desc.keywords.get(LEGACY_EXPR_KEYWORD));
-    let Some(Value::Scalar(ScalarValue::String(expr))) = expr else {
+        .or_else(|| keywords.get(LEGACY_EXPR_KEYWORD))
+    {
+        Some(Value::Scalar(ScalarValue::String(expr))) => Some(expr),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_expression(
+    desc: &ColumnDescContents,
+) -> Result<taql::ast::CalcStatement, StorageError> {
+    let name = &desc.col_name;
+    let Some(expr) = expression(&desc.keywords) else {
         return Err(StorageError::FormatMismatch(format!(
             "VirtualTaQLColumn: column '{name}' needs a string keyword '{EXPR_KEYWORD}'"
         )));
@@ -116,7 +124,10 @@ fn parse_expression(desc: &ColumnDescContents) -> Result<taql::ast::CalcStatemen
     }
 }
 
-fn expr_value_to_value(val: &ExprValue, desc: &ColumnDescContents) -> Result<Value, String> {
+pub(super) fn expr_value_to_value(
+    val: &ExprValue,
+    desc: &ColumnDescContents,
+) -> Result<Value, String> {
     match val {
         ExprValue::Array(array) if desc.is_array => materialize_array(array, desc),
         ExprValue::MaskedArray(..) if desc.is_array => {
@@ -126,15 +137,60 @@ fn expr_value_to_value(val: &ExprValue, desc: &ColumnDescContents) -> Result<Val
             Err("array result for a scalar column".to_string())
         }
         _ if desc.is_array => Err("scalar result for an array column".to_string()),
-        ExprValue::Bool(b) => Ok(Value::Scalar(ScalarValue::Bool(*b))),
-        ExprValue::Int(n) => Ok(Value::Scalar(ScalarValue::Int64(*n))),
-        ExprValue::Float(v) => Ok(Value::Scalar(ScalarValue::Float64(*v))),
-        ExprValue::Quantity(q) => Ok(Value::Scalar(ScalarValue::Float64(q.value()))),
-        ExprValue::Complex(c) => Ok(Value::Scalar(ScalarValue::Complex64(*c))),
-        ExprValue::String(s) => Ok(Value::Scalar(ScalarValue::String(s.clone()))),
-        ExprValue::DateTime(v) => Ok(Value::Scalar(ScalarValue::Float64(*v))),
-        ExprValue::Regex { pattern, .. } => Ok(Value::Scalar(ScalarValue::String(pattern.clone()))),
-        ExprValue::Null => Ok(Value::Scalar(ScalarValue::Bool(false))),
+        _ => {
+            let ptype = desc
+                .require_primitive_type()
+                .map_err(|error| error.to_string())?;
+            // VirtualTaQLColumn checks the expression family first, then
+            // narrows the evaluator's wide value at the column boundary.
+            if accepts_element(ptype)(val)
+                && let Some(value) = expr_scalar_to_type(val, ptype)
+            {
+                return Ok(Value::Scalar(value));
+            }
+            Err(format!(
+                "expression result has an incompatible scalar type for {ptype:?}"
+            ))
+        }
+    }
+}
+
+pub(super) fn validate_shape(shape: &[usize], desc: &ColumnDescContents) -> Result<(), String> {
+    if (desc.nrdim > 0 && shape.len() != desc.nrdim as usize)
+        || (!desc.shape.is_empty()
+            && !shape
+                .iter()
+                .copied()
+                .map(i32::try_from)
+                .eq(desc.shape.iter().copied().map(Ok)))
+    {
+        return Err(format!(
+            "result shape {:?} does not match declared shape {:?} and rank {}",
+            shape, desc.shape, desc.nrdim
+        ));
+    }
+    Ok(())
+}
+
+fn accepts_element(ptype: PrimitiveType) -> fn(&ExprValue) -> bool {
+    match ptype {
+        PrimitiveType::Bool => |value| matches!(value, ExprValue::Bool(_)),
+        PrimitiveType::UInt8
+        | PrimitiveType::UInt16
+        | PrimitiveType::UInt32
+        | PrimitiveType::Int16
+        | PrimitiveType::Int32
+        | PrimitiveType::Int64 => |value| matches!(value, ExprValue::Int(_)),
+        PrimitiveType::Float32 | PrimitiveType::Float64 => |value| {
+            matches!(
+                value,
+                ExprValue::Float(_) | ExprValue::Quantity(_) | ExprValue::DateTime(_)
+            )
+        },
+        PrimitiveType::Complex32 | PrimitiveType::Complex64 => {
+            |value| matches!(value, ExprValue::Complex(_))
+        }
+        PrimitiveType::String => |value| matches!(value, ExprValue::String(_)),
     }
 }
 
@@ -145,35 +201,8 @@ fn materialize_array(
     let ptype = desc
         .require_primitive_type()
         .map_err(|error| error.to_string())?;
-    if (desc.nrdim > 0 && array.shape.len() != desc.nrdim as usize)
-        || (!desc.shape.is_empty()
-            && !array.shape.iter().copied().map(i32::try_from).eq(desc
-                .shape
-                .iter()
-                .copied()
-                .map(Ok)))
-    {
-        return Err(format!(
-            "result shape {:?} does not match declared shape {:?} and rank {}",
-            array.shape, desc.shape, desc.nrdim
-        ));
-    }
-    let accepts: fn(&ExprValue) -> bool = match ptype {
-        PrimitiveType::Bool => |value| matches!(value, ExprValue::Bool(_)),
-        PrimitiveType::UInt8
-        | PrimitiveType::UInt16
-        | PrimitiveType::UInt32
-        | PrimitiveType::Int16
-        | PrimitiveType::Int32
-        | PrimitiveType::Int64 => |value| matches!(value, ExprValue::Int(_)),
-        PrimitiveType::Float32 | PrimitiveType::Float64 => {
-            |value| matches!(value, ExprValue::Float(_) | ExprValue::Quantity(_))
-        }
-        PrimitiveType::Complex32 | PrimitiveType::Complex64 => {
-            |value| matches!(value, ExprValue::Complex(_))
-        }
-        PrimitiveType::String => |value| matches!(value, ExprValue::String(_)),
-    };
+    validate_shape(&array.shape, desc)?;
+    let accepts = accepts_element(ptype);
     if array.data.iter().any(|value| !accepts(value)) {
         return Err(format!(
             "expression result has an incompatible element type for {ptype:?}"
@@ -384,8 +413,8 @@ mod tests {
     }
 
     #[test]
-    fn expr_value_conversion_handles_quantity_and_fallback_cases() {
-        let desc = make_col_desc("value", "0");
+    fn virtual_scalars_obey_declared_types() {
+        let mut desc = make_col_desc("value", "0");
         let quantity = expr_value_to_value(
             &ExprValue::Quantity(casa_core::quanta::Quantity::new(2.5, "rad").unwrap()),
             &desc,
@@ -393,18 +422,39 @@ mod tests {
         .unwrap();
         assert_eq!(quantity, Value::Scalar(ScalarValue::Float64(2.5)));
 
-        let regex = expr_value_to_value(
-            &ExprValue::Regex {
-                pattern: "a.*".to_string(),
-                flags: "i".to_string(),
+        for invalid in [
+            ExprValue::Regex {
+                pattern: "a.*".to_owned(),
+                flags: "i".to_owned(),
             },
-            &desc,
-        )
-        .unwrap();
-        assert_eq!(regex, Value::Scalar(ScalarValue::String("a.*".to_string())));
-
-        let null = expr_value_to_value(&ExprValue::Null, &desc).unwrap();
-        assert_eq!(null, Value::Scalar(ScalarValue::Bool(false)));
+            ExprValue::Null,
+            ExprValue::Int(1),
+        ] {
+            assert!(expr_value_to_value(&invalid, &desc).is_err());
+        }
+        for (kind, input, expected) in [
+            (
+                PrimitiveType::UInt8,
+                ExprValue::Int(257),
+                ScalarValue::UInt8(1),
+            ),
+            (
+                PrimitiveType::Int16,
+                ExprValue::Int(65535),
+                ScalarValue::Int16(-1),
+            ),
+            (
+                PrimitiveType::Float32,
+                ExprValue::Float(256.000001),
+                ScalarValue::Float32(256.0),
+            ),
+        ] {
+            desc.primitive_type = Some(kind);
+            assert_eq!(
+                expr_value_to_value(&input, &desc).unwrap(),
+                Value::Scalar(expected)
+            );
+        }
     }
 
     #[test]

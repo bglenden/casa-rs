@@ -7,6 +7,43 @@ Use the heading index for individual records and the
 [generated compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 for the current support envelope.
 
+## TaQL partial sums crash on empty arrays (#9, #1041)
+
+On Linux, CASA 6.7.6.14's `table.calc` terminates with SIGSEGV for
+`sums(array([1,2,3,4,5,6],2,0),0)` and for the same expression with
+axis 1, using the tool's zero-based Fortran order.
+
+casa-rs returns a defined empty vector when the surviving axis has length
+zero. It refuses to reduce a zero-length axis into nonempty output because
+there are no samples and no common identity for all supported reductions.
+The metadata probe and evaluator use the same axis rule. See
+`partial_reduction_axes_preserve_rank_precision_and_masks`.
+
+## TaQL transpose crashes on a zero-length axis (#9, #1041)
+
+On Linux, CASA 6.7.6.14's `table.calc("shape(transpose(array(1.,2,0)))")`
+terminates the Python process with SIGSEGV. The same happens with
+`marray(array(1.,2,0),array(F,2,0))` as the input to `transpose`.
+
+casa-rs returns `[0, 2]` in both cases. Transpose reverses the axes even
+when there are no elements to move. The spectral content probe therefore
+treats the transposed cell as defined and empty. The regression tests are
+`transpose_preserves_empty_axes_with_or_without_a_mask` and
+`mask_reductions_admit_only_selected_boolean_cells`.
+
+## Large spectral-window strides can select every channel (#21)
+
+CASA 6.7.6.14 on Linux with `ms_trial.ms` returns `[0, 2, 7, 1]` from
+`ms.msseltoindex` for both `0:2~7^2147483647` and `0:2~7^4294967296`.
+The nearby stride 2147483520 survives unchanged. Casacore 3.7.1's
+`MSSpwGram.yy` converts the step to an `Int`. A zero step represents
+the default stride of one, as confirmed with `0:2~7^0`.
+
+The native numeric selector also treats textual `^0` as the default.
+It keeps a positive stride at its parsed width and selects only channel 2
+in both large-stride cases. Narrowing the step could silently change
+which data are selected or prevent the iterator from advancing.
+
 ## AW-projection pairs the partner hand's visibility with the conjugate-baseline cell
 
 - Status: likely CASA bug; casa-rs follows it for parity (#667, PR #668)

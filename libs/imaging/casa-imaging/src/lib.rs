@@ -21,6 +21,7 @@ mod aw_auto_raise_law;
 mod compile;
 #[cfg(test)]
 mod counting_heap;
+mod deconvolve;
 mod imaging;
 #[cfg(test)]
 mod mask_image_law;
@@ -62,6 +63,10 @@ pub use casa_imaging_runtime::{
     RunSummary, SCIENCE_TRACE, STAGE_TIMING, SummaryTarget, TracedComponent,
 };
 pub use compile::{OutlierProblem, PrepareError};
+pub use deconvolve::{
+    DeconvolveError, DeconvolveOutcome, DeconvolveRequest, default_deconvolve_parameters,
+    execute_deconvolve,
+};
 pub use request::{
     AwCfSource, AwProjection, BackendRequest, DataColumn, Deconvolver, Gridder, ImagingRequest,
     InvalidRequest, MeasurementSetSelection, NativeAwCachePolicy, SaveModel, SpecMode,

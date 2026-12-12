@@ -115,7 +115,9 @@
       "semantic_role": "algorithm",
       "documentation": {
         "summary": "Start and stop times separated by a tilde, in calendar, JD or MJD form.",
-        "examples": []
+        "examples": [
+          "2024/01/01~2024/01/02"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -154,7 +156,9 @@
       "semantic_role": "output_data",
       "documentation": {
         "summary": "Write the MeasComet ephemeris table at this path.",
-        "examples": []
+        "examples": [
+          "mars.tab"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -194,7 +198,9 @@
       "semantic_role": "output_data",
       "documentation": {
         "summary": "Write the retrieved source model as a CASA component-list table.",
-        "examples": []
+        "examples": [
+          "calibrator.cl"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -333,7 +339,9 @@
       "semantic_role": "output_data",
       "documentation": {
         "summary": "JSON file for the retrieved antenna positions.",
-        "examples": []
+        "examples": [
+          "positions.json"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -624,7 +632,9 @@
       "documentation": {
         "summary": "Output MeasurementSet path; defaults to ./<first-archive-stem>.ms for imports",
         "details": null,
-        "examples": []
+        "examples": [
+          "calibrated.ms"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -911,7 +921,9 @@
       "documentation": {
         "summary": "Input CASA image path",
         "details": null,
-        "examples": []
+        "examples": [
+          "cube.image"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -933,6 +945,7 @@
         "summary": "Output CASA image prefix",
         "details": null,
         "examples": [
+          "result.image",
           "default"
         ]
       },
@@ -959,9 +972,10 @@
       "unit_dimension": null,
       "semantic_role": "selection",
       "documentation": {
-        "summary": "Pixel box.",
+        "summary": "Select a rectangular pixel range with the two corner coordinates.",
         "details": null,
         "examples": [
+          "10,15,60,75",
           ""
         ]
       },
@@ -988,9 +1002,10 @@
       "unit_dimension": null,
       "semantic_role": "selection",
       "documentation": {
-        "summary": "Channel selector.",
+        "summary": "Select channels by index or inclusive range.",
         "details": null,
         "examples": [
+          "5~12",
           ""
         ]
       },
@@ -1017,9 +1032,10 @@
       "unit_dimension": null,
       "semantic_role": "selection",
       "documentation": {
-        "summary": "Region file or expression.",
+        "summary": "Restrict the image to a region file or region expression.",
         "details": null,
         "examples": [
+          "target.crtf",
           "",
           "none"
         ]
@@ -1173,6 +1189,7 @@
         "summary": "CRTF text, region file, or casacore region record.",
         "details": null,
         "examples": [
+          "target.crtf",
           ""
         ]
       },
@@ -1699,6 +1716,7 @@
         "summary": "Comma-separated SPECTRAL_WINDOW_ID integers",
         "details": null,
         "examples": [
+          "0,2",
           ""
         ]
       },
@@ -1734,6 +1752,7 @@
         "summary": "Comma-separated SPECTRAL_WINDOW_ID integers, one per MeasurementSet or one for all",
         "details": "A list gives one selector per MeasurementSet of tclean's vis list, in its order; one text, or a list of one, applies to every MeasurementSet, as CASA's tclean replicates it (input_parameters.checkAndFixSelectionPars).",
         "examples": [
+          "0,2",
           ""
         ]
       },
@@ -1763,6 +1782,7 @@
         "summary": "Inclusive TIME range in MJD seconds",
         "details": null,
         "examples": [
+          "5184000000~5184003600",
           ""
         ]
       },
@@ -4593,7 +4613,7 @@
       "unit_dimension": null,
       "semantic_role": "algorithm",
       "documentation": {
-        "summary": "Hour angle.",
+        "summary": "Set the hour angle at the midpoint of the observation or use transit.",
         "details": null,
         "examples": [
           "transit"
@@ -5154,9 +5174,10 @@
       "unit_dimension": null,
       "semantic_role": "algorithm",
       "documentation": {
-        "summary": "Mask expression.",
+        "summary": "Keep pixels where the image mask expression is true.",
         "details": null,
         "examples": [
+          "\"cube.image\" > 0.002",
           "",
           "none",
           "[]"
@@ -5745,9 +5766,11 @@
       "unit_dimension": null,
       "semantic_role": "output_data",
       "documentation": {
-        "summary": "Output image.",
+        "summary": "Write the output image to this path.",
         "details": null,
-        "examples": []
+        "examples": [
+          "result.image"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -10174,6 +10197,7 @@
         "summary": "CASA region text, image region name, or a region record. Direction-axis cropping is refused.",
         "details": null,
         "examples": [
+          "target.crtf",
           "",
           "none"
         ]
@@ -11644,6 +11668,7 @@
         "summary": "File that receives the saved flag commands; empty for the FLAG_CMD table.",
         "details": null,
         "examples": [
+          "flags.txt",
           "''"
         ]
       },
@@ -12163,6 +12188,7 @@
         "summary": "CASA field selection for MeasurementSet transforms.",
         "details": null,
         "examples": [
+          "0",
           ""
         ]
       },
@@ -12192,6 +12218,7 @@
         "summary": "CASA spw selection for MeasurementSet transforms.",
         "details": null,
         "examples": [
+          "0:5~12",
           ""
         ]
       },
@@ -12279,6 +12306,7 @@
         "summary": "CASA timerange selection for MeasurementSet transforms.",
         "details": null,
         "examples": [
+          "09:00:00~09:30:00",
           ""
         ]
       },
@@ -14664,8 +14692,8 @@
         "summary": "CASA time selection, exact text",
         "details": "Only the exact empty string is unset. The exact text reaches casa-rs's port of CASA's time grammar (MSTimeGram): absolute and partial dates, ranges, >, <, T+dT durations and comma lists, with CASA's defaults from the first logical row.",
         "examples": [
-          "",
           "09:00:00~09:30:00",
+          "",
           ">2017/03/01/09:00:00",
           "2017/03/01/09:00:00+10m"
         ]
@@ -14695,8 +14723,8 @@
         "summary": "CASA time selection, exact text, one per MeasurementSet or one for all",
         "details": "Only the exact empty string is unset. The exact text reaches casa-rs's port of CASA's time grammar (MSTimeGram): absolute and partial dates, ranges, >, <, T+dT durations and comma lists, with CASA's defaults from the first logical row. A list gives one selector per MeasurementSet of tclean's vis list, in its order; one text, or a list of one, applies to every MeasurementSet, as CASA's tclean replicates it (input_parameters.checkAndFixSelectionPars).",
         "examples": [
-          "",
           "09:00:00~09:30:00",
+          "",
           ">2017/03/01/09:00:00",
           "2017/03/01/09:00:00+10m"
         ]
@@ -15107,7 +15135,9 @@
       "documentation": {
         "summary": "CASA simanalyze imagename.",
         "details": null,
-        "examples": []
+        "examples": [
+          "result.image"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -15127,7 +15157,9 @@
       "documentation": {
         "summary": "CASA simanalyze vis.",
         "details": null,
-        "examples": []
+        "examples": [
+          "observation.ms"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -16259,6 +16291,7 @@
         "summary": "CASA field selector text. Empty selects every field.",
         "details": null,
         "examples": [
+          "0",
           ""
         ]
       },
@@ -16281,6 +16314,7 @@
         "summary": "Applycal spw selector text.",
         "details": null,
         "examples": [
+          "0:5~12",
           ""
         ]
       },
@@ -16347,6 +16381,7 @@
         "summary": "CASA time selection passed to the MeasurementSet parser as literal text.",
         "details": null,
         "examples": [
+          "09:00:00~09:30:00",
           ""
         ]
       },
@@ -16503,7 +16538,9 @@
       "semantic_role": "output_data",
       "documentation": {
         "summary": "Optional fitted component-list table.",
-        "examples": []
+        "examples": [
+          "fitted.cl"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -16608,7 +16645,9 @@
       "semantic_role": "selection",
       "documentation": {
         "summary": "Field selection expressions. Empty selects every field.",
-        "examples": []
+        "examples": [
+          "0"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -17267,7 +17306,9 @@
       "documentation": {
         "summary": "Input MS or CalTable (blank for none)",
         "details": null,
-        "examples": []
+        "examples": [
+          "observation.ms"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -17785,7 +17826,9 @@
       "documentation": {
         "summary": "Time range (blank for all)",
         "details": null,
-        "examples": []
+        "examples": [
+          "09:00:00~09:30:00"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -19101,7 +19144,7 @@
       "unit_dimension": null,
       "semantic_role": "output_policy",
       "documentation": {
-        "summary": "Show GUI",
+        "summary": "Request an interactive plot display in addition to any file output.",
         "details": null,
         "examples": []
       },
@@ -19228,7 +19271,9 @@
       "documentation": {
         "summary": "A comma-delimited string list of fields (either names or integer indices) for which to display solutions. Default = all fields.",
         "details": null,
-        "examples": []
+        "examples": [
+          "0"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -19248,7 +19293,9 @@
       "documentation": {
         "summary": "A comma-delimited string list of spws for which to display solutions. Default = all spws.",
         "details": null,
-        "examples": []
+        "examples": [
+          "0,2"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -20135,6 +20182,7 @@
         "summary": "CASA flagdata field selector.",
         "details": "Passes literal selection text to the flagger. The task also accepts string vectors for saving commands and rejects them during data selection.",
         "examples": [
+          "0",
           ""
         ]
       },
@@ -20157,6 +20205,7 @@
         "summary": "CASA flagdata spw selector.",
         "details": "Passes literal selection text to the flagger. The task also accepts string vectors for saving commands and rejects them during data selection.",
         "examples": [
+          "0:5~12",
           ""
         ]
       },
@@ -20223,6 +20272,7 @@
         "summary": "CASA flagdata timerange selector.",
         "details": "Passes literal selection text to the flagger. The task also accepts string vectors for saving commands and rejects them during data selection.",
         "examples": [
+          "09:00:00~09:30:00",
           ""
         ]
       },
@@ -20982,7 +21032,9 @@
       "semantic_role": "algorithm",
       "documentation": {
         "summary": "Write corrections for these spectral-window IDs. An empty list selects all.",
-        "examples": []
+        "examples": [
+          "[0, 2]"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -21483,7 +21535,9 @@
       "documentation": {
         "summary": "Output calibration table.",
         "details": null,
-        "examples": []
+        "examples": [
+          "sky.cal"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -21611,7 +21665,9 @@
       "documentation": {
         "summary": "Output smoothed MeasurementSet.",
         "details": null,
-        "examples": []
+        "examples": [
+          "smooth.ms"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -22294,7 +22350,9 @@
       "documentation": {
         "summary": "Optional tab-separated report of fitted line components.",
         "details": null,
-        "examples": []
+        "examples": [
+          "lines.txt"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -22956,7 +23014,9 @@
       "semantic_role": "output_data",
       "documentation": {
         "summary": "Filename or list of filenames where to save the online",
-        "examples": []
+        "examples": [
+          "flags.txt"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -23176,7 +23236,9 @@
       "documentation": {
         "summary": "Direction pixel box selection.",
         "details": null,
-        "examples": []
+        "examples": [
+          "10,15,60,75"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -23196,7 +23258,9 @@
       "documentation": {
         "summary": "Channel selection for component fitting.",
         "details": null,
-        "examples": []
+        "examples": [
+          "5~12"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -26000,7 +26064,9 @@
       "documentation": {
         "summary": "Output MeasurementSet path for FITS import",
         "details": null,
-        "examples": []
+        "examples": [
+          "imported.ms"
+        ]
       },
       "persistence_class": "profile"
     },

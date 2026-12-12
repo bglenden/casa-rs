@@ -20,7 +20,7 @@ pub(super) fn solve_mem(
     statistics: &PlaneStatistics,
     controls: &CycleControls,
 ) -> Result<Solved, MinorCycleRunError> {
-    let charge = admit(
+    let mut charge = admit(
         host,
         policy,
         &Demand {
@@ -39,6 +39,17 @@ pub(super) fn solve_mem(
         Some(residual) => peak_magnitude(residual, &plane.valid),
         None => statistics.peak_no_mask,
     };
+    let (end_residuals, retained_residual_bytes) =
+        super::retain_end_residuals(inputs.setup, key, end_residual, None);
+    let retained_charge = admit(
+        host,
+        policy,
+        &Demand {
+            phase: "minor-cycle residual",
+            memory: retained_residual_bytes,
+        },
+    )?;
+    charge.join(retained_charge);
     let dense = if model.is_empty() {
         Vec::new()
     } else {
@@ -58,6 +69,7 @@ pub(super) fn solve_mem(
         peak_no_mask,
         terms: Vec::new(),
         dense,
+        end_residuals,
         mem_alpha,
         trace: Vec::new(),
         charge,

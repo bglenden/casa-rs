@@ -197,8 +197,10 @@ fn format_profile_diagnostics(diagnostics: Vec<Diagnostic>) -> String {
         && let Some(messages) = diagnostics
             .iter()
             .map(|diagnostic| {
-                if diagnostic.code != DiagnosticCode::InvalidType
-                    || diagnostic.location.is_some()
+                if !matches!(
+                    diagnostic.code,
+                    DiagnosticCode::InvalidType | DiagnosticCode::InvalidValue
+                ) || diagnostic.location.is_some()
                     || !diagnostic.suggestions.is_empty()
                 {
                     return None;

@@ -16,7 +16,9 @@
 //! `ISMColumn`.
 
 mod array_rows;
-pub(crate) use array_rows::{read_ism_array_column_rows, read_ism_array_column_shapes};
+pub(crate) use array_rows::{
+    read_ism_array_column_rows, read_ism_array_column_shapes, read_ism_array_rows_with_shape,
+};
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};

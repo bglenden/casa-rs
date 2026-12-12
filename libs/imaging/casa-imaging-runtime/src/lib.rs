@@ -27,16 +27,16 @@ mod summary;
 pub use allocator::{RETURNED_BLOCK_BYTES, ReturningAllocator};
 pub use cube_state::CubeState;
 pub use minor::{
-    MinorCycleOutcome, MinorCycleRunError, MinorCycleSetup, MinorCycleSummary, MinorLayout,
-    PlaneCycleRow, PreparedMinorCycle, PsfCache, RESULT_TERM_BYTES, TracedComponent,
+    EndResidualPlane, MinorCycleOutcome, MinorCycleRunError, MinorCycleSetup, MinorCycleSummary,
+    MinorLayout, PlaneCycleRow, PreparedMinorCycle, PsfCache, RESULT_TERM_BYTES, TracedComponent,
     dense_plane_bytes, dense_window_bytes, mask_bytes, prepare_bytes, prepare_bytes_for,
     prepare_minor_cycle, prepare_minor_cycle_with_residual_masks, psf_cache_bytes, result_bytes,
     run_bytes, run_bytes_for, run_minor_cycle,
 };
 pub use resources::{
-    Admission, Admitted, CoreAllocation, Demand, HostError, HostResources, Reservation,
-    ReservationWindow, ResourcePolicy, STREAM_PRODUCERS, admit, charge_process_caches, free_memory,
-    process_cache_bytes, reserved_memory,
+    Admission, Admitted, CoreAllocation, Demand, HostError, HostResources, OwnerBytes, Reservation,
+    ReservationWindow, ResourcePolicy, STREAM_PRODUCERS, admit, admit_owned, admit_with_extra,
+    charge_process_caches, free_memory, process_cache_bytes, reserved_memory,
 };
 pub use source_access::{BOOTSTRAP_SOURCE_BYTES, FRAME_MARGIN, row_layout};
 pub use summary::{

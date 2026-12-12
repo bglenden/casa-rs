@@ -1,10 +1,6 @@
 {
   "casa_version": "6.7.6.14",
   "categories": {
-    "implemented_on_main": {
-      "label": "Implemented on main (1.0RC2)",
-      "summary": "Implemented on main for 1.0RC2; absent on this 1.1 development branch only until main is merged."
-    },
     "planned_1_1": {
       "label": "Planned for 1.1",
       "summary": "In scope for the 1.1 release and queued for implementation."
@@ -39,11 +35,6 @@
     "cvel": {
       "category": "deprecated_superseded",
       "reason": "Deprecated CASA predecessor superseded by `cvel2` (and `mstransform`), both implemented in casa-rs."
-    },
-    "deconvolve": {
-      "category": "implemented_on_main",
-      "reason": "Standalone image-domain deconvolution task implemented on `main` for 1.0.0-rc2; absent on this branch only until `main` is merged.",
-      "issues": [2698, 2700]
     },
     "exportasdm": {
       "category": "niche_legacy_plumbing",

@@ -429,11 +429,17 @@ smooths every calibration field without binding identities to the store.
 
 ## Solve time-binned gains
 
-For MSv4 gain calibration use `gaintype="G"`, a positive duration, and an
-explicit unpolarized point source such as `smodel=[1, 0, 0, 0]`. This route
-uses stored weights, fixed fields, decimal scan numbers, and whole windows.
+For MSv4 gain calibration use `gaintype="G"` and an explicit unpolarized
+point source such as `smodel=[1, 0, 0, 0]`. Set `solint` to a positive
+duration for time bins or `"inf"` for one solution per scan within each
+observation, field and spectral window. This route
+uses stored weights, fixed fields and decimal scan numbers. Select whole
+windows or one contiguous channel range per window, such as `spw="0:1~4"`.
+The calibration table records the selected frequency span. Use MSv2 for
+strided or disjoint channel ranges within a window.
 Each solution group must fit within one partition. The output is a
-CASA-format table.
+CASA-format table. Use MSv2 for K delays, GSPLINE fits, prior calibration
+tables, integration-length solves or combined scans and windows.
 
 ## Solve time-binned bandpass
 
@@ -446,8 +452,9 @@ tasks.bandpass(
 )
 ```
 
-The MSv4 profile uses positive time bins for one partition at a time and
-solves each window over its full channel axis. Keep prior calibrations
+For MSv4, use `combine=""` and a positive duration or `solint="inf"`
+for a full scan. Each partition is solved over its full channel axis.
+Keep prior calibrations
 and solution-averaging controls at defaults. Use MSv2 for BPOLY, append,
 combined windows, frequency binning or gap filling.
 

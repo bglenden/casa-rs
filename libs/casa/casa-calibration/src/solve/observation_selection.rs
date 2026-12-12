@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Observation-boundary `field`, `scan`, and whole-window `spw` selection for
+//! Observation-boundary `field`, `scan`, and `spw` selection for
 //! calibration solves.
 
+use casa_core::memory::btree_node_bytes;
+use casa_ms::{ChannelSelection, ChannelSelectionSegment};
 use std::collections::BTreeMap;
 
 use casa_ms::MsSelection;
@@ -21,6 +23,8 @@ pub(crate) struct GainObservationSelection {
     pub(crate) fields: FieldSelection,
     pub(crate) scans: Option<Vec<ScanId>>,
     pub(crate) ddids: Option<Vec<u32>>,
+    // Only non-channelized G solves may narrow the input channel axis.
+    pub(crate) channels: BTreeMap<i32, ChannelSelection>,
 }
 
 impl GainObservationSelection {
@@ -56,6 +60,14 @@ impl GainObservationSelection {
     pub(crate) fn resolve(
         input: &CalibrationObservation<'_>,
         request: &MsSelection,
+    ) -> Result<Self, GainSolveError> {
+        Self::resolve_windows(input, request, false)
+    }
+
+    pub(super) fn resolve_windows(
+        input: &CalibrationObservation<'_>,
+        request: &MsSelection,
+        allow_channels: bool,
     ) -> Result<Self, GainSolveError> {
         let catalogue = input.observation.catalogue();
         let field = request
@@ -117,7 +129,13 @@ impl GainObservationSelection {
             let remaining = input
                 .available_bytes
                 .saturating_sub(selection.retained_bytes());
-            selection.ddids = Some(whole_window_ddids(input, spw, remaining)?);
+            selection.ddids = Some(window_ddids(
+                input,
+                spw,
+                remaining,
+                allow_channels,
+                &mut selection.channels,
+            )?);
         }
         Ok(selection)
     }
@@ -255,14 +273,26 @@ impl GainObservationSelection {
             .ddids
             .as_ref()
             .map_or(0, |ddids| ddids.capacity() * size_of::<u32>());
-        fields.saturating_add(scans).saturating_add(ddids)
+        fields
+            .saturating_add(scans)
+            .saturating_add(ddids)
+            .saturating_add(channel_bytes(self.channels.len()))
     }
 }
 
-fn whole_window_ddids(
+// The writer takes this same map after the read. One segment per
+// selected window keeps the physical channel coordinates for its metadata.
+fn channel_bytes(count: usize) -> usize {
+    btree_node_bytes::<i32, ChannelSelection>(count)
+        .saturating_add(count.saturating_mul(size_of::<ChannelSelectionSegment>()))
+}
+
+fn window_ddids(
     input: &CalibrationObservation<'_>,
     spw: &str,
     remaining_budget: usize,
+    allow_channels: bool,
+    channels: &mut BTreeMap<i32, ChannelSelection>,
 ) -> Result<Vec<u32>, GainSolveError> {
     let resolved = input
         .subtables
@@ -273,8 +303,14 @@ fn whole_window_ddids(
         .ok_or(GainSolveError::from(ObservationError::Unsupported {
             what: "parenthesized spw selection in MSv4 calibration (#1055)",
         }))?;
+    let range_count = if allow_channels {
+        resolved.channel_list().len()
+    } else {
+        0
+    };
     let required = resolved
         .allocated_bytes()
+        .saturating_add(channel_bytes(range_count))
         .saturating_add(ddid_slice.len().saturating_mul(size_of::<u32>()));
     if required > remaining_budget {
         return Err(ObservationError::OverBudget {
@@ -308,11 +344,31 @@ fn whole_window_ddids(
         let Some((num_chan, saw_range)) = expected.get_mut(&range.spw_id) else {
             continue;
         };
-        if range.start != 0 || range.stop + 1 != *num_chan || range.step != 1 {
+        let whole = range.start == 0 && range.stop == *num_chan - 1 && range.step == 1;
+        if (!whole
+            && (!allow_channels
+                || range.step != 1
+                || range.start < 0
+                || range.stop < range.start
+                || range.stop >= *num_chan))
+            || (*saw_range && (!whole || channels.contains_key(&(range.spw_id as i32))))
+        {
             return Err(ObservationError::Unsupported {
                 what: "channel sub-selection in MSv4 calibration (#1055)",
             }
             .into());
+        }
+        if !whole {
+            channels.insert(
+                range.spw_id as i32,
+                ChannelSelection {
+                    segments: vec![ChannelSelectionSegment {
+                        start: range.start,
+                        end: range.stop,
+                        stride: 1,
+                    }],
+                },
+            );
         }
         *saw_range = true;
     }
@@ -536,6 +592,21 @@ mod tests {
             assert_eq!(whole.ddids, Some(vec![0]));
             assert!(whole.retained_bytes() >= size_of::<u32>());
 
+            for spw in ["0:1~4^2", "0:1~2;4~5"] {
+                let request = MsSelection {
+                    spw: Some(spw.into()),
+                    ..Default::default()
+                };
+                assert!(
+                    matches!(
+                        GainObservationSelection::resolve_windows(&input, &request, true),
+                        Err(GainSolveError::Observation(
+                            ObservationError::Unsupported { .. }
+                        ))
+                    ),
+                    "{spw}"
+                );
+            }
             let partial = GainObservationSelection::resolve(
                 &input,
                 &MsSelection {
@@ -702,6 +773,7 @@ mod tests {
             fields: FieldSelection::Only(vec![FieldId(0)]),
             scans: None,
             ddids: None,
+            channels: BTreeMap::new(),
         };
         assert!(matches!(
             selection.batch_budget(&persisted, 4_096),

@@ -222,7 +222,7 @@ pub(super) fn apply_feed(
     Ok(())
 }
 
-fn row_ids_predicate(column: &str, ranges: &[(i32, i32)]) -> String {
+pub(super) fn row_ids_predicate(column: &str, ranges: &[(i32, i32)]) -> String {
     disjunction(
         ranges
             .iter()

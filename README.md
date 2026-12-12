@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-12
+Last updated: 2026-12-12 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -42,15 +42,19 @@ might be of interest if:
 1. **CASA Python task and tool compatibility with good performance.** Match
    the signatures and scientific behavior of the most recent public CASA
    release (currently 6.7.6.14) and measure representative end-to-end
-   workloads. What is believed to be the currently useful set of CASA tasks
-   and tools has been implemented, while deprecated, Multi-MS/MPI, shell-lock,
-   and niche or unneeded tasks and tools remain unimplemented; we are open to
-   adding anything missing — please
-   [open an issue](https://github.com/bglenden/casa-rs/issues) if you need one.
-   See the complete inventory of what is implemented and unimplemented (with
-   omission reasons) in the
-   [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/),
-   including
+   workloads. Currently `casa-rs` implements the core synthesis, calibration,
+   imaging, flagging, simulation, single-dish, MeasurementSet, and
+   image-analysis tasks (101 of CASA's 127 `casatasks`, plus `plotms` and
+   `casa-rs`-only `calibrate`, `msconvert`, and `msexplore`) and 23
+   `casatools` classes, while deprecated, Multi-MS/MPI, shell-lock, and niche
+   or unneeded tasks and tools remain unimplemented; we are open to adding
+   anything missing — please
+   [open an issue](https://github.com/bglenden/casa-rs/issues) if you need one
+   (see also [#2699](https://github.com/bglenden/casa-rs/issues/2699)). The
+   [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
+   distinguishes signature coverage, supported modes, and measured behavior,
+   and records the complete inventory of implemented and unimplemented items
+   (with omission reasons) in
    [unimplemented CASA tasks](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tasks)
    and
    [unimplemented CASA tools](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tools).
@@ -99,7 +103,8 @@ might be of interest if:
 Prebuilt Python wheels target macOS on Apple silicon and Linux x86_64. See
 [Install](docs/install.md) for Python wheels, Rust library usage, source
 builds, and runtime data. Published wheels are attached to
-[GitHub releases](https://github.com/bglenden/casa-rs/releases).
+[GitHub releases](https://github.com/bglenden/casa-rs/releases), and recent
+release highlights are summarized in the [changelog](CHANGELOG.md).
 
 The entire casa-rs Python runtime ships as a single self-contained wheel with
 only `numpy` as a required dependency — tens of megabytes instead of CASA's

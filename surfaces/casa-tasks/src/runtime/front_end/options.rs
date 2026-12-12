@@ -41,6 +41,14 @@ impl TaskCommandLine {
     /// or positional the surface declares; anything else is an error naming
     /// it.
     pub fn parse(bundle: &SurfaceContractBundle, args: &[OsString]) -> Result<Self, String> {
+        Self::parse_for_action(bundle, args, false)
+    }
+
+    pub(super) fn parse_for_action(
+        bundle: &SurfaceContractBundle,
+        args: &[OsString],
+        run: bool,
+    ) -> Result<Self, String> {
         let mut source = None;
         let mut workspace = None;
         let mut save_params = None;
@@ -77,11 +85,16 @@ impl TaskCommandLine {
             }
             index += 1;
         }
-        let overrides = parse_parameter_cli_overrides(bundle, &parameter_args)?;
+        let source = source.unwrap_or(BaseSource::Defaults);
         let workspace = workspace
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let overrides = if run {
+            super::required_paths::run_overrides(bundle, &parameter_args, &workspace, &source)?
+        } else {
+            parse_parameter_cli_overrides(bundle, &parameter_args)?
+        };
         Ok(Self {
-            source: source.unwrap_or(BaseSource::Defaults),
+            source,
             workspace,
             overrides,
             save_params,

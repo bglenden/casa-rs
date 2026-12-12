@@ -9,6 +9,7 @@
     "antenna": "cStr",
     "scan": "cStr",
     "msselect": "cStr",
+    "solint": "cVariant",
     "combine": "cStr",
     "corrdepflags": "cBool",
     "append": "cBool",
@@ -16,7 +17,8 @@
     "callib": "cStr",
     "gaintable": "cStrVec",
     "gainfield": "cStrVec",
-    "interp": "cStrVec"
+    "interp": "cStrVec",
+    "spwmap": "cVariant"
   },
   "appendantab": {
     "outvis": "cStr",
@@ -30,6 +32,7 @@
     "intent": "cStr",
     "selectdata": "cBool",
     "timerange": "cStr",
+    "uvrange": "cVariant",
     "antenna": "cStr",
     "scan": "cStr",
     "msselect": "cStr",
@@ -38,6 +41,7 @@
     "gaintable": "cPathVec",
     "gainfield": "cStrVec",
     "interp": "cStrVec",
+    "spwmap": "cVariant",
     "calwt": "cBoolVec",
     "parang": "cBool",
     "applymode": "cStr",
@@ -50,9 +54,11 @@
     "intent": "cStr",
     "selectdata": "cBool",
     "timerange": "cStr",
+    "uvrange": "cVariant",
     "antenna": "cStr",
     "scan": "cStr",
     "msselect": "cStr",
+    "solint": "cVariant",
     "combine": "cStr",
     "refant": "cStr",
     "minblperant": "cInt",
@@ -73,6 +79,7 @@
     "gaintable": "cStrVec",
     "gainfield": "cStrVec",
     "interp": "cStrVec",
+    "spwmap": "cVariant",
     "parang": "cBool"
   },
   "blcal": {
@@ -82,9 +89,11 @@
     "intent": "cStr",
     "selectdata": "cBool",
     "timerange": "cStr",
+    "uvrange": "cVariant",
     "antenna": "cStr",
     "scan": "cStr",
     "msselect": "cStr",
+    "solint": "cVariant",
     "combine": "cStr",
     "freqdep": "cBool",
     "calmode": "cStr",
@@ -92,6 +101,7 @@
     "gaintable": "cStrVec",
     "gainfield": "cStrVec",
     "interp": "cStrVec",
+    "spwmap": "cVariant",
     "parang": "cBool"
   },
   "calstat": {
@@ -106,12 +116,16 @@
   },
   "concat": {
     "concatvis": "cStr",
+    "freqtol": "cVariant",
+    "dirtol": "cVariant",
     "respectname": "cBool",
     "timesort": "cBool",
     "copypointing": "cBool",
-    "visweightscale": "cFloatVec"
+    "visweightscale": "cFloatVec",
+    "forcesingleephemfield": "cVariant"
   },
   "conjugatevis": {
+    "spwlist": "cVariant",
     "outputvis": "cStr",
     "overwrite": "cBool"
   },
@@ -122,11 +136,42 @@
     "datacolumn": "cStr",
     "mode": "cStr",
     "nchan": "cInt",
+    "start": "cVariant",
+    "width": "cVariant",
     "interpolation": "cStr",
+    "phasecenter": "cVariant",
     "restfreq": "cStr",
     "outframe": "cStr",
     "veltype": "cStr",
     "hanning": "cBool"
+  },
+  "deconvolve": {
+    "startmodel": "cVariant",
+    "deconvolver": "cStr",
+    "nterms": "cInt",
+    "smallscalebias": "cFloat",
+    "fusedthreshold": "cFloat",
+    "largestscale": "cInt",
+    "restoration": "cBool",
+    "niter": "cInt",
+    "gain": "cFloat",
+    "threshold": "cVariant",
+    "nsigma": "cFloat",
+    "interactive": "cBool",
+    "fullsummary": "cBool",
+    "fastnoise": "cBool",
+    "usemask": "cStr",
+    "pbmask": "cFloat",
+    "sidelobethreshold": "cFloat",
+    "noisethreshold": "cFloat",
+    "lownoisethreshold": "cFloat",
+    "negativethreshold": "cFloat",
+    "smoothfactor": "cFloat",
+    "minbeamfrac": "cFloat",
+    "cutthreshold": "cFloat",
+    "growiterations": "cInt",
+    "dogrowprune": "cBool",
+    "verbose": "cBool"
   },
   "defintent": {
     "intent": "cStr",
@@ -159,14 +204,19 @@
     "lowpassfiltersd": "cBool"
   },
   "fixplanets": {
+    "field": "cVariant",
     "fixuvw": "cBool",
+    "direction": "cVariant",
+    "refant": "cVariant",
     "reftime": "cStr"
   },
   "fixvis": {
     "outputvis": "cStr",
+    "field": "cVariant",
     "refcode": "cStr",
     "reuse": "cBool",
     "phasecenter": "cStr",
+    "distances": "cVariant",
     "datacolumn": "cStr"
   },
   "flagcmd": {
@@ -204,6 +254,8 @@
     "halfwin": "cInt",
     "extendflags": "cBool",
     "winsize": "cInt",
+    "timedev": "cVariant",
+    "freqdev": "cVariant",
     "timedevscale": "cFloat",
     "freqdevscale": "cFloat",
     "spectralmax": "cFloat",
@@ -211,6 +263,7 @@
     "antint_ref_antenna": "cStr",
     "minchanfrac": "cFloat",
     "verbose": "cBool",
+    "extendpols": "cVariant",
     "growtime": "cFloat",
     "growfreq": "cFloat",
     "growaround": "cBool",
@@ -264,9 +317,11 @@
     "intent": "cStr",
     "selectdata": "cBool",
     "timerange": "cStr",
+    "uvrange": "cVariant",
     "antenna": "cStr",
     "scan": "cStr",
     "msselect": "cStr",
+    "solint": "cVariant",
     "combine": "cStr",
     "refant": "cStr",
     "minsnr": "cFloat",
@@ -283,6 +338,7 @@
     "gaintable": "cStrVec",
     "gainfield": "cStrVec",
     "interp": "cStrVec",
+    "spwmap": "cVariant",
     "paramactive": "cBoolVec",
     "concatspws": "cBool",
     "parang": "cBool"
@@ -296,6 +352,7 @@
     "scan": "cStr",
     "observation": "cStr",
     "intent": "cStr",
+    "model": "cVariant",
     "nterms": "cInt",
     "reffreq": "cStr",
     "complist": "cStr",
@@ -309,9 +366,11 @@
     "intent": "cStr",
     "selectdata": "cBool",
     "timerange": "cStr",
+    "uvrange": "cVariant",
     "antenna": "cStr",
     "scan": "cStr",
     "msselect": "cStr",
+    "solint": "cVariant",
     "combine": "cStr",
     "preavg": "cFloat",
     "refant": "cStr",
@@ -335,6 +394,7 @@
     "gaintable": "cStrVec",
     "gainfield": "cStrVec",
     "interp": "cStrVec",
+    "spwmap": "cVariant",
     "parang": "cBool"
   },
   "gencal": {
@@ -357,6 +417,7 @@
     "overwrite": "cBool",
     "asdm": "cStr",
     "tw": "cStr",
+    "snr": "cVariant",
     "search": "cStr",
     "hosts": "cStrVec",
     "firstintegration": "cBool",
@@ -369,6 +430,8 @@
     "source": "cStr",
     "direction": "cStr",
     "band": "cStr",
+    "obsdate": "cVariant",
+    "refdate": "cVariant",
     "hosts": "cStrVec"
   },
   "getephemtable": {
@@ -427,6 +490,7 @@
   },
   "imcollapse": {
     "function": "cStr",
+    "axes": "cVariant",
     "outfile": "cStr",
     "box": "cStr",
     "region": "cStr",
@@ -461,6 +525,8 @@
   },
   "imfit": {
     "box": "cStr",
+    "region": "cVariant",
+    "chans": "cVariant",
     "stokes": "cStr",
     "mask": "cStr",
     "includepix": "cFloatVec",
@@ -482,6 +548,7 @@
   "imhead": {
     "mode": "cStr",
     "hdkey": "cStr",
+    "hdvalue": "cVariant",
     "verbose": "cBool"
   },
   "imhistory": {
@@ -491,9 +558,11 @@
     "message": "cStr"
   },
   "immath": {
+    "imagename": "cVariant",
     "mode": "cStr",
     "outfile": "cStr",
     "expr": "cStr",
+    "varnames": "cVariant",
     "sigma": "cStr",
     "polithresh": "cStr",
     "mask": "cStr",
@@ -515,9 +584,11 @@
     "stretch": "cBool"
   },
   "impbcor": {
+    "pbimage": "cVariant",
     "outfile": "cStr",
     "overwrite": "cBool",
     "box": "cStr",
+    "region": "cVariant",
     "chans": "cStr",
     "stokes": "cStr",
     "mask": "cStr",
@@ -560,7 +631,9 @@
     "whichhdu": "cInt",
     "zeroblanks": "cBool",
     "overwrite": "cBool",
-    "defaultaxes": "cBool"
+    "defaultaxes": "cBool",
+    "defaultaxesvalues": "cVariant",
+    "beam": "cVariant"
   },
   "importfitsidi": {
     "vis": "cStr",
@@ -576,6 +649,7 @@
   "importvla": {
     "vis": "cStr",
     "bandname": "cStr",
+    "frequencytol": "cVariant",
     "project": "cStr",
     "starttime": "cStr",
     "stoptime": "cStr",
@@ -598,6 +672,7 @@
   "imrebin": {
     "outfile": "cStr",
     "factor": "cIntVec",
+    "region": "cVariant",
     "box": "cStr",
     "chans": "cStr",
     "stokes": "cStr",
@@ -614,6 +689,7 @@
     "restfreq": "cStr"
   },
   "imregrid": {
+    "template": "cVariant",
     "output": "cStr",
     "asvelocity": "cBool",
     "axes": "cIntVec",
@@ -625,18 +701,24 @@
   },
   "imsmooth": {
     "kernel": "cStr",
+    "major": "cVariant",
+    "minor": "cVariant",
+    "pa": "cVariant",
     "targetres": "cBool",
     "kimage": "cStr",
     "scale": "cFloat",
+    "region": "cVariant",
     "box": "cStr",
     "chans": "cStr",
     "stokes": "cStr",
     "mask": "cStr",
     "outfile": "cStr",
     "stretch": "cBool",
-    "overwrite": "cBool"
+    "overwrite": "cBool",
+    "beam": "cVariant"
   },
   "imstat": {
+    "axes": "cVariant",
     "box": "cStr",
     "chans": "cStr",
     "stokes": "cStr",
@@ -661,6 +743,7 @@
     "region": "cStr",
     "chans": "cStr",
     "stokes": "cStr",
+    "mask": "cVariant",
     "dropdeg": "cBool",
     "overwrite": "cBool",
     "verbose": "cBool",
@@ -668,9 +751,11 @@
     "keepaxes": "cIntVec"
   },
   "imtrans": {
-    "outfile": "cStr"
+    "outfile": "cStr",
+    "order": "cVariant"
   },
   "imval": {
+    "region": "cVariant",
     "box": "cStr",
     "chans": "cStr",
     "stokes": "cStr"
@@ -736,8 +821,11 @@
     "regridms": "cBool",
     "mode": "cStr",
     "nchan": "cInt",
+    "start": "cVariant",
+    "width": "cVariant",
     "nspw": "cInt",
     "interpolation": "cStr",
+    "phasecenter": "cVariant",
     "restfreq": "cStr",
     "outframe": "cStr",
     "veltype": "cStr",
@@ -779,6 +867,7 @@
   },
   "msuvbinflag": {
     "binnedvis": "cStr",
+    "method": "cVariant",
     "nsigma": "cFloat",
     "doplot": "cBool"
   },
@@ -859,6 +948,11 @@
     "xdatacolumn": "cStr",
     "xframe": "cStr",
     "xinterp": "cStr",
+    "yaxis": "cVariant",
+    "ydatacolumn": "cVariant",
+    "yframe": "cVariant",
+    "yinterp": "cVariant",
+    "yaxislocation": "cVariant",
     "selectdata": "cBool",
     "field": "cStr",
     "spw": "cStr",
@@ -896,7 +990,19 @@
     "yselfscale": "cBool",
     "xsharedaxis": "cBool",
     "ysharedaxis": "cBool",
+    "customsymbol": "cVariant",
+    "symbolshape": "cVariant",
+    "symbolsize": "cVariant",
+    "symbolcolor": "cVariant",
+    "symbolfill": "cVariant",
+    "symboloutline": "cVariant",
     "coloraxis": "cStr",
+    "customflaggedsymbol": "cVariant",
+    "flaggedsymbolshape": "cVariant",
+    "flaggedsymbolsize": "cVariant",
+    "flaggedsymbolcolor": "cVariant",
+    "flaggedsymbolfill": "cVariant",
+    "flaggedsymboloutline": "cVariant",
     "xconnector": "cStr",
     "timeconnector": "cBool",
     "plotrange": "cFloatVec",
@@ -946,9 +1052,11 @@
     "intent": "cStr",
     "selectdata": "cBool",
     "timerange": "cStr",
+    "uvrange": "cVariant",
     "antenna": "cStr",
     "scan": "cStr",
     "msselect": "cStr",
+    "solint": "cVariant",
     "combine": "cStr",
     "preavg": "cFloat",
     "refant": "cStr",
@@ -961,7 +1069,8 @@
     "callib": "cStr",
     "gaintable": "cStrVec",
     "gainfield": "cStrVec",
-    "interp": "cStrVec"
+    "interp": "cStrVec",
+    "spwmap": "cVariant"
   },
   "polfromgain": {
     "caltable": "cStr",
@@ -991,6 +1100,7 @@
     "refant": "cStr"
   },
   "rmfit": {
+    "imagename": "cVariant",
     "rm": "cStr",
     "rmerr": "cStr",
     "pa0": "cStr",
@@ -1046,6 +1156,9 @@
     "npiece": "cInt",
     "applyfft": "cBool",
     "fftmethod": "cStr",
+    "fftthresh": "cVariant",
+    "addwn": "cVariant",
+    "rejwn": "cVariant",
     "clipthresh": "cFloat",
     "clipniter": "cInt",
     "blparam": "cStr",
@@ -1059,10 +1172,13 @@
   },
   "sdcal": {
     "calmode": "cStr",
+    "fraction": "cVariant",
     "noff": "cInt",
     "width": "cFloat",
     "elongated": "cBool",
+    "applytable": "cVariant",
     "interp": "cStr",
+    "spwmap": "cVariant",
     "outfile": "cStr",
     "overwrite": "cBool",
     "field": "cStr",
@@ -1094,12 +1210,16 @@
   },
   "sdgaincal": {
     "calmode": "cStr",
+    "radius": "cVariant",
     "smooth": "cBool",
     "antenna": "cStr",
     "field": "cStr",
     "spw": "cStr",
     "scan": "cStr",
     "intent": "cStr",
+    "applytable": "cVariant",
+    "interp": "cVariant",
+    "spwmap": "cVariant",
     "outfile": "cStr",
     "overwrite": "cBool"
   },
@@ -1132,6 +1252,7 @@
     "polindex": "cFloatVec",
     "polangle": "cFloatVec",
     "rotmeas": "cFloat",
+    "fluxdict": "cDict",
     "useephemdir": "cBool",
     "interpolation": "cStr",
     "usescratch": "cBool",
@@ -1179,10 +1300,12 @@
     "modelimage": "cStr",
     "imsize": "cIntVec",
     "imdirection": "cStr",
+    "cell": "cVariant",
     "interactive": "cBool",
     "niter": "cInt",
     "threshold": "cStr",
     "weighting": "cStr",
+    "mask": "cVariant",
     "outertaper": "cStrVec",
     "pbcor": "cBool",
     "stokes": "cStr",
@@ -1282,6 +1405,7 @@
     "outsigma": "cStr"
   },
   "specflux": {
+    "region": "cVariant",
     "box": "cStr",
     "chans": "cStr",
     "stokes": "cStr",
@@ -1289,6 +1413,8 @@
     "stretch": "cBool",
     "function": "cStr",
     "unit": "cStr",
+    "major": "cVariant",
+    "minor": "cVariant",
     "logfile": "cStr",
     "overwrite": "cBool"
   },
@@ -1297,6 +1423,7 @@
     "box": "cStr",
     "chans": "cStr",
     "stokes": "cStr",
+    "region": "cVariant",
     "mask": "cStr",
     "overwrite": "cBool",
     "stretch": "cBool",
@@ -1313,6 +1440,7 @@
     "timebin": "cStr"
   },
   "spxfit": {
+    "imagename": "cVariant",
     "box": "cStr",
     "region": "cStr",
     "chans": "cStr",
@@ -1324,6 +1452,7 @@
     "spxtype": "cStr",
     "spxest": "cFloatVec",
     "spxfix": "cBoolVec",
+    "div": "cVariant",
     "spxsol": "cStr",
     "spxerr": "cStr",
     "model": "cStr",
@@ -1364,10 +1493,15 @@
     "datacolumn": "cStr",
     "stokes": "cStr",
     "projection": "cStr",
+    "startmodel": "cVariant",
     "specmode": "cStr",
+    "reffreq": "cVariant",
     "nchan": "cInt",
+    "start": "cVariant",
+    "width": "cVariant",
     "outframe": "cStr",
     "veltype": "cStr",
+    "restfreq": "cVariant",
     "interpolation": "cStr",
     "perchanweightdensity": "cBool",
     "gridder": "cStr",
@@ -1395,10 +1529,12 @@
     "outlierfile": "cStr",
     "weighting": "cStr",
     "robust": "cFloat",
+    "noise": "cVariant",
     "npixels": "cInt",
     "uvtaper": "cStrVec",
     "niter": "cInt",
     "gain": "cFloat",
+    "threshold": "cVariant",
     "nsigma": "cFloat",
     "cycleniter": "cInt",
     "cyclefactor": "cFloat",
@@ -1441,6 +1577,7 @@
     "pointingcolumn": "cStr",
     "convertfirst": "cStr",
     "projection": "cStr",
+    "phasecenter": "cVariant",
     "stokes": "cStr",
     "gridfunction": "cStr",
     "convsupport": "cInt",
@@ -1466,6 +1603,7 @@
     "spw": "cStr",
     "selectdata": "cBool",
     "timerange": "cStr",
+    "uvrange": "cVariant",
     "antenna": "cStr",
     "scan": "cStr",
     "msselect": "cStr",
@@ -1482,7 +1620,8 @@
     "mode": "cStr",
     "listitems": "cStrVec",
     "hdkey": "cStr",
-    "hdindex": "cStr"
+    "hdindex": "cStr",
+    "hdvalue": "cVariant"
   },
   "visstat": {
     "axis": "cStr",

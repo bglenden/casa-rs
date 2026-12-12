@@ -277,9 +277,10 @@ fn refused_options_name_the_parameter() {
             .contains("--bogus")
     );
     let front_end = task_front_end();
+    let archive = NamedTempFile::new().unwrap();
     let refused = front_end.dispatch(&args(&[
         "--archivefiles",
-        "a.xp1",
+        archive.path().to_str().unwrap(),
         "--frequencytol",
         "fast",
         "--no-save-last",

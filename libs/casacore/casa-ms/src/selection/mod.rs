@@ -22,7 +22,7 @@
 
 use crate::error::{MsError, MsResult};
 use crate::ms::MeasurementSet;
-use crate::selection::syntax::{ChannelSelection, parse_spw_selector};
+use crate::selection::syntax::ChannelSelection;
 #[cfg(test)]
 use casa_core::ArrayValue;
 use casa_core::cancellation::Cancellation;
@@ -165,22 +165,20 @@ impl Default for MsSelection {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CompiledMsSelection {
     pub(crate) field_ids: Option<Vec<i32>>,
-    pub(crate) spw_ids: Vec<i32>,
+    spw_ranges: Vec<syntax::SpwRange>,
     spw_channel_selections: BTreeMap<i32, ChannelSelection>,
     spw_data_desc_ids: Option<Vec<i32>>,
-    data_desc_ids: Vec<i32>,
+    data_desc_ranges: Option<Vec<(i32, i32)>>,
     antenna_ids: Vec<i32>,
-    antenna_names: Vec<String>,
     baselines: Vec<(i32, i32)>,
+    // Keep repeated names as sorted sets instead of expanding their Cartesian product.
+    baseline_groups: Vec<(Vec<i32>, Vec<i32>)>,
     casa_baseline: Option<BaselineSelection>,
     time_range: Option<(f64, f64)>,
     casa_time: Option<TimeSelection>,
-    scan_numbers: Vec<i32>,
     casa_scan_ranges: Option<Vec<(i32, i32)>>,
-    state_ids: Vec<i32>,
-    observation_ids: Vec<i32>,
+    state_ranges: Option<Vec<(i32, i32)>>,
     casa_observation_ranges: Option<Vec<(i32, i32)>>,
-    array_ids: Vec<i32>,
     casa_array_ranges: Option<Vec<(i32, i32)>>,
     casa_feed: Option<feed_expr::FeedSelection>,
     casa_uv: Option<uv_expr::UvDistanceSelection>,
@@ -522,7 +520,7 @@ impl MsSelection {
         grammar: RowGrammar,
         rows_per_block: Option<usize>,
     ) -> MsResult<CompiledMsSelection> {
-        self.compile_with_work(ms, grammar, rows_per_block, SelectionWork::default())
+        self.compile_with_work(ms, grammar, rows_per_block, SelectionWork::default(), &[])
     }
 
     fn compile_with_work(
@@ -531,8 +529,9 @@ impl MsSelection {
         grammar: RowGrammar,
         rows_per_block: Option<usize>,
         work: SelectionWork<'_>,
+        polarization_ddids: &[i32],
     ) -> MsResult<CompiledMsSelection> {
-        if !self.selectdata && !self.has_text_selection() {
+        if !self.selectdata && !self.has_text_selection() && polarization_ddids.is_empty() {
             return Ok(CompiledMsSelection::default());
         }
         if !self.selectdata {
@@ -541,15 +540,21 @@ impl MsSelection {
             ));
         }
         let mut compiled = CompiledMsSelection::new();
-        if let Some(value) = self.data_description.as_deref() {
-            compiled = compiled.data_description(
-                &crate::selection::syntax::parse_numeric_id_selector(value, "data-description")?,
-            );
+        for (text, label, target) in [
+            (
+                self.data_description.as_deref(),
+                "data-description",
+                &mut compiled.data_desc_ranges,
+            ),
+            (self.state.as_deref(), "state", &mut compiled.state_ranges),
+        ] {
+            if let Some(text) = text {
+                let ranges = syntax::parse_numeric_id_ranges(text, label)?;
+                *target = (!ranges.is_empty()).then_some(ranges);
+            }
         }
-        if let Some(value) = self.state.as_deref() {
-            compiled = compiled.state(&crate::selection::syntax::parse_numeric_id_selector(
-                value, "state",
-            )?);
+        if !polarization_ddids.is_empty() {
+            compiled = compiled.data_description(polarization_ddids);
         }
         parser::selection_from_options(
             ms,
@@ -575,7 +580,7 @@ impl MsSelection {
 
     /// Add a CASA spectral-window and optional channel selector.
     pub fn spw_selector(mut self, selector: &str) -> MsResult<Self> {
-        parse_spw_selector(selector)?;
+        syntax::parse_spw_ranges(selector)?;
         append_csv(&mut self.spw, selector);
         Ok(self)
     }
@@ -587,8 +592,10 @@ impl MsSelection {
     /// and returns `None`. A missing or unparseable selection also returns
     /// `None`.
     pub fn channel_selection_for_spw(&self, spw_id: i32) -> Option<ChannelSelection> {
-        let clauses = parse_spw_selector(self.spw.as_deref()?).ok()?;
-        let mut matching = clauses.into_iter().filter(|clause| clause.spw_id == spw_id);
+        let clauses = syntax::parse_spw_ranges(self.spw.as_deref()?).ok()?;
+        let mut matching = clauses
+            .into_iter()
+            .filter(|clause| clause.windows.contains(&spw_id));
         let mut selection = matching.next()?.channels?;
         for clause in matching {
             selection.segments.extend(clause.channels?.segments);
@@ -609,12 +616,17 @@ impl MsSelection {
     }
 
     /// Select rows involving any named antenna.
+    ///
+    /// The standard grammar interprets integers as row IDs. Other names
+    /// select every exact ANTENNA NAME match, falling back to STATION only
+    /// when NAME has no matches. A pair written as `left&&right` matches in
+    /// either order, including when multiple antennas share a name.
     pub fn antenna_name(mut self, names: &[&str]) -> Self {
         append_csv(&mut self.antenna, &names.join(","));
         self
     }
 
-    /// Select rows matching specific antenna pairs.
+    /// Select rows matching specific antenna pairs in either order.
     pub fn baseline(mut self, pairs: &[(i32, i32)]) -> Self {
         let selector = pairs
             .iter()
@@ -670,42 +682,32 @@ impl MsSelection {
             clauses.push(format!("FIELD_ID IN [{field}]"));
         }
         if let Some(spw) = &self.spw
-            && let Ok(selectors) = parse_spw_selector(spw)
+            && let Ok(clauses_spw) = syntax::parse_spw_ranges(spw)
         {
-            clauses.push(format!(
-                "DATA_DESC_ID IN [{}]",
-                selectors
-                    .iter()
-                    .map(|selector| selector.spw_id.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ));
+            clauses.push(syntax::window_predicate(&clauses_spw));
         }
-        if let Some(scan) = &self.scan {
-            clauses.push(format!("SCAN_NUMBER IN [{scan}]"));
-        }
-        if let Some(observation) = &self.observation {
-            clauses.push(format!("OBSERVATION_ID IN [{observation}]"));
-        }
-        if let Some(array) = &self.array {
-            clauses.push(format!("ARRAY_ID IN [{array}]"));
-        }
-        if let Some(data_description) = &self.data_description {
-            clauses.push(format!("DATA_DESC_ID IN [{data_description}]"));
-        }
-        if let Some(state) = &self.state {
-            clauses.push(format!("STATE_ID IN [{state}]"));
+        for (column, text) in [
+            ("SCAN_NUMBER", self.scan.as_deref()),
+            ("OBSERVATION_ID", self.observation.as_deref()),
+            ("ARRAY_ID", self.array.as_deref()),
+            ("DATA_DESC_ID", self.data_description.as_deref()),
+            ("STATE_ID", self.state.as_deref()),
+        ] {
+            let Some(text) = text else { continue };
+            if text.contains('~')
+                && let Ok(ranges) = syntax::parse_numeric_id_ranges(text, column)
+            {
+                clauses.push(syntax::id_predicate(column, ranges));
+            } else {
+                clauses.push(format!("{column} IN [{text}]"));
+            }
         }
         if let Some(antenna) = &self.antenna {
             let mut ids = Vec::new();
             let mut baselines = Vec::new();
             for token in antenna.split(',').map(str::trim) {
                 if let Some((left, right)) = token.split_once("&&") {
-                    baselines.push(format!(
-                        "(ANTENNA1=={} AND ANTENNA2=={})",
-                        left.trim(),
-                        right.trim()
-                    ));
+                    baselines.push(baseline_clause(left.trim(), right.trim()));
                 } else if token.parse::<i32>().is_ok() {
                     ids.push(token);
                 }
@@ -835,18 +837,21 @@ impl CompiledMsSelection {
     /// Select rows matching a CASA spectral-window selector and retain any
     /// channel ranges for consumers that operate inside row array cells.
     pub(crate) fn spw_selector(mut self, selector: &str) -> MsResult<Self> {
-        for parsed in parse_spw_selector(selector)? {
-            self.spw_ids.push(parsed.spw_id);
-            if let Some(channels) = parsed.channels {
-                self.spw_channel_selections.insert(parsed.spw_id, channels);
-            }
-        }
+        self.spw_ranges.extend(syntax::parse_spw_ranges(selector)?);
         Ok(self)
+    }
+
+    /// Explicit ID output for clearModel, independent of DATA_DESCRIPTION.
+    pub(crate) fn requested_windows(&self) -> Vec<i32> {
+        syntax::window_intervals(&self.spw_ranges)
+            .into_iter()
+            .flat_map(|(lo, hi)| lo..=hi)
+            .collect()
     }
 
     /// Select rows matching the given DATA_DESC_IDs directly.
     pub(crate) fn data_description(mut self, ids: &[i32]) -> Self {
-        self.data_desc_ids.extend_from_slice(ids);
+        syntax::restrict_ids(&mut self.data_desc_ranges, ids);
         self
     }
 
@@ -856,40 +861,17 @@ impl CompiledMsSelection {
         self
     }
 
-    /// Select by antenna name (resolved via the ANTENNA subtable).
-    pub(crate) fn antenna_name(mut self, names: &[&str]) -> Self {
-        self.antenna_names
-            .extend(names.iter().map(|s| s.to_string()));
-        self
-    }
-
-    /// Select rows matching specific antenna pairs (baselines).
-    pub(crate) fn baseline(mut self, pairs: &[(i32, i32)]) -> Self {
-        self.baselines.extend_from_slice(pairs);
-        self
-    }
-
-    /// Select rows matching the given SCAN_NUMBERs.
-    pub(crate) fn scan(mut self, numbers: &[i32]) -> Self {
-        self.scan_numbers.extend_from_slice(numbers);
-        self
+    fn add_baseline(&mut self, left: &[i32], right: &[i32]) {
+        if let ([a], [b]) = (left, right) {
+            self.baselines.push((*a, *b));
+        } else {
+            self.baseline_groups.push((left.to_vec(), right.to_vec()));
+        }
     }
 
     /// Select rows matching the given STATE_IDs.
     pub(crate) fn state(mut self, ids: &[i32]) -> Self {
-        self.state_ids.extend_from_slice(ids);
-        self
-    }
-
-    /// Select rows matching the given OBSERVATION_IDs.
-    pub(crate) fn observation(mut self, ids: &[i32]) -> Self {
-        self.observation_ids.extend_from_slice(ids);
-        self
-    }
-
-    /// Select rows matching the given ARRAY_IDs.
-    pub(crate) fn array(mut self, ids: &[i32]) -> Self {
-        self.array_ids.extend_from_slice(ids);
+        syntax::restrict_ids(&mut self.state_ranges, ids);
         self
     }
 
@@ -911,27 +893,13 @@ impl CompiledMsSelection {
         }
     }
 
-    fn resolved_to_taql(&self, ms: &MeasurementSet) -> MsResult<String> {
-        let mut resolved = self.clone();
-        if !resolved.antenna_names.is_empty() {
-            let ids = resolve_antenna_names(ms, &resolved.antenna_names)?;
-            resolved.antenna_ids.extend(ids);
-            resolved.antenna_names.clear();
-        }
-        if !resolved.spw_ids.is_empty() {
-            let ddids = resolve_spw_to_ddid(ms, &resolved.spw_ids)?;
-            resolved.data_desc_ids.extend(ddids);
-            resolved.spw_ids.clear();
-        }
-        Ok(resolved.to_taql())
-    }
-
     /// Apply this selection to a MeasurementSet, returning the selected row indices.
     ///
     /// If antenna names were specified, they are resolved against the ANTENNA
     /// subtable first.
     pub(crate) fn apply(&self, ms: &MeasurementSet) -> MsResult<Vec<usize>> {
-        self.apply_internal(ms, None, false, SelectionWork::default())
+        self.clone()
+            .apply_internal(ms, None, false, SelectionWork::default())
     }
 
     fn first_match(
@@ -940,46 +908,39 @@ impl CompiledMsSelection {
         rows_per_block: Option<usize>,
         work: SelectionWork<'_>,
     ) -> MsResult<Option<usize>> {
-        self.apply_internal(ms, rows_per_block, true, work)
+        self.clone()
+            .apply_internal(ms, rows_per_block, true, work)
             .map(|rows| rows.first().copied())
     }
 
     fn apply_internal(
-        &self,
+        &mut self,
         ms: &MeasurementSet,
         structured_rows_per_block: Option<usize>,
         first_only: bool,
         work: SelectionWork<'_>,
     ) -> MsResult<Vec<usize>> {
         let apply_started_at = Instant::now();
-        let mut sel = self.clone();
-
-        // Resolve antenna names to IDs
-        let resolve_antenna_started_at = Instant::now();
-        if !sel.antenna_names.is_empty() {
-            let resolved = resolve_antenna_names(ms, &sel.antenna_names)?;
-            sel.antenna_ids.extend(resolved);
-            sel.antenna_names.clear();
-        }
-        let resolve_antenna_ns = resolve_antenna_started_at.elapsed().as_nanos() as u64;
 
         // Resolve SPW IDs to DATA_DESC_IDs
-        let mut effective_ddids = Vec::new();
         let resolve_spw_started_at = Instant::now();
-        if !sel.spw_ids.is_empty() {
-            effective_ddids = resolve_spw_to_ddid(ms, &sel.spw_ids)?;
+        if !self.spw_ranges.is_empty() {
+            // Keep the window predicate separate from explicit DATA_DESC_IDs:
+            // the two filters intersect, and an empty match must remain FALSE.
+            let ids = resolve_spw_to_ddid(ms, &self.spw_ranges, &mut self.spw_channel_selections)?;
+            self.spw_data_desc_ids = Some(ids);
+            self.spw_ranges.clear();
         }
         let resolve_spw_ns = resolve_spw_started_at.elapsed().as_nanos() as u64;
 
         // gaincal supplies this predicate even when there is no user TaQL.
         // It only needs two scalar columns, so keep the bounded scan path.
-        let exclude_autocorrelations = sel.taql_exprs == ["ANTENNA1!=ANTENNA2"];
-        if sel.taql_exprs.is_empty() || exclude_autocorrelations {
+        let exclude_autocorrelations = self.taql_exprs == ["ANTENNA1!=ANTENNA2"];
+        if self.taql_exprs.is_empty() || exclude_autocorrelations {
             let structured_started_at = Instant::now();
             let rows = apply_structured_selection(
-                &sel,
+                self,
                 ms,
-                &effective_ddids,
                 structured_rows_per_block,
                 exclude_autocorrelations,
                 first_only,
@@ -989,9 +950,8 @@ impl CompiledMsSelection {
                 "apply_structured",
                 apply_started_at.elapsed().as_nanos() as u64,
                 Some(format!(
-                    "rows={} resolve_antenna={:.3}s resolve_spw={:.3}s structured={:.3}s",
+                    "rows={} resolve_spw={:.3}s structured={:.3}s",
                     rows.len(),
-                    resolve_antenna_ns as f64 / 1_000_000_000.0,
                     resolve_spw_ns as f64 / 1_000_000_000.0,
                     structured_started_at.elapsed().as_nanos() as f64 / 1_000_000_000.0,
                 )),
@@ -999,31 +959,7 @@ impl CompiledMsSelection {
             return Ok(rows);
         }
 
-        let taql = if sel.spw_ids.is_empty() {
-            sel.to_taql()
-        } else {
-            // Replace spw_ids with direct DATA_DESC_ID filter
-            let mut sel2 = sel.clone();
-            sel2.spw_ids.clear();
-            let mut clauses = sel2.where_clauses();
-            if effective_ddids.is_empty() {
-                clauses.push("FALSE".to_string());
-            } else {
-                clauses.push(format!(
-                    "DATA_DESC_ID IN [{}]",
-                    effective_ddids
-                        .iter()
-                        .map(|id| id.to_string())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                ));
-            }
-            if clauses.is_empty() {
-                "SELECT *".to_string()
-            } else {
-                format!("SELECT * WHERE {}", clauses.join(" AND "))
-            }
-        };
+        let taql = self.to_taql();
 
         work.check()?;
         let taql_started_at = Instant::now();
@@ -1033,9 +969,8 @@ impl CompiledMsSelection {
             "apply_taql",
             apply_started_at.elapsed().as_nanos() as u64,
             Some(format!(
-                "rows={} resolve_antenna={:.3}s resolve_spw={:.3}s taql={:.3}s",
+                "rows={} resolve_spw={:.3}s taql={:.3}s",
                 rows.len(),
-                resolve_antenna_ns as f64 / 1_000_000_000.0,
                 resolve_spw_ns as f64 / 1_000_000_000.0,
                 taql_started_at.elapsed().as_nanos() as f64 / 1_000_000_000.0,
             )),
@@ -1054,9 +989,8 @@ impl CompiledMsSelection {
             });
         }
 
-        if !self.spw_ids.is_empty() {
-            // Direct DATA_DESC_ID filter (simple case)
-            clauses.push(format!("DATA_DESC_ID IN [{}]", int_list(&self.spw_ids)));
+        if !self.spw_ranges.is_empty() {
+            clauses.push(syntax::window_predicate(&self.spw_ranges));
         }
 
         if let Some(ids) = &self.spw_data_desc_ids {
@@ -1067,11 +1001,8 @@ impl CompiledMsSelection {
             });
         }
 
-        if !self.data_desc_ids.is_empty() {
-            clauses.push(format!(
-                "DATA_DESC_ID IN [{}]",
-                int_list(&self.data_desc_ids)
-            ));
+        if let Some(ranges) = &self.data_desc_ranges {
+            clauses.push(syntax::id_predicate("DATA_DESC_ID", ranges.iter().copied()));
         }
 
         if !self.antenna_ids.is_empty() {
@@ -1079,12 +1010,16 @@ impl CompiledMsSelection {
             clauses.push(format!("(ANTENNA1 IN [{ids}] OR ANTENNA2 IN [{ids}])"));
         }
 
-        if !self.baselines.is_empty() {
-            let pairs: Vec<String> = self
+        if !self.baselines.is_empty() || !self.baseline_groups.is_empty() {
+            let mut pairs: Vec<String> = self
                 .baselines
                 .iter()
-                .map(|(a1, a2)| format!("(ANTENNA1=={a1} AND ANTENNA2=={a2})"))
+                .map(|(a, b)| baseline_clause(&a.to_string(), &b.to_string()))
                 .collect();
+            for (left, right) in &self.baseline_groups {
+                let (a, b) = (int_list(left), int_list(right));
+                pairs.push(format!("((ANTENNA1 IN [{a}] AND ANTENNA2 IN [{b}]) OR (ANTENNA1 IN [{b}] AND ANTENNA2 IN [{a}]))"));
+            }
             clauses.push(format!("({})", pairs.join(" OR ")));
         }
 
@@ -1092,23 +1027,8 @@ impl CompiledMsSelection {
             clauses.push(format!("TIME>={start} AND TIME<={end}"));
         }
 
-        if !self.scan_numbers.is_empty() {
-            clauses.push(format!("SCAN_NUMBER IN [{}]", int_list(&self.scan_numbers)));
-        }
-
-        if !self.state_ids.is_empty() {
-            clauses.push(format!("STATE_ID IN [{}]", int_list(&self.state_ids)));
-        }
-
-        if !self.observation_ids.is_empty() {
-            clauses.push(format!(
-                "OBSERVATION_ID IN [{}]",
-                int_list(&self.observation_ids)
-            ));
-        }
-
-        if !self.array_ids.is_empty() {
-            clauses.push(format!("ARRAY_ID IN [{}]", int_list(&self.array_ids)));
+        if let Some(ranges) = &self.state_ranges {
+            clauses.push(syntax::id_predicate("STATE_ID", ranges.iter().copied()));
         }
 
         for expr in &self.uv_taql_exprs {
@@ -1212,9 +1132,9 @@ impl MeasurementSet {
         }
         work.check()?;
         let rows_per_block = Some(rows_per_block_for_budget(io)?.min(row_limit));
-        let compiled = request.compile_with_work(self, grammar, rows_per_block, work)?;
-        let taql_predicate = compiled.resolved_to_taql(self)?;
+        let mut compiled = request.compile_with_work(self, grammar, rows_per_block, work, &[])?;
         let selected_row_indices = compiled.apply_internal(self, rows_per_block, false, work)?;
+        let taql_predicate = compiled.to_taql();
         let row_blocks =
             row_planning::plan_selected_row_blocks_limited(&selected_row_indices, io, row_limit)?;
         let selected_rows = row_planning::resolve_selected_row_facts_checked(
@@ -1269,6 +1189,15 @@ impl SelectionWork<'_> {
 }
 
 pub use array_expr::ArraySelection;
+
+// MSAntennaParse::selectAntennaIds tests both orientations.
+fn baseline_clause(a: &str, b: &str) -> String {
+    if a == b {
+        format!("(ANTENNA1=={a} AND ANTENNA2=={b})")
+    } else {
+        format!("((ANTENNA1=={a} AND ANTENNA2=={b}) OR (ANTENNA1=={b} AND ANTENNA2=={a}))")
+    }
+}
 
 #[cfg(test)]
 mod tests;

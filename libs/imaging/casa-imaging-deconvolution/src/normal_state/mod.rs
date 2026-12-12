@@ -144,6 +144,21 @@ pub const fn resident_bytes_per_cell(terms: usize, moments: usize, psf: bool) ->
     bytes
 }
 
+/// Bytes retained alongside a coupled domain's pixel arrays. Each
+/// polarization keeps two weight sums per moment and one validity flag.
+/// The domain descriptor owns its outlier name when present.
+#[must_use]
+pub fn coupled_metadata_bytes(role: &ImageDomainRole, polarizations: usize, moments: usize) -> u64 {
+    let name = match role {
+        ImageDomainRole::Main => 0,
+        ImageDomainRole::Outlier(name) => name.len(),
+    };
+    (size_of::<SpectralDomainPrimitives>()
+        + name
+        + polarizations * (2 * moments * size_of::<f64>() + size_of::<SpectralChannelValidity>()))
+        as u64
+}
+
 impl NormalPrimitives {
     /// Heap bytes these primitives hold.
     #[must_use]

@@ -65,6 +65,26 @@ Relative dataset and product paths resolve against the explicit workspace or
 the process current directory. They do not resolve relative to the profile file
 merely because the file lives elsewhere.
 
+## Checking the VLASS imaging profiles
+
+The two sparse profiles in `resources/test-profiles/` select one field
+(`vlass-single-field-awproject.toml`) or all 63 fields
+(`vlass-all-fields-awproject.toml`). Both request AWProject, POINTING,
+spectral windows 2 through 17, two Taylor terms and a common restoring
+beam. The default backend is `auto`. Inspect either profile without
+starting an imaging run from the repository root.
+
+```sh
+casars-imager --params resources/test-profiles/vlass-single-field-awproject.toml --show
+```
+
+In Python, load the same file with
+`profile = casars.parameters.load("resources/test-profiles/vlass-single-field-awproject.toml")`.
+Inspect `profile["field"]` and `profile["cfcache"]` before running
+`casars.tasks.tclean(**profile)` in the workspace containing the input
+MeasurementSet and the matching CASA cache. Both profiles name the cache
+explicitly. Backend selection leaves that path unchanged.
+
 ## Native EVLA AW convolution functions
 
 With `gridder = "awproject"`, `aw_cf_source = "casa-import"` is the default and
@@ -80,9 +100,11 @@ parameters, not inferred from a cache's contents. The native cache is **not
 CASA-readable** and cannot also be supplied as `cfcache`.
 
 `native_cf_policy` defaults to `"reuse-only"`: an incomplete or invalid cache
-fails without generation. `"generate-missing"` creates absent cells and retains
-valid completed cells; corruption remains an error. `"regenerate"` explicitly
-replaces all requested cells. Neither source falls back to the other. These parameters are
+fails without generation. `"generate-missing"` fills an empty cache or
+adds absent cells to a matching cache. A different request manifest or
+foreign cells cause an error and leave the cache intact. Use a different
+`native_cf_cache` to keep both selections. Only `"regenerate"` clears and
+replaces the existing cells, and it requires exclusive access. Neither source falls back to the other. These parameters are
 available through the same CLI flags, task JSON, sparse profiles, and generated
 Python wrapper. Profiles store the requested paths/action/bounds, not compiled
 plans, generated cells, cache inventory, or publication state. This exposes the

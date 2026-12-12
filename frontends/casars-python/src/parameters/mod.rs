@@ -510,7 +510,15 @@ pub(crate) fn parameter_resolve<'py>(
     overrides: &Bound<'py, PyDict>,
     unset: Vec<String>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let overrides = parameter_values(overrides)?;
+    let mut nulls = Vec::new();
+    let overrides = values::parameter_overrides(overrides, &mut nulls)?;
+    if !nulls.is_empty() {
+        let message = parameter_bundle(surface_id)
+            .ok()
+            .and_then(|bundle| casa_tasks::casa_null_parameter_refusal(&bundle, &overrides, &nulls))
+            .unwrap_or_else(|| "unsupported parameter value None".to_string());
+        return Err(PyTypeError::new_err(message));
+    }
     let snapshot = ProfileBase::parse(base_source, profile_path)
         .map_err(ResolveFailure::Refused)
         .and_then(|base| {

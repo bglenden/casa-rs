@@ -60,11 +60,12 @@ def test_upstream_bad_sky_inputs_report_casas_error(sky_inputs, tmp_path, case):
 def test_upstream_disabled_parameter_checks_refuse_invalid_values(parameter, value):
     """The nine disabled testBad_* cases expect an obsolete CASA message.
 
-    CASA 6.7.6.14 now rejects these values with a parameter-error dictionary;
-    casa-rs rejects them with ValueError naming the invalid parameter.
+    Check the parameter-error dictionary used by CASA 6.7.6.14.
     """
-    with pytest.raises(ValueError, match=f"invalid value for {parameter}:"):
+    reason = "unallowed value badname" if value == "badname" else "min value is 0"
+    with pytest.raises(ValueError) as error:
         tasks.simobserve(**{parameter: value})
+    assert str({parameter: [reason]}) in str(error.value)
 
 
 @pytest.mark.parametrize("case", ["testComp_sdObs", "testComp_sdAll", "testSC_sdObs", "testSC_sdAll"])

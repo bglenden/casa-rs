@@ -77,7 +77,7 @@ impl StartModel {
     /// `polarizations` Stokes planes and `planes` reconstruction planes in
     /// `terms` terms (a cube's channels in one term, or one Taylor term
     /// each): the k-th path, when it is given, is term k's.
-    pub(super) fn prepare(
+    pub(crate) fn prepare(
         paths: &[Option<PathBuf>],
         main: &PreparedImageDomain,
         polarizations: usize,
@@ -175,7 +175,7 @@ impl StartModel {
     /// the requested grid, without regridding. `template` is the model's
     /// whole grid: `[nx, ny, stokes, planes]`, its planes the channels of
     /// the one image or the Taylor terms.
-    pub(super) fn restart(terms: Box<[Option<PathBuf>]>, template: RegridTemplate) -> Self {
+    pub(crate) fn restart(terms: Box<[Option<PathBuf>]>, template: RegridTemplate) -> Self {
         Self {
             source: Source::Direct(terms),
             template,

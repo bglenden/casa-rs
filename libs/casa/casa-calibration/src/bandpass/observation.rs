@@ -51,6 +51,10 @@ pub(crate) fn solve(
     control: SolveControl<'_>,
 ) -> Result<Option<BandpassSolveReport>, BandpassSolveError> {
     let is_msv4 = is_msv4_store(path);
+    // Keep MSv2 scan solves on their existing iterator and grouping rules.
+    if !is_msv4 && request.solve_interval == crate::solve::GainSolveInterval::Infinite {
+        return Ok(None);
+    }
     let opening = crate::timing::Phase::start("bandpass_observation_open");
     let read = with_bandpass_observation(path, admit_bandpass_msv2, |input| {
         drop(opening);
@@ -245,7 +249,7 @@ fn group_options(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use casa_core::{ArrayValue, Value};
     use casa_tables::{Table, TableOptions};
 
@@ -255,7 +259,7 @@ mod tests {
 
     use super::*;
 
-    fn point_source_request(output_table: std::path::PathBuf) -> BandpassSolveRequest {
+    pub(crate) fn point_source_request(output_table: std::path::PathBuf) -> BandpassSolveRequest {
         BandpassSolveRequest {
             selection: Default::default(),
             output_table,

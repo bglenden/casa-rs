@@ -305,6 +305,10 @@ fn a_table_held_in_this_process_is_reported_before_any_other_holder() {
     assert_eq!(table_holder(dir.path()).unwrap(), None, "no lock file");
     let holder = LockFile::create_or_open(dir.path(), true, 5.0, false).unwrap();
     assert_eq!(
+        table_lock_status(dir.path()).unwrap(),
+        Some(TableLockStatus::Local)
+    );
+    assert_eq!(
         table_holder(dir.path()).unwrap(),
         Some(TableHolder::ThisProcess)
     );

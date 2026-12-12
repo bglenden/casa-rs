@@ -994,13 +994,69 @@ pub(crate) fn read_sync_data_from_table_dir(table_dir: &Path) -> io::Result<Opti
 ///
 /// The lock file exists but cannot be opened or tested.
 pub fn table_holder(table_dir: &Path) -> io::Result<Option<TableHolder>> {
+    probe_lock(table_dir, TableHolder::ThisProcess, |fd| {
+        let free = fcntl_can_lock(fd, libc::F_WRLCK as i32, 1, 1)?;
+        Ok((!free).then_some(TableHolder::AnotherProcess))
+    })
+}
+
+/// A snapshot of the casacore lock bytes, as seen by an inspecting process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableLockStatus {
+    /// A local handle owns the descriptor. POSIX cannot query its own locks.
+    Local,
+    /// One other process with a visible lock or in-use mark.
+    External {
+        /// Kernel-reported process ID of one holder.
+        pid: i32,
+        /// Read or write lock on byte zero, absent for an in-use mark alone.
+        lock: Option<LockType>,
+        /// This holder also has a permanent in-use mark on byte two.
+        permanent: bool,
+    },
+}
+
+/// Inspect a table without opening it or creating a lock file. A missing
+/// mark returns `None`, including for handles using disabled locking.
+///
+/// # Errors
+/// Returns an I/O error if the lock file cannot be inspected.
+pub fn table_lock_status(table_dir: &Path) -> io::Result<Option<TableLockStatus>> {
+    probe_lock(table_dir, TableLockStatus::Local, |fd| {
+        let query = |byte| conflicting_lock(fd, libc::F_WRLCK as i32, byte, 1);
+        let (pid, lock) = if let Some(holder) = query(0)? {
+            let kind = if holder.l_type == libc::F_WRLCK as i16 {
+                LockType::Write
+            } else {
+                LockType::Read
+            };
+            (holder.l_pid, Some(kind))
+        } else if let Some(holder) = query(1)? {
+            (holder.l_pid, None)
+        } else {
+            return Ok(None);
+        };
+        let permanent = query(2)?.is_some_and(|holder| holder.l_pid == pid);
+        Ok(Some(TableLockStatus::External {
+            pid,
+            lock,
+            permanent,
+        }))
+    })
+}
+
+fn probe_lock<T>(
+    table_dir: &Path,
+    local: T,
+    probe: impl FnOnce(RawFd) -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
     let path = table_dir.join(LOCK_FILE_NAME);
     let registry = registry();
     let Some(key) = path_key(&path)? else {
         return Ok(None);
     };
     if registry.contains_key(&key) {
-        return Ok(Some(TableHolder::ThisProcess));
+        return Ok(Some(local));
     }
 
     // As above: the process holds no lock on this file, so closing this
@@ -1018,8 +1074,7 @@ pub fn table_holder(table_dir: &Path) -> io::Result<Option<TableHolder>> {
         }
     }
     let _guard = FdGuard(fd);
-    let free = fcntl_can_lock(fd, libc::F_WRLCK as i32, 1, 1)?;
-    Ok((!free).then_some(TableHolder::AnotherProcess))
+    probe(fd)
 }
 
 /// Read the sync data that follows the request list in an open lock file.
@@ -1195,6 +1250,15 @@ fn fcntl_lock_wait(fd: RawFd, lock_type: i32, start: i64, len: i64) -> io::Resul
 ///
 /// C++ equivalent: `FileLocker::canLock` (`F_GETLK`).
 fn fcntl_can_lock(fd: RawFd, lock_type: i32, start: i64, len: i64) -> io::Result<bool> {
+    Ok(conflicting_lock(fd, lock_type, start, len)?.is_none())
+}
+
+fn conflicting_lock(
+    fd: RawFd,
+    lock_type: i32,
+    start: i64,
+    len: i64,
+) -> io::Result<Option<libc::flock>> {
     let mut flock = libc::flock {
         l_type: lock_type as i16,
         l_whence: libc::SEEK_SET as i16,
@@ -1205,7 +1269,7 @@ fn fcntl_can_lock(fd: RawFd, lock_type: i32, start: i64, len: i64) -> io::Result
     if unsafe { libc::fcntl(fd, libc::F_GETLK, &mut flock) } == -1 {
         return Err(io::Error::last_os_error());
     }
-    Ok(flock.l_type == libc::F_UNLCK as i16)
+    Ok((flock.l_type != libc::F_UNLCK as i16).then_some(flock))
 }
 
 /// Read from a file descriptor at a given offset using `pread`.

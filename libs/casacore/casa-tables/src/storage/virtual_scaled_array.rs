@@ -285,6 +285,15 @@ fn materialize_complex_data(
     Ok(())
 }
 
+pub(super) fn complex_shape(stored: &[usize]) -> Result<&[usize], StorageError> {
+    match stored {
+        [2, shape @ ..] => Ok(shape),
+        _ => Err(StorageError::FormatMismatch(format!(
+            "ScaledComplexData: stored array first dimension must be 2, got {stored:?}"
+        ))),
+    }
+}
+
 /// Apply complex-valued scale/offset to a stored array with prepended dimension of 2.
 ///
 /// Stored shape: `[2, d0, d1, ...]` → virtual shape: `[d0, d1, ...]`.
@@ -306,17 +315,7 @@ fn apply_complex_scale_offset(
         }
     };
 
-    // Stored shape must have first dimension == 2.
-    let stored_shape = stored_arr.shape();
-    if stored_shape.is_empty() || stored_shape[0] != 2 {
-        return Err(StorageError::FormatMismatch(format!(
-            "ScaledComplexData: stored array first dimension must be 2, got {:?}",
-            stored_shape
-        )));
-    }
-
-    // Virtual shape is the stored shape minus the first dimension.
-    let virtual_shape: Vec<usize> = stored_shape[1..].to_vec();
+    let virtual_shape = complex_shape(stored_arr.shape())?.to_vec();
     let n_elements: usize = virtual_shape.iter().product();
 
     // Split the stored [2, ...] array into real and imaginary views using

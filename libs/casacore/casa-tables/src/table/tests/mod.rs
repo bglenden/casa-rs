@@ -42,7 +42,7 @@ mod slicing;
 mod virtual_columns;
 
 #[test]
-fn uncached_shape_lookup_does_not_buffer_indirect_array_cells() {
+fn shape_lookups_do_not_buffer_indirect_array_cells() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("shapes");
     let schema = TableSchema::new(vec![ColumnSchema::array_variable(
@@ -76,6 +76,9 @@ fn uncached_shape_lookup_does_not_buffer_indirect_array_cells() {
     assert!(!reopened.inner.has_loaded_rows());
     assert!(!reopened.inner.has_buffered_array_column("lag"));
     assert_eq!(reopened.array_shape(1, "lag").unwrap(), Some(vec![2, 12]));
+    assert!(!reopened.inner.has_loaded_rows());
+    assert!(!reopened.inner.has_buffered_array_column("lag"));
+    assert_eq!(reopened.get_array_cell(1, "lag").unwrap().shape(), &[2, 12]);
     assert!(reopened.inner.has_buffered_array_column("lag"));
 }
 

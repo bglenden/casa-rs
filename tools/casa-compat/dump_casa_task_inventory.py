@@ -58,6 +58,7 @@ TASKS: tuple[tuple[str, str], ...] = (
     ("concat", "casatasks"),
     ("conjugatevis", "casatasks"),
     ("cvel2", "casatasks"),
+    ("deconvolve", "casatasks"),
     ("defintent", "casatasks"),
     ("delmod", "casatasks"),
     ("exportfits", "casatasks"),
@@ -369,7 +370,11 @@ def probe(name: str, package: str) -> dict[str, Any]:
         except json.JSONDecodeError:
             continue
         if "message" in result:
-            result["message"] = result["message"].replace(directory, "<cwd>")
+            result["message"] = (
+                result["message"]
+                .replace(os.path.realpath(directory), "<cwd>")
+                .replace(directory, "<cwd>")
+            )
         return result
     return {"exit_code": completed.returncode}
 
@@ -477,7 +482,8 @@ def differences(directory: Path, version: str, tasks: dict[str, dict[str, Any]])
     if sorted(index.get("tasks", [])) != sorted(tasks):
         found.append(f"the fixtures list {index.get('tasks')}, the inventory {sorted(tasks)}")
     casatasks_implemented = {name for name, package in TASKS if package == "casatasks"}
-    if index.get("unimplemented_tasks") != unimplemented_casatasks(casatasks_implemented):
+    expected_unimplemented = unimplemented_casatasks(casatasks_implemented)
+    if index.get("unimplemented_tasks") != expected_unimplemented:
         found.append("the fixtures' unimplemented_tasks list differs from the installed CASA")
     tools_implemented = implemented_casatools()
     if index.get("tools") != tools_implemented:

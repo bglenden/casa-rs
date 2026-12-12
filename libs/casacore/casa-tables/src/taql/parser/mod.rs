@@ -48,6 +48,21 @@ impl<'src> Parser<'src> {
         }
     }
 
+    pub(super) fn record_expression(&mut self) -> Result<(IndexStyle, Expr), TaqlError> {
+        let style = self.parse_using_style()?;
+        let expression = self.parse_expr()?;
+        if let Some((token, span)) = self.lexer.next_token() {
+            return Err(TaqlError::parse(
+                self.lexer.position(span.start),
+                format!("unexpected token after expression: {token}"),
+            ));
+        }
+        if let Some(position) = self.lexer.invalid.take() {
+            return Err(TaqlError::parse(position, "invalid token"));
+        }
+        Ok((style, expression))
+    }
+
     /// Parses a complete TaQL statement.
     pub fn parse_statement(&mut self) -> Result<Statement, TaqlError> {
         // Optional leading `USING STYLE GLISH|PYTHON`.

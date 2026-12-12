@@ -115,6 +115,7 @@ pub struct Msv2Observation {
     /// Whether MAIN's first row has `SIGMA_SPECTRUM` content: CASA's
     /// iterator asks once per MeasurementSet.
     spectral_sigmas: bool,
+    spectrum_probe: SpectrumProbe,
     /// Every `FEED` row's receptors.
     feeds: catalogue::Feeds,
     /// Each data group's visibility column and its tile shape, read when
@@ -159,7 +160,9 @@ impl Msv2Observation {
         path: impl AsRef<Path>,
         options: &OpenOptions,
     ) -> Result<Self, ObservationError> {
-        Self::open_granted(path, options, &mut |_| Ok(()))
+        let described = held::opening_bytes(path.as_ref());
+        let ms = MeasurementSet::open_retained_read(path).map_err(storage)?;
+        Self::open_described_on(ms, options, described, false, None)
     }
 
     /// [`Self::open_with`], asking `grant` for the bytes the opening will
@@ -174,10 +177,12 @@ impl Msv2Observation {
     /// memory admits each increase. An error from `grant` refuses the
     /// opening with nothing more allocated.
     /// The spectral-weight probe inspects shapes without loading array values
-    /// when the storage manager exposes shape metadata. Indexed forwarded and
-    /// computed TaQL arrays retain a value probe. Admission for that probe and
-    /// for some projected and legacy metadata is tracked in
-    /// [#1041](https://github.com/bglenden/casa-rs/issues/1041).
+    /// for stored arrays, forwarding chains with stored row maps and TaQL
+    /// expressions whose shapes follow from their operands. Direct flag
+    /// counts and masked flattening admit one selected Boolean cell and its
+    /// reader workspace at a time. When a probe has no known staging
+    /// bound, this entry point refuses it before reading the whole column
+    /// or table. Ordinary [`Self::open_with`] retains the value fallback.
     ///
     /// # Errors
     ///
@@ -191,7 +196,7 @@ impl Msv2Observation {
         let described = held::opening_bytes(path.as_ref());
         grant(described)?;
         let ms = MeasurementSet::open_retained_read(path).map_err(storage)?;
-        Self::open_described_on(ms, options, described, false, grant)
+        Self::open_described_on(ms, options, described, false, Some(grant))
     }
 
     /// The entities `ms`'s subtables state, read as opening reads them:
@@ -244,7 +249,7 @@ impl Msv2Observation {
     ) -> Result<Self, ObservationError> {
         let described = ms.path().map_or(0, held::opening_bytes);
         grant(described)?;
-        Self::open_described_on(ms, options, described, false, grant)
+        Self::open_described_on(ms, options, described, false, Some(grant))
     }
 
     /// Open from table descriptions whose bytes the caller already admitted.
@@ -254,12 +259,32 @@ impl Msv2Observation {
         options: &OpenOptions,
         described: usize,
         prefetch_catalogue: bool,
-        grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
+        mut grant: Option<&mut dyn FnMut(usize) -> Result<(), ObservationError>>,
     ) -> Result<Self, ObservationError> {
-        let mut observation =
-            Self::from_measurement_set(ms, options, prefetch_catalogue, &mut |total| {
-                grant(described.saturating_add(total))
-            })?;
+        // Boolean reduction scratch dies before the next query or index
+        // growth. Reuse the previous peak and never shrink an accepted grant.
+        let spectrum_probe = if grant.is_some() {
+            SpectrumProbe::Bounded
+        } else {
+            SpectrumProbe::AllowMaterialization
+        };
+        let mut peak = described;
+        let mut observation = Self::from_measurement_set(
+            ms,
+            options,
+            prefetch_catalogue,
+            spectrum_probe,
+            &mut |total| {
+                let wanted = described.saturating_add(total);
+                if wanted > peak
+                    && let Some(admit) = grant.as_mut()
+                {
+                    admit(wanted)?;
+                    peak = wanted;
+                }
+                Ok(())
+            },
+        )?;
         observation.tables_bytes += described;
         Ok(observation)
     }
@@ -268,6 +293,7 @@ impl Msv2Observation {
         ms: MeasurementSet,
         options: &OpenOptions,
         prefetch_catalogue: bool,
+        spectrum_probe: SpectrumProbe,
         grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
     ) -> Result<Self, ObservationError> {
         // The rows the catalogue's readers load stay loaded while the
@@ -296,7 +322,10 @@ impl Msv2Observation {
         grant(read)?;
         let setups = catalogue::spectral_setups(&ms, options.visibility_frequency_frame)?;
         let modes = catalogue::read_state_modes(&ms)?;
-        let spectral_sigmas = has_content(main, "SIGMA_SPECTRUM", 0)?;
+        let spectral_sigmas =
+            has_content(main, "SIGMA_SPECTRUM", 0, spectrum_probe, &mut |scratch| {
+                grant(read.saturating_add(scratch))
+            })?;
         let mut indexed = 0;
         let index = Index::build(
             main,
@@ -329,7 +358,8 @@ impl Msv2Observation {
             })
             .collect();
         let tile_read_bounds = metadata::TileReadBounds::new(main);
-        grant(read + indexed + entries_bytes + tile_read_bounds.held_bytes())?;
+        let opening = read + indexed + entries_bytes + tile_read_bounds.held_bytes();
+        grant(opening)?;
         let mut partitions = Vec::new();
         let mut entries = Vec::new();
         let Index {
@@ -348,7 +378,13 @@ impl Msv2Observation {
                     grids.as_slice(),
                     options.weight_spectrum_unsplit,
                 );
-                spectral_weights = has_content(main, "WEIGHT_SPECTRUM", row)?;
+                spectral_weights = has_content(
+                    main,
+                    "WEIGHT_SPECTRUM",
+                    row,
+                    spectrum_probe,
+                    &mut |scratch| grant(opening.saturating_add(scratch)),
+                )?;
                 remaining_in_weight_group = siblings;
             } else {
                 remaining_in_weight_group -= 1;
@@ -447,6 +483,7 @@ impl Msv2Observation {
             state_modes: modes,
             main_states,
             spectral_sigmas,
+            spectrum_probe,
             feeds,
             tile_shapes,
             tile_read_bounds,
@@ -909,6 +946,8 @@ impl Msv2Observation {
                     self.measurement_set().main_table(),
                     "SIGMA_SPECTRUM",
                     partition.grid.first_time_row(),
+                    self.spectrum_probe,
+                    &mut |_| Ok(()),
                 )?
             } else {
                 self.spectral_sigmas
@@ -1333,6 +1372,12 @@ fn weight_probe_row(
     (first.1, siblings)
 }
 
+#[derive(Clone, Copy)]
+enum SpectrumProbe {
+    Bounded,
+    AllowMaterialization,
+}
+
 /// Whether MAIN's `column` holds content at `row`, as casacore's
 /// `TableColumn::hasContent` tells, by which CASA's `VisibilityIteratorImpl2`
 /// picks `WEIGHT_SPECTRUM` and `SIGMA_SPECTRUM` over `WEIGHT` and `SIGMA`
@@ -1345,6 +1390,8 @@ fn has_content(
     main: &casa_tables::Table,
     column: &str,
     row: usize,
+    probe: SpectrumProbe,
+    grant: &mut dyn FnMut(usize) -> Result<(), ObservationError>,
 ) -> Result<bool, ObservationError> {
     if row >= main.row_count()
         || !main
@@ -1358,9 +1405,24 @@ fn has_content(
     };
     match cells.array_cell_has_content_uncached(row) {
         Ok(has_content) => Ok(has_content),
-        // Computed arrays and forwarding layouts without bounded shape
-        // metadata retain the existing value check.
+        // A selected value read may materialize every row and every
+        // unrelated column. Only unrestricted opens can use that fallback.
         Err(casa_tables::TableError::ArrayShapeUnavailable { .. }) => {
+            match cells.probe_taql_array_content(row, grant) {
+                Ok(Some(content)) => return Ok(content),
+                Ok(None) if matches!(probe, SpectrumProbe::Bounded) => {
+                    return Err(ObservationError::InvalidRequest {
+                        reason: format!(
+                            "cannot bound the memory needed to inspect {column} at MAIN row {row} during a budgeted MSv2 open (#1041)"
+                        ),
+                    });
+                }
+                Ok(None) => {}
+                Err(casa_tables::ArrayProbeError::Refused(error)) => return Err(error),
+                // As for a failed header read, leave the error for the
+                // spectral read. A larger retry cannot repair storage.
+                Err(casa_tables::ArrayProbeError::Read(_)) => return Ok(true),
+            }
             let Ok(values) = cells.array_cells_owned_uncached(&[row]) else {
                 return Ok(true);
             };

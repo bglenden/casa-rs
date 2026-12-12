@@ -2,10 +2,6 @@
 
 use super::*;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 pub(super) fn apply_row_all_channels(
     row: &ApplyRowPlan,
     inputs: ExecutionRowInputs<'_>,
@@ -115,8 +111,6 @@ pub(super) fn apply_row_all_channels(
         .expect("planner guarantees selected MS spectral windows");
     let data_channels =
         channel_grid.unwrap_or_else(|| DataChannelGrid::all(&data_spw.channel_frequencies_hz));
-    let mut geometry_cache = geometry_cache;
-    let mut fast_gain_pairs: Vec<FastGainPair> = Vec::new();
 
     if any_calwt {
         let Some(weight_values) = weight.as_ref() else {
@@ -151,7 +145,7 @@ pub(super) fn apply_row_all_channels(
         ApplyRowComputeProfile::add_elapsed(&mut profile.setup_ns, setup_started_at);
     }
 
-    let mut output = ApplyBuffer {
+    let output = ApplyBuffer {
         data_desc_id: row.data_desc_id,
         correlation_types,
         data_channels,
@@ -160,75 +154,199 @@ pub(super) fn apply_row_all_channels(
         propagate_flags,
         newly_flagged_samples: &mut newly_flagged_samples,
     };
-    let mut pending_count = None;
-    let mut parang_registration = 0;
-    for &step in &chain.steps {
-        if let Some((term, flags_in)) = pending_count.take() {
-            // The fast gain kernel may defer this term's effect. Finish it
-            // before measuring the flags that the next term receives.
-            flush_fast_gain_pairs(
-                &mut fast_gain_pairs,
-                &mut output,
-                compute_profile.as_deref_mut(),
-            )?;
-            activity.as_deref_mut().expect("tracked term").count_term(
-                term,
-                data.len(),
-                flags_in,
-                initial_flags + *output.newly_flagged_samples,
+
+    RowCalibration {
+        row,
+        plan,
+        chain,
+        data_spw,
+        output,
+        geometry_cache,
+        compute_profile: compute_profile.as_deref_mut(),
+        fast_gain_pairs: Vec::new(),
+        weight_spectrum: &mut weight_spectrum,
+        implicit_weight_spectrum: &mut implicit_weight_spectrum,
+        forward_model,
+        has_weight_spectrum,
+        trial,
+    }
+    .run(activity, initial_flags, skip_unavailable_terms)?;
+    if any_calwt {
+        let weight_finalize_started_at = compute_profile.as_ref().map(|_| Instant::now());
+        let weight_values = weight
+            .as_mut()
+            .expect("validated WEIGHT availability when calwt is enabled");
+        if let Some(weight_spectrum_values) = weight_spectrum.as_ref() {
+            for corr_index in 0..weight_values.shape()[0] {
+                let samples = (0..weight_spectrum_values.shape()[1])
+                    .map(|chan_index| weight_spectrum_values[[corr_index, chan_index]])
+                    .collect::<Vec<_>>();
+                weight_values[[corr_index]] = weights::lower_median(samples);
+            }
+        } else if let Some(implicit_weight_spectrum) = implicit_weight_spectrum.as_ref() {
+            for corr_index in 0..weight_values.shape()[0] {
+                let samples = (0..implicit_weight_spectrum.shape()[1])
+                    .map(|chan_index| implicit_weight_spectrum[[corr_index, chan_index]])
+                    .collect::<Vec<_>>();
+                weight_values[[corr_index]] *= weights::lower_median(samples);
+            }
+        }
+        if let Some(profile) = compute_profile {
+            ApplyRowComputeProfile::add_elapsed(
+                &mut profile.weight_finalize_ns,
+                weight_finalize_started_at,
             );
         }
-        let ApplyStep::Table(table_index) = step else {
+    }
+
+    if trial && plan.apply_mode.writes_corrected_data() {
+        corrected.assign(data);
+    }
+    let flags_changed = newly_flagged_samples > 0;
+    let row_became_fully_flagged = flags_changed && flags.iter().all(|flag| *flag);
+    Ok(ExecutionRowResult {
+        corrected_data: ArrayValue::Complex32(corrected),
+        updated_flags: (plan.apply_mode.writes_flags() && flags_changed)
+            .then_some(ArrayValue::Bool(flags)),
+        updated_weight: any_calwt.then(|| ArrayValue::Float32(weight.expect("calwt weight"))),
+        updated_weight_spectrum: weight_spectrum.map(ArrayValue::Float32),
+        newly_flagged_samples,
+        row_became_fully_flagged,
+    })
+}
+
+/// Mutable row state shared by all calibration terms in execution order.
+struct RowCalibration<'a, 'b> {
+    row: &'a ApplyRowPlan,
+    plan: &'a ApplyPlan,
+    chain: &'a ApplyChain,
+    data_spw: &'a crate::plan::SpectralWindowPlan,
+    output: ApplyBuffer<'b>,
+    geometry_cache: Option<&'a mut RowGeometryCache>,
+    compute_profile: Option<&'a mut ApplyRowComputeProfile>,
+    fast_gain_pairs: Vec<FastGainPair>,
+    weight_spectrum: &'a mut Option<ArrayD<f32>>,
+    implicit_weight_spectrum: &'a mut Option<ArrayD<f32>>,
+    forward_model: bool,
+    has_weight_spectrum: bool,
+    trial: bool,
+}
+
+struct AntennaGains<'a> {
+    grids: [Arc<CalibrationGrid>; 2],
+    sampling: CalibrationSamplingContext<'a>,
+    raw_jones: Option<[(*const CalibrationGrid, bool); 2]>,
+    bandpass_weights: Option<Vec<f32>>,
+    first_receptor_only: bool,
+    is_bandpass: bool,
+    is_tsys: bool,
+    ordered_tsys: bool,
+    calibrate_weights: bool,
+}
+
+impl RowCalibration<'_, '_> {
+    fn flush(&mut self) -> Result<(), ApplyExecutionError> {
+        flush_fast_gain_pairs(
+            &mut self.fast_gain_pairs,
+            &mut self.output,
+            self.compute_profile.as_deref_mut(),
+        )
+    }
+
+    fn run(
+        &mut self,
+        mut activity: Option<&mut ToolApplyActivity>,
+        initial_flags: usize,
+        skip_unavailable_terms: bool,
+    ) -> Result<(), ApplyExecutionError> {
+        let row = self.row;
+        let plan = self.plan;
+        let chain = self.chain;
+        let mut pending_count = None;
+        let mut parang_registration = 0;
+        for &step in &chain.steps {
+            if let Some((term, flags_in)) = pending_count.take() {
+                // The fast gain kernel may defer this term's effect. Finish it
+                // before measuring the flags that the next term receives.
+                self.flush()?;
+                activity.as_deref_mut().expect("tracked term").count_term(
+                    term,
+                    self.output.corrected.len(),
+                    flags_in,
+                    initial_flags + *self.output.newly_flagged_samples,
+                );
+            }
+            let ApplyStep::Table(table_index) = step else {
+                if let Some(activity) = activity.as_deref_mut() {
+                    pending_count = Some((
+                        activity.parallactic_term(parang_registration),
+                        initial_flags + *self.output.newly_flagged_samples,
+                    ));
+                    parang_registration += 1;
+                }
+                self.flush()?;
+                apply_parallactic_step(
+                    row,
+                    chain.parang.as_ref().expect("planned parallactic angle"),
+                    &mut self.output,
+                    self.forward_model,
+                    self.compute_profile.as_deref_mut(),
+                )?;
+                continue;
+            };
+            let table_plan = &plan.calibration_tables[table_index];
+
+            let legacy_scan = chain
+                .legacy_scans
+                .get(&(table_index, row.row_index))
+                .copied();
+            let scan = legacy_scan.unwrap_or(row.scan_number);
+            if !table_plan.applies_to_scan(row, scan)
+                || ((self.forward_model || skip_unavailable_terms)
+                    && !availability::table_available(row, table_plan))
+            {
+                continue;
+            }
             if let Some(activity) = activity.as_deref_mut() {
                 pending_count = Some((
-                    activity.parallactic_term(parang_registration),
-                    initial_flags + *output.newly_flagged_samples,
+                    activity.table_term(table_index),
+                    initial_flags + *self.output.newly_flagged_samples,
                 ));
-                parang_registration += 1;
             }
-            flush_fast_gain_pairs(
-                &mut fast_gain_pairs,
-                &mut output,
-                compute_profile.as_deref_mut(),
-            )?;
-            apply_parallactic_step(
-                row,
-                chain.parang.as_ref().expect("planned parallactic angle"),
-                &mut output,
-                forward_model,
-                compute_profile.as_deref_mut(),
-            )?;
-            continue;
-        };
+
+            self.apply_table(table_index, scan)?;
+        }
+        self.flush()?;
+        if let Some((term, flags_in)) = pending_count {
+            activity.expect("tracked term").count_term(
+                term,
+                self.output.corrected.len(),
+                flags_in,
+                initial_flags + *self.output.newly_flagged_samples,
+            );
+        }
+
+        Ok(())
+    }
+
+    fn apply_table(&mut self, table_index: usize, scan: i32) -> Result<(), ApplyExecutionError> {
+        let row = self.row;
+        let plan = self.plan;
+        let chain = self.chain;
         let table_plan = &plan.calibration_tables[table_index];
         let loaded_table = &chain.tables[table_index];
-        let legacy_scan = chain
-            .legacy_scans
-            .get(&(table_index, row.row_index))
-            .copied();
-        let scan = legacy_scan.unwrap_or(row.scan_number);
-        if !table_plan.applies_to_scan(row, scan)
-            || ((forward_model || skip_unavailable_terms)
-                && !availability::table_available(row, table_plan))
-        {
-            continue;
-        }
-        if let Some(activity) = activity.as_deref_mut() {
-            pending_count = Some((
-                activity.table_term(table_index),
-                initial_flags + *output.newly_flagged_samples,
-            ));
-        }
-        let calibrate_weights = !trial
+        let data_spw = self.data_spw;
+        let data_channels = self.output.data_channels;
+        let calibrate_weights = !self.trial
             && plan.apply_mode.writes_corrected_data()
             && table_plan.calwt
             && loaded_table.supports_calwt
             // TfOpac requests sigma reset and writeback with unity scaling.
             && table_plan.summary.table_subtype != "TfOpac";
-        if let Some(profile) = compute_profile.as_deref_mut() {
+        if let Some(profile) = self.compute_profile.as_deref_mut() {
             profile.table_applications += 1;
         }
-        let lookup_started_at = compute_profile.as_ref().map(|_| Instant::now());
+        let lookup_started_at = self.compute_profile.as_ref().map(|_| Instant::now());
         let cal_spw_id = table_plan
             .spw_mapping
             .iter()
@@ -266,7 +384,6 @@ pub(super) fn apply_row_all_channels(
         let field_id = if is_spline { row.field_id } else { field_id };
         let is_tsys = subtype == "B TSYS";
         let is_sky = crate::sd_solver::is_sky_subtype(subtype);
-        let is_switched_power = subtype == "G EVLASWPOW";
         let position_angle = subtype == "PosAng Jones";
         let channelized_polarization = polarization::JonesMatrix::is_channelized(subtype)
             || matches!(subtype, "Xf Jones" | "Xfparang Jones" | "GlinXphf Jones")
@@ -316,131 +433,178 @@ pub(super) fn apply_row_all_channels(
             }
         };
         if subtype == "X Mueller" {
-            flush_fast_gain_pairs(
-                &mut fast_gain_pairs,
-                &mut output,
-                compute_profile.as_deref_mut(),
-            )?;
-            let solution = lookup(0, geometry_cache.as_deref_mut())?;
+            self.flush()?;
+            let solution = lookup(0, self.geometry_cache.as_deref_mut())?;
             polarization::apply_x_mueller(
                 solution.as_ref().map(|solution| solution.grid.as_ref()),
                 &loaded_table.path,
-                forward_model,
-                &mut output,
+                self.forward_model,
+                &mut self.output,
             )?;
-            continue;
+            return Ok(());
         }
         if loaded_table.baseline {
-            flush_fast_gain_pairs(
-                &mut fast_gain_pairs,
-                &mut output,
-                compute_profile.as_deref_mut(),
-            )?;
+            self.flush()?;
             let antenna1 = fields::mapped_antenna(loaded_table, row.antenna1);
             let antenna2 = fields::mapped_antenna(loaded_table, row.antenna2);
             let solution = match baseline::index(antenna1, antenna2) {
-                Some(index) => lookup(index, geometry_cache.as_deref_mut())?,
+                Some(index) => lookup(index, self.geometry_cache.as_deref_mut())?,
                 None => None,
             };
-            if let Some(profile) = compute_profile.as_deref_mut() {
+            if let Some(profile) = self.compute_profile.as_deref_mut() {
                 ApplyRowComputeProfile::add_elapsed(
                     &mut profile.table_lookup_ns,
                     lookup_started_at,
                 );
             }
-            if subtype == "A Mueller" && cal_spw.num_chan > 1 {
-                if !forward_model && (trial || !plan.apply_mode.writes_corrected_data()) {
-                    return Err(ApplyExecutionError::UnsupportedCalibrationTable {
-                        path: loaded_table.path.display().to_string(),
-                        reason: "trial apply is unavailable for additive polynomial tables".into(),
-                    });
-                }
-                additive_polynomial::apply(
-                    solution.as_ref().map(|solution| solution.grid.as_ref()),
-                    cal_spw,
-                    &loaded_table.path,
-                    antenna1 > antenna2,
-                    forward_model,
-                    chain.legacy_corruption,
-                    &mut output,
-                )?;
-                continue;
-            }
-            let grid = baseline::prepare(
+
+            return self.apply_baseline(
+                table_index,
                 solution,
-                &cal_spw.channel_frequencies_hz,
-                data_spw,
-                geometry_cache.as_deref_mut(),
-                loaded_table,
-            )?;
-            if subtype == additive::SUBTYPE {
-                let add = chain.additive.as_ref().map_or(forward_model, |state| {
-                    state.direction(
-                        (table_index, row.data_spw_id),
-                        additive::Context::new(loaded_table, row, field_id, cal_spw_id),
-                        loaded_table,
-                        forward_model,
-                        geometry_cache
-                            .as_mut()
-                            .map(|cache| &mut cache.additive_matrices),
-                    )
-                });
-                additive::apply(
-                    grid.as_deref(),
-                    &loaded_table.path,
-                    antenna1 > antenna2,
-                    add,
-                    forward_model && chain.legacy_corruption,
-                    &mut output,
-                )?;
-            } else if subtype == baseline::NOISE_SUBTYPE {
-                baseline::apply_noise(
-                    grid.as_deref(),
-                    &loaded_table.path,
-                    antenna1 > antenna2,
-                    forward_model,
-                    &mut output,
-                )?;
-            } else {
-                baseline::apply(
-                    grid.as_deref(),
-                    &loaded_table.path,
-                    antenna1 > antenna2,
-                    forward_model,
-                    &mut output,
-                )?;
-            }
-            continue;
+                cal_spw,
+                field_id,
+                antenna1 > antenna2,
+            );
         }
-        let ant1 = lookup(row.antenna1, geometry_cache.as_deref_mut())?;
+        let ant1 = lookup(row.antenna1, self.geometry_cache.as_deref_mut())?;
         let ant2 = if is_sky {
             ant1.clone()
         } else {
-            lookup(row.antenna2, geometry_cache.as_deref_mut())?
+            lookup(row.antenna2, self.geometry_cache.as_deref_mut())?
         };
-        if let Some(profile) = compute_profile.as_deref_mut() {
+        if let Some(profile) = self.compute_profile.as_deref_mut() {
             ApplyRowComputeProfile::add_elapsed(&mut profile.table_lookup_ns, lookup_started_at);
         }
 
         let (Some(ant1), Some(ant2)) = (ant1, ant2) else {
-            if propagate_flags {
-                flush_fast_gain_pairs(
-                    &mut fast_gain_pairs,
-                    &mut output,
-                    compute_profile.as_deref_mut(),
-                )?;
-                for corr_index in 0..data.shape()[0] {
-                    for chan_index in 0..data.shape()[1] {
-                        if !output.flags[[corr_index, chan_index]] {
-                            output.flags[[corr_index, chan_index]] = true;
-                            *output.newly_flagged_samples += 1;
-                        }
+            if self.output.propagate_flags {
+                self.flush()?;
+                for flag in self.output.flags.iter_mut() {
+                    if !*flag {
+                        *flag = true;
+                        *self.output.newly_flagged_samples += 1;
                     }
                 }
             }
-            continue;
+            return Ok(());
         };
 
+        self.apply_antennas(
+            table_index,
+            cal_spw,
+            [ant1, ant2],
+            calibrate_weights,
+            bounded_frequency_cache,
+            channelized_polarization,
+        )
+    }
+
+    fn apply_baseline(
+        &mut self,
+        table_index: usize,
+        solution: Option<fields::GridAtTime>,
+        cal_spw: &crate::plan::SpectralWindowPlan,
+        field_id: i32,
+        reversed: bool,
+    ) -> Result<(), ApplyExecutionError> {
+        let row = self.row;
+        let plan = self.plan;
+        let chain = self.chain;
+        let loaded_table = &chain.tables[table_index];
+        let data_spw = self.data_spw;
+        let subtype = plan.calibration_tables[table_index]
+            .summary
+            .table_subtype
+            .as_str();
+        let cal_spw_id = cal_spw.spw_id;
+        if subtype == "A Mueller" && cal_spw.num_chan > 1 {
+            if !self.forward_model && (self.trial || !plan.apply_mode.writes_corrected_data()) {
+                return Err(ApplyExecutionError::UnsupportedCalibrationTable {
+                    path: loaded_table.path.display().to_string(),
+                    reason: "trial apply is unavailable for additive polynomial tables".into(),
+                });
+            }
+            additive_polynomial::apply(
+                solution.as_ref().map(|solution| solution.grid.as_ref()),
+                cal_spw,
+                &loaded_table.path,
+                reversed,
+                self.forward_model,
+                chain.legacy_corruption,
+                &mut self.output,
+            )?;
+            return Ok(());
+        }
+        let grid = baseline::prepare(
+            solution,
+            &cal_spw.channel_frequencies_hz,
+            data_spw,
+            self.geometry_cache.as_deref_mut(),
+            loaded_table,
+        )?;
+        if subtype == additive::SUBTYPE {
+            let add = chain.additive.as_ref().map_or(self.forward_model, |state| {
+                state.direction(
+                    (table_index, row.data_spw_id),
+                    additive::Context::new(loaded_table, row, field_id, cal_spw_id),
+                    loaded_table,
+                    self.forward_model,
+                    self.geometry_cache
+                        .as_mut()
+                        .map(|cache| &mut cache.additive_matrices),
+                )
+            });
+            additive::apply(
+                grid.as_deref(),
+                &loaded_table.path,
+                reversed,
+                add,
+                self.forward_model && chain.legacy_corruption,
+                &mut self.output,
+            )?;
+        } else if subtype == baseline::NOISE_SUBTYPE {
+            baseline::apply_noise(
+                grid.as_deref(),
+                &loaded_table.path,
+                reversed,
+                self.forward_model,
+                &mut self.output,
+            )?;
+        } else {
+            baseline::apply(
+                grid.as_deref(),
+                &loaded_table.path,
+                reversed,
+                self.forward_model,
+                &mut self.output,
+            )?;
+        }
+
+        Ok(())
+    }
+
+    fn apply_antennas(
+        &mut self,
+        table_index: usize,
+        cal_spw: &crate::plan::SpectralWindowPlan,
+        [ant1, ant2]: [fields::GridAtTime; 2],
+        calibrate_weights: bool,
+        bounded_frequency_cache: bool,
+        channelized_polarization: bool,
+    ) -> Result<(), ApplyExecutionError> {
+        let row = self.row;
+        let chain = self.chain;
+        let table_plan = &self.plan.calibration_tables[table_index];
+        let loaded_table = &chain.tables[table_index];
+        let data_spw = self.data_spw;
+        let data_channels = self.output.data_channels;
+        let correlation_types = self.output.correlation_types;
+        let cal_spw_id = cal_spw.spw_id;
+        let subtype = table_plan.summary.table_subtype.as_str();
+        let is_tsys = subtype == "B TSYS";
+        let is_sky = crate::sd_solver::is_sky_subtype(subtype);
+        let is_switched_power = subtype == "G EVLASWPOW";
+        let position_angle = subtype == "PosAng Jones";
         // CASA samples BPOLY on its CAL_DESC window and then interpolates
         // the resulting B grid onto the data window.
         let is_bandpass = is_tsys || matches!(subtype, "B Jones" | "BPOLY");
@@ -460,7 +624,7 @@ pub(super) fn apply_row_all_channels(
         );
         let ordered_tsys = is_tsys && chain.single_dish_solve;
         let ordered_gains = ordered_tsys
-            || (!forward_model
+            || (!self.forward_model
                 && table_plan.spec.callibrary.is_some()
                 && matches!(subtype, "B Jones" | "G Jones" | "T Jones"));
         let raw_jones = ordered_gains.then_some([
@@ -470,7 +634,7 @@ pub(super) fn apply_row_all_channels(
         let (ant1, ant2) = (ant1.grid, ant2.grid);
         let bandpass_weights = if is_bandpass && !is_tsys && calibrate_weights {
             let mut scratch = bandpass::PowerCache::default();
-            geometry_cache
+            self.geometry_cache
                 .as_deref_mut()
                 .map_or(&mut scratch, |cache| &mut cache.bandpass_power)
                 .factors(
@@ -487,7 +651,7 @@ pub(super) fn apply_row_all_channels(
                 ant1,
                 &cal_spw.channel_frequencies_hz,
                 data_spw,
-                geometry_cache.as_deref_mut(),
+                self.geometry_cache.as_deref_mut(),
                 loaded_table,
                 ant1_transient,
                 ordered_gains,
@@ -496,7 +660,7 @@ pub(super) fn apply_row_all_channels(
                 ant2,
                 &cal_spw.channel_frequencies_hz,
                 data_spw,
-                geometry_cache.as_deref_mut(),
+                self.geometry_cache.as_deref_mut(),
                 loaded_table,
                 ant2_transient,
                 ordered_gains,
@@ -505,7 +669,7 @@ pub(super) fn apply_row_all_channels(
         } else {
             (ant1, ant2)
         };
-        let bandpass_weights = if is_tsys && calibrate_weights && !has_weight_spectrum {
+        let bandpass_weights = if is_tsys && calibrate_weights && !self.has_weight_spectrum {
             bandpass::temperature_weight_factors(
                 &ant1,
                 &ant2,
@@ -537,71 +701,98 @@ pub(super) fn apply_row_all_channels(
         };
 
         if is_sky {
-            flush_fast_gain_pairs(
-                &mut fast_gain_pairs,
-                &mut output,
-                compute_profile.as_deref_mut(),
+            self.flush()?;
+            sky::apply_grid(
+                &ant1,
+                &loaded_table.path,
+                &mut self.output,
+                self.forward_model,
             )?;
-            sky::apply_grid(&ant1, &loaded_table.path, &mut output, forward_model)?;
             if calibrate_weights && let Some(exposures) = &loaded_table.sky_exposures {
                 let factor = exposures.weight_factor(row, cal_spw_id, loaded_table.interp);
-                if let Some(spectrum) = &mut weight_spectrum {
+                if let Some(spectrum) = self.weight_spectrum.as_mut() {
                     *spectrum *= factor;
                 }
-                if let Some(spectrum) = &mut implicit_weight_spectrum {
+                if let Some(spectrum) = self.implicit_weight_spectrum.as_mut() {
                     *spectrum *= factor;
                 }
             }
-            continue;
+            return Ok(());
         }
         if let Some(matrix) = polarization::JonesMatrix::from_subtype(subtype) {
-            flush_fast_gain_pairs(
-                &mut fast_gain_pairs,
-                &mut output,
-                compute_profile.as_deref_mut(),
-            )?;
+            self.flush()?;
             matrix.apply(
                 row,
                 [&ant1, &ant2],
                 &sampling_context,
-                &mut output,
-                forward_model,
+                &mut self.output,
+                self.forward_model,
             )?;
-            continue;
+            return Ok(());
         }
         if position_angle {
-            flush_fast_gain_pairs(
-                &mut fast_gain_pairs,
-                &mut output,
-                compute_profile.as_deref_mut(),
-            )?;
+            self.flush()?;
             polarization::apply_position_angle(
                 row,
                 [&ant1, &ant2],
                 &sampling_context,
-                &mut output,
-                forward_model,
+                &mut self.output,
+                self.forward_model,
             )?;
-            continue;
+            return Ok(());
         }
         if let Some(ionosphere) = &loaded_table.ionosphere {
-            flush_fast_gain_pairs(
-                &mut fast_gain_pairs,
-                &mut output,
-                compute_profile.as_deref_mut(),
-            )?;
+            self.flush()?;
             ionosphere.apply(
                 row,
                 [&ant1, &ant2],
                 &sampling_context,
-                &mut output,
-                forward_model,
+                &mut self.output,
+                self.forward_model,
             )?;
-            continue;
+            return Ok(());
         }
 
-        let materialize_started_at = compute_profile.as_ref().map(|_| Instant::now());
-        if !forward_model
+        self.apply_gains(
+            table_index,
+            AntennaGains {
+                grids: [ant1, ant2],
+                sampling: sampling_context,
+                raw_jones,
+                bandpass_weights,
+                first_receptor_only,
+                is_bandpass,
+                is_tsys,
+                ordered_tsys,
+                calibrate_weights,
+            },
+        )
+    }
+
+    fn apply_gains(
+        &mut self,
+        table_index: usize,
+        gains: AntennaGains<'_>,
+    ) -> Result<(), ApplyExecutionError> {
+        let row = self.row;
+        let table_plan = &self.plan.calibration_tables[table_index];
+        let loaded_table = &self.chain.tables[table_index];
+        let data_spw = self.data_spw;
+        let correlation_types = self.output.correlation_types;
+        let AntennaGains {
+            grids: [ant1, ant2],
+            sampling,
+            raw_jones,
+            bandpass_weights,
+            first_receptor_only,
+            is_bandpass,
+            is_tsys,
+            ordered_tsys,
+            calibrate_weights,
+        } = gains;
+        let ordered_gains = raw_jones.is_some();
+        let materialize_started_at = self.compute_profile.as_ref().map(|_| Instant::now());
+        if !self.forward_model
             && !ordered_gains
             && !calibrate_weights
             && !first_receptor_only
@@ -614,18 +805,18 @@ pub(super) fn apply_row_all_channels(
                 row.antenna2,
                 row.time_seconds,
                 loaded_table,
-                reborrow_geometry_cache(&mut geometry_cache),
+                reborrow_geometry_cache(&mut self.geometry_cache),
             )?
         {
-            if let Some(profile) = compute_profile.as_deref_mut() {
+            if let Some(profile) = self.compute_profile.as_deref_mut() {
                 ApplyRowComputeProfile::add_elapsed(
                     &mut profile.row_dependent_grid_ns,
                     materialize_started_at,
                 );
                 profile.row_dependent_fast_pairs += 1;
             }
-            fast_gain_pairs.push(pair);
-            continue;
+            self.fast_gain_pairs.push(pair);
+            return Ok(());
         }
         let ant1 = materialize_row_dependent_grid(
             ant1,
@@ -634,7 +825,7 @@ pub(super) fn apply_row_all_channels(
             row.time_seconds,
             data_spw,
             loaded_table,
-            geometry_cache.as_deref_mut(),
+            self.geometry_cache.as_deref_mut(),
         )?;
         let ant2 = materialize_row_dependent_grid(
             ant2,
@@ -643,9 +834,9 @@ pub(super) fn apply_row_all_channels(
             row.time_seconds,
             data_spw,
             loaded_table,
-            geometry_cache.as_deref_mut(),
+            self.geometry_cache.as_deref_mut(),
         )?;
-        if let Some(profile) = compute_profile.as_deref_mut() {
+        if let Some(profile) = self.compute_profile.as_deref_mut() {
             ApplyRowComputeProfile::add_elapsed(
                 &mut profile.row_dependent_grid_ns,
                 materialize_started_at,
@@ -657,13 +848,10 @@ pub(super) fn apply_row_all_channels(
             && matches!(ant1.as_ref(), CalibrationGrid::Complex(_))
             && matches!(ant2.as_ref(), CalibrationGrid::Complex(_))
         {
-            flush_fast_gain_pairs(
-                &mut fast_gain_pairs,
-                &mut output,
-                compute_profile.as_deref_mut(),
-            )?;
+            self.flush()?;
             let mut scratch = ordered_gain::Cache::default();
-            let cache = geometry_cache
+            let cache = self
+                .geometry_cache
                 .as_deref_mut()
                 .map_or(&mut scratch, |cache| &mut cache.ordered_gains);
             let form = |reconstruct| match (ordered_tsys, reconstruct) {
@@ -691,16 +879,19 @@ pub(super) fn apply_row_all_channels(
                     calibrate_weights,
                     bandpass_weights: bandpass_weights.as_deref(),
                     first_receptor_only,
-                    zero_flagged_weights: ordered_tsys && has_weight_spectrum,
+                    zero_flagged_weights: ordered_tsys && self.has_weight_spectrum,
                 },
-                &mut output,
-                [weight_spectrum.as_mut(), implicit_weight_spectrum.as_mut()],
+                &mut self.output,
+                [
+                    self.weight_spectrum.as_mut(),
+                    self.implicit_weight_spectrum.as_mut(),
+                ],
             )? {
-                continue;
+                return Ok(());
             }
         }
 
-        if !forward_model
+        if !self.forward_model
             && !first_receptor_only
             && let (CalibrationGrid::Complex(first), CalibrationGrid::Complex(second)) =
                 (ant1.as_ref(), ant2.as_ref())
@@ -715,23 +906,40 @@ pub(super) fn apply_row_all_channels(
                         correlation_types,
                         row.data_desc_id,
                         table_plan.summary.table_subtype == "EPowerCurve",
-                        weight_spectrum.as_mut(),
-                        implicit_weight_spectrum.as_mut(),
+                        self.weight_spectrum.as_mut(),
+                        self.implicit_weight_spectrum.as_mut(),
                     )?;
                 }
-                fast_gain_pairs.push(FastGainPair::Complex(ant1, ant2));
-                continue;
+                self.fast_gain_pairs.push(FastGainPair::Complex(ant1, ant2));
+                return Ok(());
             }
         }
 
-        flush_fast_gain_pairs(
-            &mut fast_gain_pairs,
-            &mut output,
-            compute_profile.as_deref_mut(),
-        )?;
+        self.flush()?;
 
-        let generic_apply_started_at = compute_profile.as_ref().map(|_| Instant::now());
-        for corr_index in 0..data.shape()[0] {
+        self.sample_gains(
+            [&ant1, &ant2],
+            &sampling,
+            first_receptor_only,
+            calibrate_weights,
+            is_tsys,
+            bandpass_weights.as_deref(),
+        )
+    }
+
+    fn sample_gains(
+        &mut self,
+        [ant1, ant2]: [&CalibrationGrid; 2],
+        sampling_context: &CalibrationSamplingContext<'_>,
+        first_receptor_only: bool,
+        calibrate_weights: bool,
+        is_tsys: bool,
+        bandpass_weights: Option<&[f32]>,
+    ) -> Result<(), ApplyExecutionError> {
+        let row = self.row;
+        let correlation_types = self.output.correlation_types;
+        let generic_apply_started_at = self.compute_profile.as_ref().map(|_| Instant::now());
+        for corr_index in 0..self.output.corrected.shape()[0] {
             let receptors = if first_receptor_only {
                 bandpass::receptors(correlation_types, corr_index)
             } else {
@@ -744,21 +952,21 @@ pub(super) fn apply_row_all_channels(
                     .map(|code| stokes_name(*code).to_string())
                     .collect(),
             })?;
-            let switched_power_weight = match (ant1.as_ref(), ant2.as_ref()) {
+            let switched_power_weight = match (ant1, ant2) {
                 (CalibrationGrid::SwitchedPower(left), CalibrationGrid::SwitchedPower(right)) => {
                     Some(left.weight_scale(receptors.0) * right.weight_scale(receptors.1))
                 }
                 _ => None,
             };
 
-            for chan_index in 0..data.shape()[1] {
+            for chan_index in 0..self.output.corrected.shape()[1] {
                 let gain1 = ant1.sample(
                     receptors.0,
                     chan_index,
                     row.field_id,
                     row.antenna1,
                     row.time_seconds,
-                    &sampling_context,
+                    sampling_context,
                 )?;
                 let gain2 = ant2.sample(
                     receptors.1,
@@ -766,110 +974,56 @@ pub(super) fn apply_row_all_channels(
                     row.field_id,
                     row.antenna2,
                     row.time_seconds,
-                    &sampling_context,
+                    sampling_context,
                 )?;
 
-                let gain = if forward_model {
+                let gain = if self.forward_model {
                     gain_validity::forward_gain
                 } else {
                     correcting_gain
                 };
                 let (value1, flag1) = gain(gain1.value, gain1.flagged);
                 let (value2, flag2) = gain(gain2.value, gain2.flagged);
-                if (flag1 || flag2) && propagate_flags && !output.flags[[corr_index, chan_index]] {
-                    output.flags[[corr_index, chan_index]] = true;
-                    *output.newly_flagged_samples += 1;
+                if (flag1 || flag2)
+                    && self.output.propagate_flags
+                    && !self.output.flags[[corr_index, chan_index]]
+                {
+                    self.output.flags[[corr_index, chan_index]] = true;
+                    *self.output.newly_flagged_samples += 1;
                 }
 
                 let factor = value1 * value2.conj();
-                if forward_model {
-                    output.corrected[[corr_index, chan_index]] *= factor;
+                if self.forward_model {
+                    self.output.corrected[[corr_index, chan_index]] *= factor;
                 } else {
-                    output.corrected[[corr_index, chan_index]] /= factor;
+                    self.output.corrected[[corr_index, chan_index]] /= factor;
                 }
                 if calibrate_weights {
-                    let factor = if is_tsys && has_weight_spectrum && (flag1 || flag2) {
+                    let factor = if is_tsys && self.has_weight_spectrum && (flag1 || flag2) {
                         0.0
                     } else {
                         switched_power_weight
-                            .or_else(|| {
-                                bandpass_weights.as_ref().map(|factors| factors[corr_index])
-                            })
+                            .or_else(|| bandpass_weights.map(|factors| factors[corr_index]))
                             .unwrap_or_else(|| value1.norm_sqr() * value2.norm_sqr())
                     };
-                    if let Some(weight_spectrum) = weight_spectrum.as_mut() {
-                        weight_spectrum[[corr_index, chan_index]] *= factor;
+                    if let Some(spectrum) = self.weight_spectrum.as_mut() {
+                        spectrum[[corr_index, chan_index]] *= factor;
                     }
-                    if let Some(implicit_weight_spectrum) = implicit_weight_spectrum.as_mut() {
-                        implicit_weight_spectrum[[corr_index, chan_index]] *= factor;
+                    if let Some(spectrum) = self.implicit_weight_spectrum.as_mut() {
+                        spectrum[[corr_index, chan_index]] *= factor;
                     }
                 }
             }
         }
-        if let Some(profile) = compute_profile.as_deref_mut() {
+        if let Some(profile) = self.compute_profile.as_deref_mut() {
             ApplyRowComputeProfile::add_elapsed(
                 &mut profile.generic_sample_apply_ns,
                 generic_apply_started_at,
             );
         }
-    }
 
-    flush_fast_gain_pairs(
-        &mut fast_gain_pairs,
-        &mut output,
-        compute_profile.as_deref_mut(),
-    )?;
-    if let Some((term, flags_in)) = pending_count {
-        activity.expect("tracked term").count_term(
-            term,
-            data.len(),
-            flags_in,
-            initial_flags + *output.newly_flagged_samples,
-        );
+        Ok(())
     }
-
-    if any_calwt {
-        let weight_finalize_started_at = compute_profile.as_ref().map(|_| Instant::now());
-        let weight_values = weight
-            .as_mut()
-            .expect("validated WEIGHT availability when calwt is enabled");
-        if let Some(weight_spectrum_values) = weight_spectrum.as_ref() {
-            for corr_index in 0..weight_values.shape()[0] {
-                let samples = (0..weight_spectrum_values.shape()[1])
-                    .map(|chan_index| weight_spectrum_values[[corr_index, chan_index]])
-                    .collect::<Vec<_>>();
-                weight_values[[corr_index]] = weights::lower_median(samples);
-            }
-        } else if let Some(implicit_weight_spectrum) = implicit_weight_spectrum.as_ref() {
-            for corr_index in 0..weight_values.shape()[0] {
-                let samples = (0..implicit_weight_spectrum.shape()[1])
-                    .map(|chan_index| implicit_weight_spectrum[[corr_index, chan_index]])
-                    .collect::<Vec<_>>();
-                weight_values[[corr_index]] *= weights::lower_median(samples);
-            }
-        }
-        if let Some(profile) = compute_profile {
-            ApplyRowComputeProfile::add_elapsed(
-                &mut profile.weight_finalize_ns,
-                weight_finalize_started_at,
-            );
-        }
-    }
-
-    if trial && plan.apply_mode.writes_corrected_data() {
-        corrected.assign(data);
-    }
-    let flags_changed = newly_flagged_samples > 0;
-    let row_became_fully_flagged = flags_changed && flags.iter().all(|flag| *flag);
-    Ok(ExecutionRowResult {
-        corrected_data: ArrayValue::Complex32(corrected),
-        updated_flags: (plan.apply_mode.writes_flags() && flags_changed)
-            .then_some(ArrayValue::Bool(flags)),
-        updated_weight: any_calwt.then(|| ArrayValue::Float32(weight.expect("calwt weight"))),
-        updated_weight_spectrum: weight_spectrum.map(ArrayValue::Float32),
-        newly_flagged_samples,
-        row_became_fully_flagged,
-    })
 }
 
 pub(super) fn flush_fast_gain_pairs(

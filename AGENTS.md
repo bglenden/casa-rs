@@ -1,7 +1,7 @@
 # Agent Operating Contract
 
 Truth class: normative
-Last reality check: 2026-12-04
+Last reality check: 2026-12-11
 Verification: just docs-check
 
 See [docs/architecture.md](docs/architecture.md) and ADRs for crate
@@ -47,6 +47,7 @@ Record inputs, observed CASA behavior, `casa-rs` behavior, and rationale in
 - Attach an issue reference to `TODO`, `FIXME`, `XXX`, and `HACK` comments.
   Update `THIRD_PARTY_NOTICES.md` for copyleft or bundled native dependencies.
 - Keep scratch files under `target/`.
+- Do not close—or auto-close via `Fixes #N` / `Closes #N` in PR descriptions—GitHub issues opened by external humans without explicit owner approval; reference them as `Addresses #N` and remind the owner when an issue is ready to close.
 
 ## Checks
 

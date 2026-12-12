@@ -372,7 +372,7 @@ fn immath_takes_casas_spellings_of_its_defaults() {
     for (request, needle) in [
         (
             json!({"imagename": ["in.image"], "mode": "bogus", "outfile": "badmode.im"}),
-            "invalid choice",
+            "{'mode': ['unallowed value bogus']}",
         ),
         (
             json!({"imagename": ["in.image"], "prec": "int", "outfile": "badprec.im"}),

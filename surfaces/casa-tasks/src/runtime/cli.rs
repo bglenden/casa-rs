@@ -52,6 +52,22 @@ pub fn parse_parameter_cli_overrides(
     bundle: &SurfaceContractBundle,
     args: &[OsString],
 ) -> Result<ResolutionPatch, String> {
+    parse_cli_values(bundle, args, |binding, text, _| {
+        validated_cli_value(bundle, binding, text).map(Some)
+    })
+}
+
+/// Scan declared spellings once. A run can defer a value error until it has
+/// seen the required paths, while syntax errors always stop the scan.
+pub(super) fn parse_cli_values(
+    bundle: &SurfaceContractBundle,
+    args: &[OsString],
+    mut parse: impl FnMut(
+        &SurfaceParameterBinding,
+        &str,
+        bool,
+    ) -> Result<Option<ParameterValue>, String>,
+) -> Result<ResolutionPatch, String> {
     let mut patch = ResolutionPatch::default();
     let mut positional = bundle
         .surface
@@ -106,6 +122,13 @@ pub fn parse_parameter_cli_overrides(
                     .cli
                     .as_ref()
                     .is_some_and(|projection| !projection.false_flags.is_empty());
+            // Pass the same decision to diagnostics so they can preserve the
+            // raw spellings of repeated list flags, including after --unset.
+            let extends_list = matches!(
+                patch.values.get(&binding.name),
+                Some(ParameterValue::Array(_))
+            ) && (is_open_list_domain(&concept.value_domain)
+                || flagdata_channel_bins(bundle, binding));
             let (value, consumed) = if is_bool_domain(&concept.value_domain) || variant_switch {
                 if inline.is_some() {
                     return Err(format!("boolean {flag} does not take a value"));
@@ -125,18 +148,19 @@ pub fn parse_parameter_cli_overrides(
                         .and_then(|value| value.to_str())
                         .ok_or_else(|| format!("{flag} requires a value"))?,
                 };
-                (
-                    validated_cli_value(bundle, binding, text)?,
-                    if inline.is_some() { 1 } else { 2 },
-                )
+                let consumed = if inline.is_some() { 1 } else { 2 };
+                let Some(value) = parse(binding, text, extends_list)? else {
+                    index += consumed;
+                    continue;
+                };
+                (value, consumed)
             };
             // A list without a fixed size gathers what each occurrence
             // names, as `--archivefile a.exp --archivefile b.exp` names two
             // archives; any other value takes its last occurrence.
             let value = match (patch.values.remove(&binding.name), value) {
                 (Some(ParameterValue::Array(mut earlier)), ParameterValue::Array(more))
-                    if is_open_list_domain(&concept.value_domain)
-                        || flagdata_channel_bins(bundle, binding) =>
+                    if extends_list =>
                 {
                     earlier.extend(more);
                     checked_value(bundle, binding, &ParameterValue::Array(earlier))?
@@ -152,11 +176,10 @@ pub fn parse_parameter_cli_overrides(
         let Some((_, binding)) = positional.get(positional_index) else {
             return Err(format!("unexpected positional parameter {raw:?}"));
         };
-        patch.unset.remove(&binding.name);
-        patch.values.insert(
-            binding.name.clone(),
-            validated_cli_value(bundle, binding, raw)?,
-        );
+        if let Some(value) = parse(binding, raw, false)? {
+            patch.unset.remove(&binding.name);
+            patch.values.insert(binding.name.clone(), value);
+        }
         positional_index += 1;
         index += 1;
     }
@@ -223,7 +246,16 @@ fn ensure_parameter_binding<'a>(
 
 /// Parse, normalize and validate one command-line value through the
 /// binding's concept and refinements.
-fn validated_cli_value(
+pub(super) fn validated_cli_value(
+    bundle: &SurfaceContractBundle,
+    binding: &SurfaceParameterBinding,
+    text: &str,
+) -> Result<ParameterValue, String> {
+    let parsed = parse_cli_value(bundle, binding, text)?;
+    checked_value(bundle, binding, &parsed)
+}
+
+pub(super) fn parse_cli_value(
     bundle: &SurfaceContractBundle,
     binding: &SurfaceParameterBinding,
     text: &str,
@@ -260,7 +292,7 @@ fn validated_cli_value(
         } = &binding.default
         && !default.is_empty()
     {
-        return checked_value(bundle, binding, &ParameterValue::String(default.clone()));
+        return Ok(ParameterValue::String(default.clone()));
     }
     // FIELD spaces are a token that can match an empty NAME or CODE.
     let exact_field_text = one_selector
@@ -321,7 +353,7 @@ fn validated_cli_value(
         parse_parameter_text(text, &concept.value_domain)
             .map_err(|error| format!("parameter {:?}: {error}", binding.name))?
     };
-    checked_value(bundle, binding, &parsed)
+    Ok(parsed)
 }
 
 fn flagdata_channel_bins(
@@ -347,6 +379,13 @@ pub(crate) fn checked_value(
     binding: &SurfaceParameterBinding,
     value: &ParameterValue,
 ) -> Result<ParameterValue, String> {
+    if let Some(message) = crate::runtime::casa_type_diagnostics::original_union_refusal(
+        bundle.surface.id(),
+        &binding.name,
+        value,
+    ) {
+        return Err(message);
+    }
     let named = |error: crate::runtime::NormalizationError| {
         let note = error.binding_note(binding);
         if matches!(error, crate::runtime::NormalizationError::Type(_))
@@ -357,6 +396,17 @@ pub(crate) fn checked_value(
                 value,
             )
         {
+            return message;
+        }
+        if matches!(
+            error,
+            crate::runtime::NormalizationError::Choice { .. }
+                | crate::runtime::NormalizationError::Constraint(_)
+        ) && let Some(message) = crate::runtime::casa_type_diagnostics::value_refusal(
+            bundle.surface.id(),
+            &binding.name,
+            value,
+        ) {
             return message;
         }
         format!("parameter {:?}: {error}{note}", binding.name)

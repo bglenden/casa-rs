@@ -467,10 +467,295 @@ pub(super) struct ApplyInput<'a> {
     pub(super) use_row_cache: bool,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
+struct ApplyBatches<'a> {
+    plan: &'a ApplyPlan,
+    input: ApplyInput<'a>,
+    ms_path: &'a str,
+    chain: &'a ApplyChain,
+    correlation_types_by_ddid: &'a HashMap<i32, Vec<i32>>,
+    trial: bool,
+    parang_calwt: bool,
+    any_calwt: bool,
+    has_weight_spectrum: bool,
+    has_sigma_spectrum: bool,
+    created_corrected_data_column: bool,
+    geometry_cache: RowGeometryCache,
+    row_compute_profile: Option<ApplyRowComputeProfile>,
+    trace: ExecuteApplyPlanTraceSummary,
+}
+impl ApplyBatches<'_> {
+    fn write_plan(&self) -> Result<MeasurementSetWritePlan, ApplyExecutionError> {
+        let plan = self.plan;
+        let observed_column = self.input.observed_column;
+        let created_corrected_data_column = self.created_corrected_data_column;
+        let correlation_types_by_ddid = self.correlation_types_by_ddid;
+        let mut changed_columns: Vec<&'static str> = if plan.apply_mode.writes_corrected_data() {
+            vec![VisibilityDataColumn::CorrectedData.name()]
+        } else {
+            Vec::new()
+        };
+        if plan.apply_mode.writes_flags() {
+            changed_columns.push("FLAG");
+        }
+        if self.any_calwt {
+            changed_columns.push("WEIGHT");
+            if self.has_weight_spectrum {
+                changed_columns.push("WEIGHT_SPECTRUM");
+            }
+        }
+        let maximum_data_elements = maximum_visibility_cells(plan, correlation_types_by_ddid)?;
+        let maximum_weight_elements = plan
+            .selected_rows
+            .iter()
+            .filter_map(|row| {
+                correlation_types_by_ddid
+                    .get(&row.data_desc_id)
+                    .map(Vec::len)
+            })
+            .max()
+            .unwrap_or(0);
+        let write_columns = changed_columns
+            .iter()
+            .map(|column| MeasurementSetWriteColumnPlan {
+                name: (*column).to_string(),
+                bytes_per_row: match *column {
+                    "CORRECTED_DATA" => maximum_data_elements.saturating_mul(8),
+                    "FLAG" => maximum_data_elements,
+                    "WEIGHT" => maximum_weight_elements.saturating_mul(4),
+                    "WEIGHT_SPECTRUM" => maximum_data_elements.saturating_mul(4),
+                    _ => 0,
+                },
+                mode: if *column == VisibilityDataColumn::CorrectedData.name()
+                    && created_corrected_data_column
+                {
+                    MeasurementSetColumnWriteMode::Create
+                } else {
+                    MeasurementSetColumnWriteMode::Replace
+                },
+                storage_manager: if *column == VisibilityDataColumn::CorrectedData.name()
+                    && created_corrected_data_column
+                {
+                    MeasurementSetColumnStorage::TiledShape
+                } else {
+                    MeasurementSetColumnStorage::Persisted
+                },
+                tile_shape: None,
+                create_source_column: (*column == VisibilityDataColumn::CorrectedData.name()
+                    && created_corrected_data_column
+                    && observed_column == VisibilityDataColumn::Data.name())
+                .then(|| observed_column.to_string()),
+            })
+            .collect();
+        let write_resources =
+            MeasurementSetWriteResources::from_system_memory(2).map_err(|source| {
+                ApplyExecutionError::MutateMeasurementSet {
+                    path: self.ms_path.to_string(),
+                    source: MsError::InvalidInput(source.to_string()),
+                }
+            })?;
+        let write_plan = MeasurementSetWritePlan::selected_row_mutation(
+            plan.selected_rows.iter().map(|row| row.row_index).collect(),
+            write_columns,
+            write_resources,
+        )
+        .map_err(|source| ApplyExecutionError::MutateMeasurementSet {
+            path: self.ms_path.to_string(),
+            source: MsError::InvalidInput(source.to_string()),
+        })?;
+
+        Ok(write_plan)
+    }
+    fn calculate(
+        &mut self,
+        ms: &MeasurementSet,
+        planned_rows: &[ApplyRowPlan],
+        mut tool: Option<&mut ToolApplyExecution<'_>>,
+    ) -> Result<MeasurementSetMutationBatch, ApplyExecutionError> {
+        let input = self.input;
+        let observed_column = input.observed_column;
+        let plan = self.plan;
+        let ms_path = self.ms_path;
+        let any_calwt = self.any_calwt;
+        let has_weight_spectrum = self.has_weight_spectrum;
+        let selected_row_indices = planned_rows
+            .iter()
+            .map(|row| row.row_index)
+            .collect::<Vec<_>>();
+        let row_read_started_at = Instant::now();
+        let row_fetch_started_at = Instant::now();
+        let read_cells = |name: &str| {
+            ms.main_table()
+                .column_accessor(name)
+                .and_then(|column| {
+                    if input.use_row_cache {
+                        column.array_cells_owned(&selected_row_indices)
+                    } else {
+                        column.array_cells_owned_uncached(&selected_row_indices)
+                    }
+                })
+                .map_err(|source| ApplyExecutionError::MutateMeasurementSet {
+                    path: ms_path.to_string(),
+                    source: MsError::from(source),
+                })
+        };
+        let data_values = read_cells(observed_column)?;
+        let flag_values = (plan.apply_mode.writes_flags() || tool.is_some())
+            .then(|| read_cells("FLAG"))
+            .transpose()?;
+        let weight_values = any_calwt.then(|| read_cells("SIGMA")).transpose()?;
+        let weight_spectrum_values = self
+            .has_sigma_spectrum
+            .then(|| read_cells("SIGMA_SPECTRUM"))
+            .transpose()?;
+        let partial_channels = planned_rows
+            .iter()
+            .any(|row| plan.channel_selections.contains_key(&row.data_spw_id));
+        let preserved_corrected_values = (partial_channels
+            && plan.apply_mode.writes_corrected_data()
+            && !self.created_corrected_data_column)
+            .then(|| read_cells("CORRECTED_DATA"))
+            .transpose()?;
+        let preserved_spectrum_values = (partial_channels && has_weight_spectrum)
+            .then(|| read_cells("WEIGHT_SPECTRUM"))
+            .transpose()?;
+        self.trace.row_fetch_ns += row_fetch_started_at.elapsed().as_nanos() as u64;
+        self.trace.row_read_total_ns += row_read_started_at.elapsed().as_nanos() as u64;
+        let mut data_values = data_values.into_iter();
+        let mut flag_values = flag_values.map(Vec::into_iter);
+        let mut weight_values = weight_values.map(Vec::into_iter);
+        let mut weight_spectrum_values = weight_spectrum_values.map(Vec::into_iter);
+        let mut preserved_corrected_values = preserved_corrected_values.map(Vec::into_iter);
+        let mut preserved_spectrum_values = preserved_spectrum_values.map(Vec::into_iter);
+
+        let allocate =
+            |enabled: bool| Vec::with_capacity(if enabled { planned_rows.len() } else { 0 });
+        let mut corrected_batch = allocate(plan.apply_mode.writes_corrected_data());
+        let mut flag_batch = allocate(plan.apply_mode.writes_flags());
+        let mut weight_batch = allocate(any_calwt);
+        let mut weight_spectrum_batch = allocate(has_weight_spectrum);
+        for row in planned_rows {
+            let required = |values: &mut std::vec::IntoIter<Option<ArrayValue>>, column: &str| {
+                required_prefetched_array(values.next().flatten(), row.row_index, column, ms_path)
+            };
+            let weight = |values: &mut Option<std::vec::IntoIter<Option<ArrayValue>>>,
+                          column: &str| {
+                values
+                    .as_mut()
+                    .map(|v| weights::from_sigma(required(v, column)?, column))
+                    .transpose()
+            };
+            let data = required(&mut data_values, observed_column)?;
+            let data = match data {
+                ArrayValue::Float32(values) => complex_visibility_from_float(&values),
+                data => data,
+            };
+            let prefetched = PrefetchedExecutionRowInputs {
+                trial: self.trial,
+                parang_calwt: self.parang_calwt,
+                preserved_corrected_data: preserved_corrected_values
+                    .as_mut()
+                    .and_then(|values| values.next().flatten()),
+                preserved_weight_spectrum: preserved_spectrum_values
+                    .as_mut()
+                    .and_then(|values| values.next().flatten()),
+                data,
+                original_flags: flag_values
+                    .as_mut()
+                    .map(|v| required(v, "FLAG"))
+                    .transpose()?,
+                original_weight: weight(&mut weight_values, "SIGMA")?,
+                original_weight_spectrum: weight(&mut weight_spectrum_values, "SIGMA_SPECTRUM")?,
+            };
+            let correlation_types = self
+                .correlation_types_by_ddid
+                .get(&row.data_desc_id)
+                .ok_or_else(|| ApplyExecutionError::UnsupportedCorrelationLayout {
+                    data_desc_id: row.data_desc_id,
+                    correlation_types: Vec::new(),
+                })?;
+            let row_compute_started_at = Instant::now();
+            let result = apply_row_prefetched(
+                row,
+                correlation_types,
+                &prefetched,
+                any_calwt && has_weight_spectrum,
+                plan,
+                self.chain,
+                Some(&mut self.geometry_cache),
+                self.row_compute_profile.as_mut(),
+                tool.as_deref_mut().map(|run| &mut *run.activity),
+            )?;
+            self.trace.row_compute_ns += row_compute_started_at.elapsed().as_nanos() as u64;
+            if plan.apply_mode.writes_corrected_data() {
+                corrected_batch.push(result.corrected_data);
+            }
+            if plan.apply_mode.writes_flags() {
+                flag_batch.push(result.updated_flags.unwrap_or_else(|| {
+                    prefetched
+                        .original_flags
+                        .expect("CalFlag rows always prefetch FLAG")
+                }));
+                if result.row_became_fully_flagged {
+                    self.trace.flagged_row_count += 1;
+                }
+                self.trace.flagged_sample_count += result.newly_flagged_samples;
+            }
+            if any_calwt {
+                weight_batch.push(result.updated_weight.ok_or_else(|| {
+                    ApplyExecutionError::MutateMeasurementSet {
+                        path: ms_path.to_string(),
+                        source: MsError::InvalidInput(
+                            "calwt row did not produce WEIGHT output".to_string(),
+                        ),
+                    }
+                })?);
+                if has_weight_spectrum {
+                    weight_spectrum_batch.push(result.updated_weight_spectrum.ok_or_else(
+                        || ApplyExecutionError::MutateMeasurementSet {
+                            path: ms_path.to_string(),
+                            source: MsError::InvalidInput(
+                                "calwt row did not produce WEIGHT_SPECTRUM output".to_string(),
+                            ),
+                        },
+                    )?);
+                }
+            }
+            self.trace.updated_row_count += 1;
+        }
+
+        let mut columns = if plan.apply_mode.writes_corrected_data() {
+            vec![MeasurementSetMutationColumnBatch {
+                name: VisibilityDataColumn::CorrectedData.name().to_string(),
+                values: MeasurementSetMutationColumnValues::Arrays(corrected_batch),
+            }]
+        } else {
+            Vec::new()
+        };
+        if plan.apply_mode.writes_flags() {
+            columns.push(MeasurementSetMutationColumnBatch {
+                name: "FLAG".to_string(),
+                values: MeasurementSetMutationColumnValues::Arrays(flag_batch),
+            });
+        }
+        if any_calwt {
+            columns.push(MeasurementSetMutationColumnBatch {
+                name: "WEIGHT".to_string(),
+                values: MeasurementSetMutationColumnValues::Arrays(weight_batch),
+            });
+            if has_weight_spectrum {
+                columns.push(MeasurementSetMutationColumnBatch {
+                    name: "WEIGHT_SPECTRUM".to_string(),
+                    values: MeasurementSetMutationColumnValues::Arrays(weight_spectrum_batch),
+                });
+            }
+        }
+
+        Ok(MeasurementSetMutationBatch {
+            row_indices: selected_row_indices,
+            columns,
+        })
+    }
+}
 pub(super) fn execute_apply_available(
     ms: &mut MeasurementSet,
     plan: ApplyPlan,
@@ -538,13 +823,6 @@ pub(super) fn execute_apply_available(
                 .and_then(|types| types.first())
                 == Some(&5)
         });
-    let mut updated_row_count = 0;
-    let mut flagged_row_count = 0;
-    let mut flagged_sample_count = 0;
-    let mut row_read_total_ns = 0_u64;
-    let mut row_fetch_ns = 0_u64;
-    let mut row_compute_ns = 0_u64;
-    let mut row_writeback_ns = 0_u64;
     let any_calwt = plan.apply_mode.writes_corrected_data()
         && (parang_calwt
             || plan
@@ -557,83 +835,25 @@ pub(super) fn execute_apply_available(
         any_calwt && weights::has_spectrum(ms.main_table(), first_row, "WEIGHT_SPECTRUM")?;
     let has_sigma_spectrum =
         has_weight_spectrum && weights::has_spectrum(ms.main_table(), first_row, "SIGMA_SPECTRUM")?;
-    let mut changed_columns: Vec<&'static str> = if plan.apply_mode.writes_corrected_data() {
-        vec![VisibilityDataColumn::CorrectedData.name()]
-    } else {
-        Vec::new()
-    };
     let row_loop_started_at = Instant::now();
-    let mut geometry_cache = RowGeometryCache::default();
-    let mut row_compute_profile =
-        calibration_profile_enabled().then(ApplyRowComputeProfile::default);
-    if plan.apply_mode.writes_flags() {
-        changed_columns.push("FLAG");
-    }
-    if any_calwt {
-        changed_columns.push("WEIGHT");
-        if has_weight_spectrum {
-            changed_columns.push("WEIGHT_SPECTRUM");
-        }
-    }
-    let maximum_data_elements = maximum_visibility_cells(&plan, &correlation_types_by_ddid)?;
-    let maximum_weight_elements = plan
-        .selected_rows
-        .iter()
-        .filter_map(|row| {
-            correlation_types_by_ddid
-                .get(&row.data_desc_id)
-                .map(Vec::len)
-        })
-        .max()
-        .unwrap_or(0);
-    let write_columns = changed_columns
-        .iter()
-        .map(|column| MeasurementSetWriteColumnPlan {
-            name: (*column).to_string(),
-            bytes_per_row: match *column {
-                "CORRECTED_DATA" => maximum_data_elements.saturating_mul(8),
-                "FLAG" => maximum_data_elements,
-                "WEIGHT" => maximum_weight_elements.saturating_mul(4),
-                "WEIGHT_SPECTRUM" => maximum_data_elements.saturating_mul(4),
-                _ => 0,
-            },
-            mode: if *column == VisibilityDataColumn::CorrectedData.name()
-                && created_corrected_data_column
-            {
-                MeasurementSetColumnWriteMode::Create
-            } else {
-                MeasurementSetColumnWriteMode::Replace
-            },
-            storage_manager: if *column == VisibilityDataColumn::CorrectedData.name()
-                && created_corrected_data_column
-            {
-                MeasurementSetColumnStorage::TiledShape
-            } else {
-                MeasurementSetColumnStorage::Persisted
-            },
-            tile_shape: None,
-            create_source_column: (*column == VisibilityDataColumn::CorrectedData.name()
-                && created_corrected_data_column
-                && observed_column == VisibilityDataColumn::Data.name())
-            .then(|| observed_column.to_string()),
-        })
-        .collect();
-    let write_resources =
-        MeasurementSetWriteResources::from_system_memory(2).map_err(|source| {
-            ApplyExecutionError::MutateMeasurementSet {
-                path: ms_path.clone(),
-                source: MsError::InvalidInput(source.to_string()),
-            }
-        })?;
-    let write_plan = MeasurementSetWritePlan::selected_row_mutation(
-        plan.selected_rows.iter().map(|row| row.row_index).collect(),
-        write_columns,
-        write_resources,
-    )
-    .map_err(|source| ApplyExecutionError::MutateMeasurementSet {
-        path: ms_path.clone(),
-        source: MsError::InvalidInput(source.to_string()),
-    })?;
+
+    let mut batches = ApplyBatches {
+        plan: &plan,
+        input,
+        ms_path: &ms_path,
+        chain,
+        correlation_types_by_ddid: &correlation_types_by_ddid,
+        trial,
+        parang_calwt,
+        any_calwt,
+        has_weight_spectrum,
+        has_sigma_spectrum,
+        created_corrected_data_column,
+        geometry_cache: RowGeometryCache::default(),
+        row_compute_profile: calibration_profile_enabled().then(ApplyRowComputeProfile::default),
+        trace: Default::default(),
+    };
+    let write_plan = batches.write_plan()?;
     let write_error =
         |source: casa_ms::MeasurementSetWriteError| ApplyExecutionError::MutateMeasurementSet {
             path: ms_path.clone(),
@@ -644,228 +864,28 @@ pub(super) fn execute_apply_available(
     let save_started_at = mutation.write(ms, write_plan, write_error, |output, ms| {
         for (batch, planned_rows) in plan.selected_rows.chunks(output.batch_rows()).enumerate() {
             output.begin(batch)?;
-            let selected_row_indices = planned_rows
-                .iter()
-                .map(|row| row.row_index)
-                .collect::<Vec<_>>();
-            let row_read_started_at = Instant::now();
-            let row_fetch_started_at = Instant::now();
-            let read_cells = |name: &str| {
-                ms.main_table()
-                    .column_accessor(name)
-                    .and_then(|column| {
-                        if input.use_row_cache {
-                            column.array_cells_owned(&selected_row_indices)
-                        } else {
-                            column.array_cells_owned_uncached(&selected_row_indices)
-                        }
-                    })
-                    .map_err(|source| ApplyExecutionError::MutateMeasurementSet {
-                        path: ms_path.clone(),
-                        source: MsError::from(source),
-                    })
-            };
-            let data_values = read_cells(observed_column)?;
-            let flag_values = (plan.apply_mode.writes_flags() || tool.is_some())
-                .then(|| read_cells("FLAG"))
-                .transpose()?;
-            let weight_values = any_calwt.then(|| read_cells("SIGMA")).transpose()?;
-            let weight_spectrum_values = has_sigma_spectrum
-                .then(|| read_cells("SIGMA_SPECTRUM"))
-                .transpose()?;
-            let partial_channels = planned_rows
-                .iter()
-                .any(|row| plan.channel_selections.contains_key(&row.data_spw_id));
-            let preserved_corrected_values = (partial_channels
-                && plan.apply_mode.writes_corrected_data()
-                && !created_corrected_data_column)
-                .then(|| read_cells("CORRECTED_DATA"))
-                .transpose()?;
-            let preserved_spectrum_values = (partial_channels && has_weight_spectrum)
-                .then(|| read_cells("WEIGHT_SPECTRUM"))
-                .transpose()?;
-            row_fetch_ns += row_fetch_started_at.elapsed().as_nanos() as u64;
-            row_read_total_ns += row_read_started_at.elapsed().as_nanos() as u64;
-            let mut data_values = data_values.into_iter();
-            let mut flag_values = flag_values.map(Vec::into_iter);
-            let mut weight_values = weight_values.map(Vec::into_iter);
-            let mut weight_spectrum_values = weight_spectrum_values.map(Vec::into_iter);
-            let mut preserved_corrected_values = preserved_corrected_values.map(Vec::into_iter);
-            let mut preserved_spectrum_values = preserved_spectrum_values.map(Vec::into_iter);
-            let mut corrected_batch = Vec::with_capacity(planned_rows.len());
-            let mut flag_batch = Vec::with_capacity(planned_rows.len());
-            let mut weight_batch = Vec::with_capacity(planned_rows.len());
-            let mut weight_spectrum_batch = Vec::with_capacity(planned_rows.len());
 
-            for row in planned_rows {
-                let data = required_prefetched_array(
-                    data_values.next().flatten(),
-                    row.row_index,
-                    observed_column,
-                    &ms_path,
-                )?;
-                let data = match data {
-                    ArrayValue::Float32(values) => complex_visibility_from_float(&values),
-                    data => data,
-                };
-                let prefetched = PrefetchedExecutionRowInputs {
-                    trial,
-                    parang_calwt,
-                    preserved_corrected_data: preserved_corrected_values
-                        .as_mut()
-                        .and_then(|values| values.next().flatten()),
-                    preserved_weight_spectrum: preserved_spectrum_values
-                        .as_mut()
-                        .and_then(|values| values.next().flatten()),
-                    data,
-                    original_flags: flag_values
-                        .as_mut()
-                        .map(|values| {
-                            required_prefetched_array(
-                                values.next().flatten(),
-                                row.row_index,
-                                "FLAG",
-                                &ms_path,
-                            )
-                        })
-                        .transpose()?,
-                    original_weight: weight_values
-                        .as_mut()
-                        .map(|values| {
-                            weights::from_sigma(
-                                required_prefetched_array(
-                                    values.next().flatten(),
-                                    row.row_index,
-                                    "SIGMA",
-                                    &ms_path,
-                                )?,
-                                "SIGMA",
-                            )
-                        })
-                        .transpose()?,
-                    original_weight_spectrum: weight_spectrum_values
-                        .as_mut()
-                        .map(|values| {
-                            weights::from_sigma(
-                                required_prefetched_array(
-                                    values.next().flatten(),
-                                    row.row_index,
-                                    "SIGMA_SPECTRUM",
-                                    &ms_path,
-                                )?,
-                                "SIGMA_SPECTRUM",
-                            )
-                        })
-                        .transpose()?,
-                };
-                let correlation_types = correlation_types_by_ddid
-                    .get(&row.data_desc_id)
-                    .ok_or_else(|| ApplyExecutionError::UnsupportedCorrelationLayout {
-                        data_desc_id: row.data_desc_id,
-                        correlation_types: Vec::new(),
-                    })?;
-                let row_compute_started_at = Instant::now();
-                let result = apply_row_prefetched(
-                    row,
-                    correlation_types,
-                    &prefetched,
-                    any_calwt && has_weight_spectrum,
-                    &plan,
-                    chain,
-                    Some(&mut geometry_cache),
-                    row_compute_profile.as_mut(),
-                    tool.as_deref_mut().map(|run| &mut *run.activity),
-                )?;
-                row_compute_ns += row_compute_started_at.elapsed().as_nanos() as u64;
-                if plan.apply_mode.writes_corrected_data() {
-                    corrected_batch.push(result.corrected_data);
-                }
-                if plan.apply_mode.writes_flags() {
-                    flag_batch.push(result.updated_flags.unwrap_or_else(|| {
-                        prefetched
-                            .original_flags
-                            .expect("CalFlag rows always prefetch FLAG")
-                    }));
-                    if result.row_became_fully_flagged {
-                        flagged_row_count += 1;
-                    }
-                    flagged_sample_count += result.newly_flagged_samples;
-                }
-                if any_calwt {
-                    weight_batch.push(result.updated_weight.ok_or_else(|| {
-                        ApplyExecutionError::MutateMeasurementSet {
-                            path: ms_path.clone(),
-                            source: MsError::InvalidInput(
-                                "calwt row did not produce WEIGHT output".to_string(),
-                            ),
-                        }
-                    })?);
-                    if has_weight_spectrum {
-                        weight_spectrum_batch.push(result.updated_weight_spectrum.ok_or_else(
-                            || ApplyExecutionError::MutateMeasurementSet {
-                                path: ms_path.clone(),
-                                source: MsError::InvalidInput(
-                                    "calwt row did not produce WEIGHT_SPECTRUM output".to_string(),
-                                ),
-                            },
-                        )?);
-                    }
-                }
-                updated_row_count += 1;
-            }
-
-            let mut columns = if plan.apply_mode.writes_corrected_data() {
-                vec![MeasurementSetMutationColumnBatch {
-                    name: VisibilityDataColumn::CorrectedData.name().to_string(),
-                    values: MeasurementSetMutationColumnValues::Arrays(corrected_batch),
-                }]
-            } else {
-                Vec::new()
-            };
-            if plan.apply_mode.writes_flags() {
-                columns.push(MeasurementSetMutationColumnBatch {
-                    name: "FLAG".to_string(),
-                    values: MeasurementSetMutationColumnValues::Arrays(flag_batch),
-                });
-            }
-            if any_calwt {
-                columns.push(MeasurementSetMutationColumnBatch {
-                    name: "WEIGHT".to_string(),
-                    values: MeasurementSetMutationColumnValues::Arrays(weight_batch),
-                });
-                if has_weight_spectrum {
-                    columns.push(MeasurementSetMutationColumnBatch {
-                        name: "WEIGHT_SPECTRUM".to_string(),
-                        values: MeasurementSetMutationColumnValues::Arrays(weight_spectrum_batch),
-                    });
-                }
-            }
+            let result = batches.calculate(ms, planned_rows, tool.as_deref_mut())?;
             let row_writeback_started_at = Instant::now();
-            output.write(
-                ms,
-                MeasurementSetMutationBatch {
-                    row_indices: selected_row_indices,
-                    columns,
-                },
-                batch,
-            )?;
-            row_writeback_ns += row_writeback_started_at.elapsed().as_nanos() as u64;
+            output.write(ms, result, batch)?;
+            batches.trace.row_writeback_ns += row_writeback_started_at.elapsed().as_nanos() as u64;
         }
         Ok(Instant::now())
     })?;
+
     let row_loop_ns = save_started_at
         .duration_since(row_loop_started_at)
         .as_nanos() as u64;
     let save_ns = save_started_at.elapsed().as_nanos() as u64;
-    let row_read_overhead_ns = row_read_total_ns.saturating_sub(row_fetch_ns);
+    let trace = batches.trace;
     let execute_apply_plan_ns = execute_apply_plan_started_at.elapsed().as_nanos() as u64;
     let bucketed_ns = ensure_corrected_data_ns
         + correlation_lookup_ns
         + calibration_load_ns
         + row_field_index_lookup_ns
-        + row_read_total_ns
-        + row_compute_ns
-        + row_writeback_ns
+        + trace.row_read_total_ns
+        + trace.row_compute_ns
+        + trace.row_writeback_ns
         + save_ns;
     let execute_apply_plan_unattributed_ns = execute_apply_plan_ns.saturating_sub(bucketed_ns);
     let trace_summary = ExecuteApplyPlanTraceSummary {
@@ -873,65 +893,29 @@ pub(super) fn execute_apply_available(
         calibration_table_count: plan.calibration_tables.len(),
         parang: plan.parang,
         created_corrected_data_column,
-        updated_row_count,
-        flagged_row_count,
-        flagged_sample_count,
         row_field_index_lookup_ns,
         ensure_corrected_data_ns,
         correlation_lookup_ns,
         calibration_load_ns,
         row_loop_ns,
-        row_read_total_ns,
-        row_fetch_ns,
-        row_compute_ns,
-        row_read_overhead_ns,
-        row_writeback_ns,
         save_ns,
         execute_apply_plan_ns,
         execute_apply_plan_unattributed_ns,
+        row_read_overhead_ns: trace.row_read_total_ns.saturating_sub(trace.row_fetch_ns),
+        ..trace
     };
     if let Some(perf_tracer) = perf_tracer {
         perf_tracer.emit_apply_plan_summary(&ms_path, &plan, trace_summary);
     }
-    if calibration_profile_enabled() {
-        log_calibration_profile(
-            "execute_apply_plan",
-            execute_apply_plan_ns as f64 / 1_000_000_000.0,
-            Some(format!(
-                "rows={} row_loop={:.3}s bucketed={:.3}s unattributed={:.3}s ensure_corrected_data={:.3}s correlation_lookup={:.3}s calibration_load={:.3}s row_field_index_lookup={:.3}s row_read_total={:.3}s row_fetch={:.3}s row_compute={:.3}s row_read_overhead={:.3}s row_writeback={:.3}s save={:.3}s",
-                plan.selected_rows.len(),
-                row_loop_ns as f64 / 1_000_000_000.0,
-                bucketed_ns as f64 / 1_000_000_000.0,
-                execute_apply_plan_unattributed_ns as f64 / 1_000_000_000.0,
-                ensure_corrected_data_ns as f64 / 1_000_000_000.0,
-                correlation_lookup_ns as f64 / 1_000_000_000.0,
-                calibration_load_ns as f64 / 1_000_000_000.0,
-                row_field_index_lookup_ns as f64 / 1_000_000_000.0,
-                row_read_total_ns as f64 / 1_000_000_000.0,
-                row_fetch_ns as f64 / 1_000_000_000.0,
-                row_compute_ns as f64 / 1_000_000_000.0,
-                row_read_overhead_ns as f64 / 1_000_000_000.0,
-                row_writeback_ns as f64 / 1_000_000_000.0,
-                save_ns as f64 / 1_000_000_000.0
-            )),
-        );
-        if let Some(profile) = row_compute_profile {
-            log_calibration_profile(
-                "apply_row_compute",
-                row_compute_ns as f64 / 1_000_000_000.0,
-                Some(profile.detail_string()),
-            );
-        }
-    }
-
+    trace_summary.log_profile(bucketed_ns, batches.row_compute_profile);
     Ok((
         ApplyExecutionReport {
             plan,
             created_corrected_data_column,
             wrote_measurement_set: true,
-            updated_row_count,
-            flagged_row_count,
-            flagged_sample_count,
+            updated_row_count: trace_summary.updated_row_count,
+            flagged_row_count: trace_summary.flagged_row_count,
+            flagged_sample_count: trace_summary.flagged_sample_count,
             flag_backup_version: None,
             timings: ApplyExecutionTimings {
                 planning_ns: 0,
@@ -940,8 +924,8 @@ pub(super) fn execute_apply_available(
                 ensure_corrected_data_ns,
                 correlation_lookup_ns,
                 calibration_load_ns,
-                row_compute_ns,
-                row_writeback_ns,
+                row_compute_ns: trace_summary.row_compute_ns,
+                row_writeback_ns: trace_summary.row_writeback_ns,
                 save_ns,
                 total_ns: 0,
                 ..ApplyExecutionTimings::default()
@@ -949,4 +933,39 @@ pub(super) fn execute_apply_available(
         },
         trace_summary,
     ))
+}
+
+impl ExecuteApplyPlanTraceSummary {
+    fn log_profile(&self, bucketed_ns: u64, row_compute_profile: Option<ApplyRowComputeProfile>) {
+        if calibration_profile_enabled() {
+            log_calibration_profile(
+                "execute_apply_plan",
+                self.execute_apply_plan_ns as f64 / 1_000_000_000.0,
+                Some(format!(
+                    "rows={} row_loop={:.3}s bucketed={:.3}s unattributed={:.3}s ensure_corrected_data={:.3}s correlation_lookup={:.3}s calibration_load={:.3}s row_field_index_lookup={:.3}s row_read_total={:.3}s row_fetch={:.3}s row_compute={:.3}s row_read_overhead={:.3}s row_writeback={:.3}s save={:.3}s",
+                    self.selected_row_count,
+                    self.row_loop_ns as f64 / 1_000_000_000.0,
+                    bucketed_ns as f64 / 1_000_000_000.0,
+                    self.execute_apply_plan_unattributed_ns as f64 / 1_000_000_000.0,
+                    self.ensure_corrected_data_ns as f64 / 1_000_000_000.0,
+                    self.correlation_lookup_ns as f64 / 1_000_000_000.0,
+                    self.calibration_load_ns as f64 / 1_000_000_000.0,
+                    self.row_field_index_lookup_ns as f64 / 1_000_000_000.0,
+                    self.row_read_total_ns as f64 / 1_000_000_000.0,
+                    self.row_fetch_ns as f64 / 1_000_000_000.0,
+                    self.row_compute_ns as f64 / 1_000_000_000.0,
+                    self.row_read_overhead_ns as f64 / 1_000_000_000.0,
+                    self.row_writeback_ns as f64 / 1_000_000_000.0,
+                    self.save_ns as f64 / 1_000_000_000.0
+                )),
+            );
+            if let Some(profile) = row_compute_profile {
+                log_calibration_profile(
+                    "apply_row_compute",
+                    self.row_compute_ns as f64 / 1_000_000_000.0,
+                    Some(profile.detail_string()),
+                );
+            }
+        }
+    }
 }

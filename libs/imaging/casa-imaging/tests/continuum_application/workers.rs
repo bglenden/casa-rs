@@ -235,6 +235,22 @@ fn fit_run(
     } else {
         written["workers"].as_u64().unwrap_or_default() as usize
     };
+    if took > 0 {
+        let demand = written["workers_demand_bytes"].as_u64().unwrap();
+        assert!(demand > 0);
+        let (preparation, later) = written["phases"].as_array().unwrap().split_first().unwrap();
+        let held = preparation["reserved_bytes"].as_u64().unwrap();
+        for phase in later {
+            let peak = phase["peak_reserved_bytes"].as_u64().unwrap();
+            let extra = phase["peak_extra_bytes"].as_u64().unwrap();
+            assert!(extra <= peak);
+            assert!(
+                peak - extra <= held + demand,
+                "{name}, {budget} bytes, {took} workers: {} peaked at {peak} including {extra} optional bytes, above {held} held + {demand} fitted",
+                phase["name"]
+            );
+        }
+    }
     match outcome {
         Ok(outcome) => (Some(outcome.workers), took),
         Err(error) => {
@@ -247,6 +263,54 @@ fn fit_run(
             (None, 0)
         }
     }
+}
+
+/// #769: an automatic mask can change on every refresh. An explicit
+/// major-cycle limit equal to niter cannot tighten the worker fit.
+#[test]
+fn automatic_mask_fit_uses_the_iteration_limit_without_nmajor() {
+    let _guard = EXECUTION_LOCK.lock().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ms = synthetic_observation::observation(root.path(), 4);
+    let probe = |budget: u64, limit: i64| {
+        let label = format!("auto-{budget}-{limit}");
+        fit_run(root.path(), &label, budget, &|image| {
+            synthetic_clean(
+                &ms,
+                image,
+                json!({
+                    "imsize": 128, "niter": 64, "nmajor": limit, "cycleniter": 1,
+                    "usemask": "auto-multithresh", "threshold": "1000Jy"
+                }),
+            )
+        })
+        .1
+    };
+    let (mut low, mut high) = (0, 64 << 20);
+    while high - low > 64 << 10 {
+        let mid = (high + low) / 2;
+        if probe(mid, 64) > 0 {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    assert_eq!(probe(low, -1), 0);
+    assert!(probe(high, -1) > 0);
+
+    // A worst-case fit exceeding capacity is not itself a reservation.
+    // A run that stops at the initial threshold needs no record storage.
+    let early = synthetic_clean(
+        &ms,
+        &root.path().join("early"),
+        json!({
+            "niter": 1_000_000, "nmajor": -1, "cycleniter": 1,
+            "usemask": "auto-multithresh", "threshold": "1000Jy"
+        }),
+    );
+    let outcome = run(&early, 4, 64 << 20).expect("early stop fits");
+    assert_eq!(outcome.workers, 1);
+    assert!(outcome.minor_cycles.is_empty());
 }
 
 /// [`fit_run`] of `request` at each of `budgets`, its images named `label`

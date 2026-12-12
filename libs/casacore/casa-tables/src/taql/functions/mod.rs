@@ -163,11 +163,13 @@ pub(super) fn validate_function_call(name: &str, arguments: usize) -> Result<(),
     }
 }
 
-pub(super) fn has_udf(name: &str) -> bool {
+pub(crate) fn has_udf(name: &str) -> bool {
     with_registry(|registry| registry.contains_key(&name.to_ascii_lowercase()))
 }
 
+pub(crate) mod array;
 mod builtin;
+pub(crate) mod reductions;
 
 use builtin::*;
 
@@ -181,6 +183,51 @@ fn check_arity(name: &str, args: &[ExprValue], expected: usize) -> Result<(), Ta
         })
     } else {
         Ok(())
+    }
+}
+
+/// Numeric classifications shared by TaQL evaluation and selected mask counts.
+#[derive(Clone, Copy)]
+pub(crate) enum FloatTest {
+    Nan,
+    Infinite,
+    Finite,
+}
+
+impl FloatTest {
+    pub(crate) fn parse(lower: &str) -> Option<Self> {
+        match lower {
+            "isnan" => Some(Self::Nan),
+            "isinf" => Some(Self::Infinite),
+            "isfinite" => Some(Self::Finite),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn real(self, v: f64) -> bool {
+        match self {
+            Self::Nan => v.is_nan(),
+            Self::Infinite => v.is_infinite(),
+            Self::Finite => v.is_finite(),
+        }
+    }
+
+    pub(crate) fn complex(self, re: f64, im: f64) -> bool {
+        // casacore BasicSL/Complex.cc uses OR even for isFinite.
+        self.real(re) || self.real(im)
+    }
+
+    fn evaluate(self, name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
+        if matches!(self, Self::Finite) && matches!(args, [ExprValue::Null]) {
+            return Ok(ExprValue::Bool(false));
+        }
+        map_unary(name, args, |v| {
+            Ok(ExprValue::Bool(match v {
+                ExprValue::Float(x) => self.real(*x),
+                ExprValue::Complex(c) => self.complex(c.re, c.im),
+                _ => matches!(self, Self::Finite),
+            }))
+        })
     }
 }
 
@@ -230,12 +277,9 @@ fn angle(value: &ExprValue) -> Result<f64, TaqlError> {
 
 /// Evaluate a unary function that operates on f64.
 fn unary_float(name: &str, args: &[ExprValue], f: fn(f64) -> f64) -> Result<ExprValue, TaqlError> {
-    check_arity(name, args, 1)?;
-    if args[0].is_null() {
-        return Ok(ExprValue::Null);
-    }
-    let v = args[0].to_float()?;
-    Ok(ExprValue::Float(f(v)))
+    map_unary(name, args, |value| {
+        Ok(ExprValue::Float(f(value.to_float()?)))
+    })
 }
 
 /// Format radians as `HH:MM:SS.sss` (hours/minutes/seconds).
@@ -449,30 +493,6 @@ fn array_variance(name: &str, val: &ExprValue, population: bool) -> Result<ExprV
     Ok(ExprValue::Float(sum_sq / denom))
 }
 
-/// Convert flat index to multi-dimensional indices (row-major).
-fn flat_to_multi(flat: usize, shape: &[usize]) -> Vec<usize> {
-    let mut result = vec![0; shape.len()];
-    let mut remainder = flat;
-    // Column-major (Fortran order): first dimension varies fastest.
-    for i in 0..shape.len() {
-        result[i] = remainder % shape[i];
-        remainder /= shape[i];
-    }
-    result
-}
-
-/// Convert multi-dimensional indices to flat index (column-major / Fortran order).
-fn multi_to_flat(indices: &[usize], shape: &[usize]) -> usize {
-    let mut flat = 0;
-    let mut stride = 1;
-    // Column-major: first dimension varies fastest.
-    for i in 0..shape.len() {
-        flat += indices[i] * stride;
-        stride *= shape[i];
-    }
-    flat
-}
-
 // ── Astronomy helpers ──────────────────────────────────────────────────
 
 /// Angular distance between two sky positions using the Vincenty formula.
@@ -529,272 +549,6 @@ fn extract_ra_dec(val: &ExprValue) -> Result<(f64, f64), TaqlError> {
             message: format!("expected Array for (ra, dec), got {}", val.type_name()),
         }),
     }
-}
-
-// ── Window aggregate infrastructure ──────────────────────────────────
-
-/// The aggregate operation to apply over a window of values.
-#[derive(Debug, Clone, Copy)]
-enum RunningOp {
-    Min,
-    Max,
-    Sum,
-    Mean,
-    Median,
-    Rms,
-    Variance,
-    StdDev,
-    Any,
-    All,
-}
-
-/// Compute a single aggregate value from a window of floats.
-fn window_aggregate(vals: &[f64], op: RunningOp) -> f64 {
-    let n = vals.len() as f64;
-    match op {
-        RunningOp::Min => vals.iter().copied().fold(f64::INFINITY, f64::min),
-        RunningOp::Max => vals.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-        RunningOp::Sum => vals.iter().sum(),
-        RunningOp::Mean => vals.iter().sum::<f64>() / n,
-        RunningOp::Median => {
-            let mut sorted = vals.to_vec();
-            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            let mid = sorted.len() / 2;
-            if sorted.len().is_multiple_of(2) {
-                (sorted[mid - 1] + sorted[mid]) / 2.0
-            } else {
-                sorted[mid]
-            }
-        }
-        RunningOp::Rms => (vals.iter().map(|v| v * v).sum::<f64>() / n).sqrt(),
-        RunningOp::Variance => {
-            let mean = vals.iter().sum::<f64>() / n;
-            vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n
-        }
-        RunningOp::StdDev => {
-            let mean = vals.iter().sum::<f64>() / n;
-            (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt()
-        }
-        RunningOp::Any => {
-            if vals.iter().any(|v| *v != 0.0) {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        RunningOp::All => {
-            if vals.iter().all(|v| *v != 0.0) {
-                1.0
-            } else {
-                0.0
-            }
-        }
-    }
-}
-
-/// Returns true if the result type should be Bool for this op.
-fn is_bool_op(op: RunningOp) -> bool {
-    matches!(op, RunningOp::Any | RunningOp::All)
-}
-
-/// RUNNING*(array) — cumulative aggregate over array elements.
-/// RUNNING*(array, halfWidth) — centered sliding-window aggregate.
-///
-/// The second argument is the half-window width. Element `i` is computed
-/// from `array[max(0, i-half) ..= min(n-1, i+half)]`. Partial windows
-/// at the edges are included (matching C++ `fillEdge=True`).
-///
-/// C++ reference: `TableExprFuncNodeArray.cc` — `runningXXX`.
-fn running_aggregate(
-    name: &str,
-    args: &[ExprValue],
-    op: RunningOp,
-) -> Result<ExprValue, TaqlError> {
-    check_arity(name, args, 2)?;
-    let arr = require_array(name, &args[0])?;
-    let half = args[1].to_int()? as usize;
-    if arr.data.is_empty() {
-        return Ok(ExprValue::Array(super::eval::ArrayValue {
-            shape: vec![0],
-            data: vec![],
-        }));
-    }
-    let floats: Vec<f64> = arr
-        .data
-        .iter()
-        .map(|v| v.to_float())
-        .collect::<Result<_, _>>()?;
-    let n = floats.len();
-    let mut result = Vec::with_capacity(n);
-    for i in 0..n {
-        let start = i.saturating_sub(half);
-        let end = (i + half + 1).min(n);
-        let window = &floats[start..end];
-        let val = window_aggregate(window, op);
-        if is_bool_op(op) {
-            result.push(ExprValue::Bool(val != 0.0));
-        } else {
-            result.push(ExprValue::Float(val));
-        }
-    }
-    Ok(ExprValue::Array(super::eval::ArrayValue {
-        shape: vec![result.len()],
-        data: result,
-    }))
-}
-
-/// BOXED*(array, box_size) — sliding window aggregate.
-fn boxed_aggregate(name: &str, args: &[ExprValue], op: RunningOp) -> Result<ExprValue, TaqlError> {
-    check_arity(name, args, 2)?;
-    let arr = require_array(name, &args[0])?;
-    let box_size = args[1].to_int()? as usize;
-    if box_size == 0 {
-        return Err(TaqlError::TypeError {
-            message: format!("{name}(): box size must be > 0"),
-        });
-    }
-    if arr.data.is_empty() {
-        return Ok(ExprValue::Array(super::eval::ArrayValue {
-            shape: vec![0],
-            data: vec![],
-        }));
-    }
-    let floats: Vec<f64> = arr
-        .data
-        .iter()
-        .map(|v| v.to_float())
-        .collect::<Result<_, _>>()?;
-    let n = floats.len();
-    let half = box_size / 2;
-    let mut result = Vec::with_capacity(n);
-    for i in 0..n {
-        let start = i.saturating_sub(half);
-        let end = (i + half + 1).min(n);
-        let window = &floats[start..end];
-        let val = window_aggregate(window, op);
-        if is_bool_op(op) {
-            result.push(ExprValue::Bool(val != 0.0));
-        } else {
-            result.push(ExprValue::Float(val));
-        }
-    }
-    Ok(ExprValue::Array(super::eval::ArrayValue {
-        shape: vec![result.len()],
-        data: result,
-    }))
-}
-
-/// Partial-axis array reduction: SUMS(array [, axis]).
-///
-/// With one argument, reduces the entire array to a scalar.
-/// With two arguments, reduces along the specified 0-based axis,
-/// producing an array with one fewer dimension.
-///
-/// C++ reference: `TableExprFuncNodeArray.cc`.
-fn partial_axis_reduce(
-    name: &str,
-    args: &[ExprValue],
-    op: RunningOp,
-) -> Result<ExprValue, TaqlError> {
-    if args.is_empty() || args.len() > 2 {
-        return Err(TaqlError::ArgumentCount {
-            name: name.to_string(),
-            expected: "1 or 2".to_string(),
-            got: args.len(),
-        });
-    }
-    let arr = require_array(name, &args[0])?;
-    if arr.data.is_empty() {
-        return Ok(ExprValue::Null);
-    }
-    // Check if input is integer-typed (for min/max, preserve type)
-    let input_is_int = matches!(&arr.data[0], ExprValue::Int(_));
-    let preserve_int = input_is_int && matches!(op, RunningOp::Min | RunningOp::Max);
-
-    let floats: Vec<f64> = arr
-        .data
-        .iter()
-        .map(|v| v.to_float())
-        .collect::<Result<_, _>>()?;
-
-    if args.len() == 1 {
-        // Full reduction to scalar
-        let val = window_aggregate(&floats, op);
-        return if is_bool_op(op) {
-            Ok(ExprValue::Bool(val != 0.0))
-        } else if preserve_int {
-            Ok(ExprValue::Int(val as i64))
-        } else {
-            Ok(ExprValue::Float(val))
-        };
-    }
-
-    // Axis reduction — TaQL uses 1-based axis numbering (like Glish/Fortran)
-    let axis_1based = args[1].to_int()?;
-    if axis_1based < 1 {
-        return Err(TaqlError::TypeError {
-            message: format!("{name}(): axis must be >= 1 (1-based), got {axis_1based}"),
-        });
-    }
-    let axis = (axis_1based - 1) as usize;
-    let ndim = arr.shape.len();
-    if axis >= ndim {
-        return Err(TaqlError::TypeError {
-            message: format!("{name}(): axis {axis_1based} out of range for {ndim}-D array"),
-        });
-    }
-
-    let axis_len = arr.shape[axis];
-    // Compute output shape (remove the axis dimension).
-    let out_shape: Vec<usize> = arr
-        .shape
-        .iter()
-        .enumerate()
-        .filter(|&(i, _)| i != axis)
-        .map(|(_, &s)| s)
-        .collect();
-    let out_size: usize = out_shape.iter().product();
-
-    // For each output element, gather values along the axis and reduce.
-    let mut out_data = Vec::with_capacity(out_size);
-    for out_flat in 0..out_size {
-        // Convert out_flat to multi-index in out_shape
-        let out_multi = flat_to_multi(out_flat, &out_shape);
-        // Insert the axis dimension back to iterate over it
-        let mut window = Vec::with_capacity(axis_len);
-        for ax_idx in 0..axis_len {
-            let mut full_multi = Vec::with_capacity(ndim);
-            let mut out_dim = 0;
-            for dim in 0..ndim {
-                if dim == axis {
-                    full_multi.push(ax_idx);
-                } else {
-                    full_multi.push(out_multi[out_dim]);
-                    out_dim += 1;
-                }
-            }
-            let flat_idx = multi_to_flat(&full_multi, &arr.shape);
-            window.push(floats[flat_idx]);
-        }
-        let val = window_aggregate(&window, op);
-        if is_bool_op(op) {
-            out_data.push(ExprValue::Bool(val != 0.0));
-        } else if preserve_int {
-            out_data.push(ExprValue::Int(val as i64));
-        } else {
-            out_data.push(ExprValue::Float(val));
-        }
-    }
-
-    // If the result is a scalar (all dims collapsed), unwrap.
-    if out_shape.is_empty() || out_shape == [1] {
-        return Ok(out_data.into_iter().next().unwrap_or(ExprValue::Null));
-    }
-
-    Ok(ExprValue::Array(super::eval::ArrayValue {
-        shape: out_shape,
-        data: out_data,
-    }))
 }
 
 // ── Wave 7: Utility helpers ─────────────────────────────────────────

@@ -13,8 +13,8 @@
 mod aw_plan_tests;
 mod awp2;
 mod continuation;
-mod direction;
-mod domains;
+pub(crate) mod direction;
+pub(crate) mod domains;
 mod envelope;
 mod error;
 mod frequency_bands;
@@ -45,6 +45,8 @@ mod time_selection;
 mod virtual_selection;
 mod vptable;
 
+pub(crate) use direction::ImageSpectralCoordinate;
+pub(crate) use domains::{DomainMask, PreparedImageDomain};
 pub(crate) use mvc::{CompiledTaylorView, MvcSavedPsf, MvcStart, TaylorView};
 pub(crate) use opening::OpenedStore;
 pub(crate) use start_model::StartModel;
@@ -80,7 +82,6 @@ use crate::{
     NativeAwCachePolicy, RunContext, SaveModel, SpecMode, Weighting,
 };
 use direction::Centre;
-use domains::PreparedImageDomain;
 pub use error::{OutlierProblem, PrepareError};
 pub(crate) use partitions::{PartitionSelectionError, resolve_partitions};
 use selection::WindowChannels;
@@ -1130,7 +1131,7 @@ impl AwPlan {
     /// (#735: a cell's conjugate beam and its lookup depend on the whole
     /// frequency list). Reuse needs a directory generated for this request,
     /// complete and holding nothing else. Generation fills in the absent
-    /// cells of such a directory, and clears and regenerates any other.
+    /// cells of a matching or empty directory and refuses any other.
     /// Regeneration clears the cache first. The loader then checks each
     /// cell's sky increment against the image.
     ///
@@ -1175,19 +1176,14 @@ impl AwPlan {
         let shared = NativeCacheLock::shared(root)?;
         let state = AwCatalog::native_cache_state(root, input)?;
         let fill = match policy {
-            NativeAwCachePolicy::ReuseOnly if state.reusable() => return Ok((shared, None)),
-            NativeAwCachePolicy::ReuseOnly => {
-                return Err(PrepareError::AwCacheNotReusable { state });
+            NativeAwCachePolicy::ReuseOnly | NativeAwCachePolicy::GenerateMissing
+                if state.reusable() =>
+            {
+                return Ok((shared, None));
             }
-            NativeAwCachePolicy::GenerateMissing if state.reusable() => return Ok((shared, None)),
             NativeAwCachePolicy::GenerateMissing if state.fillable() => true,
-            NativeAwCachePolicy::GenerateMissing => {
-                tracing::warn!(
-                    "native AW cache {} does not belong to this request ({state}); \
-                     regenerating it",
-                    root.display()
-                );
-                false
+            NativeAwCachePolicy::ReuseOnly | NativeAwCachePolicy::GenerateMissing => {
+                return Err(PrepareError::AwCacheNotReusable { state });
             }
             NativeAwCachePolicy::Regenerate => false,
         };
@@ -1207,14 +1203,11 @@ impl AwPlan {
             .rev()
             .find(|&workers| AwCatalog::generation_bytes(input, workers) <= free)
             .unwrap_or(1);
-        let generating = casa_imaging_runtime::admit(
-            host,
-            resources,
-            &casa_imaging_runtime::Demand {
-                phase: "native AW generation",
-                memory: AwCatalog::generation_bytes(input, workers),
-            },
-        )?;
+        let generating = casa_imaging_runtime::OwnerBytes {
+            cf_cells: AwCatalog::generation_bytes(input, workers),
+            ..Default::default()
+        }
+        .admit(host, resources, "native AW generation")?;
         tracing::info!(
             "generating {cells} native AW cells into {} on {workers} workers",
             root.display()
@@ -1419,14 +1412,11 @@ fn aw_rotation(
         return Err(PrepareError::AwRotationScope);
     }
     // The vector and the Arc slice can coexist while converting it.
-    let _admission = casa_imaging_runtime::admit(
-        &context.host,
-        &context.policy,
-        &casa_imaging_runtime::Demand {
-            phase: "AW rotation epochs",
-            memory: (2 * epochs.len() * size_of::<(f64, f32)>() + 2 * size_of::<usize>()) as u64,
-        },
-    )?;
+    let _admission = casa_imaging_runtime::OwnerBytes {
+        cf_cells: (2 * epochs.len() * size_of::<(f64, f32)>() + 2 * size_of::<usize>()) as u64,
+        ..Default::default()
+    }
+    .admit(&context.host, &context.policy, "AW rotation epochs")?;
     let mut samples = Vec::with_capacity(epochs.len());
     for (time, field) in rotation_times(epochs) {
         let pa = native_aw::feed_pa(surveyed, time, field, feed_angle)?;

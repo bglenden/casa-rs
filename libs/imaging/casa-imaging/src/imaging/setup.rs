@@ -15,9 +15,9 @@
 //! - a minor cycle, or a refresh pass, each beside what the run keeps then:
 //!   the normal state and model, the imaging weights it kept, the masks, a
 //!   cached Clark refresh, the minor cycle's terms and the record of every
-//!   cycle before it. Static primary masks share their support and use the
-//!   iteration budget when `nmajor` is absent. Evolving masks without
-//!   `nmajor` still fit the first refresh (#763 review).
+//!   cycle before it. The iteration budget bounds the number of cycles.
+//!   Static primary masks share one support. Automatic masks may change
+//!   on every refresh (#769).
 //! - the pass that writes visibilities, at every plane: the first pass of a
 //!   run that does not clean, or else a refresh pass (#778 review).
 //!
@@ -27,15 +27,17 @@
 //! ([`StageCharges::largest`]).
 //!
 //! The count is chosen once, from those charges, and each phase is then
-//! admitted as before. A run that no count fits takes one worker, which
-//! admission refuses. The products, whose scratch grows with their lanes,
+//! admitted as before. If no count fits the upper bound, one worker
+//! attempts the run under the ordinary phase admission checks. The products, whose scratch grows with their lanes,
 //! choose their lanes when they start, from their own demand
 //! (`native::publish_products`).
 
 use std::path::Path;
 
+use casa_imaging_deconvolution::ImageDomainReconstructionMaskPlans;
 use casa_imaging_model::{
-    CompiledProblem, ReconstructionBasis, WeightDensityScope, WeightingScheme,
+    CompiledProblem, ReconstructionBasis, ReconstructionControls, WeightDensityScope,
+    WeightingScheme,
 };
 use casa_imaging_operator::{BandwidthTaper, DensityCellRule, ModeSet, WeightingGeneration};
 use casa_imaging_runtime::pass::{
@@ -45,8 +47,8 @@ use casa_imaging_runtime::pass::{
     row_work_pass_bytes, run_density_pass, run_per_field_cube_weight_pass,
 };
 use casa_imaging_runtime::{
-    CoreAllocation, CubeState, Demand, HostResources, Reservation, ResourcePolicy, admit,
-    free_memory,
+    CoreAllocation, CubeState, HostResources, MinorCycleSetup, MinorLayout, Reservation,
+    ResourcePolicy, free_memory,
 };
 
 use super::ImagingError;
@@ -61,6 +63,8 @@ pub(crate) struct WorkerChoice {
     pub(crate) cores: CoreAllocation,
     /// The policy's allocation, the most the run may use.
     pub(crate) policy: CoreAllocation,
+    /// Additional bytes charged for the chosen allocation.
+    pub(crate) demand_bytes: u64,
     /// Why `cores` has fewer workers than `policy`; `None` when it has as
     /// many.
     pub(crate) reason: Option<String>,
@@ -76,24 +80,27 @@ pub(super) fn fit_workers<E>(
 ) -> Result<WorkerChoice, E> {
     let gigabytes = |bytes: u64| format!("{:.2} GB", bytes as f64 / 1e9);
     let needed = demand(policy)?;
-    let choice = |cores, reason| WorkerChoice {
+    let choice = |cores, demand_bytes, reason| WorkerChoice {
+        demand_bytes,
         cores,
         policy,
         reason,
     };
     if needed <= free {
-        return Ok(choice(policy, None));
+        return Ok(choice(policy, needed, None));
     }
+    let mut last = needed;
     for workers in (1..policy.workers).rev() {
         let cores = policy.at_most(workers);
-        if demand(cores)? <= free {
+        last = demand(cores)?;
+        if last <= free {
             let reason = format!(
                 "{} workers need {}, {workers} fit {} free",
                 policy.workers,
                 gigabytes(needed),
                 gigabytes(free)
             );
-            return Ok(choice(cores, Some(reason)));
+            return Ok(choice(cores, last, Some(reason)));
         }
     }
     let reason = format!(
@@ -104,6 +111,7 @@ pub(super) fn fit_workers<E>(
     );
     Ok(choice(
         policy.at_most(1),
+        last,
         (policy.workers > 1).then_some(reason),
     ))
 }
@@ -205,12 +213,100 @@ pub(super) struct RefreshDemand {
     /// holds its own charge and the refresh pass holds until the model
     /// takes them (#778 review).
     pub(super) results: u64,
-    /// Records through the allowed refreshes, bounded by minor iterations
-    /// for static masks and by `nmajor` for evolving automasks.
+    /// Upper bound on all retained record payloads for the worker fit.
     pub(super) records: u64,
+    /// Payload used to check product feasibility before the first pass.
+    pub(super) preflight_records: u64,
+}
+
+impl RefreshDemand {
+    pub(super) fn cleaning(
+        layout: &MinorLayout,
+        setup: &MinorCycleSetup,
+        masks: &ImageDomainReconstructionMaskPlans,
+        iterations: usize,
+        controls: ReconstructionControls,
+    ) -> Self {
+        // Each continuing cycle spends at least one iteration. A cycle
+        // spending none ends the run before the budget is exhausted.
+        let maximum = controls.max_minor_iterations();
+        let limit = controls.maximum_major_cycles();
+        let cycles = limit.unwrap_or(maximum).min(maximum).max(1) as u64;
+        let dynamic = masks.automatic();
+        let payload = |count| {
+            let supports = if dynamic { count } else { 1 };
+            layout
+                .run_record_detail_bytes(setup, iterations, maximum, count)
+                .saturating_add(layout.record_support_bytes().saturating_mul(supports))
+        };
+        let records = payload(cycles);
+        // The fit must cover a new mask every cycle. For an uncapped
+        // automask, keep the one-cycle feasibility check so an early stop
+        // can still succeed on one worker. Actual records are admitted
+        // individually as each cycle completes.
+        let preflight_records = if dynamic && limit.is_none() {
+            payload(1)
+        } else {
+            records
+        };
+        Self {
+            masks: 2 * layout.mask_bytes(masks) + layout.psf_cache_bytes(),
+            results: layout.result_bytes(setup, masks, iterations),
+            records,
+            preflight_records,
+        }
+    }
 }
 
 impl SetupDemand<'_> {
+    /// Record the choice before product preflight can fail. Return the
+    /// remaining budget for optional kernel cache expansion.
+    pub(super) fn choose_workers(
+        &self,
+        ceiling: CoreAllocation,
+        facet_bytes: u64,
+        host: &HostResources,
+        policy: &ResourcePolicy,
+        chosen: &mut Option<WorkerChoice>,
+    ) -> Result<(WorkerChoice, u64), ImagingError> {
+        // The fit starts after opening the operators. Include those fixed
+        // reservations on both sides to measure from the end of preparation.
+        let fixed = facet_bytes
+            + self
+                .domains
+                .iter()
+                .map(DomainOperator::retained_kernel_bytes)
+                .sum::<u64>();
+        let budget = self.free + fixed;
+        let choice = fit_workers(ceiling, budget, |cores| {
+            self.bytes(cores).map(|bytes| bytes.saturating_add(fixed))
+        })?;
+        *chosen = Some(choice.clone());
+        // The products run after the passes: a run whose products do not
+        // fit even on one lane is refused now, not after its passes.
+        drop(
+            casa_imaging_runtime::OwnerBytes {
+                products: self.products_bytes(choice.cores)?,
+                ..Default::default()
+            }
+            .admit(host, policy, "products")?,
+        );
+        if let Some(reason) = &choice.reason {
+            tracing::warn!(
+                "imaging on {} workers, not the resource policy's {}: {reason}",
+                choice.cores.workers,
+                choice.policy.workers
+            );
+        }
+        tracing::info!(
+            "workers: {} computing, {} streaming beside the source's producer",
+            choice.cores.workers,
+            choice.cores.streaming_workers
+        );
+        let spare = budget.saturating_sub(choice.demand_bytes);
+        Ok((choice, spare))
+    }
+
     /// The bytes the run holds at most on `cores`: the kernel sets and the
     /// cube state throughout, beside the imaging-weights pass or, after it,
     /// its density grid with the region row-work pass, and then with the
@@ -220,22 +316,26 @@ impl SetupDemand<'_> {
     /// ([`StageCharges::largest`]); or, if more, the products
     /// ([`Self::products_bytes`]).
     pub(super) fn bytes(&self, cores: CoreAllocation) -> Result<u64, ImagingError> {
-        let (passes, products) = self.stages(cores)?;
+        let (passes, products) = self.stages(cores, |d| d.records)?;
         Ok(passes.max(products))
     }
 
-    /// What the products hold beside the run on `cores`, net of the
+    /// Preflight estimate for products beside the run on `cores`, net of the
     /// source's charge, which the run releases before them: the products on
     /// one lane, the completion they publish (the normal state and model,
     /// and a cube's paged state with its cache), and the masks and
     /// minor-cycle records the run keeps. The kernel sets are released with
     /// the passes.
     pub(super) fn products_bytes(&self, cores: CoreAllocation) -> Result<u64, ImagingError> {
-        Ok(self.stages(cores)?.1)
+        Ok(self.stages(cores, |d| d.preflight_records)?.1)
     }
 
     /// [`Self::bytes`]' two parts: the setup and cycles, and the products.
-    fn stages(&self, cores: CoreAllocation) -> Result<(u64, u64), ImagingError> {
+    fn stages(
+        &self,
+        cores: CoreAllocation,
+        product_records: fn(&RefreshDemand) -> u64,
+    ) -> Result<(u64, u64), ImagingError> {
         let streaming = cores.streaming_workers;
         let kernels = self
             .domains
@@ -343,6 +443,19 @@ impl SetupDemand<'_> {
             }
         }
         let minor = (self.minor)(cores.workers);
+        let mut normal = refreshing.resident_normal_bytes();
+        if normal > 0 {
+            // Coupled state keeps the domain descriptors and plane metadata
+            // alongside the arrays. Channel-local state uses the cube cache.
+            let operator = &self.domains[0].operator;
+            for domain in self.problem.geometry().domains() {
+                normal += casa_imaging_deconvolution::coupled_metadata_bytes(
+                    domain.role(),
+                    operator.polarization().requested().len(),
+                    operator.basis().psf_terms(),
+                );
+            }
+        }
         let stages = StageCharges {
             weighing,
             weights,
@@ -351,7 +464,7 @@ impl SetupDemand<'_> {
             first_pass: first + self.model_bytes,
             minor: minor.cycle,
             after: self.refresh.as_ref().map(|demand| AfterFirstPass {
-                normal: refreshing.resident_normal_bytes(),
+                normal,
                 model: self.model_bytes,
                 cached: minor.cached,
                 records: demand.records,
@@ -359,11 +472,10 @@ impl SetupDemand<'_> {
                 refresh_pass: demand.masks + refresh,
             }),
         };
-        let kept = self
-            .refresh
-            .as_ref()
-            .map_or(0, |demand| demand.masks.saturating_add(demand.records));
-        let products = (cube + refreshing.resident_normal_bytes() + self.model_bytes)
+        let kept = self.refresh.as_ref().map_or(0, |demand| {
+            demand.masks.saturating_add(product_records(demand))
+        });
+        let products = (cube + normal + self.model_bytes)
             .saturating_add(kept)
             .saturating_add(self.products)
             .saturating_sub(self.source);
@@ -591,14 +703,11 @@ pub(super) fn weighting(
         (team.workers(), source.partition_count()),
         (spill_directory, plan_free),
     )? {
-        let mut weights = admit(
-            host,
-            policy,
-            &Demand {
-                phase: "imaging weights",
-                memory: plan.pass_bytes,
-            },
-        )?;
+        let mut weights = casa_imaging_runtime::OwnerBytes {
+            visibilities: plan.pass_bytes,
+            ..Default::default()
+        }
+        .admit(host, policy, "imaging weights")?;
         let rule = match scheme {
             WeightingScheme::Uniform => CubeDensityRule::Uniform { taper },
             WeightingScheme::Briggs { robust }
@@ -633,14 +742,11 @@ pub(super) fn weighting(
         return Ok((WeightingGeneration::StoredCube, Some(store), weights));
     }
     let (pass, grid) = weights_bytes(problem, main, source.maximum_block(), team.workers())?;
-    let mut weights = admit(
-        host,
-        policy,
-        &Demand {
-            phase: "imaging weights",
-            memory: pass,
-        },
-    )?;
+    let mut weights = casa_imaging_runtime::OwnerBytes {
+        visibilities: pass,
+        ..Default::default()
+    }
+    .admit(host, policy, "imaging weights")?;
     let grid_values =
         run_density_pass(&main.operator, &main.resampler, shape, source, team, cancel)?;
     weights.retain(grid);
@@ -718,14 +824,11 @@ pub(super) fn cube_state(
         (workers, weight_image),
         free_memory(host, policy).saturating_add(raised),
     )?;
-    let reservation = admit(
-        host,
-        policy,
-        &Demand {
-            phase: "paged cube state",
-            memory: cache as u64,
-        },
-    )?;
+    let reservation = casa_imaging_runtime::OwnerBytes {
+        taylor_planes: cache as u64,
+        ..Default::default()
+    }
+    .admit(host, policy, "paged cube state")?;
     let target = problem.model_lifecycle().target();
     let domains = target
         .domains()
@@ -763,9 +866,11 @@ mod tests {
     #[test]
     fn the_most_workers_whose_demand_fits_are_chosen() {
         let fits = fit_workers(POLICY, 170, demand(10)).unwrap();
+        assert_eq!(fits.demand_bytes, 170);
         assert_eq!((fits.cores, fits.reason), (POLICY, None));
 
         let two = fit_workers(POLICY, 140, demand(10)).unwrap();
+        assert_eq!(two.demand_bytes, 140);
         assert_eq!(two.cores, POLICY.at_most(2));
         assert_eq!(two.policy, POLICY);
         assert_eq!(
@@ -774,6 +879,7 @@ mod tests {
         );
 
         let none = fit_workers(POLICY, 110, demand(10)).unwrap();
+        assert_eq!(none.demand_bytes, 120);
         assert_eq!(none.cores, POLICY.at_most(1));
         assert!(none.reason.unwrap().contains("no fewer fit"));
 
@@ -782,6 +888,7 @@ mod tests {
             streaming_workers: 1,
         };
         let alone = fit_workers(one, 0, demand(10)).unwrap();
+        assert_eq!(alone.demand_bytes, 120);
         assert_eq!((alone.cores, alone.reason), (one, None));
     }
 

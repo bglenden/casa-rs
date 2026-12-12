@@ -29,9 +29,10 @@ use casa_imaging_runtime::pass::{
 };
 use casa_imaging_runtime::{
     Admitted, CubeState, Demand, Diagnostics, HostResources, MinorCycleOutcome, MinorCycleSetup,
-    MinorLayout, PsfCache, Reservation, ResourcePolicy, RunSummary, admit, free_memory, mask_bytes,
-    prepare_bytes, prepare_bytes_for, prepare_minor_cycle_with_residual_masks, psf_cache_bytes,
-    run_bytes, run_bytes_for, run_minor_cycle, run_phase,
+    MinorLayout, PsfCache, Reservation, ResourcePolicy, RunSummary, admit, admit_owned,
+    free_memory, mask_bytes, prepare_bytes, prepare_bytes_for,
+    prepare_minor_cycle_with_residual_masks, psf_cache_bytes, run_bytes, run_bytes_for,
+    run_minor_cycle, run_phase,
 };
 
 use super::charts::{Chart, ChartStitch, charts};
@@ -349,6 +350,7 @@ pub(crate) fn run(
     if let Some(workers) = chosen {
         summary.workers = workers.cores.workers;
         summary.workers_policy = workers.policy.workers;
+        summary.workers_demand_bytes = workers.demand_bytes;
         summary.workers_reason = workers.reason;
     }
     let mut run = opened?;
@@ -421,27 +423,13 @@ fn refresh_demand(
             .map_or(inputs.problem, |view| view.taylor_problem)
             .reconstruction()
             .controls();
-        let dynamic = inputs.masks.automatic();
-        // A refresh spends at least one iteration. A cycle that spends
-        // none ends the run, so it can occur only before the last planned
-        // iteration has been spent. This bounds metadata for a static mask
-        // even without a limit on the number of major cycles.
-        let maximum = controls.max_minor_iterations();
-        let cycles = controls
-            .maximum_major_cycles()
-            .unwrap_or(if dynamic { 1 } else { maximum })
-            .min(maximum)
-            .max(1) as u64;
-        let supports = if dynamic { cycles } else { 1 };
-        let support = layout.record_support_bytes();
-        let records = layout
-            .run_record_detail_bytes(setup, iterations, maximum, cycles)
-            .saturating_add(support.saturating_mul(supports));
-        return Some(RefreshDemand {
-            masks: 2 * layout.mask_bytes(&inputs.masks) + layout.psf_cache_bytes(),
-            results: layout.result_bytes(setup, &inputs.masks, iterations),
-            records,
-        });
+        return Some(RefreshDemand::cleaning(
+            layout,
+            setup,
+            &inputs.masks,
+            iterations,
+            controls,
+        ));
     }
     (seeding::reseed_response(inputs.start_model.as_ref(), inputs.image_response).is_some()
         || inputs
@@ -451,6 +439,7 @@ fn refresh_demand(
         masks: 0,
         results: 0,
         records: 0,
+        preflight_records: 0,
     })
 }
 
@@ -536,6 +525,8 @@ fn minor_setup<'a>(
         residual_pixel_mask: problem.products().validity().uncorrected_mask()
             == UncorrectedImageMaskPolicy::PrimaryBeam,
         pbmask: controls.primary_beam_mask(),
+        retain_end_residual: false,
+        saved_primary_beam: None,
     }
 }
 
@@ -658,30 +649,8 @@ impl<'a> Run<'a> {
             free: free_memory(&host, &policy),
         };
         let cancel = inputs.cancel;
-        let choice = setup::fit_workers(ceiling, demand.free, |cores| demand.bytes(cores))?;
-        *chosen = Some(choice.clone());
-        // The products run after the passes: a run whose products do not
-        // fit even on one lane is refused now, not after its passes.
-        drop(admit(
-            &host,
-            &policy,
-            &Demand {
-                phase: "products",
-                memory: demand.products_bytes(choice.cores)?,
-            },
-        )?);
-        if let Some(reason) = &choice.reason {
-            tracing::warn!(
-                "imaging on {} workers, not the resource policy's {}: {reason}",
-                choice.cores.workers,
-                choice.policy.workers
-            );
-        }
-        tracing::info!(
-            "workers: {} computing, {} streaming beside the source's producer",
-            choice.cores.workers,
-            choice.cores.streaming_workers
-        );
+        let (choice, unraised) =
+            demand.choose_workers(ceiling, facet_weights.memory(), &host, &policy, chosen)?;
         let formed = WorkerTeams::new(choice.cores).map_err(ImagingError::Pass)?;
         let teams = inputs.teams.get_or_init(move || formed);
         // An automatic AW cell cache takes what the chosen workers leave
@@ -692,7 +661,6 @@ impl<'a> Run<'a> {
             .map(|d| d.pending_kernel_bytes(choice.cores.streaming_workers))
             .sum();
         let plan_free = demand.free.saturating_sub(kernels);
-        let unraised = demand.free.saturating_sub(demand.bytes(choice.cores)?);
         let mut spare = unraised;
         for domain in &mut domains {
             domain.admit_kernels(admission, choice.cores.streaming_workers, &mut spare)?;
@@ -882,7 +850,11 @@ impl<'a> Run<'a> {
 
     /// Admit `memory` bytes for `phase` under the run's policy.
     fn admit(&self, phase: &'static str, memory: u64) -> Result<Reservation, ImagingError> {
-        Ok(admit(&self.host, &self.policy, &Demand { phase, memory })?)
+        Ok(casa_imaging_runtime::OwnerBytes {
+            scratch: memory,
+            ..Default::default()
+        }
+        .admit(&self.host, &self.policy, phase)?)
     }
 
     /// Hand the pass's charge on to what `major` holds resident: join it to
@@ -913,6 +885,10 @@ impl<'a> Run<'a> {
             )?);
         }
         self.retained.retain(resident);
+        self.retained.reassign(casa_imaging_runtime::OwnerBytes {
+            taylor_planes: resident,
+            ..Default::default()
+        });
         Ok(())
     }
 
@@ -1037,14 +1013,20 @@ impl<'a> Run<'a> {
         // Region owners pipeline over a second set of chunks, and share
         // larger slices more evenly; take what fits beside the waves just
         // planned (#736, #449).
+        let minimum = demand.bytes(if writes { demand.planes() } else { 1 });
         (demand.chunk_placements, demand.chunk_sets) = demand.plan_chunks(planes, free, writes);
-        let reservation = admit(
+        let mut owners = demand.owners(planes);
+        let wave = owners.total();
+        owners.scratch += besides;
+        let reservation = admit_owned(
             &self.host,
             &self.policy,
             &Demand {
                 phase: "major-cycle pass",
-                memory: demand.bytes(planes) + besides,
+                memory: wave + besides,
             },
+            wave.saturating_sub(minimum),
+            owners,
         )?;
         Ok(Admitted {
             value: PassPlan {
@@ -1071,7 +1053,12 @@ impl<'a> Run<'a> {
             self.source.maximum_block().channels(),
             free_memory(&self.host, &self.policy),
         )?;
-        let charge = self.admit("kept imaging weights", bytes).ok()?;
+        let charge = casa_imaging_runtime::OwnerBytes {
+            visibilities: bytes,
+            ..Default::default()
+        }
+        .admit(&self.host, &self.policy, "kept imaging weights")
+        .ok()?;
         Some((WeightCache::new(samples), charge))
     }
 
@@ -1131,7 +1118,13 @@ impl<'a> Run<'a> {
             return;
         }
         let bytes = row_work.bytes();
-        match self.admit("region row work", bytes) {
+        match (casa_imaging_runtime::OwnerBytes {
+            workers: bytes,
+            ..Default::default()
+        })
+        .admit(&self.host, &self.policy, "region row work")
+        .map_err(ImagingError::from)
+        {
             Ok(charge) => self.row_work = Some((row_work, charge)),
             Err(_) => tracing::info!(
                 "imaging region row work: no room to keep {bytes} bytes; \

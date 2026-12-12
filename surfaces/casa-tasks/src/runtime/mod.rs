@@ -33,10 +33,11 @@ pub use completion::{
 };
 pub use diagnostic::{Diagnostic, DiagnosticCode, DiagnosticLevel, SourceLocation};
 pub use front_end::{
-    EnterWorkspace, FrontEndOutput, NativeTaskOptions, TaskCancellation, TaskCommandLine, TaskExit,
-    TaskFailure, TaskFrontEnd, TaskInvocation, TaskLogLineSink, TaskOutcome, TaskSuccess,
-    classify_task_exit, describe, display_value, format_profile_error, format_session_error,
-    render_session, run_task_in_process, task_command_line_help, validate_profile_text,
+    EnterWorkspace, FrontEndOutput, NativeTaskOptions, NullParameter, TaskCancellation,
+    TaskCommandLine, TaskExit, TaskFailure, TaskFrontEnd, TaskInvocation, TaskLogLineSink,
+    TaskOutcome, TaskSuccess, casa_null_parameter_refusal, classify_task_exit, describe,
+    display_value, format_profile_error, format_session_error, render_session, run_task_in_process,
+    task_command_line_help, validate_profile_text,
 };
 pub use invocation::{
     ProviderInvocationError, project_provider_invocation,

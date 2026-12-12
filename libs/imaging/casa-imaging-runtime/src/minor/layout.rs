@@ -451,7 +451,8 @@ pub(super) fn beam_bytes_per_cell(
 /// materializes, what it records of every plane, and on each of the planes
 /// loaded at once on `workers`, the load and its measurement (the robust
 /// noise's two copies under `nsigma`, the PSF fit's single-precision copies
-/// for a plane not yet in `cache`, and its `.pb` support). The PSF
+/// for a plane not yet in `cache`, and its `.pb` support or saved `.pb`
+/// read budget when `setup.saved_primary_beam` is present). The PSF
 /// summaries it adds to `cache` are the run's ([`psf_cache_bytes`]).
 #[must_use]
 pub fn prepare_bytes(
@@ -501,8 +502,14 @@ pub fn prepare_bytes_for(
                 0
             })
         + layout.top_concurrent_plane_bytes(workers, |_domain, shape| {
+            let saved_pb = if super::pixels::reads_beam(setup) || mask_plans.reads_primary_beam() {
+                setup.saved_primary_beam.map_or(0, |pb| pb.reading_bytes())
+            } else {
+                0
+            };
             layout.load_bytes_for(shape, setup.response.is_some())
                 + shape.len() as u64 * measure_per_cell
+                + saved_pb
         })
 }
 
@@ -528,8 +535,10 @@ pub fn mask_bytes(
 /// planes solved at once on `workers` (one when a single plane spreads over
 /// the team), the load and the solve
 /// ([`casa_imaging_deconvolution::solve_bytes_in_support`]), and a record of
-/// every plane. Prepared solver PSF products already in `cache` are charged
-/// with the cache, not here.
+/// every plane. When `setup.retain_end_residual` is set, also includes every
+/// plane's retained residual terms (`terms * shape.len() * size_of::<f64>()`
+/// plus `EndResidualPlane` headers). Prepared solver PSF products already in
+/// `cache` are charged with the cache, not here.
 #[must_use]
 pub fn run_bytes(
     completion: &MajorCycleCompletion,
@@ -595,7 +604,9 @@ pub fn run_bytes_for(
         layout.load_bytes_for(shape, setup.response.is_some()) + solve
     }) + records as u64;
     let n_pol = layout.channels_and_polarizations.1;
-    if matches!(setup.algorithm, ReconstructionAlgorithm::Clark) && matches!(n_pol, 2 | 4) {
+    let base = if matches!(setup.algorithm, ReconstructionAlgorithm::Clark)
+        && matches!(n_pol, 2 | 4)
+    {
         let groups = layout.planes.div_ceil(n_pol);
         let concurrent = workers.min(groups).max(1) as u64;
         // The sorted copy and group slots persist while the team solves. Each
@@ -637,7 +648,48 @@ pub fn run_bytes_for(
         ordinary.max(polarized + records as u64 + group_records + group_descriptors)
     } else {
         ordinary
+    };
+    if !setup.retain_end_residual || layout.planes == 0 {
+        return base;
     }
+    let per_domain_planes = layout
+        .channels_and_polarizations
+        .0
+        .saturating_mul(layout.channels_and_polarizations.1) as u64;
+    let terms = layout.terms.0;
+    let header = (size_of::<super::EndResidualPlane>() as u64)
+        .saturating_add(terms.saturating_mul(size_of::<Vec<f64>>() as u64));
+    let retained: u64 = if !layout.domains.is_empty()
+        && layout
+            .domains
+            .len()
+            .saturating_mul(per_domain_planes as usize)
+            == layout.planes
+    {
+        layout
+            .domains
+            .iter()
+            .map(|&[w, h]| {
+                let pixels = (w as u64).saturating_mul(h as u64);
+                per_domain_planes.saturating_mul(
+                    header.saturating_add(
+                        terms
+                            .saturating_mul(pixels)
+                            .saturating_mul(size_of::<f64>() as u64),
+                    ),
+                )
+            })
+            .fold(0_u64, u64::saturating_add)
+    } else {
+        (layout.planes as u64).saturating_mul(
+            header.saturating_add(
+                terms
+                    .saturating_mul(layout.shape.len() as u64)
+                    .saturating_mul(size_of::<f64>() as u64),
+            ),
+        )
+    };
+    base.saturating_add(retained)
 }
 
 fn dilation_for_setup(setup: &MinorCycleSetup, shape: PlaneShape, terms: usize) -> (usize, bool) {
@@ -815,6 +867,8 @@ mod tests {
             primary_beam: None,
             residual_pixel_mask: false,
             pbmask: 0.0,
+            retain_end_residual: false,
+            saved_primary_beam: None,
         }
     }
 

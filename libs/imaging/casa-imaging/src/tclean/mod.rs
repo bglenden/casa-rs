@@ -35,7 +35,6 @@ mod sky_polygon;
 mod user_mask;
 
 pub use defaults::default_tclean_parameters;
-#[cfg(test)]
 pub(crate) use defaults::merge_tclean_defaults;
 pub(crate) use sky_polygon::MaskPolygon;
 pub(crate) use user_mask::{UserMask, user_mask};
@@ -54,7 +53,7 @@ pub struct TcleanRefusal {
 }
 
 impl TcleanRefusal {
-    fn new(parameter: &str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(parameter: &str, message: impl Into<String>) -> Self {
         Self {
             parameter: parameter.to_string(),
             message: message.into(),

@@ -14,7 +14,7 @@ use ndarray::Array2;
 use super::axis::{Axis, SampleCoordinates};
 use super::selection::Expressions;
 use super::table_data::{array, integer, number, subtable, text};
-use casa_ms::selection::syntax::parse_numeric_id_selector;
+use casa_ms::selection::syntax::NumericIdSet;
 use casa_ms::{MeasurementSet, SubtableId, subtable_path_from_main};
 
 #[derive(Clone, Copy)]
@@ -261,9 +261,9 @@ impl LegacySource {
             .ms
             .resolve_spw_selector(selection.spw)
             .map_err(display)?;
-        let scans = parse_numeric_id_selector(selection.scan, "scan").map_err(display)?;
+        let scans = NumericIdSet::parse(selection.scan, "scan").map_err(display)?;
         let observations =
-            parse_numeric_id_selector(selection.observation, "observation").map_err(display)?;
+            NumericIdSet::parse(selection.observation, "observation").map_err(display)?;
         let raw_rows = if selection.taql.is_empty() {
             (0..source.row_count()).collect::<Vec<_>>()
         } else {
@@ -292,8 +292,8 @@ impl LegacySource {
             let metadata = RowMetadata::read(source, row, description[0])?;
             let antenna = metadata.antenna1 as usize;
             if (fields.is_empty() || fields.contains(&metadata.field))
-                && (scans.is_empty() || scans.contains(&metadata.scan))
-                && (observations.is_empty() || observations.contains(&metadata.observation))
+                && (scans.is_empty() || scans.contains(metadata.scan))
+                && (observations.is_empty() || observations.contains(metadata.observation))
                 && (antennas.is_empty() || antennas.contains(&antenna))
                 && !excluded.contains(&antenna)
             {

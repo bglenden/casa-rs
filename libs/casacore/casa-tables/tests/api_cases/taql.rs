@@ -769,3 +769,19 @@ fn unsaved_array_order_strided() {
     let padded = ndarray::array![[1, 0, 2, 0, 3], [4, 0, 5, 0, 6]];
     check_unsaved_array_order(padded.slice_move(ndarray::s![.., ..;2]));
 }
+
+#[test]
+fn transpose_preserves_empty_axes_with_or_without_a_mask() {
+    use taql::eval::ExprValue;
+    for input in ["array(1.,2,0)", "marray(array(1.,2,0),array(F,2,0))"] {
+        let query = format!("CALC shape(transpose({input}))");
+        let taql::Statement::Calc(calc) = taql::parse(&query).unwrap() else {
+            unreachable!()
+        };
+        let output = taql::evaluate_calc(&calc, None).unwrap();
+        let [ExprValue::Array(shape)] = output.values.as_slice() else {
+            panic!("expected shape vector")
+        };
+        assert_eq!(shape.data, [ExprValue::Int(0), ExprValue::Int(2)]);
+    }
+}

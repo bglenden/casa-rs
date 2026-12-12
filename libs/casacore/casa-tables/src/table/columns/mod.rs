@@ -533,9 +533,7 @@ impl Table {
     pub fn is_cell_defined(&self, row_index: usize, column: &str) -> Result<bool, TableError> {
         self.require_row(row_index)?;
         self.require_column(column)?;
-        if self.asdm_manages(column)
-            && let Some(shape) = self.stored_array_shape(row_index, column)?
-        {
+        if let Some(shape) = self.stored_array_shape(row_index, column)? {
             return Ok(shape.is_some());
         }
         // A table read lazily answers from the cell's own store, without
@@ -638,20 +636,26 @@ impl Table {
         row_index: usize,
         column: &str,
     ) -> Result<Option<Option<Vec<usize>>>, TableError> {
-        if matches!(
+        if !matches!(
             self.schema()
                 .and_then(|schema| schema.column(column))
                 .map(ColumnSchema::column_type),
             Some(ColumnType::Array(_))
-        ) && self.dm_info.iter().any(|manager| {
-            matches!(
-                manager.dm_type.as_str(),
-                "TiledShapeStMan" | crate::storage::asdm_stman::TYPE
-            ) && manager.columns.iter().any(|name| name == column)
-        }) {
-            return self.inner.try_retained_array_shape(row_index, column);
+        ) {
+            return Ok(None);
         }
-        Ok(None)
+        let manager = self
+            .dm_info
+            .iter()
+            .find(|manager| manager.columns.iter().any(|name| name == column));
+        // Projections may lack manager information. Treat their dependencies
+        // conservatively when a backing cell has pending changes.
+        self.inner.try_retained_array_shape(
+            row_index,
+            column,
+            manager
+                .map(|manager| crate::storage::virtual_engine::is_virtual_engine(&manager.dm_type)),
+        )
     }
 
     /// Writes `value` to the cell at `(row_index, column)`.

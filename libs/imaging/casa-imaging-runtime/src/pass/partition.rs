@@ -328,21 +328,28 @@ impl WaveDemand<'_> {
     /// ([`super::source_block_bytes`]).
     #[must_use]
     pub fn bytes(&self, planes: u32) -> u64 {
+        self.owners(planes).total()
+    }
+
+    /// Charge the owners of the largest simultaneous stage. Sequential
+    /// stages reuse one admission, so their individual maxima cannot be added.
+    #[must_use]
+    pub fn owners(&self, planes: u32) -> crate::OwnerBytes {
+        use crate::OwnerBytes;
         let per_domain = self
             .domains
             .iter()
             .map(|domain| self.domain_demand(domain, planes))
             .collect::<Vec<_>>();
         let row_work_all: u64 = per_domain.iter().map(|d| d.row_work).sum();
-        let preparing = if self.with_model {
-            per_domain.iter().map(|d| d.models).sum::<u64>()
-                + per_domain
-                    .iter()
-                    .map(|d| d.model_prepare_scratch)
-                    .max()
-                    .unwrap_or(0)
-        } else {
-            0
+        let preparing = OwnerBytes {
+            grids: per_domain.iter().map(|d| d.models).sum(),
+            scratch: per_domain
+                .iter()
+                .map(|d| d.model_prepare_scratch)
+                .max()
+                .unwrap_or(0),
+            ..Default::default()
         };
         let sets = if super::pipelines_owners(self.domains, self.backend, self.with_model) {
             self.chunk_sets.max(1)
@@ -359,32 +366,50 @@ impl WaveDemand<'_> {
                 self.with_model,
                 self.chunk_placements,
             );
-        let gridding = row_work_all
-            + per_domain
-                .iter()
-                .map(|d| d.models + d.owner_scratch + d.weight_sums + d.tiles + d.extra)
-                .sum::<u64>()
-            + chunks;
-        let mut remaining_tiles: u64 = per_domain
-            .iter()
-            .map(|d| d.tiles + d.extra + d.owner_scratch)
-            .sum();
-        let mut finished_images = 0_u64;
-        let mut finishing = 0_u64;
+        let mut tiles: u64 = per_domain.iter().map(|d| d.tiles + d.extra).sum();
+        let mut workers: u64 = per_domain.iter().map(|d| d.owner_scratch).sum();
+        let gridding = OwnerBytes {
+            workers: workers + row_work_all,
+            grids: tiles + preparing.grids + per_domain.iter().map(|d| d.weight_sums).sum::<u64>(),
+            visibilities: chunks,
+            ..Default::default()
+        };
+        let mut peak = preparing;
+        let mut consider = |stage: OwnerBytes| {
+            if stage.total() > peak.total() {
+                peak = stage;
+            }
+        };
+        consider(gridding);
+        let mut finished_images = 0;
         for d in &per_domain {
-            remaining_tiles -= d.tiles + d.extra + d.owner_scratch;
-            let finish_domain = d.finish_merging_domain.max(d.finish_transforming_domain);
-            finishing =
-                finishing.max(row_work_all + finished_images + remaining_tiles + finish_domain);
+            tiles -= d.tiles + d.extra;
+            workers -= d.owner_scratch;
+            let merging = d.finish_merging_domain > d.finish_transforming_domain;
+            let stage = d.finish_merging_domain.max(d.finish_transforming_domain);
+            let scratch = if merging { 0 } else { d.transforms };
+            let local_workers = if merging || d.keep_transform_workers {
+                d.owner_scratch
+            } else {
+                0
+            };
+            let images = if merging { 0 } else { d.images };
+            consider(OwnerBytes {
+                workers: row_work_all + workers + local_workers,
+                grids: tiles + (stage - scratch - images - local_workers),
+                taylor_planes: finished_images + images,
+                scratch,
+                ..Default::default()
+            });
             finished_images += d.images;
         }
-        let appending = row_work_all
-            + per_domain
-                .iter()
-                .map(|d| 2 * d.images + d.normal)
-                .sum::<u64>()
-            + self.stitched_bytes_per_channel * u64::from(planes);
-        preparing.max(gridding).max(finishing).max(appending)
+        consider(OwnerBytes {
+            workers: row_work_all,
+            taylor_planes: 2 * finished_images + per_domain.iter().map(|d| d.normal).sum::<u64>(),
+            scratch: self.stitched_bytes_per_channel * u64::from(planes),
+            ..Default::default()
+        });
+        peak
     }
 
     /// Placements a row chunk of a wave of `planes` planes takes, and the
@@ -625,6 +650,8 @@ impl WaveDemand<'_> {
         };
 
         DomainDemand {
+            transforms,
+            keep_transform_workers: matches!(&domain.partition, Partition::Planes { .. }),
             row_work,
             models,
             model_prepare_scratch,
@@ -670,6 +697,8 @@ fn normal_bytes(operator: &MeasurementOperator, psf: bool) -> u64 {
 /// ([`WaveDemand::bytes`]).
 #[derive(Clone, Copy)]
 struct DomainDemand {
+    transforms: u64,
+    keep_transform_workers: bool,
     row_work: u64,
     models: u64,
     model_prepare_scratch: u64,

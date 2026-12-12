@@ -13,7 +13,7 @@
 //! earlier products are preserved.
 
 mod existing;
-pub(crate) use existing::ExistingProducts;
+pub(crate) use existing::{ExistingProducts, complete_psf_beams, residual_pixel_beams};
 mod grid;
 pub(crate) use grid::check_grid;
 mod mask;

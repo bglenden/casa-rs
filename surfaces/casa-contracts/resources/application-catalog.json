@@ -69,6 +69,17 @@
       "include_in_suite": true
     },
     {
+      "id": "deconvolve",
+      "launch": {
+        "executable": "casars-imager",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
       "id": "simobserve",
       "launch": {
         "executable": "simobserve",

@@ -30,6 +30,7 @@ pub struct FieldEphemeris {
     name: String,
     times_mjd: Vec<f64>,
     directions_rad: Vec<[f64; 2]>,
+    sub_observer_rad: Option<Vec<[f64; 2]>>,
     frame: DirectionRef,
     distances_m: Vec<f64>,
     radial_velocities_m_s: Vec<f64>,
@@ -112,7 +113,51 @@ impl FieldEphemeris {
             radial_velocities_m_s,
             velocity_frame,
             extrapolated: 0,
+            sub_observer_rad: None,
         })
+    }
+
+    /// Attach the apparent planetodetic longitude and latitude of the disk
+    /// centre (radians), one pair per ephemeris time.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid request for a missing, extra or nonfinite pair.
+    pub fn with_sub_observer_rad(
+        mut self,
+        angles: Vec<[f64; 2]>,
+    ) -> Result<Self, ObservationError> {
+        if angles.len() != self.times_mjd.len()
+            || angles.as_flattened().iter().any(|v| !v.is_finite())
+        {
+            return Err(ObservationError::InvalidRequest {
+                reason: format!(
+                    "the ephemeris of {} needs one finite sub-observer pair per sample",
+                    self.name
+                ),
+            });
+        }
+        self.sub_observer_rad = Some(angles);
+        Ok(self)
+    }
+
+    /// Apparent planetodetic disk centres in radians, when supplied.
+    #[must_use]
+    pub fn sub_observer_rad(&self) -> Option<&[[f64; 2]]> {
+        self.sub_observer_rad.as_deref()
+    }
+
+    /// Interpolate a disk centre across the shorter longitude arc.
+    #[must_use]
+    pub fn sub_observer_at(&self, mjd: f64) -> Option<[f64; 2]> {
+        let angles = self.sub_observer_rad()?;
+        let i = self.times_mjd.partition_point(|t| *t < mjd);
+        if *self.times_mjd.get(i)? == mjd {
+            return Some(angles[i]);
+        }
+        let left = i.checked_sub(1)?;
+        let factor = (mjd - self.times_mjd[left]) / (self.times_mjd[i] - self.times_mjd[left]);
+        Some(along_angles(angles[left], angles[i], factor))
     }
 
     /// This ephemeris with a sample more at each of `times_mjd`, after its
@@ -130,9 +175,7 @@ impl FieldEphemeris {
     pub fn extrapolated_to(&self, times_mjd: &[f64]) -> Result<Self, ObservationError> {
         let last = self.times_mjd.len() - 1;
         let span = self.times_mjd[last] - self.times_mjd[last - 1];
-        let [[longitude_0, latitude_0], [longitude_1, latitude_1]] =
-            [self.directions_rad[last - 1], self.directions_rad[last]];
-        let turn = (longitude_1 - longitude_0 + PI).rem_euclid(TAU) - PI;
+        let mut disk = self.sub_observer_rad.clone();
         let (mut times, mut directions, mut distances, mut velocities) = (
             self.times_mjd.clone(),
             self.directions_rad.clone(),
@@ -144,10 +187,14 @@ impl FieldEphemeris {
             let along =
                 |series: &[f64]| series[last - 1] + factor * (series[last] - series[last - 1]);
             times.push(*time);
-            directions.push([
-                longitude_1 + (factor - 1.0) * turn,
-                latitude_0 + factor * (latitude_1 - latitude_0),
-            ]);
+            directions.push(along_angles(
+                self.directions_rad[last - 1],
+                self.directions_rad[last],
+                factor,
+            ));
+            if let Some(angles) = &mut disk {
+                angles.push(along_angles(angles[last - 1], angles[last], factor));
+            }
             distances.push(along(&self.distances_m));
             velocities.push(along(&self.radial_velocities_m_s));
         }
@@ -159,6 +206,9 @@ impl FieldEphemeris {
             distances,
             (velocities, self.velocity_frame),
         )?;
+        if let Some(angles) = disk {
+            extended = extended.with_sub_observer_rad(angles)?;
+        }
         extended.extrapolated = self.extrapolated + times_mjd.len();
         Ok(extended)
     }
@@ -255,7 +305,10 @@ impl FieldEphemeris {
     /// Bytes the ephemeris holds beside itself: its name and samples.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
-        self.name.capacity()
+        self.sub_observer_rad
+            .as_ref()
+            .map_or(0, |v| v.capacity() * size_of::<[f64; 2]>())
+            + self.name.capacity()
             + self.times_mjd.capacity() * size_of::<f64>()
             + self.directions_rad.capacity() * size_of::<[f64; 2]>()
             + self.distances_m.capacity() * size_of::<f64>()
@@ -274,6 +327,11 @@ impl FieldEphemeris {
             distance * sin_latitude,
         ]
     }
+}
+
+fn along_angles([lon0, lat0]: [f64; 2], [lon1, lat1]: [f64; 2], factor: f64) -> [f64; 2] {
+    let turn = (lon1 - lon0 + PI).rem_euclid(TAU) - PI;
+    [lon1 + (factor - 1.0) * turn, lat0 + factor * (lat1 - lat0)]
 }
 
 fn interpolate(before: f64, after: f64, factor: f64) -> f64 {
@@ -376,5 +434,32 @@ mod tests {
             vec![1.0, 1.0],
             DirectionRef::J2000
         ));
+    }
+    #[test]
+    fn disk_angles_follow_the_short_arc_and_the_sample_budget() {
+        let base = ephemeris();
+        assert!(base.sub_observer_rad().is_none());
+        assert!(
+            base.clone()
+                .with_sub_observer_rad(vec![[0.; 2]; 2])
+                .is_err()
+        );
+        assert!(
+            base.clone()
+                .with_sub_observer_rad(vec![[f64::NAN; 2]; 3])
+                .is_err()
+        );
+        let disk = base
+            .clone()
+            .with_sub_observer_rad(vec![[6.0, 0.1], [TAU - 0.1, 0.2], [0.1, 0.3]])
+            .unwrap();
+        assert_eq!(
+            disk.held_bytes() - base.held_bytes(),
+            3 * size_of::<[f64; 2]>()
+        );
+        assert!(disk.sub_observer_at(60000.75).unwrap()[0].abs() < 1e-12);
+        let extended = disk.extrapolated_to(&[60001.5]).unwrap();
+        assert!((extended.sub_observer_rad().unwrap()[3][0] - 0.3).abs() < 1e-12);
+        assert!(extended.sub_observer_at(60002.0).is_none());
     }
 }

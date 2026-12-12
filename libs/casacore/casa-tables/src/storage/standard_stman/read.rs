@@ -284,7 +284,8 @@ pub(in crate::storage) fn read_ssm_scalar_column_rows(
         let row_in_bucket = (row_index as u64 - start_row) as usize;
         let value = match col_desc.data_type {
             CasacoreDataType::TpBool => {
-                let byte_offset = column_offset + row_in_bucket / 8;
+                let byte_offset =
+                    byte_range(column_offset, row_in_bucket / 8, 1, 1, cached_bucket.len())?.start;
                 let bit_offset = row_in_bucket % 8;
                 Value::Scalar(ScalarValue::Bool(
                     ((cached_bucket[byte_offset] >> bit_offset) & 1) != 0,
@@ -293,13 +294,19 @@ pub(in crate::storage) fn read_ssm_scalar_column_rows(
             CasacoreDataType::TpString => {
                 let string = if col_desc.max_length > 0 {
                     let width = col_desc.max_length as usize;
-                    let data_offset = column_offset + row_in_bucket * width;
+                    let data_offset =
+                        byte_range(column_offset, row_in_bucket, 1, width, cached_bucket.len())?
+                            .start;
                     read_fixed_ssm_string(&cached_bucket[data_offset..data_offset + width])?
                 } else {
-                    let ref_offset = column_offset + row_in_bucket * 12;
+                    let ref_offset =
+                        byte_range(column_offset, row_in_bucket, 1, 12, cached_bucket.len())?.start;
                     let str_bucket = read_i32_canonical(&cached_bucket[ref_offset..], be);
                     let str_offset = read_i32_canonical(&cached_bucket[ref_offset + 4..], be);
                     let str_length = read_i32_canonical(&cached_bucket[ref_offset + 8..], be);
+                    if str_length < 0 {
+                        return Err(invalid_range());
+                    }
                     if str_length <= 8 {
                         String::from_utf8(
                             cached_bucket[ref_offset..ref_offset + str_length as usize].to_vec(),
@@ -321,13 +328,14 @@ pub(in crate::storage) fn read_ssm_scalar_column_rows(
                 Value::Scalar(ScalarValue::String(string))
             }
             _ => {
-                let data_start = column_offset + row_in_bucket * elem_bytes;
-                let data_end = data_start + elem_bytes;
-                extract_scalar_from_ssm_bytes(
-                    &cached_bucket[data_start..data_end],
-                    col_desc.data_type,
-                    be,
-                )?
+                let range = byte_range(
+                    column_offset,
+                    row_in_bucket,
+                    1,
+                    elem_bytes,
+                    cached_bucket.len(),
+                )?;
+                extract_scalar_from_ssm_bytes(&cached_bucket[range], col_desc.data_type, be)?
             }
         };
         values[out_idx] = Some(match value {
@@ -700,10 +708,6 @@ pub(super) fn decode_ssm_record(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 pub(super) fn read_column_from_buckets(
     file: &mut impl DataRead,
     header: &SsmHeader,
@@ -715,355 +719,102 @@ pub(super) fn read_column_from_buckets(
     first_row: usize,
     nrrow: usize,
 ) -> Result<ColumnRawData, StorageError> {
-    let (elem_bytes, _) = canonical_element_size(data_type);
+    use super::super::canonical as wire;
+    use CasacoreDataType::*;
+    let column = BucketColumn {
+        header,
+        index,
+        column_offset,
+        first_row,
+        nrrow,
+        nrelem,
+    };
     let be = header.big_endian;
-
+    let (width, _) = canonical_element_size(data_type);
     match data_type {
-        CasacoreDataType::TpBool => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            let mut row = first_row;
-            let end_exclusive = first_row + nrrow;
-            while row < end_exclusive {
-                let (bucket_nr, start_row, end_row) =
-                    index.find_bucket(row as u64).ok_or_else(|| {
-                        StorageError::FormatMismatch(format!(
-                            "SSM index has no bucket for row {row}"
-                        ))
-                    })?;
-                let bucket = read_bucket(file, header, bucket_nr)?;
-                let row_in_bucket = (row as u64 - start_row) as usize;
-                let rows_in_chunk =
-                    ((end_row - start_row + 1) as usize - row_in_bucket).min(end_exclusive - row);
-                let bit_offset = row_in_bucket * nrelem;
-                let byte_offset = column_offset + bit_offset / 8;
-                let sub_bit = bit_offset % 8;
-                let bools = read_bool_bits(&bucket[byte_offset..], sub_bit, rows_in_chunk * nrelem);
-                values.extend_from_slice(&bools);
-                row += rows_in_chunk;
-            }
-            Ok(ColumnRawData::Bool(values))
-        }
-        CasacoreDataType::TpUChar => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            read_typed_column(
-                file,
-                header,
-                index,
-                column_offset,
-                first_row,
-                nrrow,
-                nrelem,
-                elem_bytes,
-                |data, count| {
-                    values.extend_from_slice(&data[..count]);
-                    Ok(())
-                },
-            )?;
-            Ok(ColumnRawData::UInt8(values))
-        }
-        CasacoreDataType::TpShort => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            read_typed_column(
-                file,
-                header,
-                index,
-                column_offset,
-                first_row,
-                nrrow,
-                nrelem,
-                elem_bytes,
-                |data, count| {
-                    values.extend(if be {
-                        read_i16_slice_be(data, count)
-                    } else {
-                        read_i16_slice_le(data, count)
-                    });
-                    Ok(())
-                },
-            )?;
-            Ok(ColumnRawData::Int16(values))
-        }
-        CasacoreDataType::TpUShort => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            read_typed_column(
-                file,
-                header,
-                index,
-                column_offset,
-                first_row,
-                nrrow,
-                nrelem,
-                elem_bytes,
-                |data, count| {
-                    values.extend(if be {
-                        read_u16_slice_be(data, count)
-                    } else {
-                        read_u16_slice_le(data, count)
-                    });
-                    Ok(())
-                },
-            )?;
-            Ok(ColumnRawData::UInt16(values))
-        }
-        CasacoreDataType::TpInt => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            read_typed_column(
-                file,
-                header,
-                index,
-                column_offset,
-                first_row,
-                nrrow,
-                nrelem,
-                elem_bytes,
-                |data, count| {
-                    values.extend(if be {
-                        read_i32_slice_be(data, count)
-                    } else {
-                        read_i32_slice_le(data, count)
-                    });
-                    Ok(())
-                },
-            )?;
-            Ok(ColumnRawData::Int32(values))
-        }
-        CasacoreDataType::TpUInt => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            read_typed_column(
-                file,
-                header,
-                index,
-                column_offset,
-                first_row,
-                nrrow,
-                nrelem,
-                elem_bytes,
-                |data, count| {
-                    values.extend(if be {
-                        read_u32_slice_be(data, count)
-                    } else {
-                        read_u32_slice_le(data, count)
-                    });
-                    Ok(())
-                },
-            )?;
-            Ok(ColumnRawData::UInt32(values))
-        }
-        CasacoreDataType::TpFloat => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            read_typed_column(
-                file,
-                header,
-                index,
-                column_offset,
-                first_row,
-                nrrow,
-                nrelem,
-                elem_bytes,
-                |data, count| {
-                    values.extend(if be {
-                        read_f32_slice_be(data, count)
-                    } else {
-                        read_f32_slice_le(data, count)
-                    });
-                    Ok(())
-                },
-            )?;
-            Ok(ColumnRawData::Float32(values))
-        }
-        CasacoreDataType::TpDouble => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            read_typed_column(
-                file,
-                header,
-                index,
-                column_offset,
-                first_row,
-                nrrow,
-                nrelem,
-                elem_bytes,
-                |data, count| {
-                    values.extend(if be {
-                        read_f64_slice_be(data, count)
-                    } else {
-                        read_f64_slice_le(data, count)
-                    });
-                    Ok(())
-                },
-            )?;
-            Ok(ColumnRawData::Float64(values))
-        }
-        CasacoreDataType::TpInt64 => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            read_typed_column(
-                file,
-                header,
-                index,
-                column_offset,
-                first_row,
-                nrrow,
-                nrelem,
-                elem_bytes,
-                |data, count| {
-                    values.extend(if be {
-                        read_i64_slice_be(data, count)
-                    } else {
-                        read_i64_slice_le(data, count)
-                    });
-                    Ok(())
-                },
-            )?;
-            Ok(ColumnRawData::Int64(values))
-        }
-        CasacoreDataType::TpComplex => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            read_typed_column(
-                file,
-                header,
-                index,
-                column_offset,
-                first_row,
-                nrrow,
-                nrelem,
-                elem_bytes,
-                |data, count| {
-                    for i in 0..count {
-                        let (re, im) = if be {
-                            (read_f32_be(&data[i * 8..]), read_f32_be(&data[i * 8 + 4..]))
-                        } else {
-                            (read_f32_le(&data[i * 8..]), read_f32_le(&data[i * 8 + 4..]))
-                        };
-                        values.push(casa_core::Complex32::new(re, im));
-                    }
-                    Ok(())
-                },
-            )?;
-            Ok(ColumnRawData::Complex32(values))
-        }
-        CasacoreDataType::TpDComplex => {
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            read_typed_column(
-                file,
-                header,
-                index,
-                column_offset,
-                first_row,
-                nrrow,
-                nrelem,
-                elem_bytes,
-                |data, count| {
-                    for i in 0..count {
-                        let (re, im) = if be {
-                            (
-                                read_f64_be(&data[i * 16..]),
-                                read_f64_be(&data[i * 16 + 8..]),
-                            )
-                        } else {
-                            (
-                                read_f64_le(&data[i * 16..]),
-                                read_f64_le(&data[i * 16 + 8..]),
-                            )
-                        };
-                        values.push(casa_core::Complex64::new(re, im));
-                    }
-                    Ok(())
-                },
-            )?;
-            Ok(ColumnRawData::Complex64(values))
-        }
-        CasacoreDataType::TpString => {
-            // C++ SSM stores ONE 12-byte reference per row for strings.
-            // Scalars (nrelem=1): short strings (<=8 bytes) inline, long in bucket.
-            // Arrays (nrelem>1): all elements serialized as [BE_i32_len][data]
-            // pairs in a string bucket, one reference per row.
-            let mut values = Vec::with_capacity(nrrow * nrelem);
-            let fixed_width = max_length as usize;
-            let mut data_buckets = LastBucket::default();
-            let mut payload_buckets = LastBucket::default();
-            for row in first_row..first_row + nrrow {
-                let (bucket_nr, start_row, _end_row) =
-                    index.find_bucket(row as u64).ok_or_else(|| {
-                        StorageError::FormatMismatch(format!(
-                            "SSM index has no bucket for row {row}"
-                        ))
-                    })?;
-                let bucket = data_buckets.read(file, header, bucket_nr)?;
-                let row_in_bucket = (row as u64 - start_row) as usize;
-                if fixed_width > 0 {
-                    let row_width = fixed_width * nrelem;
-                    let row_offset = column_offset + row_in_bucket * row_width;
-                    for elem in 0..nrelem {
-                        let elem_offset = row_offset + elem * fixed_width;
-                        values.push(read_fixed_ssm_string(
-                            &bucket[elem_offset..elem_offset + fixed_width],
-                        )?);
-                    }
-                    continue;
-                }
-                let ref_offset = column_offset + row_in_bucket * 12;
-                let str_bucket = read_i32_canonical(&bucket[ref_offset..], be);
-                let str_offset = read_i32_canonical(&bucket[ref_offset + 4..], be);
-                let str_length = read_i32_canonical(&bucket[ref_offset + 8..], be);
-
-                if nrelem == 1 {
-                    let s = if str_length <= 8 {
-                        String::from_utf8(
-                            bucket[ref_offset..ref_offset + str_length as usize].to_vec(),
-                        )
-                        .map_err(|e| StorageError::FormatMismatch(format!("invalid UTF-8: {e}")))?
-                    } else {
-                        read_ssm_string(
-                            file,
-                            header,
-                            &mut payload_buckets,
-                            str_bucket,
-                            str_offset,
-                            str_length,
-                        )?
-                    };
-                    values.push(s);
-                } else if str_length == 0 {
-                    for _ in 0..nrelem {
-                        values.push(String::new());
-                    }
+        TpBool => column.bools(file),
+        TpString => column.strings(file, max_length),
+        TpUChar => column
+            .numeric(file, width, |bytes| bytes[0])
+            .map(ColumnRawData::UInt8),
+        TpShort => column
+            .numeric(file, width, |bytes| {
+                if be {
+                    wire::read_i16_be(bytes)
                 } else {
-                    let block = read_ssm_string_bytes(
-                        file,
-                        header,
-                        &mut payload_buckets,
-                        str_bucket,
-                        str_offset,
-                        str_length,
-                    )?;
-                    let mut pos = 0usize;
-                    for _ in 0..nrelem {
-                        if pos + 4 > block.len() {
-                            return Err(StorageError::FormatMismatch(
-                                "SSM string array: block too short for length prefix".to_string(),
-                            ));
-                        }
-                        let slen = u32::from_be_bytes([
-                            block[pos],
-                            block[pos + 1],
-                            block[pos + 2],
-                            block[pos + 3],
-                        ]) as usize;
-                        pos += 4;
-                        if pos + slen > block.len() {
-                            return Err(StorageError::FormatMismatch(
-                                "SSM string array: block too short for string data".to_string(),
-                            ));
-                        }
-                        let s =
-                            String::from_utf8(block[pos..pos + slen].to_vec()).map_err(|e| {
-                                StorageError::FormatMismatch(format!("invalid UTF-8: {e}"))
-                            })?;
-                        pos += slen;
-                        values.push(s);
-                    }
+                    wire::read_i16_le(bytes)
                 }
-            }
-            Ok(ColumnRawData::String(values))
+            })
+            .map(ColumnRawData::Int16),
+        TpUShort => column
+            .numeric(file, width, |bytes| {
+                if be {
+                    wire::read_u16_be(bytes)
+                } else {
+                    wire::read_u16_le(bytes)
+                }
+            })
+            .map(ColumnRawData::UInt16),
+        TpInt => column
+            .numeric(file, width, |bytes| {
+                if be {
+                    wire::read_i32_be(bytes)
+                } else {
+                    wire::read_i32_le(bytes)
+                }
+            })
+            .map(ColumnRawData::Int32),
+        TpUInt => column
+            .numeric(file, width, |bytes| {
+                if be {
+                    wire::read_u32_be(bytes)
+                } else {
+                    wire::read_u32_le(bytes)
+                }
+            })
+            .map(ColumnRawData::UInt32),
+        TpFloat => column
+            .numeric(file, width, |bytes| {
+                if be {
+                    wire::read_f32_be(bytes)
+                } else {
+                    wire::read_f32_le(bytes)
+                }
+            })
+            .map(ColumnRawData::Float32),
+        TpDouble => column
+            .numeric(file, width, |bytes| {
+                if be {
+                    wire::read_f64_be(bytes)
+                } else {
+                    wire::read_f64_le(bytes)
+                }
+            })
+            .map(ColumnRawData::Float64),
+        TpInt64 => column
+            .numeric(file, width, |bytes| {
+                if be {
+                    wire::read_i64_be(bytes)
+                } else {
+                    wire::read_i64_le(bytes)
+                }
+            })
+            .map(ColumnRawData::Int64),
+        TpComplex => {
+            let read = if be { read_f32_be } else { read_f32_le };
+            column
+                .numeric(file, width, |bytes| {
+                    casa_core::Complex32::new(read(bytes), read(&bytes[4..]))
+                })
+                .map(ColumnRawData::Complex32)
+        }
+        TpDComplex => {
+            let read = if be { read_f64_be } else { read_f64_le };
+            column
+                .numeric(file, width, |bytes| {
+                    casa_core::Complex64::new(read(bytes), read(&bytes[8..]))
+                })
+                .map(ColumnRawData::Complex64)
         }
         _ => Err(StorageError::FormatMismatch(format!(
             "unsupported SSM data type: {data_type:?}"
@@ -1071,38 +822,248 @@ pub(super) fn read_column_from_buckets(
     }
 }
 
-/// Iterate over data buckets and process column data for non-Bool, non-String types.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn read_typed_column<F>(
-    file: &mut impl DataRead,
-    header: &SsmHeader,
-    index: &SsmIndex,
+struct BucketColumn<'a> {
+    header: &'a SsmHeader,
+    index: &'a SsmIndex,
     column_offset: usize,
     first_row: usize,
     nrrow: usize,
     nrelem: usize,
-    elem_bytes: usize,
-    mut process: F,
-) -> Result<(), StorageError>
-where
-    F: FnMut(&[u8], usize) -> Result<(), StorageError>,
-{
-    let bytes_per_row = elem_bytes * nrelem;
-    let mut row = first_row;
-    let end_exclusive = first_row + nrrow;
+}
 
-    while row < end_exclusive {
-        let (bucket_nr, start_row, end_row) = index.find_bucket(row as u64).ok_or_else(|| {
-            StorageError::FormatMismatch(format!("SSM index has no bucket for row {row}"))
-        })?;
-        let bucket = read_bucket(file, header, bucket_nr)?;
-        let row_in_bucket = (row as u64 - start_row) as usize;
-        let rows_in_chunk =
-            ((end_row - start_row + 1) as usize - row_in_bucket).min(end_exclusive - row);
-        let data_start = column_offset + row_in_bucket * bytes_per_row;
-        process(&bucket[data_start..], rows_in_chunk * nrelem)?;
-        row += rows_in_chunk;
+fn invalid_range() -> StorageError {
+    StorageError::FormatMismatch("SSM column exceeds bucket bounds".into())
+}
+
+fn byte_range(
+    offset: usize,
+    first: usize,
+    count: usize,
+    width: usize,
+    limit: usize,
+) -> Result<std::ops::Range<usize>, StorageError> {
+    let start = first
+        .checked_mul(width)
+        .and_then(|n| offset.checked_add(n))
+        .ok_or_else(invalid_range)?;
+    let end = count
+        .checked_mul(width)
+        .and_then(|n| start.checked_add(n))
+        .filter(|&n| n <= limit)
+        .ok_or_else(invalid_range)?;
+    Ok(start..end)
+}
+
+impl BucketColumn<'_> {
+    fn output<T>(&self) -> Result<Vec<T>, StorageError> {
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(
+                self.nrrow
+                    .checked_mul(self.nrelem)
+                    .ok_or_else(invalid_range)?,
+            )
+            .map_err(|_| invalid_range())?;
+        Ok(values)
     }
 
-    Ok(())
+    fn numeric<T>(
+        &self,
+        file: &mut impl DataRead,
+        width: usize,
+        decode: impl Fn(&[u8]) -> T,
+    ) -> Result<Vec<T>, StorageError> {
+        let Self {
+            header,
+            index,
+            column_offset,
+            first_row,
+            nrrow,
+            nrelem,
+        } = *self;
+        let bytes_per_row = width.checked_mul(nrelem).ok_or_else(invalid_range)?;
+        let mut values = self.output()?;
+        let mut buffer = Vec::new();
+        let mut row = first_row;
+        let end_exclusive = first_row.checked_add(nrrow).ok_or_else(invalid_range)?;
+        while row < end_exclusive {
+            let (bucket_nr, start_row, end_row) =
+                index.find_bucket(row as u64).ok_or_else(|| {
+                    StorageError::FormatMismatch(format!("SSM index has no bucket for row {row}"))
+                })?;
+            let row_in_bucket = (row as u64 - start_row) as usize;
+            let rows_in_chunk = (end_row.saturating_add(1) as usize).min(end_exclusive) - row;
+            let range = byte_range(
+                column_offset,
+                row_in_bucket,
+                rows_in_chunk,
+                bytes_per_row,
+                header.bucket_size as usize,
+            )?;
+            buffer.resize(range.len(), 0);
+            read_bucket_range(file, header, bucket_nr, range.start, &mut buffer)?;
+            values.extend(buffer.chunks_exact(width).map(&decode));
+            row += rows_in_chunk;
+        }
+        Ok(values)
+    }
+
+    fn bools(&self, file: &mut impl DataRead) -> Result<ColumnRawData, StorageError> {
+        let Self {
+            header,
+            index,
+            column_offset,
+            first_row,
+            nrrow,
+            nrelem,
+        } = *self;
+        let mut values = self.output()?;
+        let mut row = first_row;
+        let end_exclusive = first_row.checked_add(nrrow).ok_or_else(invalid_range)?;
+        while row < end_exclusive {
+            let (bucket_nr, start_row, end_row) =
+                index.find_bucket(row as u64).ok_or_else(|| {
+                    StorageError::FormatMismatch(format!("SSM index has no bucket for row {row}"))
+                })?;
+            let bucket = read_bucket(file, header, bucket_nr)?;
+            let row_in_bucket = (row as u64 - start_row) as usize;
+            let rows_in_chunk = (end_row.saturating_add(1) as usize).min(end_exclusive) - row;
+            let bits = byte_range(
+                0,
+                row_in_bucket,
+                rows_in_chunk,
+                nrelem,
+                bucket.len().saturating_sub(column_offset).saturating_mul(8),
+            )?;
+            let bit_offset = bits.start;
+            let byte_offset = column_offset + bit_offset / 8;
+            let sub_bit = bit_offset % 8;
+            let bools = read_bool_bits(
+                bucket.get(byte_offset..).ok_or_else(invalid_range)?,
+                sub_bit,
+                rows_in_chunk * nrelem,
+            );
+            values.extend_from_slice(&bools);
+            row += rows_in_chunk;
+        }
+        Ok(ColumnRawData::Bool(values))
+    }
+
+    fn strings(
+        &self,
+        file: &mut impl DataRead,
+        max_length: u32,
+    ) -> Result<ColumnRawData, StorageError> {
+        let Self {
+            header,
+            index,
+            column_offset,
+            first_row,
+            nrrow,
+            nrelem,
+        } = *self;
+        let be = header.big_endian;
+        // C++ SSM stores ONE 12-byte reference per row for strings.
+        // Scalars (nrelem=1): short strings (<=8 bytes) inline, long in bucket.
+        // Arrays (nrelem>1): all elements serialized as [BE_i32_len][data]
+        // pairs in a string bucket, one reference per row.
+        let mut values = self.output()?;
+        let fixed_width = max_length as usize;
+        let mut data_buckets = LastBucket::default();
+        let mut payload_buckets = LastBucket::default();
+        for row in first_row..first_row.checked_add(nrrow).ok_or_else(invalid_range)? {
+            let (bucket_nr, start_row, _end_row) =
+                index.find_bucket(row as u64).ok_or_else(|| {
+                    StorageError::FormatMismatch(format!("SSM index has no bucket for row {row}"))
+                })?;
+            let bucket = data_buckets.read(file, header, bucket_nr)?;
+            let row_in_bucket = (row as u64 - start_row) as usize;
+            if fixed_width > 0 {
+                let row_width = fixed_width.checked_mul(nrelem).ok_or_else(invalid_range)?;
+                let row_offset =
+                    byte_range(column_offset, row_in_bucket, 1, row_width, bucket.len())?.start;
+                for elem in 0..nrelem {
+                    let elem_offset = row_offset + elem * fixed_width;
+                    values.push(read_fixed_ssm_string(
+                        &bucket[elem_offset..elem_offset + fixed_width],
+                    )?);
+                }
+                continue;
+            }
+            let ref_offset = byte_range(column_offset, row_in_bucket, 1, 12, bucket.len())?.start;
+            let str_bucket = read_i32_canonical(&bucket[ref_offset..], be);
+            let str_offset = read_i32_canonical(&bucket[ref_offset + 4..], be);
+            let str_length = read_i32_canonical(&bucket[ref_offset + 8..], be);
+
+            if str_length < 0 {
+                return Err(invalid_range());
+            }
+            if nrelem == 1 {
+                let s = if str_length <= 8 {
+                    String::from_utf8(bucket[ref_offset..ref_offset + str_length as usize].to_vec())
+                        .map_err(|e| StorageError::FormatMismatch(format!("invalid UTF-8: {e}")))?
+                } else {
+                    read_ssm_string(
+                        file,
+                        header,
+                        &mut payload_buckets,
+                        str_bucket,
+                        str_offset,
+                        str_length,
+                    )?
+                };
+                values.push(s);
+            } else if str_length == 0 {
+                for _ in 0..nrelem {
+                    values.push(String::new());
+                }
+            } else {
+                let block = read_ssm_string_bytes(
+                    file,
+                    header,
+                    &mut payload_buckets,
+                    str_bucket,
+                    str_offset,
+                    str_length,
+                )?;
+                let mut pos = 0usize;
+                for _ in 0..nrelem {
+                    if pos + 4 > block.len() {
+                        return Err(StorageError::FormatMismatch(
+                            "SSM string array: block too short for length prefix".to_string(),
+                        ));
+                    }
+                    let slen = u32::from_be_bytes([
+                        block[pos],
+                        block[pos + 1],
+                        block[pos + 2],
+                        block[pos + 3],
+                    ]) as usize;
+                    pos += 4;
+                    if pos + slen > block.len() {
+                        return Err(StorageError::FormatMismatch(
+                            "SSM string array: block too short for string data".to_string(),
+                        ));
+                    }
+                    let s = String::from_utf8(block[pos..pos + slen].to_vec())
+                        .map_err(|e| StorageError::FormatMismatch(format!("invalid UTF-8: {e}")))?;
+                    pos += slen;
+                    values.push(s);
+                }
+            }
+        }
+        Ok(ColumnRawData::String(values))
+    }
+}
+#[cfg(test)]
+#[test]
+fn ssm_bucket_ranges_reject_invalid_offsets_and_sizes() {
+    assert_eq!(byte_range(2, 1, 2, 4, 14).unwrap(), 6..14);
+    for range in [
+        byte_range(2, 1, 2, 4, 13),
+        byte_range(usize::MAX, 1, 1, 2, 16),
+        byte_range(0, 0, usize::MAX, 2, 16),
+    ] {
+        assert!(matches!(range, Err(StorageError::FormatMismatch(_))));
+    }
 }

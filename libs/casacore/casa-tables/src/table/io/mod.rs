@@ -352,7 +352,7 @@ impl Table {
         validate: bool,
     ) -> Result<(), TableError> {
         self.require_full_save_destination(&options.path)?;
-        let virtual_bindings = self.mapped_bindings_for_save(options.data_manager)?;
+        let virtual_bindings = self.bindings_for_save()?;
         tracing::info!(
             path = %options.path.display(),
             rows = self.inner.row_count(),
@@ -590,15 +590,6 @@ impl Table {
         bindings: &std::collections::HashMap<String, ColumnBinding>,
         lock: Option<&crate::TableWriteLock>,
     ) -> Result<(), TableError> {
-        if self.has_mapped_visibility() {
-            if bindings.is_empty() {
-                return self.persist_all(options, lock, true);
-            }
-            return Err(TableError::Storage(
-                "explicit storage-manager bindings cannot be combined with MappedArrayEngine"
-                    .into(),
-            ));
-        }
         self.require_full_save_destination(&options.path)?;
         let mut profiler = StorageProfiler::start(format!(
             "Table::save_with_bindings path={}",
@@ -614,6 +605,7 @@ impl Table {
                 )),
             );
         }
+        let virtual_bindings = self.bindings_for_save()?;
         self.write_full_table(&options.path, lock, true, |control| {
             CompositeStorage.save_with_bindings_borrowed(
                 control,
@@ -625,7 +617,7 @@ impl Table {
                 self.inner.schema(),
                 &self.table_info,
                 &self.virtual_columns,
-                &self.virtual_bindings,
+                &virtual_bindings,
                 options.data_manager,
                 options.data_manager_group.as_deref(),
                 options.endian_format.is_big_endian(),
@@ -701,6 +693,7 @@ impl Table {
                 )),
             );
         }
+        let virtual_bindings = self.bindings_for_save()?;
         self.write_full_table(&options.path, lock, false, |control| {
             CompositeStorage.save_with_bindings_and_column_overrides_borrowed(
                 control,
@@ -712,7 +705,7 @@ impl Table {
                 self.inner.schema(),
                 &self.table_info,
                 &self.virtual_columns,
-                &self.virtual_bindings,
+                &virtual_bindings,
                 options.data_manager,
                 options.data_manager_group.as_deref(),
                 options.endian_format.is_big_endian(),

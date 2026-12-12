@@ -329,10 +329,146 @@ pub(super) fn save_single_column_tiled_column_stman(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
+/// Both TiledShapeStMan writers number cubes in order of first occurrence.
+/// The single-column override path omits undefined cells from the row map.
+fn group_shapes<'a>(
+    cells: impl Iterator<Item = (usize, Option<&'a Value>)>,
+) -> Vec<(Vec<usize>, Vec<usize>)> {
+    let mut groups: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+    for (row, cell) in cells {
+        let shape = match cell {
+            Some(Value::Array(array)) => array_shape(array),
+            _ => vec![],
+        };
+        if let Some((_, indices)) = groups.iter_mut().find(|(candidate, _)| *candidate == shape) {
+            indices.push(row);
+        } else {
+            groups.push((shape, vec![row]));
+        }
+    }
+    groups
+}
+
+struct ShapeIndex {
+    header: TiledStManHeader,
+    row_locations: Vec<(u32, u32, u32)>,
+}
+
+impl ShapeIndex {
+    fn new(
+        dm_seq_nr: u32,
+        dm_name: &str,
+        big_endian: bool,
+        nrrow: usize,
+        first: Option<&ColumnDescContents>,
+        col_data_types: Vec<CasacoreDataType>,
+    ) -> Self {
+        let rows = if first.is_some() { nrrow } else { 0 };
+        let nrdim = first.map_or(0, |column| {
+            if rows > 0 && column.nrdim <= 0 {
+                2
+            } else {
+                (column.nrdim + 1) as u32
+            }
+        });
+        Self {
+            header: TiledStManHeader {
+                big_endian,
+                seq_nr: dm_seq_nr,
+                nrrow: rows as u64,
+                col_data_types,
+                hypercolumn_name: dm_name.to_string(),
+                max_cache_size: 0,
+                nrdim,
+                files: vec![],
+                cubes: vec![TsmCubeInfo {
+                    values: RecordValue::default(),
+                    extensible: false,
+                    cube_shape: vec![],
+                    tile_shape: vec![],
+                    file_seq_nr: -1,
+                    file_offset: 0,
+                }],
+            },
+            row_locations: Vec::new(),
+        }
+    }
+
+    fn add_cube(
+        &mut self,
+        cube_shape: Vec<usize>,
+        tile_shape: Vec<usize>,
+        file_len: usize,
+        group_rows: &[usize],
+    ) {
+        let cube_idx = self.header.cubes.len();
+        let file_seq_nr = self.header.files.len() as u32;
+        self.header.files.push(Some(TsmFileInfo {
+            seq_nr: file_seq_nr,
+            length: file_len as i64,
+        }));
+
+        self.header.cubes.push(TsmCubeInfo {
+            values: RecordValue::default(),
+            extensible: true,
+            cube_shape,
+            tile_shape,
+            file_seq_nr: file_seq_nr as i32,
+            file_offset: 0,
+        });
+
+        for (pos_in_cube, &row_idx) in group_rows.iter().enumerate() {
+            self.row_locations
+                .push((row_idx as u32, cube_idx as u32, pos_in_cube as u32));
+        }
+    }
+
+    fn save(
+        self,
+        table_path: &Path,
+        user_tile_shape: Option<&[usize]>,
+        bytes_per_cell_element: usize,
+        mut profiler: Option<StorageProfiler>,
+    ) -> Result<(), StorageError> {
+        let dm_seq_nr = self.header.seq_nr;
+        let nrrow = self.header.nrrow as usize;
+        let mut row_locations = self.row_locations;
+        let (row_map_vec, cube_map_vec, pos_map_vec) = shape_row_intervals(&mut row_locations);
+        if let Some(profiler) = profiler.as_mut() {
+            profiler.mark_with_detail("row_map", Some(format!("intervals={}", row_map_vec.len())));
+        }
+
+        let default_ts_i32 = if nrrow == 0 {
+            vec![]
+        } else if let Some(ts) = user_tile_shape {
+            ts.iter().map(|&v| v as i32).collect()
+        } else if let Some(first) = self.header.cubes.get(1) {
+            let cell_shape = &first.cube_shape[..first.cube_shape.len() - 1];
+            default_tile_shape_for(cell_shape, nrrow, bytes_per_cell_element)?
+                .into_iter()
+                .map(|v| v as i32)
+                .collect()
+        } else {
+            vec![]
+        };
+        let header = self.header;
+        let variant = TiledVariant::Shape {
+            default_tile_shape: default_ts_i32,
+            nr_used_row_map: row_map_vec.len() as u32,
+            row_map: row_map_vec,
+            cube_map: cube_map_vec,
+            pos_map: pos_map_vec,
+        };
+        let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
+        write_tiled_header(&header_path, &variant, &header)?;
+        if let Some(profiler) = profiler.as_mut() {
+            profiler.mark("write_header");
+        }
+
+        Ok(())
+    }
+}
+
 pub(super) fn save_single_column_tiled_shape_stman(
     table_path: &Path,
     dm_seq_nr: u32,
@@ -351,57 +487,22 @@ pub(super) fn save_single_column_tiled_shape_stman(
     let col_data_type =
         CasacoreDataType::from_primitive_type(col_desc.require_primitive_type()?, false);
 
-    if nrrow == 0 {
-        let header = TiledStManHeader {
-            big_endian,
-            seq_nr: dm_seq_nr,
-            nrrow: 0,
-            col_data_types: vec![col_data_type],
-            hypercolumn_name: dm_name.to_string(),
-            max_cache_size: 0,
-            nrdim: (col_desc.nrdim + 1) as u32,
-            files: vec![],
-            cubes: vec![TsmCubeInfo {
-                values: RecordValue::default(),
-                extensible: false,
-                cube_shape: vec![],
-                tile_shape: vec![],
-                file_seq_nr: -1,
-                file_offset: 0,
-            }],
-        };
-        let variant = TiledVariant::Shape {
-            default_tile_shape: vec![],
-            nr_used_row_map: 0,
-            row_map: vec![],
-            cube_map: vec![],
-            pos_map: vec![],
-        };
-        let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
-        return write_tiled_header(&header_path, &variant, &header);
-    }
-
+    let mut index = ShapeIndex::new(
+        dm_seq_nr,
+        dm_name,
+        big_endian,
+        nrrow,
+        Some(col_desc),
+        vec![col_data_type],
+    );
     let shape_groups = same_shape_group(values).unwrap_or_else(|| {
-        let mut shape_groups: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
-        for (row_idx, value) in values.iter().enumerate() {
-            let Some(value) = *value else {
-                continue;
-            };
-            let shape = if let Value::Array(av) = value {
-                array_shape(av)
-            } else {
-                vec![]
-            };
-            if let Some(group) = shape_groups
-                .iter_mut()
-                .find(|(candidate, _)| *candidate == shape)
-            {
-                group.1.push(row_idx);
-            } else {
-                shape_groups.push((shape, vec![row_idx]));
-            }
-        }
-        shape_groups
+        group_shapes(
+            values
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, cell)| cell.is_some()),
+        )
     });
     if let Some(profiler) = profiler.as_mut() {
         profiler.mark_with_detail(
@@ -409,23 +510,6 @@ pub(super) fn save_single_column_tiled_shape_stman(
             Some(format!("shape_groups={}", shape_groups.len())),
         );
     }
-
-    let mut cubes = vec![TsmCubeInfo {
-        values: RecordValue::default(),
-        extensible: false,
-        cube_shape: vec![],
-        tile_shape: vec![],
-        file_seq_nr: -1,
-        file_offset: 0,
-    }];
-    let mut all_files = Vec::new();
-    let mut row_locations = Vec::new();
-
-    let nrdim = if col_desc.nrdim > 0 {
-        (col_desc.nrdim + 1) as u32
-    } else {
-        2
-    };
 
     for (group_idx, (cell_shape, group_rows)) in shape_groups.iter().enumerate() {
         let cube_idx = group_idx + 1;
@@ -441,7 +525,7 @@ pub(super) fn save_single_column_tiled_shape_stman(
             user_tile_shape,
         )?;
 
-        let file_seq_nr = all_files.len() as u32;
+        let file_seq_nr = index.header.files.len() as u32;
         let (bucket_size, col_offsets) =
             compute_tile_layout(std::slice::from_ref(&col_data_type), &tile_shape);
         let tiles_per_dim: Vec<usize> = cube_shape
@@ -561,66 +645,14 @@ pub(super) fn save_single_column_tiled_shape_stman(
             tsm_data.len()
         };
 
-        all_files.push(Some(TsmFileInfo {
-            seq_nr: file_seq_nr,
-            length: file_len as i64,
-        }));
-
-        cubes.push(TsmCubeInfo {
-            values: RecordValue::default(),
-            extensible: true,
-            cube_shape,
-            tile_shape,
-            file_seq_nr: file_seq_nr as i32,
-            file_offset: 0,
-        });
-
-        for (pos_in_cube, &row_idx) in group_rows.iter().enumerate() {
-            row_locations.push((row_idx as u32, cube_idx as u32, pos_in_cube as u32));
-        }
+        index.add_cube(cube_shape, tile_shape, file_len, group_rows);
     }
-
-    let (row_map_vec, cube_map_vec, pos_map_vec) = shape_row_intervals(&mut row_locations);
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark_with_detail("row_map", Some(format!("intervals={}", row_map_vec.len())));
-    }
-
-    let default_ts_i32: Vec<i32> = if let Some(ts) = user_tile_shape {
-        ts.iter().map(|&v| v as i32).collect()
-    } else if let Some((first_shape, _)) = shape_groups.first() {
-        default_tile_shape_for(first_shape, nrrow, tile_element_size(col_data_type))?
-            .iter()
-            .map(|&v| v as i32)
-            .collect()
-    } else {
-        vec![]
-    };
-
-    let header = TiledStManHeader {
-        big_endian,
-        seq_nr: dm_seq_nr,
-        nrrow: nrrow as u64,
-        col_data_types: vec![col_data_type],
-        hypercolumn_name: dm_name.to_string(),
-        max_cache_size: 0,
-        nrdim,
-        files: all_files,
-        cubes,
-    };
-    let variant = TiledVariant::Shape {
-        default_tile_shape: default_ts_i32,
-        nr_used_row_map: row_map_vec.len() as u32,
-        row_map: row_map_vec,
-        cube_map: cube_map_vec,
-        pos_map: pos_map_vec,
-    };
-    let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
-    write_tiled_header(&header_path, &variant, &header)?;
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark("write_header");
-    }
-
-    Ok(())
+    index.save(
+        table_path,
+        user_tile_shape,
+        tile_element_size(col_data_type),
+        profiler,
+    )
 }
 
 /// Each entry covers all rows from the previous endpoint through this one.
@@ -895,10 +927,6 @@ pub(super) fn save_tiled_column_stman(
 }
 
 /// Save with `TiledShapeStMan` (one hypercube per unique array shape).
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 pub(super) fn save_tiled_shape_stman(
     table_path: &Path,
     dm_seq_nr: u32,
@@ -939,55 +967,27 @@ pub(super) fn save_tiled_shape_stman(
         hypercolumn.private_keywords,
     )?;
 
-    if nrrow == 0 || col_descs.is_empty() {
-        let header = TiledStManHeader {
-            big_endian,
-            seq_nr: dm_seq_nr,
-            nrrow: 0,
-            col_data_types: col_data_types.clone(),
-            hypercolumn_name: hypercolumn.name.to_string(),
-            max_cache_size: 0,
-            nrdim: if col_descs.is_empty() {
-                0
-            } else {
-                (col_descs[0].nrdim + 1) as u32
-            },
-            files: vec![],
-            cubes: vec![TsmCubeInfo {
-                values: RecordValue::default(),
-                extensible: false,
-                cube_shape: vec![],
-                tile_shape: vec![],
-                file_seq_nr: -1,
-                file_offset: 0,
-            }],
-        };
-        let variant = TiledVariant::Shape {
-            default_tile_shape: vec![],
-            nr_used_row_map: 0,
-            row_map: vec![],
-            cube_map: vec![],
-            pos_map: vec![],
-        };
-        let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
-        return write_tiled_header(&header_path, &variant, &header);
-    }
-
-    // Group rows by array shape (using first column to determine shape).
-    let first_col = &col_descs[0].col_name;
-    let mut shape_groups: Vec<(Vec<usize>, Vec<usize>)> = Vec::new(); // (shape, row_indices)
-    for (row_idx, row) in rows.iter().enumerate() {
-        let shape = if let Some(Value::Array(av)) = row.get(first_col) {
-            array_shape(av)
-        } else {
-            vec![]
-        };
-        if let Some(group) = shape_groups.iter_mut().find(|(s, _)| *s == shape) {
-            group.1.push(row_idx);
-        } else {
-            shape_groups.push((shape, vec![row_idx]));
-        }
-    }
+    let mut index = ShapeIndex::new(
+        dm_seq_nr,
+        hypercolumn.name,
+        big_endian,
+        nrrow,
+        col_descs.first(),
+        col_data_types,
+    );
+    let Some(first) = col_descs.first() else {
+        return index.save(
+            table_path,
+            user_tile_shape,
+            bytes_per_cell_element,
+            profiler,
+        );
+    };
+    let shape_groups = group_shapes(
+        rows.iter()
+            .enumerate()
+            .map(|(i, row)| (i, row.get(&first.col_name))),
+    );
     if let Some(profiler) = profiler.as_mut() {
         profiler.mark_with_detail(
             "group_shapes",
@@ -995,26 +995,9 @@ pub(super) fn save_tiled_shape_stman(
         );
     }
 
-    // Build cubes: cube 0 is dummy, cubes 1..N are real.
-    let mut cubes = vec![TsmCubeInfo {
-        values: RecordValue::default(),
-        extensible: false,
-        cube_shape: vec![],
-        tile_shape: vec![],
-        file_seq_nr: -1,
-        file_offset: 0,
-    }];
-    let mut all_files = Vec::new();
-    let mut row_locations = Vec::new();
-
-    let nrdim = if col_descs[0].nrdim > 0 {
-        (col_descs[0].nrdim + 1) as u32
-    } else {
-        2 // at least 2 for shape + row dim
-    };
-
     for (group_idx, (cell_shape, group_rows)) in shape_groups.iter().enumerate() {
         let cube_idx = group_idx + 1; // cube 0 is dummy
+        let col_data_types = &index.header.col_data_types;
         let n_in_cube = group_rows.len();
 
         let mut cube_shape = cell_shape.clone();
@@ -1027,11 +1010,11 @@ pub(super) fn save_tiled_shape_stman(
             user_tile_shape,
         )?;
 
-        let file_seq_nr = all_files.len() as u32;
+        let file_seq_nr = index.header.files.len() as u32;
 
         // Build tile data for this cube.
         let (bucket_size, col_offsets) =
-            bound_tile_layout(&col_data_types, &tile_order, &tile_shape);
+            bound_tile_layout(col_data_types, &tile_order, &tile_shape);
         let tiles_per_dim: Vec<usize> = cube_shape
             .iter()
             .zip(tile_shape.iter())
@@ -1118,67 +1101,14 @@ pub(super) fn save_tiled_shape_stman(
             );
         }
 
-        all_files.push(Some(TsmFileInfo {
-            seq_nr: file_seq_nr,
-            length: tsm_data.len() as i64,
-        }));
-
-        cubes.push(TsmCubeInfo {
-            values: RecordValue::default(),
-            extensible: true,
-            cube_shape,
-            tile_shape,
-            file_seq_nr: file_seq_nr as i32,
-            file_offset: 0,
-        });
-
-        // Build row map entries — one per row for now; merged and sorted below.
-        for (pos_in_cube, &row_idx) in group_rows.iter().enumerate() {
-            row_locations.push((row_idx as u32, cube_idx as u32, pos_in_cube as u32));
-        }
+        index.add_cube(cube_shape, tile_shape, tsm_data.len(), group_rows);
     }
-
-    let (row_map_vec, cube_map_vec, pos_map_vec) = shape_row_intervals(&mut row_locations);
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark_with_detail("row_map", Some(format!("intervals={}", row_map_vec.len())));
-    }
-
-    let default_ts_i32: Vec<i32> = if let Some(ts) = user_tile_shape {
-        ts.iter().map(|&v| v as i32).collect()
-    } else if let Some((first_shape, _)) = shape_groups.first() {
-        default_tile_shape_for(first_shape, nrrow, bytes_per_cell_element)?
-            .iter()
-            .map(|&v| v as i32)
-            .collect()
-    } else {
-        vec![]
-    };
-
-    let header = TiledStManHeader {
-        big_endian,
-        seq_nr: dm_seq_nr,
-        nrrow: nrrow as u64,
-        col_data_types,
-        hypercolumn_name: hypercolumn.name.to_string(),
-        max_cache_size: 0,
-        nrdim,
-        files: all_files,
-        cubes,
-    };
-    let variant = TiledVariant::Shape {
-        default_tile_shape: default_ts_i32,
-        nr_used_row_map: row_map_vec.len() as u32,
-        row_map: row_map_vec,
-        cube_map: cube_map_vec,
-        pos_map: pos_map_vec,
-    };
-    let header_path = table_path.join(format!("table.f{dm_seq_nr}"));
-    write_tiled_header(&header_path, &variant, &header)?;
-    if let Some(profiler) = profiler.as_mut() {
-        profiler.mark("write_header");
-    }
-
-    Ok(())
+    index.save(
+        table_path,
+        user_tile_shape,
+        bytes_per_cell_element,
+        profiler,
+    )
 }
 
 /// Save with `TiledCellStMan` (one hypercube per row).

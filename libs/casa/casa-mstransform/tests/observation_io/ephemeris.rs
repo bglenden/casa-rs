@@ -685,3 +685,61 @@ fn uncovered_and_polynomial_moving_fields_are_refused() {
     );
     assert!(!out.exists());
 }
+
+#[test]
+fn sub_observer_angles_survive_both_conversions() {
+    use casa_tables::{ColumnSchema, RowRange, Table, TableOptions};
+    let root = tempfile::tempdir().unwrap();
+    let source = fixture(root.path(), "ms_trial_ephemeris.ms");
+    let path = source.join("FIELD/EPHEM0_Moonish.tab");
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    for (column, start, step) in [("DiskLong", 333., 0.01), ("DiskLat", -11., 0.002)] {
+        table
+            .add_column(
+                ColumnSchema::scalar(column, casa_core::PrimitiveType::Float64),
+                Some(Value::Scalar(ScalarValue::Float64(start))),
+            )
+            .unwrap();
+        for row in 0..table.row_count() {
+            table
+                .fill_column_range(
+                    column,
+                    RowRange::new(row, row + 1),
+                    Value::Scalar(ScalarValue::Float64(start + step * row as f64)),
+                )
+                .unwrap();
+        }
+    }
+    table.save(TableOptions::new(&path)).unwrap();
+    drop(table);
+    let original = catalogue(&source);
+    let (_, reference) = moving_field(&original);
+    let v4 = root.path().join("disk.ps.zarr");
+    let back = root.path().join("disk.ms");
+    let options = super::convert::options(&ACCEPT);
+    let forward = to_msv4(&source, &v4, &options).unwrap();
+    let reverse = to_msv2(&v4, &back, &options).unwrap();
+    for report in [forward, reverse] {
+        for loss in report.losses {
+            let name = loss.to_string();
+            assert!(
+                !["DiskLong", "DiskLat", "SUB_OBSERVER_DIRECTION"]
+                    .iter()
+                    .any(|var| name.contains(var)),
+                "{name}"
+            );
+        }
+    }
+    for path in [&v4, &back] {
+        let cat = catalogue(path);
+        let (_, body) = moving_field(&cat);
+        let first = sample_at(reference, body.times_mjd()[0]);
+        let angles = body.sub_observer_rad().unwrap();
+        assert_eq!(angles.len(), body.times_mjd().len());
+        for (i, [lon, lat]) in angles.iter().enumerate() {
+            let row = (first + i) as f64;
+            assert_close("longitude", lon.to_degrees(), 333. + 0.01 * row, 1e-10);
+            assert_close("latitude", lat.to_degrees(), -11. + 0.002 * row, 1e-10);
+        }
+    }
+}

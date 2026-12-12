@@ -19,7 +19,7 @@ pub(crate) use lock_file::inject_short_sync_write;
 #[cfg(unix)]
 pub(crate) use lock_file::read_sync_data_from_table_dir;
 #[cfg(unix)]
-pub use lock_file::{DelegatedTableWrite, table_holder};
+pub use lock_file::{DelegatedTableWrite, TableLockStatus, table_holder, table_lock_status};
 #[cfg(unix)]
 pub(crate) use lock_file::{LOCK_FILE_NAME, LockFile, LockOutcome};
 pub(crate) use sync_data::SyncData;

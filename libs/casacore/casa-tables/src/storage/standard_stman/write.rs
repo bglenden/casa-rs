@@ -181,10 +181,6 @@ pub(super) fn write_ssm_file_impl(
 /// The writer [`column_writer`] replaced, which assembles every bucket in
 /// memory; kept to check the two write the same bytes.
 #[cfg(test)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 pub(super) fn write_ssm_file_in_memory(
     file_path: &Path,
     col_descs: &[ColumnDescContents],
@@ -277,15 +273,16 @@ pub(super) fn write_ssm_file_in_memory(
     for (col_idx, col_desc) in col_descs.iter().enumerate() {
         let is_indirect = is_ssm_indirect(col_desc);
         let nrelem = if is_indirect {
-            1usize
-        } else if col_desc.is_array && !col_desc.shape.is_empty() {
-            col_desc.shape.iter().map(|&s| s as usize).product()
+            1
         } else {
-            1usize
+            ssm_cell_element_count(col_desc)
         };
+        let field_index = field_indices
+            .and_then(|indices| indices.get(col_idx))
+            .copied();
         let col_off = column_offsets[col_idx] as usize;
 
-        if is_indirect {
+        let mut indirect = if is_indirect {
             // Write array data to shared file, store i64 offsets in buckets.
             let dt = if col_desc.is_record() {
                 CasacoreDataType::TpUChar
@@ -298,111 +295,49 @@ pub(super) fn write_ssm_file_in_memory(
                 )
             })?;
 
-            for row in 0..nrrow {
-                let bucket_idx = row / rows_per_bucket as usize;
-                let row_in_bucket = row % rows_per_bucket as usize;
-                let bucket = &mut buckets[bucket_idx];
+            Some((writer, dt))
+        } else {
+            None
+        };
+        for row in 0..nrrow {
+            let bucket_idx = row / rows_per_bucket as usize;
+            let row_in_bucket = row % rows_per_bucket as usize;
+            let bucket = &mut buckets[bucket_idx];
+            let scalar_value;
+            let value = if let Some(columns) = scalar_columns {
+                scalar_value = columns.value(col_idx, row)?.map(Value::Scalar);
+                scalar_value.as_ref()
+            } else {
+                let row_record = rows.get(row).ok_or_else(|| {
+                    StorageError::FormatMismatch(format!(
+                        "SSM row writer missing row {row} for column {}",
+                        col_desc.col_name
+                    ))
+                })?;
+                row_record
+                    .fields()
+                    .get(field_index.unwrap_or(usize::MAX))
+                    .filter(|field| field.name == col_desc.col_name)
+                    .map(|field| &field.value)
+                    .or_else(|| {
+                        row_record
+                            .fields()
+                            .iter()
+                            .find(|f| f.name == col_desc.col_name)
+                            .map(|f| &f.value)
+                    })
+            };
+
+            if let Some((writer, dt)) = &mut indirect {
+                let offset = write_reference_payload(writer, *dt, col_desc, value)?;
                 let byte_off = col_off + row_in_bucket * 8;
-
-                let scalar_value;
-                let value = if let Some(columns) = scalar_columns {
-                    scalar_value = columns.value(col_idx, row)?.map(Value::Scalar);
-                    scalar_value.as_ref()
-                } else {
-                    let row_record = rows.get(row).ok_or_else(|| {
-                        StorageError::FormatMismatch(format!(
-                            "SSM row writer missing row {row} for column {}",
-                            col_desc.col_name
-                        ))
-                    })?;
-                    row_record
-                        .fields()
-                        .get(
-                            field_indices
-                                .and_then(|indices| indices.get(col_idx))
-                                .copied()
-                                .unwrap_or(usize::MAX),
-                        )
-                        .filter(|field| field.name == col_desc.col_name)
-                        .map(|field| &field.value)
-                        .or_else(|| {
-                            row_record
-                                .fields()
-                                .iter()
-                                .find(|f| f.name == col_desc.col_name)
-                                .map(|f| &f.value)
-                        })
-                };
-
-                let offset: i64 = match value {
-                    Some(Value::Record(record)) if col_desc.is_record() => {
-                        let bytes = super::super::table_control::serialize_record_to_uchar(record)?;
-                        let payload = Value::Array(ArrayValue::UInt8(
-                            ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[bytes.len()]), bytes)
-                                .map_err(|err| {
-                                    StorageError::FormatMismatch(format!(
-                                        "SSM record column '{}': invalid byte payload shape: {err}",
-                                        col_desc.col_name
-                                    ))
-                                })?,
-                        ));
-                        writer.write_array(&payload, dt)?
-                    }
-                    Some(val @ Value::Array(_)) if !col_desc.is_record() => {
-                        writer.write_array(val, dt)?
-                    }
-                    Some(Value::Array(_)) | Some(Value::Record(_)) => {
-                        return Err(StorageError::FormatMismatch(format!(
-                            "SSM indirect column '{}' received incompatible value type",
-                            col_desc.col_name
-                        )));
-                    }
-                    _ => 0i64, // undefined cell
-                };
-
                 // Write i64 offset in canonical byte order.
                 if big_endian {
                     write_i64_be(&mut bucket[byte_off..], offset);
                 } else {
                     write_i64_le(&mut bucket[byte_off..], offset);
                 }
-            }
-        } else {
-            for row in 0..nrrow {
-                let bucket_idx = row / rows_per_bucket as usize;
-                let row_in_bucket = row % rows_per_bucket as usize;
-                let bucket = &mut buckets[bucket_idx];
-
-                let scalar_value;
-                let value = if let Some(columns) = scalar_columns {
-                    scalar_value = columns.value(col_idx, row)?.map(Value::Scalar);
-                    scalar_value.as_ref()
-                } else {
-                    let row_record = rows.get(row).ok_or_else(|| {
-                        StorageError::FormatMismatch(format!(
-                            "SSM row writer missing row {row} for column {}",
-                            col_desc.col_name
-                        ))
-                    })?;
-                    row_record
-                        .fields()
-                        .get(
-                            field_indices
-                                .and_then(|indices| indices.get(col_idx))
-                                .copied()
-                                .unwrap_or(usize::MAX),
-                        )
-                        .filter(|field| field.name == col_desc.col_name)
-                        .map(|field| &field.value)
-                        .or_else(|| {
-                            row_record
-                                .fields()
-                                .iter()
-                                .find(|f| f.name == col_desc.col_name)
-                                .map(|f| &f.value)
-                        })
-                };
-
+            } else {
                 write_cell_to_bucket(
                     bucket,
                     col_off,
@@ -424,6 +359,67 @@ pub(super) fn write_ssm_file_in_memory(
         w.finish()?;
     }
 
+    finish_reference_file(
+        file_path,
+        buckets,
+        string_buckets,
+        nrrow,
+        ncol,
+        rows_per_bucket,
+        bucket_size,
+        big_endian,
+    )?;
+    serialize_ssm_dm_blob("SSM", &column_offsets, ncol)
+}
+
+#[cfg(test)]
+fn write_reference_payload(
+    writer: &mut StManArrayFileWriter,
+    dt: CasacoreDataType,
+    col_desc: &ColumnDescContents,
+    value: Option<&Value>,
+) -> Result<i64, StorageError> {
+    let offset: i64 = match value {
+        Some(Value::Record(record)) if col_desc.is_record() => {
+            let bytes = super::super::table_control::serialize_record_to_uchar(record)?;
+            let payload = Value::Array(ArrayValue::UInt8(
+                ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[bytes.len()]), bytes).map_err(
+                    |err| {
+                        StorageError::FormatMismatch(format!(
+                            "SSM record column '{}': invalid byte payload shape: {err}",
+                            col_desc.col_name
+                        ))
+                    },
+                )?,
+            ));
+            writer.write_array(&payload, dt)?
+        }
+        Some(val @ Value::Array(_)) if !col_desc.is_record() => writer.write_array(val, dt)?,
+        Some(Value::Array(_)) | Some(Value::Record(_)) => {
+            return Err(StorageError::FormatMismatch(format!(
+                "SSM indirect column '{}' received incompatible value type",
+                col_desc.col_name
+            )));
+        }
+        _ => 0i64, // undefined cell
+    };
+
+    Ok(offset)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn finish_reference_file(
+    file_path: &Path,
+    buckets: Vec<Vec<u8>>,
+    string_buckets: StringBuckets,
+    nrrow: usize,
+    ncol: usize,
+    rows_per_bucket: u32,
+    bucket_size: u32,
+    big_endian: bool,
+) -> Result<(), StorageError> {
+    let nr_data_buckets = buckets.len();
     // 5. Build the SSMIndex
     let mut last_row = Vec::with_capacity(nr_data_buckets);
     let mut bucket_number = Vec::with_capacity(nr_data_buckets);
@@ -504,10 +500,7 @@ pub(super) fn write_ssm_file_in_memory(
         file.write_all(&idx_bucket)?;
     }
 
-    // 10. Generate the DM data blob (always big-endian, file-based AipsIO)
-    let dm_blob = serialize_ssm_dm_blob("SSM", &column_offsets, ncol)?;
-
-    Ok(dm_blob)
+    Ok(())
 }
 
 /// Write fixed-width scalar sources with one resident SSM bucket: the data

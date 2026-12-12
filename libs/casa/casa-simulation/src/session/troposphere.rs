@@ -228,7 +228,7 @@ impl Simulator {
             |layout| {
                 let elements = layout.spectrum_len();
                 (elements * size_of::<Complex32>()) as u64
-                    + casa_fft::plan_pair_bytes(workers) as u64
+                    + casa_fft::owned_plan_bytes(layout.shape, workers) as u64
                     + casa_fft::planning_bytes::<f32>(elements)
             },
         );

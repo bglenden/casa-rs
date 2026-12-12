@@ -229,15 +229,13 @@ fn rr_and_rc_mapped_visibility() {
         table.cell_accessor_mut(0, "visibility"),
         Err(casa_tables::TableError::Storage(message)) if message.contains("backing column")
     ));
-    let invalid_manager = dir.path().join("incremental.tbl");
-    let err = table
+    let incremental = dir.path().join("incremental.tbl");
+    table
         .save(
-            TableOptions::new(&invalid_manager)
+            TableOptions::new(&incremental)
                 .with_data_manager(casa_tables::DataManagerKind::IncrementalStMan),
         )
-        .unwrap_err();
-    assert!(err.to_string().contains("full saves require"));
-    assert!(!invalid_manager.exists());
+        .expect("incremental backing");
     let explicit = dir.path().join("explicit.tbl");
     let bindings = std::collections::HashMap::from([(
         "wide".to_owned(),
@@ -246,19 +244,25 @@ fn rr_and_rc_mapped_visibility() {
             tile_shape: None,
         },
     )]);
-    let err = table
+    table
         .save_with_bindings(TableOptions::new(&explicit), &bindings)
-        .unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("explicit storage-manager bindings")
-    );
-    assert!(!explicit.exists());
+        .expect("explicit backing");
     table.save(TableOptions::new(&path)).expect("Rust writes");
-    if casacore_oracle_available() {
-        TableOracle::table_verify(CppTableFixture::MappedVisibility, &path).expect("C++ reopens");
+    let tiled = dir.path().join("tiled.tbl");
+    Table::open(TableOptions::new(&incremental))
+        .unwrap()
+        .save(
+            TableOptions::new(&tiled)
+                .with_data_manager(casa_tables::DataManagerKind::TiledShapeStMan),
+        )
+        .expect("reopen and change the backing manager");
+    for saved in [&path, &incremental, &explicit, &tiled] {
+        if casacore_oracle_available() {
+            TableOracle::table_verify(CppTableFixture::MappedVisibility, saved)
+                .expect("C++ reopens");
+        }
+        verify_mapping_in_rust(saved);
     }
-    verify_mapping_in_rust(&path);
     let mut table = Table::open(TableOptions::new(&path)).unwrap();
     assert!(matches!(
         table.cell_accessor_mut(0, "visibility"),

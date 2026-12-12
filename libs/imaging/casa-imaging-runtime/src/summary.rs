@@ -12,7 +12,7 @@ use casa_imaging_operator::GridPrecision;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::pass::{BackendChoice, Cancel};
-use crate::resources::{ReservationWindow, reserved_memory};
+use crate::resources::ReservationWindow;
 
 /// The `tracing` target of the [`Diagnostics::stage_timing`] events.
 pub const STAGE_TIMING: &str = "casa_imaging::stage_timing";
@@ -81,6 +81,9 @@ pub struct RunSummary {
     /// when the run's memory did not fit them (#737); zero before the team
     /// forms.
     pub workers_policy: usize,
+    /// Estimated peak bytes for the chosen team beyond reservations held
+    /// after preparation. Zero until the worker choice is recorded.
+    pub workers_demand_bytes: u64,
     /// Why the run has fewer workers than its policy allows, with what the
     /// policy's needed and what was free; `None` when it has as many.
     pub workers_reason: Option<String>,
@@ -147,9 +150,16 @@ pub struct Phase {
     /// admission had granted at its peak, this run's and any other's in the
     /// process.
     pub peak_reserved_bytes: u64,
+    /// Portion of the peak spent on optional AW cache, larger chunks,
+    /// additional resident planes or product lanes beyond the worker fit.
+    pub peak_extra_bytes: u64,
     /// The process's reservations still held when the phase ended, in
     /// bytes.
     pub reserved_bytes: u64,
+    /// Live reservations by owner. The entries sum to [`Self::reserved_bytes`].
+    pub live_bytes_by_owner: crate::OwnerBytes,
+    /// Each owner's independent high-water mark during the phase.
+    pub peak_bytes_by_owner: crate::OwnerBytes,
 }
 
 /// Where a run writes its summary, and the request it echoes there.
@@ -177,6 +187,7 @@ impl RunSummary {
             capacity_bytes,
             workers: 0,
             workers_policy: 0,
+            workers_demand_bytes: 0,
             workers_reason: None,
             product_lanes: 0,
             product_lanes_reason: None,
@@ -235,13 +246,23 @@ pub fn run_phase<T, E: From<Cancelled>>(
     }
     let started = Instant::now();
     let result = step();
+    let (
+        peak_reserved_bytes,
+        peak_extra_bytes,
+        reserved_bytes,
+        live_bytes_by_owner,
+        peak_bytes_by_owner,
+    ) = summary.reservations.snapshot();
     let phase = Phase {
         name: name.into(),
         completed: result.is_ok(),
         seconds: started.elapsed().as_secs_f64(),
         process_peak_rss_bytes: peak_rss(),
-        peak_reserved_bytes: summary.reservations.close(),
-        reserved_bytes: reserved_memory(),
+        peak_reserved_bytes,
+        peak_extra_bytes,
+        reserved_bytes,
+        live_bytes_by_owner,
+        peak_bytes_by_owner,
     };
     if diagnostics.stage_timing {
         tracing::info!(
@@ -379,6 +400,78 @@ mod tests {
         .expect("runs");
         // Other tests of this process may hold reservations too.
         assert!(first.phases[0].peak_reserved_bytes >= 5 << 20);
+        for phase in &first.phases {
+            assert_eq!(phase.live_bytes_by_owner.total(), phase.reserved_bytes);
+        }
+    }
+
+    #[test]
+    fn live_owners_balance_and_peaks_survive_release_and_transfer() {
+        use crate::{Demand, OwnerBytes, admit_owned};
+        let host = crate::HostResources {
+            threads: 1,
+            performance_cores: 1,
+            available_memory: 1 << 30,
+            metal: false,
+        };
+        let policy = crate::ResourcePolicy::Explicit {
+            workers: 1,
+            memory: 1 << 30,
+        };
+        let mut summary = RunSummary::begin(serde_json::Value::Null, 1, BackendChoice::Cpu);
+        let cancel = Cancel::new();
+        let mut held = run_phase("wave", &cancel, QUIET, &mut summary, || {
+            let mut pass = admit_owned(
+                &host,
+                &policy,
+                &Demand {
+                    phase: "wave",
+                    memory: 100,
+                },
+                10,
+                OwnerBytes {
+                    grids: 60,
+                    workers: 10,
+                    scratch: 30,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let seed = pass.split(20);
+            assert_eq!(seed.memory(), 20);
+            pass.join(seed);
+            pass.retain(60);
+            pass.reassign(OwnerBytes {
+                taylor_planes: 60,
+                ..Default::default()
+            });
+            Ok::<_, Cancelled>(pass)
+        })
+        .unwrap();
+        run_phase("products", &cancel, QUIET, &mut summary, || {
+            held.retain(0);
+            Ok::<_, Cancelled>(())
+        })
+        .unwrap();
+        for phase in &summary.phases {
+            let value = serde_json::to_value(phase).unwrap();
+            let live = value["live_bytes_by_owner"].as_object().unwrap();
+            assert_eq!(
+                live.values().map(|v| v.as_u64().unwrap()).sum::<u64>(),
+                phase.reserved_bytes
+            );
+            for (owner, bytes) in live {
+                assert!(
+                    value["peak_bytes_by_owner"][owner].as_u64().unwrap()
+                        >= bytes.as_u64().unwrap()
+                );
+            }
+        }
+        let wave = &summary.phases[0];
+        assert!(wave.peak_bytes_by_owner.grids >= 60);
+        assert!(wave.peak_bytes_by_owner.scratch >= 30);
+        assert!(wave.live_bytes_by_owner.taylor_planes >= 60);
+        assert!(summary.phases[1].peak_bytes_by_owner.taylor_planes >= 60);
     }
 
     #[test]

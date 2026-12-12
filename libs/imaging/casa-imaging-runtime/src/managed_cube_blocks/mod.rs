@@ -7,7 +7,7 @@ use std::{
     io,
     ops::{Deref, DerefMut, Range},
     path::Path,
-    sync::{Arc, Condvar, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 use casa_lattices::{LatticeElement, PagedArray, TiledShape};
@@ -72,6 +72,51 @@ struct ResidencyState {
 }
 
 impl ResidencyState {
+    // Check that the whole request can fit, then charge only missing
+    // blocks and unopened backends. Both are subsets of the checked sum.
+    fn operation_demand(
+        &self,
+        requests: &[BlockRequest],
+        scratch_bytes: usize,
+    ) -> io::Result<(Vec<BackendId>, usize)> {
+        let mut minimum = checked_sum(&[scratch_bytes, self.fixed_bytes()])?;
+        let mut required = scratch_bytes;
+        let mut requested_backends = Vec::with_capacity(requests.len());
+        for request in requests {
+            let entry = self
+                .entries
+                .get(&request.id)
+                .ok_or_else(|| invalid("unknown cube block"))?;
+            if entry.write_pin || request.write && entry.read_pins != 0 {
+                return Err(busy("conflicting cube operation is pinned"));
+            }
+            minimum = minimum
+                .checked_add(entry.bytes)
+                .ok_or_else(|| invalid("operation byte count overflow"))?;
+            if !entry.resident {
+                required += entry.bytes - entry.cold_bytes;
+            }
+            requested_backends.push(entry.backend);
+        }
+        requested_backends.sort_unstable();
+        requested_backends.dedup();
+        for backend in &requested_backends {
+            let entry = &self.backends[backend];
+            minimum = minimum
+                .checked_add(entry.staging_bytes)
+                .ok_or_else(|| invalid("operation byte count overflow"))?;
+            if !entry.open {
+                required += entry.staging_bytes;
+            }
+        }
+        if minimum > self.limit {
+            return Err(invalid(
+                "complete pinned operation exceeds admitted capacity",
+            ));
+        }
+        Ok((requested_backends, required))
+    }
+
     fn fixed_bytes(&self) -> usize {
         size_of::<CubeResidency>()
             + 2 * size_of::<usize>()
@@ -283,92 +328,39 @@ impl CubeResidency {
         Ok(())
     }
 
-    /// Reserve every block and its backend staging before loading any member.
-    /// A busy pinned set returns WouldBlock without acquiring a partial set.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "predates the function-length limit; #705"
-    )]
-    pub(crate) fn try_admit(
-        self: &Arc<Self>,
-        requests: &[BlockRequest],
-        scratch_bytes: usize,
-    ) -> io::Result<PinnedSet> {
-        let scratch_bytes =
-            checked_sum(&[scratch_bytes, operation_metadata_bytes(requests.len())?])?;
-        let mut ids: Vec<_> = requests.iter().map(|request| request.id).collect();
-        ids.sort_unstable();
-        if ids.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(invalid("duplicate block in one operation"));
-        }
-        let mut state = self.state.lock().map_err(poison)?;
-        if state.admitting {
-            return Err(busy("another cube admission is in progress"));
-        }
-        let mut minimum = checked_sum(&[scratch_bytes, state.fixed_bytes()])?;
-        let mut requested_backends = Vec::with_capacity(requests.len());
-        for request in requests {
-            let entry = state
-                .entries
-                .get(&request.id)
-                .ok_or_else(|| invalid("unknown cube block"))?;
-            if entry.write_pin || request.write && entry.read_pins != 0 {
-                return Err(busy("conflicting cube operation is pinned"));
-            }
-            minimum = minimum
-                .checked_add(entry.bytes)
-                .ok_or_else(|| invalid("operation byte count overflow"))?;
-            if !requested_backends.contains(&entry.backend) {
-                requested_backends.push(entry.backend);
-            }
-        }
-        for backend in &requested_backends {
-            minimum = minimum
-                .checked_add(state.backends[backend].staging_bytes)
-                .ok_or_else(|| invalid("operation byte count overflow"))?;
-        }
-        if minimum > state.limit {
-            return Err(invalid(
-                "complete pinned operation exceeds admitted capacity",
-            ));
-        }
-        state.admitting = true;
-
+    // While admission is exclusive, eviction skips the requested owners.
+    // Releases can change available space, but the extra demand stays fixed.
+    fn make_room<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, ResidencyState>,
+        ids: &[BlockId],
+        requested_backends: &[BackendId],
+        required: usize,
+    ) -> io::Result<MutexGuard<'a, ResidencyState>> {
+        let mut changed = false;
         loop {
-            let missing = ids
-                .iter()
-                .filter_map(|id| {
-                    let entry = &state.entries[id];
-                    (!entry.resident).then_some(entry.bytes - entry.cold_bytes)
-                })
-                .sum::<usize>();
-            let staging = requested_backends
-                .iter()
-                .filter_map(|id| {
-                    let backend = &state.backends[id];
-                    (!backend.open).then_some(backend.staging_bytes)
-                })
-                .sum::<usize>();
-            // These are subsets of the checked complete-operation minimum.
-            let required = missing + staging + scratch_bytes;
             if state
                 .used
                 .checked_add(required)
                 .is_some_and(|total| total <= state.limit)
             {
-                break;
+                return Ok(state);
             }
             let victim = state
                 .entries
                 .iter()
                 .filter(|(id, entry)| {
-                    entry.resident && entry.read_pins == 0 && !entry.write_pin && !ids.contains(id)
+                    entry.resident
+                        && entry.read_pins == 0
+                        && !entry.write_pin
+                        && ids.binary_search(id).is_err()
                 })
                 .max_by_key(|(id, entry)| {
                     (std::cmp::Reverse(entry.last_use), std::cmp::Reverse(**id))
                 })
                 .map(|(id, entry)| (*id, entry.block.clone(), entry.bytes));
             if let Some((id, block, bytes)) = victim {
+                changed = true;
                 drop(state);
                 let result = block.evict();
                 let cold_bytes = block.cold_bytes();
@@ -390,7 +382,7 @@ impl CubeResidency {
                 .iter()
                 .find(|(id, backend)| {
                     backend.open
-                        && !requested_backends.contains(id)
+                        && requested_backends.binary_search(id).is_err()
                         && state
                             .entries
                             .values()
@@ -398,6 +390,7 @@ impl CubeResidency {
                 })
                 .map(|(id, backend)| (*id, backend.backend.clone(), backend.staging_bytes));
             if let Some((id, backend, bytes)) = idle {
+                changed = true;
                 drop(state);
                 let result = backend.close();
                 state = self.state.lock().map_err(poison)?;
@@ -416,6 +409,12 @@ impl CubeResidency {
                 continue;
             }
             state.admitting = false;
+            // Another operation may now fit after the lock was released
+            // for I/O. A busy retry without any change must still sleep.
+            if changed {
+                state.version += 1;
+                self.wake.notify_all();
+            }
             if state.scratch == 0
                 && state
                     .entries
@@ -428,6 +427,29 @@ impl CubeResidency {
             }
             return Err(busy("other pinned operations occupy the required capacity"));
         }
+    }
+
+    /// Reserve every block and its backend staging before loading any member.
+    /// A busy pinned set returns WouldBlock without acquiring a partial set.
+    pub(crate) fn try_admit(
+        self: &Arc<Self>,
+        requests: &[BlockRequest],
+        scratch_bytes: usize,
+    ) -> io::Result<PinnedSet> {
+        let scratch_bytes =
+            checked_sum(&[scratch_bytes, operation_metadata_bytes(requests.len())?])?;
+        let mut ids: Vec<_> = requests.iter().map(|request| request.id).collect();
+        ids.sort_unstable();
+        if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(invalid("duplicate block in one operation"));
+        }
+        let mut state = self.state.lock().map_err(poison)?;
+        if state.admitting {
+            return Err(busy("another cube admission is in progress"));
+        }
+        let (requested_backends, required) = state.operation_demand(requests, scratch_bytes)?;
+        state.admitting = true;
+        let mut state = self.make_room(state, &ids, &requested_backends, required)?;
 
         let mut to_open = Vec::with_capacity(requests.len());
         for id in &requested_backends {

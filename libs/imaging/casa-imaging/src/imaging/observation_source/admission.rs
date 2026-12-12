@@ -8,8 +8,8 @@ use casa_imaging_runtime::pass::{
     BlockShape, OVERLAPPED_BLOCKS, RowSamples, chunk_bytes_per_row, source_block_bytes,
 };
 use casa_imaging_runtime::{
-    Admitted, BOOTSTRAP_SOURCE_BYTES, Demand, HostResources, ResourcePolicy, admit, free_memory,
-    row_layout,
+    Admitted, BOOTSTRAP_SOURCE_BYTES, Demand, HostResources, ResourcePolicy, admit_owned,
+    free_memory, row_layout,
 };
 use casa_observation::{AccessRequest, Observation, PartitionEstimate};
 
@@ -318,12 +318,19 @@ pub(crate) fn admit_batches(
         extra_decode_staging,
         "observation-batch source plan"
     );
-    let reservation = admit(
+    let memory = (source as u64).saturating_add(passes(rows));
+    let reservation = admit_owned(
         host,
         policy,
         &Demand {
             phase: "observation-batch source",
-            memory: (source as u64).saturating_add(passes(rows)),
+            memory,
+        },
+        0,
+        casa_imaging_runtime::OwnerBytes {
+            visibilities: source as u64,
+            scratch: memory - source as u64,
+            ..Default::default()
         },
     )?;
     #[cfg(test)]

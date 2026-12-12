@@ -6,9 +6,37 @@ use super::*;
 
 #[test]
 fn a_standardstman_data_column_can_seed_an_independently_tiled_model() {
+    check_independent_model(DataManagerKind::StandardStMan, "StandardStMan");
+}
+
+#[test]
+fn legacy_data_can_seed_an_independently_tiled_model() {
+    check_independent_model(DataManagerKind::StManAipsIO, "StManAipsIO");
+    check_independent_model(DataManagerKind::IncrementalStMan, "IncrementalStMan");
+}
+
+fn relayout_data(path: &std::path::Path, manager: DataManagerKind) {
+    use casa_tables::{ColumnBinding, Table, TableOptions};
+    let mut main = Table::open(TableOptions::new(path)).unwrap();
+    main.rows().unwrap();
+    main.prepare_write()
+        .save_with_bindings(
+            TableOptions::new(path).with_data_manager(DataManagerKind::StandardStMan),
+            &std::collections::HashMap::from([(
+                "DATA".to_string(),
+                ColumnBinding {
+                    data_manager: manager,
+                    tile_shape: None,
+                },
+            )]),
+        )
+        .unwrap();
+}
+
+fn check_independent_model(manager: DataManagerKind, expected_manager: &str) {
     let root = tempfile::tempdir().expect("root");
     let path = fixture(root.path(), "ms_trial.ms");
-    relayout(&path, &[], DataManagerKind::StandardStMan);
+    relayout_data(&path, manager);
     let before = read(&path, "base", 0..8);
     let target = UpdateTarget {
         create: true,
@@ -56,7 +84,7 @@ fn a_standardstman_data_column_can_seed_an_independently_tiled_model() {
     let reopened = MeasurementSet::open(&path).expect("reopen MAIN");
     let managers = reopened.main_table().data_manager_info();
     assert!(managers.iter().any(|manager| {
-        manager.dm_type == "StandardStMan" && manager.columns.iter().any(|column| column == "DATA")
+        manager.dm_type == expected_manager && manager.columns.iter().any(|column| column == "DATA")
     }));
     assert!(managers.iter().any(|manager| {
         manager.dm_type == "TiledShapeStMan" && manager.columns == ["MODEL_DATA"]
@@ -94,9 +122,23 @@ fn a_packed_standardstman_model_is_refused_before_clearing_metadata() {
 
 #[test]
 fn standardstman_data_seeds_corrected_values_alongside_a_new_model() {
+    check_corrected_seed(DataManagerKind::StandardStMan);
+}
+
+#[test]
+fn incremental_data_seeds_corrected_values_alongside_a_new_model() {
+    check_corrected_seed(DataManagerKind::IncrementalStMan);
+}
+
+#[test]
+fn aipsio_data_seeds_corrected_values_alongside_a_new_model() {
+    check_corrected_seed(DataManagerKind::StManAipsIO);
+}
+
+fn check_corrected_seed(manager: DataManagerKind) {
     let root = tempfile::tempdir().expect("root");
     let path = fixture(root.path(), "ms_trial.ms");
-    relayout(&path, &[], DataManagerKind::StandardStMan);
+    relayout_data(&path, manager);
     let before = read(&path, "base", 0..8);
     let targets = ["corrected", "model"].map(|group| UpdateTarget {
         create: true,

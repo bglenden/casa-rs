@@ -22,6 +22,7 @@ pub(crate) mod stman_aipsio;
 pub(crate) mod stman_array_file;
 pub(crate) mod table_control;
 pub(crate) mod table_keyword_write;
+pub(crate) mod taql_shapes;
 mod tile_layout;
 pub(crate) mod tiled_stman;
 pub use tile_layout::{DEFAULT_TILE_IO_BYTES, TileLayoutError, TileLayoutPlan, TileLayoutPlanner};
@@ -421,6 +422,7 @@ pub(crate) struct RequiredScalarColumnSnapshot {
 fn filter_rows_for_save(
     rows: &[RecordValue],
     undefined_cells: &[HashSet<String>],
+    virtual_columns: Option<&HashSet<String>>,
 ) -> Vec<RecordValue> {
     rows.iter()
         .enumerate()
@@ -429,7 +431,10 @@ fn filter_rows_for_save(
             let fields: Vec<_> = row
                 .fields()
                 .iter()
-                .filter(|f| undef.is_none_or(|u| !u.contains(&f.name)))
+                .filter(|f| {
+                    undef.is_none_or(|u| !u.contains(&f.name))
+                        && virtual_columns.is_none_or(|columns| !columns.contains(&f.name))
+                })
                 .cloned()
                 .collect();
             RecordValue::new(fields)
@@ -472,51 +477,50 @@ fn full_projection_layout(
     })
 }
 
-fn override_value_for_row(
-    column_overrides: &ColumnOverrides,
-    column: &str,
-    row_idx: usize,
-) -> Option<Value> {
-    match column_overrides.get(column)? {
-        ColumnOverride::Values(values) => values.get(row_idx).cloned().unwrap_or(None),
-        ColumnOverride::GeneratedScalar(column) => column.value(row_idx).map(Value::Scalar),
-        ColumnOverride::GeneratedArray(column) => column.value(row_idx).map(Value::Array),
-        ColumnOverride::StreamedScalar(_) => None,
-        ColumnOverride::Deferred => None,
-    }
-}
-
 fn project_rows_for_group(
     rows: &[RecordValue],
     row_count: usize,
     group_col_descs: &[table_control::ColumnDescContents],
     group_col_indices: Option<&[usize]>,
     column_overrides: &ColumnOverrides,
-) -> Vec<RecordValue> {
+) -> Result<Vec<RecordValue>, StorageError> {
+    use scalar_sources::{ColumnSource, RowFields, scalar_column_source};
+    // A missing cell in a mixed override inherits the original row value.
+    // Open each streamed source once and advance it in row order.
+    let sources = group_col_descs
+        .iter()
+        .enumerate()
+        .map(|(index, desc)| {
+            let original = ColumnSource::RowFields(RowFields::new(
+                rows,
+                group_col_indices.map(|indices| indices[index]),
+                &desc.col_name,
+            ));
+            let replacement = match column_overrides.get(&desc.col_name) {
+                None => None,
+                Some(ColumnOverride::Values(values)) => Some(ColumnSource::Cells(values)),
+                Some(value) => scalar_column_source(desc, value)?,
+            };
+            Ok((desc.col_name.as_str(), original, replacement))
+        })
+        .collect::<Result<Vec<_>, StorageError>>()?;
     (0..row_count)
-        .map(|row_idx| {
-            let row = rows.get(row_idx);
-            let fields = group_col_descs
-                .iter()
-                .enumerate()
-                .filter_map(|(col_idx, desc)| {
-                    let value = override_value_for_row(column_overrides, &desc.col_name, row_idx)
-                        .or_else(|| {
-                            group_col_indices
-                                .and_then(|indices| {
-                                    row.and_then(|row| {
-                                        row.fields()
-                                            .get(indices[col_idx])
-                                            .filter(|field| field.name == desc.col_name)
-                                            .map(|field| field.value.clone())
-                                    })
-                                })
-                                .or_else(|| row.and_then(|row| row.get(&desc.col_name).cloned()))
-                        });
-                    value.map(|value| RecordField::new(desc.col_name.clone(), value))
-                })
-                .collect();
-            RecordValue::new(fields)
+        .map(|row| {
+            let mut fields = Vec::with_capacity(sources.len());
+            for (name, original, replacement) in &sources {
+                let cell = match replacement {
+                    Some(source) => source.cell(row)?,
+                    None => None,
+                };
+                let value = match cell {
+                    Some(value) => Some(value),
+                    None => original.cell(row)?,
+                };
+                if let Some(value) = value {
+                    fields.push(RecordField::new(*name, value.into_owned()));
+                }
+            }
+            Ok(RecordValue::new(fields))
         })
         .collect()
 }
@@ -551,20 +555,21 @@ impl CompositeStorage {
     }
 }
 
-fn column_is_virtual(table_dat: &TableDatContents, column: &str) -> bool {
-    let Some(binding) = table_dat
-        .column_set
+fn column_manager_type<'a>(table: &'a TableDatContents, column: &str) -> Option<&'a str> {
+    let managers = &table.column_set;
+    let binding = managers
         .columns
         .iter()
-        .find(|entry| entry.original_name == column)
-    else {
-        return false;
-    };
-    table_dat
-        .column_set
+        .find(|entry| entry.original_name == column)?;
+    managers
         .data_managers
         .iter()
-        .any(|manager| manager.seq_nr == binding.dm_seq_nr && is_virtual_engine(&manager.type_name))
+        .find(|dm| dm.seq_nr == binding.dm_seq_nr)
+        .map(|dm| dm.type_name.as_str())
+}
+
+fn column_is_virtual(table: &TableDatContents, column: &str) -> bool {
+    column_manager_type(table, column).is_some_and(is_virtual_engine)
 }
 
 #[cfg(test)]

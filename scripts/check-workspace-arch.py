@@ -15,6 +15,7 @@ Checks, from `resources/imaging-architecture/dependency-policy.json`:
 4. source rules: regexes that must not match outside grandfathered files.
    A rule whose `roots` is `"definitional"` covers the definitional packages'
    sources.
+   An allowed expression exempts only that literal call in its named file.
    The grandfather list only shrinks: a listed file that no longer exists or
    no longer matches fails the check so the entry is removed. Test code is
    skipped unless a rule says otherwise: items gated by `#[cfg(test)]`, and
@@ -245,6 +246,11 @@ def self_test() -> int:
         if found != expected:
             failures += 1
             print(f"workspace-arch self-test failed: {name}", file=sys.stderr)
+    discovery = 'std::env::var_os("DATA_ROOT")'
+    rule = {"allowed_expressions": {"data.rs": [discovery]}}
+    assert not source_matches(rule, pattern, "data.rs", discovery)
+    assert source_matches(rule, pattern, "other.rs", discovery)
+    assert source_matches(rule, pattern, "data.rs", discovery + '; std::env::var("SWITCH")')
     for name, files, expected in MODULE_CASES:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -551,14 +557,23 @@ def declared_file(declaring: Path, inline: tuple[str, ...], name: str, path: str
     return None
 
 
+def _crate_roots_for(directory: Path) -> list[Path]:
+    roots = [path for path in (directory / "lib.rs", directory / "main.rs") if path.is_file()]
+    roots += sorted((directory / "bin").glob("*.rs")) + sorted((directory / "bin").glob("*/main.rs"))
+    return roots
+
+
 def test_only_files(root: Path) -> set[Path]:
     """Files under `root` that only `#[cfg(test)]` module declarations bring
     into their crate: test code kept out of line, like an inline test
-    module. Each crate root under `root` (`lib.rs`, `main.rs`, `bin/`) is
-    walked through its declarations; a file that production declarations
+    module. Each crate root under or enclosing `root` (`lib.rs`, `main.rs`, `bin/`)
+    is walked through its declarations; a file that production declarations
     reach, or that none reaches, is production."""
-    crate_roots = [path for path in (root / "lib.rs", root / "main.rs") if path.is_file()]
-    crate_roots += sorted((root / "bin").glob("*.rs")) + sorted((root / "bin").glob("*/main.rs"))
+    crate_dir = root
+    crate_roots = _crate_roots_for(crate_dir)
+    while not crate_roots and crate_dir != REPO_ROOT and crate_dir.parent != crate_dir:
+        crate_dir = crate_dir.parent
+        crate_roots = _crate_roots_for(crate_dir)
     reached = {True: set(), False: set()}
     pending = [(path, True) for path in crate_roots]
     while pending:
@@ -592,6 +607,12 @@ def rule_files(rule: dict) -> list[Path]:
     return files
 
 
+def source_matches(rule: dict, pattern: re.Pattern, path: str, source: str) -> bool:
+    for expression in rule.get("allowed_expressions", {}).get(path, ()):
+        source = source.replace(expression, " ")
+    return pattern.search(source) is not None
+
+
 def rule_violations(rule: dict) -> set[str]:
     pattern = re.compile(rule["regex"], re.MULTILINE)
     violating: set[str] = set()
@@ -599,8 +620,9 @@ def rule_violations(rule: dict) -> set[str]:
         source = path.read_text(encoding="utf-8")
         if rule.get("ignore_inline_tests", True):
             source = strip_inline_tests(source)
-        if pattern.search(source):
-            violating.add(str(path.relative_to(REPO_ROOT)))
+        relative = str(path.relative_to(REPO_ROOT))
+        if source_matches(rule, pattern, relative, source):
+            violating.add(relative)
     return violating
 
 

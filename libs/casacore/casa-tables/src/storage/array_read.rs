@@ -544,21 +544,13 @@ impl CompositeStorage {
             })?;
 
         match dm.type_name.as_str() {
-            "StManAipsIO" => {
-                let group_col_descs: Vec<_> = bound_cols
-                    .iter()
-                    .map(|(bound_desc_idx, _)| {
-                        table_dat.table_desc.columns[*bound_desc_idx].clone()
-                    })
-                    .collect();
-                read_stman_array_column_rows(
-                    &data_path,
-                    &group_col_descs,
-                    target_col_idx,
-                    selected_rows,
-                    ByteOrder::BigEndian,
-                )
-            }
+            "StManAipsIO" => read_stman_array_column_rows(
+                &data_path,
+                bound_cols.len(),
+                target_col_idx,
+                &table_dat.table_desc.columns[desc_idx],
+                selected_rows,
+            ),
             "TiledColumnStMan" | "TiledShapeStMan" | "TiledCellStMan" | "TiledDataStMan" => {
                 tiled_stman::load_tiled_column_rows(
                     table_path,

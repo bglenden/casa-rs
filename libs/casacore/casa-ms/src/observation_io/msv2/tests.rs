@@ -6,7 +6,7 @@ use casa_observation::{
 
 use casa_core::measures::direction::DirectionRef;
 
-use super::{has_content, weight_source};
+use super::{SpectrumProbe, has_content, weight_source};
 
 #[test]
 fn spectral_content_can_be_evaluated_for_dynamic_virtual_arrays() {
@@ -72,10 +72,8 @@ fn spectral_content_can_be_evaluated_for_dynamic_virtual_arrays() {
         let reopened = Table::open(TableOptions::new(&path)).unwrap();
         let column = reopened.column_accessor("WEIGHT_SPECTRUM").unwrap();
         if computed {
-            assert!(matches!(
-                column.array_cell_has_content_uncached(0),
-                Err(casa_tables::TableError::ArrayShapeUnavailable { .. })
-            ));
+            assert!(!column.array_cell_has_content_uncached(0).unwrap());
+            assert!(column.array_cell_has_content_uncached(1).unwrap());
         } else {
             assert!(column.array_cell_has_content_uncached(0).unwrap());
             assert!(!column.array_cell_has_content_uncached(1).unwrap());
@@ -87,11 +85,25 @@ fn spectral_content_can_be_evaluated_for_dynamic_virtual_arrays() {
             assert!(cells[2].is_none() && cells[3].is_none());
         }
         assert_eq!(
-            has_content(&reopened, "WEIGHT_SPECTRUM", 0).unwrap(),
+            has_content(
+                &reopened,
+                "WEIGHT_SPECTRUM",
+                0,
+                SpectrumProbe::Bounded,
+                &mut |_| Ok(())
+            )
+            .unwrap(),
             !computed
         );
         assert_eq!(
-            has_content(&reopened, "WEIGHT_SPECTRUM", 1).unwrap(),
+            has_content(
+                &reopened,
+                "WEIGHT_SPECTRUM",
+                1,
+                SpectrumProbe::Bounded,
+                &mut |_| Ok(())
+            )
+            .unwrap(),
             computed
         );
     }
@@ -136,5 +148,153 @@ fn sigma_weights_follow_casas_column_rule() {
     assert_eq!(
         (stored.rule, stored.variable.as_str(), stored.per_channel),
         (WeightRule::Stored, "WEIGHT_SPECTRUM", true)
+    );
+}
+
+#[test]
+fn spectral_flag_probe_propagates_admission_refusal() {
+    use super::ObservationError;
+    use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, Value};
+    use casa_tables::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("weights");
+    let mut main = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
+            ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
+        ])
+        .unwrap(),
+    );
+    main.bind_taql_column("WEIGHT_SPECTRUM", "array(1.0, 2, nfalse(FLAG))")
+        .unwrap();
+    for flag in [true, false] {
+        let flags = ArrayD::from_elem(IxDyn(&[2, 8192]), flag);
+        main.add_row(RecordValue::new(vec![RecordField::new(
+            "FLAG",
+            Value::Array(ArrayValue::Bool(flags)),
+        )]))
+        .unwrap();
+    }
+    main.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let table = Table::open(TableOptions::new(&path)).unwrap();
+    for row in 0..2 {
+        let denied = has_content(
+            &table,
+            "WEIGHT_SPECTRUM",
+            row,
+            SpectrumProbe::Bounded,
+            &mut |required| {
+                Err(ObservationError::OverBudget {
+                    what: "flag cell",
+                    required,
+                    budget: 0,
+                })
+            },
+        );
+        assert!(
+            matches!(denied, Err(ObservationError::OverBudget{required,..}) if required >= 2*8192)
+        );
+        assert_eq!(
+            has_content(
+                &table,
+                "WEIGHT_SPECTRUM",
+                row,
+                SpectrumProbe::Bounded,
+                &mut |_| Ok(())
+            )
+            .unwrap(),
+            row == 1
+        );
+    }
+}
+
+#[test]
+fn only_unrestricted_spectrum_probes_can_materialize_unclassified_expressions() {
+    use casa_core::{PrimitiveType, RecordValue};
+    use casa_tables::{ColumnSchema, Table, TableOptions, TableSchema};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("weights");
+    for name in ["SIGMA_SPECTRUM", "WEIGHT_SPECTRUM"] {
+        let mut main = Table::with_schema(
+            TableSchema::new(vec![ColumnSchema::array_variable(
+                name,
+                PrimitiveType::Float32,
+                Some(2),
+            )])
+            .unwrap(),
+        );
+        main.bind_taql_column(name, "array(1., 2, int(cos(0.0)) * rowid())")
+            .unwrap();
+        for _ in 0..2 {
+            main.add_row(RecordValue::default()).unwrap();
+        }
+        let table_path = path.with_extension(name);
+        main.save(TableOptions::new(&table_path)).unwrap();
+        let table = Table::open(TableOptions::new(&table_path)).unwrap();
+        for row in 0..2 {
+            let error = has_content(&table, name, row, SpectrumProbe::Bounded, &mut |_| {
+                panic!("no finite grant")
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains(name)
+                    && error.contains(&format!("MAIN row {row}"))
+                    && error.contains("#1041"),
+                "{error}"
+            );
+            assert_eq!(
+                has_content(
+                    &table,
+                    name,
+                    row,
+                    SpectrumProbe::AllowMaterialization,
+                    &mut |_| Ok(())
+                )
+                .unwrap(),
+                row == 1
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_granted_opens_require_a_bound_for_virtual_weights() {
+    use super::{Msv2Observation, OpenOptions};
+    use casa_core::PrimitiveType;
+    use casa_tables::{ColumnSchema, Table, TableOptions};
+    let root = tempfile::tempdir().unwrap();
+    let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ms_trial/ms_trial.ms.tgz");
+    tar::Archive::new(flate2::read::GzDecoder::new(
+        std::fs::File::open(archive).unwrap(),
+    ))
+    .unpack(root.path())
+    .unwrap();
+    let path = root.path().join("ms_trial.ms");
+    {
+        let mut table = Table::open(TableOptions::new(&path)).unwrap();
+        table
+            .add_column(
+                ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
+                None,
+            )
+            .unwrap();
+        table
+            .bind_taql_column("WEIGHT_SPECTRUM", "array(1., 2, int(cos(0.0)))")
+            .unwrap();
+        table.save(TableOptions::new(&path)).unwrap();
+    }
+    let denied = Msv2Observation::open_granted(&path, &OpenOptions::default(), &mut |_| Ok(()))
+        .err()
+        .expect("unbounded spectrum");
+    assert!(denied.to_string().contains("WEIGHT_SPECTRUM"), "{denied}");
+    let ordinary = Msv2Observation::open(&path).unwrap();
+    assert_eq!(
+        ordinary.catalogue().partitions[0].data_groups[0].weights,
+        "WEIGHT_SPECTRUM"
     );
 }

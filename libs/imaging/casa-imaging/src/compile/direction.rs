@@ -575,20 +575,20 @@ pub(super) fn direction_spec(
 
 /// The spectral axis an image header records.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct ImageSpectralCoordinate {
-    pub(super) frequency_reference: FrequencyRef,
-    pub(super) reference_frequency_hz: f64,
-    pub(super) increment_hz: f64,
-    pub(super) channel_table_hz: Option<Vec<f64>>,
-    pub(super) rest_frequency_hz: f64,
+pub(crate) struct ImageSpectralCoordinate {
+    pub(crate) frequency_reference: FrequencyRef,
+    pub(crate) reference_frequency_hz: f64,
+    pub(crate) increment_hz: f64,
+    pub(crate) channel_table_hz: Option<Vec<f64>>,
+    pub(crate) rest_frequency_hz: f64,
     /// The rest frequencies CASA lists after the active one: tclean's
     /// `restfreq` entries after its first (`buildCoordinateSystemCore`'s
     /// `setRestFrequencies(..., 0, true)`).
-    pub(super) additional_rest_frequencies_hz: Vec<f64>,
+    pub(crate) additional_rest_frequencies_hz: Vec<f64>,
     /// Whether the axis declares no frame (`MFrequency::Undefined`), as
     /// CASA's `buildCoordinateSystemCore` writes a `cubedata` cube's axis
     /// unless it is in the rest frame: the data's frequencies, uncorrected.
-    pub(super) undefined_frame: bool,
+    pub(crate) undefined_frame: bool,
 }
 
 impl ImageSpectralCoordinate {

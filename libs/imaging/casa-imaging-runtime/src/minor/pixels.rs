@@ -169,13 +169,23 @@ pub(super) fn beam_pixels(
         let pb = (0..valid.len()).map(|index| beam.weighted_primary_beam_at(index, policy));
         return Ok(Some(BeamPixels::new(pb, valid, pbmask(setup))?));
     }
-    let Some(beam) = &setup.primary_beam else {
+    if let Some(beam) = &setup.primary_beam {
+        #[cfg(test)]
+        CHANNEL_BEAM_FORMS.with(|count| count.set(count.get() + 1));
+        let channel = if taylor { 0 } else { key.channel };
+        let pb = beam.pb(&roles[key.domain], channel)?;
+        return Ok(Some(BeamPixels::new(
+            pb.into_iter().map(Ok),
+            valid,
+            pbmask(setup),
+        )?));
+    }
+    let Some(saved) = setup.saved_primary_beam else {
         return Ok(None);
     };
-    #[cfg(test)]
-    CHANNEL_BEAM_FORMS.with(|count| count.set(count.get() + 1));
     let channel = if taylor { 0 } else { key.channel };
-    let pb = beam.pb(&roles[key.domain], channel)?;
+    let polarization = key.polarization.min(saved.shape()[2].saturating_sub(1));
+    let pb = saved.read_values(channel, polarization)?;
     Ok(Some(BeamPixels::new(
         pb.into_iter().map(Ok),
         valid,
@@ -335,7 +345,10 @@ pub(super) fn domain_beams(
         // Analytic beams do not depend on polarization. If an earlier
         // polarization had data, this channel's beam was already tested.
         if setup.response.is_none()
-            && setup.primary_beam.is_some()
+            && (setup.primary_beam.is_some()
+                || setup
+                    .saved_primary_beam
+                    .is_some_and(|saved| saved.shape()[2] == 1))
             && (0..key.polarization).any(|polarization| {
                 super::holds_data(
                     normal,
@@ -370,12 +383,22 @@ pub(super) fn plane_beam(
     level: f32,
 ) -> Result<Option<Vec<bool>>, MinorCycleRunError> {
     let Some(response) = setup.response else {
-        let Some(beam) = &setup.primary_beam else {
+        let channel = if taylor { 0 } else { key.channel };
+        if let Some(beam) = &setup.primary_beam {
+            return Ok(Some(
+                beam.pb(&roles[key.domain], channel)?
+                    .into_iter()
+                    .map(|pb| pb > level)
+                    .collect(),
+            ));
+        }
+        let Some(saved) = setup.saved_primary_beam else {
             return Ok(None);
         };
-        let channel = if taylor { 0 } else { key.channel };
+        let polarization = key.polarization.min(saved.shape()[2].saturating_sub(1));
         return Ok(Some(
-            beam.pb(&roles[key.domain], channel)?
+            saved
+                .read_values(channel, polarization)?
                 .into_iter()
                 .map(|pb| pb > level)
                 .collect(),

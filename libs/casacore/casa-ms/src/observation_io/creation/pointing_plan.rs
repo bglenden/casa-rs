@@ -197,7 +197,7 @@ impl PointingPlan {
                 table
                     .column_accessor(col)
                     .ok()
-                    .and_then(|accessor| accessor.standard_array_workspace_bytes().ok())
+                    .and_then(|accessor| accessor.checked_array_workspace_bytes().ok())
             })
             .max()
             .unwrap_or(160 << 10);

@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, ops::Range};
 use casa_imaging_deconvolution::{PassImages, casa_divides_plane};
 use casa_imaging_model::{CompiledImageDomain, CompiledProblem, ReconstructionBasis};
 use casa_imaging_operator::ImageExtent;
-use casa_imaging_runtime::{Demand, HostResources, Reservation, ResourcePolicy, admit};
+use casa_imaging_runtime::{HostResources, Reservation, ResourcePolicy};
 
 use super::ImagingError;
 use super::measurement::image_extent;
@@ -224,14 +224,11 @@ impl ChartStitch {
         if memory == 0 {
             return Ok(Reservation::none());
         }
-        Ok(admit(
-            host,
-            policy,
-            &Demand {
-                phase: "facet weights",
-                memory,
-            },
-        )?)
+        Ok(casa_imaging_runtime::OwnerBytes {
+            visibilities: memory,
+            ..Default::default()
+        }
+        .admit(host, policy, "facet weights")?)
     }
 
     fn channel_weights(&self, channel: usize) -> Range<usize> {

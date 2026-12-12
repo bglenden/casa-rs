@@ -14,27 +14,32 @@ use super::imager_task_schema_bundle;
 /// of prefix `imagename`. As in CASA's task, a failure is a warning: the run
 /// has published its products.
 pub(crate) fn write_tclean_history(imagename: &Path, task: &TaskInvocation<'_>) {
-    let history = history_lines(|name| task.session().given(name).cloned());
+    write_imaging_history("tclean", imagename, task);
+}
+
+/// Write CASA task history to images matching prefix `imagename` for `task_name`
+/// (`tclean` or `deconvolve`).
+pub(crate) fn write_imaging_history(task_name: &str, imagename: &Path, task: &TaskInvocation<'_>) {
+    let history = history_lines(task_name, |name| task.session().given(name).cloned());
     for path in image_paths(imagename) {
-        if let Err(error) = add_image_history(&path, "tclean", &history) {
+        if let Err(error) = add_image_history(&path, task_name, &history) {
             tracing::warn!("updating the history of {}: {error}", path.display());
         }
     }
 }
 
-/// CASA's lines: the task, the version, and each parameter of tclean's in
-/// order as the caller gave it, or its default, with casa-rs's own beside
-/// CASA's where its surface has them.
-fn history_lines(given: impl Fn(&str) -> Option<ParameterValue>) -> Vec<String> {
+/// CASA's lines: the task, the version, and each parameter in surface order.
+fn history_lines(task_name: &str, given: impl Fn(&str) -> Option<ParameterValue>) -> Vec<String> {
     let bundle = imager_task_schema_bundle();
-    let mut bindings = bundle.parameter_surfaces[0]
-        .surface
-        .bindings()
+    let surface = bundle
+        .parameter_surfaces
         .iter()
-        .collect::<Vec<_>>();
+        .find(|entry| entry.surface.id() == task_name)
+        .unwrap_or(&bundle.parameter_surfaces[0]);
+    let mut bindings = surface.surface.bindings().iter().collect::<Vec<_>>();
     bindings.sort_by_key(|binding| binding.order);
     let mut lines = vec![
-        "taskname=tclean".to_owned(),
+        format!("taskname={task_name}"),
         format!("version: casa-rs {}", env!("CARGO_PKG_VERSION")),
     ];
     lines.extend(bindings.into_iter().filter_map(|binding| {
@@ -180,7 +185,7 @@ mod tests {
     /// The caller's value as given, a default otherwise, in tclean's order.
     #[test]
     fn the_lines_start_with_the_task_and_keep_tclean_order() {
-        let lines = history_lines(|name| match name {
+        let lines = history_lines("tclean", |name| match name {
             "vis" => Some(ParameterValue::String("a.ms".to_owned())),
             "niter" => Some(ParameterValue::Integer(10)),
             _ => None,
@@ -195,7 +200,7 @@ mod tests {
     /// `task_tclean` rewrites `specmode` before the history reads it.
     #[test]
     fn a_continuum_specmode_is_written_as_tcleans_mfs() {
-        let lines = history_lines(|name| {
+        let lines = history_lines("tclean", |name| {
             (name == "specmode").then(|| ParameterValue::String("cont".to_owned()))
         });
         assert!(lines.contains(&"specmode    = \"mfs\"".to_owned()));
