@@ -379,6 +379,13 @@ pub(crate) fn checked_value(
     binding: &SurfaceParameterBinding,
     value: &ParameterValue,
 ) -> Result<ParameterValue, String> {
+    if let Some(message) = crate::runtime::casa_type_diagnostics::original_union_refusal(
+        bundle.surface.id(),
+        &binding.name,
+        value,
+    ) {
+        return Err(message);
+    }
     let named = |error: crate::runtime::NormalizationError| {
         let note = error.binding_note(binding);
         if matches!(error, crate::runtime::NormalizationError::Type(_))

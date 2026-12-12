@@ -17,7 +17,7 @@ pub(crate) fn type_refusal(surface: &str, name: &str, value: &ParameterValue) ->
     let alternatives = union_types(surface, name)?;
     // An input represented as Float might have been an oversized JSON
     // integer, which a scalar cInt alternative can accept in CASA.
-    if matches!(value, ParameterValue::Float(_)) && alternatives.iter().any(|kind| kind == "cInt") {
+    if possible_integer_overflow(value) && alternatives.iter().any(|kind| kind == "cInt") {
         return None;
     }
     if alternatives
@@ -32,6 +32,34 @@ pub(crate) fn type_refusal(surface: &str, name: &str, value: &ParameterValue) ->
         .collect::<Vec<_>>()
         .join(", ");
     Some(format!("{{'{name}': [{messages}]}}"))
+}
+
+/// Generic variant and quantity domains can accept floats as indices
+/// or convert mixed numeric/text vectors before CASA checks their types.
+/// Validate those original spellings while the input type is still known.
+pub(super) fn original_union_refusal(
+    surface: &str,
+    name: &str,
+    value: &ParameterValue,
+) -> Option<String> {
+    use ParameterValue::{Array, Float, Integer, String as Text};
+    if !matches!(value, Float(_) | Array(_)) {
+        return None;
+    }
+    let kinds = union_types(surface, name)?;
+    let has = |kind: &str| kinds.iter().any(|item| item == kind);
+    match value {
+        Float(_) if has("cInt") => type_refusal(surface, name, value),
+        Array(items)
+            if has("cStrVec")
+                && has("cFloatVec")
+                && items.iter().any(|v| matches!(v, Text(_)))
+                && items.iter().any(|v| matches!(v, Integer(_) | Float(_))) =>
+        {
+            type_refusal(surface, name, value)
+        }
+        _ => None,
+    }
 }
 
 /// Format a recorded late validator only on a native rejection. In
@@ -133,19 +161,28 @@ pub(crate) fn combine_type_refusals<'a>(
     })
 }
 
+// A JSON integer too large for i64 can arrive as a float. Rounding
+// may land on either endpoint, but cannot produce an interior value.
+fn possible_integer_overflow(value: &ParameterValue) -> bool {
+    matches!(value,ParameterValue::Float(x) if x.abs()>=i64::MAX as f64)
+}
+
 fn type_accepts(kind: &str, value: &ParameterValue) -> Option<bool> {
-    // JSON integers beyond i64 arrive here as floats. CASA accepts them in
-    // cIntVec, so do not claim a refusal when the original spelling is lost.
-    if kind == "cIntVec"
-        && match value {
-            ParameterValue::Float(_) => true,
-            ParameterValue::Array(items) => items
-                .iter()
-                .any(|item| matches!(item, ParameterValue::Float(_))),
-            _ => false,
+    if kind == "cIntVec" {
+        let items = match value {
+            ParameterValue::Array(items) => items.as_slice(),
+            ParameterValue::Table(items) => return Some(items.is_empty()),
+            _ => std::slice::from_ref(value),
+        };
+        let mut accepted = Some(true);
+        for item in items {
+            if possible_integer_overflow(item) {
+                accepted = None;
+            } else if !matches!(item, ParameterValue::Integer(_) | ParameterValue::Bool(_)) {
+                return Some(false);
+            }
         }
-    {
-        return None;
+        return accepted;
     }
     Some(match kind {
         "cDict" => matches!(value, ParameterValue::Table(_)),
@@ -161,11 +198,6 @@ fn type_accepts(kind: &str, value: &ParameterValue) -> Option<bool> {
             value,
             |item| matches!(item, ParameterValue::String(_)),
             |item| matches!(item, ParameterValue::String(_)),
-        ),
-        "cIntVec" => vector_accepts(
-            value,
-            |item| matches!(item, ParameterValue::Integer(_) | ParameterValue::Bool(_)),
-            |item| matches!(item, ParameterValue::Integer(_) | ParameterValue::Bool(_)),
         ),
         "cFloatVec" => vector_accepts(
             value,
@@ -392,7 +424,7 @@ mod tests {
             ("mask", Array(vec![])),
             ("mask", Text("region.crtf".into())),
             ("imsize", Bool(true)),
-            ("imsize", Float(1.5)),
+            ("imsize", Float(i64::MIN as f64)),
             ("imsize", Array(vec![Float(9_223_372_036_854_775_808.0)])),
             ("phasecenter", Float(9_223_372_036_854_775_808.0)),
             ("cell", Integer(33)),
@@ -443,11 +475,20 @@ mod tests {
             type_refusal("flagdata", "clipminmax", &Bool(true)),
             Some("{'clipminmax': ['must be of cFloatVec type']}".into())
         );
-        assert_eq!(type_refusal("immoments", "moments", &Float(1.5)), None);
-        assert_eq!(
-            type_refusal("immoments", "moments", &Array(vec![Float(1.5)])),
-            None
-        );
+        for value in [
+            Float(1.5),
+            Array(vec![Float(1.)]),
+            Array(vec![Float(1.5), Float(i64::MAX as f64)]),
+        ] {
+            assert_eq!(
+                type_refusal("immoments", "moments", &value).as_deref(),
+                Some("{'moments': ['must be of cIntVec type']}")
+            );
+            assert_eq!(
+                type_refusal("tclean", "imsize", &value).as_deref(),
+                Some("{'imsize': ['must be of cInt type', 'must be of cIntVec type']}")
+            );
+        }
     }
 
     #[test]

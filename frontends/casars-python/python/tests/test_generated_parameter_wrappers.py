@@ -419,3 +419,30 @@ def test_null_path_combines_with_other_type_errors(monkeypatch):
     assert str(error.value) == (
         "{'nterms': ['null value not allowed'], 'threshold': ['null value not allowed']}"
     )
+
+
+@pytest.mark.parametrize("size", [1.0, 1.5, [1.5], [1, 1.5]])
+def test_null_path_preserves_integer_union_refusals(size):
+    with pytest.raises(AssertionError) as error:
+        tasks.tclean(vis=None, imsize=size, phasecenter=1.5)
+    assert str(error.value) == (
+        "{'imsize': ['must be of cInt type', 'must be of cIntVec type'], "
+        "'phasecenter': ['must be of cInt type', 'must be of cStr type'], "
+        "'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}"
+    )
+
+
+def test_required_path_valid_does_not_dispatch_invalid_union_types(monkeypatch):
+    def reject_run(*args, **kwargs):
+        pytest.fail("invalid union types must not reach execution")
+
+    monkeypatch.setattr(_runner, "_execute", reject_run)
+    with pytest.raises(TypeError) as error:
+        tasks.tclean(vis=str(Path.cwd()), phasecenter=1.5)
+    assert str(error.value) == "{'phasecenter': ['must be of cInt type', 'must be of cStr type']}"
+    with pytest.raises(TypeError) as error:
+        tasks.tclean(vis=str(Path.cwd()), cell=["1arcsec", 1])
+    assert str(error.value) == (
+        "{'cell': ['must be of cIntVec type', 'must be of cStr type', 'must be of cFloat type', "
+        "'must be of cStrVec type', 'must be of cInt type', 'must be of cFloatVec type']}"
+    )
