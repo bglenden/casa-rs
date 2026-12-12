@@ -13,6 +13,33 @@ struct Binding<'a> {
 }
 
 impl<'a> Binding<'a> {
+    fn shape_source(table: &'a TableDatContents, column: &str) -> Result<Self, StorageError> {
+        let mut binding = Self::of(table, column)?;
+        for _ in 0..table.table_desc.columns.len() {
+            let desc = binding.columns[binding.column];
+            let stored = match binding.manager.type_name.as_str() {
+                virtual_mapped_array::MAPPED_VISIBILITY => {
+                    virtual_mapped_array::backing_column(desc, &table.table_desc.columns)?
+                        .to_owned()
+                }
+                "CompressFloat" | "CompressComplex" | "CompressComplexSD" => {
+                    virtual_compress::compressed_array_column(&desc.keywords, &desc.col_name)?
+                }
+                name if name.starts_with("ScaledArrayEngine") => {
+                    virtual_scaled_array::scaled_array_stored_column(
+                        &desc.keywords,
+                        &desc.col_name,
+                    )?
+                }
+                _ => return Ok(binding),
+            };
+            binding = Self::of(table, &stored)?;
+        }
+        Err(StorageError::FormatMismatch(format!(
+            "cyclic array mapping for '{column}'"
+        )))
+    }
+
     fn of(table: &'a TableDatContents, name: &str) -> Result<Self, StorageError> {
         let descriptor = table
             .table_desc
@@ -255,22 +282,36 @@ impl CompositeStorage {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let mut binding = Binding::of(&metadata.table_dat, column)?;
-        let keywords = &binding.columns[binding.column].keywords;
-        if binding.manager.type_name == virtual_mapped_array::MAPPED_VISIBILITY {
-            // Forwarded and concatenated members enter here without a TableColumn.
-            let stored = virtual_mapped_array::backing_column(
-                binding.columns[binding.column],
-                &metadata.table_dat.table_desc.columns,
-            )?;
-            binding = Binding::of(&metadata.table_dat, stored)?;
-        } else if binding.manager.type_name == "CompressFloat" {
-            let stored = super::virtual_compress::compressed_float_column(keywords, column)?;
-            binding = Binding::of(&metadata.table_dat, &stored)?;
-        } else if binding.manager.type_name.starts_with("ScaledArrayEngine") {
-            let stored = super::virtual_scaled_array::scaled_array_stored_column(keywords, column)?;
-            binding = Binding::of(&metadata.table_dat, &stored)?;
+        let binding = Binding::shape_source(&metadata.table_dat, column)?;
+        self.bound_array_shapes(table_path, metadata, binding, rows)
+    }
+
+    /// TaQL operands may pass through shape-preserving mappings, but a
+    /// computed backing must not restart inference with an empty cycle guard.
+    pub(super) fn stored_operand_shapes(
+        &self,
+        table_path: &Path,
+        metadata: &RetainedTableReadMetadata,
+        column: &str,
+        rows: &[usize],
+    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let binding = Binding::shape_source(&metadata.table_dat, column)?;
+        if is_virtual_engine(&binding.manager.type_name) {
+            return Err(StorageError::ArrayShapeUnavailable(
+                binding.manager.type_name.clone(),
+            ));
         }
+        self.bound_array_shapes(table_path, metadata, binding, rows)
+    }
+
+    fn bound_array_shapes(
+        &self,
+        table_path: &Path,
+        metadata: &RetainedTableReadMetadata,
+        binding: Binding<'_>,
+        rows: &[usize],
+    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
+        let column = &binding.columns[binding.column].col_name;
         let manager = binding.manager;
         match manager.type_name.as_str() {
             "ForwardColumnEngine" => {

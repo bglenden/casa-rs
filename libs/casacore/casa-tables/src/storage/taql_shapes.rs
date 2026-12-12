@@ -4,7 +4,7 @@
 use super::table_control::ColumnDescContents;
 use super::{
     CompositeStorage, RetainedTableReadMetadata, StorageError, column_manager_type,
-    is_virtual_engine, virtual_taql_column,
+    virtual_taql_column,
 };
 use crate::taql::ast::{Expr, IndexElement, IndexStyle, Literal};
 use crate::taql::eval::{EvalContext, ExprValue, eval_expr};
@@ -86,13 +86,11 @@ impl ShapeReader<'_> {
                 if !desc.is_array {
                     return Ok(Scalar);
                 }
-                match column_manager_type(table, name) {
-                    Some("VirtualTaQLColumn") => return self.column(desc).map(Array),
-                    Some(manager) if is_virtual_engine(manager) => return Err(unavailable()),
-                    _ => {}
+                if column_manager_type(table, name) == Some("VirtualTaQLColumn") {
+                    return self.column(desc).map(Array);
                 }
                 CompositeStorage
-                    .plain_array_cell_shapes_uncached(path, metadata, name, rows)
+                    .stored_operand_shapes(path, metadata, name, rows)
                     .map(Array)
             }
             Expr::Unary { operand, .. } => self.infer(operand, style),

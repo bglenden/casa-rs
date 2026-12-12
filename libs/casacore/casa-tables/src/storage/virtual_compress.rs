@@ -49,7 +49,7 @@ use super::virtual_engine::{VirtualColumnEngine, VirtualContext};
 const KW_MAPPED_SOURCE: &str = "_BaseMappedArrayEngine_Name";
 
 // CompressFloat keywords.
-const KW_CF_STORED_COL: &str = "_BaseMappedArrayEngine_StoredColumnName";
+const KW_STORED_COL: &str = "_BaseMappedArrayEngine_StoredColumnName";
 const KW_CF_SCALE: &str = "_CompressFloat_Scale";
 const KW_CF_OFFSET: &str = "_CompressFloat_Offset";
 const KW_CF_SCALE_NAME: &str = "_CompressFloat_ScaleName";
@@ -57,7 +57,6 @@ const KW_CF_OFFSET_NAME: &str = "_CompressFloat_OffsetName";
 const KW_CF_FIXED: &str = "_CompressFloat_Fixed";
 
 // CompressComplex keywords.
-const KW_CC_STORED_COL: &str = "_BaseMappedArrayEngine_StoredColumnName";
 const KW_CC_SCALE: &str = "_CompressComplex_Scale";
 const KW_CC_OFFSET: &str = "_CompressComplex_Offset";
 const KW_CC_SCALE_NAME: &str = "_CompressComplex_ScaleName";
@@ -103,12 +102,12 @@ const NAN_SENTINEL_SHORT: i16 = i16::MIN;
 #[derive(Debug)]
 pub(crate) struct CompressFloatEngine;
 
-pub(super) fn compressed_float_column(
+pub(super) fn compressed_array_column(
     keywords: &RecordValue,
     column: &str,
 ) -> Result<String, StorageError> {
     get_string_keyword(keywords, KW_MAPPED_SOURCE, column)
-        .or_else(|_| get_string_keyword(keywords, KW_CF_STORED_COL, column))
+        .or_else(|_| get_string_keyword(keywords, KW_STORED_COL, column))
 }
 
 impl VirtualColumnEngine for CompressFloatEngine {
@@ -128,7 +127,7 @@ impl VirtualColumnEngine for CompressFloatEngine {
             let kw = &col_desc.keywords;
             let target_type = col_desc.require_primitive_type()?;
 
-            let stored_col_name = compressed_float_column(kw, col_name)?;
+            let stored_col_name = compressed_array_column(kw, col_name)?;
 
             // Scale/offset configuration.
             let fixed = get_bool_keyword(kw, KW_CF_FIXED).unwrap_or(true);
@@ -284,8 +283,7 @@ impl ComplexCompression {
         column: &str,
         manager: &str,
     ) -> Result<Self, StorageError> {
-        let stored = get_string_keyword(keywords, KW_MAPPED_SOURCE, column)
-            .or_else(|_| get_string_keyword(keywords, KW_CC_STORED_COL, column))?;
+        let stored = compressed_array_column(keywords, column)?;
         let scale = if get_bool_keyword(keywords, KW_CC_FIXED).unwrap_or(true) {
             ComplexScale::Fixed {
                 scale: get_f32_keyword(keywords, KW_CC_SCALE).unwrap_or(1.0),
@@ -593,8 +591,7 @@ impl VirtualColumnEngine for CompressComplexEngine {
             let kw = &col_desc.keywords;
             let target_type = col_desc.require_primitive_type()?;
 
-            let stored_col_name = get_string_keyword(kw, KW_MAPPED_SOURCE, col_name)
-                .or_else(|_| get_string_keyword(kw, KW_CC_STORED_COL, col_name))?;
+            let stored_col_name = compressed_array_column(kw, col_name)?;
 
             let fixed = get_bool_keyword(kw, KW_CC_FIXED).unwrap_or(true);
             let base_scale = get_f32_keyword(kw, KW_CC_SCALE).unwrap_or(1.0) as f64;
@@ -923,7 +920,7 @@ mod tests {
         // expected=[101.0, 99.0, 100.0, 427.67, NaN]
         let mut kw = RecordValue::default();
         kw.push(RecordField::new(
-            KW_CF_STORED_COL.to_string(),
+            KW_STORED_COL.to_string(),
             Value::Scalar(ScalarValue::String("DATA_STORED".to_string())),
         ));
         kw.push(RecordField::new(
@@ -977,7 +974,7 @@ mod tests {
     fn test_compress_float_nan_sentinel() {
         let mut kw = RecordValue::default();
         kw.push(RecordField::new(
-            KW_CF_STORED_COL.to_string(),
+            KW_STORED_COL.to_string(),
             Value::Scalar(ScalarValue::String("S".to_string())),
         ));
 
@@ -1009,7 +1006,7 @@ mod tests {
     fn test_compress_float_per_row_scale() {
         let mut kw = RecordValue::default();
         kw.push(RecordField::new(
-            KW_CF_STORED_COL.to_string(),
+            KW_STORED_COL.to_string(),
             Value::Scalar(ScalarValue::String("S".to_string())),
         ));
         kw.push(RecordField::new(
@@ -1087,7 +1084,7 @@ mod tests {
     fn test_compress_float_to_float32() {
         let mut kw = RecordValue::default();
         kw.push(RecordField::new(
-            KW_CF_STORED_COL.to_string(),
+            KW_STORED_COL.to_string(),
             Value::Scalar(ScalarValue::String("S".to_string())),
         ));
         kw.push(RecordField::new(
@@ -1130,7 +1127,7 @@ mod tests {
         // → Complex(1.0, 2.0)
         let mut kw = RecordValue::default();
         kw.push(RecordField::new(
-            KW_CC_STORED_COL.to_string(),
+            KW_STORED_COL.to_string(),
             Value::Scalar(ScalarValue::String("S".to_string())),
         ));
         kw.push(RecordField::new(
@@ -1177,7 +1174,7 @@ mod tests {
         // stored with r == -32768 should produce NaN
         let mut kw = RecordValue::default();
         kw.push(RecordField::new(
-            KW_CC_STORED_COL.to_string(),
+            KW_STORED_COL.to_string(),
             Value::Scalar(ScalarValue::String("S".to_string())),
         ));
 
@@ -1221,7 +1218,7 @@ mod tests {
         // scale=1.0, offset=0.0 → Complex(100.0, 0.0)
         let mut kw = RecordValue::default();
         kw.push(RecordField::new(
-            KW_CC_STORED_COL.to_string(),
+            KW_STORED_COL.to_string(),
             Value::Scalar(ScalarValue::String("S".to_string())),
         ));
         kw.push(RecordField::new(
@@ -1268,7 +1265,7 @@ mod tests {
         // stored = (3 << 16) | (5 << 1) | 1 = 196608 + 10 + 1 = 196619
         let mut kw = RecordValue::default();
         kw.push(RecordField::new(
-            KW_CC_STORED_COL.to_string(),
+            KW_STORED_COL.to_string(),
             Value::Scalar(ScalarValue::String("S".to_string())),
         ));
         kw.push(RecordField::new(
@@ -1312,7 +1309,7 @@ mod tests {
     #[test]
     fn refuses_writing_the_legacy_complex_layout() {
         let keywords = RecordValue::new(vec![RecordField::new(
-            KW_CC_STORED_COL.to_owned(),
+            KW_STORED_COL.to_owned(),
             Value::Scalar(ScalarValue::String("STORED".to_owned())),
         )]);
         for variant in ["CompressComplex", "CompressComplexSD"] {
@@ -1331,7 +1328,7 @@ mod tests {
     fn test_compress_complex_array() {
         let mut kw = RecordValue::default();
         kw.push(RecordField::new(
-            KW_CC_STORED_COL.to_string(),
+            KW_STORED_COL.to_string(),
             Value::Scalar(ScalarValue::String("S".to_string())),
         ));
         kw.push(RecordField::new(

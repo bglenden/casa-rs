@@ -178,12 +178,29 @@ fn array_content_uses_the_backing_shape_for_scaled_float_columns() {
                 .add_row(RecordValue::new(vec![RecordField::new("STORED", stored)]))
                 .unwrap();
         }
+        table
+            .add_column(
+                ColumnSchema::array_variable("derived", virtual_type, Some(2)),
+                None,
+            )
+            .unwrap();
+        table
+            .bind_taql_column("derived", "transpose(DATA)")
+            .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mapped-shapes");
         table
             .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
             .unwrap();
         let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        assert_eq!(
+            reopened
+                .column_accessor("derived")
+                .unwrap()
+                .array_shapes_uncached(&[1, 0, 1])
+                .unwrap(),
+            [Some(vec![3, 2]), Some(vec![0, 2]), Some(vec![3, 2])]
+        );
         let column = reopened.column_accessor("DATA").unwrap();
         assert!(!column.array_cell_has_content_uncached(0).unwrap());
         assert!(column.array_cell_has_content_uncached(1).unwrap());
@@ -935,9 +952,26 @@ fn mapped_visibility_shapes_preserve_empty_and_undefined_backing_cells() {
         source.add_row(RecordValue::default()).unwrap();
         source.bind_mapped_array_column("view", "wide").unwrap();
         source
+            .add_column(
+                ColumnSchema::array_variable("derived", PrimitiveType::Complex32, Some(2)),
+                None,
+            )
+            .unwrap();
+        source
+            .bind_taql_column("derived", "transpose(view)")
+            .unwrap();
+        source
             .save(TableOptions::new(&path).with_data_manager(manager))
             .unwrap();
         let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        assert_eq!(
+            reopened
+                .column_accessor("derived")
+                .unwrap()
+                .array_shapes_uncached(&[2, 1, 0])
+                .unwrap(),
+            [None, Some(vec![0, 2]), Some(vec![3, 2])]
+        );
         let view = reopened.column_accessor("view").unwrap();
         assert_eq!(
             view.array_shapes_uncached(&[2, 1, 0, 1]).unwrap(),
