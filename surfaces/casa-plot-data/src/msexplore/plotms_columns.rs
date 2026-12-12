@@ -89,6 +89,16 @@ pub fn supports_ordinary_time_axes(spec: &MsPlotSpec) -> bool {
             })
 }
 
+// The same averaged visibility buffer feeds a baseline-only ordinate
+// and a per-channel, per-correlation ordinate (PlotMS gallery P16).
+pub(super) fn mixed_time_uvw(spec: &MsPlotSpec) -> bool {
+    uses_ordinary_time_averaging(spec)
+        && !spec.averaging.scalar
+        && spec.x_axis.uses_uvw_metres()
+        && spec.y_axes.iter().copied().any(MsAxis::uses_uvw_metres)
+        && spec.y_axes.iter().copied().any(MsAxis::is_visibility_math)
+}
+
 pub(super) fn uses_direct_vector_time_projection(
     spec: &MsPlotSpec,
     x_column: Option<MsDataColumn>,
@@ -119,11 +129,15 @@ pub(super) fn uses_direct_vector_time_projection(
         && supports_ordinary_time_axes(spec);
     uses_time_averaging(spec, spec.y_axes.len() > 2)
         && !spec.averaging.scalar
-        && (model_only || stored_visibility || shared_or_channel || effective_float)
+        && (model_only
+            || stored_visibility
+            || shared_or_channel
+            || effective_float
+            || mixed_time_uvw(spec))
 }
 
 pub(super) fn uses_weighted_time_uvw(spec: &MsPlotSpec) -> bool {
-    if uses_binned_time_model_wavelength(spec) {
+    if uses_binned_time_model_wavelength(spec) || mixed_time_uvw(spec) {
         return true;
     }
     if uses_ordinary_time_averaging(spec)
