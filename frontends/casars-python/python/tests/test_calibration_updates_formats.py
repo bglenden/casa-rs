@@ -456,7 +456,6 @@ def test_msv4_calibration_typed_refusals(tmp_path, monkeypatch):
             lambda: tasks.getjyperkalma(vis="ms_trial.ps.zarr", caltable="jy.cal", endpoint="asdm"),
             "MSv2",
         ),
-        (lambda: tasks.plotweather(vis="ms_trial.ps.zarr"), "MSv2"),
         (lambda: tasks.sdcal(infile="ms_trial.ps.zarr", calmode="ps", outfile="sd.cal"), "MSv2"),
         (lambda: tasks.sdgaincal(infile="ms_trial.ps.zarr", outfile="sdg.cal"), "MSv2"),
         (lambda: tasks.sdatmcor(infile="ms_trial.ps.zarr", outfile="sdatm.ms"), "MSv2"),
@@ -499,3 +498,19 @@ def test_blcal_paired_stores(tmp_path, monkeypatch, freqdep, solint):
             np.testing.assert_allclose(tables[1][key], expected, rtol=1e-5, atol=1e-6, err_msg=key)
         else:
             np.testing.assert_array_equal(tables[1][key], expected, err_msg=key)
+
+
+def test_plotweather_seasonal_model_uses_persisted_windows(tmp_path, monkeypatch):
+    native, store = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    expected = tasks.plotweather(vis=native, doPlot=False)
+    assert len(expected) == 2
+    actual = tasks.plotweather(vis=store, plotName="seasonal.png")
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=0)
+    assert not Path("seasonal.png").exists()
+
+    # Never silently treat a station dataset as missing.
+    station = _partition_dir(store) / "weather_xds"
+    station.mkdir()
+    with pytest.raises(tasks.TaskParameterError, match="station weather") as failure:
+        tasks.plotweather(vis=store, doPlot=False)
+    assert failure.value.completion.parameter == "vis"

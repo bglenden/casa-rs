@@ -457,7 +457,6 @@ def test_msv2_only_tasks_and_tools_refuse_msv4_cleanly(tmp_path):
         ("pccor", "vis", lambda: tasks.pccor(vis=str(msv4), pccor_caltable=out)),
         ("appendantab", "vis", lambda: tasks.appendantab(vis=str(msv4), outvis=out, antab=str(antab))),
         ("getjyperkalma", "vis", lambda: tasks.getjyperkalma(vis=str(msv4), caltable=out)),
-        ("plotweather", "vis", lambda: tasks.plotweather(vis=str(msv4), plotName=str(tmp_path / "pw.png"))),
         ("wvrgcal", "vis", lambda: tasks.wvrgcal(vis=str(msv4), caltable=out)),
         ("polcal", "vis", lambda: tasks.polcal(vis=str(msv4), caltable=out)),
         ("sdcal", "infile", lambda: tasks.sdcal(infile=str(msv4), outfile=out)),
