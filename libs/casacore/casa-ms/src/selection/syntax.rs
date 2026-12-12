@@ -151,6 +151,32 @@ impl ChannelSelection {
     }
 }
 
+/// Numeric selector stored as sorted, disjoint inclusive intervals.
+/// Storage scales with the number of input terms, even for wide ranges.
+#[derive(Debug, Clone)]
+pub struct NumericIdSet(Vec<(i32, i32)>);
+
+impl NumericIdSet {
+    /// Parse the same IDs as [`parse_numeric_id_selector`] without expanding them.
+    /// Empty terms are ignored and descending ranges are normalized.
+    ///
+    /// # Errors
+    /// Returns an error when a nonempty term is neither an integer nor a range.
+    pub fn parse(value: &str, label: &str) -> MsResult<Self> {
+        parse_numeric_id_ranges(value, label).map(Self)
+    }
+
+    /// Whether the selector names no IDs.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Test membership in logarithmic time. An empty set contains no IDs.
+    pub fn contains(&self, id: i32) -> bool {
+        ranges_contain(&self.0, id)
+    }
+}
+
 /// Parse a CASA-style numeric id selector such as `0,2~4`.
 pub fn parse_numeric_id_selector(value: &str, label: &str) -> MsResult<Vec<i32>> {
     Ok(parse_numeric_id_ranges(value, label)?
@@ -664,6 +690,20 @@ mod tests {
         assert_eq!(ranges.as_deref(), Some([(1, 2), (4, 4)].as_slice()));
         restrict_ids(&mut ranges, &[3]);
         assert_eq!(id_predicate("STATE_ID", ranges.unwrap()), "FALSE");
+    }
+
+    #[test]
+    fn numeric_set_preserves_empty_terms_and_signed_limits() {
+        let empty = NumericIdSet::parse(" , ", "scan").unwrap();
+        assert!(empty.is_empty());
+        assert!(!empty.contains(0));
+        let ids = NumericIdSet::parse("2147483647~3,4~5,-2147483648~-1", "scan").unwrap();
+        assert_eq!(ids.0, [(i32::MIN, -1), (3, i32::MAX)]);
+        for id in [i32::MIN, -1, 3, i32::MAX] {
+            assert!(ids.contains(id));
+        }
+        assert!(!ids.contains(2));
+        assert!(NumericIdSet::parse("1~x", "scan").is_err());
     }
 
     #[test]
