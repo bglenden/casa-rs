@@ -130,6 +130,86 @@ path = "src/bin/imtrans.rs"
 required-features = ["images"]
 
 [[bin]]
+name = "makemask"
+path = "src/bin/makemask.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imfit"
+path = "src/bin/imfit.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imcontsub"
+path = "src/bin/imcontsub.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imcollapse"
+path = "src/bin/imcollapse.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imsmooth"
+path = "src/bin/imsmooth.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imval"
+path = "src/bin/imval.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imrebin"
+path = "src/bin/imrebin.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imreframe"
+path = "src/bin/imreframe.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imhistory"
+path = "src/bin/imhistory.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "specflux"
+path = "src/bin/specflux.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "specfit"
+path = "src/bin/specfit.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "specsmooth"
+path = "src/bin/specsmooth.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "spxfit"
+path = "src/bin/spxfit.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "rmfit"
+path = "src/bin/rmfit.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imdev"
+path = "src/bin/imdev.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imbaseline"
+path = "src/bin/imbaseline.rs"
+required-features = ["images"]
+
+[[bin]]
 name = "concat"
 path = "src/bin/concat.rs"
 required-features = ["ms"]

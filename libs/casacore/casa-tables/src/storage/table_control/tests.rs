@@ -574,3 +574,26 @@ fn column_keywords_binary_matches_cpp_format() {
         "MEASINFO should be present in column keywords"
     );
 }
+
+#[test]
+fn write_and_read_table_record_file_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("region.rgn");
+    let mut sub = RecordValue::default();
+    sub.upsert("unit", Value::Scalar(ScalarValue::String("rad".into())));
+    sub.upsert("value", Value::Scalar(ScalarValue::Float64(1.25)));
+    let record = RecordValue::new(vec![
+        RecordField::new("isRegion", Value::Scalar(ScalarValue::Int32(2))),
+        RecordField::new("name", Value::Scalar(ScalarValue::String("WCBox".into()))),
+        RecordField::new("oneRel", Value::Scalar(ScalarValue::Bool(true))),
+        RecordField::new("blc", Value::Record(sub)),
+        RecordField::new(
+            "pixelAxes",
+            Value::Array(ArrayValue::from_i32_vec(vec![1, 2])),
+        ),
+    ]);
+
+    write_table_record_file(&path, &record).unwrap();
+    let loaded = read_table_record_file(&path).unwrap();
+    assert_eq!(loaded, record);
+}

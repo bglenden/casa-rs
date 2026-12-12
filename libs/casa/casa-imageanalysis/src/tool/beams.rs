@@ -305,7 +305,7 @@ fn beam_matrix_array(
 
 fn quantity_record(value: f64, unit: &str) -> RecordValue {
     RecordValue::new(vec![
-        RecordField::new("unit", Value::from(unit.to_owned())),
+        RecordField::new("unit", Value::Scalar(ScalarValue::String(unit.to_owned()))),
         RecordField::new("value", Value::Scalar(ScalarValue::Float64(value))),
     ])
 }
@@ -358,7 +358,7 @@ fn beam_parameter_matrices(
             let array = ArrayD::from_shape_vec(IxDyn(&shape).f(), values)
                 .map_err(|err| ImageToolError::new(err.to_string()))?;
             let rec = RecordValue::new(vec![
-                RecordField::new("unit", Value::from(unit.to_owned())),
+                RecordField::new("unit", Value::Scalar(ScalarValue::String(unit.to_owned()))),
                 RecordField::new("value", Value::Array(ArrayValue::Float64(array))),
             ]);
             Ok((name, rec))
@@ -621,4 +621,32 @@ pub fn beam_for_units(
         index(polarization, beams.n_stokes())?,
     );
     Ok(Some(StoredGaussianBeam::from_record(&record)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantity_and_matrix_units_are_scalar_strings() {
+        let q = quantity_record(2.5, "arcsec");
+        assert!(matches!(
+            q.get("unit"),
+            Some(Value::Scalar(ScalarValue::String(s))) if s == "arcsec"
+        ));
+
+        let mut beams = ImageBeamSet::with_shape(2, 1, GaussianBeam::new(1e-4, 5e-5, 0.25));
+        beams
+            .set_beam(Some(1), Some(0), GaussianBeam::new(2e-4, 1e-4, 0.5))
+            .unwrap();
+        let mut info_rec = RecordValue::default();
+        info_rec.upsert("perplanebeams", Value::Record(beams.to_record()));
+        let mats = beam_parameter_matrices(&info_rec, &beams, false).unwrap();
+        for (name, rec) in mats {
+            assert!(
+                matches!(rec.get("unit"), Some(Value::Scalar(ScalarValue::String(_)))),
+                "beam parameter {name} unit must be ScalarValue::String"
+            );
+        }
+    }
 }

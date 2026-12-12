@@ -1833,6 +1833,315 @@ def sdatmcor(
 ) -> Any:
     ...
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor')
+def makemask(
+    mode: Literal['list', 'copy', 'expand', 'delete', 'setdefaultmask'] = ...,
+    inpimage: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    inpmask: str | list[str] | tuple[str, ...] = ...,
+    output: StrPath = ...,
+    overwrite: bool = ...,
+    inpfreqs: str | list[int] = ...,
+    outfreqs: str | list[int] = ...,
+) -> Any:
+    ...
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor']
+def imfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    box: str = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    chans: str | int | list[int] = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    includepix: float | list[float] | tuple[float, ...] = ...,
+    excludepix: float | list[float] | tuple[float, ...] = ...,
+    residual: StrPath = ...,
+    model: StrPath = ...,
+    estimates: StrPath = ...,
+    logfile: StrPath = ...,
+    append: bool = ...,
+    newestimates: StrPath = ...,
+    complist: StrPath = ...,
+    overwrite: bool = ...,
+    dooff: bool = ...,
+    offset: float = ...,
+    fixoffset: bool = ...,
+    stretch: bool = ...,
+    rms: int | float | str | Mapping[str, ParameterData] = ...,
+    noisefwhm: int | float | str | Mapping[str, ParameterData] = ...,
+    summary: StrPath = ...,
+) -> Any:
+    ...
+
+def imcontsub(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    linefile: StrPath = ...,
+    contfile: StrPath = ...,
+    fitorder: int = ...,
+    region: str = ...,
+    box: str | list[int] | list[str] = ...,
+    chans: str = ...,
+    stokes: str = ...,
+) -> Any:
+    ...
+
+def imcollapse(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    function: str = ...,
+    axes: int | str | list[int] | list[str] = ...,
+    outfile: StrPath = ...,
+    box: str = ...,
+    region: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    overwrite: bool = ...,
+    stretch: bool = ...,
+) -> Any:
+    ...
+
+def imsmooth(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    kernel: str = ...,
+    major: str | float | Mapping[str, ParameterData] = ...,
+    minor: str | float | Mapping[str, ParameterData] = ...,
+    pa: str | float | Mapping[str, ParameterData] = ...,
+    targetres: bool = ...,
+    kimage: StrPath = ...,
+    scale: float = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    outfile: StrPath = ...,
+    stretch: bool = ...,
+    overwrite: bool = ...,
+    beam: str | Mapping[str, ParameterData] = ...,
+) -> Any:
+    ...
+
+def imval(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+) -> Any:
+    ...
+
+def imrebin(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    outfile: StrPath = ...,
+    factor: int | list[int] | tuple[int, ...] = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    dropdeg: bool = ...,
+    overwrite: bool = ...,
+    stretch: bool = ...,
+    crop: bool = ...,
+) -> Any:
+    ...
+
+def imreframe(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    output: StrPath = ...,
+    outframe: str = ...,
+    epoch: str = ...,
+    restfreq: str = ...,
+) -> Any:
+    ...
+
+def imhistory(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    mode: str = ...,
+    verbose: bool = ...,
+    origin: str = ...,
+    message: str = ...,
+) -> Any:
+    ...
+
+def specflux(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    stretch: bool = ...,
+    function: str = ...,
+    unit: str = ...,
+    major: str | float | Mapping[str, ParameterData] = ...,
+    minor: str | float | Mapping[str, ParameterData] = ...,
+    logfile: StrPath = ...,
+    overwrite: bool = ...,
+) -> Any:
+    ...
+
+def specfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    box: str = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    axis: int = ...,
+    mask: str | list[str] = ...,
+    ngauss: int = ...,
+    poly: int = ...,
+    estimates: StrPath = ...,
+    minpts: int = ...,
+    multifit: bool = ...,
+    model: StrPath = ...,
+    residual: StrPath = ...,
+    amp: StrPath = ...,
+    amperr: StrPath = ...,
+    center: StrPath = ...,
+    centererr: StrPath = ...,
+    fwhm: StrPath = ...,
+    fwhmerr: StrPath = ...,
+    integral: StrPath = ...,
+    integralerr: StrPath = ...,
+    wantreturn: bool = ...,
+    stretch: bool = ...,
+    logresults: bool = ...,
+    pampest: float | list[float] | tuple[float, ...] = ...,
+    pcenterest: float | list[float] | tuple[float, ...] = ...,
+    pfwhmest: float | list[float] | tuple[float, ...] = ...,
+    pfix: float | list[float] | tuple[float, ...] = ...,
+    gmncomps: int | list[int] | tuple[int, ...] = ...,
+    gmampcon: float | list[float] | tuple[float, ...] = ...,
+    gmcentercon: float | list[float] | tuple[float, ...] = ...,
+    gmfwhmcon: float | list[float] | tuple[float, ...] = ...,
+    gmampest: list[float] | tuple[float, ...] = ...,
+    gmcenterest: list[float] | tuple[float, ...] = ...,
+    gmfwhmest: list[float] | tuple[float, ...] = ...,
+    gmfix: str | list[str] | tuple[str, ...] = ...,
+    logfile: StrPath = ...,
+    append: bool = ...,
+    pfunc: str | list[str] | tuple[str, ...] = ...,
+    goodamprange: list[float] | tuple[float, ...] = ...,
+    goodcenterrange: list[float] | tuple[float, ...] = ...,
+    goodfwhmrange: list[float] | tuple[float, ...] = ...,
+    sigma: ParameterData = ...,
+    outsigma: StrPath = ...,
+) -> Any:
+    ...
+
+def specsmooth(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    outfile: StrPath = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    mask: str = ...,
+    overwrite: bool = ...,
+    stretch: bool = ...,
+    axis: int = ...,
+    function: str = ...,
+    width: int = ...,
+    dmethod: str = ...,
+) -> Any:
+    ...
+
+def spxfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    box: str = ...,
+    region: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    axis: int = ...,
+    mask: str = ...,
+    minpts: int = ...,
+    multifit: bool = ...,
+    spxtype: str = ...,
+    spxest: list[float] | tuple[float, ...] = ...,
+    spxfix: list[bool] | tuple[bool, ...] = ...,
+    div: str | float | list[ParameterData] = ...,
+    spxsol: StrPath = ...,
+    spxerr: StrPath = ...,
+    model: StrPath = ...,
+    residual: StrPath = ...,
+    wantreturn: bool = ...,
+    stretch: bool = ...,
+    logresults: bool = ...,
+    logfile: StrPath = ...,
+    append: bool = ...,
+    sigma: ParameterData = ...,
+    outsigma: StrPath = ...,
+) -> Any:
+    ...
+
+def rmfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    rm: StrPath = ...,
+    rmerr: StrPath = ...,
+    pa0: StrPath = ...,
+    pa0err: StrPath = ...,
+    nturns: StrPath = ...,
+    chisq: StrPath = ...,
+    sigma: float = ...,
+    rmfg: float = ...,
+    rmmax: float = ...,
+    maxpaerr: float = ...,
+) -> Any:
+    ...
+
+def imdev(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    outfile: StrPath = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    overwrite: bool = ...,
+    stretch: bool = ...,
+    grid: list[int] | tuple[int, ...] = ...,
+    anchor: str | list[int] = ...,
+    xlength: str | int = ...,
+    ylength: str | int = ...,
+    interp: str = ...,
+    stattype: str = ...,
+    statalg: str = ...,
+    zscore: float = ...,
+    maxiter: int = ...,
+) -> Any:
+    ...
+
+def imbaseline(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    linefile: StrPath = ...,
+    output_cont: bool = ...,
+    bloutput: ParameterData = ...,
+    maskmode: str = ...,
+    chans: str = ...,
+    thresh: float = ...,
+    avg_limit: int = ...,
+    minwidth: int = ...,
+    edge: int | list[int] | tuple[int, ...] = ...,
+    blfunc: str = ...,
+    order: int = ...,
+    npiece: int = ...,
+    applyfft: bool = ...,
+    fftthresh: ParameterData = ...,
+    addwn: ParameterData = ...,
+    rejwn: ParameterData = ...,
+    blparam: str = ...,
+    clipniter: int = ...,
+    clipthresh: float = ...,
+    dirkernel: Literal['none', 'gaussian', 'boxcar', 'image'] = ...,
+    major: ParameterData = ...,
+    minor: ParameterData = ...,
+    pa: ParameterData = ...,
+    kimage: StrPath = ...,
+    scale: float = ...,
+    spkernel: Literal['none', 'gaussian', 'boxcar'] = ...,
+    kwidth: int = ...,
+) -> Any:
+    ...
+
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline')
+
+__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline']

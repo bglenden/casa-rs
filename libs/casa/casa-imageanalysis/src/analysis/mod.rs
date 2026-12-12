@@ -178,6 +178,7 @@ use moment_coordinates::*;
 pub(super) use regions::PixelRegion;
 pub(super) use regions::Selection;
 pub(super) use regions::parse_box_region;
+pub(crate) use regions::parse_stokes_names;
 pub(super) use regions::parse_stokes_selection;
 pub(super) use regions::region_pixel_mask;
 pub(super) use regions::region_pixels;

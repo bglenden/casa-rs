@@ -804,7 +804,9 @@ impl DirectionCoordinate {
             })?;
             coord = coord.with_pc_matrix(pc.as_standard_layout().into_owned());
         }
-        if let Some(longpole) = get_optional_f64(rec, "longpole") {
+        if let Some(longpole) = get_optional_f64(rec, "longpole")
+            && !(is_casa_style && longpole == 999.0)
+        {
             let longpole = if is_casa_style {
                 convert_value_to_unit(longpole, "deg", "rad", "longpole")?
             } else {
@@ -812,7 +814,9 @@ impl DirectionCoordinate {
             };
             coord = coord.with_longpole(longpole);
         }
-        if let Some(latpole) = get_optional_f64(rec, "latpole") {
+        if let Some(latpole) = get_optional_f64(rec, "latpole")
+            && !(is_casa_style && latpole == 999.0)
+        {
             let latpole = if is_casa_style {
                 convert_value_to_unit(latpole, "deg", "rad", "latpole")?
             } else {
@@ -1333,3 +1337,35 @@ impl DirectionCoordinate {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sentinel_pole_tests {
+    use super::*;
+
+    #[test]
+    fn casa_999_sentinel_poles_preserve_projection_defaults() {
+        // Mirrors n4826_bima.im's on-disk direction0 record where WCSLIB
+        // UNDEFINED sentinels (999.0 deg) are stored in longpole/latpole.
+        let crval = [3.389_155_97, 0.378_470_28];
+        let cdelt = [-4.848_136_81e-6, 4.848_136_81e-6];
+        let crpix = [128.0, 128.0];
+        let baseline = DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            crval,
+            cdelt,
+            crpix,
+        );
+        let mut record = baseline.to_record();
+        record.upsert("longpole", Value::Scalar(ScalarValue::Float64(999.0)));
+        record.upsert("latpole", Value::Scalar(ScalarValue::Float64(999.0)));
+
+        let restored = DirectionCoordinate::from_record(&record).unwrap();
+        assert!((restored.longpole() - PI).abs() < 1e-12);
+        assert!((restored.latpole() - FRAC_PI_2).abs() < 1e-12);
+        assert_eq!(
+            restored.pixel_to_world([45.0, 45.0]).unwrap(),
+            baseline.pixel_to_world([45.0, 45.0]).unwrap()
+        );
+    }
+}

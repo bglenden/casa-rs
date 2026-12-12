@@ -293,7 +293,11 @@ mod tests {
                 "wvr",
                 "singledishms",
                 "calanalysis",
-                "atmosphere"
+                "atmosphere",
+                "regionmanager",
+                "imagemetadata",
+                "imagepol",
+                "linearmosaic"
             ]
         );
         let annotated = bundle.annotations["python"]["objects"]

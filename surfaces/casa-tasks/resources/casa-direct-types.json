@@ -345,10 +345,99 @@
     "keepmms": "cBool",
     "datacolumn": "cStr"
   },
+  "imbaseline": {
+    "linefile": "cPath",
+    "output_cont": "cBool",
+    "bloutput": "cPath",
+    "maskmode": "cStr",
+    "chans": "cStr",
+    "thresh": "cFloat",
+    "avg_limit": "cInt",
+    "minwidth": "cInt",
+    "edge": "cIntVec",
+    "blfunc": "cStr",
+    "order": "cInt",
+    "npiece": "cInt",
+    "applyfft": "cBool",
+    "fftthresh": "cFloat",
+    "addwn": "cIntVec",
+    "rejwn": "cIntVec",
+    "blparam": "cStr",
+    "clipniter": "cInt",
+    "clipthresh": "cFloat",
+    "dirkernel": "cStr",
+    "major": "cStr",
+    "minor": "cStr",
+    "pa": "cStr",
+    "kimage": "cPath",
+    "scale": "cFloat",
+    "spkernel": "cStr",
+    "kwidth": "cInt"
+  },
+  "imcollapse": {
+    "function": "cStr",
+    "outfile": "cStr",
+    "box": "cStr",
+    "region": "cStr",
+    "chans": "cStr",
+    "stokes": "cStr",
+    "mask": "cStr",
+    "overwrite": "cBool",
+    "stretch": "cBool"
+  },
+  "imcontsub": {
+    "linefile": "cStr",
+    "contfile": "cStr",
+    "fitorder": "cInt",
+    "region": "cStr",
+    "chans": "cStr",
+    "stokes": "cStr"
+  },
+  "imdev": {
+    "outfile": "cStr",
+    "box": "cStr",
+    "chans": "cStr",
+    "stokes": "cStr",
+    "mask": "cStr",
+    "overwrite": "cBool",
+    "stretch": "cBool",
+    "grid": "cIntVec",
+    "interp": "cStr",
+    "stattype": "cStr",
+    "statalg": "cStr",
+    "zscore": "cFloat",
+    "maxiter": "cInt"
+  },
+  "imfit": {
+    "box": "cStr",
+    "stokes": "cStr",
+    "mask": "cStr",
+    "includepix": "cFloatVec",
+    "excludepix": "cFloatVec",
+    "residual": "cStr",
+    "model": "cStr",
+    "estimates": "cStr",
+    "logfile": "cStr",
+    "append": "cBool",
+    "newestimates": "cStr",
+    "complist": "cStr",
+    "overwrite": "cBool",
+    "dooff": "cBool",
+    "offset": "cFloat",
+    "fixoffset": "cBool",
+    "stretch": "cBool",
+    "summary": "cStr"
+  },
   "imhead": {
     "mode": "cStr",
     "hdkey": "cStr",
     "verbose": "cBool"
+  },
+  "imhistory": {
+    "mode": "cStr",
+    "verbose": "cBool",
+    "origin": "cStr",
+    "message": "cStr"
   },
   "immath": {
     "mode": "cStr",
@@ -444,6 +533,24 @@
     "mask": "cStr",
     "stretch": "cBool"
   },
+  "imrebin": {
+    "outfile": "cStr",
+    "factor": "cIntVec",
+    "box": "cStr",
+    "chans": "cStr",
+    "stokes": "cStr",
+    "mask": "cStr",
+    "dropdeg": "cBool",
+    "overwrite": "cBool",
+    "stretch": "cBool",
+    "crop": "cBool"
+  },
+  "imreframe": {
+    "output": "cStr",
+    "outframe": "cStr",
+    "epoch": "cStr",
+    "restfreq": "cStr"
+  },
   "imregrid": {
     "output": "cStr",
     "asvelocity": "cBool",
@@ -452,6 +559,19 @@
     "interpolation": "cStr",
     "decimate": "cInt",
     "replicate": "cBool",
+    "overwrite": "cBool"
+  },
+  "imsmooth": {
+    "kernel": "cStr",
+    "targetres": "cBool",
+    "kimage": "cStr",
+    "scale": "cFloat",
+    "box": "cStr",
+    "chans": "cStr",
+    "stokes": "cStr",
+    "mask": "cStr",
+    "outfile": "cStr",
+    "stretch": "cBool",
     "overwrite": "cBool"
   },
   "imstat": {
@@ -488,6 +608,11 @@
   "imtrans": {
     "outfile": "cStr"
   },
+  "imval": {
+    "box": "cStr",
+    "chans": "cStr",
+    "stokes": "cStr"
+  },
   "initweights": {
     "wtmode": "cStr",
     "tsystable": "cPath",
@@ -509,6 +634,11 @@
     "listfile": "cStr",
     "listunfl": "cBool",
     "cachesize": "cFloat",
+    "overwrite": "cBool"
+  },
+  "makemask": {
+    "mode": "cStr",
+    "output": "cStr",
     "overwrite": "cBool"
   },
   "mstransform": {
@@ -737,6 +867,18 @@
     "caltable": "cStr",
     "refantmode": "cStr",
     "refant": "cStr"
+  },
+  "rmfit": {
+    "rm": "cStr",
+    "rmerr": "cStr",
+    "pa0": "cStr",
+    "pa0err": "cStr",
+    "nturns": "cStr",
+    "chisq": "cStr",
+    "sigma": "cFloat",
+    "rmfg": "cFloat",
+    "rmmax": "cFloat",
+    "maxpaerr": "cFloat"
   },
   "sdatmcor": {
     "infile": "cStr",
@@ -984,12 +1126,92 @@
     "smoothtype": "cStr",
     "ratesmooth": "cBool"
   },
+  "specfit": {
+    "box": "cStr",
+    "chans": "cStr",
+    "stokes": "cStr",
+    "axis": "cInt",
+    "ngauss": "cInt",
+    "poly": "cInt",
+    "estimates": "cPath",
+    "minpts": "cInt",
+    "multifit": "cBool",
+    "model": "cStr",
+    "residual": "cStr",
+    "amp": "cStr",
+    "amperr": "cStr",
+    "center": "cStr",
+    "centererr": "cStr",
+    "fwhm": "cStr",
+    "fwhmerr": "cStr",
+    "integral": "cStr",
+    "integralerr": "cStr",
+    "wantreturn": "cBool",
+    "stretch": "cBool",
+    "logresults": "cBool",
+    "gmampest": "cFloatVec",
+    "gmcenterest": "cFloatVec",
+    "gmfwhmest": "cFloatVec",
+    "logfile": "cStr",
+    "append": "cBool",
+    "goodamprange": "cFloatVec",
+    "goodcenterrange": "cFloatVec",
+    "goodfwhmrange": "cFloatVec",
+    "outsigma": "cStr"
+  },
+  "specflux": {
+    "box": "cStr",
+    "chans": "cStr",
+    "stokes": "cStr",
+    "mask": "cStr",
+    "stretch": "cBool",
+    "function": "cStr",
+    "unit": "cStr",
+    "logfile": "cStr",
+    "overwrite": "cBool"
+  },
+  "specsmooth": {
+    "outfile": "cStr",
+    "box": "cStr",
+    "chans": "cStr",
+    "stokes": "cStr",
+    "mask": "cStr",
+    "overwrite": "cBool",
+    "stretch": "cBool",
+    "axis": "cInt",
+    "function": "cStr",
+    "width": "cInt",
+    "dmethod": "cStr"
+  },
   "split": {
     "outputvis": "cPath",
     "keepmms": "cBool",
     "datacolumn": "cStr",
     "keepflags": "cBool",
     "timebin": "cStr"
+  },
+  "spxfit": {
+    "box": "cStr",
+    "region": "cStr",
+    "chans": "cStr",
+    "stokes": "cStr",
+    "axis": "cInt",
+    "mask": "cStr",
+    "minpts": "cInt",
+    "multifit": "cBool",
+    "spxtype": "cStr",
+    "spxest": "cFloatVec",
+    "spxfix": "cBoolVec",
+    "spxsol": "cStr",
+    "spxerr": "cStr",
+    "model": "cStr",
+    "residual": "cStr",
+    "wantreturn": "cBool",
+    "stretch": "cBool",
+    "logresults": "cBool",
+    "logfile": "cStr",
+    "append": "cBool",
+    "outsigma": "cStr"
   },
   "statwt": {
     "selectdata": "cBool",

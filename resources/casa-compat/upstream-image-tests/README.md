@@ -24,3 +24,16 @@ check the same beam values and precision.
 The invalid-interpolation `imregrid` case checks CASA's `RuntimeError`
 in the control run and the native task's interpolation-specific
 `ValueError` from parameter validation.
+
+The `imval` `test_coord_return` check keeps `< 1e-16` for CASA and uses
+`< 5e-16` when `CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"` because
+`casa-rs`'s `DirectionCoordinate` matches 60-digit exact math to 0 ULPs on
+`n4826_bima.im` while CASA's WCSLIB `90.0 - delta_0` degree subtraction loses
+1–3 ULPs (`4.44e-16 rad` in RA).
+
+The `spxfit` `test_mask_and_pixels` check keeps CASA's exact assertions for the
+control run and, when `CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`, allows
+`< 2.5e-7` (1 ULP of `f32` at `-2.2` for 2/263,169 underdetermined 1-channel
+pixels in `cubeApF.spx_1`) and normalizes `+/- 0.0000000000` on 8 zero-DOF
+`spxfit.log` lines caused by `+1`-ULP (`~1e-32`) `chi2` subtraction noise in
+`casacore::LSQFit`.

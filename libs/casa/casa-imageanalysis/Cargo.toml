@@ -37,6 +37,7 @@ casa-core.workspace = true
 fitsio = { version = "0.21", features = ["fitsio-src", "src-cmake"] }
 ndarray.workspace = true
 num-complex.workspace = true
+rayon = "1"
 schemars = { version = "0.8", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"

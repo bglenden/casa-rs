@@ -337,13 +337,19 @@ mod tests {
             ("getantposalma", false),
             ("getcalmodvla", false),
             ("getephemtable", false),
+            ("imcollapse", false),
+            ("imdev", false),
+            ("imfit", false),
             ("importasdm", false),
             ("importfits", false),
             ("impbcor", false),
             ("impv", false),
+            ("imrebin", false),
             ("imregrid", false),
+            ("imsmooth", false),
             ("imsubimage", false),
             ("listobs", false),
+            ("makemask", false),
             ("simobserve", true),
             ("simalma", false),
             ("sdcal", false),
@@ -352,6 +358,8 @@ mod tests {
             ("sdbaseline", false),
             ("sdfit", false),
             ("sdatmcor", false),
+            ("specflux", false),
+            ("specsmooth", false),
             ("tsdimaging", false),
             ("simanalyze", true),
         ]);
@@ -769,7 +777,8 @@ mod tests {
                 "plotms.width",
                 "regridms.width",
                 "single_dish.sky.width",
-                "single_dish.width"
+                "single_dish.width",
+                "specsmooth.width",
             ]
             .into_iter()
             .map(str::to_string)
@@ -782,9 +791,11 @@ mod tests {
                 "flagdata.mode",
                 "flagmanager.mode",
                 "imhead.mode",
+                "imhistory.mode",
                 "immath.mode",
                 "impbcor.mode",
                 "impv.mode",
+                "makemask.mode",
                 "regridms.mode",
                 "single_dish.mode",
             ]

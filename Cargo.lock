@@ -385,6 +385,7 @@ dependencies = [
  "fitsio",
  "ndarray",
  "num-complex",
+ "rayon",
  "schemars",
  "serde",
  "tempfile",

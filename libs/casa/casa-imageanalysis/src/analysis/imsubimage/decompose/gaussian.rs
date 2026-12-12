@@ -485,16 +485,52 @@ impl Model {
             + self.offset
     }
 
+    fn value_and_slopes(
+        &self,
+        rank: usize,
+        position: [f64; 3],
+        variables: &[Parameter],
+        slope: &mut [f64],
+    ) -> f64 {
+        let mut total = self.offset;
+        let mut comp_vals = [0.0_f64; 16];
+        let mut comp_grads = [[0.0_f64; 9]; 16];
+        let count = self.gaussians.len();
+        if count <= comp_vals.len() {
+            for (i, p) in self.gaussians.iter().enumerate() {
+                let (v, g) = gaussian_with_grad(p, rank, position);
+                comp_vals[i] = v;
+                comp_grads[i] = g;
+                total += v;
+            }
+            for (entry, &param) in slope.iter_mut().zip(variables) {
+                *entry = match param {
+                    Parameter::Gaussian(i, j) => comp_grads[i][j],
+                    Parameter::Offset => 1.,
+                };
+            }
+        } else {
+            let mut grads = Vec::with_capacity(count);
+            for p in &self.gaussians {
+                let (v, g) = gaussian_with_grad(p, rank, position);
+                grads.push(g);
+                total += v;
+            }
+            for (entry, &param) in slope.iter_mut().zip(variables) {
+                *entry = match param {
+                    Parameter::Gaussian(i, j) => grads[i][j],
+                    Parameter::Offset => 1.,
+                };
+            }
+        }
+        total
+    }
+
     fn slope(&self, rank: usize, position: [f64; 3], parameter: Parameter) -> f64 {
         let Parameter::Gaussian(i, j) = parameter else {
             return 1.;
         };
-        let mut component = self.gaussians[i];
-        let delta = component[j].abs().max(1.) * 1e-5;
-        component[j] += delta;
-        let plus = gaussian(&component, rank, position);
-        component[j] -= 2. * delta;
-        (plus - gaussian(&component, rank, position)) / (2. * delta)
+        gaussian_with_grad(&self.gaussians[i], rank, position).1[j]
     }
 
     fn adjust(&mut self, changes: impl IntoIterator<Item = (Parameter, f64)>) {
@@ -572,51 +608,106 @@ impl<I: Iterator<Item = Observation> + Clone> Solver<I> {
             return score.is_finite().then_some((model, score));
         }
         let mut converged = score <= precision;
-        let mut damping = 0.001;
+        let mut damping = 1.0;
         let mut candidate = model.clone();
-        let criterion = options.criterion.powi(2);
+        let criterion = (options.criterion * 0.1).powi(2);
+        let widths = if self.rank == 2 { 3..5 } else { 4..7 };
+        let step_tol = options.criterion * 1e-2;
+        let step_small = |current: &Model, step: &[f64]| -> bool {
+            self.variables.iter().zip(step).all(|(&param, &delta)| {
+                let value = match param {
+                    Parameter::Gaussian(index, slot) => current.gaussians[index][slot],
+                    Parameter::Offset => current.offset,
+                };
+                delta.abs() <= step_tol * value.abs().max(1.0)
+            })
+        };
         for _ in 0..options.iterations {
             if converged {
                 break;
             }
-            let linearize = |row: Observation, slope: &mut [f64]| {
-                for (entry, &parameter) in slope.iter_mut().zip(&self.variables) {
-                    *entry = model.slope(self.rank, row.position, parameter);
-                }
+            let linearize = |row: Observation, slope: &mut [f64]| -> f64 {
+                let predicted =
+                    model.value_and_slopes(self.rank, row.position, &self.variables, slope);
+                row.value - predicted
             };
-            let residual = |row: Observation| row.value - model.value(self.rank, row.position);
-            let Some(step) = damped_step(
+            let Some(step) = damped_step_fused(
                 self.observations.clone(),
                 self.variables.len(),
                 damping,
                 linearize,
-                residual,
             ) else {
                 break;
             };
+            let step_ok = step_small(&model, &step);
             candidate.clone_from(&model);
             candidate.adjust(self.variables.iter().copied().zip(step));
-            let widths = if self.rank == 2 { 3..5 } else { 4..7 };
             if candidate
                 .gaussians
                 .iter()
                 .any(|p| p[widths.clone()].iter().any(|&width| width <= 0.))
             {
                 damping *= 10.;
+                if damping > 1e12 {
+                    break;
+                }
                 continue;
             }
             let cost = self.cost(&candidate);
             if cost < score {
                 model.clone_from(&candidate);
-                converged = cost <= precision || score - cost <= criterion * score;
+                converged = cost <= precision
+                    || ((score - cost <= criterion * score) && damping <= 1.0 && step_ok);
                 score = cost;
-                damping *= 0.25;
-            } else if damping <= 0.001 && (score - cost).abs() <= criterion * score {
+                damping *= 0.1;
+            } else if damping < 1.0 && (score - cost).abs() <= criterion * score && step_ok {
                 converged = true;
             } else {
                 damping *= 10.;
                 if damping > 1e12 {
                     break;
+                }
+            }
+        }
+        if converged {
+            let mut polish_damp = 1e-12;
+            for _ in 0..6 {
+                let linearize = |row: Observation, slope: &mut [f64]| -> f64 {
+                    let predicted =
+                        model.value_and_slopes(self.rank, row.position, &self.variables, slope);
+                    row.value - predicted
+                };
+                let Some(step) = damped_step_fused(
+                    self.observations.clone(),
+                    self.variables.len(),
+                    polish_damp,
+                    linearize,
+                ) else {
+                    break;
+                };
+                candidate.clone_from(&model);
+                candidate.adjust(self.variables.iter().copied().zip(step));
+                if candidate
+                    .gaussians
+                    .iter()
+                    .any(|p| p[widths.clone()].iter().any(|&width| width <= 0.))
+                {
+                    polish_damp *= 10.;
+                    if polish_damp > 1e-3 {
+                        break;
+                    }
+                    continue;
+                }
+                let cost = self.cost(&candidate);
+                if cost <= score + precision {
+                    model.clone_from(&candidate);
+                    score = cost;
+                    polish_damp = (polish_damp * 0.1).max(1e-15);
+                } else {
+                    polish_damp *= 10.;
+                    if polish_damp > 1e-3 {
+                        break;
+                    }
                 }
             }
         }
@@ -664,10 +755,7 @@ fn normalize_shape(component: &mut Parameters, rank: usize) {
             component[4] = component[4].recip();
             component[5] += PI / 2.;
         }
-        component[5] = component[5].rem_euclid(PI);
-        if (component[5] - PI).abs() < 1e-7 {
-            component[5] = 0.;
-        }
+        component[5] = component[5].rem_euclid(std::f64::consts::TAU);
     } else {
         for (angle, width) in [(7, 5), (8, 6)] {
             let position = (component[angle] + PI / 2.).rem_euclid(PI) - PI / 2.;
@@ -695,14 +783,25 @@ fn damped_step(
     linearize: impl Fn(Observation, &mut [f64]),
     residual: impl Fn(Observation) -> f64,
 ) -> Option<Vec<f64>> {
+    damped_step_fused(observations, size, damping, |row, slope| {
+        linearize(row, slope);
+        residual(row)
+    })
+}
+
+fn damped_step_fused(
+    observations: impl Iterator<Item = Observation> + Clone,
+    size: usize,
+    damping: f64,
+    linearize: impl Fn(Observation, &mut [f64]) -> f64,
+) -> Option<Vec<f64>> {
     const DENSE_LIMIT: usize = 512;
     let mut rhs = vec![0.; size];
     let mut slope = vec![0.; size];
     let mut diagonal = vec![0.; size];
     let mut gram = (size <= DENSE_LIMIT).then(|| vec![0.; size * size]);
     for row in observations.clone() {
-        linearize(row, &mut slope);
-        let residual = residual(row);
+        let residual = linearize(row, &mut slope);
         for (i, &entry) in slope.iter().enumerate() {
             rhs[i] += entry * residual;
             diagonal[i] += entry * entry;
@@ -753,7 +852,7 @@ fn damped_step(
             *out = lambda * step;
         }
         for row in observations.clone() {
-            linearize(row, &mut slope);
+            let _ = linearize(row, &mut slope);
             let projection = dot(&slope, &direction);
             for (entry, derivative) in product.iter_mut().zip(&slope) {
                 *entry += projection * derivative;
@@ -796,9 +895,102 @@ fn gaussian(p: &Parameters, rank: usize, position: [f64; 3]) -> f64 {
     p[0] * (-4. * LN_2 * shape).exp()
 }
 
+fn gaussian_with_grad(p: &Parameters, rank: usize, position: [f64; 3]) -> (f64, Parameters) {
+    let x = position[0] - p[1];
+    let y = position[1] - p[2];
+    let mut grad = [0.0; 9];
+    if rank == 2 {
+        let (sin, cos) = p[5].sin_cos();
+        let inv_w = p[3].recip();
+        let inv_r = p[4].recip();
+        let inv_minor = inv_w * inv_r;
+        let long = (-sin * x + cos * y) * inv_w;
+        let short = (cos * x + sin * y) * inv_minor;
+        let shape = long * long + short * short;
+        let exp_term = (-4. * LN_2 * shape).exp();
+        let val = p[0] * exp_term;
+        let k = 8. * LN_2 * val;
+        grad[0] = exp_term;
+        grad[1] = k * (-long * sin * inv_w + short * cos * inv_minor);
+        grad[2] = k * (long * cos * inv_w + short * sin * inv_minor);
+        grad[3] = k * shape * inv_w;
+        grad[4] = k * short * short * inv_r;
+        grad[5] = k * long * short * (p[4] - inv_r);
+        (val, grad)
+    } else {
+        let z = position[2] - p[3];
+        let (st, ct) = p[7].sin_cos();
+        let (sp, cp) = p[8].sin_cos();
+        let a = ct * cp * x + st * y - ct * sp * z;
+        let b = -st * cp * x + ct * y + st * sp * z;
+        let c = sp * x + cp * z;
+        let inv4 = p[4].recip();
+        let inv5 = p[5].recip();
+        let inv6 = p[6].recip();
+        let first = a * inv4;
+        let second = b * inv5;
+        let third = c * inv6;
+        let shape = first * first + second * second + third * third;
+        let exp_term = (-4. * LN_2 * shape).exp();
+        let val = p[0] * exp_term;
+        let k = 8. * LN_2 * val;
+        grad[0] = exp_term;
+        grad[1] = k * (first * ct * cp * inv4 - second * st * cp * inv5 + third * sp * inv6);
+        grad[2] = k * (first * st * inv4 + second * ct * inv5);
+        grad[3] = k * (-first * ct * sp * inv4 + second * st * sp * inv5 + third * cp * inv6);
+        grad[4] = k * first * first * inv4;
+        grad[5] = k * second * second * inv5;
+        grad[6] = k * third * third * inv6;
+        grad[7] = -k * (first * b * inv4 - second * a * inv5);
+        grad[8] = -k
+            * (first * (-ct * c) * inv4
+                + second * (st * c) * inv5
+                + third * (cp * x - sp * z) * inv6);
+        (val, grad)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Observation, damped_step};
+    use super::{Observation, Parameters, damped_step, gaussian, gaussian_with_grad};
+
+    #[test]
+    fn analytic_gaussian_gradients_match_central_differences() {
+        let p2: Parameters = [3.2, 12.5, -4.3, 6.4, 0.72, 1.15, 0., 0., 0.];
+        let pos = [14.1, -2.8, 1.7];
+        let (v2, g2) = gaussian_with_grad(&p2, 2, pos);
+        assert!((v2 - gaussian(&p2, 2, pos)).abs() < 1e-15);
+        for j in 0..6 {
+            let h = 1e-7;
+            let mut plus = p2;
+            let mut minus = p2;
+            plus[j] += h;
+            minus[j] -= h;
+            let fd = (gaussian(&plus, 2, pos) - gaussian(&minus, 2, pos)) / (2. * h);
+            assert!(
+                (g2[j] - fd).abs() < 1e-8,
+                "2d param {j}: analytic={} fd={fd}",
+                g2[j]
+            );
+        }
+
+        let p3: Parameters = [2.4, 1.5, -0.8, 3.1, 4.2, 2.9, 5.1, 0.43, -0.27];
+        let (v3, g3) = gaussian_with_grad(&p3, 3, pos);
+        assert!((v3 - gaussian(&p3, 3, pos)).abs() < 1e-15);
+        for j in 0..9 {
+            let h = 1e-7;
+            let mut plus = p3;
+            let mut minus = p3;
+            plus[j] += h;
+            minus[j] -= h;
+            let fd = (gaussian(&plus, 3, pos) - gaussian(&minus, 3, pos)) / (2. * h);
+            assert!(
+                (g3[j] - fd).abs() < 1e-8,
+                "3d param {j}: analytic={} fd={fd}",
+                g3[j]
+            );
+        }
+    }
 
     #[test]
     fn large_fit_solves_the_coupled_damped_system() {
@@ -829,5 +1021,31 @@ mod tests {
                 + damping * (1. + 0.25_f64.powi(2)) * result[i];
             assert!(error.abs() < 5e-6, "normal equation {i}: {error}");
         }
+    }
+
+    #[test]
+    fn fit_sky_recovers_offset_two_gaussian_seed() {
+        let nx = 64;
+        let ny = 64;
+        let g0: Parameters = [1.5, 16.0, 16.0, 7.0, 0.6, 0.5, 0., 0., 0.];
+        let g1: Parameters = [3.0, 44.0, 32.0, 12.0, 0.5, 1.0, 0., 0., 0.];
+        let mut pixels = Vec::with_capacity(nx * ny);
+        for y in 0..ny {
+            for x in 0..nx {
+                let pos = [x as f64, y as f64, 0.];
+                let v = super::gaussian(&g0, 2, pos) + super::gaussian(&g1, 2, pos);
+                pixels.push(([x as f64, y as f64], v as f32));
+            }
+        }
+        let seeds = [
+            [1.0, 16.0, 16.0, 6.0, 0.5, 0.5, 0., 0., 0.],
+            [2.5, 34.0, 40.0, 14.0, 0.5, 1.0, 0., 0., 0.],
+        ];
+        let fixed = [[false; 6]; 2];
+        let fit = super::fit_sky(pixels.into_iter(), [nx, ny], Some((&seeds, &fixed)), None)
+            .expect("offset two-Gaussian fit should converge");
+        assert!((fit.gaussians[1][1] - 44.0).abs() < 1e-3);
+        assert!((fit.gaussians[1][2] - 32.0).abs() < 1e-3);
+        assert!((fit.gaussians[0][0] - 1.5).abs() < 1e-3);
     }
 }

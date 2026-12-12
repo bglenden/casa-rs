@@ -22,6 +22,7 @@ pub(in crate::analysis) struct ProfileSelection {
     pub(super) row_shape: Vec<usize>,
     pub(super) stride: Vec<usize>,
     pub(in crate::analysis) lanes: usize,
+    pub(super) stokes: Option<String>,
 }
 
 impl ProfileSelection {
@@ -47,14 +48,19 @@ impl ProfileSelection {
             .stokes
             .map(str::trim)
             .filter(|value| !value.is_empty());
+        let stokes_axis = input.find_axis(CoordinateType::Stokes);
+        let default_stokes = if let Some(ax) = stokes_axis {
+            stokes_for_axis(input.coordinates(), ax)?
+                .first()
+                .map(|stokes| stokes.name().to_owned())
+        } else {
+            None
+        };
         let stokes = if stokes.is_none()
             && region.region.is_none()
-            && let Some(axis) = input.find_axis(CoordinateType::Stokes)
-            && input.shape()[axis] > 1
+            && stokes_axis.is_some_and(|ax| input.shape()[ax] > 1)
         {
-            stokes_for_axis(input.coordinates(), axis)?
-                .first()
-                .map(|stokes| stokes.name())
+            default_stokes.as_deref()
         } else {
             stokes
         };
@@ -65,6 +71,7 @@ impl ProfileSelection {
             region.chans,
             stokes,
         )?;
+        let resolved_stokes = stokes.map(str::to_owned).or(default_stokes);
         let plan = SubimagePlan::from_selection(
             input,
             Some(coordinates),
@@ -73,7 +80,9 @@ impl ProfileSelection {
             &[],
             beam_record,
         )?;
-        Self::from_plan(plan, axis)
+        let mut out = Self::from_plan(plan, axis)?;
+        out.stokes = resolved_stokes;
+        Ok(out)
     }
 
     pub(in crate::analysis) fn from_plan(
@@ -97,6 +106,7 @@ impl ProfileSelection {
             row_shape,
             stride,
             lanes,
+            stokes: None,
         })
     }
 
@@ -118,6 +128,16 @@ impl ProfileSelection {
                 destinations,
             )?,
         };
+        let geometry = self.block_geometry();
+        Ok(ProfileLaneReader {
+            selection: self,
+            windows,
+            geometry,
+            cached: None,
+        })
+    }
+
+    pub(super) fn block_geometry(&self) -> Vec<usize> {
         let mut geometry = vec![1; self.plan.shape.len()];
         let length = self.plan.shape[self.axis];
         geometry[self.axis] = length;
@@ -130,12 +150,7 @@ impl ProfileSelection {
                 budget /= *size;
             }
         }
-        Ok(ProfileLaneReader {
-            selection: self,
-            windows,
-            geometry,
-            cached: None,
-        })
+        geometry
     }
 
     pub(in crate::analysis) fn position(&self, mut lane: usize) -> Vec<usize> {

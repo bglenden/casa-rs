@@ -2126,6 +2126,379 @@ def sdatmcor(
     """
     return _call_casa(sdatmcor, locals())
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor')
+def makemask(
+    mode: Literal['list', 'copy', 'expand', 'delete', 'setdefaultmask'] = 'list',
+    inpimage: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    inpmask: str | list[str] | tuple[str, ...] = '',
+    output: StrPath = '',
+    overwrite: bool = False,
+    inpfreqs: str | list[int] = [],
+    outfreqs: str | list[int] = [],
+) -> Any:
+    """Create, copy, expand, delete, or set default image masks
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor']
+    CASA's ``makemask``: its parameters, defaults and return value.
+    """
+    return _call_casa(makemask, locals())
+
+def imfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    box: str = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    chans: str | int | list[int] = '',
+    stokes: str = '',
+    mask: str = '',
+    includepix: float | list[float] | tuple[float, ...] = [],
+    excludepix: float | list[float] | tuple[float, ...] = [],
+    residual: StrPath = '',
+    model: StrPath = '',
+    estimates: StrPath = '',
+    logfile: StrPath = '',
+    append: bool = True,
+    newestimates: StrPath = '',
+    complist: StrPath = '',
+    overwrite: bool = False,
+    dooff: bool = False,
+    offset: float = 0.0,
+    fixoffset: bool = False,
+    stretch: bool = False,
+    rms: int | float | str | Mapping[str, ParameterData] = 0,
+    noisefwhm: int | float | str | Mapping[str, ParameterData] = '',
+    summary: StrPath = '',
+) -> Any:
+    """Fit two-dimensional Gaussian components to an image
+
+    CASA's ``imfit``: its parameters, defaults and return value.
+    """
+    return _call_casa(imfit, locals())
+
+def imcontsub(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    linefile: StrPath = '',
+    contfile: StrPath = '',
+    fitorder: int = 0,
+    region: str = '',
+    box: str | list[int] | list[str] = '',
+    chans: str = '',
+    stokes: str = '',
+) -> Any:
+    """Subtract polynomial continuum from an image cube
+
+    CASA's ``imcontsub``: its parameters, defaults and return value.
+    """
+    return _call_casa(imcontsub, locals())
+
+def imcollapse(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    function: str = '',
+    axes: int | str | list[int] | list[str] = [],
+    outfile: StrPath = '',
+    box: str = '',
+    region: str = '',
+    chans: str = '',
+    stokes: str = '',
+    mask: str = '',
+    overwrite: bool = False,
+    stretch: bool = False,
+) -> Any:
+    """Collapse an image along specified axes
+
+    CASA's ``imcollapse``: its parameters, defaults and return value.
+    """
+    return _call_casa(imcollapse, locals())
+
+def imsmooth(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    kernel: str = 'gauss',
+    major: str | float | Mapping[str, ParameterData] = '',
+    minor: str | float | Mapping[str, ParameterData] = '',
+    pa: str | float | Mapping[str, ParameterData] = '',
+    targetres: bool = False,
+    kimage: StrPath = '',
+    scale: float = -1.0,
+    region: StrPath | Mapping[str, ParameterData] = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+    mask: str = '',
+    outfile: StrPath = '',
+    stretch: bool = False,
+    overwrite: bool = False,
+    beam: str | Mapping[str, ParameterData] = '',
+) -> Any:
+    """Smooth an image with a Gaussian, boxcar, or image kernel
+
+    CASA's ``imsmooth``: its parameters, defaults and return value.
+    """
+    return _call_casa(imsmooth, locals())
+
+def imval(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+) -> Any:
+    """Extract pixel values and mask from an image region
+
+    CASA's ``imval``: its parameters, defaults and return value.
+    """
+    return _call_casa(imval, locals())
+
+def imrebin(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    outfile: StrPath = '',
+    factor: int | list[int] | tuple[int, ...] = [],
+    region: StrPath | Mapping[str, ParameterData] = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+    mask: str = '',
+    dropdeg: bool = False,
+    overwrite: bool = False,
+    stretch: bool = False,
+    crop: bool = True,
+) -> Any:
+    """Rebin an image by integer factors along selected axes
+
+    CASA's ``imrebin``: its parameters, defaults and return value.
+    """
+    return _call_casa(imrebin, locals())
+
+def imreframe(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    output: StrPath = '',
+    outframe: str = 'lsrk',
+    epoch: str = '',
+    restfreq: str = '',
+) -> Any:
+    """Change the spectral reference frame or rest frequency of an image
+
+    CASA's ``imreframe``: its parameters, defaults and return value.
+    """
+    return _call_casa(imreframe, locals())
+
+def imhistory(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    mode: str = 'list',
+    verbose: bool = True,
+    origin: str = 'imhistory',
+    message: str = '',
+) -> Any:
+    """List or append CASA image history entries
+
+    CASA's ``imhistory``: its parameters, defaults and return value.
+    """
+    return _call_casa(imhistory, locals())
+
+def specflux(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+    mask: str = '',
+    stretch: bool = False,
+    function: str = 'flux density',
+    unit: str = 'km/s',
+    major: str | float | Mapping[str, ParameterData] = '',
+    minor: str | float | Mapping[str, ParameterData] = '',
+    logfile: StrPath = '',
+    overwrite: bool = False,
+) -> Any:
+    """Compute and log a 1D spectral profile from an image
+
+    CASA's ``specflux``: its parameters, defaults and return value.
+    """
+    return _call_casa(specflux, locals())
+
+def specfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    box: str = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    chans: str = '',
+    stokes: str = '',
+    axis: int = -1,
+    mask: str | list[str] = '',
+    ngauss: int = 1,
+    poly: int = -1,
+    estimates: StrPath = '',
+    minpts: int = 1,
+    multifit: bool = False,
+    model: StrPath = '',
+    residual: StrPath = '',
+    amp: StrPath = '',
+    amperr: StrPath = '',
+    center: StrPath = '',
+    centererr: StrPath = '',
+    fwhm: StrPath = '',
+    fwhmerr: StrPath = '',
+    integral: StrPath = '',
+    integralerr: StrPath = '',
+    wantreturn: bool = True,
+    stretch: bool = False,
+    logresults: bool = True,
+    pampest: float | list[float] | tuple[float, ...] = [],
+    pcenterest: float | list[float] | tuple[float, ...] = [],
+    pfwhmest: float | list[float] | tuple[float, ...] = [],
+    pfix: float | list[float] | tuple[float, ...] = [],
+    gmncomps: int | list[int] | tuple[int, ...] = 0,
+    gmampcon: float | list[float] | tuple[float, ...] = [],
+    gmcentercon: float | list[float] | tuple[float, ...] = [],
+    gmfwhmcon: float | list[float] | tuple[float, ...] = [],
+    gmampest: list[float] | tuple[float, ...] = [0.0],
+    gmcenterest: list[float] | tuple[float, ...] = [0.0],
+    gmfwhmest: list[float] | tuple[float, ...] = [0.0],
+    gmfix: str | list[str] | tuple[str, ...] = '',
+    logfile: StrPath = '',
+    append: bool = True,
+    pfunc: str | list[str] | tuple[str, ...] = '',
+    goodamprange: list[float] | tuple[float, ...] = [0.0],
+    goodcenterrange: list[float] | tuple[float, ...] = [0.0],
+    goodfwhmrange: list[float] | tuple[float, ...] = [0.0],
+    sigma: ParameterData = '',
+    outsigma: StrPath = '',
+) -> Any:
+    """Fit 1D Gaussian, Lorentzian, and polynomial models along a spectral axis
+
+    CASA's ``specfit``: its parameters, defaults and return value.
+    """
+    return _call_casa(specfit, locals())
+
+def specsmooth(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    outfile: StrPath = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    mask: str = '',
+    overwrite: bool = False,
+    stretch: bool = False,
+    axis: int = -1,
+    function: str = 'hanning',
+    width: int = 2,
+    dmethod: str = 'copy',
+) -> Any:
+    """Hanning or boxcar smooth an image along a spectral axis
+
+    CASA's ``specsmooth``: its parameters, defaults and return value.
+    """
+    return _call_casa(specsmooth, locals())
+
+def spxfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    box: str = '',
+    region: str = '',
+    chans: str = '',
+    stokes: str = '',
+    axis: int = -1,
+    mask: str = '',
+    minpts: int = 1,
+    multifit: bool = False,
+    spxtype: str = 'plp',
+    spxest: list[float] | tuple[float, ...] = [],
+    spxfix: list[bool] | tuple[bool, ...] = [],
+    div: str | float | list[ParameterData] = [],
+    spxsol: StrPath = '',
+    spxerr: StrPath = '',
+    model: StrPath = '',
+    residual: StrPath = '',
+    wantreturn: bool = True,
+    stretch: bool = False,
+    logresults: bool = True,
+    logfile: StrPath = '',
+    append: bool = True,
+    sigma: ParameterData = '',
+    outsigma: StrPath = '',
+) -> Any:
+    """Fit power-law or logarithmic spectral models across frequency planes or images
+
+    CASA's ``spxfit``: its parameters, defaults and return value.
+    """
+    return _call_casa(spxfit, locals())
+
+def rmfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    rm: StrPath = '',
+    rmerr: StrPath = '',
+    pa0: StrPath = '',
+    pa0err: StrPath = '',
+    nturns: StrPath = '',
+    chisq: StrPath = '',
+    sigma: float = -1.0,
+    rmfg: float = 0.0,
+    rmmax: float = 0.0,
+    maxpaerr: float = 1e+30,
+) -> Any:
+    """Solve for Faraday rotation measure and intrinsic polarization angle
+
+    CASA's ``rmfit``: its parameters, defaults and return value.
+    """
+    return _call_casa(rmfit, locals())
+
+def imdev(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    outfile: StrPath = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+    mask: str = '',
+    overwrite: bool = False,
+    stretch: bool = False,
+    grid: list[int] | tuple[int, ...] = [1, 1],
+    anchor: str | list[int] = 'ref',
+    xlength: str | int = '1pix',
+    ylength: str | int = '1pix',
+    interp: str = 'cubic',
+    stattype: str = 'sigma',
+    statalg: str = 'classic',
+    zscore: float = -1.0,
+    maxiter: int = -1,
+) -> Any:
+    """Compute local statistical deviation images across a grid
+
+    CASA's ``imdev``: its parameters, defaults and return value.
+    """
+    return _call_casa(imdev, locals())
+
+def imbaseline(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    linefile: StrPath = '',
+    output_cont: bool = False,
+    bloutput: ParameterData = '',
+    maskmode: str = 'list',
+    chans: str = '',
+    thresh: float = 5.0,
+    avg_limit: int = 4,
+    minwidth: int = 4,
+    edge: int | list[int] | tuple[int, ...] = [0, 0],
+    blfunc: str = 'poly',
+    order: int = 5,
+    npiece: int = 3,
+    applyfft: bool = True,
+    fftthresh: ParameterData = 3.0,
+    addwn: ParameterData = [0],
+    rejwn: ParameterData = [],
+    blparam: str = '',
+    clipniter: int = 0,
+    clipthresh: float = 3.0,
+    dirkernel: Literal['none', 'gaussian', 'boxcar', 'image'] = 'none',
+    major: ParameterData = '',
+    minor: ParameterData = '',
+    pa: ParameterData = '',
+    kimage: StrPath = '',
+    scale: float = -1.0,
+    spkernel: Literal['none', 'gaussian', 'boxcar'] = 'none',
+    kwidth: int = 5,
+) -> Any:
+    """Fit and subtract spectral baselines across an image cube
+
+    CASA's ``imbaseline``: its parameters, defaults and return value.
+    """
+    return _call_casa(imbaseline, locals())
+
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline')
+
+__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline']

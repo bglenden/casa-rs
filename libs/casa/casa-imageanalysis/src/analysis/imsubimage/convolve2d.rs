@@ -400,11 +400,21 @@ impl Sampling {
         for (i, label) in ["major", "minor", "positionangle"].into_iter().enumerate() {
             let mut q = self.quantities[i].clone();
             if i == 2 {
-                q = Quantity::new(
-                    unwrap_position_angle(self.request.position_angle).to_degrees(),
-                    "deg",
-                )
-                .map_err(|error| invalid(error.to_string()))?;
+                if q.unit().name() == "deg" {
+                    let mut deg = q.value() % 180.0;
+                    if deg > 90.0 {
+                        deg -= 180.0;
+                    } else if deg < -90.0 {
+                        deg += 180.0;
+                    }
+                    q = Quantity::new(deg, "deg").map_err(|error| invalid(error.to_string()))?;
+                } else {
+                    q = Quantity::new(
+                        unwrap_position_angle(self.request.position_angle).to_degrees(),
+                        "deg",
+                    )
+                    .map_err(|error| invalid(error.to_string()))?;
+                }
             }
             let mut value = RecordValue::default();
             value.upsert("value", Value::Scalar(ScalarValue::Float64(q.value())));
@@ -478,4 +488,38 @@ fn beams_near(a: GaussianBeam, b: GaussianBeam) -> bool {
         && close_width(a.minor, b.minor)
         && (unwrap_position_angle(a.position_angle) - unwrap_position_angle(b.position_angle)).abs()
             <= angular_tolerance
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_coordinates::{CoordinateSystem, DirectionCoordinate, Projection, ProjectionType};
+    use casa_core::measures::direction::DirectionRef;
+
+    #[test]
+    fn beam_record_preserves_exact_degree_position_angle() {
+        let mut coords = CoordinateSystem::new();
+        let arcsec = std::f64::consts::PI / 648_000.0;
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [0.0, 0.0],
+            [-arcsec, arcsec],
+            [8.0, 8.0],
+        ));
+        let widths = [
+            Quantity::new(4.0, "arcsec").unwrap(),
+            Quantity::new(2.0, "arcsec").unwrap(),
+            Quantity::new(60.0, "deg").unwrap(),
+        ];
+        let plan = Sampling::new(&coords, [0, 1], true, &widths).unwrap();
+        let rec = plan.beam_record().unwrap();
+        let Some(Value::Record(pa)) = rec.get("positionangle") else {
+            panic!("missing positionangle record");
+        };
+        assert_eq!(
+            pa.get("value"),
+            Some(&Value::Scalar(ScalarValue::Float64(60.0)))
+        );
+    }
 }

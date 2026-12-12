@@ -20,7 +20,8 @@ mod deviation;
 mod findsources;
 mod getprofile;
 pub use getprofile::{
-    ImageReadProfile, ProfileFrequencyFrame, ReadProfileOptions, read_image_profile,
+    ImageReadProfile, ProfileFrequencyFrame, ReadProfileOptions, profile_coordinates_for_planes,
+    read_image_profile,
 };
 mod fitcomponents;
 pub(in crate::analysis) mod fitprofile;

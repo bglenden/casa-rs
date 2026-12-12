@@ -37,7 +37,7 @@ fn image_err(error: ImageError) -> PyErr {
     PyRuntimeError::new_err(error.to_string())
 }
 
-#[pyfunction]
+#[pyfunction(name = "_data_linearmosaic")]
 fn linearmosaic(
     py: Python<'_>,
     pointings: Vec<(PathBuf, PathBuf)>,
@@ -86,6 +86,10 @@ fn _core(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<tools::simutil::PySimutil>()?;
     module.add_class::<tools::wvr::PyWvr>()?;
     module.add_class::<tools::singledishms::PySingleDishMs>()?;
+    module.add_class::<tools::regionmanager::PyRegionManager>()?;
+    module.add_class::<tools::imagemetadata::PyImageMetadata>()?;
+    module.add_class::<tools::imagepol::PyImagePol>()?;
+    module.add_class::<tools::linearmosaic::PyLinearMosaic>()?;
     module.add_function(wrap_pyfunction!(linearmosaic, module)?)?;
     module.add_function(wrap_pyfunction!(
         measures_update::default_measures_path,

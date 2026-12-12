@@ -153,6 +153,9 @@ pub(crate) enum Status {
     Implemented,
     /// Available with documented gaps in supported values or workflows.
     Partial,
+    /// Not yet implemented in casa-rs; raises `NotImplementedError`.
+    #[allow(dead_code)]
+    NotYetImplemented,
     /// Disabled in CASA itself: logs CASA's error and returns `False`.
     DisabledInCasa,
     /// Deprecated in CASA: raises, naming the replacement.
@@ -164,6 +167,7 @@ impl Status {
         match self {
             Self::Implemented => "implemented",
             Self::Partial => "partial",
+            Self::NotYetImplemented => "not_yet_implemented",
             Self::DisabledInCasa => "disabled_in_casa",
             Self::DeprecatedInCasa => "deprecated_in_casa",
         }

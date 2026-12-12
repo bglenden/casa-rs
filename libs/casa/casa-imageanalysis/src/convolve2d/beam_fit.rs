@@ -2,7 +2,10 @@
 
 use std::f64::consts::{LN_2, PI};
 
-use casa_numerics::solve_symmetric_ldlt_casacore;
+use casa_numerics::{
+    DampingUpdate, LinearSolveBackend, LmConfig, NormalSystem, solve_levenberg_marquardt,
+    solve_symmetric_ldlt_casacore,
+};
 
 use casa_images::{GaussianBeam, ImageError};
 
@@ -19,7 +22,7 @@ pub(crate) fn sampled_beam_convolution(
     if input.side.max(kernel.side) > 513 {
         return wide_beam_convolution(input, kernel, sky);
     }
-    let mut convolution = PlaneConvolver::new(plane, input.side, &input.collect()?)?;
+    let convolution = PlaneConvolver::new(plane, input.side, &input.collect()?)?;
     let stamp = convolution.convolve(&kernel.collect()?)?;
     let peak = stamp.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if !peak.is_finite() || peak <= 0. {
@@ -195,8 +198,8 @@ fn fit_profile(points: &[([f64; 4], f64)]) -> Option<[f64; 4]> {
         (matrix, rhs)
     };
     let (matrix, rhs) = normal(&|row, value| (row.map(|term| term * value), value * value.ln()));
-    let mut fit = solve_symmetric_ldlt_casacore(matrix, rhs)?;
-    let model = |terms: &[f64; 4], coefficients: &[f64; 4]| {
+    let initial = solve_symmetric_ldlt_casacore(matrix, rhs)?;
+    let model = |terms: &[f64; 4], coefficients: &[f64]| {
         terms
             .iter()
             .zip(coefficients)
@@ -204,35 +207,44 @@ fn fit_profile(points: &[([f64; 4], f64)]) -> Option<[f64; 4]> {
             .sum::<f64>()
             .exp()
     };
-    let residual = |coefficients: &[f64; 4]| {
-        points
-            .iter()
-            .map(|(row, value)| (value - model(row, coefficients)).powi(2))
-            .sum::<f64>()
+    let config = LmConfig {
+        max_iterations: 30,
+        initial_damping: 1e-6,
+        damping_update: DampingUpdate::Factor {
+            decrease: 0.25,
+            increase: 10.0,
+            max_damping: f64::INFINITY,
+        },
+        backend: LinearSolveBackend::CasacoreLdlt,
+        ldlt_precision: 1e-12,
+        cost_rel_tolerance: None,
+        cost_abs_tolerance: Some(1e-15),
+        return_on_factor_failure: true,
+        ..Default::default()
     };
-    let mut cost = residual(&fit);
-    let mut damping = 1e-6;
-    for _ in 0..30 {
-        let (mut matrix, rhs) = normal(&|row, value| {
-            let modeled = model(row, &fit);
-            (row.map(|term| term * modeled), value - modeled)
-        });
-        for (i, row) in matrix.iter_mut().enumerate() {
-            row[i] *= 1. + damping;
-        }
-        let step = solve_symmetric_ldlt_casacore(matrix, rhs)?;
-        let next = std::array::from_fn(|i| fit[i] + step[i]);
-        let next_cost = residual(&next);
-        if next_cost < cost {
-            fit = next;
-            if (cost - next_cost) < 1e-15 {
-                break;
+    let outcome = solve_levenberg_marquardt(
+        &initial,
+        &[0, 1, 2, 3],
+        points.len(),
+        &config,
+        |params| {
+            let mut system = NormalSystem::new(4);
+            for (row, value) in points {
+                let modeled = model(row, params);
+                let slopes = row.map(|term| term * modeled);
+                system.add_sample(*value - modeled, &slopes, 1.0);
             }
-            cost = next_cost;
-            damping *= 0.25;
-        } else {
-            damping *= 10.;
-        }
+            system.mirror_lower_to_upper();
+            Some(system)
+        },
+        |_| true,
+    );
+    if outcome.normal.is_some()
+        && outcome.parameters.iter().all(|value| value.is_finite())
+        && (outcome.converged || outcome.iterations == 30)
+    {
+        outcome.parameters.try_into().ok()
+    } else {
+        None
     }
-    fit.iter().all(|value| value.is_finite()).then_some(fit)
 }

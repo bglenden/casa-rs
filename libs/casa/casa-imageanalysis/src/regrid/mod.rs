@@ -575,6 +575,33 @@ where
     regrid_with(true, input, template, method, false, None)
 }
 
+/// Regrid `input` along spectral pixel `axis` at precomputed input channel `positions`,
+/// preserving the original shape and installing `output_coordinates`.
+pub(crate) fn regrid_spectral_positions<T: RegridPixel + Default>(
+    input: &dyn ImageInterface<T>,
+    axis: usize,
+    positions: Vec<Option<f64>>,
+    output_coordinates: CoordinateSystem,
+    method: RegridMethod,
+    cancellation: Option<&Cancellation>,
+) -> Result<Regridded<T>, ImageError> {
+    progress::check(cancellation)?;
+    let shape = input.shape().to_vec();
+    let data = input.get()?;
+    let mask = input
+        .get_mask_slice(&vec![0; shape.len()], &shape, &vec![1; shape.len()])?
+        .unwrap_or_else(|| ArrayD::from_elem(IxDyn(&shape).f(), true));
+    let (data, mask) = spectral::SpectralPlan::from_positions(axis, positions, method)
+        .apply_precise(&data, &mask, &shape, cancellation)?;
+    Ok(Regridded {
+        data,
+        mask,
+        coordinates: output_coordinates,
+        template_coordinates: true,
+        scale: 1.0,
+    })
+}
+
 fn regrid_with<T, I>(
     along_frequency: bool,
     input: &I,

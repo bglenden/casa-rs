@@ -119,6 +119,7 @@ impl<'a> ProfileCoordinate<'a> {
     pub(super) fn evaluate(
         &self,
         planes: &[f64],
+        use_plane_positions: bool,
         unit: &str,
         display: SpectralDisplay,
         rest_freq: Option<&Quantity>,
@@ -153,6 +154,8 @@ impl<'a> ProfileCoordinate<'a> {
                     Ok(convert.apply(converted.world_frequency_hz(pixel)? * to_world_unit))
                 })
                 .collect::<Result<Vec<_>, _>>()?
+        } else if use_plane_positions {
+            self.output_coordinates_at(planes, &convert)?
         } else {
             self.output_coordinates(planes.len(), &convert)?
         };
@@ -180,15 +183,36 @@ impl<'a> ProfileCoordinate<'a> {
             })
             .collect()
     }
+
+    fn output_coordinates_at(
+        &self,
+        positions: &[f64],
+        convert: &Conversion,
+    ) -> Result<Vec<f64>, ImageError> {
+        let mut pixels = vec![0.; self.input.n_pixel_axes()];
+        positions
+            .iter()
+            .map(|&pos| {
+                pixels[self.axis] = pos;
+                self.output
+                    .to_world(&pixels)
+                    .map(|coordinates| convert.apply(coordinates[self.world_axis]))
+                    .map_err(ImageError::from)
+            })
+            .collect()
+    }
 }
 
 enum Conversion {
-    Units(f64),
+    Units {
+        source_factor: f64,
+        target_factor: f64,
+    },
     Velocity {
         convention: DopplerRef,
         frequency_unit: f64,
         rest_hz: f64,
-        scale: f64,
+        target_factor: f64,
     },
     Wavelength {
         frequency_unit: f64,
@@ -205,8 +229,14 @@ impl Conversion {
         display: SpectralDisplay,
         rest_freq: Option<&Quantity>,
     ) -> Result<Self, ImageError> {
-        if let Ok(scale) = Quantity::with_unit(1., source.clone()).get_value_in(target) {
-            return Ok(Self::Units(scale));
+        if Quantity::with_unit(1., source.clone())
+            .get_value_in(target)
+            .is_ok()
+        {
+            return Ok(Self::Units {
+                source_factor: source.val().factor,
+                target_factor: target.val().factor,
+            });
         }
         let Some(spectral) = spectral else {
             return Err(invalid(format!(
@@ -240,7 +270,7 @@ impl Conversion {
                 convention,
                 frequency_unit,
                 rest_hz,
-                scale: SPEED_OF_LIGHT / target.val().factor,
+                target_factor: target.val().factor,
             })
         } else if target
             .val()
@@ -269,12 +299,15 @@ impl Conversion {
 
     fn apply(&self, value: f64) -> f64 {
         match self {
-            Self::Units(scale) => value * scale,
+            Self::Units {
+                source_factor,
+                target_factor,
+            } => value * source_factor / target_factor,
             Self::Velocity {
                 convention,
                 frequency_unit,
                 rest_hz,
-                scale,
+                target_factor,
             } => {
                 if *rest_hz == 0. {
                     return f64::NAN;
@@ -282,7 +315,9 @@ impl Conversion {
                 let ratio = value.abs() * frequency_unit / rest_hz;
                 MDoppler::new(ratio, DopplerRef::RATIO)
                     .convert_to(*convention, &MeasFrame::default())
-                    .map_or(f64::NAN, |velocity| velocity.value() * scale)
+                    .map_or(f64::NAN, |velocity| {
+                        velocity.value() * SPEED_OF_LIGHT / target_factor
+                    })
             }
             Self::Wavelength {
                 frequency_unit,

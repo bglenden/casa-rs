@@ -134,7 +134,7 @@ pub(crate) fn parse_stokes_selection<T: ImagePixel>(
     parse_stokes_names(image.coordinates(), axis, text)
 }
 
-pub(super) fn parse_stokes_names(
+pub(crate) fn parse_stokes_names(
     coordinates: &CoordinateSystem,
     axis: usize,
     text: &str,

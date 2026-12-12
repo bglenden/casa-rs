@@ -668,6 +668,28 @@ pub fn smooth_axis(
     history_fn: Option<&dyn Fn(usize) -> String>,
     is_external_open: ExternalPathCheck<'_>,
 ) -> ImageToolResult<AttachedImage> {
+    smooth_axis_with_task_history(
+        attached,
+        outfile,
+        overwrite,
+        options,
+        history_fn,
+        None,
+        is_external_open,
+    )
+}
+
+/// 1D Hanning or Boxcar smoothing along an axis with optional inline task history.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn smooth_axis_with_task_history(
+    attached: &AttachedImage,
+    outfile: &str,
+    overwrite: bool,
+    options: SmoothingOptions<'_>,
+    history_fn: Option<&dyn Fn(usize) -> String>,
+    task_history: Option<(&str, &[String])>,
+    is_external_open: ExternalPathCheck<'_>,
+) -> ImageToolResult<AttachedImage> {
     let kernel = options.kernel;
     let method_name = match kernel {
         SmoothingKernel::Boxcar(_) => "boxcar",
@@ -722,6 +744,9 @@ pub fn smooth_axis(
                     format!("New {outfile} size => {:?}", output.shape()),
                 ],
             )?;
+            if let Some((origin, rows)) = task_history {
+                output.append_history_at(origin, rows)?;
+            }
             output.save()?;
             live_coordinates = AttachedImage::capture_live_coordinates(&output)?;
             Ok(output)

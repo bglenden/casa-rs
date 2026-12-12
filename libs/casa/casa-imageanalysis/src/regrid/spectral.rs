@@ -144,7 +144,7 @@ impl SpectralPlan {
         )
     }
 
-    fn apply_with<T: ImagePixel + Copy, V: RegridPixel>(
+    fn apply_with<T: ImagePixel + Copy, V: RegridPixel + Default>(
         &self,
         data: &ArrayD<T>,
         mask: &ArrayD<bool>,
@@ -206,31 +206,33 @@ fn nearest<F: NdFloat, V>(x: F, at: impl Fn(usize) -> (V, bool), count: usize) -
     (value, valid && (F::zero()..=last).contains(&x))
 }
 
-fn second_derivatives<F: NdFloat, V: RegridPixel<Real = F>>(
+fn spline_ops<F: NdFloat>() -> casa_numerics::cubic_spline::SplineRealOps<F> {
+    casa_numerics::cubic_spline::SplineRealOps {
+        zero: F::zero(),
+        one: F::one(),
+        four: number::<F>(4.0),
+        six: number::<F>(6.0),
+        from_usize: |value| number::<F>(value as f64),
+        ceil: F::ceil,
+        to_usize: |value| value.to_usize(),
+        max: F::max,
+        min: F::min,
+    }
+}
+
+fn second_derivatives<F: NdFloat, V: RegridPixel<Real = F> + Default>(
     at: impl Fn(usize) -> V,
     count: usize,
     cancellation: Option<&Cancellation>,
 ) -> Result<Vec<V>, ImageError> {
-    let mut coefficients = vec![F::zero(); count];
-    let mut result = vec![V::default_value(); count];
-    let end = count - 1;
-    for start in (1..end).step_by(BATCH_SIZE) {
-        check(cancellation)?;
-        for i in start..(start + BATCH_SIZE).min(end) {
-            let diagonal = number::<F>(4.0) - coefficients[i - 1];
-            let difference = (at(i + 1) - at(i)) - (at(i) - at(i - 1));
-            coefficients[i] = F::one() / diagonal;
-            result[i] = (difference * number::<F>(6.0) - result[i - 1]) / diagonal;
-        }
-    }
-    // InterpolateArray1D back-substitutes down through index 2.
-    for last in (2..end).rev().step_by(BATCH_SIZE) {
-        check(cancellation)?;
-        for i in (last.saturating_sub(BATCH_SIZE - 1).max(2)..=last).rev() {
-            result[i] = result[i] - result[i + 1] * coefficients[i];
-        }
-    }
-    Ok(result)
+    casa_numerics::cubic_spline::try_unit_cubic_spline_derivatives(
+        spline_ops::<F>(),
+        at,
+        count,
+        true,
+        BATCH_SIZE,
+        || check(cancellation),
+    )
 }
 
 fn spline<F: NdFloat, V: RegridPixel<Real = F>>(
@@ -238,21 +240,7 @@ fn spline<F: NdFloat, V: RegridPixel<Real = F>>(
     at: impl Fn(usize) -> (V, bool),
     derivatives: &[V],
 ) -> (V, bool) {
-    let last = derivatives.len() - 1;
-    let right = index(x.ceil(), last).max(1);
-    let left = right - 1;
-    let a = number::<F>((right) as f64) - x;
-    let b = F::one() - a;
-    let (y1, good1) = at(left);
-    let (y2, good2) = at(right);
-    let value = y1 * a
-        + y2 * b
-        + derivatives[left] * (a * a * a - a) / number::<F>(6.0)
-        + derivatives[right] * (b * b * b - b) / number::<F>(6.0);
-    (
-        value,
-        good1 && good2 && (F::zero()..=number::<F>((last) as f64)).contains(&x),
-    )
+    casa_numerics::cubic_spline::evaluate_unit_cubic_spline(spline_ops::<F>(), x, at, derivatives)
 }
 
 /// casacore `InterpolateArray1D::interpolatePtr`'s `linear` case with flags,

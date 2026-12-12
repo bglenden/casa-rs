@@ -107,6 +107,16 @@
       "cStrVec"
     ]
   },
+  "imdev": {
+    "xlength": [
+      "cStr",
+      "cInt"
+    ],
+    "ylength": [
+      "cStr",
+      "cInt"
+    ]
+  },
   "immoments": {
     "axis": [
       "cStr",
@@ -173,6 +183,16 @@
       "cInt"
     ]
   },
+  "makemask": {
+    "inpimage": [
+      "cStr",
+      "cStrVec"
+    ],
+    "inpmask": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
   "mstransform": {
     "numsubms": [
       "cStr",
@@ -233,6 +253,24 @@
     "observation": [
       "cStr",
       "cInt"
+    ]
+  },
+  "specfit": {
+    "mask": [
+      "cStr",
+      "cStrVec"
+    ],
+    "gmncomps": [
+      "cInt",
+      "cIntVec"
+    ],
+    "gmfix": [
+      "cStr",
+      "cStrVec"
+    ],
+    "pfunc": [
+      "cStr",
+      "cStrVec"
     ]
   },
   "split": {

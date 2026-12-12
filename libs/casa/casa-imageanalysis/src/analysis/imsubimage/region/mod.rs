@@ -10,7 +10,6 @@ use casa_coordinates::{
     Coordinate, CoordinateModel, CoordinateSystem, CoordinateType, SpectralCoordinate, StokesType,
 };
 use casa_core::quanta::Quantity;
-use casa_core::quanta::casacore::mvangle_radians;
 
 use casa_images::saved_region::PolygonPixelPlane;
 
@@ -961,83 +960,7 @@ fn parse_crtf_pix(text: &str) -> Result<Option<f64>, ImageError> {
     Ok(Some(val))
 }
 
-pub(in crate::analysis) fn parse_world_angle(text: &str) -> Result<f64, ImageError> {
-    let trimmed = text.trim();
-    if trimmed.contains(':') {
-        return parse_colon_hms(trimmed);
-    }
-    if is_dot_dms(trimmed) {
-        return parse_dot_dms(trimmed);
-    }
-    if let Ok(rad) = trimmed.parse::<f64>() {
-        return if rad.is_finite() {
-            Ok(rad)
-        } else {
-            Err(ImageError::InvalidMetadata(format!(
-                "non-finite angle {text:?}"
-            )))
-        };
-    }
-    let q = Quantity::read(trimmed)
-        .map_err(|e| ImageError::InvalidMetadata(format!("invalid CRTF angle {text:?}: {e}")))?;
-    mvangle_radians(&q)
-        .map_err(|e| ImageError::InvalidMetadata(format!("invalid CRTF angle {text:?}: {e}")))
-}
-
-fn parse_colon_hms(text: &str) -> Result<f64, ImageError> {
-    let (sign, rest) = strip_sign(text);
-    let parts: Vec<&str> = rest.split(':').collect();
-    if !(2..=3).contains(&parts.len()) {
-        return Err(ImageError::InvalidMetadata(format!("invalid HMS {text:?}")));
-    }
-    let h = parts[0]
-        .parse::<f64>()
-        .map_err(|e| ImageError::InvalidMetadata(format!("invalid HMS hours in {text:?}: {e}")))?;
-    let m = parts[1].parse::<f64>().map_err(|e| {
-        ImageError::InvalidMetadata(format!("invalid HMS minutes in {text:?}: {e}"))
-    })?;
-    let s = if parts.len() == 3 {
-        parts[2].parse::<f64>().map_err(|e| {
-            ImageError::InvalidMetadata(format!("invalid HMS seconds in {text:?}: {e}"))
-        })?
-    } else {
-        0.0
-    };
-    let hours = sign * (h + m / 60.0 + s / 3600.0);
-    Ok((hours * 15.0).to_radians())
-}
-
-fn is_dot_dms(text: &str) -> bool {
-    let (_, rest) = strip_sign(text);
-    rest.matches('.').count() >= 2 && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
-}
-
-fn parse_dot_dms(text: &str) -> Result<f64, ImageError> {
-    let (sign, rest) = strip_sign(text);
-    let parts: Vec<&str> = rest.splitn(3, '.').collect();
-    let d = parts[0].parse::<f64>().map_err(|e| {
-        ImageError::InvalidMetadata(format!("invalid DMS degrees in {text:?}: {e}"))
-    })?;
-    let m = parts[1]
-        .parse::<f64>()
-        .map_err(|e| ImageError::InvalidMetadata(format!("invalid DMS arcmin in {text:?}: {e}")))?;
-    let s = parts[2]
-        .parse::<f64>()
-        .map_err(|e| ImageError::InvalidMetadata(format!("invalid DMS arcsec in {text:?}: {e}")))?;
-    let deg = sign * (d + m / 60.0 + s / 3600.0);
-    Ok(deg.to_radians())
-}
-
-fn strip_sign(text: &str) -> (f64, &str) {
-    let t = text.trim();
-    if let Some(rest) = t.strip_prefix('-') {
-        (-1.0, rest.trim())
-    } else if let Some(rest) = t.strip_prefix('+') {
-        (1.0, rest.trim())
-    } else {
-        (1.0, t)
-    }
-}
+pub(in crate::analysis) use crate::regions::parse_world_angle;
 
 fn split_top_level(text: &str, sep: char) -> Vec<&str> {
     let mut parts = Vec::new();

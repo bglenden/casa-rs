@@ -85,6 +85,9 @@ def pytest_configure():
     if implementation == "casa-rs":
         entry_point = _native_task(entry_point, casatasks.casalog, task)
     setattr(casatasks, task, entry_point)
+    if task == "imbaseline":
+        from casatasks.private import task_imbaseline
+        task_imbaseline.imbaseline = entry_point
 
 
 def _eager_asdm_fixture(importasdm):
@@ -171,6 +174,8 @@ def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures
             "ms_createmultims": ("ms", "mstool"),
             "ms_statwt": ("ms", "statwt"),
             "calibrater": ("calibrater,table", "calibrater"),
+            "regionmanager": ("regionmanager,imagemetadata", "rgtool"),
+            "specsmooth": (task, None),
             "getantposalma": (task, None),
             "getcalmodvla": (task, None),
         }.get(name, (task, CALIBRATION_FIXTURE_GROUPS.get(name, task)))

@@ -14,7 +14,7 @@ pub(in crate::analysis) mod selection;
 mod sigma;
 mod solver;
 
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use casa_core::{
     RecordValue,
@@ -23,6 +23,7 @@ use casa_core::{
 use ndarray::IxDyn;
 
 use casa_images::{ImageError, ImageInterface};
+use casa_lattices::{TraversalCursorIter, TraversalSpec};
 
 use super::SubimageRegion;
 use axis::{ProfileAxis, automatic_divisor};
@@ -205,8 +206,12 @@ pub struct ImageProfileFitResult {
     pub summary: [String; 5],
     /// Ordinary polynomial coefficients and errors keyed by the profile pixel.
     pub polynomials: BTreeMap<Vec<usize>, ProfilePolynomialFit>,
-    /// Optional report data keyed by the selected profile pixel.
-    pub profile_reports: BTreeMap<Vec<usize>, ProfileReport>,
+    /// Optional report data in exact tile traversal order.
+    pub profile_reports: Vec<(Vec<usize>, ProfileReport)>,
+    /// Selected Stokes plane label if the input image has a Stokes axis.
+    pub stokes: Option<String>,
+    /// Whether the fit produced one profile per spatial pixel.
+    pub multifit: bool,
 }
 
 /// Original image location and fitter state for a detailed profile report.
@@ -217,6 +222,22 @@ pub struct ProfileReport {
     pub iterations: Option<usize>,
     /// Line components of an accepted fit.
     pub lines: Vec<ProfileLineReport>,
+    /// Power-log or log-transformed polynomial component of an accepted fit.
+    pub spectral: Option<ProfileSpectralReport>,
+}
+
+/// Fitted spectral polynomial parameters and errors for the detailed profile report.
+pub struct ProfileSpectralReport {
+    /// `true` for power-logarithmic polynomial (`plp`), `false` for `ltp`.
+    pub is_power_log: bool,
+    /// Abscissa divisor `D` in axis units.
+    pub divisor: f64,
+    /// Fitted coefficients.
+    pub values: Vec<f64>,
+    /// Marginal standard errors.
+    pub errors: Vec<f64>,
+    /// Fixed flags per coefficient.
+    pub fixed: Vec<bool>,
 }
 
 /// Fitted line parameters and marginal errors for the detailed profile report.
@@ -393,77 +414,123 @@ impl<'a> ImageProfileFit<'a> {
         } else {
             1
         };
-        let mut previous = Vec::<(Vec<usize>, Vec<f64>)>::new();
-        let mut attempts = 0;
-        let mut polynomials = BTreeMap::new();
-        for lane_number in 0..lanes {
-            let position = self.selection.position(lane_number);
-            let world_pixel = self.world_pixel(&position);
-            let (data, weights) = self.read_fit_lane(&mut reader, sigma.as_ref(), &position)?;
-            let outcome = self.fit_lane(
-                &axis,
-                &world_pixel,
-                &data,
-                weights.as_ref(),
-                &plane_mask,
-                nearest(&position, &previous),
-            )?;
-            if let Some(outcome) = &outcome {
-                attempts += 1;
-                if let Some(reports) = &mut results.profile_reports {
-                    let source_position = world_pixel
-                        .iter()
-                        .enumerate()
-                        .map(|(axis, &pixel)| {
-                            (axis != self.selection.axis).then(|| {
-                                self.selection.plan.selection.start[axis] as f64
-                                    + pixel * self.selection.stride[axis] as f64
-                            })
-                        })
-                        .collect();
-                    reports.insert(
-                        position.clone(),
-                        ProfileReport {
-                            position: source_position,
-                            iterations: None,
-                            lines: Vec::new(),
-                        },
-                    );
-                }
-                results.attempted[IxDyn(&position)] = outcome.attempted;
-                results.direction(&position, axis.direction(&world_pixel));
-                if let Some((curve, solution)) = &outcome.solution {
-                    results.record_fit(
-                        &position,
-                        &world_pixel,
-                        &axis,
-                        curve,
-                        solution,
-                        outcome.valid,
-                    )?;
-                    if outcome.valid
-                        && self.options.log_details
-                        && let Some(terms) = &curve.polynomial
-                    {
-                        let origin = axis.world(&world_pixel, 0.)?;
-                        let increment = axis.signed_increment(&world_pixel)?;
-                        let coefficients = &solution.values[terms.clone()];
-                        let errors = &solution.errors[terms.clone()];
-                        polynomials.insert(
-                            position.clone(),
-                            ProfilePolynomialFit::new(coefficients, errors, origin, increment),
-                        );
-                    }
-                    if outcome.valid
-                        && self.options.multifit
-                        && self.automatic == 0
-                        && self.has_supplied_models()
-                    {
-                        previous.push((position.clone(), solution.values.clone()));
-                    }
+        let ndim = self.source.ndim();
+        let row_shape = if self.options.multifit {
+            self.selection.row_shape.clone()
+        } else {
+            vec![1; ndim]
+        };
+        let nice = self.source.nice_cursor_shape();
+        let mut tile_cursor = vec![1; ndim];
+        if self.options.multifit {
+            for ax in 0..ndim {
+                if ax != self.selection.axis {
+                    let step = nice.get(ax).copied().unwrap_or(1).max(1);
+                    let stride = self.selection.stride[ax].max(1);
+                    tile_cursor[ax] = step.div_ceil(stride).max(1).min(row_shape[ax]);
                 }
             }
-            products.write_spectrum(&position, self.selection.axis, &data, outcome.as_ref())?;
+        }
+        let mut previous = PreviousFits::new(&row_shape, lanes, &tile_cursor);
+        let cached_abscissa = if self.models.spectral_polynomial.is_some()
+            && axis.is_independent_spectral()
+            && lanes > 0
+        {
+            let length = self.selection.plan.shape[self.selection.axis];
+            let world_pixel = self.world_pixel(&self.selection.position(0));
+            let (x, divisor) = self.abscissa(&axis, &world_pixel, length)?;
+            Some((Arc::<[f64]>::from(x), divisor))
+        } else {
+            None
+        };
+        let mut attempts = 0;
+        let mut polynomials = BTreeMap::new();
+        for tile in TraversalCursorIter::new(row_shape, tile_cursor, TraversalSpec::tiles()) {
+            let tile = tile?;
+            let tile_lanes: usize = tile.shape.iter().product();
+            for inner_lane in 0..tile_lanes {
+                let mut rem = inner_lane;
+                let mut position = vec![0; ndim];
+                for ax in 0..ndim {
+                    let len = tile.shape[ax];
+                    position[ax] = tile.position[ax] + rem % len;
+                    rem /= len;
+                }
+                let flat_coord: usize = position
+                    .iter()
+                    .zip(&previous.axis_strides)
+                    .map(|(&p, &s)| p * s)
+                    .sum();
+                let world_pixel = self.world_pixel(&position);
+                let (data, weights) = self.read_fit_lane(&mut reader, sigma.as_ref(), &position)?;
+                let outcome = self.fit_lane(
+                    &axis,
+                    &world_pixel,
+                    &data,
+                    weights.as_ref(),
+                    &plane_mask,
+                    previous.nearest(flat_coord, &position),
+                    cached_abscissa.as_ref(),
+                )?;
+                if let Some(outcome) = &outcome {
+                    attempts += 1;
+                    if let Some(reports) = &mut results.profile_reports {
+                        let source_position = world_pixel
+                            .iter()
+                            .enumerate()
+                            .map(|(axis, &pixel)| {
+                                (axis != self.selection.axis).then(|| {
+                                    self.selection.plan.selection.start[axis] as f64
+                                        + pixel * self.selection.stride[axis] as f64
+                                })
+                            })
+                            .collect();
+                        reports.push((
+                            position.clone(),
+                            ProfileReport {
+                                position: source_position,
+                                iterations: None,
+                                lines: Vec::new(),
+                                spectral: None,
+                            },
+                        ));
+                    }
+                    results.attempted[IxDyn(&position)] = outcome.attempted;
+                    results.direction(&position, axis.direction(&world_pixel));
+                    if let Some((curve, solution)) = &outcome.solution {
+                        results.record_fit(
+                            &position,
+                            &world_pixel,
+                            &axis,
+                            curve,
+                            solution,
+                            outcome.valid,
+                            outcome.divisor,
+                        )?;
+                        if outcome.valid
+                            && self.options.log_details
+                            && let Some(terms) = &curve.polynomial
+                        {
+                            let origin = axis.world(&world_pixel, 0.)?;
+                            let increment = axis.signed_increment(&world_pixel)?;
+                            let coefficients = &solution.values[terms.clone()];
+                            let errors = &solution.errors[terms.clone()];
+                            polynomials.insert(
+                                position.clone(),
+                                ProfilePolynomialFit::new(coefficients, errors, origin, increment),
+                            );
+                        }
+                        if outcome.valid
+                            && self.options.multifit
+                            && self.automatic == 0
+                            && self.has_supplied_models()
+                        {
+                            previous.push(flat_coord, &position, &solution.values);
+                        }
+                    }
+                }
+                products.write_spectrum(&position, self.selection.axis, &data, outcome.as_ref())?;
+            }
         }
         let count = |flags: &casa_core::ArrayD<bool>| flags.iter().filter(|&&flag| flag).count();
         let succeeded = count(&results.succeeded);
@@ -477,6 +544,8 @@ impl<'a> ImageProfileFit<'a> {
             format!("Number valid             = {valid}"),
         ];
         let profile_reports = results.profile_reports.take().unwrap_or_default();
+        let stokes = self.selection.stokes.clone();
+        let multifit = self.options.multifit;
         let record = results.finish(&axis.unit, self.source.units(), axis.has_direction());
         products.finish(
             &self,
@@ -491,6 +560,8 @@ impl<'a> ImageProfileFit<'a> {
             summary,
             polynomials,
             profile_reports,
+            stokes,
+            multifit,
         })
     }
 
@@ -545,6 +616,7 @@ impl<'a> ImageProfileFit<'a> {
             || self.models.spectral_polynomial.is_some()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fit_lane(
         &self,
         axis: &ProfileAxis<'_>,
@@ -553,13 +625,20 @@ impl<'a> ImageProfileFit<'a> {
         weights: Option<&Lane>,
         planes: &[bool],
         previous: Option<&[f64]>,
+        cached_abscissa: Option<&(Arc<[f64]>, f64)>,
     ) -> Result<Option<FitLane>, ImageError> {
         if data.has_mask
             && data.valid.iter().filter(|&&valid| valid).count() < self.options.min_points
         {
             return Ok(None);
         }
-        let x = self.abscissa(axis, world_pixel, data.values.len())?;
+        let (x, divisor): (Arc<[f64]>, f64) = match cached_abscissa {
+            Some((cached, divisor)) => (Arc::clone(cached), *divisor),
+            None => {
+                let (vec_x, divisor) = self.abscissa(axis, world_pixel, data.values.len())?;
+                (Arc::from(vec_x), divisor)
+            }
+        };
         let logarithmic = matches!(
             self.models
                 .spectral_polynomial
@@ -597,6 +676,7 @@ impl<'a> ImageProfileFit<'a> {
             .is_some_and(|solution| self.accepts(&curve, solution));
         Ok(Some(FitLane {
             x,
+            divisor,
             mask,
             valid,
             attempted,
@@ -610,9 +690,9 @@ impl<'a> ImageProfileFit<'a> {
         axis: &ProfileAxis<'_>,
         position: &[f64],
         length: usize,
-    ) -> Result<Vec<f64>, ImageError> {
+    ) -> Result<(Vec<f64>, f64), ImageError> {
         let Some(law) = &self.models.spectral_polynomial else {
-            return Ok((0..length).map(|pixel| pixel as f64).collect());
+            return Ok(((0..length).map(|pixel| pixel as f64).collect(), 1.));
         };
         let mut x = (0..length)
             .map(|pixel| axis.native(position, pixel as f64).map(f64::abs))
@@ -642,7 +722,7 @@ impl<'a> ImageProfileFit<'a> {
                 *value = value.ln();
             }
         }
-        Ok(x)
+        Ok((x, divisor))
     }
 
     fn accepts(&self, curve: &Curve, solution: &Solution) -> bool {
@@ -703,7 +783,8 @@ impl ProfilePolynomialFit {
 }
 
 struct FitLane {
-    x: Vec<f64>,
+    x: Arc<[f64]>,
+    divisor: f64,
     mask: Vec<bool>,
     valid: bool,
     attempted: bool,
@@ -711,25 +792,114 @@ struct FitLane {
     solution: Option<(Curve, Solution)>,
 }
 
-fn nearest<'a>(pixel: &[usize], previous: &'a [(Vec<usize>, Vec<f64>)]) -> Option<&'a [f64]> {
-    let mut best = None;
-    let mut nearest = u128::MAX;
-    for (position, values) in previous.iter().rev() {
-        let distance = position
+struct PreviousFits {
+    ndim: usize,
+    nparams: usize,
+    row_shape: Vec<usize>,
+    axis_strides: Vec<usize>,
+    highest_axis: Option<usize>,
+    tile_hi: usize,
+    positions: Vec<usize>,
+    values: Vec<f64>,
+    slot_of_coord: Vec<u32>,
+}
+
+impl PreviousFits {
+    fn new(row_shape: &[usize], lanes: usize, tile_cursor: &[usize]) -> Self {
+        let mut stride = 1usize;
+        let axis_strides: Vec<usize> = row_shape
             .iter()
-            .zip(pixel)
-            .fold(0_u128, |sum, (&left, &right)| {
-                sum.saturating_add((left.abs_diff(right) as u128).pow(2))
-            });
-        if distance < nearest {
-            nearest = distance;
-            best = Some(values.as_slice());
-            if distance == 1 {
-                break;
-            }
+            .map(|&len| {
+                let current = stride;
+                stride = stride.saturating_mul(len);
+                current
+            })
+            .collect();
+        let highest_axis = row_shape.iter().rposition(|&len| len > 1);
+        let tile_hi = highest_axis.map_or(1, |hi| tile_cursor[hi].max(1));
+        Self {
+            ndim: row_shape.len(),
+            nparams: 0,
+            row_shape: row_shape.to_vec(),
+            axis_strides,
+            highest_axis,
+            tile_hi,
+            positions: Vec::new(),
+            values: Vec::new(),
+            slot_of_coord: vec![u32::MAX; lanes],
         }
     }
-    best
+
+    fn push(&mut self, flat_coord: usize, position: &[usize], values: &[f64]) {
+        if self.nparams == 0 {
+            self.nparams = values.len();
+        }
+        debug_assert_eq!(values.len(), self.nparams);
+        let slot = (self.positions.len() / self.ndim) as u32;
+        self.positions.extend_from_slice(position);
+        self.values.extend_from_slice(values);
+        self.slot_of_coord[flat_coord] = slot;
+    }
+
+    fn slot_values(&self, slot: u32) -> &[f64] {
+        let idx = slot as usize;
+        &self.values[idx * self.nparams..(idx + 1) * self.nparams]
+    }
+
+    fn nearest(&self, flat_coord: usize, target: &[usize]) -> Option<&[f64]> {
+        if self.positions.is_empty() {
+            return None;
+        }
+        let mut best_recent_slot = None;
+        for axis in 0..self.ndim {
+            if self.row_shape[axis] <= 1 {
+                continue;
+            }
+            if target[axis] > 0 {
+                let slot = self.slot_of_coord[flat_coord - self.axis_strides[axis]];
+                if slot != u32::MAX && best_recent_slot.is_none_or(|best| slot > best) {
+                    best_recent_slot = Some(slot);
+                }
+            }
+            if target[axis] + 1 < self.row_shape[axis] {
+                let slot = self.slot_of_coord[flat_coord + self.axis_strides[axis]];
+                if slot != u32::MAX && best_recent_slot.is_none_or(|best| slot > best) {
+                    best_recent_slot = Some(slot);
+                }
+            }
+        }
+        if let Some(slot) = best_recent_slot {
+            return Some(self.slot_values(slot));
+        }
+        let count = self.positions.len() / self.ndim;
+        let mut best_slot = None;
+        let mut best_dist = u128::MAX;
+        for idx in (0..count).rev() {
+            let pos = &self.positions[idx * self.ndim..(idx + 1) * self.ndim];
+            if let Some(hi) = self.highest_axis {
+                let cur_tile = target[hi] / self.tile_hi;
+                let pos_tile = pos[hi] / self.tile_hi;
+                if pos_tile < cur_tile {
+                    let tile_end = (pos_tile + 1) * self.tile_hi - 1;
+                    let outer = (target[hi].abs_diff(tile_end) as u128).pow(2);
+                    if outer >= best_dist {
+                        break;
+                    }
+                }
+            }
+            let distance = pos.iter().zip(target).fold(0_u128, |sum, (&left, &right)| {
+                sum.saturating_add((left.abs_diff(right) as u128).pow(2))
+            });
+            if distance < best_dist {
+                best_dist = distance;
+                best_slot = Some(idx as u32);
+                if distance <= 2 {
+                    break;
+                }
+            }
+        }
+        best_slot.map(|slot| self.slot_values(slot))
+    }
 }
 
 fn models(options: &mut ProfileFitOptions<'_>) -> Result<ProfileModels, ImageError> {

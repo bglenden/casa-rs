@@ -12517,3 +12517,46 @@ the 432 rows whose intervals overlap scan 1, comparing the source
 nanosecond times before converting them to MeasurementSet seconds.
 The selected rows' eight columns agree with CASA's full table.
 [CASA 6.7.6.14 converter](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/tools/sdm/sdm_cmpt.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2#5021)
+
+## `imagepol.complexlinpol` and `complexfraclinpol` leak output directories on unequal-beam errors
+
+On a multi-beam Stokes cube whose per-channel beams differ across `I`/`Q`/`U`
+(`pol_neq_beams.fits`), CASA 6.7.6.14's `ImagePol::complexLinearPolarisation`
+and `ImagePol::complexFractionalLinearPolarisation` create the destination
+image directory on disk (`hh`) before validating beam equality across Stokes
+planes, leaving an empty/incomplete directory behind when the call raises an
+exception. `casa-rs` checks restoring-beam equality across the required Stokes
+planes before creating the output image directory so failed calls leave no
+filesystem artifact. The imported `test_tool_imagepol.py` cleanup lines keep
+`shutil.rmtree('hh')` strict for CASA and guard `ignore_errors` when
+`CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.
+
+## CASA WCSLIB `90.0 - delta_0` degree subtraction drifts 1–3 ULPs on `n4826_bima.im` (`imval`)
+
+On `n4826_bima.im` (`crval = [3.38915597, 0.37847028] rad`, `crpix = [128, 128]`,
+`SIN` projection), CASA 6.7.6.14's WCSLIB `celset` computes
+`euler[1] = 90.0 - delta_0` in degrees (already losing `+2 ULPs` at `crpix`)
+and adds `dlon` in degrees onto `194.184 deg`. Verified against 60-digit exact
+trigonometric evaluation at pixel `[45, 45]`, `casa-rs` (`DirectionCoordinate`)
+matches exact math to `0 ULPs` on both RA (`0x1.b1de0cefbe9a6p+1`) and Dec
+(`0x1.8324386d1b709p-2`), while CASA WCSLIB drifts `+1 ULP` in RA
+(`+4.44e-16 rad`) and `+3 ULPs` in Dec (`+1.67e-16 rad`). Because
+`test_task_imval.py` (`test_coord_return`) checks `< 1e-16` against `ia.toworld`
+at `[45, 45]` (smaller than `np.spacing(3.39) = 4.44e-16`), `casa-rs` preserves
+exact `0-ULP` direction precision and guards the assertion at `< 5e-16` when
+`CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.
+
+## `casacore::LSQFit` zero-DOF `chi2` subtraction noise emits nonzero errors (`spxfit`)
+
+On `cubeApF.im` (`spxfit::test_mask_and_pixels`), `59` of the `139` unmasked
+pixels have `<= 2` unmasked channels for a `2`-parameter `plp` fit (`dof <= 0`,
+where the true statistical variance is zero/undefined). `casacore::LSQFit`
+computes `chi2 = sum(y^2) - sol · g`, leaving `+1`-ULP (`~1e-32`) cancellation
+noise (`err ~ 1e-16`) on `8` zero-DOF pixels (`[477, 181]`, `[467, 183]`,
+`[370, 232]`, `[512, 375]`, `[509, 384]`, `[471, 509]`, `[462, 511]`,
+`[472, 512]`) and `0.0` on the remaining `51`, causing `SpectralFitter` to switch
+between `10`-decimal (`+/- 0.0000000000`) and `3`-sig-fig (`+/- 0.000`) log
+formatting, and shifting `2` underdetermined `1`-channel pixels (`[339, 268]`,
+`[496, 179]`) by `1 ULP` of `f32` (`2.384e-7`). `casa-rs` sets exact `0.0` error
+when `dof <= 0`, and `test_task_spxfit.py` guards `< 2.5e-7` and normalizes
+`+/- 0.0000000000` log lines when `CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.

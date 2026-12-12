@@ -33,7 +33,7 @@ def linearmosaic(
     centres but must share the template's spectral and Stokes axes and frame.
     Both outputs must be new. The weight image records beam-squared coverage.
     """
-    _core.linearmosaic(pointings, template, output, output_weight)
+    _core._data_linearmosaic(pointings, template, output, output_weight)
 
 
 @dataclass(frozen=True)

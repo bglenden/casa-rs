@@ -238,6 +238,34 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
                 raise AssertionError(f"{parameter} must be specified")
     if name == "imtrans":
         return _call_imtrans(values, arguments)
+    if name == "imbaseline" and not arguments["imagename"]:
+        raise ValueError("Error: file  is not found.")
+    if name == "imcontsub":
+        try:
+            return run(name, **values).value
+        except (TaskExecutionError, TaskParameterError) as error:
+            message = error.completion.message or str(error)
+            if "already exists" in message:
+                raise ValueError(message) from error
+            raise
+    if name == "imcollapse":
+        try:
+            return run(name, **values).value
+        except (TaskParameterError, ValueError, TypeError) as error:
+            raise RuntimeError(str(error)) from error
+    if name == "imrebin":
+        try:
+            return run(name, **values).value
+        except (TaskParameterError, ValueError, TypeError) as error:
+            if isinstance(error, TaskParameterError) and error.completion.parameter != "factor":
+                raise
+            raise AssertionError(str(error)) from error
+    if name == "specfit":
+        _validate_required_path(values, "imagename", arguments["imagename"], search_data=True)
+        try:
+            return run(name, **values).value
+        except (TaskExecutionError, TaskParameterError, ValueError, TypeError):
+            return None
     if name == "importfits":
         try:
             return run(name, **values).value

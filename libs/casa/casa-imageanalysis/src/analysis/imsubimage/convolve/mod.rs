@@ -2,11 +2,13 @@
 
 mod fft;
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use casa_core::{ArrayD, RecordValue};
 use casa_lattices::{TraversalCursor, TraversalCursorIter, TraversalSpec};
-use ndarray::{Dimension, IxDyn, Slice, Zip};
+use ndarray::{Dimension, IxDyn, ShapeBuilder, Slice, Zip};
+use rayon::prelude::*;
 
 use crate::convolve2d::GaussianSamples;
 use casa_images::bounded_read_cursor;
@@ -16,9 +18,10 @@ use super::super::axes::StridedSection;
 use super::super::lel_mask::PreparedMask;
 use super::read_window::PixelSections;
 use super::{SubimageOptions, SubimagePlan, SubimageRegion};
+use fft::{Plane2dScratch, Prepared2dKernel};
 
 /// The real pixel precisions supported by general image convolution.
-pub trait ConvolutionPixel: ImagePixel + Copy + Into<f64> {
+pub trait ConvolutionPixel: ImagePixel + Copy + Send + Sync + Into<f64> {
     /// Round a sample to the image's storage precision.
     fn from_f64(value: f64) -> Self;
 }
@@ -192,6 +195,23 @@ impl ImageConvolution {
                 options.destination,
             )?,
         };
+        let active_axes: Vec<usize> = active
+            .iter()
+            .enumerate()
+            .filter_map(|(axis, &flag)| flag.then_some(axis))
+            .collect();
+        if active_axes.len() == 2
+            && self.copy_groups_2d(
+                image,
+                &reader,
+                &input,
+                [active_axes[0], active_axes[1]],
+                &groups,
+                output,
+            )?
+        {
+            return Ok(());
+        }
         self.section.copy_metadata(image, output)?;
         let mut cursor = convolution_cursor(input.dense_shape(shape), active)?
             .iter()
@@ -295,6 +315,327 @@ impl ImageConvolution {
         }
         Ok(())
     }
+
+    fn copy_groups_2d<T: ConvolutionPixel>(
+        &self,
+        image: &dyn ImageInterface<T>,
+        reader: &PixelSections<'_, T>,
+        input: &StridedSection<'_>,
+        axes: [usize; 2],
+        groups: &ConvolutionGroups<'_, T>,
+        output: &mut dyn MutableImageInterface<T>,
+    ) -> Result<bool, ImageError> {
+        let shape = &self.section.shape;
+        let [ax0, ax1] = axes;
+        let Some(kernels) = resolve_2d_kernels(shape, axes, groups)? else {
+            return Ok(false);
+        };
+
+        self.section.copy_metadata(image, output)?;
+        let other_axes: Vec<usize> = (0..shape.len())
+            .filter(|&axis| axis != ax0 && axis != ax1)
+            .collect();
+        let batch_cursor = batch_2d_cursor(shape, axes, &other_axes);
+        let mut have_mask = false;
+        for batch in tiles(shape, batch_cursor) {
+            let batch = batch?;
+            let (pixels, validity) = reader.read(
+                &input.source_start(&batch.position),
+                &batch.shape,
+                input.stride,
+            )?;
+            if let Some(mask) = validity
+                .as_ref()
+                .filter(|mask| mask.iter().any(|&valid| !valid))
+            {
+                if !have_mask {
+                    output.create_filled_mask("mask0", true)?;
+                    output.set_default_mask("mask0")?;
+                    have_mask = true;
+                }
+                output.put_mask_slice("mask0", mask, &batch.position)?;
+            }
+            let out_batch = convolve_2d_batch(
+                shape.len(),
+                axes,
+                &other_axes,
+                groups.plane_axes,
+                &batch,
+                &pixels,
+                validity.as_ref(),
+                &kernels,
+            )?;
+            output.put_slice(&out_batch, &batch.position)?;
+        }
+        Ok(true)
+    }
+}
+
+enum ResolvedKernels2d {
+    Shared(PlaneKernel2d),
+    PerPlane(HashMap<Vec<usize>, PlaneKernel2d>),
+}
+
+fn resolve_2d_kernels<T: ConvolutionPixel>(
+    shape: &[usize],
+    [ax0, ax1]: [usize; 2],
+    groups: &ConvolutionGroups<'_, T>,
+) -> Result<Option<ResolvedKernels2d>, ImageError> {
+    let plane = [shape[ax0], shape[ax1]];
+    match groups.workspace {
+        KernelWorkspaces::Shared(plan) => Ok(plan
+            .prepare_2d(ax0, ax1, plane)?
+            .map(ResolvedKernels2d::Shared)),
+        KernelWorkspaces::PerPlane(function) => {
+            let mut per_plane_cache: HashMap<Vec<usize>, PlaneKernel2d> = HashMap::new();
+            let mut plane_shape = vec![1; shape.len()];
+            for &axis in groups.plane_axes {
+                plane_shape[axis] = shape[axis];
+            }
+            for plane_pos in tiles(&plane_shape, vec![1; shape.len()]) {
+                let pos = plane_pos?.position;
+                let key: Vec<usize> = groups.plane_axes.iter().map(|&a| pos[a]).collect();
+                if let std::collections::hash_map::Entry::Vacant(slot) = per_plane_cache.entry(key)
+                {
+                    let resolved = match function(&pos)? {
+                        None => PlaneKernel2d::Passthrough,
+                        Some(plan) => {
+                            let Some(prepared) = plan.prepare_2d(ax0, ax1, plane)? else {
+                                return Ok(None);
+                            };
+                            prepared
+                        }
+                    };
+                    slot.insert(resolved);
+                }
+            }
+            Ok(Some(ResolvedKernels2d::PerPlane(per_plane_cache)))
+        }
+    }
+}
+
+fn batch_2d_cursor(shape: &[usize], [ax0, ax1]: [usize; 2], other_axes: &[usize]) -> Vec<usize> {
+    const MAX_BATCH_ELEMS: usize = 8 * 1024 * 1024;
+    let plane_elems = shape[ax0].saturating_mul(shape[ax1]).max(1);
+    let mut budget = (MAX_BATCH_ELEMS / plane_elems).max(1);
+    let mut cursor = vec![1; shape.len()];
+    cursor[ax0] = shape[ax0];
+    cursor[ax1] = shape[ax1];
+    for &axis in other_axes {
+        let width = budget.min(shape[axis]).max(1);
+        cursor[axis] = width;
+        budget = (budget / width).max(1);
+    }
+    cursor
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convolve_2d_batch<T: ConvolutionPixel>(
+    ndim: usize,
+    [ax0, ax1]: [usize; 2],
+    other_axes: &[usize],
+    plane_axes: &[usize],
+    batch: &TraversalCursor,
+    pixels: &ArrayD<T>,
+    validity: Option<&ArrayD<bool>>,
+    kernels: &ResolvedKernels2d,
+) -> Result<ArrayD<T>, ImageError> {
+    let [nx, ny] = [batch.shape[ax0], batch.shape[ax1]];
+    let plane_len = nx * ny;
+    let n_planes: usize = other_axes.iter().map(|&axis| batch.shape[axis]).product();
+    let plane_kernels: Vec<&PlaneKernel2d> = match kernels {
+        ResolvedKernels2d::Shared(shared) => vec![shared; n_planes],
+        ResolvedKernels2d::PerPlane(per_plane_cache) => {
+            let mut key = vec![0; plane_axes.len()];
+            (0..n_planes)
+                .map(|p| {
+                    let coords = plane_coords_in_batch(other_axes, &batch.shape, p);
+                    for (slot, &axis) in key.iter_mut().zip(plane_axes) {
+                        let local = other_axes
+                            .iter()
+                            .position(|&a| a == axis)
+                            .map_or(0, |idx| coords[idx]);
+                        *slot = batch.position[axis] + local;
+                    }
+                    &per_plane_cache[&key]
+                })
+                .collect()
+        }
+    };
+
+    let mut out_batch = ArrayD::from_elem(IxDyn(&batch.shape).f(), T::from_f64(0.0));
+    let contiguous_2d =
+        ax0 == 0 && ax1 == 1 && is_f_contiguous(pixels) && validity.is_none_or(is_f_contiguous);
+    if contiguous_2d {
+        let in_slice = pixels.as_slice_memory_order().expect("f-contiguous pixels");
+        let mask_slice = validity.map(|m| m.as_slice_memory_order().expect("f-contiguous mask"));
+        let out_slice = out_batch
+            .as_slice_memory_order_mut()
+            .expect("f-contiguous output");
+        out_slice
+            .par_chunks_exact_mut(plane_len)
+            .enumerate()
+            .try_for_each_init(
+                || PlaneWorker2d::new(plane_len),
+                |worker, (p, dst)| -> Result<(), ImageError> {
+                    let src = &in_slice[p * plane_len..(p + 1) * plane_len];
+                    let msk = mask_slice.map(|m| &m[p * plane_len..(p + 1) * plane_len]);
+                    convolve_single_plane_2d(plane_kernels[p], src, msk, dst, worker)
+                },
+            )?;
+    } else {
+        let planes_out: Vec<Vec<T>> = (0..n_planes)
+            .into_par_iter()
+            .map_init(
+                || PlaneWorker2d::new(plane_len),
+                |worker, p| -> Result<Vec<T>, ImageError> {
+                    let coords = plane_coords_in_batch(other_axes, &batch.shape, p);
+                    let mut idx = vec![0usize; ndim];
+                    for (slot, &coord) in other_axes.iter().zip(&coords) {
+                        idx[*slot] = coord;
+                    }
+                    let mut src = Vec::with_capacity(plane_len);
+                    let mut msk = validity.map(|_| Vec::with_capacity(plane_len));
+                    for j in 0..ny {
+                        idx[ax1] = j;
+                        for i in 0..nx {
+                            idx[ax0] = i;
+                            src.push(pixels[IxDyn(&idx)]);
+                            if let (Some(dst_m), Some(mask_arr)) = (&mut msk, validity) {
+                                dst_m.push(mask_arr[IxDyn(&idx)]);
+                            }
+                        }
+                    }
+                    let mut dst = vec![T::from_f64(0.0); plane_len];
+                    convolve_single_plane_2d(
+                        plane_kernels[p],
+                        &src,
+                        msk.as_deref(),
+                        &mut dst,
+                        worker,
+                    )?;
+                    Ok(dst)
+                },
+            )
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut idx = vec![0usize; ndim];
+        for (p, plane_vals) in planes_out.into_iter().enumerate() {
+            let coords = plane_coords_in_batch(other_axes, &batch.shape, p);
+            for (slot, &coord) in other_axes.iter().zip(&coords) {
+                idx[*slot] = coord;
+            }
+            for j in 0..ny {
+                idx[ax1] = j;
+                for i in 0..nx {
+                    idx[ax0] = i;
+                    out_batch[IxDyn(&idx)] = plane_vals[i + j * nx];
+                }
+            }
+        }
+    }
+    Ok(out_batch)
+}
+
+#[derive(Default)]
+struct PlaneWorker2d {
+    in_f64: Vec<f64>,
+    out_f64: Vec<f64>,
+    scratch: Plane2dScratch,
+}
+
+impl PlaneWorker2d {
+    fn new(plane_len: usize) -> Self {
+        Self {
+            in_f64: vec![0.0; plane_len],
+            out_f64: vec![0.0; plane_len],
+            scratch: Plane2dScratch::default(),
+        }
+    }
+}
+
+enum PlaneKernel2d {
+    Passthrough,
+    Nonfinite,
+    Prepared(Prepared2dKernel),
+}
+
+fn convolve_single_plane_2d<T: ConvolutionPixel>(
+    kernel: &PlaneKernel2d,
+    src: &[T],
+    mask: Option<&[bool]>,
+    dst: &mut [T],
+    worker: &mut PlaneWorker2d,
+) -> Result<(), ImageError> {
+    match kernel {
+        PlaneKernel2d::Passthrough => {
+            dst.copy_from_slice(src);
+            Ok(())
+        }
+        PlaneKernel2d::Nonfinite => {
+            dst.fill(T::from_f64(f64::NAN));
+            Ok(())
+        }
+        PlaneKernel2d::Prepared(prepared) => {
+            let mut has_nonfinite = false;
+            if let Some(mask) = mask {
+                for ((slot, &val), &valid) in worker.in_f64.iter_mut().zip(src).zip(mask) {
+                    if valid {
+                        let f = val.into();
+                        if !f.is_finite() {
+                            has_nonfinite = true;
+                            break;
+                        }
+                        *slot = f;
+                    } else {
+                        *slot = 0.0;
+                    }
+                }
+            } else {
+                for (slot, &val) in worker.in_f64.iter_mut().zip(src) {
+                    let f = val.into();
+                    if !f.is_finite() {
+                        has_nonfinite = true;
+                        break;
+                    }
+                    *slot = f;
+                }
+            }
+            if has_nonfinite {
+                dst.fill(T::from_f64(f64::NAN));
+                return Ok(());
+            }
+            prepared.convolve_plane(&worker.in_f64, &mut worker.out_f64, &mut worker.scratch)?;
+            for (slot, &val) in dst.iter_mut().zip(&worker.out_f64) {
+                *slot = T::from_f64(val);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn is_f_contiguous<U>(arr: &ArrayD<U>) -> bool {
+    let mut expected = 1_isize;
+    for (&len, &stride) in arr.shape().iter().zip(arr.strides()) {
+        if len > 1 && stride != expected {
+            return false;
+        }
+        expected *= len as isize;
+    }
+    arr.as_slice_memory_order().is_some()
+}
+
+fn plane_coords_in_batch(
+    other_axes: &[usize],
+    batch_shape: &[usize],
+    mut linear: usize,
+) -> Vec<usize> {
+    let mut coords = Vec::with_capacity(other_axes.len());
+    for &axis in other_axes {
+        let len = batch_shape[axis];
+        coords.push(linear % len);
+        linear /= len;
+    }
+    coords
 }
 
 pub(super) struct ConvolutionGroups<'a, T: ConvolutionPixel> {
@@ -408,6 +749,45 @@ impl<'a, T: ConvolutionPixel> KernelPlan<'a, T> {
         (0..rank)
             .map(|axis| self.support.get(axis).is_some_and(|&width| width > 1))
             .collect()
+    }
+
+    fn prepare_2d(
+        &self,
+        ax0: usize,
+        ax1: usize,
+        plane: [usize; 2],
+    ) -> Result<Option<PlaneKernel2d>, ImageError> {
+        if self.nonfinite {
+            return Ok(Some(PlaneKernel2d::Nonfinite));
+        }
+        let kx = self.support[ax0];
+        let ky = self.support[ax1];
+        if kx
+            .checked_mul(ky)
+            .is_none_or(|elems| elems > fft::MAX_PLANE_FFT_ELEMENTS)
+        {
+            return Ok(None);
+        }
+        let krank = self.kernel.shape().len();
+        let mut start = vec![0; krank];
+        start[ax0] = self.first[ax0];
+        start[ax1] = self.first[ax1];
+        let mut patch_shape = vec![1; krank];
+        patch_shape[ax0] = kx;
+        patch_shape[ax1] = ky;
+        let raw = self.kernel.read(&start, &patch_shape)?;
+        let mut idx = vec![0; krank];
+        let mut weights = Vec::with_capacity(kx * ky);
+        for j in 0..ky {
+            idx[ax1] = j;
+            for i in 0..kx {
+                idx[ax0] = i;
+                weights.push(self.scaling.apply::<T>(raw[IxDyn(&idx)].into()));
+            }
+        }
+        let ox = self.center[ax0] - self.first[ax0];
+        let oy = self.center[ax1] - self.first[ax1];
+        Ok(Prepared2dKernel::new(plane, [kx, ky], [ox, oy], weights)?.map(PlaneKernel2d::Prepared))
     }
 
     fn patches(&self) -> impl Iterator<Item = Result<KernelPatch, ImageError>> + '_ {
@@ -669,5 +1049,97 @@ impl Window<'_> {
                 ))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_coordinates::{
+        CoordinateSystem, DirectionCoordinate, LinearCoordinate, Projection, ProjectionType,
+    };
+    use casa_core::measures::direction::DirectionRef;
+    use casa_images::TempImage;
+    use casa_lattices::TempStoragePolicy;
+    use ndarray::ShapeBuilder;
+
+    #[test]
+    fn fast_2d_convolution_matches_general_convolution_for_odd_and_even_grids() {
+        for (nx, ny, kx, ky) in [(9, 11, 5, 5), (16, 14, 11, 9)] {
+            let mut coords = CoordinateSystem::new();
+            coords.add_coordinate(DirectionCoordinate::new(
+                DirectionRef::J2000,
+                Projection::new(ProjectionType::SIN),
+                [0.0, 0.0],
+                [-1e-5, 1e-5],
+                [nx as f64 / 2.0, ny as f64 / 2.0],
+            ));
+            coords.add_coordinate(LinearCoordinate::new(1, vec![], vec![]));
+            let shape = vec![nx, ny, 3];
+            let mut input =
+                TempImage::<f32>::new(shape.clone(), coords.clone(), TempStoragePolicy::Memory)
+                    .unwrap();
+            let pixels = ArrayD::from_shape_fn(IxDyn(&shape).f(), |idx| {
+                ((idx[0] * 3 + idx[1] * 5 + idx[2] * 7) % 11) as f32 * 0.25
+            });
+            input.put_slice(&pixels, &[0, 0, 0]).unwrap();
+            let mut mask = ArrayD::from_elem(IxDyn(&shape).f(), true);
+            mask[[1, 2, 1]] = false;
+            input.put_mask("m0", &mask).unwrap();
+            input.set_default_mask("m0").unwrap();
+
+            let kernel = ArrayD::from_shape_fn(IxDyn(&[kx, ky]).f(), |idx| {
+                let dx = idx[0] as f32 - (kx / 2) as f32;
+                let dy = idx[1] as f32 - (ky / 2) as f32;
+                (-(dx * dx + dy * dy) / 6.0).exp()
+            });
+            let conv = ImageConvolution::new(&input, RecordValue::default(), None).unwrap();
+            let mut out =
+                TempImage::<f32>::new(shape.clone(), coords, TempStoragePolicy::Memory).unwrap();
+            conv.copy_to(
+                &input,
+                ConvolutionKernel::Array(&kernel),
+                ConvolutionOptions {
+                    scale: -1.0,
+                    mask: None,
+                    stretch: false,
+                    destination: None,
+                },
+                &mut out,
+            )
+            .unwrap();
+            let got = out.get().unwrap();
+            let sum: f64 = kernel.iter().map(|&v| f64::from(v)).sum();
+            for p in 0..3 {
+                for j in 0..ny {
+                    for i in 0..nx {
+                        let mut expected = 0.0_f64;
+                        for kj in 0..ky {
+                            let sy = j as isize + (ky / 2) as isize - kj as isize;
+                            if sy < 0 || sy >= ny as isize {
+                                continue;
+                            }
+                            for ki in 0..kx {
+                                let sx = i as isize + (kx / 2) as isize - ki as isize;
+                                if sx < 0 || sx >= nx as isize {
+                                    continue;
+                                }
+                                let (sx, sy) = (sx as usize, sy as usize);
+                                if mask[[sx, sy, p]] {
+                                    expected += f64::from(pixels[[sx, sy, p]])
+                                        * f64::from(kernel[[ki, kj]])
+                                        / sum;
+                                }
+                            }
+                        }
+                        assert!(
+                            (f64::from(got[[i, j, p]]) - expected).abs() < 1e-5,
+                            "({i},{j},{p}) got={} exp={expected}",
+                            got[[i, j, p]]
+                        );
+                    }
+                }
+            }
+        }
     }
 }

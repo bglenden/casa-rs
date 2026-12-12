@@ -751,6 +751,182 @@
         "measurement_set"
       ],
       "include_in_suite": true
+    },
+    {
+      "id": "makemask",
+      "launch": {
+        "executable": "makemask",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "imfit",
+      "launch": {
+        "executable": "imfit",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "imcontsub",
+      "launch": {
+        "executable": "imcontsub",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "imcollapse",
+      "launch": {
+        "executable": "imcollapse",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "imsmooth",
+      "launch": {
+        "executable": "imsmooth",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "imval",
+      "launch": {
+        "executable": "imval",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "imrebin",
+      "launch": {
+        "executable": "imrebin",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "imreframe",
+      "launch": {
+        "executable": "imreframe",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "imhistory",
+      "launch": {
+        "executable": "imhistory",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "specflux",
+      "launch": {
+        "executable": "specflux",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "specfit",
+      "launch": {
+        "executable": "specfit",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "specsmooth",
+      "launch": {
+        "executable": "specsmooth",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "spxfit",
+      "launch": {
+        "executable": "spxfit",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "rmfit",
+      "launch": {
+        "executable": "rmfit",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "imdev",
+      "launch": {
+        "executable": "imdev",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "imbaseline",
+      "launch": {
+        "executable": "imbaseline",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "image"
+      ],
+      "include_in_suite": true
     }
   ]
 }

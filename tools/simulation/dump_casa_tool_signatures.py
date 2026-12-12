@@ -44,6 +44,10 @@ TOOLS = (
     "agentflagger",
     "wvr",
     "singledishms",
+    "regionmanager",
+    "imagemetadata",
+    "imagepol",
+    "linearmosaic",
 )
 
 

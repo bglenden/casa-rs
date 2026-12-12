@@ -9,7 +9,7 @@ use casa_coordinates::CoordinateType;
 use casa_core::{ArrayD, ArrayValue, Complex32, Complex64, RecordValue, ScalarValue, Value};
 use casa_images::{Image, ImageInterface, MutableImageInterface, PagedImage};
 use casa_lattices::TiledShape;
-use ndarray::{Dimension, IxDyn};
+use ndarray::IxDyn;
 
 use crate::analysis::imsubimage::{
     CollapsePixel, ComponentFitPixel, ComponentFitQuantity, DecompositionOptions,
@@ -422,19 +422,74 @@ impl FitComponentsRequest<'_> {
     }
 }
 
+enum FitSource<'a> {
+    Borrowed(&'a AttachedImage),
+    Owned(Option<Box<AttachedImage>>),
+}
+
+impl FitSource<'_> {
+    fn as_ref(&self) -> &AttachedImage {
+        match self {
+            Self::Borrowed(a) => a,
+            Self::Owned(Some(a)) => a,
+            Self::Owned(None) => unreachable!("source released only after reading"),
+        }
+    }
+
+    fn release(&mut self) -> bool {
+        match self {
+            Self::Borrowed(_) => false,
+            Self::Owned(slot) => {
+                drop(slot.take());
+                true
+            }
+        }
+    }
+
+    fn allow_source_overwrite(&self) -> bool {
+        matches!(self, Self::Owned(_))
+    }
+}
+
 /// Fits 2D Gaussian components on selected sky planes (`ia.fitcomponents`).
 pub fn fit_components(
     attached: &AttachedImage,
     request: FitComponentsRequest<'_>,
     is_external_open: ExternalPathCheck<'_>,
 ) -> ImageToolResult<RecordValue> {
-    if !matches!(
-        *attached.lock(),
-        ImageHandle::Float(_) | ImageHandle::Double(_)
-    ) {
-        return Err(ImageToolError::new(
-            "This method only supports real valued images",
-        ));
+    fit_components_impl(FitSource::Borrowed(attached), request, is_external_open)
+}
+
+/// Fits 2D Gaussian components for the `imfit` task, consuming `attached` before publishing
+/// outputs so overwriting `imagename` with `model` or `residual` succeeds cleanly.
+pub fn fit_components_for_task(
+    attached: AttachedImage,
+    request: FitComponentsRequest<'_>,
+    is_external_open: ExternalPathCheck<'_>,
+) -> ImageToolResult<RecordValue> {
+    fit_components_impl(
+        FitSource::Owned(Some(Box::new(attached))),
+        request,
+        is_external_open,
+    )
+}
+
+fn fit_components_impl(
+    mut source_handle: FitSource<'_>,
+    request: FitComponentsRequest<'_>,
+    is_external_open: ExternalPathCheck<'_>,
+) -> ImageToolResult<RecordValue> {
+    let allow_source_overwrite = source_handle.allow_source_overwrite();
+    {
+        let attached = source_handle.as_ref();
+        if !matches!(
+            *attached.lock(),
+            ImageHandle::Float(_) | ImageHandle::Double(_)
+        ) {
+            return Err(ImageToolError::new(
+                "This method only supports real valued images",
+            ));
+        }
     }
     let history_call = request.history_call();
     let paths = [
@@ -454,46 +509,68 @@ pub fn fit_components(
             ensure_artifacts_do_not_overlap(path, peer)?;
         }
     }
-    let fit = with_mask_output_paths(paths.iter().copied(), || {
-        publish_image_set(
-            [request.model, request.residual],
-            true,
-            is_external_open,
-            |staged| {
-                read_locked(attached, |source| {
-                    for target in &paths {
-                        for input in source.path().into_iter().chain(
+    let stages = NamedImageStages::new([request.model, request.residual], true)?;
+    let staged_paths = stages.paths();
+    let mask_paths = [request.model, request.residual]
+        .into_iter()
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+        .chain(paths.iter().copied())
+        .collect::<Vec<_>>();
+    let fit = {
+        let attached = source_handle.as_ref();
+        with_mask_output_paths(mask_paths, || {
+            read_locked(attached, |source| {
+                for target in &paths {
+                    let source_inputs = (!allow_source_overwrite)
+                        .then_some(source.path())
+                        .flatten()
+                        .into_iter()
+                        .chain(
                             attached
                                 .operand_paths()
                                 .iter()
                                 .map(std::path::PathBuf::as_path),
-                        ) {
-                            ensure_artifacts_do_not_overlap(target, input)?;
-                        }
+                        );
+                    for input in source_inputs {
+                        ensure_artifacts_do_not_overlap(target, input)?;
                     }
-                    match source {
-                        ImageHandle::Float(storage) => storage.with_float_view(|img| {
-                            fit_components_typed(
-                                attached,
-                                source,
-                                img,
-                                &request,
-                                &history_call,
-                                &paths,
-                                staged,
-                            )
-                        }),
-                        ImageHandle::Double(storage) => with_storage!(storage, img => {
-                            fit_components_typed(attached, source, img.as_ref(), &request, &history_call, &paths, staged)
-                        }),
-                        _ => Err(ImageToolError::new(
-                            "This method only supports real valued images",
-                        )),
-                    }
-                })
-            },
-        )
-    })?;
+                }
+                let staged = [staged_paths[0], staged_paths[1]];
+                match source {
+                    ImageHandle::Float(storage) => storage.with_float_view(|img| {
+                        fit_components_typed(
+                            attached,
+                            source,
+                            img,
+                            &request,
+                            &history_call,
+                            &paths,
+                            staged,
+                        )
+                    }),
+                    ImageHandle::Double(storage) => with_storage!(storage, img => {
+                        fit_components_typed(attached, source, img.as_ref(), &request, &history_call, &paths, staged)
+                    }),
+                    _ => Err(ImageToolError::new(
+                        "This method only supports real valued images",
+                    )),
+                }
+            })
+        })
+    }?;
+    source_handle.release();
+    stages.publish(true, is_external_open)?;
+    write_fit_sidecars(&fit, &request, &history_call, is_external_open)?;
+    Ok(fit.record)
+}
+
+fn write_fit_sidecars(
+    fit: &ImageComponentFit,
+    request: &FitComponentsRequest<'_>,
+    history_call: &str,
+    is_external_open: ExternalPathCheck<'_>,
+) -> ImageToolResult<()> {
     if !fit.components.is_empty() {
         if !request.complist.is_empty()
             && (request.overwrite || !Path::new(request.complist).exists())
@@ -523,15 +600,39 @@ pub fn fit_components(
         }
     }
     if !request.logfile.is_empty() {
+        let banner = fit_performed_banner();
         let text = format!(
-            "{}\n{} fitted components\n{}",
-            history_call,
+            "{banner}\n{history_call}\n{} fitted components\n{}",
             fit.components.len(),
             fit.log_text()
         );
         StagedTextOutput::new(Path::new(request.logfile), &text, request.append)?.install()?;
     }
-    Ok(fit.record)
+    Ok(())
+}
+
+fn fit_performed_banner() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + i64::from(month <= 2);
+    format!(
+        "****** Fit performed at {year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} ******"
+    )
 }
 
 fn fit_components_typed<T: ComponentFitPixel>(
@@ -704,16 +805,20 @@ pub fn fit_profile(
     };
     validate_profile_log(request.logfile)?;
     let history_call = request.history_call();
-    let (stages, fit) = read_locked(attached, |source| match source {
+    let (stages, source_name, fit) = read_locked(attached, |source| match source {
         ImageHandle::Float(storage) => storage.with_float_view(|image| {
-            compute_profile_fit(
+            let name = source
+                .path()
+                .map_or_else(String::new, |p| p.display().to_string());
+            let (stages, fit) = compute_profile_fit(
                 attached,
                 source,
                 image,
                 &request,
                 sigma_img.as_ref(),
                 &history_call,
-            )
+            )?;
+            Ok((stages, name, fit))
         }),
         _ => Err(ImageToolError::new(PROFILE_FIT_TYPE_ERROR)),
     })?;
@@ -729,11 +834,19 @@ pub fn fit_profile(
         ));
     }
     let details = (request.log_details || !request.logfile.is_empty())
-        .then(|| profile_log_text(&history_call, &fit));
+        .then(|| profile_log_text(&source_name, &request, &history_call, &fit));
     let staged_log = if let Some(details) = &details
         && !request.logfile.is_empty()
     {
-        let text = format!("{}\n\n{details}", fit.summary.join("\n"));
+        let text = if !request.estimates.spectral_kind.is_empty() {
+            format!(
+                "{}\n\n{}\n\n{details}",
+                fit.summary.join("\n"),
+                fit_performed_banner()
+            )
+        } else {
+            format!("{}\n\n{details}", fit.summary.join("\n"))
+        };
         Some(StagedTextOutput::new(
             Path::new(request.logfile),
             &text,
@@ -819,10 +932,7 @@ fn compute_profile_fit(
         .destinations()
         .map(|name| request.outputs.spectra.contains(&name) || request.outputs.sigma == name)
         .collect();
-    let stages = NamedImageStages::with_replacements(
-        fit.destinations()
-            .map(|name| (name, name == request.outputs.sigma)),
-    )?;
+    let stages = NamedImageStages::with_replacements(fit.destinations().map(|name| (name, true)))?;
     let paths = stages.paths();
     let fit = fit.fit(&paths)?;
     {
@@ -854,8 +964,37 @@ fn compute_profile_fit(
     Ok((stages, fit))
 }
 
-fn profile_log_text(history_call: &str, fit: &ImageProfileFitResult) -> String {
-    let mut text = format!("Input parameters ---\n{history_call}\n");
+fn profile_log_text(
+    imagename: &str,
+    request: &FitProfileRequest<'_>,
+    history_call: &str,
+    fit: &ImageProfileFitResult,
+) -> String {
+    let spectral_mode = !request.estimates.spectral_kind.is_empty();
+    let mut text = if spectral_mode {
+        let [pixel_box, chans, stokes] = request.selection;
+        let region = if request.region_history == "''" {
+            ""
+        } else {
+            request.region_history
+        };
+        let stokes_display = if stokes.is_empty() {
+            fit.stokes.as_deref().unwrap_or("")
+        } else {
+            stokes
+        };
+        let mode_line = if fit.multifit {
+            "Multiple profiles fit, one per pixel over selected region"
+        } else {
+            "Single profile fit of average over selected region"
+        };
+        format!(
+            "Input parameters ---\n       --- imagename:           {imagename}\n       --- region:              {region}\n       --- box:                 {pixel_box}\n       --- channels:            {chans}\n       --- stokes:              {stokes_display}\n       --- mask:                {}\n       --- {mode_line}\n",
+            request.mask
+        )
+    } else {
+        format!("Input parameters ---\n{history_call}\n")
+    };
     let record = &fit.record;
     let Some(Value::Array(ArrayValue::Bool(valid))) = record.get("valid") else {
         return text;
@@ -870,22 +1009,107 @@ fn profile_log_text(history_call: &str, fit: &ImageProfileFitResult) -> String {
     } else {
         format!("{x_unit}.{y_unit}")
     };
-    for (pixel, &ok) in valid.indexed_iter() {
-        let position = pixel.slice();
-        let Some(report) = fit.profile_reports.get(position) else {
+    let directions = match record.get("direction") {
+        Some(Value::Array(ArrayValue::String(direction))) => Some(direction),
+        _ => None,
+    };
+    let attempted_flags = match record.get("attempted") {
+        Some(Value::Array(ArrayValue::Bool(flags))) => Some(flags),
+        _ => None,
+    };
+    let converged_flags = match record.get("converged") {
+        Some(Value::Array(ArrayValue::Bool(flags))) => Some(flags),
+        _ => None,
+    };
+    for (pos_vec, report) in &fit.profile_reports {
+        let position = pos_vec.as_slice();
+        let ok = valid[IxDyn(position)];
+        if spectral_mode {
+            let _ = writeln!(text, "Fit   :");
+            if let Some(dir) = directions.map(|d| d[IxDyn(position)].as_str())
+                && !dir.is_empty()
+            {
+                let parts: Vec<&str> = dir.split_whitespace().collect();
+                if parts.len() == 3 {
+                    let (lon_lbl, lat_lbl) = if parts[0].starts_with("GALACTIC") {
+                        ("Longitude", "Latitude")
+                    } else {
+                        ("RA", "Dec")
+                    };
+                    let _ = writeln!(text, "    {lon_lbl:<13}: {:>14}", parts[1]);
+                    let _ = writeln!(text, "    {lat_lbl:<13}: {:>14}", parts[2]);
+                } else {
+                    let _ = writeln!(text, "    Direction    : {dir}");
+                }
+            }
+            if let Some(stokes) = &fit.stokes {
+                let _ = writeln!(text, "    Stokes       : {stokes}");
+            }
+            let coordinates = report
+                .position
+                .iter()
+                .map(|coordinate| coordinate.map_or_else(|| " *".into(), |c| c.to_string()))
+                .collect::<Vec<_>>();
+            let _ = writeln!(text, "    Pixel        : [{}]", coordinates.join(", "));
+            for (flags, label) in [
+                (attempted_flags, "Attempted"),
+                (converged_flags, "Converged"),
+            ] {
+                if let Some(flags) = flags {
+                    let status = if flags[IxDyn(position)] { "YES" } else { "NO" };
+                    let _ = writeln!(text, "    {label:<13}: {status}");
+                }
+            }
+            if let Some(iterations) = report.iterations {
+                let _ = writeln!(text, "    Iterations   : {iterations}");
+            }
+            let _ = writeln!(text, "    Valid        : {}", if ok { "YES" } else { "NO" });
+            if ok && let Some(spec) = &report.spectral {
+                let kind_name = if spec.is_power_log {
+                    "POWER LOGARITHMIC POLYNOMIAL"
+                } else {
+                    "LOGARITHMIC TRANSFORMED POLYNOMIAL"
+                };
+                let _ = writeln!(text, "    Type         : {kind_name}");
+                let _ = writeln!(
+                    text,
+                    "    Function     : {}",
+                    spectral_function_expr(spec.is_power_log, spec.values.len())
+                );
+                let _ = writeln!(
+                    text,
+                    "    D            : {}{x_unit}",
+                    format_cpp_sci(spec.divisor)
+                );
+                for (k, ((&val, &err), &fixed)) in spec
+                    .values
+                    .iter()
+                    .zip(&spec.errors)
+                    .zip(&spec.fixed)
+                    .enumerate()
+                {
+                    let label = format!("c{k}");
+                    let fx = if fixed { "(fixed)" } else { "" };
+                    let _ = writeln!(text, "    {label:<13}: {} {fx}", format_val_err(val, err));
+                }
+            }
             continue;
-        };
+        }
+
         let coordinates = report
             .position
             .iter()
             .map(|coordinate| coordinate.map_or_else(|| "*".into(), |c| c.to_string()))
             .collect::<Vec<_>>();
         let _ = writeln!(text, "Fit\n    Pixel        : [{}]", coordinates.join(", "));
-        if let Some(Value::Array(ArrayValue::String(direction))) = record.get("direction") {
+        if let Some(direction) = directions {
             let _ = writeln!(text, "    Direction    : {}", direction[IxDyn(position)]);
         }
-        for (key, label) in [("attempted", "Attempted"), ("converged", "Converged")] {
-            if let Some(Value::Array(ArrayValue::Bool(flags))) = record.get(key) {
+        for (flags, label) in [
+            (attempted_flags, "Attempted"),
+            (converged_flags, "Converged"),
+        ] {
+            if let Some(flags) = flags {
                 let status = if flags[IxDyn(position)] { "YES" } else { "NO" };
                 let _ = writeln!(text, "    {label:12} : {status}");
             }
@@ -934,6 +1158,51 @@ fn profile_log_text(history_call: &str, fit: &ImageProfileFitResult) -> String {
         }
     }
     text
+}
+
+fn spectral_function_expr(is_power_log: bool, n: usize) -> String {
+    let mut terms = Vec::new();
+    let start = usize::from(is_power_log);
+    for k in start..n {
+        let power = k - start;
+        if power == 0 {
+            terms.push(format!("c{k}"));
+        } else if power == 1 {
+            terms.push(format!("c{k}*ln(x/D)"));
+        } else {
+            terms.push(format!("c{k}*(ln(x/D))**{power}"));
+        }
+    }
+    let body = terms.join(" + ");
+    if is_power_log {
+        format!("c0*(x/D)**({body})")
+    } else {
+        body
+    }
+}
+
+fn format_cpp_sci(value: f64) -> String {
+    let raw = format!("{value:e}");
+    raw.split_once('e')
+        .and_then(|(mantissa, exp)| {
+            let exp: i32 = exp.parse().ok()?;
+            Some(format!("{mantissa}e{exp:+03}"))
+        })
+        .unwrap_or(raw)
+}
+
+fn format_val_err(val: f64, err: f64) -> String {
+    let dec = if err == 0.0 || !err.is_finite() {
+        if val == 0.0 {
+            3
+        } else {
+            (2 - val.abs().log10().floor() as i32).max(0) as usize
+        }
+    } else {
+        (1 - err.abs().log10().floor() as i32).clamp(0, 10) as usize
+    };
+    let e_val = if err.is_finite() { err } else { 0.0 };
+    format!("{val:.dec$} +/- {e_val:.dec$}")
 }
 
 fn write_profile_line(

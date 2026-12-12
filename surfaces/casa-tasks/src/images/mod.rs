@@ -6,16 +6,33 @@ mod casa_return;
 pub mod exportfits;
 pub mod feather;
 pub mod front_end;
+pub mod imbaseline;
+pub mod imcollapse;
+pub mod imcontsub;
+pub mod imdev;
 pub mod imexplore;
+pub mod imfit;
+pub mod imhistory;
 pub mod immath;
 pub mod immoments;
 pub mod impbcor;
 pub mod importfits;
 pub mod impv;
+pub mod imrebin;
+pub mod imreframe;
 pub mod imregrid;
+pub mod imsmooth;
 pub mod imsubimage;
 pub mod imtrans;
+pub mod imval;
+pub mod makemask;
+pub mod rmfit;
+pub mod specfit;
+pub mod specflux;
+pub mod specsmooth;
+pub mod spxfit;
 pub mod task_contract;
+mod task_parse;
 
 pub use casa_return::{
     ImheadGetError, imhead_get_value, imhead_list_record, imhead_summary_record,

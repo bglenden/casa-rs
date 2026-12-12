@@ -32,8 +32,9 @@ use casa_coordinates::{
     Coordinate, CoordinateModel, CoordinateSystem, CoordinateType, DirectionCoordinate,
 };
 use casa_core::ArrayD;
-use casa_fft::Fft2;
+use casa_fft::RealFft2;
 use num_complex::Complex64;
+use rayon::prelude::*;
 
 use casa_images::{GaussianBeam, ImageError, ImageInterface};
 
@@ -307,6 +308,40 @@ fn fast_length(n: usize) -> usize {
         .expect("a length with small prime factors exists")
 }
 
+fn fast_length_even(n: usize) -> usize {
+    (n.max(2)..)
+        .find(|&m| m.is_multiple_of(2) && fast_length(m / 2) == m / 2)
+        .expect("an even length with small prime factors exists")
+}
+
+#[derive(Default)]
+struct PlaneScratch2d {
+    fft: Option<([usize; 2], RealFft2<f64>)>,
+    buf: Vec<Complex64>,
+    input: Vec<f64>,
+    output: Vec<f64>,
+}
+
+impl PlaneScratch2d {
+    fn acquire(
+        &mut self,
+        padded: [usize; 2],
+        storage_len: usize,
+    ) -> Result<(&mut RealFft2<f64>, &mut [Complex64]), ImageError> {
+        if self.fft.as_ref().is_none_or(|(shape, _)| *shape != padded) {
+            let fft = RealFft2::<f64>::with_threads([padded[1], padded[0]], 1)
+                .map_err(|error| ImageError::InvalidMetadata(format!("convolve2d FFT: {error}")))?
+                .with_estimated_plan();
+            self.fft = Some((padded, fft));
+        }
+        if self.buf.len() < storage_len {
+            self.buf.resize(storage_len, Complex64::default());
+        }
+        let (_, fft) = self.fft.as_mut().expect("fft plan initialized");
+        Ok((fft, &mut self.buf[..storage_len]))
+    }
+}
+
 /// The linear convolution of one plane (first axis fastest) with the
 /// kernel, cut to the plane's shape about the kernel's centre.
 struct PlaneConvolver {
@@ -314,60 +349,109 @@ struct PlaneConvolver {
     padded: [usize; 2],
     kernel_side: usize,
     kernel_transform: Vec<Complex64>,
-    fft: Fft2<f64>,
+    norm: f64,
 }
 
 impl PlaneConvolver {
     fn new(plane: [usize; 2], kernel_side: usize, kernel: &[f64]) -> Result<Self, ImageError> {
         let padded = [
-            fast_length(plane[0] + kernel_side - 1),
+            fast_length_even(plane[0] + kernel_side - 1),
             fast_length(plane[1] + kernel_side - 1),
         ];
         // Row-major [rows = second axis][columns = first axis].
-        let mut fft = Fft2::<f64>::with_threads([padded[1], padded[0]], 1)
+        let mut fft = RealFft2::<f64>::with_threads([padded[1], padded[0]], 1)
             .map_err(|error| ImageError::InvalidMetadata(format!("convolve2d FFT: {error}")))?
             .with_estimated_plan();
-        let mut kernel_transform = vec![Complex64::new(0.0, 0.0); padded[0] * padded[1]];
+        let mut kernel_transform = vec![Complex64::new(0.0, 0.0); fft.storage_len()];
+        let complex_stride = padded[0] / 2 + 1;
         for j in 0..kernel_side {
-            for i in 0..kernel_side {
-                kernel_transform[i + j * padded[0]] =
-                    Complex64::new(kernel[i + j * kernel_side], 0.0);
+            let row = &mut kernel_transform[j * complex_stride..(j + 1) * complex_stride];
+            let src = &kernel[j * kernel_side..(j + 1) * kernel_side];
+            for (pair, chunk) in row.iter_mut().zip(src.as_chunks::<2>().0) {
+                pair.re = chunk[0];
+                pair.im = chunk[1];
+            }
+            if !kernel_side.is_multiple_of(2) {
+                row[kernel_side / 2].re = src[kernel_side - 1];
             }
         }
-        fft.transform(&mut kernel_transform, false)
+        fft.forward(&mut kernel_transform)
             .map_err(|error| ImageError::InvalidMetadata(format!("convolve2d FFT: {error}")))?;
         Ok(Self {
             plane,
             padded,
             kernel_side,
             kernel_transform,
-            fft,
+            norm: 1.0 / (padded[0] * padded[1]) as f64,
         })
     }
 
-    fn convolve(&mut self, values: &[f64]) -> Result<Vec<f64>, ImageError> {
+    fn convolve_into(
+        &self,
+        values: &[f64],
+        out: &mut [f64],
+        scratch: &mut PlaneScratch2d,
+    ) -> Result<(), ImageError> {
         let [nx, ny] = self.plane;
-        let [px, py] = self.padded;
-        let mut grid = vec![Complex64::new(0.0, 0.0); px * py];
+        let [px, _] = self.padded;
+        let (fft, grid) = scratch.acquire(self.padded, self.kernel_transform.len())?;
+        grid.fill(Complex64::new(0.0, 0.0));
+        let complex_stride = px / 2 + 1;
         for j in 0..ny {
-            for i in 0..nx {
-                grid[i + j * px] = Complex64::new(values[i + j * nx], 0.0);
+            let row = &mut grid[j * complex_stride..(j + 1) * complex_stride];
+            let src = &values[j * nx..(j + 1) * nx];
+            for (pair, chunk) in row.iter_mut().zip(src.as_chunks::<2>().0) {
+                pair.re = chunk[0];
+                pair.im = chunk[1];
+            }
+            if !nx.is_multiple_of(2) {
+                row[nx / 2].re = src[nx - 1];
             }
         }
         let fft_error = |error| ImageError::InvalidMetadata(format!("convolve2d FFT: {error}"));
-        self.fft.transform(&mut grid, false).map_err(fft_error)?;
+        fft.forward(grid).map_err(fft_error)?;
         for (value, kernel) in grid.iter_mut().zip(&self.kernel_transform) {
             *value *= kernel;
         }
-        self.fft.transform(&mut grid, true).map_err(fft_error)?;
-        let norm = (px * py) as f64;
+        fft.inverse(grid).map_err(fft_error)?;
+        let norm = self.norm;
         let centre = (self.kernel_side - 1) / 2;
-        let mut out = vec![0.0; nx * ny];
+        let base = centre / 2;
         for j in 0..ny {
-            for i in 0..nx {
-                out[i + j * nx] = grid[(i + centre) + (j + centre) * px].re / norm;
+            let row = &grid[(j + centre) * complex_stride..];
+            let dst = &mut out[j * nx..(j + 1) * nx];
+            if centre.is_multiple_of(2) {
+                for (chunk, &pair) in dst.as_chunks_mut::<2>().0.iter_mut().zip(&row[base..]) {
+                    chunk[0] = pair.re * norm;
+                    chunk[1] = pair.im * norm;
+                }
+                if !nx.is_multiple_of(2) {
+                    dst[nx - 1] = row[base + nx / 2].re * norm;
+                }
+            } else {
+                dst[0] = row[base].im * norm;
+                let rem = nx - 1;
+                for (chunk, &pair) in dst[1..]
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(&row[base + 1..])
+                {
+                    chunk[0] = pair.re * norm;
+                    chunk[1] = pair.im * norm;
+                }
+                if !rem.is_multiple_of(2) {
+                    dst[nx - 1] = row[base + 1 + rem / 2].re * norm;
+                }
             }
         }
+        Ok(())
+    }
+
+    fn convolve(&self, values: &[f64]) -> Result<Vec<f64>, ImageError> {
+        let mut scratch = PlaneScratch2d::default();
+        let mut out = vec![0.0; self.plane[0] * self.plane[1]];
+        self.convolve_into(values, &mut out, &mut scratch)?;
         Ok(out)
     }
 }
@@ -394,39 +478,73 @@ pub fn convolve2d(
     let shape = input.shape().to_vec();
     let plane = axes.map(|axis| shape[axis]);
     let (side, values) = kernel(beam, sky_per_pixel(direction)?)?;
-    let mut convolver = PlaneConvolver::new(plane, side, &values)?;
+    let convolver = PlaneConvolver::new(plane, side, &values)?;
     let mut data = input.get()?;
     let mask = input.default_mask()?;
     let others: Vec<usize> = (0..shape.len()).filter(|a| !axes.contains(a)).collect();
     let planes: usize = others.iter().map(|a| shape[*a]).product();
-    let mut index = vec![0usize; shape.len()];
-    let mut values = vec![0.0f64; plane[0] * plane[1]];
-    for plane_number in 0..planes {
-        let mut rest = plane_number;
-        for a in &others {
-            index[*a] = rest % shape[*a];
-            rest /= shape[*a];
-        }
-        for j in 0..plane[1] {
-            for i in 0..plane[0] {
-                index[axes[0]] = i;
-                index[axes[1]] = j;
-                let good = mask
-                    .as_ref()
-                    .is_none_or(|mask| mask[ndarray::IxDyn(&index)]);
-                values[i + j * plane[0]] = if good {
-                    f64::from(data[ndarray::IxDyn(&index)])
-                } else {
-                    0.0
+    let plane_len = plane[0] * plane[1];
+    let convolved_planes: Vec<Vec<f32>> = (0..planes)
+        .into_par_iter()
+        .map_init(
+            || {
+                let mut s = PlaneScratch2d::default();
+                s.input.resize(plane_len, 0.0);
+                s.output.resize(plane_len, 0.0);
+                s
+            },
+            |scratch, plane_number| -> Result<Vec<f32>, ImageError> {
+                let mut index = vec![0usize; shape.len()];
+                let mut rest = plane_number;
+                for &a in &others {
+                    index[a] = rest % shape[a];
+                    rest /= shape[a];
+                }
+                for j in 0..plane[1] {
+                    index[axes[1]] = j;
+                    for i in 0..plane[0] {
+                        index[axes[0]] = i;
+                        let at = ndarray::IxDyn(&index);
+                        scratch.input[i + j * plane[0]] =
+                            if mask.as_ref().is_none_or(|mask| mask[at.clone()]) {
+                                f64::from(data[at])
+                            } else {
+                                0.0
+                            };
+                    }
+                }
+                let PlaneScratch2d {
+                    fft,
+                    buf,
+                    input: in_buf,
+                    output: out_buf,
+                } = scratch;
+                let mut tmp_scratch = PlaneScratch2d {
+                    fft: fft.take(),
+                    buf: std::mem::take(buf),
+                    input: Vec::new(),
+                    output: Vec::new(),
                 };
-            }
+                convolver.convolve_into(in_buf, out_buf, &mut tmp_scratch)?;
+                *fft = tmp_scratch.fft;
+                *buf = tmp_scratch.buf;
+                Ok(out_buf.iter().map(|&v| v as f32).collect())
+            },
+        )
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut index = vec![0usize; shape.len()];
+    for (plane_number, vals) in convolved_planes.into_iter().enumerate() {
+        let mut rest = plane_number;
+        for &a in &others {
+            index[a] = rest % shape[a];
+            rest /= shape[a];
         }
-        let convolved = convolver.convolve(&values)?;
         for j in 0..plane[1] {
+            index[axes[1]] = j;
             for i in 0..plane[0] {
                 index[axes[0]] = i;
-                index[axes[1]] = j;
-                data[ndarray::IxDyn(&index)] = convolved[i + j * plane[0]] as f32;
+                data[ndarray::IxDyn(&index)] = vals[i + j * plane[0]];
             }
         }
     }
@@ -515,7 +633,7 @@ where
         for weight in &mut weights {
             *weight = f64::from((*weight * scale) as f32);
         }
-        let mut convolver = PlaneConvolver::new(plane, side, &weights)?;
+        let convolver = PlaneConvolver::new(plane, side, &weights)?;
         for j in 0..plane[1] {
             check_cancelled()?;
             index[axes[1]] = j;
