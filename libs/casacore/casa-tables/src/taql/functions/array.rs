@@ -36,6 +36,80 @@ pub(crate) fn inspect(name: &str, shape: Option<&[usize]>) -> Result<ExprValue, 
     })
 }
 
+/// Default TaQL diagonals span the first two axes and retain later axes.
+pub(crate) fn diagonal_shape(shape: &[usize]) -> Result<Vec<usize>, String> {
+    if shape.len() < 2 || shape[0] != shape[1] {
+        return Err("diagonal() requires two leading axes of equal length".into());
+    }
+    Ok(shape[1..].to_vec())
+}
+
+/// Move values and masks together in first-axis-fastest storage order.
+/// Transpose computes the input offset directly, without allocating a
+/// coordinate vector per element.
+pub(super) fn rearrange(name: &str, value: &ExprValue) -> Result<ExprValue, TaqlError> {
+    let (input, flags) = value
+        .array_with_mask()
+        .ok_or_else(|| TaqlError::TypeError {
+            message: format!("{name}() requires Array, got {}", value.type_name()),
+        })?;
+    let mut shape = input.shape.clone();
+    match name {
+        "transpose" => shape.reverse(),
+        "areverse" => (),
+        "diagonal" => {
+            shape = diagonal_shape(&shape).map_err(|message| TaqlError::TypeError { message })?
+        }
+        "flatten" | "arrayflatten" => {
+            // Casacore compresses masked arrays to the unmasked elements.
+            let data: Vec<_> = match flags {
+                None => input.data.clone(),
+                Some(mask) => input
+                    .data
+                    .iter()
+                    .zip(mask)
+                    .filter(|(_, flag)| !**flag)
+                    .map(|(v, _)| v.clone())
+                    .collect(),
+            };
+            return Ok(ExprValue::Array(ArrayValue {
+                shape: vec![data.len()],
+                data,
+            }));
+        }
+        _ => unreachable!("not an array rearrangement"),
+    }
+    let count = element_count(&shape).map_err(TaqlError::Table)?;
+    let mut data = Vec::with_capacity(count);
+    let mut mask = flags.map(|_| Vec::with_capacity(count));
+    for i in 0..count {
+        let source = match name {
+            "transpose" => {
+                let mut offset = 0;
+                let mut remaining = i;
+                for &axis in &shape {
+                    offset = offset * axis + remaining % axis;
+                    remaining /= axis;
+                }
+                offset
+            }
+            "diagonal" => {
+                let n = shape[0];
+                (i / n) * n * n + (i % n) * (n + 1)
+            }
+            _ => count - i - 1,
+        };
+        data.push(input.data[source].clone());
+        if let (Some(output), Some(flags)) = (&mut mask, flags) {
+            output.push(flags[source]);
+        }
+    }
+    Ok(ExprValue::from_array_with_mask(
+        ArrayValue { shape, data },
+        mask,
+    ))
+}
+
 pub(super) fn construct(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
     if args.len() < 2 {
         return Err(TaqlError::ArgumentCount {

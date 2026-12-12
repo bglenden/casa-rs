@@ -903,10 +903,15 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         ("sliced", "-DATA[:,::3]"),
         ("variable_slice", "DATA[:,1:WIDTH * 2:rownr() + 1]"),
         ("cycle", "cycle + DATA"),
+        (
+            "by_mask",
+            "array(1.0, 2, nelements(flatten(marray(DATA, DATA > 0.0))))",
+        ),
+        ("rectangular", "array(1.0, 2, nelements(diagonal(DATA)))"),
         ("scaled", "DATA * 2.0 + DATA"),
         (
             "masked_values",
-            "replacemasked(marray(DATA, DATA > 0.0), 0.0)",
+            "arraydata(replacemasked(marray(DATA, DATA > 0.0), 0.0))",
         ),
         (
             "rank_size",
@@ -948,7 +953,7 @@ fn computed_array_shapes_need_no_numerical_tiles() {
     }
     assert!(removed > 0);
     let reopened = Table::open(TableOptions::new(&path)).unwrap();
-    for name in ["cycle", "loop_width"] {
+    for name in ["cycle", "loop_width", "by_mask", "rectangular"] {
         assert!(
             reopened
                 .column_accessor(name)

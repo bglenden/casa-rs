@@ -923,70 +923,9 @@ pub(super) fn call_builtin(
         // Wave 5c: Array manipulation
         // ══════════════════════════════════════════════════════════════
         "array" => array::construct(name, args),
-        "transpose" => {
-            // Reverse axis order of an array
+        "transpose" | "areverse" | "diagonal" | "flatten" | "arrayflatten" => {
             check_arity(name, args, 1)?;
-            let arr = require_array(name, &args[0])?;
-            if arr.shape.len() <= 1 {
-                return Ok(args[0].clone());
-            }
-            // For 2D: transpose[i][j] = arr[j][i]
-            // General: reverse shape and permute data accordingly
-            let mut new_shape = arr.shape.clone();
-            new_shape.reverse();
-            let ndim = arr.shape.len();
-            let mut new_data = vec![ExprValue::Null; arr.data.len()];
-            for (flat_idx, val) in arr.data.iter().enumerate() {
-                let multi = flat_to_multi(flat_idx, &arr.shape);
-                let mut transposed = multi;
-                transposed.reverse();
-                let new_flat = multi_to_flat(&transposed, &new_shape);
-                new_data[new_flat] = val.clone();
-            }
-            let _ = ndim; // used only conceptually
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape: new_shape,
-                data: new_data,
-            }))
-        }
-        "areverse" => {
-            // Reverse elements along each axis
-            check_arity(name, args, 1)?;
-            let arr = require_array(name, &args[0])?;
-            let mut new_data = arr.data.clone();
-            new_data.reverse();
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape: arr.shape.clone(),
-                data: new_data,
-            }))
-        }
-        "diagonal" => {
-            // Extract diagonal of a 2D array
-            check_arity(name, args, 1)?;
-            let arr = require_array(name, &args[0])?;
-            if arr.shape.len() != 2 {
-                return Err(TaqlError::TypeError {
-                    message: "diagonal() requires a 2D array".to_string(),
-                });
-            }
-            let rows = arr.shape[0];
-            let cols = arr.shape[1];
-            let n = rows.min(cols);
-            // Column-major: element (i,i) is at flat index i + rows * i = i * (rows + 1).
-            let data: Vec<ExprValue> = (0..n).map(|i| arr.data[i * (rows + 1)].clone()).collect();
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape: vec![n],
-                data,
-            }))
-        }
-        "flatten" | "arrayflatten" => {
-            // Flatten to 1D
-            check_arity(name, args, 1)?;
-            let arr = require_array(name, &args[0])?;
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape: vec![arr.data.len()],
-                data: arr.data.clone(),
-            }))
+            array::rearrange(lower, &args[0])
         }
         "nullarray" => array::null_array(name, args),
         "resize" => array::resize(name, args),

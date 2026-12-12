@@ -47,6 +47,24 @@ struct ShapeReader<'a> {
     cache: std::collections::HashMap<String, Option<Shapes>>,
 }
 
+// Table cells do not carry masks. A mask introduced inside a TaQL
+// expression can change the length of flatten() until explicitly removed.
+fn may_have_mask(expr: &Expr) -> bool {
+    match expr {
+        Expr::FunctionCall { name, args } => match name.to_ascii_lowercase().as_str() {
+            "marray" | "negatemask" => true,
+            "arraydata" | "getarrdata" | "arraymask" | "getarrmask" | "shape" | "flatten"
+            | "arrayflatten" => false,
+            _ => args.iter().any(may_have_mask),
+        },
+        Expr::Unary { operand, .. } | Expr::ArrayIndex { array: operand, .. } => {
+            may_have_mask(operand)
+        }
+        Expr::Binary { left, right, .. } => may_have_mask(left) || may_have_mask(right),
+        _ => false,
+    }
+}
+
 impl ShapeReader<'_> {
     fn column(&mut self, desc: &ColumnDescContents) -> Result<Shapes, StorageError> {
         if let Some(entry) = self.cache.get(&desc.col_name) {
@@ -231,6 +249,11 @@ impl ShapeReader<'_> {
                 let Array(mut shapes) = self.infer(&args[0], style)? else {
                     return Err(unavailable());
                 };
+                if matches!(function.as_str(), "flatten" | "arrayflatten")
+                    && may_have_mask(&args[0])
+                {
+                    return Err(unavailable());
+                }
                 for dims in shapes.iter_mut().flatten() {
                     match function.as_str() {
                         "transpose" => dims.reverse(),
@@ -238,8 +261,10 @@ impl ShapeReader<'_> {
                         "flatten" | "arrayflatten" => {
                             *dims = vec![element_count(dims).map_err(StorageError::FormatMismatch)?]
                         }
-                        "diagonal" if dims.len() == 2 => *dims = vec![dims[0].min(dims[1])],
-                        "diagonal" => return Err(unavailable()),
+                        "diagonal" => {
+                            *dims = crate::taql::functions::array::diagonal_shape(dims)
+                                .map_err(StorageError::FormatMismatch)?
+                        }
                         _ => (),
                     }
                 }

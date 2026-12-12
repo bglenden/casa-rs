@@ -204,3 +204,59 @@ fn masked_array_inspection_counts_all_axes_and_elements() {
         }
     }
 }
+
+#[test]
+fn move_array_values_and_masks_together() {
+    let data = make_2d_array_f(2, 3, vec![1., 2., 3., 4., 5., 6.]);
+    let masked = ExprValue::from_array_with_mask(
+        data.array_with_mask().unwrap().0.clone(),
+        Some(vec![true, true, false, false, false, true]),
+    );
+    for (name, expected, flags) in [
+        (
+            "transpose",
+            vec![1., 3., 5., 2., 4., 6.],
+            vec![true, false, false, true, false, true],
+        ),
+        (
+            "areverse",
+            vec![6., 5., 4., 3., 2., 1.],
+            vec![true, false, false, false, true, true],
+        ),
+    ] {
+        let result = call(name, vec![masked.clone()]);
+        let (values, mask) = result.array_with_mask().unwrap();
+        assert_eq!(
+            values.data,
+            expected
+                .into_iter()
+                .map(ExprValue::Float)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(mask, Some(flags.as_slice()));
+    }
+    for name in ["flatten", "arrayflatten"] {
+        assert_eq!(
+            call(name, vec![masked.clone()]),
+            make_array(vec![3., 4., 5.])
+        );
+    }
+    assert!(call_err("diagonal", &[masked]).is_err());
+}
+
+#[test]
+fn diagonal_preserves_planes_and_their_masks() {
+    let array = ArrayValue {
+        shape: vec![2, 2, 2],
+        data: (1..=8).map(ExprValue::Int).collect(),
+    };
+    let masked = ExprValue::from_array_with_mask(
+        array,
+        Some(vec![true, false, false, false, false, true, true, true]),
+    );
+    let result = call("diagonal", vec![masked]);
+    let (array, mask) = result.array_with_mask().unwrap();
+    assert_eq!(array.shape, [2, 2]);
+    assert_eq!(array.data, [1, 4, 5, 8].map(ExprValue::Int));
+    assert_eq!(mask.unwrap(), [true, false, false, true]);
+}
