@@ -212,6 +212,18 @@ impl Comparison {
     }
 }
 
+// Scalar-only bounds can share a single batched record read. An array
+// inspection nested in arithmetic needs the selected operand shapes first.
+fn inspects_array(expr: &Expr) -> bool {
+    match expr {
+        Expr::ArrayIndex { .. } => true,
+        Expr::FunctionCall { args, .. } => !args.is_empty(),
+        Expr::Unary { operand, .. } => inspects_array(operand),
+        Expr::Binary { left, right, .. } => inspects_array(left) || inspects_array(right),
+        _ => false,
+    }
+}
+
 impl ShapeReader<'_, '_> {
     fn column(&mut self, desc: &ColumnDescContents) -> Result<Shapes, StorageError> {
         if let Some(entry) = self.cache.get(&desc.col_name) {
@@ -445,9 +457,7 @@ impl ShapeReader<'_, '_> {
         let mut scalar = Vec::new();
         let mut computed = Vec::new();
         for bound in bounds {
-            if matches!(bound, Expr::ArrayIndex { .. })
-                || matches!(bound, Expr::FunctionCall { args, .. } if !args.is_empty())
-            {
+            if inspects_array(bound) {
                 computed.push((bound, self.axis_values(bound, style)?));
             } else {
                 scalar.push(bound);
@@ -758,6 +768,33 @@ impl ShapeReader<'_, '_> {
     }
 
     fn axis_values(&mut self, axis: &Expr, style: IndexStyle) -> Result<Vec<i64>, StorageError> {
+        use crate::taql::eval::{eval_binary, eval_unary};
+        let integer = |result| match result {
+            Ok(ExprValue::Int(n)) => Ok(n),
+            _ => Err(unavailable()),
+        };
+        match axis {
+            Expr::Binary { left, op, right } if inspects_array(axis) => {
+                let mut values = self.axis_values(left, style)?;
+                let rhs = self.axis_values(right, style)?;
+                for (value, other) in values.iter_mut().zip(rhs) {
+                    *value = integer(eval_binary(
+                        *op,
+                        ExprValue::Int(*value),
+                        ExprValue::Int(other),
+                    ))?;
+                }
+                return Ok(values);
+            }
+            Expr::Unary { op, operand } if inspects_array(operand) => {
+                let mut values = self.axis_values(operand, style)?;
+                for value in &mut values {
+                    *value = integer(eval_unary(*op, ExprValue::Int(*value)))?;
+                }
+                return Ok(values);
+            }
+            _ => {}
+        }
         if let Expr::ArrayIndex { array, indices } = axis
             && let Expr::FunctionCall { name, args } = array.as_ref()
             && name.eq_ignore_ascii_case("shape")
@@ -768,8 +805,7 @@ impl ShapeReader<'_, '_> {
             let ResultShape::Array(shapes) = self.infer(&args[0], style)? else {
                 return Err(unavailable());
             };
-            let positions =
-                integer_rows(index, style, self.path, &self.metadata.table_dat, self.rows)?;
+            let positions = self.axis_values(index, style)?;
             return shapes
                 .into_iter()
                 .zip(positions)

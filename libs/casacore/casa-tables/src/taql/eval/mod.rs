@@ -837,7 +837,7 @@ fn eval_column_ref(col_ref: &ColumnRef, ctx: &EvalContext<'_>) -> Result<ExprVal
     }
 }
 
-pub(super) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlError> {
+pub(crate) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlError> {
     if let Some((array, mask)) = val.array_with_mask() {
         let data = array
             .data
@@ -857,7 +857,7 @@ pub(super) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlE
     }
     match op {
         UnaryOp::Negate => match val {
-            ExprValue::Int(n) => Ok(ExprValue::Int(-n)),
+            ExprValue::Int(n) => Ok(ExprValue::Int(n.wrapping_neg())),
             ExprValue::Float(v) => Ok(ExprValue::Float(-v)),
             ExprValue::Quantity(q) => Ok(ExprValue::Quantity(Quantity::with_unit(
                 -q.value(),
@@ -882,7 +882,7 @@ pub(super) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlE
     }
 }
 
-pub(super) fn eval_binary(
+pub(crate) fn eval_binary(
     op: BinaryOp,
     lhs: ExprValue,
     rhs: ExprValue,

@@ -235,3 +235,59 @@ fn integer_mask_counts_keep_adjacent_values_above_f64_precision() {
     );
     assert_eq!(mixed.array_cell(0).unwrap().shape(), [1, 1]);
 }
+
+#[test]
+fn arithmetic_on_array_inspections_uses_only_selected_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inspections");
+    let mut source = arrays();
+    for width in [7, 4, 0] {
+        source
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "DATA",
+                Value::Array(ArrayValue::Float32(ArrayD::zeros(IxDyn(&[2, width])))),
+            )]))
+            .unwrap();
+    }
+    for (name, expr) in [
+        (
+            "combined",
+            "array(1.,2,nelements(DATA)+shape(DATA)[ndim(DATA)])",
+        ),
+        ("strided", "DATA[:,::ndim(DATA)+1]"),
+        ("signed", "array(1.,2,-(-shape(DATA)[2]))"),
+    ] {
+        source
+            .add_column(
+                ColumnSchema::array_variable(name, PrimitiveType::Float32, Some(2)),
+                None,
+            )
+            .unwrap();
+        source.bind_taql_column(name, expr).unwrap();
+    }
+    source
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::TiledShapeStMan))
+        .unwrap();
+    let mut removed = false;
+    for entry in std::fs::read_dir(&path).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().contains("_TSM") {
+            std::fs::remove_file(entry.path()).unwrap();
+            removed = true;
+        }
+    }
+    assert!(removed);
+    let table = Table::open(TableOptions::new(path)).unwrap();
+    for (name, widths) in [
+        ("combined", [12, 0, 21, 12]),
+        ("strided", [2, 0, 3, 2]),
+        ("signed", [4, 0, 7, 4]),
+    ] {
+        let shapes = table
+            .column_accessor(name)
+            .unwrap()
+            .array_shapes_uncached(&[1, 2, 0, 1])
+            .unwrap();
+        assert_eq!(shapes, widths.map(|width| Some(vec![2, width])), "{name}");
+    }
+}
