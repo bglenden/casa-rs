@@ -83,16 +83,20 @@ pub(crate) fn solve(
 ) -> Result<Option<GainSolveReport>, GainSolveError> {
     let is_msv4 = is_msv4_store(path);
     // Keep MSv2 scan solves on their existing iterator and grouping rules.
-    if !is_msv4 && request.solve_interval == crate::solve::GainSolveInterval::Infinite {
+    if !is_msv4 && request.solve_interval == GainSolveInterval::Infinite {
         return Ok(None);
     }
     let opening = crate::timing::Phase::start("gain_observation_open");
     let result = with_calibration_observation(path, admit_msv2, |input| {
         drop(opening);
         control.check()?;
-        let Some(selection) =
-            GainObservationSelection::resolve_for_store(&input, &request.selection, is_msv4)?
-        else {
+        let selection = if is_msv4 {
+            GainObservationSelection::resolve_windows(&input, &request.selection, true)?
+        } else if let Some(selection) =
+            GainObservationSelection::resolve_for_store(&input, &request.selection, false)?
+        {
+            selection
+        } else {
             return Ok(None);
         };
         let budget = input
@@ -112,7 +116,7 @@ pub(crate) fn solve(
         }
         let gather = crate::timing::Phase::start("gain_observation_gather");
         let legacy_receptors = legacy_gain_receptors(request, mode)?;
-        let solved = match read_solutions(
+        let mut solved = match read_solutions(
             &input,
             request,
             budget,
@@ -125,6 +129,7 @@ pub(crate) fn solve(
             }
             result => result?,
         };
+        solved.channel_selections = selection.channels;
         drop(gather);
         super::writer::write_gain_caltable_named_with_control(
             input.subtables,
@@ -425,7 +430,11 @@ fn read_partition<Error: From<GainSolveError>>(
     let budget = selection
         .batch_budget(persisted, budget)
         .map_err(GainSolveError::from)?;
-    let request = partition_access(input, id, budget, selection.fields.clone());
+    let mut request = partition_access(input, id, budget, selection.fields.clone());
+    if let Some(channels) = selection.channels.get(&(persisted.window as i32)) {
+        let range = &channels.segments[0];
+        request.channels = range.start as usize..range.end as usize + 1;
+    }
     #[cfg(feature = "solve-test-hooks")]
     let request = if crate::solve_test_hooks::small_batches() {
         let mut request = request;
@@ -451,7 +460,8 @@ fn read_partition<Error: From<GainSolveError>>(
         .bind_read(&request)
         .map_err(GainSolveError::from)?;
     let mut buffers = BatchBuffers::default();
-    let channels: Vec<_> = request.channels.clone().collect();
+    // The observation reader packs a selected range from channel zero.
+    let channels: Vec<_> = (0..request.channels.len()).collect();
     let codes: Vec<_> = partition
         .correlations
         .iter()
@@ -767,6 +777,7 @@ pub(crate) mod tests {
                 fields: FieldSelection::Only(vec![FieldId(1)]),
                 scans: Some(vec![ScanId(0)]),
                 ddids: None,
+                channels: BTreeMap::new(),
             };
             assert_eq!(
                 unrepresented_layout(&catalogue, &overlaps, 0, &unobserved).unwrap(),

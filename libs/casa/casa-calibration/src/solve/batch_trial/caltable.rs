@@ -1349,13 +1349,16 @@ fn scan_solutions_agree_across_stores() {
     use crate::solve::GainSolveInterval;
     let root = tempfile::tempdir().unwrap();
     let inputs = ["ms_trial.ms", "ms_trial.ps.zarr"].map(|name| fixture(root.path(), name));
-    for kind in ["G", "B"] {
+    for kind in ["G", "B", "Gchan"] {
         let tables = [0, 1].map(|i| {
             let name = format!("scan{i}.{kind}");
             let output = root.path().join(&name);
-            let request = if kind == "G" {
+            let request = if kind != "B" {
                 let mut gain = gain_request(output.clone());
                 gain.solve_interval = GainSolveInterval::Infinite;
+                if kind == "Gchan" {
+                    gain.selection.spw = Some("0:1~4".into());
+                }
                 CalibrationSolveRequest::Gain(gain)
             } else {
                 let mut band = point_source_request(output.clone());
@@ -1366,6 +1369,23 @@ fn scan_solutions_agree_across_stores() {
             solve_calibration(CalibrationDataset::path(&inputs[i]), request).unwrap();
             keep_for_casa(&[(&output, &name)]);
             assert_eq!(CalibrationTableLookup::rows_on_disk(&output).unwrap(), 5);
+            if kind == "Gchan" {
+                // CASA 6.7.6.14 collapses the selected channels, not the full window.
+                let spw = casa_tables::Table::open(casa_tables::TableOptions::new(
+                    output.join("SPECTRAL_WINDOW"),
+                ))
+                .unwrap();
+                for (column, expected) in
+                    [("CHAN_FREQ", 44_320_000_000.), ("CHAN_WIDTH", 512_000_000.)]
+                {
+                    let casa_core::ArrayValue::Float64(values) =
+                        spw.cell_accessor(0, column).unwrap().array().unwrap()
+                    else {
+                        panic!("{column}")
+                    };
+                    assert_eq!(values.as_slice().unwrap(), [expected]);
+                }
+            }
             CalibrationTableLookup::open(&output, ApplyInterpolationMode::Nearest).unwrap()
         });
         for antenna in 0..5 {
@@ -1373,7 +1393,7 @@ fn scan_solutions_agree_across_stores() {
                 .each_ref()
                 .map(|t| t.solution(0, 0, antenna, 4895231350.).unwrap().unwrap());
             assert_eq!(a.flags, b.flags);
-            assert_eq!(a.values.len(), if kind == "G" { 2 } else { 16 });
+            assert_eq!(a.values.len(), if kind != "B" { 2 } else { 16 });
             assert_eq!(a.values.len(), b.values.len());
             for (x, y) in a.values.iter().zip(&b.values) {
                 assert!(
