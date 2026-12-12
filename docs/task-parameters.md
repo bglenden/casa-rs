@@ -100,9 +100,11 @@ parameters, not inferred from a cache's contents. The native cache is **not
 CASA-readable** and cannot also be supplied as `cfcache`.
 
 `native_cf_policy` defaults to `"reuse-only"`: an incomplete or invalid cache
-fails without generation. `"generate-missing"` creates absent cells and retains
-valid completed cells; corruption remains an error. `"regenerate"` explicitly
-replaces all requested cells. Neither source falls back to the other. These parameters are
+fails without generation. `"generate-missing"` fills an empty cache or
+adds absent cells to a matching cache. A different request manifest or
+foreign cells cause an error and leave the cache intact. Use a different
+`native_cf_cache` to keep both selections. Only `"regenerate"` clears and
+replaces the existing cells, and it requires exclusive access. Neither source falls back to the other. These parameters are
 available through the same CLI flags, task JSON, sparse profiles, and generated
 Python wrapper. Profiles store the requested paths/action/bounds, not compiled
 plans, generated cells, cache inventory, or publication state. This exposes the
