@@ -519,7 +519,7 @@ impl MsSelection {
         grammar: RowGrammar,
         rows_per_block: Option<usize>,
     ) -> MsResult<CompiledMsSelection> {
-        self.compile_with_work(ms, grammar, rows_per_block, SelectionWork::default())
+        self.compile_with_work(ms, grammar, rows_per_block, SelectionWork::default(), &[])
     }
 
     fn compile_with_work(
@@ -528,8 +528,9 @@ impl MsSelection {
         grammar: RowGrammar,
         rows_per_block: Option<usize>,
         work: SelectionWork<'_>,
+        polarization_ddids: &[i32],
     ) -> MsResult<CompiledMsSelection> {
-        if !self.selectdata && !self.has_text_selection() {
+        if !self.selectdata && !self.has_text_selection() && polarization_ddids.is_empty() {
             return Ok(CompiledMsSelection::default());
         }
         if !self.selectdata {
@@ -550,6 +551,9 @@ impl MsSelection {
                 let ranges = syntax::parse_numeric_id_ranges(text, label)?;
                 *target = (!ranges.is_empty()).then_some(ranges);
             }
+        }
+        if !polarization_ddids.is_empty() {
+            compiled = compiled.data_description(polarization_ddids);
         }
         parser::selection_from_options(
             ms,
@@ -1138,7 +1142,7 @@ impl MeasurementSet {
         }
         work.check()?;
         let rows_per_block = Some(rows_per_block_for_budget(io)?.min(row_limit));
-        let mut compiled = request.compile_with_work(self, grammar, rows_per_block, work)?;
+        let mut compiled = request.compile_with_work(self, grammar, rows_per_block, work, &[])?;
         let selected_row_indices = compiled.apply_internal(self, rows_per_block, false, work)?;
         let taql_predicate = compiled.to_taql();
         let row_blocks =

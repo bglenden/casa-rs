@@ -637,3 +637,45 @@ fn numeric_row_filters_intersect_intent_and_polarization_ids() {
     assert!(disjoint.apply(&ms).unwrap().is_empty());
     assert!(disjoint.to_taql().contains("FALSE"));
 }
+
+#[test]
+fn tool_polarization_and_explicit_descriptions_both_restrict_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mssel_test_small_multifield_spw.ms.tgz");
+    tar::Archive::new(flate2::read::GzDecoder::new(
+        std::fs::File::open(fixture).unwrap(),
+    ))
+    .unpack(root.path())
+    .unwrap();
+    let ms = MeasurementSet::open(root.path().join("mssel_test_small_multifield_spw.ms")).unwrap();
+    let mut indices = MsSelectionIndices::default();
+    let request = MsSelection {
+        correlation: Some("YY".into()),
+        ..MsSelection::default()
+    };
+    let all = ms
+        .parse_ms_tool_selection(&request, &mut indices)
+        .unwrap()
+        .select_rows(&ms)
+        .unwrap();
+    assert!(!all.is_empty());
+    assert!(indices.poldd.len() > 1);
+    let poldd = indices.poldd.clone();
+    let first = MsSelection::new().data_description(&[poldd[0]]);
+    let expected = apply_for_test(&first, &ms);
+    assert!(!expected.is_empty() && expected.len() < all.len());
+    let selected = ms
+        .parse_ms_tool_selection(&request.clone().data_description(&[poldd[0]]), &mut indices)
+        .unwrap();
+    assert_eq!(selected.select_rows(&ms).unwrap(), expected);
+    let none = ms
+        .parse_ms_tool_selection(&request.data_description(&[i32::MAX]), &mut indices)
+        .unwrap();
+    assert!(none.select_rows(&ms).unwrap().is_empty());
+    let unrestricted = ms
+        .parse_ms_tool_selection(&MsSelection::new(), &mut indices)
+        .unwrap();
+    assert!(!unrestricted.has_row_expression());
+    assert_eq!(indices.poldd, poldd);
+}
