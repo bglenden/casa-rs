@@ -96,7 +96,7 @@ fn vector_overrides(
 ) -> Result<ResolutionPatch, String> {
     let mut first_error = None;
     let mut spelling = None;
-    let patch = cli::parse_cli_values(bundle, args, |binding, text| {
+    let patch = cli::parse_cli_values(bundle, args, |binding, text, extends_list| {
         if binding.name == name {
             // Normalization strips leading ./, which changes CASA's error text.
             let raw = if text.is_empty() {
@@ -105,7 +105,21 @@ fn vector_overrides(
                 cli::parse_cli_value(bundle, binding, text)?
             };
             let value = cli::checked_value(bundle, binding, &raw)?;
-            spelling = Some(raw);
+            spelling = Some(
+                if extends_list && matches!(value, ParameterValue::Array(_)) {
+                    let mut names = match spelling.take() {
+                        Some(ParameterValue::Array(previous)) => previous,
+                        other => other.into_iter().collect(),
+                    };
+                    match raw {
+                        ParameterValue::Array(more) => names.extend(more),
+                        path => names.push(path),
+                    }
+                    ParameterValue::Array(names)
+                } else {
+                    raw
+                },
+            );
             return Ok(Some(value));
         }
         Ok(defer_value_error(
@@ -311,7 +325,7 @@ pub(super) fn run_overrides(
     };
     let mut paths = [None, None];
     let mut first_error = None;
-    let patch = cli::parse_cli_values(bundle, args, |binding, text| {
+    let patch = cli::parse_cli_values(bundle, args, |binding, text, _| {
         let value = cli::validated_cli_value(bundle, binding, text);
         if let Some(index) = names.iter().position(|name| *name == binding.name) {
             paths[index] = Some(text.to_owned());

@@ -52,7 +52,7 @@ pub fn parse_parameter_cli_overrides(
     bundle: &SurfaceContractBundle,
     args: &[OsString],
 ) -> Result<ResolutionPatch, String> {
-    parse_cli_values(bundle, args, |binding, text| {
+    parse_cli_values(bundle, args, |binding, text, _| {
         validated_cli_value(bundle, binding, text).map(Some)
     })
 }
@@ -62,7 +62,11 @@ pub fn parse_parameter_cli_overrides(
 pub(super) fn parse_cli_values(
     bundle: &SurfaceContractBundle,
     args: &[OsString],
-    mut parse: impl FnMut(&SurfaceParameterBinding, &str) -> Result<Option<ParameterValue>, String>,
+    mut parse: impl FnMut(
+        &SurfaceParameterBinding,
+        &str,
+        bool,
+    ) -> Result<Option<ParameterValue>, String>,
 ) -> Result<ResolutionPatch, String> {
     let mut patch = ResolutionPatch::default();
     let mut positional = bundle
@@ -118,6 +122,13 @@ pub(super) fn parse_cli_values(
                     .cli
                     .as_ref()
                     .is_some_and(|projection| !projection.false_flags.is_empty());
+            // Pass the same decision to diagnostics so they can preserve the
+            // raw spellings of repeated list flags, including after --unset.
+            let extends_list = matches!(
+                patch.values.get(&binding.name),
+                Some(ParameterValue::Array(_))
+            ) && (is_open_list_domain(&concept.value_domain)
+                || flagdata_channel_bins(bundle, binding));
             let (value, consumed) = if is_bool_domain(&concept.value_domain) || variant_switch {
                 if inline.is_some() {
                     return Err(format!("boolean {flag} does not take a value"));
@@ -138,7 +149,7 @@ pub(super) fn parse_cli_values(
                         .ok_or_else(|| format!("{flag} requires a value"))?,
                 };
                 let consumed = if inline.is_some() { 1 } else { 2 };
-                let Some(value) = parse(binding, text)? else {
+                let Some(value) = parse(binding, text, extends_list)? else {
                     index += consumed;
                     continue;
                 };
@@ -149,8 +160,7 @@ pub(super) fn parse_cli_values(
             // archives; any other value takes its last occurrence.
             let value = match (patch.values.remove(&binding.name), value) {
                 (Some(ParameterValue::Array(mut earlier)), ParameterValue::Array(more))
-                    if is_open_list_domain(&concept.value_domain)
-                        || flagdata_channel_bins(bundle, binding) =>
+                    if extends_list =>
                 {
                     earlier.extend(more);
                     checked_value(bundle, binding, &ParameterValue::Array(earlier))?
@@ -166,7 +176,7 @@ pub(super) fn parse_cli_values(
         let Some((_, binding)) = positional.get(positional_index) else {
             return Err(format!("unexpected positional parameter {raw:?}"));
         };
-        if let Some(value) = parse(binding, raw)? {
+        if let Some(value) = parse(binding, raw, false)? {
             patch.unset.remove(&binding.name);
             patch.values.insert(binding.name.clone(), value);
         }

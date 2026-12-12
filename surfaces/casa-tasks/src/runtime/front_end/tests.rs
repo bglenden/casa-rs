@@ -1361,6 +1361,32 @@ fn required_vectors_report_casa_paths_in_json_and_workspace_cli() {
                 "{request}"
             );
         }
+        let repeated = |middle: &[&str]| {
+            let mut argv = args(&[
+                "--workspace",
+                workspace.path().to_str().unwrap(),
+                &format!("--{name}=['./missing']"),
+            ]);
+            argv.extend(args(middle));
+            argv.extend(args(&[&format!("--{name}=['./request.json']")]));
+            front_end.dispatch(&argv).stderr.join("\n")
+        };
+        assert_eq!(
+            repeated(&[]),
+            format!(
+                "Error: {}",
+                expected.replace("['./missing']", "['./missing', './request.json']")
+            ),
+            "{task}"
+        );
+        assert_eq!(
+            repeated(&["--unset", name, &format!("--{name}=['./other']")]),
+            format!(
+                "Error: {}",
+                expected.replace("['./missing']", "['./other', './request.json']")
+            ),
+            "{task}"
+        );
         let output = front_end.dispatch(&args(&[
             "--workspace",
             workspace.path().to_str().unwrap(),
