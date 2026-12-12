@@ -12,7 +12,7 @@ use casa_imaging_operator::GridPrecision;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::pass::{BackendChoice, Cancel};
-use crate::resources::{ReservationWindow, reserved_memory};
+use crate::resources::ReservationWindow;
 
 /// The `tracing` target of the [`Diagnostics::stage_timing`] events.
 pub const STAGE_TIMING: &str = "casa_imaging::stage_timing";
@@ -81,6 +81,9 @@ pub struct RunSummary {
     /// when the run's memory did not fit them (#737); zero before the team
     /// forms.
     pub workers_policy: usize,
+    /// Estimated peak bytes for the chosen team beyond reservations held
+    /// after preparation. Zero until the worker choice is recorded.
+    pub workers_demand_bytes: u64,
     /// Why the run has fewer workers than its policy allows, with what the
     /// policy's needed and what was free; `None` when it has as many.
     pub workers_reason: Option<String>,
@@ -147,6 +150,9 @@ pub struct Phase {
     /// admission had granted at its peak, this run's and any other's in the
     /// process.
     pub peak_reserved_bytes: u64,
+    /// Portion of the peak spent on optional AW cache, larger chunks,
+    /// additional resident planes or product lanes beyond the worker fit.
+    pub peak_extra_bytes: u64,
     /// The process's reservations still held when the phase ended, in
     /// bytes.
     pub reserved_bytes: u64,
@@ -177,6 +183,7 @@ impl RunSummary {
             capacity_bytes,
             workers: 0,
             workers_policy: 0,
+            workers_demand_bytes: 0,
             workers_reason: None,
             product_lanes: 0,
             product_lanes_reason: None,
@@ -235,13 +242,15 @@ pub fn run_phase<T, E: From<Cancelled>>(
     }
     let started = Instant::now();
     let result = step();
+    let (peak_reserved_bytes, peak_extra_bytes, reserved_bytes) = summary.reservations.snapshot();
     let phase = Phase {
         name: name.into(),
         completed: result.is_ok(),
         seconds: started.elapsed().as_secs_f64(),
         process_peak_rss_bytes: peak_rss(),
-        peak_reserved_bytes: summary.reservations.close(),
-        reserved_bytes: reserved_memory(),
+        peak_reserved_bytes,
+        peak_extra_bytes,
+        reserved_bytes,
     };
     if diagnostics.stage_timing {
         tracing::info!(

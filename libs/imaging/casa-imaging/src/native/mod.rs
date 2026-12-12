@@ -18,7 +18,8 @@ use casa_imaging_products::{
 };
 use casa_imaging_runtime::pass::{PassError, WorkerTeam};
 use casa_imaging_runtime::{
-    Admission, Admitted, Cancelled, Demand, Reservation, RunSummary, admit, free_memory, run_phase,
+    Admission, Admitted, Cancelled, Demand, Reservation, RunSummary, admit, admit_with_extra,
+    free_memory, run_phase,
 };
 use casa_observation::FieldEphemeris;
 
@@ -1265,13 +1266,21 @@ fn stage_products(
         }
     }
     lanes.0 = window.maximum_workers();
-    let held = admit(
+    let extra = if lanes.0 > 1 {
+        demand
+            .peak_residency_bytes()
+            .saturating_sub(demand_on(1)?.1.peak_residency_bytes())
+    } else {
+        0
+    };
+    let held = admit_with_extra(
         &runtime.host,
         &runtime.resource_policy,
         &Demand {
             phase: "products",
             memory: demand.peak_residency_bytes(),
         },
+        extra,
     )?;
     let generation =
         produce_continuum_members(&planned, &inputs, window, team, &publication.writer)?;

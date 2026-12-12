@@ -35,8 +35,8 @@ pub use minor::{
 };
 pub use resources::{
     Admission, Admitted, CoreAllocation, Demand, HostError, HostResources, Reservation,
-    ReservationWindow, ResourcePolicy, STREAM_PRODUCERS, admit, charge_process_caches, free_memory,
-    process_cache_bytes, reserved_memory,
+    ReservationWindow, ResourcePolicy, STREAM_PRODUCERS, admit, admit_with_extra,
+    charge_process_caches, free_memory, process_cache_bytes, reserved_memory,
 };
 pub use source_access::{BOOTSTRAP_SOURCE_BYTES, FRAME_MARGIN, row_layout};
 pub use summary::{

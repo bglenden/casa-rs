@@ -82,7 +82,7 @@ pub use normal_state::storage::{
 };
 pub use normal_state::{
     EMPTY_PLANE_SUM_WEIGHT, NormalBasis, NormalStateError, PassImages, SpectralChannelValidity,
-    SpectralSlabPlan, casa_divides_plane, resident_bytes_per_cell,
+    SpectralSlabPlan, casa_divides_plane, coupled_metadata_bytes, resident_bytes_per_cell,
 };
 pub use normal_values::{NormalValues, SensitivityValues};
 

@@ -63,6 +63,8 @@ pub(crate) struct WorkerChoice {
     pub(crate) cores: CoreAllocation,
     /// The policy's allocation, the most the run may use.
     pub(crate) policy: CoreAllocation,
+    /// Additional bytes charged for the chosen allocation.
+    pub(crate) demand_bytes: u64,
     /// Why `cores` has fewer workers than `policy`; `None` when it has as
     /// many.
     pub(crate) reason: Option<String>,
@@ -78,24 +80,27 @@ pub(super) fn fit_workers<E>(
 ) -> Result<WorkerChoice, E> {
     let gigabytes = |bytes: u64| format!("{:.2} GB", bytes as f64 / 1e9);
     let needed = demand(policy)?;
-    let choice = |cores, reason| WorkerChoice {
+    let choice = |cores, demand_bytes, reason| WorkerChoice {
+        demand_bytes,
         cores,
         policy,
         reason,
     };
     if needed <= free {
-        return Ok(choice(policy, None));
+        return Ok(choice(policy, needed, None));
     }
+    let mut last = needed;
     for workers in (1..policy.workers).rev() {
         let cores = policy.at_most(workers);
-        if demand(cores)? <= free {
+        last = demand(cores)?;
+        if last <= free {
             let reason = format!(
                 "{} workers need {}, {workers} fit {} free",
                 policy.workers,
                 gigabytes(needed),
                 gigabytes(free)
             );
-            return Ok(choice(cores, Some(reason)));
+            return Ok(choice(cores, last, Some(reason)));
         }
     }
     let reason = format!(
@@ -106,6 +111,7 @@ pub(super) fn fit_workers<E>(
     );
     Ok(choice(
         policy.at_most(1),
+        last,
         (policy.workers > 1).then_some(reason),
     ))
 }
@@ -253,6 +259,55 @@ impl RefreshDemand {
 }
 
 impl SetupDemand<'_> {
+    /// Record the choice before product preflight can fail. Return the
+    /// remaining budget for optional kernel cache expansion.
+    pub(super) fn choose_workers(
+        &self,
+        ceiling: CoreAllocation,
+        facet_bytes: u64,
+        host: &HostResources,
+        policy: &ResourcePolicy,
+        chosen: &mut Option<WorkerChoice>,
+    ) -> Result<(WorkerChoice, u64), ImagingError> {
+        // The fit starts after opening the operators. Include those fixed
+        // reservations on both sides to measure from the end of preparation.
+        let fixed = facet_bytes
+            + self
+                .domains
+                .iter()
+                .map(DomainOperator::retained_kernel_bytes)
+                .sum::<u64>();
+        let budget = self.free + fixed;
+        let choice = fit_workers(ceiling, budget, |cores| {
+            self.bytes(cores).map(|bytes| bytes.saturating_add(fixed))
+        })?;
+        *chosen = Some(choice.clone());
+        // The products run after the passes: a run whose products do not
+        // fit even on one lane is refused now, not after its passes.
+        drop(admit(
+            host,
+            policy,
+            &Demand {
+                phase: "products",
+                memory: self.products_bytes(choice.cores)?,
+            },
+        )?);
+        if let Some(reason) = &choice.reason {
+            tracing::warn!(
+                "imaging on {} workers, not the resource policy's {}: {reason}",
+                choice.cores.workers,
+                choice.policy.workers
+            );
+        }
+        tracing::info!(
+            "workers: {} computing, {} streaming beside the source's producer",
+            choice.cores.workers,
+            choice.cores.streaming_workers
+        );
+        let spare = budget.saturating_sub(choice.demand_bytes);
+        Ok((choice, spare))
+    }
+
     /// The bytes the run holds at most on `cores`: the kernel sets and the
     /// cube state throughout, beside the imaging-weights pass or, after it,
     /// its density grid with the region row-work pass, and then with the
@@ -389,6 +444,19 @@ impl SetupDemand<'_> {
             }
         }
         let minor = (self.minor)(cores.workers);
+        let mut normal = refreshing.resident_normal_bytes();
+        if normal > 0 {
+            // Coupled state keeps the domain descriptors and plane metadata
+            // alongside the arrays. Channel-local state uses the cube cache.
+            let operator = &self.domains[0].operator;
+            for domain in self.problem.geometry().domains() {
+                normal += casa_imaging_deconvolution::coupled_metadata_bytes(
+                    domain.role(),
+                    operator.polarization().requested().len(),
+                    operator.basis().psf_terms(),
+                );
+            }
+        }
         let stages = StageCharges {
             weighing,
             weights,
@@ -397,7 +465,7 @@ impl SetupDemand<'_> {
             first_pass: first + self.model_bytes,
             minor: minor.cycle,
             after: self.refresh.as_ref().map(|demand| AfterFirstPass {
-                normal: refreshing.resident_normal_bytes(),
+                normal,
                 model: self.model_bytes,
                 cached: minor.cached,
                 records: demand.records,
@@ -408,7 +476,7 @@ impl SetupDemand<'_> {
         let kept = self.refresh.as_ref().map_or(0, |demand| {
             demand.masks.saturating_add(product_records(demand))
         });
-        let products = (cube + refreshing.resident_normal_bytes() + self.model_bytes)
+        let products = (cube + normal + self.model_bytes)
             .saturating_add(kept)
             .saturating_add(self.products)
             .saturating_sub(self.source);
@@ -808,9 +876,11 @@ mod tests {
     #[test]
     fn the_most_workers_whose_demand_fits_are_chosen() {
         let fits = fit_workers(POLICY, 170, demand(10)).unwrap();
+        assert_eq!(fits.demand_bytes, 170);
         assert_eq!((fits.cores, fits.reason), (POLICY, None));
 
         let two = fit_workers(POLICY, 140, demand(10)).unwrap();
+        assert_eq!(two.demand_bytes, 140);
         assert_eq!(two.cores, POLICY.at_most(2));
         assert_eq!(two.policy, POLICY);
         assert_eq!(
@@ -819,6 +889,7 @@ mod tests {
         );
 
         let none = fit_workers(POLICY, 110, demand(10)).unwrap();
+        assert_eq!(none.demand_bytes, 120);
         assert_eq!(none.cores, POLICY.at_most(1));
         assert!(none.reason.unwrap().contains("no fewer fit"));
 
@@ -827,6 +898,7 @@ mod tests {
             streaming_workers: 1,
         };
         let alone = fit_workers(one, 0, demand(10)).unwrap();
+        assert_eq!(alone.demand_bytes, 120);
         assert_eq!((alone.cores, alone.reason), (one, None));
     }
 

@@ -235,6 +235,22 @@ fn fit_run(
     } else {
         written["workers"].as_u64().unwrap_or_default() as usize
     };
+    if took > 0 {
+        let demand = written["workers_demand_bytes"].as_u64().unwrap();
+        assert!(demand > 0);
+        let (preparation, later) = written["phases"].as_array().unwrap().split_first().unwrap();
+        let held = preparation["reserved_bytes"].as_u64().unwrap();
+        for phase in later {
+            let peak = phase["peak_reserved_bytes"].as_u64().unwrap();
+            let extra = phase["peak_extra_bytes"].as_u64().unwrap();
+            assert!(extra <= peak);
+            assert!(
+                peak - extra <= held + demand,
+                "{name}, {budget} bytes, {took} workers: {} peaked at {peak} including {extra} optional bytes, above {held} held + {demand} fitted",
+                phase["name"]
+            );
+        }
+    }
     match outcome {
         Ok(outcome) => (Some(outcome.workers), took),
         Err(error) => {
