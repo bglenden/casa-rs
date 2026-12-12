@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+#[path = "api_cases/combined.rs"]
+mod combined;
 mod common;
 mod continuum;
 #[cfg(feature = "msv4")]
