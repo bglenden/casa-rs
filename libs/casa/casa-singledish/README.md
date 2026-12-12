@@ -8,6 +8,9 @@ Reduce and import single-dish spectra in CASA MeasurementSets.
 - `SingleDishSmoothing` — Channel-domain smoothing kernel and output configuration.
 - `SingleDishAtmosphere` — Atmospheric correction settings for selected spectra.
 - `SingleDishLineFit` — Line-fit configuration for a selected spectrum.
+- `SingleDishTimeAverage` / `time_average` — Time-domain averaging of single-dish MeasurementSets.
+- `SingleDishPolAverage` / `polarization_average` — Polarization-pair averaging to Stokes I.
+- `SingleDishFixScan` / `fix_scan` — Scanning-noise removal on single-dish images.
 
 Set the input path on a new session before starting an operation.
 
