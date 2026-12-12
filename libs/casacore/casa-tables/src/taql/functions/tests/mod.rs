@@ -1439,3 +1439,25 @@ fn floating_predicates_keep_axes_masks_and_casacore_complex_semantics() {
         );
     }
 }
+
+#[test]
+fn streaming_reductions_preserve_empty_and_invalid_input_rules() {
+    let invalid = ExprValue::Array(super::super::eval::ArrayValue {
+        shape: vec![2],
+        data: vec![ExprValue::Float(1.0), ExprValue::String("bad".into())],
+    });
+    for name in ["mean", "avg", "rms", "amin", "amax"] {
+        assert!(call(name, vec![make_float_array(vec![])]).is_null());
+        assert!(call_err(name, std::slice::from_ref(&invalid)).is_err());
+    }
+}
+
+#[test]
+fn sample_dispersion_requires_two_values_and_uses_n_minus_one() {
+    for name in ["samplevariance", "samplestddev"] {
+        assert!(call(name, vec![make_float_array(vec![5.0])]).is_null());
+        let result = call(name, vec![make_float_array(vec![2.0, 4.0, 6.0])]);
+        let expected = if name == "samplevariance" { 4.0 } else { 2.0 };
+        assert!(matches!(result, ExprValue::Float(v) if v == expected));
+    }
+}
