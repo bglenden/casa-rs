@@ -19,10 +19,6 @@ fn contiguous_spectral_block() {
     run_c_array(true);
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 fn run_c_array(block: bool) {
     let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
     let input = PathBuf::from(std::env::var_os("CASA_RS_C_ARRAY_MS").expect("isolated MS"));
@@ -88,23 +84,8 @@ fn run_c_array(block: bool) {
     };
     let input_channels = usize::try_from(input_end - input_start + 1).unwrap();
     let frequency_hz = 44e9 + f64::from(channel) * 2e6;
-    let ms = MeasurementSet::open(&input).expect("C-array turnaround MS");
-    assert_eq!(
-        ms.row_count(),
-        expected_rows,
-        "all selected input rows required"
-    );
-    let spectral = ms.spectral_window().expect("spectral metadata");
-    assert_eq!(spectral.num_chan(0).unwrap(), 512);
-    assert_eq!(
-        spectral.meas_freq_ref(0).unwrap(),
-        casa_core::measures::frequency::FrequencyRef::LSRK.casacore_code()
-    );
-    assert_eq!(
-        spectral.chan_freq(0).unwrap()[channel as usize],
-        frequency_hz
-    );
-    drop(ms);
+
+    check_c_array_input(&input, expected_rows, channel, frequency_hz);
     fs::create_dir(&root).expect("fresh retained output directory");
     let prefix = root.join("image");
     let imaging = request(
@@ -169,13 +150,71 @@ fn run_c_array(block: bool) {
     }
     let route = "major-cycle-pass";
     assert_eq!(output.workers, workers);
+    let product_names = output.product_names();
+
+    check_c_array_products(
+        &root,
+        dirty_only,
+        image_size,
+        output_channels,
+        &product_names,
+    );
+    let summary = serde_json::json!({
+        "channel": channel, "frequency_hz": frequency_hz, "rows": expected_rows,
+        "seconds": seconds, "execution_route": route, "workers": workers,
+        "input_start": input_start, "input_channels": input_channels,
+        "full_input_replay_diagnostic": full_input,
+        "output_channels": output_channels, "display_plane": 0,
+        "weighting": "natural", "deconvolver": "clark", "interpolation": "linear",
+        "pass_workers": output.workers,
+        "native_memory_bytes": memory_bytes, "image_size": image_size, "cell_arcsec": 0.06,
+        "iterations": output.total_actual_minor_iterations,
+        "reported_iterations": output.total_minor_iterations,
+        "dirty_only": dirty_only,
+        "maximum_major_cycles": maximum_major_cycles,
+        "majors": output.major_cycle_count, "stop_reason": format!("{:?}", output.stop),
+        "prefix": prefix, "products": product_names,
+        "timing_boundary": "execute from selected input preparation through publication; excludes input copy and comparison"
+    });
+    fs::write(
+        root.join("summary.json"),
+        serde_json::to_vec_pretty(&summary).unwrap(),
+    )
+    .unwrap();
+    eprintln!("{summary}");
+}
+
+fn check_c_array_input(input: &Path, expected_rows: usize, channel: i32, frequency_hz: f64) {
+    let ms = MeasurementSet::open(input).expect("C-array turnaround MS");
+    assert_eq!(
+        ms.row_count(),
+        expected_rows,
+        "all selected input rows required"
+    );
+    let spectral = ms.spectral_window().expect("spectral metadata");
+    assert_eq!(spectral.num_chan(0).unwrap(), 512);
+    assert_eq!(
+        spectral.meas_freq_ref(0).unwrap(),
+        casa_core::measures::frequency::FrequencyRef::LSRK.casacore_code()
+    );
+    assert_eq!(
+        spectral.chan_freq(0).unwrap()[channel as usize],
+        frequency_hz
+    );
+}
+fn check_c_array_products(
+    root: &Path,
+    dirty_only: bool,
+    image_size: usize,
+    output_channels: usize,
+    product_names: &[String],
+) {
     let mut products = vec![".image", ".model", ".residual", ".psf", ".pb", ".sumwt"];
     if !dirty_only {
         products.push(".mask");
     }
     let mut expected = products.clone();
     expected.sort_unstable();
-    let product_names = output.product_names();
     let mut actual = product_names.iter().map(String::as_str).collect::<Vec<_>>();
     actual.sort_unstable();
     assert_eq!(actual, expected);
@@ -204,27 +243,4 @@ fn run_c_array(block: bool) {
             .shape(),
         &[image_size, image_size, 1, output_channels]
     );
-    let summary = serde_json::json!({
-        "channel": channel, "frequency_hz": frequency_hz, "rows": expected_rows,
-        "seconds": seconds, "execution_route": route, "workers": workers,
-        "input_start": input_start, "input_channels": input_channels,
-        "full_input_replay_diagnostic": full_input,
-        "output_channels": output_channels, "display_plane": 0,
-        "weighting": "natural", "deconvolver": "clark", "interpolation": "linear",
-        "pass_workers": output.workers,
-        "native_memory_bytes": memory_bytes, "image_size": image_size, "cell_arcsec": 0.06,
-        "iterations": output.total_actual_minor_iterations,
-        "reported_iterations": output.total_minor_iterations,
-        "dirty_only": dirty_only,
-        "maximum_major_cycles": maximum_major_cycles,
-        "majors": output.major_cycle_count, "stop_reason": format!("{:?}", output.stop),
-        "prefix": prefix, "products": product_names,
-        "timing_boundary": "execute from selected input preparation through publication; excludes input copy and comparison"
-    });
-    fs::write(
-        root.join("summary.json"),
-        serde_json::to_vec_pretty(&summary).unwrap(),
-    )
-    .unwrap();
-    eprintln!("{summary}");
 }
