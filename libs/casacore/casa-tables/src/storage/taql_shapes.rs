@@ -299,17 +299,7 @@ impl ShapeReader<'_, '_> {
                 if matches!(function.as_str(), "flatten" | "arrayflatten")
                     && may_have_mask(&args[0])
                 {
-                    let Expr::FunctionCall { name, args } = &args[0] else {
-                        return Err(unavailable());
-                    };
-                    if !name.eq_ignore_ascii_case("marray")
-                        || args.len() != 2
-                        || may_have_mask(&args[0])
-                    {
-                        return Err(unavailable());
-                    }
-                    let (masked, total) = self.true_count(&args[1])?;
-                    shapes[0] = Some(vec![total - masked]);
+                    self.flatten_masked(&args[0], &mut shapes)?;
                     return Ok(Array(shapes));
                 }
                 for dims in shapes.iter_mut().flatten() {
@@ -330,6 +320,46 @@ impl ShapeReader<'_, '_> {
             }
             _ => Err(unavailable()),
         }
+    }
+
+    /// Reordering elements preserves the number selected by flatten().
+    /// Negating a mask interchanges selected and excluded elements.
+    fn flatten_masked(
+        &mut self,
+        mut expr: &Expr,
+        shapes: &mut [Option<Vec<usize>>],
+    ) -> Result<(), StorageError> {
+        let mut inverted = false;
+        while let Expr::FunctionCall { name, args } = expr {
+            if args.len() != 1 {
+                break;
+            }
+            match name.to_ascii_lowercase().as_str() {
+                "negatemask" => inverted = !inverted,
+                "transpose" | "areverse" => {}
+                _ => break,
+            }
+            expr = &args[0];
+        }
+        if !may_have_mask(expr) {
+            for dims in shapes.iter_mut().flatten() {
+                *dims = vec![if inverted {
+                    0
+                } else {
+                    element_count(dims).map_err(StorageError::FormatMismatch)?
+                }];
+            }
+            return Ok(());
+        }
+        let Expr::FunctionCall { name, args } = expr else {
+            return Err(unavailable());
+        };
+        if !name.eq_ignore_ascii_case("marray") || args.len() != 2 || may_have_mask(&args[0]) {
+            return Err(unavailable());
+        }
+        let (masked, total) = self.true_count(&args[1])?;
+        shapes[0] = Some(vec![if inverted { masked } else { total - masked }]);
+        Ok(())
     }
 
     fn conditional_shape(
@@ -380,6 +410,14 @@ impl ShapeReader<'_, '_> {
     /// Only the admitted path can call this. A manager without a selected
     /// reader must never silently substitute a whole-table read here.
     fn true_count(&mut self, expr: &Expr) -> Result<(usize, usize), StorageError> {
+        if let Expr::Unary {
+            op: crate::taql::ast::UnaryOp::Not,
+            operand,
+        } = expr
+        {
+            let (yes, total) = self.true_count(operand)?;
+            return Ok((total - yes, total));
+        }
         let &[row] = self.rows else {
             return Err(unavailable());
         };

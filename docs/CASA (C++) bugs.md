@@ -7,6 +7,18 @@ Use the heading index for individual records and the
 [generated compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 for the current support envelope.
 
+## TaQL transpose crashes on a zero-length axis (#9, #1041)
+
+On Linux, CASA 6.7.6.14's `table.calc("shape(transpose(array(1.,2,0)))")`
+terminates the Python process with SIGSEGV. The same happens with
+`marray(array(1.,2,0),array(F,2,0))` as the input to `transpose`.
+
+casa-rs returns `[0, 2]` in both cases. Transpose reverses the axes even
+when there are no elements to move. The spectral content probe therefore
+treats the transposed cell as defined and empty. The regression tests are
+`transpose_preserves_empty_axes_with_or_without_a_mask` and
+`mask_reductions_admit_only_selected_boolean_cells`.
+
 ## Large spectral-window strides can select every channel (#21)
 
 CASA 6.7.6.14 on Linux with `ms_trial.ms` returns `[0, 2, 7, 1]` from

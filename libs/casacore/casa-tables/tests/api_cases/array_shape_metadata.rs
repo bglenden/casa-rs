@@ -1268,6 +1268,19 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
             ("some", "iif(any(DATA),array(1.,2,1),array(1.,2,0))"),
             ("every", "iif(all(DATA),array(1.,2,1),array(1.,2,0))"),
             ("same", "iif(any(DATA),array(1.,2,1),array(2.,2,1))"),
+            (
+                "nomask",
+                "array(1.,2,nelements(flatten(negatemask(array(1.,shape(DATA))))))",
+            ),
+            ("negated", "array(1.,2,ntrue(!DATA))"),
+            (
+                "inverted",
+                "array(1.,2,nelements(flatten(negatemask(transpose(marray(array(1.,shape(DATA)),DATA))))))",
+            ),
+            (
+                "reversed",
+                "array(1.,2,nelements(flatten(areverse(marray(array(1.,shape(DATA)),DATA)))))",
+            ),
             ("sum", "array(1.,2,ntrue(DATA)+nfalse(DATA))"),
             ("compare", "iif(nfalse(DATA)>0,array(1.,2,1),array(1.,2,0))"),
             ("none", "iif(!any(DATA),array(1.,2,1),array(1.,2,0))"),
@@ -1309,11 +1322,21 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
                 .array_cell_has_content_uncached(1)
                 .unwrap()
         );
+        assert!(
+            !table
+                .column_accessor("nomask")
+                .unwrap()
+                .array_cell_has_content_uncached(1)
+                .unwrap()
+        );
         for (name, answers) in [
             ("weights", [false, true, false, true]),
             ("sigma", [false, true, false, true]),
             ("some", [true, false, false, true]),
             ("every", [true, false, true, false]),
+            ("negated", [false, true, false, true]),
+            ("inverted", [true, false, false, true]),
+            ("reversed", [false, true, false, true]),
             ("sum", [true, true, false, true]),
             ("compare", [false, true, false, true]),
             ("none", [false, true, true, false]),
