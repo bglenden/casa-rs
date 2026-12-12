@@ -447,30 +447,6 @@ fn array_variance(name: &str, val: &ExprValue, population: bool) -> Result<ExprV
     Ok(ExprValue::Float(sum_sq / denom))
 }
 
-/// Convert flat index to multi-dimensional indices (row-major).
-fn flat_to_multi(flat: usize, shape: &[usize]) -> Vec<usize> {
-    let mut result = vec![0; shape.len()];
-    let mut remainder = flat;
-    // Column-major (Fortran order): first dimension varies fastest.
-    for i in 0..shape.len() {
-        result[i] = remainder % shape[i];
-        remainder /= shape[i];
-    }
-    result
-}
-
-/// Convert multi-dimensional indices to flat index (column-major / Fortran order).
-fn multi_to_flat(indices: &[usize], shape: &[usize]) -> usize {
-    let mut flat = 0;
-    let mut stride = 1;
-    // Column-major: first dimension varies fastest.
-    for i in 0..shape.len() {
-        flat += indices[i] * stride;
-        stride *= shape[i];
-    }
-    flat
-}
-
 // ── Astronomy helpers ──────────────────────────────────────────────────
 
 /// Angular distance between two sky positions using the Vincenty formula.
@@ -682,117 +658,146 @@ fn boxed_aggregate(name: &str, args: &[ExprValue], op: RunningOp) -> Result<Expr
     }))
 }
 
-/// Partial-axis array reduction: SUMS(array [, axis]).
-///
-/// With one argument, reduces the entire array to a scalar.
-/// With two arguments, reduces along the specified 0-based axis,
-/// producing an array with one fewer dimension.
-///
-/// C++ reference: `TableExprFuncNodeArray.cc`.
+/// Resolve a single collapse axis like TableExprFuncNodeArray::getAxes.
+/// Axes above the rank are ignored. Even a full collapse returns a vector.
+pub(crate) fn reduction_axis(
+    shape: &mut Vec<usize>,
+    requested: i64,
+    style: super::ast::IndexStyle,
+) -> Result<Option<usize>, TaqlError> {
+    let origin = i64::from(style.is_one_based());
+    if requested < origin {
+        return Err(TaqlError::TypeError {
+            message: format!("reduction axis {requested} is below the index origin {origin}"),
+        });
+    }
+    let axis = (requested - origin) as usize;
+    if axis >= shape.len() {
+        return Ok(None);
+    }
+    let axis = if style.is_fortran_order() {
+        axis
+    } else {
+        shape.len() - 1 - axis
+    };
+    let extent = shape.remove(axis);
+    if shape.is_empty() {
+        shape.push(1);
+    }
+    if extent == 0 && !shape.contains(&0) {
+        return Err(TaqlError::TypeError {
+            message: "cannot reduce a zero-length axis into nonempty output (#9)".into(),
+        });
+    }
+    Ok(Some(axis))
+}
+
+fn partial_op(name: &str) -> Option<RunningOp> {
+    Some(match name {
+        "sums" => RunningOp::Sum,
+        "means" => RunningOp::Mean,
+        "mins" => RunningOp::Min,
+        "maxs" => RunningOp::Max,
+        "medians" => RunningOp::Median,
+        "variances" => RunningOp::Variance,
+        "stddevs" => RunningOp::StdDev,
+        "rmss" => RunningOp::Rms,
+        "anys" => RunningOp::Any,
+        "alls" => RunningOp::All,
+        _ => return None,
+    })
+}
+
+pub(crate) fn is_partial_reduction(name: &str) -> bool {
+    partial_op(&name.to_ascii_lowercase()).is_some()
+}
+
+/// Reduce a first-axis-fastest array in strided windows. Reuse one
+/// window instead of allocating a coordinate vector for every sample.
 fn partial_axis_reduce(
     name: &str,
     args: &[ExprValue],
     op: RunningOp,
+    style: super::ast::IndexStyle,
 ) -> Result<ExprValue, TaqlError> {
-    if args.is_empty() || args.len() > 2 {
-        return Err(TaqlError::ArgumentCount {
-            name: name.to_string(),
-            expected: "1 or 2".to_string(),
-            got: args.len(),
-        });
-    }
+    check_arity(name, args, 2)?;
     let arr = require_array(name, &args[0])?;
-    if arr.data.is_empty() {
-        return Ok(ExprValue::Null);
-    }
-    // Check if input is integer-typed (for min/max, preserve type)
-    let input_is_int = matches!(&arr.data[0], ExprValue::Int(_));
-    let preserve_int = input_is_int && matches!(op, RunningOp::Min | RunningOp::Max);
-
-    let floats: Vec<f64> = arr
-        .data
-        .iter()
-        .map(|v| v.to_float())
-        .collect::<Result<_, _>>()?;
-
-    if args.len() == 1 {
-        // Full reduction to scalar
-        let val = window_aggregate(&floats, op);
-        return if is_bool_op(op) {
-            Ok(ExprValue::Bool(val != 0.0))
-        } else if preserve_int {
-            Ok(ExprValue::Int(val as i64))
-        } else {
-            Ok(ExprValue::Float(val))
-        };
-    }
-
-    // Axis reduction — TaQL uses 1-based axis numbering (like Glish/Fortran)
-    let axis_1based = args[1].to_int()?;
-    if axis_1based < 1 {
+    let mask = args[0].array_with_mask().and_then(|(_, mask)| mask);
+    if array::element_count(&arr.shape).ok() != Some(arr.data.len())
+        || mask.is_some_and(|m| m.len() != arr.data.len())
+    {
         return Err(TaqlError::TypeError {
-            message: format!("{name}(): axis must be >= 1 (1-based), got {axis_1based}"),
+            message: format!("{name}(): invalid input shape or mask length"),
         });
     }
-    let axis = (axis_1based - 1) as usize;
-    let ndim = arr.shape.len();
-    if axis >= ndim {
-        return Err(TaqlError::TypeError {
-            message: format!("{name}(): axis {axis_1based} out of range for {ndim}-D array"),
+    let mut shape = arr.shape.clone();
+    let axis = reduction_axis(&mut shape, args[1].to_int()?, style)?;
+    let mut data = Vec::new();
+    let mut out_mask = mask.map(|_| Vec::new());
+    if !arr.data.is_empty() {
+        // An axis beyond the rank gives one sample per result. This
+        // still promotes means to doubles and gives a zero variance.
+        let (width, stride) = axis.map_or((1, 1), |axis| {
+            (arr.shape[axis], arr.shape[..axis].iter().product::<usize>())
         });
-    }
-
-    let axis_len = arr.shape[axis];
-    // Compute output shape (remove the axis dimension).
-    let out_shape: Vec<usize> = arr
-        .shape
-        .iter()
-        .enumerate()
-        .filter(|&(i, _)| i != axis)
-        .map(|(_, &s)| s)
-        .collect();
-    let out_size: usize = out_shape.iter().product();
-
-    // For each output element, gather values along the axis and reduce.
-    let mut out_data = Vec::with_capacity(out_size);
-    for out_flat in 0..out_size {
-        // Convert out_flat to multi-index in out_shape
-        let out_multi = flat_to_multi(out_flat, &out_shape);
-        // Insert the axis dimension back to iterate over it
-        let mut window = Vec::with_capacity(axis_len);
-        for ax_idx in 0..axis_len {
-            let mut full_multi = Vec::with_capacity(ndim);
-            let mut out_dim = 0;
-            for dim in 0..ndim {
-                if dim == axis {
-                    full_multi.push(ax_idx);
+        let block = width * stride;
+        let size = arr.data.len() / width;
+        data.reserve_exact(size);
+        let mut window = Vec::new();
+        let integers = matches!(op, RunningOp::Sum | RunningOp::Min | RunningOp::Max)
+            && arr.data.iter().all(|v| matches!(v, ExprValue::Int(_)));
+        for start in (0..arr.data.len()).step_by(block) {
+            for offset in 0..stride {
+                let indices = (start + offset..start + block)
+                    .step_by(stride)
+                    .filter(|&i| !mask.is_some_and(|m| m[i]));
+                let (value, empty) = if integers {
+                    let result = indices
+                        .map(|i| match arr.data[i] {
+                            ExprValue::Int(n) => n,
+                            _ => unreachable!(),
+                        })
+                        .reduce(|a, b| match op {
+                            RunningOp::Sum => a.wrapping_add(b),
+                            RunningOp::Min => a.min(b),
+                            _ => a.max(b),
+                        });
+                    (ExprValue::Int(result.unwrap_or_default()), result.is_none())
                 } else {
-                    full_multi.push(out_multi[out_dim]);
-                    out_dim += 1;
+                    window.clear();
+                    for i in indices {
+                        window.push(arr.data[i].to_float()?);
+                    }
+                    let value = if window.is_empty() {
+                        0.
+                    } else if axis.is_none() && matches!(op, RunningOp::Rms) {
+                        // partialRMSs copies its input when no axis remains.
+                        window[0]
+                    } else if matches!(op, RunningOp::Median) {
+                        // partialMedians selects the lower middle by default.
+                        let middle = (window.len() - 1) / 2;
+                        *window.select_nth_unstable_by(middle, f64::total_cmp).1
+                    } else {
+                        window_aggregate(&window, op)
+                    };
+                    let result = if is_bool_op(op) {
+                        ExprValue::Bool(value != 0.)
+                    } else {
+                        ExprValue::Float(value)
+                    };
+                    (result, window.is_empty())
+                };
+                data.push(value);
+                if let Some(mask) = &mut out_mask {
+                    mask.push(empty);
                 }
             }
-            let flat_idx = multi_to_flat(&full_multi, &arr.shape);
-            window.push(floats[flat_idx]);
-        }
-        let val = window_aggregate(&window, op);
-        if is_bool_op(op) {
-            out_data.push(ExprValue::Bool(val != 0.0));
-        } else if preserve_int {
-            out_data.push(ExprValue::Int(val as i64));
-        } else {
-            out_data.push(ExprValue::Float(val));
         }
     }
-
-    // If the result is a scalar (all dims collapsed), unwrap.
-    if out_shape.is_empty() || out_shape == [1] {
-        return Ok(out_data.into_iter().next().unwrap_or(ExprValue::Null));
-    }
-
-    Ok(ExprValue::Array(super::eval::ArrayValue {
-        shape: out_shape,
-        data: out_data,
-    }))
+    Ok(ExprValue::from_array_with_mask(
+        super::eval::ArrayValue { shape, data },
+        out_mask,
+    ))
 }
 
 // ── Wave 7: Utility helpers ─────────────────────────────────────────

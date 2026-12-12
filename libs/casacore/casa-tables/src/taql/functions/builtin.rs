@@ -12,6 +12,9 @@ pub(super) fn call_builtin(
     args: &[ExprValue],
     ctx: &EvalContext<'_>,
 ) -> Result<ExprValue, TaqlError> {
+    if let Some(op) = partial_op(lower) {
+        return partial_axis_reduce(name, args, op, ctx.style);
+    }
     match lower {
         "mscal.help" | "derivedmscal.help" => super::super::mscal_help::help(name, args),
         // ── Math constants ─────────────────────────────────────────
@@ -1085,23 +1088,6 @@ pub(super) fn call_builtin(
         "boxedstddev" => boxed_aggregate(name, args, RunningOp::StdDev),
         "boxedany" => boxed_aggregate(name, args, RunningOp::Any),
         "boxedall" => boxed_aggregate(name, args, RunningOp::All),
-
-        // ── Partial-axis array reductions ────────────────────────
-        //
-        // SUMS(array [, axis]) — reduce along an axis (or all axes).
-        // The pluralized forms (S suffix) collapse one dimension.
-        //
-        // C++ reference: `TableExprFuncNodeArray.cc`.
-        "sums" => partial_axis_reduce(name, args, RunningOp::Sum),
-        "means" => partial_axis_reduce(name, args, RunningOp::Mean),
-        "mins" => partial_axis_reduce(name, args, RunningOp::Min),
-        "maxs" => partial_axis_reduce(name, args, RunningOp::Max),
-        "medians" => partial_axis_reduce(name, args, RunningOp::Median),
-        "variances" => partial_axis_reduce(name, args, RunningOp::Variance),
-        "stddevs" => partial_axis_reduce(name, args, RunningOp::StdDev),
-        "rmss" => partial_axis_reduce(name, args, RunningOp::Rms),
-        "anys" => partial_axis_reduce(name, args, RunningOp::Any),
-        "alls" => partial_axis_reduce(name, args, RunningOp::All),
 
         // ── Wave 7: Missing utility functions ────────────────────
         //

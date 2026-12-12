@@ -1338,3 +1338,59 @@ fn udf_clear_all() {
 }
 
 mod arrays;
+
+#[test]
+fn partial_reduction_axes_preserve_rank_precision_and_masks() {
+    use crate::taql::{ast::IndexStyle, eval::ArrayValue};
+    use ExprValue::{Array, Int};
+    let array = |shape: &[usize], values: &[i64]| ArrayValue {
+        shape: shape.to_vec(),
+        data: values.iter().copied().map(Int).collect(),
+    };
+    let input = array(&[2, 3], &[1, 2, 3, 4, 5, 6]);
+    let sums = |v, axis| call("sums", vec![v, Int(axis)]);
+    assert_eq!(
+        sums(Array(input.clone()), 1),
+        Array(array(&[3], &[3, 7, 11]))
+    );
+    assert_eq!(sums(Array(input.clone()), 2), Array(array(&[2], &[9, 12])));
+    assert_eq!(sums(Array(input.clone()), 4), Array(input.clone()));
+    for (op, expected) in [
+        ("variances", vec![0., 0.]),
+        ("rmss", vec![-1., 2.]),
+        ("means", vec![-1., 2.]),
+    ] {
+        assert_eq!(
+            call(op, vec![Array(array(&[2], &[-1, 2])), Int(4)]),
+            make_float_array(expected)
+        );
+    }
+    assert_eq!(
+        sums(Array(array(&[2], &[9007199254740992, 1])), 1),
+        Array(array(&[1], &[9007199254740993]))
+    );
+    let (row, row_index) = dummy_ctx();
+    let ctx = EvalContext {
+        row: &row,
+        row_index,
+        style: IndexStyle::Python,
+        measures: None,
+    };
+    assert_eq!(
+        call_function("sums", &[Array(input.clone()), Int(0)], &ctx).unwrap(),
+        Array(array(&[2], &[9, 12]))
+    );
+    assert_eq!(
+        call("medians", vec![Array(input.clone()), Int(1)]),
+        make_float_array(vec![1., 3., 5.]),
+    );
+    let masked =
+        ExprValue::MaskedArray(Box::new(input), vec![false, true, true, true, false, false]);
+    let result = sums(masked, 1);
+    let (values, mask) = result.array_with_mask().unwrap();
+    assert_eq!(values.data, [Int(1), Int(0), Int(11)]);
+    assert_eq!(mask.unwrap(), [false, true, false]);
+    let empty = Array(array(&[2, 0], &[]));
+    assert_eq!(sums(empty.clone(), 1), Array(array(&[0], &[])));
+    assert!(call_err("sums", &[empty, Int(2)]).is_err());
+}

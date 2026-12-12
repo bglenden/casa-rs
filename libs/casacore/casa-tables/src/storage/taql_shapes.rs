@@ -287,6 +287,21 @@ impl ShapeReader<'_, '_> {
                 Ok(Array(vec![Some(vec![items.len()]); rows.len()]))
             }
             Expr::FunctionCall { name, args }
+                if args.len() == 2 && crate::taql::functions::is_partial_reduction(name) =>
+            {
+                let Array(mut shapes) = self.infer(&args[0], style)? else {
+                    return Err(unavailable());
+                };
+                let axes = self.axis_values(&args[1], style)?;
+                for (dims, axis) in shapes.iter_mut().zip(axes) {
+                    if let Some(dims) = dims {
+                        crate::taql::functions::reduction_axis(dims, axis, style)
+                            .map_err(|error| StorageError::FormatMismatch(error.to_string()))?;
+                    }
+                }
+                Ok(Array(shapes))
+            }
+            Expr::FunctionCall { name, args }
                 if name.eq_ignore_ascii_case("iif") && args.len() == 3 =>
             {
                 self.conditional_shape(args, style)

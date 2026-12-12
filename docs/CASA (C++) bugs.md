@@ -7,6 +7,18 @@ Use the heading index for individual records and the
 [generated compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 for the current support envelope.
 
+## TaQL partial sums crash on empty arrays (#9, #1041)
+
+On Linux, CASA 6.7.6.14's `table.calc` terminates with SIGSEGV for
+`sums(array([1,2,3,4,5,6],2,0),0)` and for the same expression with
+axis 1, using the tool's zero-based Fortran order.
+
+casa-rs returns a defined empty vector when the surviving axis has length
+zero. It refuses to reduce a zero-length axis into nonempty output because
+there are no samples and no common identity for all supported reductions.
+The metadata probe and evaluator use the same axis rule. See
+`partial_reduction_axes_preserve_rank_precision_and_masks`.
+
 ## TaQL transpose crashes on a zero-length axis (#9, #1041)
 
 On Linux, CASA 6.7.6.14's `table.calc("shape(transpose(array(1.,2,0)))")`
