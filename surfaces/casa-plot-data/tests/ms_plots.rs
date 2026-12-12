@@ -242,3 +242,77 @@ fn tied_windows_share_correlation_panels_after_spectral_averaging() {
         );
     }
 }
+
+#[test]
+fn calibrated_channels_follow_iterator_then_channel_then_correlation() {
+    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
+    use casa_plot_data::msexplore::*;
+    let (_temp, path) = unpack_fixture_ms("ms_trial/ms_trial.ms.tgz");
+    let ms = MeasurementSet::open(&path).unwrap();
+    let table = ms.main_table();
+    let row_order: Vec<_> = (0..table.row_count()).collect();
+    let rows = row_order
+        .iter()
+        .map(|&row| {
+            let cell = |name: &str| {
+                table
+                    .cell_accessor(row, name)
+                    .unwrap()
+                    .array()
+                    .unwrap()
+                    .clone()
+            };
+            (
+                row,
+                PlotMsCalibratedRow {
+                    corrected_data: cell("DATA"),
+                    flags: casa_core::ArrayValue::Bool(ndarray::ArrayD::from_elem(
+                        ndarray::IxDyn(&[4, 8]),
+                        false,
+                    )),
+                    weight: cell("WEIGHT"),
+                    weight_spectrum: None,
+                },
+            )
+        })
+        .collect();
+    let calibration = PlotMsCalibration {
+        row_order,
+        rows,
+        channels: Default::default(),
+        x_data_column: None,
+    };
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
+    plot.data_column = MsDataColumn::Corrected;
+    plot.color_by = MsColorAxis::None;
+    let spec = MsExploreSpec {
+        ms_path: path,
+        summary_format: MeasurementSetSummaryOutputFormat::Text,
+        selection: MsSelection {
+            spw: Some("0".into()),
+            correlation: Some("XX,YY".into()),
+            ..Default::default()
+        },
+        header_items: vec![],
+        page_title: None,
+        exprange: MsPageExportRange::All,
+        max_plot_points: 5000,
+        plots: vec![plot],
+    };
+    let MsPlotPayload::Scatter(scatter) =
+        build_calibrated_plotms_payload(&ms, &spec, &calibration, None).unwrap()
+    else {
+        panic!("expected scatter")
+    };
+    assert_eq!(scatter.series.len(), 1);
+    let series = &scatter.series[0];
+    assert_eq!(series.points.len(), 1920);
+    for (i, point) in series.provenance.iter().enumerate() {
+        assert_eq!(
+            (point.row, point.chan_start, point.corr),
+            (i / 16, i / 2 % 8, i % 2 * 3),
+            "sample {i}"
+        );
+        assert_eq!(series.points[i].0, point.chan_start as f64);
+    }
+}

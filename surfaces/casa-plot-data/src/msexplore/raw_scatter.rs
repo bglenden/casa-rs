@@ -137,7 +137,14 @@ pub(super) fn build_generic_visibility_scatter(
             && spec.iteration.iteraxis.is_some();
     let calibrated_ordinate_list = calibration
         .is_some_and(|input| input.rows.is_some() && input.secondary_y_data_column.is_some());
-    let order_ordinate_list = iterated_ordinate_list || calibrated_ordinate_list;
+    // PlotMSIndexer advances correlation fastest inside each channel.
+    // A single corrected ordinate must use the same order as a list (#215).
+    let calibrated_channels = spec.x_axis == MsAxis::Channel
+        && spec.data_column == MsDataColumn::Corrected
+        && spec.averaging.avgchannel.is_none_or(|width| width <= 1)
+        && calibration.is_some_and(|input| input.rows.is_some());
+    let order_visibility_series =
+        iterated_ordinate_list || calibrated_ordinate_list || calibrated_channels;
     let use_iterator_order = needs_row_axes
         || array_horizontal
         || antenna_horizontal
@@ -150,7 +157,7 @@ pub(super) fn build_generic_visibility_scatter(
         || row_iteration.is_some()
         || channel_derived
         || channel_only_visibility
-        || order_ordinate_list
+        || order_visibility_series
         || calibration.is_some()
             && (ordered_feed_selection
                 || use_ordinate_masks
@@ -1245,7 +1252,7 @@ pub(super) fn build_generic_visibility_scatter(
                     || row_iteration.is_some()
                     || channel_derived
                     || channel_only_visibility
-                    || order_ordinate_list
+                    || order_visibility_series
                     || ordered_feed_selection
                     || spec.y_axes.len() > 2
                 {
