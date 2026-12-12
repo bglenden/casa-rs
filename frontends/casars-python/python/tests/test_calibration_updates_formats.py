@@ -447,7 +447,7 @@ def test_msv4_calibration_typed_refusals(tmp_path, monkeypatch):
         (lambda: tasks.pccor(vis="ms_trial.ps.zarr", pccor_caltable="pccor.cal"), "MSv2"),
         (
             lambda: tasks.appendantab(vis="ms_trial.ps.zarr", outvis="out.ms", antab="dummy.antab"),
-            "MSv2",
+            "one gain per station",
         ),
         (lambda: tasks.polcal(vis="ms_trial.ps.zarr", caltable="pol.cal"), "MSv2"),
         (lambda: tasks.blcal(vis="ms_trial.ps.zarr", caltable="bl.cal", parang=True), "MSv4"),
@@ -458,7 +458,7 @@ def test_msv4_calibration_typed_refusals(tmp_path, monkeypatch):
         ),
         (lambda: tasks.sdcal(infile="ms_trial.ps.zarr", calmode="ps", outfile="sd.cal"), "MSv2"),
         (lambda: tasks.sdgaincal(infile="ms_trial.ps.zarr", outfile="sdg.cal"), "MSv2"),
-        (lambda: tasks.sdatmcor(infile="ms_trial.ps.zarr", outfile="sdatm.ms"), "MSv2"),
+        (lambda: tasks.sdatmcor(infile="ms_trial.ps.zarr", outfile="sdatm.ms"), "ASDM_CALATMOSPHERE.*ASDM_CALWVR"),
         (lambda: tasks.sdbaseline(infile="ms_trial.ps.zarr", outfile="sdbl.ms"), "MSv2"),
         (lambda: tasks.sdfit(infile="ms_trial.ps.zarr", outfile="sdfit.txt"), "MSv2"),
         (lambda: tasks.sdsmooth(infile="ms_trial.ps.zarr", outfile="sdsmooth.ms"), "MSv2"),
