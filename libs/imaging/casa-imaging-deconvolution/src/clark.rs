@@ -41,7 +41,7 @@ impl<const N: usize> ClarkPrepared<N> {
 }
 
 const fn clark_prepared_bytes<const N: usize>(shape: PlaneShape) -> u64 {
-    N as u64 * LinearRefresh::bytes(shape) + (N * size_of::<LinearRefresh>()) as u64
+    N as u64 * LinearRefresh::centred_bytes(shape) + (N * size_of::<LinearRefresh>()) as u64
 }
 
 impl<const N: usize> ClarkPolarized<N> {

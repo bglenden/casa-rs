@@ -45,15 +45,31 @@ impl LinearRefresh {
     /// batch.
     #[must_use]
     pub const fn bytes(shape: PlaneShape) -> u64 {
-        let Some(len) = RealFft2::<f32>::spectrum_len([
-            2 * shape.nx.saturating_sub(1) + 1,
-            2 * shape.ny.saturating_sub(1) + 1,
-        ]) else {
+        Self::bytes_at(shape, [0, 0])
+    }
+
+    /// Clark anchors the PSF at the centre even when its peak is elsewhere.
+    /// Keep both spectra and planning scratch for a cache miss during refresh.
+    pub(crate) const fn centred_bytes(shape: PlaneShape) -> u64 {
+        Self::bytes_at(shape, shape.centre())
+    }
+
+    const fn bytes_at(shape: PlaneShape, centre: [usize; 2]) -> u64 {
+        let Some(len) = RealFft2::<f32>::spectrum_len(Self::padded_shape(shape, centre)) else {
             return u64::MAX;
         };
         2 * (len * size_of::<Complex32>()) as u64
             + casa_fft::planning_bytes::<f32>(len)
             + (SPARSE_COMPONENT_CAPACITY * size_of::<usize>()) as u64
+    }
+
+    // Neither tail may wrap into the output, including off-centre peaks.
+    const fn padded_shape(shape: PlaneShape, [x, y]: [usize; 2]) -> [usize; 2] {
+        const fn axis(extent: usize, origin: usize) -> usize {
+            let opposite = extent.saturating_sub(1 + origin);
+            extent + if origin > opposite { origin } else { opposite }
+        }
+        [axis(shape.nx, x), axis(shape.ny, y)]
     }
 
     /// Prepare the refresh of `shape` planes by `psf`, whose peak is at
@@ -64,15 +80,7 @@ impl LinearRefresh {
     /// When the padded transform cannot be planned.
     pub fn new(psf: &[f64], shape: PlaneShape, peak: usize) -> Result<Self, Error> {
         let centre = shape.pixel(peak);
-        // Neither the negative PSF tail nor the positive convolution tail
-        // may wrap into [0, extent): the smallest alias-free extent for this
-        // PSF origin, including off-centre peaks.
-        let padded_axis =
-            |extent: usize, origin: usize| (2 * extent - 1 - origin).max(extent + origin);
-        let padded = [
-            padded_axis(shape.nx, centre[0]),
-            padded_axis(shape.ny, centre[1]),
-        ];
+        let padded = Self::padded_shape(shape, centre);
         let mut fft = RealFft2::with_threads(padded, 1)?;
         let mut psf_spectrum = vec![Complex32::default(); fft.storage_len()];
         let row_stride = fft.real_row_stride();
@@ -255,6 +263,21 @@ fn sparse_refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centred_charge_matches_the_allocated_spectra_and_one_planning_buffer() {
+        for shape in [PlaneShape::new(64, 48), PlaneShape::new(65, 47)] {
+            let [x, y] = shape.centre();
+            let psf = vec![0.; shape.len()];
+            let refresh = LinearRefresh::new(&psf, shape, shape.index(x, y)).unwrap();
+            let spectra = refresh.psf_spectrum.capacity() + refresh.components.capacity();
+            let held =
+                spectra * size_of::<Complex32>() + refresh.sparse.capacity() * size_of::<usize>();
+            let plan = casa_fft::planning_bytes::<f32>(refresh.fft.storage_len());
+            assert_eq!(LinearRefresh::centred_bytes(shape), held as u64 + plan);
+            assert!(LinearRefresh::centred_bytes(shape) < LinearRefresh::bytes(shape));
+        }
+    }
 
     fn direct(
         psf: &[f64],
