@@ -169,6 +169,47 @@ fn read_mask(kw: &RecordValue, stored: Option<&RecordValue>) -> Result<u32, Stor
     Ok(mask)
 }
 
+/// Resolve a persisted flag view to the physical cell and effective mask.
+/// Symbolic FLAGSETS take precedence exactly as for normal materialization.
+pub(super) fn mask_source<'a>(
+    columns: &'a [super::table_control::ColumnDescContents],
+    view: &super::table_control::ColumnDescContents,
+) -> Result<(&'a str, usize, u32), StorageError> {
+    let stored = stored_column(&view.keywords, &view.col_name)?;
+    let backing = columns
+        .iter()
+        .find(|d| d.col_name == stored && d.is_array)
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!("missing bit flag array '{stored}'"))
+        })?;
+    let dtype = backing.require_primitive_type()?;
+    use casa_core::PrimitiveType;
+    if !matches!(
+        dtype,
+        PrimitiveType::UInt8 | PrimitiveType::Int16 | PrimitiveType::Int32
+    ) {
+        return Err(StorageError::ArrayShapeUnavailable("BitFlagsEngine".into()));
+    }
+    let mask = read_mask(&view.keywords, Some(&backing.keywords))?;
+    Ok((
+        &backing.col_name,
+        dtype.fixed_width_bytes().expect("fixed-width flag storage"),
+        mask,
+    ))
+}
+
+/// Count selected flags directly in the admitted integer cell.
+pub(super) fn count_set(array: &ArrayValue, mask: u32) -> Result<usize, StorageError> {
+    match array {
+        ArrayValue::UInt8(a) => Ok(a.iter().filter(|&&v| v & mask as u8 != 0).count()),
+        ArrayValue::Int16(a) => Ok(a.iter().filter(|&&v| v & mask as i16 != 0).count()),
+        ArrayValue::Int32(a) => Ok(a.iter().filter(|&&v| v & mask as i32 != 0).count()),
+        _ => Err(StorageError::FormatMismatch(
+            "unexpected bit flag array type".into(),
+        )),
+    }
+}
+
 // -- Transform logic ---------------------------------------------------------
 
 /// Apply the bitmask transform: `(stored & mask) != 0`.
@@ -198,7 +239,7 @@ fn apply_bitmask(stored: &Value, mask: u32) -> Result<Value, StorageError> {
 fn scalar_to_u32(sv: &ScalarValue) -> Result<u32, StorageError> {
     match sv {
         ScalarValue::UInt8(v) => Ok(*v as u32),
-        ScalarValue::Int16(v) => Ok(*v as u32),
+        ScalarValue::Int16(v) => Ok(u32::from(*v as u16)),
         ScalarValue::Int32(v) => Ok(*v as u32),
         ScalarValue::UInt16(v) => Ok(*v as u32),
         ScalarValue::UInt32(v) => Ok(*v),
@@ -213,7 +254,9 @@ fn scalar_to_u32(sv: &ScalarValue) -> Result<u32, StorageError> {
 fn array_to_bool(av: &ArrayValue, mask: u32) -> Result<ArrayD<bool>, StorageError> {
     match av {
         ArrayValue::UInt8(a) => Ok(a.mapv(|x| (x as u32 & mask) != 0)),
-        ArrayValue::Int16(a) => Ok(a.mapv(|x| (x as u32 & mask) != 0)),
+        // BitFlagsEngine<T> narrows its read mask to T before applying it.
+        // Widening a negative Short first would invent high flag bits.
+        ArrayValue::Int16(a) => Ok(a.mapv(|x| (x & mask as i16) != 0)),
         ArrayValue::Int32(a) => Ok(a.mapv(|x| (x as u32 & mask) != 0)),
         ArrayValue::UInt16(a) => Ok(a.mapv(|x| (x as u32 & mask) != 0)),
         ArrayValue::UInt32(a) => Ok(a.mapv(|x| (x & mask) != 0)),

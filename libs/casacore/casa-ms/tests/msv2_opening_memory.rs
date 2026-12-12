@@ -136,20 +136,32 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
     use ndarray::{ArrayD, IxDyn};
 
     std::fs::create_dir(root).unwrap();
-    for manager in [
-        DataManagerKind::StandardStMan,
-        DataManagerKind::IncrementalStMan,
-        DataManagerKind::StManAipsIO,
-        DataManagerKind::TiledShapeStMan,
+    for (manager, bitflags) in [
+        (DataManagerKind::StandardStMan, false),
+        (DataManagerKind::IncrementalStMan, false),
+        (DataManagerKind::StManAipsIO, false),
+        (DataManagerKind::TiledShapeStMan, false),
+        (DataManagerKind::TiledShapeStMan, true),
     ] {
-        let path = root.join(format!("{manager:?}"));
-        let mut source = Table::with_schema(
-            TableSchema::new(vec![
-                ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
-                ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
-            ])
-            .unwrap(),
-        );
+        let path = root.join(format!("{manager:?}-{bitflags}"));
+        let mut columns = vec![
+            ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
+            ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
+        ];
+        if bitflags {
+            columns.push(ColumnSchema::array_variable(
+                "BITS",
+                PrimitiveType::Int32,
+                Some(2),
+            ));
+        }
+        let mut source = Table::with_schema(TableSchema::new(columns).unwrap());
+        let stored = if bitflags {
+            source.bind_bitflags_column("FLAG", "BITS", 4, 1).unwrap();
+            "BITS"
+        } else {
+            "FLAG"
+        };
         source
             .bind_taql_column(
                 "WEIGHT_SPECTRUM",
@@ -158,16 +170,20 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
             .unwrap();
         let width = 1 << 20;
         for n in [8, width] {
-            let flags = ArrayD::from_elem(IxDyn(&[2, n]), false);
+            let flags = if bitflags {
+                ArrayValue::Int32(ArrayD::from_elem(IxDyn(&[2, n]), 1))
+            } else {
+                ArrayValue::Bool(ArrayD::from_elem(IxDyn(&[2, n]), false))
+            };
             source
                 .add_row(RecordValue::new(vec![RecordField::new(
-                    "FLAG",
-                    Value::Array(ArrayValue::Bool(flags)),
+                    stored,
+                    Value::Array(flags),
                 )]))
                 .unwrap();
         }
         let bindings = std::collections::HashMap::from([(
-            "FLAG".to_owned(),
+            stored.to_owned(),
             casa_tables::ColumnBinding {
                 data_manager: manager,
                 tile_shape: Some(vec![2, 1024, 1]),
@@ -201,7 +217,7 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
         assert_eq!(requests, 1);
         assert_eq!(accepted.unwrap(), Some(true));
         eprintln!(
-            "{manager:?} mask probe: before admission {before}, peak {peak}, grant {required}"
+            "{manager:?} {stored} mask probe: before admission {before}, peak {peak}, grant {required}"
         );
         assert!(peak <= required as u64);
     }

@@ -389,18 +389,29 @@ impl ShapeReader<'_, '_> {
         let Expr::ColumnRef(reference) = expr else {
             return Err(unavailable());
         };
-        let name = reference.column.as_str();
-        let table = &self.metadata.table_dat;
-        if reference.table.is_some()
-            || !table.table_desc.columns.iter().any(|d| {
-                d.col_name == name && d.is_array && d.primitive_type == Some(PrimitiveType::Bool)
-            })
-        {
+        let logical = reference.column.as_str();
+        if reference.table.is_some() {
             return Err(unavailable());
         }
-        if let Some(&counts) = self.counts.get(name) {
+        if let Some(&counts) = self.counts.get(logical) {
             return Ok(counts);
         }
+        let table = &self.metadata.table_dat;
+        let columns = &table.table_desc.columns;
+        let desc = columns
+            .iter()
+            .find(|d| {
+                d.col_name == logical && d.is_array && d.primitive_type == Some(PrimitiveType::Bool)
+            })
+            .ok_or_else(unavailable)?;
+        let (name, width, mask) = if column_manager_type(table, logical)
+            .is_some_and(|kind| kind.starts_with("BitFlagsEngine"))
+        {
+            let (name, width, mask) = super::virtual_bitflags::mask_source(columns, desc)?;
+            (name, width, Some(mask))
+        } else {
+            (logical, 1, None)
+        };
         let storage = CompositeStorage;
         let tiled = match column_manager_type(table, name) {
             Some("StandardStMan" | "IncrementalStMan" | "StManAipsIO") => false,
@@ -423,10 +434,10 @@ impl ShapeReader<'_, '_> {
         } else {
             storage.checked_array_workspace_bytes(self.path, table, name)?
         };
-        // A packed input, decoded Bool output and two cell-sized
+        // The stored input, decoded array and two cell-sized
         // temporaries, plus the manager's buffers and selection metadata.
         let bytes = workspace
-            .saturating_add(total.saturating_mul(4))
+            .saturating_add(total.saturating_mul(width * 4))
             .saturating_add(table.table_desc.columns.len().saturating_mul(64))
             .saturating_add(64 << 10);
         if !grant(bytes) {
@@ -445,16 +456,27 @@ impl ShapeReader<'_, '_> {
         } else {
             storage.checked_array_cells_with_shape(self.path, table, name, &[row], &shape)?
         };
-        let Some(casa_core::ArrayValue::Bool(bits)) = cells.pop().flatten() else {
-            return Err(unavailable());
+        let Some(bits) = cells.pop().flatten() else {
+            return Err(StorageError::FormatMismatch(format!(
+                "missing flag cell {name} at row {row}"
+            )));
         };
         if bits.shape() != shape {
             return Err(StorageError::FormatMismatch(format!(
-                "Boolean column '{name}' changed shape while reading row {row}"
+                "Flag column '{name}' changed shape while reading row {row}"
             )));
         }
-        let counts = (bits.iter().filter(|&&v| v).count(), total);
-        self.counts.insert(name.to_owned(), counts);
+        let yes = match (mask, &bits) {
+            (Some(mask), array) => super::virtual_bitflags::count_set(array, mask)?,
+            (None, casa_core::ArrayValue::Bool(values)) => values.iter().filter(|&&v| v).count(),
+            _ => {
+                return Err(StorageError::FormatMismatch(format!(
+                    "expected Boolean cell in '{name}'"
+                )));
+            }
+        };
+        let counts = (yes, total);
+        self.counts.insert(logical.to_owned(), counts);
         Ok(counts)
     }
 
