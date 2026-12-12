@@ -59,7 +59,8 @@ fn sparse_standard_array_writes_do_not_duplicate_the_pending_payload() {
     let started = Instant::now();
     let peak = peak_temporary_heap(|| {
         table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["DATA"], &rows)
             .unwrap();
     });

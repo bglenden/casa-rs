@@ -443,7 +443,8 @@ fn solve_gain_g_uses_casa_correlation_independent_flags() {
         }
         let rows = (0..ms.row_count()).collect::<Vec<_>>();
         ms.main_table_mut()
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["FLAG"], &rows)
             .expect("save asymmetric flags");
     }
@@ -506,7 +507,8 @@ fn solve_gain_t_uses_casa_correlation_independent_flags() {
         }
         let rows = (0..ms.row_count()).collect::<Vec<_>>();
         ms.main_table_mut()
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["FLAG"], &rows)
             .expect("save asymmetric flags");
     }

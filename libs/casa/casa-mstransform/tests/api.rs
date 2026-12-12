@@ -1020,7 +1020,8 @@ fn write_flag_row_0_in_place(ms_path: &std::path::Path) {
         .set(casa_core::Value::Scalar(ScalarValue::Bool(true)))
         .expect("set FLAG_ROW");
     lock.record_write();
-    main.prepare_write()
+    main.prepare_patch()
+        .expect("row-stable patch")
         .using_write_lock(Some(&lock))
         .save_selected_rows(&["FLAG_ROW"], &[0])
         .expect("persist FLAG_ROW");

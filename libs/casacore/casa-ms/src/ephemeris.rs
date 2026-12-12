@@ -918,7 +918,8 @@ mod tests {
             .set(Value::Scalar(ScalarValue::Float64(111.0)))
             .expect("mutate persisted RA");
         backing
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_columns(&["RA"])
             .expect("persist mutated RA");
 

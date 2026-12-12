@@ -376,8 +376,8 @@ fn estimate(
     if !changed_rows.is_empty() {
         changed_rows.sort_unstable();
         table
-            .prepare_write()
-            .save_selected_rows(&["CPARAM"], &changed_rows)
+            .prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&["CPARAM"], &changed_rows))
             .map_err(error_text)?;
     }
     Ok(result)

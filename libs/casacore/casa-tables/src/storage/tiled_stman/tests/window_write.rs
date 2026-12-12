@@ -186,7 +186,8 @@ fn clone_complex32_filled_uniform_covers_shape_column_endianness_and_edge_paddin
             let mut table = create_data_only_tiled_table(&path, dm, endian, &shapes, tile.clone());
             let pattern = [Complex32::new(1.0, 0.0), Complex32::new(0.0, 0.0)];
             table
-                .prepare_write()
+                .prepare_patch()
+                .expect("row-stable patch")
                 .add_tiled_column_clone_complex32_filled(
                     "DATA",
                     "MODEL_DATA",
@@ -271,7 +272,8 @@ fn clone_complex32_filled_per_row_mixed_cubes_and_split_corrs() {
     ];
     let row_patterns = vec![0, 1, 0, 1, 0];
     table
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .add_tiled_column_clone_complex32_filled(
             "DATA",
             "MODEL_DATA",
@@ -321,13 +323,15 @@ fn clone_complex32_filled_cleans_up_files_on_error() {
 
     let bad_pattern = [Complex32::new(1.0, 0.0); 3];
     let err = table
-        .prepare_write()
-        .add_tiled_column_clone_complex32_filled(
-            "DATA",
-            "MODEL_DATA",
-            "TiledMODEL_DATA",
-            TiledComplex32Fill::UniformCorrelations(&bad_pattern),
-        )
+        .prepare_patch()
+        .and_then(|mut patch| {
+            patch.add_tiled_column_clone_complex32_filled(
+                "DATA",
+                "MODEL_DATA",
+                "TiledMODEL_DATA",
+                TiledComplex32Fill::UniformCorrelations(&bad_pattern),
+            )
+        })
         .expect_err("wrong correlation length must fail");
     assert!(err.to_string().contains("correlations"), "{err}");
 
@@ -415,7 +419,8 @@ fn window_patch_preserves_untouched_channel_tiles_and_handles_permutations_and_e
                 written: None,
             };
             let applied = table
-                .prepare_write()
+                .prepare_patch()
+                .expect("row-stable patch")
                 .patch_tiled_complex32_window("DATA", &patch)
                 .expect("direct window patch");
             assert!(applied);
@@ -499,7 +504,8 @@ fn window_patch_respects_written_mask_fallbacks_and_linked_descriptor() {
     };
     assert!(
         table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .patch_tiled_complex32_window("DATA", &patch)
             .expect("masked patch")
     );
@@ -524,7 +530,8 @@ fn window_patch_respects_written_mask_fallbacks_and_linked_descriptor() {
     }
     assert!(
         !table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .patch_tiled_complex32_window("DATA", &patch)
             .expect("pending fallback")
     );
@@ -534,7 +541,8 @@ fn window_patch_respects_written_mask_fallbacks_and_linked_descriptor() {
     let _ = loaded_table.rows().expect("load rows");
     assert!(
         !loaded_table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .patch_tiled_complex32_window("DATA", &patch)
             .expect("loaded_rows fallback")
     );
@@ -569,19 +577,21 @@ fn window_patch_respects_written_mask_fallbacks_and_linked_descriptor() {
         }
         let values = Array3::from_elem((1, 4, 2), Complex32::new(9.0, 9.0));
         let err = linked_table
-            .prepare_write()
-            .patch_tiled_complex32_window(
-                "DATA",
-                &TiledComplex32WindowPatch {
-                    present: &[(0, 0)],
-                    first_channel: 0,
-                    cell_channels: 8,
-                    cell_correlations: 2,
-                    products: &[0, 1],
-                    values: values.view(),
-                    written: None,
-                },
-            )
+            .prepare_patch()
+            .and_then(|mut patch| {
+                patch.patch_tiled_complex32_window(
+                    "DATA",
+                    &TiledComplex32WindowPatch {
+                        present: &[(0, 0)],
+                        first_channel: 0,
+                        cell_channels: 8,
+                        cell_correlations: 2,
+                        products: &[0, 1],
+                        values: values.view(),
+                        written: None,
+                    },
+                )
+            })
             .expect_err("linked descriptor must fail");
         assert!(err.to_string().contains("table.dat"), "{err}");
         assert_eq!(fs::read(&tsm_file).expect("TSM0 untouched"), before_tsm);
@@ -607,7 +617,8 @@ fn window_patch_respects_written_mask_fallbacks_and_linked_descriptor() {
     let mut ssm = Table::open(TableOptions::new(&ssm_ms)).expect("open ssm");
     let ssm_values = Array3::from_elem((1, 4, 2), Complex32::new(2.0, 2.0));
     assert!(
-        !ssm.prepare_write()
+        !ssm.prepare_patch()
+            .expect("row-stable patch")
             .patch_tiled_complex32_window(
                 "DATA",
                 &TiledComplex32WindowPatch {
@@ -661,7 +672,8 @@ fn full_row_and_constant_patches_cover_shape_column_endianness_and_fallbacks() {
                 .collect();
             assert!(
                 table
-                    .prepare_write()
+                    .prepare_patch()
+                    .expect("row-stable patch")
                     .patch_tiled_complex32_rows("DATA", &all_rows, [corrs, chans], &all_values)
                     .expect("full row patch")
             );
@@ -688,7 +700,8 @@ fn full_row_and_constant_patches_cover_shape_column_endianness_and_fallbacks() {
                 .collect();
             assert!(
                 table
-                    .prepare_write()
+                    .prepare_patch()
+                    .expect("row-stable patch")
                     .patch_tiled_complex32_rows("DATA", &subset, [corrs, chans], &sub_values)
                     .expect("unsorted sparse row patch")
             );
@@ -710,7 +723,8 @@ fn full_row_and_constant_patches_cover_shape_column_endianness_and_fallbacks() {
             let constant = Complex32::new(1.25, -0.75);
             assert!(
                 table
-                    .prepare_write()
+                    .prepare_patch()
+                    .expect("row-stable patch")
                     .patch_tiled_complex32_constant("DATA", &all_rows, [corrs, chans], constant)
                     .expect("constant full patch")
             );
@@ -732,14 +746,28 @@ fn full_row_and_constant_patches_cover_shape_column_endianness_and_fallbacks() {
         vec![2, 4, 2],
     );
     let dup_err = table
-        .prepare_write()
-        .patch_tiled_complex32_constant("DATA", &[2, 0, 2], [2, 4], Complex32::new(1.0, 0.0))
+        .prepare_patch()
+        .and_then(|mut patch| {
+            patch.patch_tiled_complex32_constant(
+                "DATA",
+                &[2, 0, 2],
+                [2, 4],
+                Complex32::new(1.0, 0.0),
+            )
+        })
         .expect_err("duplicate row must error");
     assert!(dup_err.to_string().contains("duplicate"), "{dup_err}");
 
     let len_err = table
-        .prepare_write()
-        .patch_tiled_complex32_rows("DATA", &[0, 1], [2, 4], &[Complex32::new(0.0, 0.0); 3])
+        .prepare_patch()
+        .and_then(|mut patch| {
+            patch.patch_tiled_complex32_rows(
+                "DATA",
+                &[0, 1],
+                [2, 4],
+                &[Complex32::new(0.0, 0.0); 3],
+            )
+        })
         .expect_err("length mismatch must error");
     assert!(
         len_err.to_string().contains("expected 16 samples"),
@@ -760,7 +788,8 @@ fn full_row_and_constant_patches_cover_shape_column_endianness_and_fallbacks() {
     }
     assert!(
         !table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .patch_tiled_complex32_constant("DATA", &[1], [2, 4], Complex32::new(1.0, 0.0))
             .expect("pending cells trigger Ok(false) fallback")
     );

@@ -396,6 +396,15 @@ pub struct TableWritePlan<'a> {
     pub(crate) write_lock: Option<&'a crate::TableWriteLock>,
 }
 
+/// An exclusive patch of existing rows, obtained with [`Table::prepare_patch`].
+///
+/// Cells and columns can change. The patch cannot add, insert or remove rows.
+#[derive(Debug)]
+pub struct TablePatch<'a> {
+    pub(super) table: &'a mut Table,
+    pub(super) write_lock: Option<&'a crate::TableWriteLock>,
+}
+
 /// Read-only column accessor for a [`Table`].
 ///
 /// This follows the same public-accessor direction as casacore's

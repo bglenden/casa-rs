@@ -87,7 +87,7 @@ pub use access::TableColumn;
 pub use access::TableColumnMut;
 pub use access::TableRow;
 pub use access::TableRowMut;
-pub use access::TableWritePlan;
+pub use access::{TablePatch, TableWritePlan};
 pub use selected_arrays::SelectedArray1D;
 pub use selected_arrays::SelectedArray1DCells;
 pub use selected_arrays::SelectedArray1DCellsMut;

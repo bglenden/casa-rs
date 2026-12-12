@@ -182,7 +182,8 @@ pub fn make_row_flag_only_outlier(ms_path: &Path, row: usize, factor: Complex32)
         .and_then(|mut column| column.set(row, Value::Scalar(ScalarValue::Bool(true))))
         .expect("set FLAG_ROW");
     table
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["DATA", "FLAG", "FLAG_ROW"], &[row])
         .expect("save outlier row");
 }

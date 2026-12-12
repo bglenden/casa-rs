@@ -279,7 +279,8 @@ fn sparse_array_saves_keep_latest_updates_axes_and_unselected_rows() {
                         .unwrap();
                 }
                 table
-                    .prepare_write()
+                    .prepare_patch()
+                    .expect("row-stable patch")
                     .save_selected_rows(&["DATA"], if ordered { &[0, 1] } else { &[1, 0] })
                     .unwrap();
                 drop(table);

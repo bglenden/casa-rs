@@ -353,9 +353,12 @@ impl StagedScratch {
         };
         lock.record_write();
         table
-            .prepare_write()
-            .using_write_lock(Some(lock))
-            .add_streamed_tiled_shape_column(self.column, self.seeded)
+            .prepare_patch()
+            .and_then(|patch| {
+                patch
+                    .using_write_lock(Some(lock))
+                    .add_streamed_tiled_shape_column(self.column, self.seeded)
+            })
             .map_err(storage)?;
         Ok(seeded_rows)
     }

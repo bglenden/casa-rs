@@ -860,7 +860,8 @@ fn a_held_reader_sees_selected_rows_saved_before_the_writer_resyncs() {
     let (before, after, seen) = write_under_a_held_reader(&table, |writer, _| {
         set_id(writer, 2);
         writer
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["id"], &[0])
             .unwrap();
         writer.resync().unwrap();
@@ -908,8 +909,8 @@ fn a_held_reader_sees_the_persisted_part_of_a_failed_write_after_a_resync() {
         fs::create_dir(&storage).unwrap();
         fs::write(storage.join("blocker"), b"").unwrap();
         let saved = writer
-            .prepare_write()
-            .save_selected_rows(&["id", "name"], &[0]);
+            .prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&["id", "name"], &[0]));
         fs::remove_dir_all(&storage).unwrap();
         fs::rename(&hidden, &storage).unwrap();
         assert!(saved.is_err(), "the blocked save succeeded");

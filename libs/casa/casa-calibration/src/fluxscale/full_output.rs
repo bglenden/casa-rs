@@ -185,8 +185,8 @@ fn copy_and_scale(
     }
     if !changed.is_empty() {
         output
-            .prepare_write()
-            .save_selected_rows(&["CPARAM"], &changed)
+            .prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&["CPARAM"], &changed))
             .map_err(failed)?;
     }
     for name in crate::constants::STANDARD_SUBTABLE_KEYWORDS {

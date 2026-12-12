@@ -186,7 +186,8 @@ fn published_cell_changes_keep_cold_readers_lazy_and_discard_stale_cells() {
         .set(Value::Scalar(ScalarValue::Int32(90)))
         .expect("set id");
     writer
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["id"], &[0])
         .expect("persist selected row");
     // Discard the writer's cached data; this test exercises the readers.
@@ -273,7 +274,8 @@ fn dropping_after_a_partial_save_flushes_the_unrelated_cell_in_place() {
         .set(Value::Scalar(ScalarValue::Int32(20)))
         .unwrap();
     writer
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["id"], &[0])
         .expect("save first cell");
     assert_eq!(
@@ -362,7 +364,8 @@ fn saving_a_tiled_column_leaves_other_edits_for_unlock() {
             )
             .unwrap();
         table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .add_tiled_shape_column("extra", &[], None)
             .unwrap();
         table

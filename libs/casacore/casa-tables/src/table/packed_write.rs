@@ -9,7 +9,7 @@ use crate::storage::data_type::CasacoreDataType;
 use crate::storage::table_control::{TableDatResult, read_table_dat_dispatch};
 use crate::storage::tiled_stman::packed_update::PackedArrayUpdate;
 
-impl TableWritePlan<'_> {
+impl TablePatch<'_> {
     /// Replace consecutive rank-2 Complex32 cells using native-width values
     /// in Fortran order, with cells back to back. The caller holds the
     /// table's write lock.
@@ -289,7 +289,7 @@ mod tests {
             )
             .unwrap();
             assert!(table.lock(LockType::Write, 1).unwrap());
-            let mut write = table.prepare_write();
+            let mut write = table.prepare_patch().unwrap();
             assert!(
                 !write
                     .try_save_packed_complex_rows("DATA", 1..3, [4, 6], &values)
@@ -348,7 +348,8 @@ mod tests {
             .collect();
         assert!(
             table
-                .prepare_write()
+                .prepare_patch()
+                .expect("row-stable patch")
                 .try_save_packed_complex_rows("DATA", 2..4, [4, 6], &values)
                 .unwrap()
         );
@@ -423,7 +424,8 @@ mod tests {
         );
         assert!(
             table
-                .prepare_write()
+                .prepare_patch()
+                .expect("row-stable patch")
                 .try_save_packed_array_rows_holding(3..5, &[("FLAG", &values)], &mut lock)
                 .unwrap()
         );
@@ -470,7 +472,8 @@ mod tests {
         table.resync().unwrap();
         assert!(
             !table
-                .prepare_write()
+                .prepare_patch()
+                .expect("row-stable patch")
                 .try_save_packed_complex_rows("DATA", 2..4, [4, 6], &[Complex32::new(3.0, 4.0); 48])
                 .unwrap()
         );

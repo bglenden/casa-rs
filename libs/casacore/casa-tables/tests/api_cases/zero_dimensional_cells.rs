@@ -318,7 +318,8 @@ fn tiled_cell_with_explicit_dimension_round_trips_and_keeps_undefined_rows() {
         )
         .expect("set row 1");
     reopened
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["VALUES"], &[1])
         .expect("sparse update on undefined TiledCellStMan row");
     drop(reopened);

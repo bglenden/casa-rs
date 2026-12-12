@@ -174,8 +174,8 @@ fn write_main_descriptions(
         }
     }
     if !changed.is_empty() {
-        main.prepare_write()
-            .save_selected_rows(&[DDID], &changed)
+        main.prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&[DDID], &changed))
             .map_err(ms_error)?;
     }
     Ok(())

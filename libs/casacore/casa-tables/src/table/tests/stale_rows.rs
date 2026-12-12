@@ -318,26 +318,19 @@ const PARTIAL_SAVES: [PartialSave; 3] = [
 fn partial_save(table: &mut Table, how: PartialSave) -> Result<(), TableError> {
     let array_column =
         |name: &str| ColumnSchema::array_variable(name, PrimitiveType::Complex32, Some(2));
+    let mut patch = table.prepare_patch()?;
     match how {
         PartialSave::SelectedRows => {
-            {
-                let mut prepared = table.row_accessor_mut().prepare(&["DATA"])?;
-                prepared.seek(2)?;
-                prepared.set_value_at(0, cell(20.0))?;
-            }
-            table.prepare_write().save_selected_rows(&["DATA"], &[2])
+            patch.set_cell(2, "DATA", cell(20.0))?;
+            patch.save_selected_rows(&["DATA"], &[2])
         }
         PartialSave::TiledColumnClone => {
-            table.add_column(array_column("MODEL"), None)?;
-            table
-                .prepare_write()
-                .add_tiled_column_clone("DATA", "MODEL", "TiledModel")
+            patch.add_column(array_column("MODEL"), None)?;
+            patch.add_tiled_column_clone("DATA", "MODEL", "TiledModel")
         }
         PartialSave::TiledShapeColumn => {
-            table.add_column(array_column("CORRECTED"), None)?;
-            table
-                .prepare_write()
-                .add_tiled_shape_column("CORRECTED", &[], None)
+            patch.add_column(array_column("CORRECTED"), None)?;
+            patch.add_tiled_shape_column("CORRECTED", &[], None)
         }
     }
 }

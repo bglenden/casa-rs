@@ -18,6 +18,32 @@ pub(super) fn persisted_row_count(table_dir: &Path, table_dat: &TableDatContents
 }
 
 impl Table {
+    /// Borrow this disk table for partial saves without changing row identity.
+    ///
+    /// Refuses unsaved changes to the row sequence, including a removal and
+    /// insertion that leave its length unchanged. The write still checks the
+    /// disk count under the write lock, since another process can change it.
+    ///
+    /// ```compile_fail,E0499
+    /// use casa_tables::Table;
+    /// fn invalid(table: &mut Table) {
+    ///     let mut patch = table.prepare_patch().unwrap();
+    ///     table.remove_rows(&[0]).unwrap();
+    ///     patch.save_selected_columns(&["DATA"]).unwrap();
+    /// }
+    /// ```
+    pub fn prepare_patch(&mut self) -> Result<TablePatch<'_>, TableError> {
+        let path = self
+            .source_path
+            .as_deref()
+            .ok_or_else(|| TableError::Storage("table has no source path".into()))?;
+        self.require_unchanged_row_sequence(path)?;
+        Ok(TablePatch {
+            table: self,
+            write_lock: None,
+        })
+    }
+
     /// The rows the plain table at `table_dir` holds on disk, counted as
     /// [`Table::open`] counts them, read from `table.dat` and `table.lock`
     /// without loading a row: for a caller that admits the memory an open
@@ -30,6 +56,20 @@ impl Table {
         let control = table_dir.join(crate::storage::TABLE_CONTROL_FILE);
         let table_dat = crate::storage::table_control::read_table_dat(&control)?;
         Ok(persisted_row_count(table_dir, &table_dat) as usize)
+    }
+
+    pub(super) fn require_unchanged_row_sequence(
+        &self,
+        table_dir: &Path,
+    ) -> Result<(), TableError> {
+        if self.inner.rows_reshaped() {
+            return Err(TableError::Storage(format!(
+                "a partial in-place save cannot write {}: rows were added or removed since \
+                 the table was opened or saved in full; save the whole table instead",
+                table_dir.display()
+            )));
+        }
+        Ok(())
     }
 
     /// Check that a partial in-place save may write the table at
@@ -48,13 +88,7 @@ impl Table {
         table_dir: &Path,
         table_dat: &TableDatContents,
     ) -> Result<u64, TableError> {
-        if self.inner.rows_reshaped() {
-            return Err(TableError::Storage(format!(
-                "a partial in-place save cannot write {}: rows were added or removed since \
-                 the table was opened or saved in full; save the whole table instead",
-                table_dir.display()
-            )));
-        }
+        self.require_unchanged_row_sequence(table_dir)?;
         let persisted = persisted_row_count(table_dir, table_dat);
         if self.row_count() as u64 != persisted {
             return Err(TableError::Storage(format!(

@@ -340,8 +340,8 @@ fn crossed_baselines_are_reordered_and_materialize_independently() {
             .set_cell(0, "ID", Value::Scalar(ScalarValue::Int32(99)))
             .unwrap();
         let mixed = table
-            .prepare_write()
-            .save_selected_rows(&["ID", "DATA"], &[0]);
+            .prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&["ID", "DATA"], &[0]));
         assert!(mixed.is_err());
         assert!(table.flush().is_err());
 
@@ -355,7 +355,8 @@ fn crossed_baselines_are_reordered_and_materialize_independently() {
             &original
         );
         table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["ID"], &[0])
             .unwrap();
         let reread = Table::open(TableOptions::new(&source)).unwrap();
@@ -609,8 +610,8 @@ fn renamed_reference_rejects_asdm_mutation_before_any_group_is_persisted() {
         .unwrap();
     assert!(view.cell_accessor_mut(1, "VISIBILITY").is_err());
     assert!(
-        view.prepare_write()
-            .save_selected_rows(&["ID", "VISIBILITY"], &[0, 1])
+        view.prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&["ID", "VISIBILITY"], &[0, 1]))
             .is_err()
     );
     let reopened = Table::open(TableOptions::new(source)).unwrap();

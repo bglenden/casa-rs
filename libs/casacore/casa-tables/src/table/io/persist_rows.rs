@@ -122,6 +122,46 @@ impl<'a> TableWritePlan<'a> {
         )
     }
 
+    fn validate_bindings(
+        &self,
+        bindings: &std::collections::HashMap<String, ColumnBinding>,
+    ) -> Result<(), TableError> {
+        for (column, binding) in bindings {
+            self.table.require_column(column)?;
+            if binding
+                .tile_shape
+                .as_ref()
+                .is_some_and(|shape| shape.is_empty() || shape.contains(&0))
+            {
+                return Err(TableError::Storage(format!(
+                    "binding for column \"{column}\" has an invalid tile shape"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+impl<'a> TablePatch<'a> {
+    /// Use a write guard covering the patched table.
+    #[doc(hidden)]
+    pub fn using_write_lock(mut self, lock: Option<&'a crate::TableWriteLock>) -> Self {
+        self.write_lock = lock;
+        self
+    }
+
+    /// Replace a cell in an existing row.
+    pub fn set_cell(&mut self, row: usize, column: &str, value: Value) -> Result<(), TableError> {
+        self.table.set_cell(row, column, value)
+    }
+
+    /// Add a column without changing the row sequence.
+    pub fn add_column(
+        &mut self,
+        column: ColumnSchema,
+        default: Option<Value>,
+    ) -> Result<(), TableError> {
+        self.table.add_column(column, default)
+    }
     /// Install a newly added tiled column by cloning an existing single-column
     /// tiled manager.
     pub fn add_tiled_column_clone(
@@ -255,25 +295,6 @@ impl<'a> TableWritePlan<'a> {
             Some(streamed),
             self.write_lock,
         )
-    }
-
-    fn validate_bindings(
-        &self,
-        bindings: &std::collections::HashMap<String, ColumnBinding>,
-    ) -> Result<(), TableError> {
-        for (column, binding) in bindings {
-            self.table.require_column(column)?;
-            if binding
-                .tile_shape
-                .as_ref()
-                .is_some_and(|shape| shape.is_empty() || shape.contains(&0))
-            {
-                return Err(TableError::Storage(format!(
-                    "binding for column \"{column}\" has an invalid tile shape"
-                )));
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn validate_selection(

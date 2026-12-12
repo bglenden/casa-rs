@@ -13,7 +13,7 @@ type SparseArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 type SparseScalarRowValues = Vec<(usize, Option<ScalarValue>)>;
 type SparseScalarColumns = Vec<Option<SparseScalarRowValues>>;
 
-impl TableWritePlan<'_> {
+impl TablePatch<'_> {
     /// Persist the data-manager groups containing `columns`.
     pub fn save_selected_columns(&mut self, columns: &[&str]) -> Result<(), TableError> {
         self.validate_selection(columns, &[])?;
