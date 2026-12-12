@@ -877,6 +877,9 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         ("reversed", "transpose(DATA)"),
         ("wide", "array(1.0, 2, 1048576)"),
         ("dynamic", "array(1.0, 2, WIDTH * 2)"),
+        ("conditional", "iif(WIDTH > 0, DATA, transpose(DATA))"),
+        ("broadcast", "iif(WIDTH == 0, DATA, 1.0)"),
+        ("per_cell", "iif(DATA > 0.0, 1.0, DATA)"),
         ("resized", "resize(DATA, 3, -1)"),
         ("restored", "array(1.0, shape(areverse(DATA)))"),
         ("from_shape", "array(1.0, shape(DATA))"),
@@ -918,6 +921,9 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         "reversed",
         "wide",
         "dynamic",
+        "conditional",
+        "broadcast",
+        "per_cell",
         "resized",
         "restored",
         "from_shape",
@@ -925,6 +931,7 @@ fn computed_array_shapes_need_no_numerical_tiles() {
     ] {
         let col = reopened.column_accessor(name).unwrap();
         let (full, empty) = match name {
+            "conditional" => (vec![2, 4096], vec![0, 2]),
             "resized" => (vec![3, 4096], vec![3, 0]),
             "variable_slice" => (vec![2, 2048], vec![2, 0]),
             "sliced" => (vec![2, 1366], vec![2, 0]),

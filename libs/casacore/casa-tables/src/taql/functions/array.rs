@@ -152,10 +152,107 @@ pub(super) fn resize(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlEr
     ))
 }
 
+/// Match ExprFuncNodeArray.cc TEFNAiif. A scalar predicate can choose
+/// between different shapes. An array predicate fixes the output shape.
+pub(super) fn conditional(
+    condition: &ExprValue,
+    yes: &ExprValue,
+    no: &ExprValue,
+) -> Result<ExprValue, TaqlError> {
+    let Some((flags, condition_mask)) = condition.array_with_mask() else {
+        let (chosen, other) = if condition.to_bool()? {
+            (yes, no)
+        } else {
+            (no, yes)
+        };
+        if chosen.array_with_mask().is_none()
+            && let Some((array, _)) = other.array_with_mask()
+        {
+            return Ok(ExprValue::Array(ArrayValue {
+                shape: array.shape.clone(),
+                data: vec![chosen.clone(); array.data.len()],
+            }));
+        }
+        return Ok(chosen.clone());
+    };
+    let branches = [no, yes];
+    let arrays = branches.map(ExprValue::array_with_mask);
+    let mut masked = condition_mask.is_some();
+    for (array, mask) in arrays.iter().flatten() {
+        if array.shape != flags.shape {
+            return Err(TaqlError::TypeError {
+                message: "array shapes mismatch in function IIF".into(),
+            });
+        }
+        masked |= mask.is_some();
+    }
+    let mut mask = masked.then(|| Vec::with_capacity(flags.data.len()));
+    let mut data = Vec::with_capacity(flags.data.len());
+    for (i, flag) in flags.data.iter().enumerate() {
+        let branch = usize::from(flag.to_bool()?);
+        let (value, branch_mask) = match arrays[branch] {
+            Some((array, bits)) => (&array.data[i], bits),
+            None => (branches[branch], None),
+        };
+        data.push(value.clone());
+        if let Some(output) = &mut mask {
+            output.push(
+                condition_mask.is_some_and(|bits| bits[i])
+                    || branch_mask.is_some_and(|bits| bits[i]),
+            );
+        }
+    }
+    Ok(ExprValue::from_array_with_mask(
+        ArrayValue {
+            shape: flags.shape.clone(),
+            data,
+        },
+        mask,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ExprValue::Int;
+
+    #[test]
+    fn conditional_selects_masks_and_broadcasts_scalars() {
+        use ExprValue::Bool;
+        let masked = |data, bits| {
+            ExprValue::from_array_with_mask(
+                ArrayValue {
+                    shape: vec![3],
+                    data,
+                },
+                Some(bits),
+            )
+        };
+        let flags = masked(
+            vec![Bool(true), Bool(false), Bool(true)],
+            vec![false, true, false],
+        );
+        let yes = masked(vec![Int(1), Int(2), Int(3)], vec![true, true, false]);
+        let result = conditional(&flags, &yes, &Int(7)).unwrap();
+        assert_eq!(
+            result,
+            masked(vec![Int(1), Int(7), Int(3)], vec![true, true, false])
+        );
+        let broadcast = conditional(&Bool(false), &yes, &Int(7)).unwrap();
+        assert_eq!(
+            broadcast,
+            ExprValue::Array(ArrayValue {
+                shape: vec![3],
+                data: vec![Int(7); 3]
+            })
+        );
+        let short = ExprValue::Array(ArrayValue {
+            shape: vec![1],
+            data: vec![Int(9)],
+        });
+        assert!(conditional(&flags, &short, &yes).is_err());
+        assert_eq!(conditional(&Bool(true), &short, &yes).unwrap(), short);
+    }
 
     #[test]
     fn resize_copies_matching_coordinates() {

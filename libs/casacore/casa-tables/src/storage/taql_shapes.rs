@@ -139,6 +139,11 @@ impl ShapeReader<'_> {
                 Ok(Array(vec![Some(vec![items.len()]); rows.len()]))
             }
             Expr::FunctionCall { name, args }
+                if name.eq_ignore_ascii_case("iif") && args.len() == 3 =>
+            {
+                self.conditional_shape(args, style)
+            }
+            Expr::FunctionCall { name, args }
                 if name.eq_ignore_ascii_case("array") && args.len() > 1 =>
             {
                 self.constructed_shapes(&args[1..], style, None).map(Array)
@@ -188,6 +193,50 @@ impl ShapeReader<'_> {
                 Ok(Array(shapes))
             }
             _ => Err(unavailable()),
+        }
+    }
+
+    fn conditional_shape(
+        &mut self,
+        args: &[Expr],
+        style: IndexStyle,
+    ) -> Result<ResultShape, StorageError> {
+        use ResultShape::{Array, Scalar};
+        let condition = self.infer(&args[0], style)?;
+        let yes = self.infer(&args[1], style)?;
+        let no = self.infer(&args[2], style)?;
+        if let Array(flags) = condition {
+            for branch in [&yes, &no] {
+                if let Array(shapes) = branch
+                    && shapes != &flags
+                {
+                    return Err(unavailable());
+                }
+            }
+            return Ok(Array(flags));
+        }
+        match (yes, no) {
+            (Scalar, other) | (other, Scalar) => Ok(other),
+            (Array(mut yes), Array(no)) => {
+                if yes != no {
+                    // Only a scalar predicate can choose between shapes.
+                    // Never read flag or visibility arrays to make that choice.
+                    let flags = scalar_rows(
+                        &args[0],
+                        style,
+                        self.path,
+                        &self.metadata.table_dat,
+                        self.rows,
+                        |v| v.to_bool().ok(),
+                    )?;
+                    for ((dest, other), keep) in yes.iter_mut().zip(no).zip(flags) {
+                        if !keep {
+                            *dest = other;
+                        }
+                    }
+                }
+                Ok(Array(yes))
+            }
         }
     }
 
@@ -247,7 +296,7 @@ fn scalar_records(
     let mut records = Vec::<RecordValue>::new();
     while let Some(node) = pending.pop() {
         match node {
-            Expr::Literal(Literal::Int(_)) => {}
+            Expr::Literal(Literal::Int(_) | Literal::Float(_) | Literal::Bool(_)) => {}
             Expr::Unary { operand, .. } => pending.push(operand),
             Expr::Binary { left, right, .. } => {
                 pending.push(left);
@@ -297,6 +346,20 @@ fn integer_rows(
     table: &super::TableDatContents,
     rows: &[usize],
 ) -> Result<Vec<i64>, StorageError> {
+    scalar_rows(expr, style, path, table, rows, |v| match v {
+        ExprValue::Int(n) => Some(n),
+        _ => None,
+    })
+}
+
+fn scalar_rows<T>(
+    expr: &Expr,
+    style: IndexStyle,
+    path: &Path,
+    table: &super::TableDatContents,
+    rows: &[usize],
+    convert: impl Fn(ExprValue) -> Option<T>,
+) -> Result<Vec<T>, StorageError> {
     let records = scalar_records(vec![expr], path, table, rows)?;
     let empty = RecordValue::default();
     rows.iter()
@@ -308,10 +371,7 @@ fn integer_rows(
                 style,
                 measures: None,
             };
-            match eval_expr(expr, &ctx) {
-                Ok(ExprValue::Int(n)) => Ok(n),
-                _ => Err(unavailable()),
-            }
+            convert(eval_expr(expr, &ctx).map_err(|_| unavailable())?).ok_or_else(unavailable)
         })
         .collect()
 }

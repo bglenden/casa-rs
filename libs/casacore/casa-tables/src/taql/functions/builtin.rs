@@ -331,17 +331,8 @@ pub(super) fn call_builtin(
             }
         }
         "iif" => {
-            // iif(condition, true_val, false_val)
             check_arity(name, args, 3)?;
-            if args[0].is_null() {
-                return Ok(args[2].clone());
-            }
-            let cond = args[0].to_bool()?;
-            Ok(if cond {
-                args[1].clone()
-            } else {
-                args[2].clone()
-            })
+            array::conditional(&args[0], &args[1], &args[2])
         }
 
         // ── Complex construction ───────────────────────────────────
