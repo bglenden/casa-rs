@@ -158,14 +158,15 @@ pub(super) fn c6_refusal(parameter: &'static str, reason: impl Into<String>) -> 
 }
 
 #[cfg(all(unix, feature = "msv4"))]
-pub(super) fn smooth(
+pub(super) fn single_dish(
     request: &MsTransformRequest,
     options: &MsTransformTaskOptions,
     reindex: bool,
-    kernel: &mut dyn super::SpectrumConvolution,
+    kernel: super::convolution::SpectrumOperator<'_>,
 ) -> Result<MsTransformReport, MsTransformError> {
     if !reindex
         || options.time_averaging.is_some()
+        || options.single_dish_polarization.is_some()
         || options.hanning
         || options.regrid.is_some()
         || options.continuum.is_some()
@@ -177,7 +178,7 @@ pub(super) fn smooth(
     {
         return Err(c6_refusal(
             "infile",
-            "MSv4 smoothing requires reindex=True and unaveraged DATA or CORRECTED_DATA (#2600)",
+            "MSv4 spectral processing requires reindex=True and unaveraged DATA or CORRECTED_DATA (#2600)",
         ));
     }
     let options = MsTransformTaskOptions {

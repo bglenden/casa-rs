@@ -126,7 +126,7 @@ impl Drop for StageGuard {
 pub(super) fn execute(
     request: &MsTransformRequest,
     options: &MsTransformTaskOptions,
-    mut smoothing: Option<&mut dyn super::super::SpectrumConvolution>,
+    mut smoothing: Option<super::super::convolution::SpectrumOperator<'_>>,
 ) -> Result<MsTransformReport, MsTransformError> {
     let started = Instant::now();
     let memory_bytes = default_memory_bytes().map_err(map_obs_err)?;
@@ -230,7 +230,7 @@ pub(super) fn execute(
         ));
     }
 
-    if let Some(kernel) = smoothing.as_deref_mut() {
+    if let Some(kernel) = smoothing.as_mut() {
         let mut counts = Vec::new();
         for plan in &plans {
             let part = source.catalogue.partition(plan.input_pid);
@@ -241,14 +241,29 @@ pub(super) fn execute(
             {
                 return Err(c6_refusal(
                     "infile",
-                    "MSv4 smoothing requires total-power autocorrelations (#2600)",
+                    "MSv4 spectral processing requires total-power autocorrelations (#2600)",
                 ));
             }
             counts.push(plan.output_channels());
         }
-        kernel
-            .prepare(&counts)
-            .map_err(MsTransformError::Spectrum)?;
+        use super::super::convolution::SpectrumOperator;
+        match kernel {
+            SpectrumOperator::Convolution(filter) => filter
+                .prepare(&counts)
+                .map_err(MsTransformError::Spectrum)?,
+            SpectrumOperator::Baseline(worker)
+                if worker.updates_weight()
+                    || worker.reads_parallel_hands()
+                    || worker.reads_spectral_weights()
+                    || worker.atmospheric_order() =>
+            {
+                return Err(c6_refusal(
+                    "infile",
+                    "MSv4 spectral fits require unchanged weights and unaveraged polarizations (#2600)",
+                ));
+            }
+            SpectrumOperator::Baseline(_) => {}
+        }
     }
     let out_catalogue = Arc::new(out_catalogue);
     let staged_msv4 = unused_sibling_stage(&request.output_ms)?;

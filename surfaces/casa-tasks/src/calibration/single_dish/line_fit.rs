@@ -15,12 +15,8 @@ use super::{baseline::selected_windows, selector};
 
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let input = task.input_path("infile")?;
-    if casa_ms::observation_io::is_msv4_store(&input) {
-        return Err(crate::calibration::cli::refuse_msv4(
-            "infile",
-            "sdfit requires an MSv2 MeasurementSet (#1055)",
-        ));
-    }
+    SingleDishSession::validate_input(&input)
+        .map_err(|error| TaskFailure::validation(error).at("infile"))?;
     let outfile = task.required_file_text("outfile")?;
     let output = (!outfile.is_empty()).then(|| Path::new(&outfile));
     let overwrite = task.flag("overwrite")?;

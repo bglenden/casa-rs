@@ -64,7 +64,6 @@ enum Polarization {
 impl SingleDishSession {
     /// Fit line profiles and write the CASA tool's two temporary products.
     pub fn fit_line(&mut self, request: SingleDishLineFit<'_>) -> Result<bool, String> {
-        self.msv2_input()?;
         if !request.timebin.is_empty() {
             self.line_averaging.time = Some((request.timebin.into(), request.timespan.into()));
         }
@@ -82,9 +81,9 @@ impl SingleDishSession {
         if request.tempfile.exists() {
             return Err("temporary file unexpectedly exists.".into());
         }
-        let name = self.msv2_input()?;
+        let name = self.name()?;
         let column = data_column(request.datacolumn)?;
-        let input = MeasurementSet::open(name).map_err(error_text)?;
+        let input = Self::spectral_metadata(name)?;
         let windows = fit_windows(&input, request.spw)?;
         let mode = if let Some(finder) = request.finder {
             FitMode::Auto(finder)
