@@ -1157,10 +1157,27 @@
       ]
     }
   },
+  "sdfixscan": {
+    "mode": {
+      "allowed": [
+        "fft_mask",
+        "model"
+      ]
+    }
+  },
   "sdgaincal": {
     "calmode": {
       "allowed": [
         "doublecircle"
+      ]
+    }
+  },
+  "sdpolaverage": {
+    "polaverage": {
+      "allowed": [
+        "",
+        "stokes",
+        "geometric"
       ]
     }
   },
@@ -1179,6 +1196,15 @@
       "allowed": [
         "gaussian",
         "boxcar"
+      ]
+    }
+  },
+  "sdtimeaverage": {
+    "datacolumn": {
+      "allowed": [
+        "data",
+        "float_data",
+        "corrected"
       ]
     }
   },

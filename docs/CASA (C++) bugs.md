@@ -12650,3 +12650,61 @@ tolerance), `casa-rs` guards those two assertions under
 `CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"` with
 `np.isclose(..., rtol=0.0, atol=1e-10)` (`< 20 µas` accuracy), keeping strict
 `assertEqual` for CASA.
+
+## `sdpolaverage` inverts `keepflags` in `sdutil.do_mst`
+
+- Status: CASA defect; `casa-rs` retains flagged rows (`keep_flags: true`)
+- Affected code: `casatasks/private/task_sdpolaverage.py:47-51`, `casatasks/private/sdutil.py:607-609`
+
+In CASA 6.7.6.14, `sdpolaverage` explicitly sets `"keepflags": True` in
+`ext_config`, yet `sdutil.do_mst` contains:
+
+```python
+taqlstr = ''
+if ext_config.get('keepflags'):
+    taqlstr = "NOT (FLAG_ROW OR ALL(FLAG))"
+```
+
+That inverted condition discards rows with `FLAG_ROW=True` or all channels
+flagged instead of retaining them when `keepflags` is true. `casa-rs` passes
+`keep_flags: true` into `mstransform_task` so flagged rows are preserved as
+intended by `task_sdpolaverage.py` (while `polarization_average` still zeros and
+re-flags averaged output cells appropriately).
+
+## `sdfixscan` `mode='model'` discards `convolve2d` and fails on disjoint per-line masks
+
+- Status: CASA dead computation and `numpy.ma.polyfit` limitation; `casa-rs` matches `polyfit` output and handles disjoint masks (#2699)
+- Affected code: `casatasks/private/task_sdfixscan.py:198-228`, `casatasks/private/task_sdfixscan.py:315-335`
+
+In CASA 6.7.6.14's `sdfixscan(mode='model')`, `task_sdfixscan.py` validates
+angular `beamsize`/`smoothsize`, runs `self.image.convolve2d(...)` and
+`ia.imagecalc` (`org - conv`), and then discards `self.convimage` by calling
+`self.__polynomial_fit_model(image=self.tmpmskname, ...)` directly on the
+unsmoothed input image. Inside `_get_polyfit_model_array`, `numpy.ma.polyfit(x,
+mdata, order)` applies `numpy.ma.mask_rows`, restricting the fit across all
+perpendicular slices to scan-axis coordinates that are unmasked in every row/column;
+if disjoint masks leave no globally unmasked scan-axis coordinate,
+`numpy.ma.polyfit` fails.
+
+`casa-rs` (`fix_scan` pressed-out mode) enforces the same `beamsize`/`smoothsize`
+angular validation, matches CASA's `mask_rows` behavior whenever shared
+unmasked scan coordinates exist, and falls back to per-line unmasked samples when
+disjoint masks leave no shared scan coordinate (returning an error only if an
+entire individual scan line is masked).
+
+## `sdfixscan` `mode='fft_mask'` crashes on 2D and 3D images with non-zero thresholds
+
+- Status: CASA defect (`TypeError`); `casa-rs` supports 2D, 3D, and 4D images (#2699)
+- Affected code: `casatasks/private/task_sdfixscan.py:364-368`, `casatasks/private/task_sdfixscan.py:421-434`
+
+In CASA 6.7.6.14's `sdfixscan(mode='fft_mask')`, `maskedpixel` is allocated with
+shape `(nfile, *imshape_out)` (3D for a 2D input image, 4D for a 3D input image),
+while the working temporary image is forced to 4D via `create_4d_image`. When
+`tmin` or `tmax` is non-zero and any pixel exceeds the threshold, lines 423/427/432
+index `maskedpixel[i][ix][iy][iaxis2][iaxis3] = pixmsk[ix][iy]` (5D indexing),
+raising `TypeError` on 2D and 3D inputs.
+
+`casa-rs` (`fix_scan` basket-weaving mode) iterates over each direction plane and
+accumulates thresholded pixel restorations in `nx * ny` plane coordinates,
+supporting 2D, 3D, and 4D images consistently while matching CASA's 4D numerical
+results.

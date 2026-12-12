@@ -1208,6 +1208,19 @@
     "outfile": "cStr",
     "overwrite": "cBool"
   },
+  "sdfixscan": {
+    "infiles": "cVariant",
+    "mode": "cStr",
+    "numpoly": "cInt",
+    "beamsize": "cFloat",
+    "smoothsize": "cVariant",
+    "direction": "cVariant",
+    "maskwidth": "cVariant",
+    "tmax": "cFloat",
+    "tmin": "cFloat",
+    "outfile": "cStr",
+    "overwrite": "cBool"
+  },
   "sdgaincal": {
     "calmode": "cStr",
     "radius": "cVariant",
@@ -1223,6 +1236,17 @@
     "outfile": "cStr",
     "overwrite": "cBool"
   },
+  "sdpolaverage": {
+    "datacolumn": "cStr",
+    "antenna": "cStr",
+    "field": "cStr",
+    "spw": "cStr",
+    "timerange": "cStr",
+    "scan": "cStr",
+    "intent": "cStr",
+    "polaverage": "cStr",
+    "outfile": "cStr"
+  },
   "sdsmooth": {
     "datacolumn": "cStr",
     "antenna": "cStr",
@@ -1237,6 +1261,17 @@
     "kwidth": "cInt",
     "outfile": "cStr",
     "overwrite": "cBool"
+  },
+  "sdtimeaverage": {
+    "datacolumn": "cStr",
+    "field": "cStr",
+    "spw": "cStr",
+    "timerange": "cStr",
+    "scan": "cStr",
+    "antenna": "cStr",
+    "timebin": "cStr",
+    "timespan": "cStr",
+    "outfile": "cStr"
   },
   "setjy": {
     "vis": "cStr",

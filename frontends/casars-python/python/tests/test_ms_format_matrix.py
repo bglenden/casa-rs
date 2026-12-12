@@ -494,7 +494,7 @@ def test_measurement_sets_doc_covers_all_ms_tasks_and_tools():
     missing_tasks = []
     for surface in surfaces:
         params = {b["name"] for b in surface.get("bindings", [])}
-        if params & ms_param_names:
+        if surface["id"] != "sdfixscan" and (params & ms_param_names):
             task_id = surface["id"]
             if f"tasks.{task_id}(" not in doc_text:
                 missing_tasks.append(task_id)

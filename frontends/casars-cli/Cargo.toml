@@ -350,6 +350,21 @@ path = "src/bin/mstransform.rs"
 required-features = ["calibration"]
 
 [[bin]]
+name = "sdtimeaverage"
+path = "src/bin/sdtimeaverage.rs"
+required-features = ["calibration"]
+
+[[bin]]
+name = "sdpolaverage"
+path = "src/bin/sdpolaverage.rs"
+required-features = ["calibration"]
+
+[[bin]]
+name = "sdfixscan"
+path = "src/bin/sdfixscan.rs"
+required-features = ["calibration"]
+
+[[bin]]
 name = "simobserve"
 path = "src/bin/simobserve.rs"
 required-features = ["simulation"]

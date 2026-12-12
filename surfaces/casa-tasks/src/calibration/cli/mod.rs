@@ -100,6 +100,15 @@ pub(crate) fn run_task(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFai
     if task.surface() == "sdbaseline" {
         return crate::calibration::single_dish::baseline::run(task);
     }
+    if task.surface() == "sdtimeaverage" {
+        return crate::calibration::single_dish::time_average::run(task);
+    }
+    if task.surface() == "sdpolaverage" {
+        return crate::calibration::single_dish::polarization_average::run(task);
+    }
+    if task.surface() == "sdfixscan" {
+        return crate::calibration::single_dish::fix_scan::run(task);
+    }
     if task.surface() == "getjyperkalma"
         || (task.surface() == "gencal" && task.required_text("caltype")? == "jyperk")
     {

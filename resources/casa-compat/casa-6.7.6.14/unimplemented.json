@@ -84,29 +84,14 @@
       "category": "shell_lock_utilities",
       "reason": "CASA shell helper for deleting table directories while invalidating casacore's global table cache; use standard filesystem removal (`shutil.rmtree` / `rm -rf`)."
     },
-    "sdfixscan": {
-      "category": "planned_1_1",
-      "reason": "Single-dish basket-weaving / scanning-artifact removal queued for Wave 3 of the 1.1 release.",
-      "issues": [2699]
-    },
     "sdintimaging": {
       "category": "planned_1_1",
       "reason": "Joint single-dish and interferometric deconvolution queued for Wave 3 of the 1.1 release.",
       "issues": [2699]
     },
-    "sdpolaverage": {
-      "category": "planned_1_1",
-      "reason": "Single-dish polarization averaging queued for Wave 3 of the 1.1 release.",
-      "issues": [2699]
-    },
     "sdsidebandsplit": {
       "category": "niche_legacy_plumbing",
       "reason": "Niche double-sideband Fourier sideband-deconvolution task for legacy DSB single-dish observations."
-    },
-    "sdtimeaverage": {
-      "category": "planned_1_1",
-      "reason": "Single-dish time averaging queued for Wave 3 of the 1.1 release.",
-      "issues": [2699]
     },
     "slsearch": {
       "category": "niche_legacy_plumbing",

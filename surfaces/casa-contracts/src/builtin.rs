@@ -359,6 +359,7 @@ mod tests {
             ("sdbaseline", false),
             ("sdfit", false),
             ("sdatmcor", false),
+            ("sdfixscan", false),
             ("specflux", false),
             ("specsmooth", false),
             ("tsdimaging", false),
@@ -800,6 +801,7 @@ mod tests {
                 "msuvbin.mode",
                 "regridms.mode",
                 "single_dish.mode",
+                "single_dish.sdfixscan.mode",
                 "vishead.mode",
             ]
             .into_iter()

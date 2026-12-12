@@ -127,6 +127,12 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         #[cfg(feature = "calibration")]
         "mstransform" | "split" | "hanningsmooth" => crate::calibration::run_mstransform(task),
         #[cfg(feature = "calibration")]
+        "sdtimeaverage" => crate::calibration::single_dish::time_average::run(task),
+        #[cfg(feature = "calibration")]
+        "sdpolaverage" => crate::calibration::single_dish::polarization_average::run(task),
+        #[cfg(feature = "calibration")]
+        "sdfixscan" => crate::calibration::single_dish::fix_scan::run(task),
+        #[cfg(feature = "calibration")]
         id if crate::calibration::CALIBRATION_SURFACES.contains(&id) => {
             crate::calibration::cli::run_task(task)
         }

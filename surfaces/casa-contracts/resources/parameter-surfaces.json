@@ -92408,6 +92408,1489 @@
           "reviewed_homonym": null
         }
       ]
+    },
+    {
+      "kind": "task",
+      "id": "sdtimeaverage",
+      "contract_version": 1,
+      "display_name": "Single-Dish Time Averaging",
+      "category": "Calibration",
+      "summary": "Average single-dish spectra over time bins",
+      "provider_family": "calibration",
+      "casa_task": "sdtimeaverage",
+      "execution": {
+        "invocation_name": "sdtimeaverage",
+        "fixed_args": [],
+        "managed_output": null,
+        "products": {
+          "kind": "declared",
+          "products": [
+            {
+              "id": "outfile",
+              "role": "primary",
+              "resource_kind": "measurement_set",
+              "source": {
+                "kind": "parameter",
+                "parameter": "outfile"
+              },
+              "cardinality": "one",
+              "optional": false,
+              "probe_supported": true
+            }
+          ]
+        }
+      },
+      "bindings": [
+        {
+          "name": "infile",
+          "concept": {
+            "id": "single_dish.sky.infile",
+            "semantic_revision": 1
+          },
+          "order": 0,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "always"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "input_dataset",
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--infile"
+              ]
+            },
+            "provider": {
+              "field": "infile",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "infile",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Input MeasurementSet",
+              "group": "Input"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "datacolumn",
+          "concept": {
+            "id": "parameter.datacolumn",
+            "semantic_revision": 1
+          },
+          "order": 1,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "float_data"
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--datacolumn"
+              ],
+              "metavar": "COLUMN"
+            },
+            "provider": {
+              "field": "datacolumn",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "datacolumn",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Data Column",
+              "group": "Data"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "field",
+          "concept": {
+            "id": "ms.selection.field",
+            "semantic_revision": 4
+          },
+          "order": 2,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--field"
+              ]
+            },
+            "provider": {
+              "field": "field",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "field",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Field",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "spw",
+          "concept": {
+            "id": "ms.selection.spw",
+            "semantic_revision": 3
+          },
+          "order": 3,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--spw"
+              ]
+            },
+            "provider": {
+              "field": "spw",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "spw",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Spectral window",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "timerange",
+          "concept": {
+            "id": "ms.selection.timerange",
+            "semantic_revision": 4
+          },
+          "order": 4,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--timerange"
+              ],
+              "metavar": "START~END"
+            },
+            "provider": {
+              "field": "timerange",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "timerange",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Time Range",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "scan",
+          "concept": {
+            "id": "ms.selection.scan",
+            "semantic_revision": 4
+          },
+          "order": 5,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--scan"
+              ]
+            },
+            "provider": {
+              "field": "scan",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "scan",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Scan",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "antenna",
+          "concept": {
+            "id": "ms.selection.antenna",
+            "semantic_revision": 4
+          },
+          "order": 6,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--antenna"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "antenna",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "antenna",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Antenna IDs",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "timebin",
+          "concept": {
+            "id": "parameter.timebin",
+            "semantic_revision": 2
+          },
+          "order": 7,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "all"
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--timebin"
+              ],
+              "metavar": "QUANTITY"
+            },
+            "provider": {
+              "field": "timebin",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "timebin",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Time Bin",
+              "group": "Time Averaging"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "timespan",
+          "concept": {
+            "id": "single_dish.line_fit.timespan",
+            "semantic_revision": 1
+          },
+          "order": 8,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "scan"
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--timespan"
+              ]
+            },
+            "provider": {
+              "field": "timespan",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "timespan",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Time Span",
+              "group": "Time Averaging"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "outfile",
+          "concept": {
+            "id": "single_dish.smoothing.outfile",
+            "semantic_revision": 1
+          },
+          "order": 9,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--outfile"
+              ]
+            },
+            "provider": {
+              "field": "outfile",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "outfile",
+              "type_hint": "StrPath"
+            },
+            "presentation": {
+              "label": "Output MeasurementSet",
+              "group": "Output"
+            }
+          },
+          "reviewed_homonym": null
+        }
+      ]
+    },
+    {
+      "kind": "task",
+      "id": "sdpolaverage",
+      "contract_version": 1,
+      "display_name": "Single-Dish Polarization Averaging",
+      "category": "Calibration",
+      "summary": "Average single-dish spectra over orthogonal polarization pairs",
+      "provider_family": "calibration",
+      "casa_task": "sdpolaverage",
+      "execution": {
+        "invocation_name": "sdpolaverage",
+        "fixed_args": [],
+        "managed_output": null,
+        "products": {
+          "kind": "declared",
+          "products": [
+            {
+              "id": "outfile",
+              "role": "primary",
+              "resource_kind": "measurement_set",
+              "source": {
+                "kind": "parameter",
+                "parameter": "outfile"
+              },
+              "cardinality": "one",
+              "optional": false,
+              "probe_supported": true
+            }
+          ]
+        }
+      },
+      "bindings": [
+        {
+          "name": "infile",
+          "concept": {
+            "id": "single_dish.sky.infile",
+            "semantic_revision": 1
+          },
+          "order": 0,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "always"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "input_dataset",
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--infile"
+              ]
+            },
+            "provider": {
+              "field": "infile",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "infile",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Input MeasurementSet",
+              "group": "Input"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "datacolumn",
+          "concept": {
+            "id": "parameter.datacolumn",
+            "semantic_revision": 1
+          },
+          "order": 1,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "data"
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--datacolumn"
+              ],
+              "metavar": "COLUMN"
+            },
+            "provider": {
+              "field": "datacolumn",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "datacolumn",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Data Column",
+              "group": "Data"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "antenna",
+          "concept": {
+            "id": "ms.selection.antenna",
+            "semantic_revision": 4
+          },
+          "order": 2,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--antenna"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "antenna",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "antenna",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Antenna IDs",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "field",
+          "concept": {
+            "id": "ms.selection.field",
+            "semantic_revision": 4
+          },
+          "order": 3,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--field"
+              ]
+            },
+            "provider": {
+              "field": "field",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "field",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Field",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "spw",
+          "concept": {
+            "id": "ms.selection.spw",
+            "semantic_revision": 3
+          },
+          "order": 4,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--spw"
+              ]
+            },
+            "provider": {
+              "field": "spw",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "spw",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Spectral window",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "timerange",
+          "concept": {
+            "id": "ms.selection.timerange",
+            "semantic_revision": 4
+          },
+          "order": 5,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--timerange"
+              ],
+              "metavar": "START~END"
+            },
+            "provider": {
+              "field": "timerange",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "timerange",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Time Range",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "scan",
+          "concept": {
+            "id": "ms.selection.scan",
+            "semantic_revision": 4
+          },
+          "order": 6,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--scan"
+              ]
+            },
+            "provider": {
+              "field": "scan",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "scan",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Scan",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "intent",
+          "concept": {
+            "id": "ms.selection.intent",
+            "semantic_revision": 3
+          },
+          "order": 7,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--intent"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "intent",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "intent",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Intent",
+              "group": "Selection"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "polaverage",
+          "concept": {
+            "id": "single_dish.line_fit.polaverage",
+            "semantic_revision": 1
+          },
+          "order": 8,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--polaverage"
+              ]
+            },
+            "provider": {
+              "field": "polaverage",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "polaverage",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Polarization Average",
+              "group": "Polarization Averaging"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "outfile",
+          "concept": {
+            "id": "single_dish.smoothing.outfile",
+            "semantic_revision": 1
+          },
+          "order": 9,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--outfile"
+              ]
+            },
+            "provider": {
+              "field": "outfile",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "outfile",
+              "type_hint": "StrPath"
+            },
+            "presentation": {
+              "label": "Output MeasurementSet",
+              "group": "Output"
+            }
+          },
+          "reviewed_homonym": null
+        }
+      ]
+    },
+    {
+      "kind": "task",
+      "id": "sdfixscan",
+      "contract_version": 1,
+      "display_name": "Single-Dish Scanning Noise Removal",
+      "category": "Calibration",
+      "summary": "Remove scanning stripes from single-dish images using basket-weaving or pressed-out subtraction",
+      "provider_family": "calibration",
+      "casa_task": "sdfixscan",
+      "execution": {
+        "invocation_name": "sdfixscan",
+        "fixed_args": [],
+        "managed_output": null,
+        "products": {
+          "kind": "declared",
+          "products": [
+            {
+              "id": "outfile",
+              "role": "primary",
+              "resource_kind": "casa_image",
+              "source": {
+                "kind": "parameter",
+                "parameter": "outfile"
+              },
+              "cardinality": "one",
+              "optional": true,
+              "probe_supported": true
+            }
+          ]
+        }
+      },
+      "bindings": [
+        {
+          "name": "infiles",
+          "concept": {
+            "id": "single_dish.sdfixscan.infiles",
+            "semantic_revision": 1
+          },
+          "order": 0,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "array",
+              "value": []
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "input_dataset",
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--infiles"
+              ]
+            },
+            "provider": {
+              "field": "infiles",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "infiles",
+              "type_hint": null
+            },
+            "presentation": {
+              "label": "Input Images",
+              "group": "Input"
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "#2699",
+            "reason": "sdfixscan accepts a single image or a list of images rather than MeasurementSets."
+          }
+        },
+        {
+          "name": "mode",
+          "concept": {
+            "id": "single_dish.sdfixscan.mode",
+            "semantic_revision": 1
+          },
+          "order": 1,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "fft_mask"
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--mode"
+              ]
+            },
+            "provider": {
+              "field": "mode",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "mode",
+              "type_hint": "str"
+            },
+            "presentation": {
+              "label": "Mode",
+              "group": "Algorithm"
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "#2699",
+            "reason": "sdfixscan selects basket-weaving ('fft_mask') or pressed-out ('model') scanning-noise removal."
+          }
+        },
+        {
+          "name": "numpoly",
+          "concept": {
+            "id": "single_dish.sdfixscan.numpoly",
+            "semantic_revision": 1
+          },
+          "order": 2,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "integer",
+              "value": 2
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--numpoly"
+              ]
+            },
+            "provider": {
+              "field": "numpoly",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "numpoly",
+              "type_hint": "int"
+            },
+            "presentation": {
+              "label": "Polynomial Order",
+              "group": "Pressed-Out"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "beamsize",
+          "concept": {
+            "id": "single_dish.sdfixscan.beamsize",
+            "semantic_revision": 1
+          },
+          "order": 3,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 0.0
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--beamsize"
+              ]
+            },
+            "provider": {
+              "field": "beamsize",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "beamsize",
+              "type_hint": "float"
+            },
+            "presentation": {
+              "label": "Beam Size",
+              "group": "Pressed-Out"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "smoothsize",
+          "concept": {
+            "id": "single_dish.sdfixscan.smoothsize",
+            "semantic_revision": 1
+          },
+          "order": 4,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 2.0
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--smoothsize"
+              ]
+            },
+            "provider": {
+              "field": "smoothsize",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "smoothsize",
+              "type_hint": "float | str"
+            },
+            "presentation": {
+              "label": "Smoothing Size",
+              "group": "Pressed-Out"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "direction",
+          "concept": {
+            "id": "single_dish.sdfixscan.direction",
+            "semantic_revision": 1
+          },
+          "order": 5,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "array",
+              "value": []
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--direction"
+              ]
+            },
+            "provider": {
+              "field": "direction",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "direction",
+              "type_hint": "float | list[float]"
+            },
+            "presentation": {
+              "label": "Scan Direction",
+              "group": "Algorithm"
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "#2699",
+            "reason": "sdfixscan takes one or more scan position angles in degrees rather than a sky direction coordinate."
+          }
+        },
+        {
+          "name": "maskwidth",
+          "concept": {
+            "id": "single_dish.sdfixscan.maskwidth",
+            "semantic_revision": 1
+          },
+          "order": 6,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 1.0
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--maskwidth"
+              ]
+            },
+            "provider": {
+              "field": "maskwidth",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "maskwidth",
+              "type_hint": "float | list[float]"
+            },
+            "presentation": {
+              "label": "Mask Width",
+              "group": "Basket-Weaving"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "tmax",
+          "concept": {
+            "id": "single_dish.sdfixscan.tmax",
+            "semantic_revision": 1
+          },
+          "order": 7,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 0.0
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--tmax"
+              ]
+            },
+            "provider": {
+              "field": "tmax",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "tmax",
+              "type_hint": "float"
+            },
+            "presentation": {
+              "label": "Maximum Threshold",
+              "group": "Threshold"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "tmin",
+          "concept": {
+            "id": "single_dish.sdfixscan.tmin",
+            "semantic_revision": 1
+          },
+          "order": 8,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 0.0
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--tmin"
+              ]
+            },
+            "provider": {
+              "field": "tmin",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "tmin",
+              "type_hint": "float"
+            },
+            "presentation": {
+              "label": "Minimum Threshold",
+              "group": "Threshold"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "outfile",
+          "concept": {
+            "id": "parameter.outfile",
+            "semantic_revision": 1
+          },
+          "order": 9,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--outfile"
+              ]
+            },
+            "provider": {
+              "field": "outfile",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "outfile",
+              "type_hint": "StrPath"
+            },
+            "presentation": {
+              "label": "Output Image",
+              "group": "Output"
+            }
+          },
+          "reviewed_homonym": null
+        },
+        {
+          "name": "overwrite",
+          "concept": {
+            "id": "output.overwrite",
+            "semantic_revision": 1
+          },
+          "order": 10,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": false
+            }
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--overwrite"
+              ]
+            },
+            "provider": {
+              "field": "overwrite",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "overwrite",
+              "type_hint": "bool"
+            },
+            "presentation": {
+              "label": "Overwrite output",
+              "group": "Output"
+            }
+          },
+          "reviewed_homonym": null
+        }
+      ]
     }
   ]
 }

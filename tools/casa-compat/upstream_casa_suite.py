@@ -63,6 +63,9 @@ SUITE_TARGETS = {
     "cvel2": ("cvel2", "cvel"),
     "msuvbinflag": ("msuvbinflag", None),
     "msuvbinner": ("msuvbinner", "msuvbinner"),
+    "sdtimeaverage": ("sdtimeaverage", "sdtimeaverage"),
+    "sdpolaverage": ("sdpolaverage", "sdpolaverage"),
+    "sdfixscan": ("sdfixscan", "sdfixscan"),
     "vpmanager": ("vpmanager", None),
 }
 _fixture_errors = []

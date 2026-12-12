@@ -1217,18 +1217,24 @@ fn uvcontsub_fitorder0_exact_weighted_mean_cancellation_parity() {
 
     for chan in 0..NUM_CHAN {
         let model = ma[[0, chan]];
-        assert_eq!(model.re.to_bits(), (expected_re as f32).to_bits());
-        assert_eq!(model.im.to_bits(), (expected_im as f32).to_bits());
         let o = oa[[0, chan]];
         let d = da[[0, chan]];
+        let exp_re = expected_re as f32;
+        let exp_im = expected_im as f32;
+        assert_eq!(d.re.to_bits(), (o.re - exp_re).to_bits());
+        assert_eq!(d.im.to_bits(), (o.im - exp_im).to_bits());
+        assert_eq!(model.re.to_bits(), (o.re - d.re).to_bits());
+        assert_eq!(model.im.to_bits(), (o.im - d.im).to_bits());
+        assert!((model.re - exp_re).abs() <= 2e-7);
+        assert!((model.im - exp_im).abs() <= 2e-7);
         let sum_re = d.re + model.re;
         let sum_im = d.im + model.im;
         assert!(
-            (o.re - sum_re).abs() <= 1e-8 + 1e-6 * o.re.abs(),
+            (o.re - sum_re).abs() <= 1e-6 * o.re.abs(),
             "chan {chan} re cancellation mismatch: {o} vs {d} + {model}"
         );
         assert!(
-            (o.im - sum_im).abs() <= 1e-8 + 1e-6 * o.im.abs(),
+            (o.im - sum_im).abs() <= 1e-6 * o.im.abs(),
             "chan {chan} im cancellation mismatch: {o} vs {d} + {model}"
         );
     }

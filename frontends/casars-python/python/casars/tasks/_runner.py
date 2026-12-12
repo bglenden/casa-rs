@@ -436,6 +436,12 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
         return _call_sdatmcor(values)
     if name == "sdfit":
         return _call_sdfit(values, arguments)
+    if name == "sdtimeaverage":
+        return _call_sdtimeaverage(values, arguments)
+    if name == "sdpolaverage":
+        return _call_sdpolaverage(values, arguments)
+    if name == "sdfixscan":
+        return _call_sdfixscan(values, arguments)
     if name == "sdbaseline":
         _validate_required_path(values, "infile", arguments["infile"], search_data=True)
         choices = {
@@ -1486,6 +1492,67 @@ def _call_sdfit(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
         if message.endswith(" exists.") or message.startswith("fitmode="):
             raise ValueError(message) from error
         raise RuntimeError(message) from error
+    except (TypeError, ValueError) as error:
+        raise AssertionError(str(error)) from error
+
+
+def _call_sdtimeaverage(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
+    _validate_required_path(values, "infile", arguments["infile"], search_data=True)
+    column = arguments["datacolumn"]
+    if column is None:
+        raise AssertionError("{'datacolumn': ['unallowed value None', 'null value not allowed']}")
+    if not isinstance(column, str):
+        raise AssertionError("{'datacolumn': ['must be of cStr type']}")
+    if column not in ("data", "float_data", "corrected"):
+        raise AssertionError(str({"datacolumn": [f"unallowed value {column}"]}))
+    try:
+        return run("sdtimeaverage", **values).value
+    except (TypeError, ValueError) as error:
+        raise AssertionError(str(error)) from error
+
+
+def _call_sdpolaverage(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
+    _validate_required_path(values, "infile", arguments["infile"], search_data=True)
+    mode = arguments["polaverage"]
+    if mode is None:
+        raise AssertionError("{'polaverage': ['unallowed value None', 'null value not allowed']}")
+    if not isinstance(mode, str):
+        raise AssertionError("{'polaverage': ['must be of cStr type']}")
+    if mode not in ("", "stokes", "geometric"):
+        raise AssertionError(str({"polaverage": [f"unallowed value {mode}"]}))
+    try:
+        return run("sdpolaverage", **values).value
+    except (TypeError, ValueError) as error:
+        raise AssertionError(str(error)) from error
+
+
+def _call_sdfixscan(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
+    mode = arguments["mode"]
+    if mode is None:
+        raise AssertionError("{'mode': ['unallowed value None', 'null value not allowed']}")
+    if not isinstance(mode, str):
+        raise AssertionError("{'mode': ['must be of cStr type']}")
+    if mode not in ("fft_mask", "model"):
+        raise AssertionError(str({"mode": [f"unallowed value {mode}"]}))
+    if "infiles" in values:
+        raw_infiles = values["infiles"]
+        if isinstance(raw_infiles, (str, PathLike)):
+            text = os.fspath(raw_infiles)
+            if text and not _is_literal_path(text) and not os.path.exists(text):
+                values["infiles"] = _resolve_relative_data_path(text)
+        elif isinstance(raw_infiles, (list, tuple)) and all(
+            isinstance(item, (str, PathLike)) for item in raw_infiles
+        ):
+            values["infiles"] = [
+                _resolve_relative_data_path(os.fspath(item))
+                if os.fspath(item)
+                and not _is_literal_path(os.fspath(item))
+                and not os.path.exists(os.fspath(item))
+                else os.fspath(item)
+                for item in raw_infiles
+            ]
+    try:
+        return run("sdfixscan", **values).value
     except (TypeError, ValueError) as error:
         raise AssertionError(str(error)) from error
 

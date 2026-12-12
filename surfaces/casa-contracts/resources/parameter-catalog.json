@@ -21340,7 +21340,9 @@
       "documentation": {
         "summary": "Input MeasurementSet.",
         "details": null,
-        "examples": []
+        "examples": [
+          "input.ms"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -22232,7 +22234,10 @@
       "documentation": {
         "summary": "Scan, state and field boundaries allowed within an averaging interval.",
         "details": null,
-        "examples": []
+        "examples": [
+          "scan",
+          "scan,state"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -22257,7 +22262,10 @@
       "documentation": {
         "summary": "Polarization averaging mode.",
         "details": null,
-        "examples": []
+        "examples": [
+          "stokes",
+          "geometric"
+        ]
       },
       "persistence_class": "profile"
     },
@@ -26107,6 +26115,220 @@
         "summary": "Write fitted continuum model into MODEL_DATA column of input MS",
         "details": null,
         "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "single_dish.sdfixscan.infiles",
+      "semantic_revision": 1,
+      "casa_name": "infiles",
+      "value_domain": {
+        "kind": "array",
+        "element": {
+          "kind": "path",
+          "resource_kind": "image"
+        },
+        "min_items": 0,
+        "max_items": null,
+        "allow_scalar": true
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "input_data",
+      "documentation": {
+        "summary": "Input single-dish image path or list of image paths.",
+        "details": null,
+        "examples": [
+          "['scan_x.im', 'scan_y.im']"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "single_dish.sdfixscan.mode",
+      "semantic_revision": 1,
+      "casa_name": "mode",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "fft_mask",
+          "model"
+        ]
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Scanning-noise removal mode ('fft_mask' for basket-weaving or 'model' for pressed-out).",
+        "details": null,
+        "examples": [
+          "fft_mask",
+          "model"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "single_dish.sdfixscan.numpoly",
+      "semantic_revision": 1,
+      "casa_name": "numpoly",
+      "value_domain": {
+        "kind": "integer"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Polynomial order fitted along the scan direction in pressed-out mode.",
+        "details": null,
+        "examples": [
+          "2",
+          "0"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "single_dish.sdfixscan.beamsize",
+      "semantic_revision": 1,
+      "casa_name": "beamsize",
+      "value_domain": {
+        "kind": "float"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Beam FWHM size in arcseconds for pressed-out smoothing.",
+        "details": null,
+        "examples": [
+          "300.0"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "single_dish.sdfixscan.smoothsize",
+      "semantic_revision": 1,
+      "casa_name": "smoothsize",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Smoothing beam size as a scale factor of beamsize or an angular quantity string.",
+        "details": null,
+        "examples": [
+          "2.0",
+          "300arcsec"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "single_dish.sdfixscan.direction",
+      "semantic_revision": 1,
+      "casa_name": "direction",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Scan position angle(s) in degrees counterclockwise from the horizontal axis.",
+        "details": null,
+        "examples": [
+          "[0.0, 90.0]",
+          "0.0"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "single_dish.sdfixscan.maskwidth",
+      "semantic_revision": 1,
+      "casa_name": "maskwidth",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Half-width percentage(s) of the Fourier-space scan mask in basket-weaving mode.",
+        "details": null,
+        "examples": [
+          "20.0",
+          "[10.0, 20.0]"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "single_dish.sdfixscan.tmax",
+      "semantic_revision": 1,
+      "casa_name": "tmax",
+      "value_domain": {
+        "kind": "float"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Upper pixel-value threshold (0.0 with tmin=0.0 disables thresholding).",
+        "details": null,
+        "examples": [
+          "0.5"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "single_dish.sdfixscan.tmin",
+      "semantic_revision": 1,
+      "casa_name": "tmin",
+      "value_domain": {
+        "kind": "float"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Lower pixel-value threshold (0.0 with tmax=0.0 disables thresholding).",
+        "details": null,
+        "examples": [
+          "-0.1"
+        ]
       },
       "persistence_class": "profile"
     }

@@ -879,9 +879,10 @@ fn fit_single_row(
                     let model_re = evaluate_f32(&re_coeffs, x);
                     let model_im = evaluate_f32(&im_coeffs, x);
                     let orig = spectrum[chan];
-                    spectrum[chan] = Complex32::new(orig.re - model_re, orig.im - model_im);
+                    let sub = Complex32::new(orig.re - model_re, orig.im - model_im);
+                    spectrum[chan] = sub;
                     if let Some(m) = model_arr.as_mut() {
-                        m[[corr, chan]] = Complex32::new(model_re, model_im);
+                        m[[corr, chan]] = Complex32::new(orig.re - sub.re, orig.im - sub.im);
                     }
                 }
             }

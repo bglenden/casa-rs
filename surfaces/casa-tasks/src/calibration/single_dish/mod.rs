@@ -1,25 +1,109 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Single-dish calibration task adapters (`sdcal`, `sdgaincal`, `sdsmooth`, `sdatmcor`, `sdfit`, `sdbaseline`).
+//! Single-dish calibration task adapters (`sdcal`, `sdgaincal`, `sdsmooth`, `sdatmcor`, `sdfit`, `sdbaseline`, `sdtimeaverage`, `sdpolaverage`, `sdfixscan`).
 
 mod application;
 pub(crate) mod atmosphere;
 pub(crate) mod baseline;
+pub(crate) mod fix_scan;
 pub(crate) mod gain;
 mod gain_options;
 pub(crate) mod line_fit;
+pub(crate) mod polarization_average;
 mod smooth;
+#[cfg(test)]
+mod tests;
+pub(crate) mod time_average;
 
 use std::path::{Path, PathBuf};
 
-use crate::{TaskFailure, TaskInvocation, TaskSuccess};
+use crate::{TaskFailure, TaskFrontEnd, TaskInvocation, TaskSuccess};
 use casa_calibration::sd_solver::{edges, lock_solve_output, position_switch};
 use casa_calibration::{
     gencal::{GencalRequest, GencalType, gencal_with_output_mode},
     output::CalibrationOutputMode,
     solve::resolve_casa_calibration_selection,
 };
-use casa_contracts::{CasaValue, ParameterValue};
+use casa_contracts::{CasaValue, DefaultSpec, ParameterValue};
 use casa_ms::{MeasurementSet, MsError, MsSelection, MsSelectionError, ResolvedMsSelection};
+use casa_mstransform::TransformTaskHistory;
+
+pub use fix_scan::sdfixscan_front_end;
+pub use polarization_average::sdpolaverage_front_end;
+pub use time_average::sdtimeaverage_front_end;
+
+pub(crate) fn single_dish_task_front_end<F>(program: &str, execute: F) -> TaskFrontEnd<F>
+where
+    F: Fn(&TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>,
+{
+    TaskFrontEnd::new_with_deferred_schema(
+        program,
+        crate::calibration::calibration_task_schema_bundle(),
+        std::slice::from_ref(&program),
+        execute,
+    )
+    .expect("the calibration contract carries every single-dish surface")
+}
+
+pub(crate) fn single_dish_task_history(task: &TaskInvocation<'_>) -> TransformTaskHistory {
+    let mut bindings = task
+        .session()
+        .bundle()
+        .surface
+        .bindings()
+        .iter()
+        .collect::<Vec<_>>();
+    bindings.sort_by_key(|binding| binding.order);
+    let parameters = bindings
+        .into_iter()
+        .filter_map(|binding| {
+            let value = task
+                .session()
+                .states()
+                .get(&binding.name)
+                .and_then(|state| state.value.as_ref())
+                .or(match &binding.default {
+                    DefaultSpec::Literal { value } => Some(value),
+                    DefaultSpec::Conditional { fallback, .. } => Some(fallback),
+                    DefaultSpec::Required => None,
+                })?;
+            Some((binding.name.clone(), single_dish_history_repr(value)))
+        })
+        .collect();
+    TransformTaskHistory {
+        task: task.surface().to_string(),
+        parameters,
+    }
+}
+
+fn single_dish_history_repr(value: &ParameterValue) -> String {
+    match value {
+        ParameterValue::Bool(flag) => if *flag { "True" } else { "False" }.to_owned(),
+        ParameterValue::Integer(num) => num.to_string(),
+        ParameterValue::Float(num) => num.to_string(),
+        ParameterValue::Complex([re, im]) => format!("({}+{}j)", re.0, im.0),
+        ParameterValue::String(text) => format!("{text:?}"),
+        ParameterValue::EmptyArray { .. } => "[]".to_owned(),
+        ParameterValue::ScalarArray(inner) | ParameterValue::NumpyScalar { value: inner, .. } => {
+            single_dish_history_repr(inner)
+        }
+        ParameterValue::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(single_dish_history_repr)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        ParameterValue::Table(fields) => format!(
+            "{{{}}}",
+            fields
+                .iter()
+                .map(|(k, v)| format!("{k:?}: {}", single_dish_history_repr(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
 
 pub(crate) fn run_sdsmooth(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     smooth::run(task)

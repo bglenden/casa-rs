@@ -4444,6 +4444,7 @@ def sdcal(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         calmode: Single-dish sky calibration mode.
         fraction: Fraction of reference integrations selected for an edge.
         noff: Number of edge integrations in each raster row.
@@ -4487,6 +4488,7 @@ def sdgaincal(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         calmode: Single-dish gain calibration mode.
         radius: Central-region angular radius or the default half-primary-beam radius.
         smooth: Smooth reference powers before normalizing gain.
@@ -4529,6 +4531,7 @@ def sdsmooth(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         datacolumn: Visibility data column used by the surface.
             Example value: data
         antenna: Applycal antenna selector text.
@@ -4599,6 +4602,7 @@ def sdbaseline(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         datacolumn: Visibility data column used by the surface.
             Example value: data
         antenna: Applycal antenna selector text.
@@ -4677,6 +4681,7 @@ def sdfit(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         datacolumn: Visibility data column used by the surface.
             Example value: data
         antenna: Applycal antenna selector text.
@@ -4693,7 +4698,9 @@ def sdfit(
         timebin: Averaging time bin, a time quantity as CASA writes it.
             Example value: '0s'
         timespan: Scan, state and field boundaries allowed within an averaging interval.
+            Example value: scan
         polaverage: Polarization averaging mode.
+            Example value: stokes
         fitfunc: Spectral line profile family.
         fitmode: Use explicit ranges or automatic line detection.
         nfit: Number of line components for each specified channel range.
@@ -4745,6 +4752,7 @@ def sdatmcor(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         datacolumn: Visibility data column used by the surface.
             Example value: data
         outfile: Output smoothed MeasurementSet.
@@ -6203,6 +6211,124 @@ def msuvbinflag(
     """
     return _call_casa(msuvbinflag, locals())
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag')
+def sdtimeaverage(
+    infile: StrPath = '',
+    datacolumn: str = 'float_data',
+    field: str = '',
+    spw: str = '',
+    timerange: str = '',
+    scan: str = '',
+    antenna: str = '',
+    timebin: str = 'all',
+    timespan: str = 'scan',
+    outfile: StrPath = '',
+) -> Any:
+    """Average single-dish spectra over time bins
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag']
+    CASA's ``sdtimeaverage``: its parameters, defaults and return value.
+
+    Parameters:
+        infile: Input MeasurementSet.
+            Example value: input.ms
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        field: CASA field selector text. Empty selects every field.
+            Example value: 0
+        spw: Applycal spw selector text.
+            Example value: 0:5~12
+        timerange: CASA time selection passed to the MeasurementSet parser as literal text.
+            Example value: 09:00:00~09:30:00
+        scan: Applycal scan selector text.
+        antenna: Applycal antenna selector text.
+        timebin: Averaging time bin, a time quantity as CASA writes it.
+            Example value: '0s'
+        timespan: Scan, state and field boundaries allowed within an averaging interval.
+            Example value: scan
+        outfile: Output smoothed MeasurementSet.
+            Example value: smooth.ms
+    """
+    return _call_casa(sdtimeaverage, locals())
+
+def sdpolaverage(
+    infile: StrPath = '',
+    datacolumn: str = 'data',
+    antenna: str = '',
+    field: str = '',
+    spw: str = '',
+    timerange: str = '',
+    scan: str = '',
+    intent: str = '',
+    polaverage: str = '',
+    outfile: StrPath = '',
+) -> Any:
+    """Average single-dish spectra over orthogonal polarization pairs
+
+    CASA's ``sdpolaverage``: its parameters, defaults and return value.
+
+    Parameters:
+        infile: Input MeasurementSet.
+            Example value: input.ms
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        antenna: Applycal antenna selector text.
+        field: CASA field selector text. Empty selects every field.
+            Example value: 0
+        spw: Applycal spw selector text.
+            Example value: 0:5~12
+        timerange: CASA time selection passed to the MeasurementSet parser as literal text.
+            Example value: 09:00:00~09:30:00
+        scan: Applycal scan selector text.
+        intent: Intent selector.
+        polaverage: Polarization averaging mode.
+            Example value: stokes
+        outfile: Output smoothed MeasurementSet.
+            Example value: smooth.ms
+    """
+    return _call_casa(sdpolaverage, locals())
+
+def sdfixscan(
+    infiles: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
+    mode: str = 'fft_mask',
+    numpoly: int = 2,
+    beamsize: float = 0.0,
+    smoothsize: float | str = 2.0,
+    direction: float | list[float] = [],
+    maskwidth: float | list[float] = 1.0,
+    tmax: float = 0.0,
+    tmin: float = 0.0,
+    outfile: StrPath = '',
+    overwrite: bool = False,
+) -> Any:
+    """Remove scanning stripes from single-dish images using basket-weaving or pressed-out subtraction
+
+    CASA's ``sdfixscan``: its parameters, defaults and return value.
+
+    Parameters:
+        infiles: Input single-dish image path or list of image paths.
+            Example value: ['scan_x.im', 'scan_y.im']
+        mode: Scanning-noise removal mode ('fft_mask' for basket-weaving or 'model' for pressed-out).
+            Example value: fft_mask
+        numpoly: Polynomial order fitted along the scan direction in pressed-out mode.
+            Example value: 2
+        beamsize: Beam FWHM size in arcseconds for pressed-out smoothing.
+            Example value: 300.0
+        smoothsize: Smoothing beam size as a scale factor of beamsize or an angular quantity string.
+            Example value: 2.0
+        direction: Scan position angle(s) in degrees counterclockwise from the horizontal axis.
+            Example value: [0.0, 90.0]
+        maskwidth: Half-width percentage(s) of the Fourier-space scan mask in basket-weaving mode.
+            Example value: 20.0
+        tmax: Upper pixel-value threshold (0.0 with tmin=0.0 disables thresholding).
+            Example value: 0.5
+        tmin: Lower pixel-value threshold (0.0 with tmax=0.0 disables thresholding).
+            Example value: -0.1
+        outfile: Write the output image to this path.
+            Example value: result.image
+        overwrite: Replace an existing output file
+            Example value: false
+    """
+    return _call_casa(sdfixscan, locals())
+
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan')
+
+__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan']

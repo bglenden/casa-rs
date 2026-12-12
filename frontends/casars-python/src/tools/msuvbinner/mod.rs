@@ -118,7 +118,7 @@ impl PyMsUvbinner {
             wproject = false,
             doflag = false
         ),
-        text_signature = "($self, phasecenter='', nx=256, ny=256, ncorr=1, nchan=1, cellx='1arcsec', celly='1arcsec', fstart='1GHz', fstep='1MHz', memfrac=0.5, wproject=False, doflag=False)"
+        text_signature = "(phasecenter='', nx=256, ny=256, ncorr=1, nchan=1, cellx='1arcsec', celly='1arcsec', fstart='1GHz', fstep='1MHz', memfrac=0.5, wproject=False, doflag=False)"
     )]
     fn new(
         phasecenter: PhasecenterArg,

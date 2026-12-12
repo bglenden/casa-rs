@@ -85,7 +85,7 @@ def test_msuvbinner_bins_measurement_set_and_accepts_measure_dict(tmp_path: Path
         wproject=False,
         doflag=False,
     )
-    assert binner.selectdata(msname=str(ms_path), spw="0", field="0", taql="") is True
+    assert binner.selectdata(msname=str(ms_path), spw="1", field="0", taql="") is True
     assert binner.setoutputms(str(out_ms)) is True
     assert binner.filloutputms() is True
     assert binner.done() is True
@@ -116,7 +116,7 @@ def test_msuvbinner_bins_measurement_set_and_accepts_measure_dict(tmp_path: Path
         fstart="",
         fstep="",
     )
-    assert binner_dict.selectdata(msname=str(ms_path), spw="0", field="0", taql="") is True
+    assert binner_dict.selectdata(msname=str(ms_path), spw="1", field="0", taql="") is True
     assert binner_dict.setoutputms(str(out_dict)) is True
     assert binner_dict.filloutputms() is True
     assert binner_dict.done() is True

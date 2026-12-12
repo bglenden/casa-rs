@@ -86,6 +86,9 @@ HOSTED_TASKS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("listfits", ()),
     ("msuvbin", ()),
     ("msuvbinflag", ()),
+    ("sdtimeaverage", ()),
+    ("sdpolaverage", ()),
+    ("sdfixscan", ()),
 )
 
 
