@@ -2,6 +2,62 @@
 use super::*;
 
 impl Table {
+    /// Reconstruct persisted bindings before a full save. Keeping the
+    /// original column keywords also preserves the TaQL indexing style.
+    pub(super) fn bindings_for_save(
+        &self,
+    ) -> Result<std::borrow::Cow<'_, [VirtualColumnBinding]>, TableError> {
+        use std::borrow::Cow;
+        if self.virtual_columns.is_empty()
+            || self.virtual_columns.len() == self.virtual_bindings.len()
+        {
+            return Ok(Cow::Borrowed(&self.virtual_bindings));
+        }
+        let mapped = self.mapped_columns()?;
+        let mut bindings = self.virtual_bindings.clone();
+        for name in self
+            .dm_info
+            .iter()
+            .filter(|manager| manager.dm_type == "VirtualTaQLColumn")
+            .flat_map(|manager| &manager.columns)
+        {
+            if bindings.iter().any(|binding| {
+                matches!(binding, VirtualColumnBinding::TaQLColumn { col_name, .. } if col_name == name)
+            }) {
+                continue;
+            }
+            let expression = self
+                .column_keywords(name)
+                .and_then(crate::storage::virtual_taql_column::expression)
+                .ok_or_else(|| {
+                    TableError::Storage(format!("VirtualTaQLColumn '{name}' lacks its expression"))
+                })?;
+            bindings.push(VirtualColumnBinding::TaQLColumn {
+                col_name: name.clone(),
+                expression: expression.to_owned(),
+            });
+        }
+        if bindings.len() == self.virtual_bindings.len() && mapped.is_empty() {
+            return Ok(Cow::Borrowed(&self.virtual_bindings));
+        }
+        for (name, backing) in mapped {
+            if !bindings.iter().any(|binding| {
+                matches!(binding, VirtualColumnBinding::MappedVisibility { virtual_col, .. } if virtual_col == name)
+            }) {
+                bindings.push(VirtualColumnBinding::MappedVisibility {
+                    virtual_col: name.to_string(),
+                    stored_col: backing.to_string(),
+                });
+            }
+        }
+        if bindings.len() != self.virtual_columns.len() {
+            return Err(TableError::Storage(
+                "a full save cannot preserve all virtual bindings of this table".into(),
+            ));
+        }
+        Ok(Cow::Owned(bindings))
+    }
+
     /// Read the physical backing of a persisted CASA CompressComplex column.
     #[doc(hidden)]
     pub fn complex_compression(

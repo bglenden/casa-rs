@@ -1016,7 +1016,12 @@ fn computed_array_shapes_need_no_numerical_tiles() {
 #[test]
 fn mapped_visibility_shapes_preserve_empty_and_undefined_backing_cells() {
     let dir = tempfile::tempdir().unwrap();
-    for manager in [DataManagerKind::StandardStMan, DataManagerKind::StManAipsIO] {
+    for manager in [
+        DataManagerKind::StandardStMan,
+        DataManagerKind::StManAipsIO,
+        DataManagerKind::IncrementalStMan,
+        DataManagerKind::TiledShapeStMan,
+    ] {
         let path = dir.path().join(format!("{manager:?}"));
         let mut source = Table::with_schema(
             TableSchema::new(vec![
@@ -1345,5 +1350,53 @@ fn default_manager_preserves_virtual_array_bindings() {
         };
         assert_eq!(values.shape(), [3, 2]);
         assert_eq!(values, &input.reversed_axes(), "{manager:?}");
+    }
+}
+
+#[test]
+fn copying_reopened_virtual_arrays_preserves_live_expressions() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original");
+    let mut input = table(&[Some(vec![2, 3])], false);
+    input
+        .add_column(
+            ColumnSchema::array_variable("derived", PrimitiveType::Float32, Some(2)),
+            None,
+        )
+        .unwrap();
+    input
+        .bind_taql_column("derived", "transpose(DATA)")
+        .unwrap();
+    input
+        .save(TableOptions::new(&original).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let reopened = Table::open(TableOptions::new(&original)).unwrap();
+    for explicit in [false, true] {
+        let copy = dir.path().join(format!("copy-{explicit}"));
+        if explicit {
+            save(&reopened, &copy, DataManagerKind::TiledShapeStMan);
+        } else {
+            reopened
+                .save(TableOptions::new(&copy).with_data_manager(DataManagerKind::IncrementalStMan))
+                .unwrap();
+        }
+        let copied = Table::open(TableOptions::new(&copy)).unwrap();
+        assert!(
+            copied
+                .data_manager_info()
+                .iter()
+                .any(|dm| dm.dm_type == "VirtualTaQLColumn" && dm.columns == ["derived"])
+        );
+        assert_eq!(copied.array_shape(0, "derived").unwrap(), Some(vec![3, 2]));
+        assert_eq!(
+            copied
+                .column_keywords("derived")
+                .unwrap()
+                .fields()
+                .iter()
+                .filter(|f| f.name == "_VirtualTaQLEngine_CalcExpr")
+                .count(),
+            1
+        );
     }
 }

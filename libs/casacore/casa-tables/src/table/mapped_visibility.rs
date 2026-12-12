@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Live rows and publication of the casacore mapped visibility view.
 
-use std::borrow::Cow;
-
 use casa_core::{ArrayValue, PrimitiveType, RecordValue, ScalarValue, Value};
 
-use super::{DataManagerKind, Table, TableError};
+use super::{Table, TableError};
 use crate::schema::{ArrayShapeContract, ColumnType};
 use crate::storage::virtual_engine::VirtualColumnBinding;
 use crate::storage::virtual_mapped_array::{BACKING_COLUMN, MAPPED_VISIBILITY, narrow_visibility};
@@ -16,7 +14,7 @@ impl Table {
     /// Both columns must be declared in the schema. The view keeps the backing
     /// cell's shape, including undefined cells. Write the double-precision
     /// source column through a typed accessor to preserve the stored precision.
-    /// A full save supports one StandardStMan or StManAipsIO backing manager.
+    /// The stored column determines the physical storage manager.
     ///
     /// # C++ equivalent
     ///
@@ -178,41 +176,6 @@ impl Table {
             )));
         };
         mapped_value(name, shape, source)
-    }
-
-    pub(super) fn mapped_bindings_for_save(
-        &self,
-        manager: DataManagerKind,
-    ) -> Result<Cow<'_, [VirtualColumnBinding]>, TableError> {
-        let mapped = self.mapped_columns()?;
-        if mapped.is_empty() {
-            return Ok(Cow::Borrowed(&self.virtual_bindings));
-        }
-        if !matches!(
-            manager,
-            DataManagerKind::StandardStMan | DataManagerKind::StManAipsIO
-        ) {
-            return Err(TableError::Storage(
-                "MappedArrayEngine full saves require StandardStMan or StManAipsIO".into(),
-            ));
-        }
-        let mut bindings = self.virtual_bindings.clone();
-        for (name, backing) in mapped {
-            if !bindings.iter().any(|binding| {
-                matches!(binding, VirtualColumnBinding::MappedVisibility { virtual_col, .. } if virtual_col == name)
-            }) {
-                bindings.push(VirtualColumnBinding::MappedVisibility {
-                    virtual_col: name.to_string(),
-                    stored_col: backing.to_string(),
-                });
-            }
-        }
-        if bindings.len() != self.virtual_columns.len() {
-            return Err(TableError::Storage(
-                "a full save cannot preserve all virtual bindings of this table".into(),
-            ));
-        }
-        Ok(Cow::Owned(bindings))
     }
 }
 

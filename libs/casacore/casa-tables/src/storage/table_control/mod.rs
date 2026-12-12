@@ -989,10 +989,10 @@ impl TableDatContents {
                     expression,
                 } => {
                     if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *col_name) {
-                        desc.keywords.push(RecordField::new(
-                            super::virtual_taql_column::EXPR_KEYWORD.to_string(),
+                        desc.keywords.upsert(
+                            super::virtual_taql_column::EXPR_KEYWORD,
                             Value::Scalar(ScalarValue::String(expression.clone())),
-                        ));
+                        );
                     }
                 }
             }

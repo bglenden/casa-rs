@@ -83,15 +83,21 @@ impl VirtualColumnEngine for VirtualTaQLColumnEngine {
     }
 }
 
+pub(crate) fn expression(keywords: &RecordValue) -> Option<&str> {
+    match keywords
+        .get(EXPR_KEYWORD)
+        .or_else(|| keywords.get(LEGACY_EXPR_KEYWORD))
+    {
+        Some(Value::Scalar(ScalarValue::String(expr))) => Some(expr),
+        _ => None,
+    }
+}
+
 pub(super) fn parse_expression(
     desc: &ColumnDescContents,
 ) -> Result<taql::ast::CalcStatement, StorageError> {
     let name = &desc.col_name;
-    let expr = desc
-        .keywords
-        .get(EXPR_KEYWORD)
-        .or_else(|| desc.keywords.get(LEGACY_EXPR_KEYWORD));
-    let Some(Value::Scalar(ScalarValue::String(expr))) = expr else {
+    let Some(expr) = expression(&desc.keywords) else {
         return Err(StorageError::FormatMismatch(format!(
             "VirtualTaQLColumn: column '{name}' needs a string keyword '{EXPR_KEYWORD}'"
         )));
