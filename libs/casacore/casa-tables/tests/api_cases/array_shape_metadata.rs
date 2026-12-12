@@ -921,6 +921,7 @@ fn computed_array_shapes_need_no_numerical_tiles() {
             "rank_size",
             "array(1.0, ndim(DATA), nelements(marray(DATA, DATA > 0.0)))",
         ),
+        ("boxed", "boxedmean(runningsum(DATA, 1), 2)"),
         ("partial", "array(1., 2, nelements(means(DATA, 1)))"),
         ("sigma", "sqrt(abs(DATA))"),
         ("log_weights", "log10(DATA)"),
@@ -978,6 +979,7 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         "scaled",
         "masked_values",
         "rank_size",
+        "boxed",
         "partial",
         "sigma",
         "log_weights",
@@ -996,6 +998,7 @@ fn computed_array_shapes_need_no_numerical_tiles() {
     ] {
         let col = reopened.column_accessor(name).unwrap();
         let (full, empty) = match name {
+            "boxed" => (vec![1, 4096], vec![1, 0]),
             "rank_size" => (vec![2, 8192], vec![2, 0]),
             "conditional" => (vec![2, 4096], vec![0, 2]),
             "resized" => (vec![3, 4096], vec![3, 0]),

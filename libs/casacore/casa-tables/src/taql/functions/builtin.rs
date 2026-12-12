@@ -12,8 +12,8 @@ pub(super) fn call_builtin(
     args: &[ExprValue],
     ctx: &EvalContext<'_>,
 ) -> Result<ExprValue, TaqlError> {
-    if let Some(op) = partial_op(lower) {
-        return partial_axis_reduce(name, args, op, ctx.style);
+    if let Some(reduction) = reductions::Reduction::parse(lower) {
+        return reduction.evaluate(name, args, ctx.style);
     }
     match lower {
         "mscal.help" | "derivedmscal.help" => super::super::mscal_help::help(name, args),
@@ -1052,42 +1052,6 @@ pub(super) fn call_builtin(
                 })
             }
         }
-
-        // ── Running window aggregates ─────────────────────────────
-        //
-        // RUNNING*(array) — cumulative aggregate over array elements.
-        // Returns an array of the same length where element i is the
-        // aggregate of elements 0..=i.
-        //
-        // C++ reference: `TableExprGroupFuncRunning*.h`.
-        "runningmin" => running_aggregate(name, args, RunningOp::Min),
-        "runningmax" => running_aggregate(name, args, RunningOp::Max),
-        "runningsum" => running_aggregate(name, args, RunningOp::Sum),
-        "runningmean" => running_aggregate(name, args, RunningOp::Mean),
-        "runningmedian" => running_aggregate(name, args, RunningOp::Median),
-        "runningrms" => running_aggregate(name, args, RunningOp::Rms),
-        "runningvariance" => running_aggregate(name, args, RunningOp::Variance),
-        "runningstddev" => running_aggregate(name, args, RunningOp::StdDev),
-        "runningany" => running_aggregate(name, args, RunningOp::Any),
-        "runningall" => running_aggregate(name, args, RunningOp::All),
-
-        // ── Boxed (sliding) window aggregates ────────────────────
-        //
-        // BOXED*(array, box_size) — sliding window aggregate.
-        // Returns an array where element i is the aggregate of elements
-        // in the window centered on i with the given box size.
-        //
-        // C++ reference: `TableExprGroupFuncBoxed*.h`.
-        "boxedmin" => boxed_aggregate(name, args, RunningOp::Min),
-        "boxedmax" => boxed_aggregate(name, args, RunningOp::Max),
-        "boxedsum" => boxed_aggregate(name, args, RunningOp::Sum),
-        "boxedmean" => boxed_aggregate(name, args, RunningOp::Mean),
-        "boxedmedian" => boxed_aggregate(name, args, RunningOp::Median),
-        "boxedrms" => boxed_aggregate(name, args, RunningOp::Rms),
-        "boxedvariance" => boxed_aggregate(name, args, RunningOp::Variance),
-        "boxedstddev" => boxed_aggregate(name, args, RunningOp::StdDev),
-        "boxedany" => boxed_aggregate(name, args, RunningOp::Any),
-        "boxedall" => boxed_aggregate(name, args, RunningOp::All),
 
         // ── Wave 7: Missing utility functions ────────────────────
         //

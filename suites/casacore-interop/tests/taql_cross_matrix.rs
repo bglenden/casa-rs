@@ -372,33 +372,35 @@ fn cross_array_full_slice() {
 
 #[test]
 fn cross_runningmean() {
-    // C++ running functions require per-dimension window shapes for nD arrays;
-    // scalar halfWidth on 2D arrays produces zeros. Exec-only until we add
-    // proper multi-dimensional window support.
-    let results = run_taql_cross_matrix_exec(
+    // fdata is [3, 2]. A radius of two leaves only padding, while
+    // cross_runningsum checks the interior and both edges at radius one.
+    let results = run_taql_cross_matrix_compare(
         TaqlFixtureKind::Array,
         "SELECT runningmean(fdata, 2)",
         "SELECT runningmean(fdata, 2) FROM $1",
+        1e-6,
     );
     assert_all_passed(&results, "runningmean");
 }
 
 #[test]
 fn cross_runningsum() {
-    let results = run_taql_cross_matrix_exec(
+    let results = run_taql_cross_matrix_compare(
         TaqlFixtureKind::Array,
-        "SELECT runningsum(fdata, 2)",
-        "SELECT runningsum(fdata, 2) FROM $1",
+        "SELECT runningsum(fdata, 1)",
+        "SELECT runningsum(fdata, 1) FROM $1",
+        1e-6,
     );
     assert_all_passed(&results, "runningsum");
 }
 
 #[test]
 fn cross_boxedmean() {
-    let results = run_taql_cross_matrix_exec(
+    let results = run_taql_cross_matrix_compare(
         TaqlFixtureKind::Array,
         "SELECT boxedmean(fdata, 3)",
         "SELECT boxedmean(fdata, 3) FROM $1",
+        1e-6,
     );
     assert_all_passed(&results, "boxedmean");
 }
