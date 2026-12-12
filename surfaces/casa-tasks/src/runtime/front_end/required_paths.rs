@@ -69,6 +69,21 @@ pub(super) fn json_vector_refusal(
     vector_refusal(&value, Path::new(""), scalar_alternative).map(|message| (name, message))
 }
 
+/// Delay task value errors until required paths have been checked. The
+/// outer CLI parser still handles spelling and protocol errors immediately.
+fn defer_value_error(
+    result: Result<ParameterValue, String>,
+    first: &mut Option<String>,
+) -> Option<ParameterValue> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            first.get_or_insert(error);
+            None
+        }
+    }
+}
+
 /// Resolve explicit CLI paths relative to --workspace before entering it.
 /// An inherited visibility may come from Last or a profile, so only use the
 /// empty default when we know it applies.
@@ -93,13 +108,10 @@ fn vector_overrides(
             spelling = Some(raw);
             return Ok(Some(value));
         }
-        match cli::validated_cli_value(bundle, binding, text) {
-            Ok(value) => Ok(Some(value)),
-            Err(error) => {
-                first_error.get_or_insert(error);
-                Ok(None)
-            }
-        }
+        Ok(defer_value_error(
+            cli::validated_cli_value(bundle, binding, text),
+            &mut first_error,
+        ))
     })?;
     let paths = match patch.values.get(name) {
         Some(ParameterValue::Array(items))
@@ -298,18 +310,23 @@ pub(super) fn run_overrides(
         return cli::parse_parameter_cli_overrides(bundle, args);
     };
     let mut paths = [None, None];
+    let mut first_error = None;
     let patch = cli::parse_cli_values(bundle, args, |binding, text| {
-        let value = cli::validated_cli_value(bundle, binding, text)?;
+        let value = cli::validated_cli_value(bundle, binding, text);
         if let Some(index) = names.iter().position(|name| *name == binding.name) {
             paths[index] = Some(text.to_owned());
+            return value.map(Some);
         }
-        Ok(Some(value))
+        Ok(defer_value_error(value, &mut first_error))
     })?;
     if let [Some(first), Some(second)] = &paths
         && names.iter().all(|name| patch.values.contains_key(*name))
         && let Some((_, message)) = pair_refusal(names, [first, second], workspace)
     {
         return Err(message);
+    }
+    if let Some(error) = first_error {
+        return Err(error);
     }
     Ok(patch)
 }

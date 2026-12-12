@@ -1279,7 +1279,7 @@ fn required_pair_uses_sorted_error_keys_and_respects_the_workspace() {
     let high = dir.path().join("z");
     let low = dir.path().join("a");
     for (name, path) in [("lowres", &high), ("lowres", &low)] {
-        let values = json!({"highres": high, "lowres": low});
+        let values = json!({"highres": high, "lowres": low, "sdfactor":"bad"});
         std::fs::write(
             &request,
             json!({"surface":"feather","values":values}).to_string(),
@@ -1302,16 +1302,27 @@ fn required_pair_uses_sorted_error_keys_and_respects_the_workspace() {
         );
         std::fs::write(&high, "").unwrap();
     }
-    let output = front_end.dispatch(&args(&[
-        "--workspace",
-        dir.path().to_str().unwrap(),
-        "--highres=./z",
-        "--lowres=./a",
-    ]));
-    assert_eq!(
-        output.stderr.join("\n"),
-        "Error: the lowres parameter must be a path that exists ('./a' does not exist)"
-    );
+    let run = |extra: &str| {
+        front_end
+            .dispatch(&args(&[
+                "--workspace",
+                dir.path().to_str().unwrap(),
+                extra,
+                "--highres=./z",
+                "--lowres=./a",
+            ]))
+            .stderr
+            .join("\n")
+    };
+    for flag in ["--sdfactor=bad", "--sdfactor=1"] {
+        assert_eq!(
+            run(flag),
+            "Error: the lowres parameter must be a path that exists ('./a' does not exist)"
+        );
+    }
+    assert!(run("--unknown").contains("unknown"));
+    std::fs::write(&low, "").unwrap();
+    assert!(run("--sdfactor=bad").contains("sdfactor"));
 }
 
 #[test]
