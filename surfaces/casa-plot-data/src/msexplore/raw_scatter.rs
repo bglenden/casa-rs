@@ -376,8 +376,7 @@ pub(super) fn build_generic_visibility_scatter(
                 .iter()
                 .copied()
                 .any(MsAxis::uses_derived_geometry));
-    let mut geometry_samples_seen =
-        std::collections::BTreeSet::<(String, String, String, u64, i32)>::new();
+    let mut geometry_samples_seen = std::collections::BTreeSet::new();
     let chan_freq = if needs_spectral_coordinates {
         Some(ChanFreqColumn::new(spectral_window.table()))
     } else {
@@ -389,8 +388,7 @@ pub(super) fn build_generic_visibility_scatter(
 
     let iteraxis = spec.iteration.iteraxis;
     let mut selected_channel_bins = HashMap::new();
-    let mut panel_order = Vec::<String>::new();
-    let mut panels = std::collections::BTreeMap::<String, ScatterPanelAccumulator>::new();
+    let mut panels = RawPanels::default();
     let mut contributing_rows = 0usize;
     let mut contributing_points = 0usize;
     let include_row_flagged_points =
@@ -849,17 +847,8 @@ pub(super) fn build_generic_visibility_scatter(
                     corr_types.get(*corr_index).copied().unwrap_or_default(),
                 )),
             );
-            if !panels.contains_key(&panel_key) {
-                panel_order.push(panel_key.clone());
-                panels.insert(
-                    panel_key.clone(),
-                    ScatterPanelAccumulator {
-                        label: panel_label.clone(),
-                        iteration_rank,
-                        ..Default::default()
-                    },
-                );
-            }
+            let panel = panels.panel(&panel_key, panel_label, iteration_rank);
+            let initial_points = panel.contributing_points;
             let series_identity = spec
                 .y_axes
                 .iter()
@@ -1000,9 +989,6 @@ pub(super) fn build_generic_visibility_scatter(
                 let Some(x_value) = axis_value(0, spec.x_axis)? else {
                     continue;
                 };
-                let panel = panels
-                    .get_mut(&panel_key)
-                    .expect("panel inserted before mutation");
                 for (y_index, y_axis, series_key, series_label, color_group) in &series_identity {
                     let (point_row_slot, point_correlation, point_bin) = if !y_axis
                         .is_visibility_math()
@@ -1078,14 +1064,16 @@ pub(super) fn build_generic_visibility_scatter(
                         && !geometry_samples_seen.insert((
                             panel_key.clone(),
                             series_key.clone(),
-                            y_axis.as_str().to_string(),
+                            y_axis.as_str(),
                             row_time_value.to_bits(),
                             field_id_value,
                         ))
                     {
                         continue;
                     }
-                    let series =
+                    let series = if let Some(series) = panel.series.get_mut(series_key) {
+                        series
+                    } else {
                         panel
                             .series
                             .entry(series_key.clone())
@@ -1099,7 +1087,8 @@ pub(super) fn build_generic_visibility_scatter(
                                 plotms_metadata: Vec::new(),
                                 plotms_reporting_frequencies_hz: Vec::new(),
                                 plotms_averaged_ids: None,
-                            });
+                            })
+                    };
                     let push_started = timing_enabled.then(Instant::now);
                     let x = pointing_values.get(*y_index).and_then(|pair| pair[0]);
                     series.points.push((x.unwrap_or(x_value), y_value));
@@ -1141,20 +1130,18 @@ pub(super) fn build_generic_visibility_scatter(
                     panel.contributing_points += 1;
                     contributing_points += 1;
                     row_contributed = true;
-                    row_panels.insert(panel_key.clone());
                 }
                 if let Some(started) = axis_started {
                     scatter_timing.axis_compute += started.elapsed();
                 }
             }
+            if panel.contributing_points > initial_points {
+                row_panels.insert(panel_key);
+            }
         }
 
         if antenna_visit.is_none_or(|visit| visit.first_for_row) {
-            for panel_key in row_panels {
-                if let Some(panel) = panels.get_mut(&panel_key) {
-                    panel.contributing_rows += 1;
-                }
-            }
+            panels.count_row(row_panels);
             if row_contributed {
                 contributing_rows += 1;
             }
@@ -1175,104 +1162,27 @@ pub(super) fn build_generic_visibility_scatter(
         ));
     }
 
-    let title = spec
-        .style
-        .title
-        .clone()
-        .or_else(|| spec.preset.map(|preset| preset.display_name().to_string()))
-        .unwrap_or_else(|| {
-            let relation = if metadata_pair.is_some() || antenna_horizontal {
-                "vs."
-            } else {
-                "vs"
-            };
-            format!(
-                "{} {relation} {}",
-                spec.y_axis().display_name(),
-                spec.x_axis.display_name()
-            )
-        });
-    let x_label = spec
-        .style
-        .xlabel
-        .clone()
-        .or_else(|| pointing.and_then(plotms_pointing::PointingAxes::x_label))
-        .unwrap_or_else(|| axis_label(spec.x_axis));
-    let y_label = spec
-        .style
-        .ylabel
-        .clone()
-        .or_else(|| pointing.and_then(|axes| axes.label(0, 1)))
-        .unwrap_or_else(|| axis_label(spec.y_axis()));
-    let secondary_y_label = spec.secondary_y_axis().map(axis_label);
-    let bounds_for_column = |axis, column: MsDataColumn| {
-        if project_plotms_columns && column.has_unbounded_phase() {
-            // Projected scalar columns can extend beyond the principal phase range.
-            None
-        } else {
-            fixed_bounds(axis)
-        }
-    };
-    let x_column = calibration
-        .and_then(|input| input.x_data_column)
-        .unwrap_or(spec.data_column);
-    let fixed_x_bounds = bounds_for_column(spec.x_axis, x_column);
-    let fixed_y_bounds = bounds_for_column(spec.y_axis(), spec.data_column);
-    let secondary_fixed_y_bounds = spec.secondary_y_axis().and_then(|axis| {
-        bounds_for_column(
-            axis,
-            visibility_columns.column(1).unwrap_or(spec.data_column),
-        )
-    });
-    if paged_iteration {
-        panel_order.sort_by_key(|key| panels[key].iteration_rank);
-    }
-    let mut panels = panel_order
-        .into_iter()
-        .filter_map(|panel_key| {
-            let panel = panels.remove(&panel_key)?;
-            let mut series = panel.series.into_values().collect::<Vec<_>>();
-            if calibration.is_none() && row_iteration.is_none() {
-                for entry in &mut series {
-                    entry
-                        .points
-                        .sort_by(|left, right| left.0.total_cmp(&right.0));
-                }
-            } else {
-                series.sort_by_key(|entry| entry.y_index);
-                if needs_row_axes
-                    || array_horizontal
-                    || antenna_horizontal
-                    || ephemeris_ordinate
-                    || coordinate_mask.is_some()
-                    || pointing.is_some()
-                    || raw_symbols.is_some()
-                    || phase_shift.is_some()
-                    || paged_iteration
-                    || row_iteration.is_some()
-                    || channel_derived
-                    || channel_only_visibility
-                    || order_visibility_series
-                    || ordered_feed_selection
-                    || spec.y_axes.len() > 2
-                {
-                    series.iter_mut().for_each(plotms_ordinates::order_series);
-                }
-            }
-            Some(MsScatterPanelPayload {
-                key: panel_key,
-                summary: format!(
-                    "{}. Rows={} Points={} Data column={}",
-                    panel.label,
-                    panel.contributing_rows,
-                    panel.contributing_points,
-                    spec.data_column
-                ),
-                label: panel.label,
-                series,
-            })
-        })
-        .collect::<Vec<_>>();
+    let order_series = needs_row_axes
+        || array_horizontal
+        || antenna_horizontal
+        || ephemeris_ordinate
+        || coordinate_mask.is_some()
+        || pointing.is_some()
+        || raw_symbols.is_some()
+        || phase_shift.is_some()
+        || paged_iteration
+        || row_iteration.is_some()
+        || channel_derived
+        || channel_only_visibility
+        || order_visibility_series
+        || ordered_feed_selection
+        || spec.y_axes.len() > 2;
+    let mut panels = panels.pack(
+        spec.data_column,
+        paged_iteration,
+        calibration.is_none() && row_iteration.is_none(),
+        order_series,
+    );
     if let Some(axis) = row_iteration {
         let series = panels.pop().map_or_else(Vec::new, |panel| panel.series);
         panels = plotms_iteration::partition(
@@ -1301,79 +1211,22 @@ pub(super) fn build_generic_visibility_scatter(
             scatter_started,
         );
     }
-    if let Some(iteraxis) = iteraxis {
-        let (gridrows, gridcols) = if paged_iteration {
-            (spec.layout.gridrows, spec.layout.gridcols)
-        } else {
-            resolve_iterated_grid(panels.len(), spec.layout.gridrows, spec.layout.gridcols)?
-        };
-        let share_x_bounds =
-            share_axis_bounds(spec.iteration.xselfscale, spec.iteration.xsharedaxis);
-        let share_y_bounds =
-            share_axis_bounds(spec.iteration.yselfscale, spec.iteration.ysharedaxis);
-        return Ok(MsPlotPayload::ScatterGrid(MsScatterGridPayload {
-            title,
-            x_axis: spec.x_axis,
-            y_axis: spec.y_axis(),
-            x_label,
-            y_label,
-            fixed_x_bounds,
-            fixed_y_bounds,
-            showlegend: spec.style.showlegend,
-            legend_position: spec.style.legendposition,
-            showmajorgrid: spec.style.showmajorgrid,
-            showminorgrid: spec.style.showminorgrid,
-            symbol_size_px: spec.style.symbol_size,
-            iteraxis,
-            gridrows,
-            gridcols,
-            share_x_bounds,
-            share_y_bounds,
-            header_lines: Vec::new(),
-            summary: format!(
-                "{}. Panels={} Rows={} Points={} Data column={}.{}",
-                spec.preset
-                    .map(MsPlotPreset::display_name)
-                    .unwrap_or("MeasurementSet iterated plot"),
-                panels.len(),
-                contributing_rows,
-                contributing_points,
-                spec.data_column,
-                row_sampling_summary
-            ),
-            panels,
-        }));
+    RawScatterOutput {
+        spec,
+        metadata_axes: metadata_pair.is_some() || antenna_horizontal,
+        pointing,
+        project_plotms_columns,
+        x_column: calibration
+            .and_then(|input| input.x_data_column)
+            .unwrap_or(spec.data_column),
+        secondary_column: spec
+            .secondary_y_axis()
+            .and_then(|_| visibility_columns.column(1))
+            .unwrap_or(spec.data_column),
+        paged_iteration,
+        contributing_rows,
+        contributing_points,
+        row_sampling_summary,
     }
-    let panel = panels
-        .pop()
-        .ok_or_else(|| "msexplore scatter payload lost its only panel".to_string())?;
-    Ok(MsPlotPayload::Scatter(MsScatterPlotPayload {
-        title,
-        x_axis: spec.x_axis,
-        y_axis: spec.y_axis(),
-        secondary_y_axis: spec.secondary_y_axis(),
-        x_label,
-        y_label,
-        secondary_y_label,
-        fixed_x_bounds,
-        fixed_y_bounds,
-        secondary_fixed_y_bounds,
-        showlegend: spec.style.showlegend,
-        legend_position: spec.style.legendposition,
-        showmajorgrid: spec.style.showmajorgrid,
-        showminorgrid: spec.style.showminorgrid,
-        symbol_size_px: spec.style.symbol_size,
-        header_lines: Vec::new(),
-        summary: format!(
-            "{}. Rows={} Points={} Data column={}.{}",
-            spec.preset
-                .map(MsPlotPreset::display_name)
-                .unwrap_or("MeasurementSet plot"),
-            contributing_rows,
-            contributing_points,
-            spec.data_column,
-            row_sampling_summary
-        ),
-        series: panel.series,
-    }))
+    .finish(panels)
 }
