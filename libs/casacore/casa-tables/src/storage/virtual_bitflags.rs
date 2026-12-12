@@ -87,21 +87,18 @@ impl VirtualColumnEngine for BitFlagsEngine {
             // Read stored column name from keywords.
             let stored_col_name = stored_column(kw, col_name)?;
 
-            // Read the bitmask (default: all bits set).
-            let read_mask = get_uint32_keyword(kw, KW_READ_MASK).unwrap_or(0xFFFF_FFFF);
+            let backing = ctx
+                .col_descs
+                .iter()
+                .find(|desc| desc.col_name == stored_col_name);
+            let read_mask = read_mask(kw, backing.map(|desc| &desc.keywords))?;
+            let can_be_undefined = col_desc.is_array && backing.is_some_and(|desc| desc.is_array);
 
             for (row_idx, row) in rows.iter_mut().enumerate() {
                 let stored_value = ctx.rows[row_idx].get(&stored_col_name);
                 let virtual_value = match stored_value {
                     Some(v) => apply_bitmask(v, read_mask)?,
-                    None if col_desc.is_array
-                        && ctx
-                            .col_descs
-                            .iter()
-                            .any(|desc| desc.col_name == stored_col_name && desc.is_array) =>
-                    {
-                        continue;
-                    }
+                    None if can_be_undefined => continue,
                     None => {
                         return Err(StorageError::FormatMismatch(format!(
                             "BitFlagsEngine: stored column '{stored_col_name}' \
@@ -114,6 +111,37 @@ impl VirtualColumnEngine for BitFlagsEngine {
         }
         Ok(())
     }
+}
+
+// casacore BFEngineMask::makeMask resolves names against the stored
+// column each time the engine opens. An existing FLAGSETS supersedes the
+// numeric mask even if every requested name has since been removed.
+fn read_mask(kw: &RecordValue, stored: Option<&RecordValue>) -> Result<u32, StorageError> {
+    let numeric = get_uint32_keyword(kw, KW_READ_MASK).unwrap_or(u32::MAX);
+    let Some(Value::Array(ArrayValue::String(keys))) = kw.get("_BitFlagsEngine_ReadMaskKeys")
+    else {
+        return Ok(numeric);
+    };
+    if keys.is_empty() {
+        return Ok(numeric);
+    }
+    let Some(sets) = stored.and_then(|kw| kw.get("FLAGSETS")) else {
+        return Ok(numeric);
+    };
+    let Value::Record(sets) = sets else {
+        return Err(StorageError::FormatMismatch(
+            "BitFlagsEngine: expected FLAGSETS record".into(),
+        ));
+    };
+    let mut mask = 0;
+    for key in keys {
+        if sets.get(key).is_some() {
+            mask |= get_uint32_keyword(sets, key).ok_or_else(|| {
+                StorageError::FormatMismatch(format!("invalid FLAGSETS mask for '{key}'"))
+            })?;
+        }
+    }
+    Ok(mask)
 }
 
 // -- Transform logic ---------------------------------------------------------
@@ -498,4 +526,31 @@ mod tests {
             other => panic!("expected Bool array, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn named_flag_masks_override_numeric_masks_when_flagsets_exist() {
+    let mut kw = RecordValue::default();
+    kw.upsert(
+        "_BaseMappedArrayEngine_StoredColumnName",
+        Value::Scalar(ScalarValue::String("BITS".into())),
+    );
+    assert_eq!(stored_column(&kw, "FLAG").unwrap(), "BITS");
+    kw.upsert(KW_READ_MASK, Value::Scalar(ScalarValue::UInt32(2)));
+    kw.upsert(
+        "_BitFlagsEngine_ReadMaskKeys",
+        Value::Array(ArrayValue::String(
+            ndarray::arr1(&["one".to_string(), "unused".to_string(), "three".to_string()])
+                .into_dyn(),
+        )),
+    );
+    let mut stored = RecordValue::default();
+    assert_eq!(read_mask(&kw, Some(&stored)).unwrap(), 2);
+    stored.upsert("FLAGSETS", Value::Record(RecordValue::default()));
+    assert_eq!(read_mask(&kw, Some(&stored)).unwrap(), 0);
+    let mut sets = RecordValue::default();
+    sets.upsert("one", Value::Scalar(ScalarValue::UInt32(1)));
+    sets.upsert("three", Value::Scalar(ScalarValue::UInt32(4)));
+    stored.upsert("FLAGSETS", Value::Record(sets));
+    assert_eq!(read_mask(&kw, Some(&stored)).unwrap(), 5);
 }
