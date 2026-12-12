@@ -237,6 +237,10 @@ fn union_types(surface: &str, name: &str) -> Option<&'static [String]> {
 
 /// A task with one direct required-path validator in its recorded schema.
 pub(crate) fn single_required_path(surface: &str, name: &str) -> bool {
+    required_path_name(surface) == Some(name)
+}
+
+pub(super) fn required_path_name(surface: &str) -> Option<&'static str> {
     static PARAMETERS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     let parameters = PARAMETERS.get_or_init(|| {
         serde_json::from_str(include_str!(
@@ -244,7 +248,7 @@ pub(crate) fn single_required_path(surface: &str, name: &str) -> bool {
         ))
         .expect("the checked CASA single-required-path inventory")
     });
-    parameters.get(surface).is_some_and(|value| value == name)
+    parameters.get(surface).map(String::as_str)
 }
 
 /// A JSON integer literal that cannot fit the native signed representation.

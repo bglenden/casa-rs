@@ -960,6 +960,10 @@ where
             };
             // Checked here, so that a value the surface refuses is named.
             if let Err(error) = crate::runtime::cli::checked_value(bundle, binding, &value) {
+                if let Some((path, message)) = required_paths::json_single_refusal(bundle, &request)
+                {
+                    return refuse(&request.surface, message, Some(path.into()));
+                }
                 if let Some((parameter, combined)) =
                     combined_json_type_refusals(bundle, &request, name, &error, || {
                         raw.as_ref().map(|r| &r.values)

@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use crate::runtime::casa_type_diagnostics::required_path_name;
 use crate::runtime::{BaseSource, ResolutionPatch, cli};
 
 use casa_contracts::{
@@ -289,6 +290,53 @@ fn pair_refusal(
     ))
 }
 
+/// A direct required path can outrank an unrelated type refusal. Only use
+/// the original spelling when normalization produced this same single path.
+fn single_refusal(
+    name: &str,
+    raw: &str,
+    normalized: &ParameterValue,
+    workspace: &Path,
+) -> Option<String> {
+    let ParameterValue::Array(paths) = normalized else {
+        return None;
+    };
+    let [ParameterValue::String(path)] = paths.as_slice() else {
+        return None;
+    };
+    if raw.is_empty()
+        || !is_literal_path(raw)
+        || raw.contains(',')
+        || (raw != path && raw.strip_prefix("./") != Some(path.as_str()))
+        || workspace.join(raw).exists()
+    {
+        return None;
+    }
+    Some(format!(
+        "the {name} parameter must be a path that exists ('{raw}' does not exist)"
+    ))
+}
+
+pub(super) fn json_single_refusal(
+    bundle: &SurfaceContractBundle,
+    request: &TaskRunRequest,
+) -> Option<(&'static str, String)> {
+    let name = required_path_name(&request.surface)?;
+    let raw = request.values.get(name)?.as_str()?;
+    let bindings = bundle.surface.bindings();
+    if request
+        .values
+        .keys()
+        .any(|key| !bindings.iter().any(|b| b.name == *key))
+    {
+        return None;
+    }
+    let binding = bindings.iter().find(|b| b.name == name)?;
+    let value =
+        cli::checked_value(bundle, binding, &ParameterValue::String(raw.to_owned())).ok()?;
+    single_refusal(name, raw, &value, Path::new("")).map(|message| (name, message))
+}
+
 pub(super) fn json_pair_refusal(
     bundle: &SurfaceContractBundle,
     request: &TaskRunRequest,
@@ -320,7 +368,13 @@ pub(super) fn run_overrides(
     if let Some(name) = vector_parameter(bundle.surface.id()) {
         return vector_overrides(name, bundle, args, workspace, source);
     }
-    let Some(names) = required_pair(bundle.surface.id()) else {
+    let pair = required_pair(bundle.surface.id());
+    let single = required_path_name(bundle.surface.id());
+    let names = if let Some(names) = &pair {
+        names.as_slice()
+    } else if let Some(name) = &single {
+        std::slice::from_ref(name)
+    } else {
         return cli::parse_parameter_cli_overrides(bundle, args);
     };
     let mut paths = [None, None];
@@ -333,13 +387,21 @@ pub(super) fn run_overrides(
         }
         Ok(defer_value_error(value, &mut first_error))
     })?;
-    if let [Some(first), Some(second)] = &paths
+    if let Some(names) = pair
+        && let [Some(first), Some(second)] = &paths
         && names.iter().all(|name| patch.values.contains_key(*name))
         && let Some((_, message)) = pair_refusal(names, [first, second], workspace)
     {
         return Err(message);
     }
     if let Some(error) = first_error {
+        if let Some(name) = single
+            && let Some(raw) = &paths[0]
+            && let Some(value) = patch.values.get(name)
+            && let Some(message) = single_refusal(name, raw, value, workspace)
+        {
+            return Err(message);
+        }
         return Err(error);
     }
     Ok(patch)

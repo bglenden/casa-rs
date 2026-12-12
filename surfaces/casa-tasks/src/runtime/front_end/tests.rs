@@ -1399,3 +1399,57 @@ fn required_vectors_report_casa_paths_in_json_and_workspace_cli() {
         );
     }
 }
+
+#[test]
+fn required_input_precedes_unrelated_value_errors() {
+    let surfaces = ["imstat", "split"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("invalid input ran a task")
+    })
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let request = dir.path().join("request.json");
+    let missing = dir.path().join("missing");
+    for (task, name, value) in [
+        (
+            "imstat",
+            "imagename",
+            json!({"imagename":missing, "axes":"bad"}),
+        ),
+        ("split", "vis", json!({"vis":missing, "keepflags":17})),
+    ] {
+        std::fs::write(&request, json!({"surface":task,"values":value}).to_string()).unwrap();
+        let output = front_end.dispatch(&args(&["--json-run", request.to_str().unwrap()]));
+        let TaskReply::Failed {
+            parameter, message, ..
+        } = serde_json::from_str(&output.stdout).unwrap()
+        else {
+            panic!("expected refusal")
+        };
+        assert_eq!(parameter.as_deref(), Some(name), "{task} {message}");
+        assert_eq!(
+            message,
+            format!(
+                "the {name} parameter must be a path that exists ('{}' does not exist)",
+                missing.display()
+            )
+        );
+    }
+    let run = || {
+        front_end
+            .dispatch(&args(&[
+                "--workspace",
+                dir.path().to_str().unwrap(),
+                "--axes=bad",
+                "--imagename=./missing",
+            ]))
+            .stderr
+            .join("\n")
+    };
+    assert_eq!(
+        run(),
+        "Error: the imagename parameter must be a path that exists ('./missing' does not exist)"
+    );
+    std::fs::write(missing, "").unwrap();
+    assert!(run().contains("axes"));
+}
