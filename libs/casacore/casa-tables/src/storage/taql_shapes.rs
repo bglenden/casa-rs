@@ -8,7 +8,7 @@ use super::{
 };
 use crate::taql::ast::{Expr, IndexElement, IndexStyle, Literal};
 use crate::taql::eval::{EvalContext, ExprValue, eval_expr};
-use crate::taql::functions::array::{element_count, extent};
+use crate::taql::functions::array::{axis_extent, element_count};
 use casa_core::{PrimitiveType, RecordValue, Value};
 use std::path::Path;
 
@@ -141,39 +141,61 @@ impl ShapeReader<'_> {
             Expr::FunctionCall { name, args }
                 if name.eq_ignore_ascii_case("array") && args.len() > 1 =>
             {
-                self.constructed_shapes(&args[1..], style).map(Array)
+                self.constructed_shapes(&args[1..], style, None).map(Array)
             }
             Expr::FunctionCall { name, args }
-                if name.eq_ignore_ascii_case("shape") && args.len() == 1 =>
+                if name.eq_ignore_ascii_case("resize") && args.len() > 1 =>
             {
-                let Array(mut shapes) = self.infer(&args[0], style)? else {
+                let Array(input) = self.infer(&args[0], style)? else {
                     return Err(unavailable());
                 };
-                for shape in shapes.iter_mut().flatten() {
-                    let rank = shape.len();
-                    shape.clear();
-                    shape.push(rank);
+                self.constructed_shapes(&args[1..], style, Some(&input))
+                    .map(Array)
+            }
+            Expr::FunctionCall { name, args } if args.len() == 1 => {
+                let function = name.to_ascii_lowercase();
+                if !matches!(
+                    function.as_str(),
+                    "shape"
+                        | "transpose"
+                        | "areverse"
+                        | "arraydata"
+                        | "getarrdata"
+                        | "arraymask"
+                        | "getarrmask"
+                        | "negatemask"
+                        | "flatten"
+                        | "arrayflatten"
+                        | "diagonal"
+                ) {
+                    return Err(unavailable());
                 }
-                Ok(Array(shapes))
-            }
-            Expr::FunctionCall { name, args }
-                if name.eq_ignore_ascii_case("transpose") && args.len() == 1 =>
-            {
                 let Array(mut shapes) = self.infer(&args[0], style)? else {
                     return Err(unavailable());
                 };
-                for shape in shapes.iter_mut().flatten() {
-                    shape.reverse();
+                for dims in shapes.iter_mut().flatten() {
+                    match function.as_str() {
+                        "transpose" => dims.reverse(),
+                        "shape" => *dims = vec![dims.len()],
+                        "flatten" | "arrayflatten" => {
+                            *dims = vec![element_count(dims).map_err(StorageError::FormatMismatch)?]
+                        }
+                        "diagonal" if dims.len() == 2 => *dims = vec![dims[0].min(dims[1])],
+                        "diagonal" => return Err(unavailable()),
+                        _ => (),
+                    }
                 }
                 Ok(Array(shapes))
             }
             _ => Err(unavailable()),
         }
     }
+
     fn constructed_shapes(
         &mut self,
         axes: &[Expr],
         style: IndexStyle,
+        input: Option<&Shapes>,
     ) -> Result<Shapes, StorageError> {
         let axes = match axes {
             [Expr::FunctionCall { name, args }]
@@ -187,19 +209,24 @@ impl ShapeReader<'_> {
             [Expr::ArrayLiteral(items)] => items.as_slice(),
             axes => axes,
         };
-        let mut shapes = vec![Vec::with_capacity(axes.len()); self.rows.len()];
-        for axis in axes {
-            if let Expr::Literal(Literal::Int(n)) = axis {
-                let size = extent(*n).map_err(StorageError::FormatMismatch)?;
-                for shape in &mut shapes {
-                    shape.push(size);
-                }
-            } else {
-                let extents =
-                    integer_rows(axis, style, self.path, &self.metadata.table_dat, self.rows)?;
-                for (shape, n) in shapes.iter_mut().zip(extents) {
-                    shape.push(extent(n).map_err(StorageError::FormatMismatch)?);
-                }
+        let mut shapes = (0..self.rows.len())
+            .map(|_| Vec::with_capacity(axes.len()))
+            .collect::<Vec<_>>();
+        for (index, axis) in axes.iter().enumerate() {
+            let values = match axis {
+                Expr::Literal(Literal::Int(_)) => Vec::new(),
+                _ => integer_rows(axis, style, self.path, &self.metadata.table_dat, self.rows)?,
+            };
+            for (slot, shape) in shapes.iter_mut().enumerate() {
+                let original = match input {
+                    Some(rows) => Some(rows[slot].as_deref().ok_or_else(unavailable)?),
+                    None => None,
+                };
+                let n = match axis {
+                    Expr::Literal(Literal::Int(n)) => *n,
+                    _ => values[slot],
+                };
+                shape.push(axis_extent(n, index, original).map_err(StorageError::FormatMismatch)?);
             }
         }
         for shape in &shapes {

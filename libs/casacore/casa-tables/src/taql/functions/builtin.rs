@@ -1034,48 +1034,8 @@ pub(super) fn call_builtin(
                 data: arr.data.clone(),
             }))
         }
-        "nullarray" => {
-            // Create an empty array with given shape
-            if args.is_empty() {
-                return Err(TaqlError::ArgumentCount {
-                    name: name.to_string(),
-                    expected: "1+".to_string(),
-                    got: 0,
-                });
-            }
-            let shape: Vec<usize> = args
-                .iter()
-                .map(|a| a.to_int().map(|v| v as usize))
-                .collect::<Result<_, _>>()?;
-            let total: usize = shape.iter().product();
-            let data = vec![ExprValue::Null; total];
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape,
-                data,
-            }))
-        }
-        "resize" => {
-            // resize(array, new_shape...) — resize/reshape array (pad with 0/truncate)
-            if args.len() < 2 {
-                return Err(TaqlError::ArgumentCount {
-                    name: name.to_string(),
-                    expected: "2+".to_string(),
-                    got: args.len(),
-                });
-            }
-            let arr = require_array(name, &args[0])?;
-            let new_shape: Vec<usize> = args[1..]
-                .iter()
-                .map(|a| a.to_int().map(|v| v as usize))
-                .collect::<Result<_, _>>()?;
-            let total: usize = new_shape.iter().product();
-            let mut data = arr.data.clone();
-            data.resize(total, ExprValue::Float(0.0));
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape: new_shape,
-                data,
-            }))
-        }
+        "nullarray" => array::null_array(name, args),
+        "resize" => array::resize(name, args),
         "arraydata" | "getarrdata" | "arraymask" | "getarrmask" | "negatemask" => {
             check_arity(name, args, 1)?;
             masked_arrays::inspect(lower, &args[0])

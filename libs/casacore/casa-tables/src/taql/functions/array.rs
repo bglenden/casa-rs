@@ -26,18 +26,7 @@ pub(super) fn construct(name: &str, args: &[ExprValue]) -> Result<ExprValue, Taq
             got: args.len(),
         });
     }
-    let axes = match &args[1..] {
-        [ExprValue::Array(vector)] if vector.shape.len() == 1 => vector.data.as_slice(),
-        axes => axes,
-    };
-    let shape = axes
-        .iter()
-        .map(|a| extent(a.to_int()?).map_err(TaqlError::Table))
-        .collect::<Result<Vec<_>, _>>()?;
-    let total = element_count(&shape).map_err(TaqlError::Table)?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(total)
-        .map_err(|error| TaqlError::Table(format!("cannot allocate array {shape:?}: {error}")))?;
+    let (shape, mut data, total) = allocate(&args[1..], None)?;
     if let Some((source, mask)) = args[0].array_with_mask() {
         // ExprFuncNodeArray.cc TEFNAFillArray cycles through physical storage.
         if total != 0 && source.data.is_empty() {
@@ -56,10 +45,136 @@ pub(super) fn construct(name: &str, args: &[ExprValue]) -> Result<ExprValue, Taq
     Ok(ExprValue::Array(ArrayValue { shape, data }))
 }
 
+pub(crate) fn axis_extent(
+    n: i64,
+    index: usize,
+    original: Option<&[usize]>,
+) -> Result<usize, String> {
+    if n < 0
+        && let Some(shape) = original
+    {
+        return Ok(shape.get(index).copied().unwrap_or(1));
+    }
+    extent(n)
+}
+
+fn allocate(
+    axes: &[ExprValue],
+    original: Option<&[usize]>,
+) -> Result<(Vec<usize>, Vec<ExprValue>, usize), TaqlError> {
+    let axes = match axes {
+        [ExprValue::Array(vector)] if vector.shape.len() == 1 => vector.data.as_slice(),
+        axes => axes,
+    };
+    let shape = axes
+        .iter()
+        .enumerate()
+        .map(|(index, a)| axis_extent(a.to_int()?, index, original).map_err(TaqlError::Table))
+        .collect::<Result<Vec<_>, _>>()?;
+    let total = element_count(&shape).map_err(TaqlError::Table)?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(total)
+        .map_err(|error| TaqlError::Table(format!("cannot allocate array {shape:?}: {error}")))?;
+    Ok((shape, data, total))
+}
+
+pub(super) fn null_array(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
+    if args.is_empty() {
+        return Err(TaqlError::ArgumentCount {
+            name: name.to_string(),
+            expected: "1+".to_string(),
+            got: 0,
+        });
+    }
+    let (shape, mut data, total) = allocate(args, None)?;
+    data.resize(total, ExprValue::Null);
+    Ok(ExprValue::Array(ArrayValue { shape, data }))
+}
+
+pub(super) fn resize(name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
+    if args.len() < 2 {
+        return Err(TaqlError::ArgumentCount {
+            name: name.to_string(),
+            expected: "2+".to_string(),
+            got: args.len(),
+        });
+    }
+    let (input, mask) = args[0]
+        .array_with_mask()
+        .ok_or_else(|| TaqlError::TypeError {
+            message: format!("{name}() requires Array, got {}", args[0].type_name()),
+        })?;
+    let (shape, mut data, total) = allocate(&args[1..], Some(&input.shape))?;
+    // Array::copyMatchingPart copies the common box. Axes present only
+    // on one side contribute the first plane. Axis zero varies fastest.
+    let pad = match input.data.first() {
+        Some(ExprValue::Int(_)) => ExprValue::Int(0),
+        Some(ExprValue::Bool(_)) => ExprValue::Bool(false),
+        Some(ExprValue::String(_)) => ExprValue::String(String::new()),
+        Some(ExprValue::Complex(_)) => ExprValue::Complex(Default::default()),
+        Some(ExprValue::DateTime(_)) => ExprValue::DateTime(0.0),
+        Some(ExprValue::Quantity(q)) => {
+            ExprValue::Quantity(super::Quantity::with_unit(0.0, q.unit().clone()))
+        }
+        _ => ExprValue::Float(0.0),
+    };
+    data.resize(total, pad);
+    let mut output_mask = mask.map(|_| vec![false; total]);
+    if total > 0 && !input.data.is_empty() {
+        let width = shape[0].min(input.shape[0]);
+        let common = shape.len().min(input.shape.len());
+        let lines = shape[1..common]
+            .iter()
+            .zip(&input.shape[1..common])
+            .map(|(&a, &b)| a.min(b))
+            .product::<usize>();
+        for mut line in 0..lines {
+            let (mut src, mut dst) = (0, 0);
+            let (mut src_stride, mut dst_stride) = (input.shape[0], shape[0]);
+            for (&from, &to) in input.shape[1..common].iter().zip(&shape[1..common]) {
+                let count = from.min(to);
+                let position = line % count;
+                line /= count;
+                src += position * src_stride;
+                dst += position * dst_stride;
+                src_stride *= from;
+                dst_stride *= to;
+            }
+            data[dst..dst + width].clone_from_slice(&input.data[src..src + width]);
+            if let (Some(bits), Some(output)) = (mask, &mut output_mask) {
+                output[dst..dst + width].copy_from_slice(&bits[src..src + width]);
+            }
+        }
+    }
+    Ok(ExprValue::from_array_with_mask(
+        ArrayValue { shape, data },
+        output_mask,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ExprValue::Int;
+
+    #[test]
+    fn resize_copies_matching_coordinates() {
+        let input = ExprValue::from_array_with_mask(
+            ArrayValue {
+                shape: vec![2, 2],
+                data: (1..=4).map(Int).collect(),
+            },
+            Some(vec![true, false, false, true]),
+        );
+        let output = resize("resize", &[input.clone(), Int(3), Int(-1), Int(-1)]).unwrap();
+        let (array, mask) = output.array_with_mask().unwrap();
+        assert_eq!(array.shape, [3, 2, 1]);
+        assert_eq!(array.data, [Int(1), Int(2), Int(0), Int(3), Int(4), Int(0)]);
+        assert_eq!(mask.unwrap(), [true, false, false, false, true, false]);
+        let cropped = resize("resize", &[input, Int(1), Int(2)]).unwrap();
+        assert_eq!(cropped.array_with_mask().unwrap().0.data, [Int(1), Int(3)]);
+        assert!(null_array("nullarray", &[Int(-1)]).is_err());
+    }
 
     #[test]
     fn array_fill_cycles_values_and_masks() {
