@@ -76,6 +76,13 @@ impl TableImpl {
         }
     }
 
+    pub(crate) fn can_probe_persisted_expression(&self) -> bool {
+        self.loaded_rows.get().is_none()
+            && !self.rows_reshaped()
+            && self.pending_array_cells.by_column.is_empty()
+            && self.pending_scalar_cells.by_column.is_empty()
+    }
+
     fn metadata_source(&self, column: &str) -> Result<&LazyRowsSource, TableError> {
         if self.loaded_rows.get().is_some() || self.lazy_rows.is_none() {
             return Err(TableError::Storage(format!(

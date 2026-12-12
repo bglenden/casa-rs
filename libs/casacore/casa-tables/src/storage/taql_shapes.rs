@@ -30,6 +30,7 @@ pub(super) fn shapes(
     rows: &[usize],
 ) -> Result<Shapes, StorageError> {
     ShapeReader {
+        grant: None,
         path,
         metadata,
         rows,
@@ -38,7 +39,37 @@ pub(super) fn shapes(
     .column(desc)
 }
 
-struct ShapeReader<'a> {
+/// Retry inference with permission to reduce a single stored Boolean cell.
+/// A refused grant unwinds inference before the selected read takes place.
+pub(crate) fn probe_content(
+    path: &Path,
+    metadata: &RetainedTableReadMetadata,
+    column: &str,
+    row: usize,
+    grant: &mut dyn FnMut(usize) -> bool,
+) -> Option<bool> {
+    let table = &metadata.table_dat;
+    if column_manager_type(table, column) != Some("VirtualTaQLColumn") {
+        return None;
+    }
+    let desc = table
+        .table_desc
+        .columns
+        .iter()
+        .find(|d| d.col_name == column && d.is_array)?;
+    let mut reader = ShapeReader {
+        path,
+        metadata,
+        rows: &[row],
+        grant: Some(grant),
+        cache: Default::default(),
+    };
+    let shape = reader.column(desc).ok()?.pop()?;
+    Some(shape.is_some_and(|dims| !dims.is_empty() && !dims.contains(&0)))
+}
+
+struct ShapeReader<'a, 'g> {
+    grant: Option<&'g mut dyn FnMut(usize) -> bool>,
     path: &'a Path,
     metadata: &'a RetainedTableReadMetadata,
     rows: &'a [usize],
@@ -65,7 +96,7 @@ fn may_have_mask(expr: &Expr) -> bool {
     }
 }
 
-impl ShapeReader<'_> {
+impl ShapeReader<'_, '_> {
     fn column(&mut self, desc: &ColumnDescContents) -> Result<Shapes, StorageError> {
         if let Some(entry) = self.cache.get(&desc.col_name) {
             return entry.clone().ok_or_else(unavailable);
@@ -252,7 +283,20 @@ impl ShapeReader<'_> {
                 if matches!(function.as_str(), "flatten" | "arrayflatten")
                     && may_have_mask(&args[0])
                 {
-                    return Err(unavailable());
+                    let Expr::FunctionCall { name, args } = &args[0] else {
+                        return Err(unavailable());
+                    };
+                    if !name.eq_ignore_ascii_case("marray")
+                        || args.len() != 2
+                        || may_have_mask(&args[0])
+                    {
+                        return Err(unavailable());
+                    }
+                    let counts = self.true_counts(&args[1])?;
+                    for (dims, (masked, total)) in shapes.iter_mut().zip(counts) {
+                        *dims = Some(vec![total - masked]);
+                    }
+                    return Ok(Array(shapes));
                 }
                 for dims in shapes.iter_mut().flatten() {
                     match function.as_str() {
@@ -318,16 +362,111 @@ impl ShapeReader<'_> {
         }
     }
 
+    /// Resolve a direct Boolean mask reduction with one shape-checked cell.
+    /// Only the admitted path can call this. A manager without a selected
+    /// reader must never silently substitute a whole-table read here.
+    fn true_counts(&mut self, expr: &Expr) -> Result<Vec<(usize, usize)>, StorageError> {
+        let Some(grant) = self.grant.as_mut() else {
+            return Err(unavailable());
+        };
+        let Expr::ColumnRef(reference) = expr else {
+            return Err(unavailable());
+        };
+        let name = reference.column.as_str();
+        let table = &self.metadata.table_dat;
+        if reference.table.is_some()
+            || !table.table_desc.columns.iter().any(|d| {
+                d.col_name == name && d.is_array && d.primitive_type == Some(PrimitiveType::Bool)
+            })
+        {
+            return Err(unavailable());
+        }
+        let storage = CompositeStorage;
+        let tiled = match column_manager_type(table, name) {
+            Some("StandardStMan" | "IncrementalStMan" | "StManAipsIO") => false,
+            Some("TiledShapeStMan" | "TiledCellStMan" | "TiledColumnStMan" | "TiledDataStMan") => {
+                true
+            }
+            _ => return Err(unavailable()),
+        };
+        let dimensions =
+            storage.stored_operand_shapes(self.path, self.metadata, name, self.rows)?;
+        let workspace = if tiled {
+            storage.plain_array_batch_read_buffer_bytes(self.metadata, name)?
+        } else {
+            storage.checked_array_workspace_bytes(self.path, table, name)?
+        };
+        self.rows
+            .iter()
+            .zip(dimensions)
+            .map(|(&row, dims)| {
+                let shape = dims.ok_or_else(unavailable)?;
+                let total = element_count(&shape).map_err(StorageError::FormatMismatch)?;
+                if total == 0 {
+                    return Ok((0, 0));
+                }
+                // A packed input, decoded Bool output and two cell-sized
+                // temporaries, plus the manager's buffers and selection metadata.
+                let bytes = workspace
+                    .saturating_add(total.saturating_mul(4))
+                    .saturating_add(table.table_desc.columns.len().saturating_mul(64))
+                    .saturating_add(64 << 10);
+                if !grant(bytes) {
+                    return Err(unavailable());
+                }
+                let mut cells = if tiled {
+                    storage
+                        .load_selected_array_cells(
+                            self.path,
+                            table,
+                            name,
+                            &[row],
+                            Some(&self.metadata.tiled),
+                        )?
+                        .ok_or_else(unavailable)?
+                } else {
+                    storage.checked_array_cells_with_shape(
+                        self.path,
+                        table,
+                        name,
+                        &[row],
+                        &shape,
+                    )?
+                };
+                let Some(casa_core::ArrayValue::Bool(bits)) = cells.pop().flatten() else {
+                    return Err(unavailable());
+                };
+                if bits.shape() != shape {
+                    return Err(unavailable());
+                }
+                Ok((bits.iter().filter(|&&v| v).count(), total))
+            })
+            .collect()
+    }
+
     fn axis_values(&mut self, axis: &Expr, style: IndexStyle) -> Result<Vec<i64>, StorageError> {
         if let Expr::FunctionCall { name, args } = axis
             && args.len() == 1
             && matches!(
                 name.to_ascii_lowercase().as_str(),
-                "ndim" | "nelements" | "count"
+                "ndim" | "nelements" | "count" | "ntrue" | "nfalse"
             )
             && !crate::taql::functions::has_udf(name)
         {
             let name = name.to_ascii_lowercase();
+            if matches!(name.as_str(), "ntrue" | "nfalse") {
+                return Ok(self
+                    .true_counts(&args[0])?
+                    .into_iter()
+                    .map(|(yes, total)| {
+                        if name == "ntrue" {
+                            yes as i64
+                        } else {
+                            (total - yes) as i64
+                        }
+                    })
+                    .collect());
+            }
             let ResultShape::Array(shapes) = self.infer(&args[0], style)? else {
                 return Err(unavailable());
             };

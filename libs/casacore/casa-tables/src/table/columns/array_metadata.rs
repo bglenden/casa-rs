@@ -106,6 +106,46 @@ impl TableColumn<'_> {
             .array_cell_has_content_uncached(row_index, &self.shape_column()?)
     }
 
+    /// Retry an unavailable metadata-only TaQL content probe, admitting
+    /// temporary storage before reading a Boolean operand. The caller holds
+    /// a read lock. Each grant covers one selected read and is reusable.
+    /// Returns `None` when this bounded path cannot resolve the expression.
+    ///
+    /// # Errors
+    /// Returns the caller's admission error before reading the cell.
+    #[doc(hidden)]
+    pub fn probe_taql_array_content<E>(
+        &self,
+        row: usize,
+        grant: &mut dyn FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<bool>, E> {
+        let Some((path, metadata)) = self
+            .table
+            .path()
+            .zip(self.table.inner.retained_read_metadata().ok().flatten())
+        else {
+            return Ok(None);
+        };
+        if row >= self.table.row_count() || !self.table.inner.can_probe_persisted_expression() {
+            return Ok(None);
+        }
+        let mut refusal = None;
+        let content = crate::storage::taql_shapes::probe_content(
+            path,
+            metadata,
+            &self.column,
+            row,
+            &mut |bytes| {
+                refusal = grant(bytes).err();
+                refusal.is_none()
+            },
+        );
+        match refusal {
+            Some(error) => Err(error),
+            None => Ok(content),
+        }
+    }
+
     /// Returns the selected cells' shapes without reading array payloads.
     ///
     /// The result preserves row order and duplicates, and has `None` for

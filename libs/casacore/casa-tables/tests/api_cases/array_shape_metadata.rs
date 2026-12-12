@@ -1231,3 +1231,66 @@ fn bitflags_shapes_follow_integer_storage_without_tiles() {
         Some(vec![2, 7])
     );
 }
+
+#[test]
+fn mask_reductions_admit_only_selected_boolean_cells() {
+    for manager in [
+        DataManagerKind::StandardStMan,
+        DataManagerKind::TiledShapeStMan,
+        DataManagerKind::IncrementalStMan,
+        DataManagerKind::StManAipsIO,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flags");
+        let mut source = Table::with_schema(
+            TableSchema::new(vec![
+                ColumnSchema::array_variable("DATA", PrimitiveType::Bool, Some(2)),
+                ColumnSchema::array_variable("weights", PrimitiveType::Float32, Some(2)),
+                ColumnSchema::array_variable("sigma", PrimitiveType::Float32, Some(2)),
+            ])
+            .unwrap(),
+        );
+        source
+            .bind_taql_column("weights", "array(1.0, 2, nfalse(DATA))")
+            .unwrap();
+        source
+            .bind_taql_column(
+                "sigma",
+                "array(1.0, 2, nelements(flatten(marray(array(1.0, shape(DATA)), DATA))))",
+            )
+            .unwrap();
+        for (width, flag) in [(8, true), (4096, false), (0, false)] {
+            source
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "DATA",
+                    Value::Array(ArrayValue::Bool(ArrayD::from_elem(
+                        IxDyn(&[2, width]).f(),
+                        flag,
+                    ))),
+                )]))
+                .unwrap();
+        }
+        save(&source, &path, manager);
+        let table = Table::open(TableOptions::new(&path)).unwrap();
+        for name in ["weights", "sigma"] {
+            let cells = table.column_accessor(name).unwrap();
+            assert!(cells.array_cell_has_content_uncached(1).is_err());
+            let denied = cells.probe_taql_array_content(1, &mut Err).unwrap_err();
+            assert!(denied >= 2 * 4096, "{manager:?}");
+            for (row, expected) in [(0, false), (1, true), (2, false)] {
+                let mut requests = vec![];
+                let actual = cells
+                    .probe_taql_array_content(row, &mut |bytes| {
+                        requests.push(bytes);
+                        Ok::<_, ()>(())
+                    })
+                    .unwrap();
+                assert_eq!(actual, Some(expected), "{manager:?} {name} {row}");
+                assert_eq!(requests.len(), usize::from(row != 2));
+                if row == 1 {
+                    assert_eq!(requests, [denied]);
+                }
+            }
+        }
+    }
+}
