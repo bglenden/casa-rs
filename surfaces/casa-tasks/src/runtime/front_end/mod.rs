@@ -951,22 +951,16 @@ where
                 .as_f64()
                 .is_some_and(|number| number.abs() >= 9_223_372_036_854_775_808.0)
                 && crate::runtime::casa_type_diagnostics::integer_parameter(&request.surface, name)
+                && let Some(raw) = raw.as_ref()
+                && raw.values.get(name).is_some_and(|raw| {
+                    crate::runtime::casa_type_diagnostics::integer_literal_outside_i64(raw.get())
+                })
             {
-                if let Some(raw) = raw.as_ref()
-                    && raw.values.get(name).is_some_and(|raw| {
-                        crate::runtime::casa_type_diagnostics::integer_literal_outside_i64(
-                            raw.get(),
-                        )
-                    })
-                {
-                    return refuse(
-                        &request.surface,
-                        format!(
-                            "parameter {name:?}: integer is outside casa-rs's signed 64-bit range"
-                        ),
-                        Some(name.clone()),
-                    );
-                }
+                return refuse(
+                    &request.surface,
+                    format!("parameter {name:?}: integer is outside casa-rs's signed 64-bit range"),
+                    Some(name.clone()),
+                );
             }
             let Some(value) = variant_value.or_else(|| ParameterValue::from_plain_json(value))
             else {
