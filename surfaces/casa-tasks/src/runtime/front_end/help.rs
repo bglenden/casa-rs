@@ -67,15 +67,21 @@ pub(super) fn render_help(
             .and_then(|session| session.states().get(&binding.name))
             .and_then(|state| state.value.as_ref())
             .map_or_else(|| "required".to_string(), display_value);
-        let summary = selected
+        let docs = selected
             .catalog
             .concept(&binding.concept)
-            .map_or("", |concept| concept.documentation.summary.as_str());
+            .map(|concept| &concept.documentation);
+        let summary = docs.map_or("", |doc| doc.summary.as_str());
         let _ = writeln!(
             out,
             "  {:<28} {summary} (default {default})",
             spelling(binding)
         );
+        if let Some(example) =
+            docs.and_then(|doc| doc.examples.iter().find(|value| !value.trim().is_empty()))
+        {
+            let _ = writeln!(out, "    Example value: {example}");
+        }
     }
     let _ = writeln!(out);
     let _ = writeln!(

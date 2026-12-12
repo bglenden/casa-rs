@@ -312,6 +312,23 @@ def casa_parameter(
     return f"    {binding['name']}: {annotation} = {text},"
 
 
+def parameter_help(
+    bindings: list[dict[str, Any]],
+    concepts: dict[tuple[str, int], dict[str, Any]],
+) -> list[str]:
+    """Include the same first nonempty example as the CLI and task reference."""
+    lines = ["", "    Parameters:"]
+    for binding in bindings:
+        doc = concept_for_binding(binding, concepts)["documentation"]
+        explanation = doc["summary"]
+        text = f"        {binding['name']}: {explanation}"
+        example = next((v for v in doc.get("examples", []) if v.strip()), None)
+        if example:
+            text += f"\n            Example value: {example}"
+        lines.append(text.replace("\\", "\\\\").replace('"""', r'\"""'))
+    return lines
+
+
 def casa_signature_lines(
     surface: dict[str, Any],
     concepts: dict[tuple[str, int], dict[str, Any]],
@@ -367,6 +384,7 @@ def casa_signature_lines(
             for note in notes
             for line in textwrap.wrap(note, width=72, break_on_hyphens=False)
         ),
+        *parameter_help(bindings, concepts),
         '    """',
         f"    return _call_casa({surface_id}, locals())",
         "",
@@ -435,7 +453,9 @@ def render_task_module(
         tuple_text = repr(tuple(names))
         lines.extend(
             [
-                f'    """{summary}"""',
+                f'    """{summary}',
+                *parameter_help(bindings, concepts),
+                '    """',
                 f'    return _run("{surface_id}", _explicit(locals(), {tuple_text}))',
                 "",
             ]
