@@ -270,10 +270,296 @@ pub(super) fn write_bpoly_caltable(
     )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
+fn polynomial_row_fields(
+    row: &BPolySolutionRow,
+    cal_desc_id: i32,
+    window_name: String,
+    column_count: usize,
+    casa_layout: bool,
+) -> Vec<RecordField> {
+    let unset = if casa_layout { -1 } else { 0 };
+    let mut fields = Vec::with_capacity(column_count);
+    fields.extend([
+        RecordField::new(
+            COL_TIME,
+            Value::Scalar(ScalarValue::Float64(row.time_seconds)),
+        ),
+        RecordField::new(
+            COL_TIME_EXTRA_PREC,
+            Value::Scalar(ScalarValue::Float64(0.0)),
+        ),
+        RecordField::new(
+            COL_FIELD_ID,
+            Value::Scalar(ScalarValue::Int32(row.field_id)),
+        ),
+        RecordField::new(
+            COL_ANTENNA1,
+            Value::Scalar(ScalarValue::Int32(row.antenna_id)),
+        ),
+        RecordField::new("FEED1", Value::Scalar(ScalarValue::Int32(unset))),
+        RecordField::new(
+            COL_INTERVAL,
+            Value::Scalar(ScalarValue::Float64(row.interval_seconds)),
+        ),
+        RecordField::new(
+            COL_SCAN_NUMBER,
+            Value::Scalar(ScalarValue::Int32(row.scan_number)),
+        ),
+        RecordField::new(
+            COL_OBSERVATION_ID,
+            Value::Scalar(ScalarValue::Int32(row.observation_id)),
+        ),
+        RecordField::new(COL_ARRAY_ID, Value::Scalar(ScalarValue::Int32(unset))),
+        RecordField::new("PROCESSOR_ID", Value::Scalar(ScalarValue::Int32(-1))),
+        RecordField::new("STATE_ID", Value::Scalar(ScalarValue::Int32(-1))),
+        RecordField::new("PHASE_ID", Value::Scalar(ScalarValue::Int32(-1))),
+        RecordField::new("PULSAR_BIN", Value::Scalar(ScalarValue::Int32(-1))),
+        RecordField::new("PULSAR_GATE_ID", Value::Scalar(ScalarValue::Int32(-1))),
+        RecordField::new("FREQ_GROUP", Value::Scalar(ScalarValue::Int32(unset))),
+        RecordField::new(
+            "FREQ_GROUP_NAME",
+            Value::Scalar(ScalarValue::String(window_name)),
+        ),
+        RecordField::new(
+            "FIELD_NAME",
+            Value::Scalar(ScalarValue::String(String::new())),
+        ),
+        RecordField::new(
+            "FIELD_CODE",
+            Value::Scalar(ScalarValue::String(String::new())),
+        ),
+        RecordField::new(
+            "SOURCE_NAME",
+            Value::Scalar(ScalarValue::String(String::new())),
+        ),
+        RecordField::new(
+            "SOURCE_CODE",
+            Value::Scalar(ScalarValue::String(String::new())),
+        ),
+        RecordField::new(
+            "CALIBRATION_GROUP",
+            Value::Scalar(ScalarValue::Int32(unset)),
+        ),
+        RecordField::new(
+            COL_CAL_DESC_ID,
+            Value::Scalar(ScalarValue::Int32(cal_desc_id)),
+        ),
+        RecordField::new("CAL_HISTORY_ID", Value::Scalar(ScalarValue::Int32(unset))),
+    ]);
+    fields
+}
+
+fn append_reference_fields(
+    fields: &mut Vec<RecordField>,
+    row: &BPolySolutionRow,
+    refant_id: i32,
+    casa_layout: bool,
+    from_casa_task: bool,
+) {
+    let unit = Complex32::new(1.0, 0.0);
+    let (gain_shape, reference_shape, direction_shape): (&[usize], &[usize], &[usize]) =
+        if casa_layout {
+            (&[1, 1, 1, 1], &[1, 1, 1], &[2, 1, 1, 1])
+        } else {
+            (&[1], &[1], &[2])
+        };
+
+    let reference_frequency_hz = (row.valid_domain_hz[0] + row.valid_domain_hz[1]) / 2.0;
+    fields.extend([
+        RecordField::new(
+            "GAIN",
+            Value::Array(ArrayValue::Complex32(ArrayD::from_elem(
+                IxDyn(gain_shape).f(),
+                if casa_layout {
+                    Complex32::default()
+                } else {
+                    unit
+                },
+            ))),
+        ),
+        RecordField::new(
+            "SIDEBAND_REF",
+            Value::Scalar(ScalarValue::Complex32(Complex32::new(1.0, 0.0))),
+        ),
+        RecordField::new(
+            "REF_ANT",
+            Value::Array(ArrayValue::Int32(ArrayD::from_elem(
+                IxDyn(reference_shape).f(),
+                if from_casa_task || casa_layout {
+                    refant_id
+                } else {
+                    row.antenna_id
+                },
+            ))),
+        ),
+        RecordField::new(
+            "REF_FEED",
+            Value::Array(ArrayValue::Int32(ArrayD::zeros(IxDyn(reference_shape).f()))),
+        ),
+        RecordField::new(
+            "REF_RECEPTOR",
+            Value::Array(ArrayValue::Int32(ArrayD::zeros(IxDyn(reference_shape).f()))),
+        ),
+        RecordField::new(
+            "REF_FREQUENCY",
+            Value::Array(ArrayValue::Float64(ArrayD::from_elem(
+                IxDyn(reference_shape).f(),
+                reference_frequency_hz,
+            ))),
+        ),
+        RecordField::new(
+            "MEAS_FREQ_REF",
+            Value::Scalar(ScalarValue::Int32(i32::from(casa_layout))),
+        ),
+        RecordField::new(
+            "REF_DIRECTION",
+            Value::Array(ArrayValue::Float64(ArrayD::zeros(
+                IxDyn(direction_shape).f(),
+            ))),
+        ),
+        RecordField::new("MEAS_DIR_REF", Value::Scalar(ScalarValue::Int32(0))),
+    ]);
+}
+
+fn append_diagnostic_fields(fields: &mut Vec<RecordField>, casa_layout: bool) {
+    let diagnostic_shape: &[usize] = if casa_layout { &[1, 1, 1, 1] } else { &[2] };
+    let status_weight = if casa_layout { 0.0 } else { 1.0 };
+    fields.extend([
+        RecordField::new(
+            "TOTAL_SOLUTION_OK",
+            Value::Scalar(ScalarValue::Bool(!casa_layout)),
+        ),
+        RecordField::new("TOTAL_FIT", Value::Scalar(ScalarValue::Float32(0.0))),
+        RecordField::new(
+            "TOTAL_FIT_WEIGHT",
+            Value::Scalar(ScalarValue::Float32(status_weight)),
+        ),
+        RecordField::new(
+            "SOLUTION_OK",
+            Value::Array(ArrayValue::Bool(ArrayD::from_elem(
+                IxDyn(diagnostic_shape).f(),
+                !casa_layout,
+            ))),
+        ),
+        RecordField::new(
+            "FIT",
+            Value::Array(ArrayValue::Float32(ArrayD::zeros(
+                IxDyn(diagnostic_shape).f(),
+            ))),
+        ),
+        RecordField::new(
+            "FIT_WEIGHT",
+            Value::Array(ArrayValue::Float32(ArrayD::from_elem(
+                IxDyn(diagnostic_shape).f(),
+                status_weight,
+            ))),
+        ),
+        RecordField::new(
+            COL_FLAG,
+            Value::Array(ArrayValue::Bool(ArrayD::from_elem(
+                IxDyn(diagnostic_shape).f(),
+                casa_layout,
+            ))),
+        ),
+    ]);
+    if !casa_layout {
+        fields.push(RecordField::new(
+            COL_PARAMERR,
+            Value::Array(ArrayValue::from_f32_vec(vec![0.0, 0.0])),
+        ));
+    }
+    fields.push(RecordField::new(
+        COL_SNR,
+        Value::Array(ArrayValue::Float32(ArrayD::from_elem(
+            IxDyn(diagnostic_shape).f(),
+            status_weight,
+        ))),
+    ));
+    if !casa_layout {
+        fields.push(RecordField::new(
+            COL_WEIGHT,
+            Value::Array(ArrayValue::from_f32_vec(vec![1.0, 1.0])),
+        ));
+    }
+}
+
+fn append_polynomial_fields(
+    fields: &mut Vec<RecordField>,
+    row: &BPolySolutionRow,
+    use_radians: bool,
+) {
+    let flat_amp = row
+        .amp_coefficients
+        .iter()
+        .flat_map(|coefficients| coefficients.iter().copied())
+        .collect::<Vec<_>>();
+    let flat_phase = row
+        .phase_coefficients
+        .iter()
+        .flat_map(|coefficients| coefficients.iter().copied())
+        .collect::<Vec<_>>();
+    let amp_shape = IxDyn(&[1, 1, 1, flat_amp.len()]).f();
+    let phase_shape = IxDyn(&[1, 1, 1, flat_phase.len()]).f();
+    fields.extend([
+        RecordField::new(
+            "POLY_TYPE",
+            Value::Scalar(ScalarValue::String("CHEBYSHEV".to_string())),
+        ),
+        RecordField::new(
+            "POLY_MODE",
+            Value::Scalar(ScalarValue::String("A&P".to_string())),
+        ),
+        RecordField::new(
+            COL_SCALE_FACTOR,
+            Value::Scalar(ScalarValue::Complex32(row.scale_factor)),
+        ),
+        RecordField::new(
+            COL_N_POLY_AMP,
+            Value::Scalar(ScalarValue::Int32(
+                i32::try_from(row.amp_coefficients.first().map_or(0, Vec::len))
+                    .expect("small BPOLY amp coefficient count"),
+            )),
+        ),
+        RecordField::new(
+            COL_N_POLY_PHASE,
+            Value::Scalar(ScalarValue::Int32(
+                i32::try_from(row.phase_coefficients.first().map_or(0, Vec::len))
+                    .expect("small BPOLY phase coefficient count"),
+            )),
+        ),
+        RecordField::new(
+            COL_PHASE_UNITS,
+            Value::Scalar(ScalarValue::String(
+                if use_radians { "RADIANS" } else { "RAD" }.to_string(),
+            )),
+        ),
+        RecordField::new(
+            COL_VALID_DOMAIN,
+            Value::Array(ArrayValue::Float64(
+                ArrayD::from_shape_vec(
+                    IxDyn(&[2]).f(),
+                    vec![row.valid_domain_hz[0], row.valid_domain_hz[1]],
+                )
+                .expect("BPOLY valid domain should reshape"),
+            )),
+        ),
+        RecordField::new(
+            COL_POLY_COEFF_AMP,
+            Value::Array(ArrayValue::Float64(
+                ArrayD::from_shape_vec(amp_shape, flat_amp)
+                    .expect("BPOLY amp coefficients should reshape"),
+            )),
+        ),
+        RecordField::new(
+            COL_POLY_COEFF_PHASE,
+            Value::Array(ArrayValue::Float64(
+                ArrayD::from_shape_vec(phase_shape, flat_phase)
+                    .expect("BPOLY phase coefficients should reshape"),
+            )),
+        ),
+    ]);
+}
+
 fn write_polynomial_rows(
     ms: &MeasurementSet,
     request: &BandpassSolveRequest,
@@ -296,6 +582,7 @@ fn write_polynomial_rows(
             .schema()
             .is_some_and(|schema| schema.contains_column(COL_PARAMERR));
     let columns = legacy_polynomial_columns(casa_layout);
+    let column_count = columns.len();
     let schema = TableSchema::new(columns).expect("valid BPOLY schema");
     let mut writer = CalibrationTableWriter::with_mode(
         ms,
@@ -358,277 +645,26 @@ fn write_polynomial_rows(
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
-    let unit = Complex32::new(1.0, 0.0);
-    let (gain_shape, reference_shape, direction_shape, diagnostic_shape): (
-        &[usize],
-        &[usize],
-        &[usize],
-        &[usize],
-    ) = if casa_layout {
-        (&[1, 1, 1, 1], &[1, 1, 1], &[2, 1, 1, 1], &[1, 1, 1, 1])
-    } else {
-        (&[1], &[1], &[2], &[2])
-    };
     for (index, row) in fitted_rows.iter().enumerate() {
         if index.is_multiple_of(256) {
             control.check()?;
         }
-        let from_casa_task = request.cuts.is_some();
-        let status_weight = if casa_layout { 0.0 } else { 1.0 };
-        let unset = if casa_layout { -1 } else { 0 };
-        let reference_frequency_hz = (row.valid_domain_hz[0] + row.valid_domain_hz[1]) / 2.0;
-        let flat_amp = row
-            .amp_coefficients
-            .iter()
-            .flat_map(|coefficients| coefficients.iter().copied())
-            .collect::<Vec<_>>();
-        let flat_phase = row
-            .phase_coefficients
-            .iter()
-            .flat_map(|coefficients| coefficients.iter().copied())
-            .collect::<Vec<_>>();
-        let amp_shape = IxDyn(&[1, 1, 1, flat_amp.len()]).f();
-        let phase_shape = IxDyn(&[1, 1, 1, flat_phase.len()]).f();
-        let mut fields = vec![
-            RecordField::new(
-                COL_TIME,
-                Value::Scalar(ScalarValue::Float64(row.time_seconds)),
-            ),
-            RecordField::new(
-                COL_TIME_EXTRA_PREC,
-                Value::Scalar(ScalarValue::Float64(0.0)),
-            ),
-            RecordField::new(
-                COL_FIELD_ID,
-                Value::Scalar(ScalarValue::Int32(row.field_id)),
-            ),
-            RecordField::new(
-                COL_ANTENNA1,
-                Value::Scalar(ScalarValue::Int32(row.antenna_id)),
-            ),
-            RecordField::new("FEED1", Value::Scalar(ScalarValue::Int32(unset))),
-            RecordField::new(
-                COL_INTERVAL,
-                Value::Scalar(ScalarValue::Float64(row.interval_seconds)),
-            ),
-            RecordField::new(
-                COL_SCAN_NUMBER,
-                Value::Scalar(ScalarValue::Int32(row.scan_number)),
-            ),
-            RecordField::new(
-                COL_OBSERVATION_ID,
-                Value::Scalar(ScalarValue::Int32(row.observation_id)),
-            ),
-            RecordField::new(COL_ARRAY_ID, Value::Scalar(ScalarValue::Int32(unset))),
-            RecordField::new("PROCESSOR_ID", Value::Scalar(ScalarValue::Int32(-1))),
-            RecordField::new("STATE_ID", Value::Scalar(ScalarValue::Int32(-1))),
-            RecordField::new("PHASE_ID", Value::Scalar(ScalarValue::Int32(-1))),
-            RecordField::new("PULSAR_BIN", Value::Scalar(ScalarValue::Int32(-1))),
-            RecordField::new("PULSAR_GATE_ID", Value::Scalar(ScalarValue::Int32(-1))),
-            RecordField::new("FREQ_GROUP", Value::Scalar(ScalarValue::Int32(unset))),
-            RecordField::new(
-                "FREQ_GROUP_NAME",
-                Value::Scalar(ScalarValue::String(
-                    window_names.get(&row.spw_id).cloned().unwrap_or_default(),
-                )),
-            ),
-            RecordField::new(
-                "FIELD_NAME",
-                Value::Scalar(ScalarValue::String(String::new())),
-            ),
-            RecordField::new(
-                "FIELD_CODE",
-                Value::Scalar(ScalarValue::String(String::new())),
-            ),
-            RecordField::new(
-                "SOURCE_NAME",
-                Value::Scalar(ScalarValue::String(String::new())),
-            ),
-            RecordField::new(
-                "SOURCE_CODE",
-                Value::Scalar(ScalarValue::String(String::new())),
-            ),
-            RecordField::new(
-                "CALIBRATION_GROUP",
-                Value::Scalar(ScalarValue::Int32(unset)),
-            ),
-            RecordField::new(
-                COL_CAL_DESC_ID,
-                Value::Scalar(ScalarValue::Int32(
-                    *cal_desc_ids
-                        .get(&row.spw_id)
-                        .expect("BPOLY CAL_DESC entry for solved SPW"),
-                )),
-            ),
-            RecordField::new("CAL_HISTORY_ID", Value::Scalar(ScalarValue::Int32(unset))),
-            RecordField::new(
-                "GAIN",
-                Value::Array(ArrayValue::Complex32(ArrayD::from_elem(
-                    IxDyn(gain_shape).f(),
-                    if casa_layout {
-                        Complex32::default()
-                    } else {
-                        unit
-                    },
-                ))),
-            ),
-            RecordField::new(
-                "SIDEBAND_REF",
-                Value::Scalar(ScalarValue::Complex32(Complex32::new(1.0, 0.0))),
-            ),
-            RecordField::new(
-                "REF_ANT",
-                Value::Array(ArrayValue::Int32(ArrayD::from_elem(
-                    IxDyn(reference_shape).f(),
-                    if from_casa_task || casa_layout {
-                        refant_id
-                    } else {
-                        row.antenna_id
-                    },
-                ))),
-            ),
-            RecordField::new(
-                "REF_FEED",
-                Value::Array(ArrayValue::Int32(ArrayD::zeros(IxDyn(reference_shape).f()))),
-            ),
-            RecordField::new(
-                "REF_RECEPTOR",
-                Value::Array(ArrayValue::Int32(ArrayD::zeros(IxDyn(reference_shape).f()))),
-            ),
-            RecordField::new(
-                "REF_FREQUENCY",
-                Value::Array(ArrayValue::Float64(ArrayD::from_elem(
-                    IxDyn(reference_shape).f(),
-                    reference_frequency_hz,
-                ))),
-            ),
-            RecordField::new(
-                "MEAS_FREQ_REF",
-                Value::Scalar(ScalarValue::Int32(i32::from(casa_layout))),
-            ),
-            RecordField::new(
-                "REF_DIRECTION",
-                Value::Array(ArrayValue::Float64(ArrayD::zeros(
-                    IxDyn(direction_shape).f(),
-                ))),
-            ),
-            RecordField::new("MEAS_DIR_REF", Value::Scalar(ScalarValue::Int32(0))),
-            RecordField::new(
-                "TOTAL_SOLUTION_OK",
-                Value::Scalar(ScalarValue::Bool(!casa_layout)),
-            ),
-            RecordField::new("TOTAL_FIT", Value::Scalar(ScalarValue::Float32(0.0))),
-            RecordField::new(
-                "TOTAL_FIT_WEIGHT",
-                Value::Scalar(ScalarValue::Float32(status_weight)),
-            ),
-            RecordField::new(
-                "SOLUTION_OK",
-                Value::Array(ArrayValue::Bool(ArrayD::from_elem(
-                    IxDyn(diagnostic_shape).f(),
-                    !casa_layout,
-                ))),
-            ),
-            RecordField::new(
-                "FIT",
-                Value::Array(ArrayValue::Float32(ArrayD::zeros(
-                    IxDyn(diagnostic_shape).f(),
-                ))),
-            ),
-            RecordField::new(
-                "FIT_WEIGHT",
-                Value::Array(ArrayValue::Float32(ArrayD::from_elem(
-                    IxDyn(diagnostic_shape).f(),
-                    status_weight,
-                ))),
-            ),
-            RecordField::new(
-                COL_FLAG,
-                Value::Array(ArrayValue::Bool(ArrayD::from_elem(
-                    IxDyn(diagnostic_shape).f(),
-                    casa_layout,
-                ))),
-            ),
-            RecordField::new(
-                COL_PARAMERR,
-                Value::Array(ArrayValue::from_f32_vec(vec![0.0, 0.0])),
-            ),
-            RecordField::new(
-                COL_SNR,
-                Value::Array(ArrayValue::Float32(ArrayD::from_elem(
-                    IxDyn(diagnostic_shape).f(),
-                    status_weight,
-                ))),
-            ),
-            RecordField::new(
-                COL_WEIGHT,
-                Value::Array(ArrayValue::from_f32_vec(vec![1.0, 1.0])),
-            ),
-            RecordField::new(
-                "POLY_TYPE",
-                Value::Scalar(ScalarValue::String("CHEBYSHEV".to_string())),
-            ),
-            RecordField::new(
-                "POLY_MODE",
-                Value::Scalar(ScalarValue::String("A&P".to_string())),
-            ),
-            RecordField::new(
-                COL_SCALE_FACTOR,
-                Value::Scalar(ScalarValue::Complex32(row.scale_factor)),
-            ),
-            RecordField::new(
-                COL_N_POLY_AMP,
-                Value::Scalar(ScalarValue::Int32(
-                    i32::try_from(row.amp_coefficients.first().map_or(0, Vec::len))
-                        .expect("small BPOLY amp coefficient count"),
-                )),
-            ),
-            RecordField::new(
-                COL_N_POLY_PHASE,
-                Value::Scalar(ScalarValue::Int32(
-                    i32::try_from(row.phase_coefficients.first().map_or(0, Vec::len))
-                        .expect("small BPOLY phase coefficient count"),
-                )),
-            ),
-            RecordField::new(
-                COL_PHASE_UNITS,
-                Value::Scalar(ScalarValue::String(
-                    if from_casa_task || casa_layout {
-                        "RADIANS"
-                    } else {
-                        "RAD"
-                    }
-                    .to_string(),
-                )),
-            ),
-            RecordField::new(
-                COL_VALID_DOMAIN,
-                Value::Array(ArrayValue::Float64(
-                    ArrayD::from_shape_vec(
-                        IxDyn(&[2]).f(),
-                        vec![row.valid_domain_hz[0], row.valid_domain_hz[1]],
-                    )
-                    .expect("BPOLY valid domain should reshape"),
-                )),
-            ),
-            RecordField::new(
-                COL_POLY_COEFF_AMP,
-                Value::Array(ArrayValue::Float64(
-                    ArrayD::from_shape_vec(amp_shape, flat_amp)
-                        .expect("BPOLY amp coefficients should reshape"),
-                )),
-            ),
-            RecordField::new(
-                COL_POLY_COEFF_PHASE,
-                Value::Array(ArrayValue::Float64(
-                    ArrayD::from_shape_vec(phase_shape, flat_phase)
-                        .expect("BPOLY phase coefficients should reshape"),
-                )),
-            ),
-        ];
-        if casa_layout {
-            fields.retain(|field| !matches!(field.name.as_str(), COL_PARAMERR | COL_WEIGHT));
-        }
+        let mut fields = polynomial_row_fields(
+            row,
+            cal_desc_ids[&row.spw_id],
+            window_names.get(&row.spw_id).cloned().unwrap_or_default(),
+            column_count,
+            casa_layout,
+        );
+        append_reference_fields(
+            &mut fields,
+            row,
+            refant_id,
+            casa_layout,
+            request.cuts.is_some(),
+        );
+        append_diagnostic_fields(&mut fields, casa_layout);
+        append_polynomial_fields(&mut fields, row, casa_layout || request.cuts.is_some());
         writer.append(RecordValue::new(fields))?;
     }
 
