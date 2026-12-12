@@ -22,7 +22,7 @@ impl TableImpl {
         &self,
         row: usize,
         column: &str,
-        computed: bool,
+        computed: Option<bool>,
     ) -> Result<Option<Option<Vec<usize>>>, TableError> {
         if self.loaded_rows.get().is_some() || self.rows_reshaped() {
             return Ok(None);
@@ -35,7 +35,7 @@ impl TableImpl {
         {
             return Ok(Some(Some(value.shape().to_vec())));
         }
-        if computed
+        if computed.unwrap_or(true)
             && (!self.pending_array_cells.by_column.is_empty()
                 || !self.pending_scalar_cells.by_column.is_empty())
         {
@@ -60,16 +60,15 @@ impl TableImpl {
         let Some(source) = &self.lazy_rows else {
             return Ok(None);
         };
-        let Some(metadata) = source.read_metadata.get() else {
-            return Ok(None);
+        let result = match source.read_metadata.get() {
+            Some(metadata) if computed.is_some() => CompositeStorage
+                .plain_array_cell_shapes_uncached(&source.path, metadata, column, &[row])
+                .map(Some),
+            Some(_) => return Ok(None), // The column has no persisted binding.
+            None => CompositeStorage.load_array_shapes_for_projection(&source.path, column, &[row]),
         };
-        match CompositeStorage.plain_array_cell_shapes_uncached(
-            &source.path,
-            metadata,
-            column,
-            &[row],
-        ) {
-            Ok(mut shapes) => Ok(shapes.pop()),
+        match result {
+            Ok(shapes) => Ok(shapes.and_then(|mut shapes| shapes.pop())),
             Err(
                 StorageError::ArrayShapeUnavailable(_) | StorageError::UnsupportedDataManager(_),
             ) => Ok(None),
@@ -178,6 +177,13 @@ impl TableImpl {
         column: &str,
     ) -> Result<bool, TableError> {
         let source = self.metadata_source(column)?;
+        if self.rows_reshaped() || source.read_metadata.get().is_none() {
+            return Ok(self
+                .disk_array_cell_shapes(source, column, &[row])?
+                .pop()
+                .flatten()
+                .is_some());
+        }
         let metadata = source.read_metadata()?;
         CompositeStorage
             .plain_array_cell_is_defined_uncached(&source.path, metadata, column, row)

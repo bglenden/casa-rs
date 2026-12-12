@@ -423,6 +423,14 @@ fn assert_indexed_concat_member_shapes(reference: bool, nested: bool) {
         std::fs::remove_file(entry.path()).unwrap();
     }
 
+    for projection in [&left_member, &backing] {
+        let projected = Table::open(TableOptions::new(projection)).unwrap();
+        assert_eq!(projected.array_shape(0, "DATA").unwrap(), Some(vec![2, 3]));
+        assert!(!projected.is_cell_defined(1, "DATA").unwrap());
+        let data = projected.column_accessor("DATA").unwrap();
+        assert!(data.array_cell_is_defined_uncached(0).unwrap());
+        assert!(!data.array_cell_is_defined_uncached(1).unwrap());
+    }
     let reopened = Table::open(TableOptions::new(&path)).unwrap();
     let column = reopened.column_accessor("DATA").unwrap();
     assert_eq!(

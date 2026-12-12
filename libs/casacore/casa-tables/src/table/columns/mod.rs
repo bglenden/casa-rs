@@ -636,23 +636,26 @@ impl Table {
         row_index: usize,
         column: &str,
     ) -> Result<Option<Option<Vec<usize>>>, TableError> {
-        if matches!(
+        if !matches!(
             self.schema()
                 .and_then(|schema| schema.column(column))
                 .map(ColumnSchema::column_type),
             Some(ColumnType::Array(_))
-        ) && let Some(manager) = self
+        ) {
+            return Ok(None);
+        }
+        let manager = self
             .dm_info
             .iter()
-            .find(|manager| manager.columns.iter().any(|name| name == column))
-        {
-            return self.inner.try_retained_array_shape(
-                row_index,
-                column,
-                crate::storage::virtual_engine::is_virtual_engine(&manager.dm_type),
-            );
-        }
-        Ok(None)
+            .find(|manager| manager.columns.iter().any(|name| name == column));
+        // Projections may lack manager information. Treat their dependencies
+        // conservatively when a backing cell has pending changes.
+        self.inner.try_retained_array_shape(
+            row_index,
+            column,
+            manager
+                .map(|manager| crate::storage::virtual_engine::is_virtual_engine(&manager.dm_type)),
+        )
     }
 
     /// Writes `value` to the cell at `(row_index, column)`.
