@@ -92,7 +92,18 @@ the dependency checker. They are numbered so that code can cite them.
    failures. Anything else is a bug and panics naming the invariant;
    `unreachable!` and `assert!` in production carry a message and are rare.
 9. **No environment switches in libraries.** Diagnostic switches are
-   `ImagingRequest.diagnostics` fields; a library reads no `std::env`.
+   `ImagingRequest.diagnostics` fields. Libraries may resolve relative paths
+   against the working directory. Two boundaries also accept caller settings
+   for path discovery (#709).
+   - `casa-measures` locates catalogs through `CASA_RS_MEASURESPATH` or the
+     home directory (`HOME`, with `USERPROFILE` as a Windows fallback).
+     `CASA_RS_VLA_GAINCURVES` and `CASARS_EP_VLA_SURFACE` select VLA files.
+   - The task runtime accepts `CASA_RS_STATE_DIR` for managed state.
+     Antenna configuration discovery using `CASADATA`, `CASAPATH` or
+     `CASA_RS_SIMOBSERVE_CONFIG_ROOT` belongs in frontends.
+
+   The [dependency policy](../resources/imaging-architecture/dependency-policy.json)
+   lists the permitted calls by file.
 10. **No narration.** Comments say why, not what: no step numbering,
     restated signatures or history. Rustdoc on public items states the
     contract.

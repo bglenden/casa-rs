@@ -279,7 +279,7 @@
   },
   {
    "id": "no-env-in-imaging-libraries",
-   "message": "library crates on the imaging path read no environment variables: switches are request fields or caller configuration, diagnostics are tracing events (ADR-0016, #658); resolving a relative path against the working directory (std::env::current_dir) is allowed, and the grandfathered data and state discovery waits for #709",
+   "message": "use request fields for switches and tracing for diagnostics. Only working-directory resolution and the listed data and state discovery calls are allowed (ADR-0016, #709)",
    "roots": [
     "libs/imaging/casa-imaging-model/src",
     "libs/imaging/casa-imaging-operator/src",
@@ -303,16 +303,28 @@
     "libs/casacore/casa-numerics/src",
     "libs/casacore/casa-core/src",
     "libs/casacore/casa-aipsio/src",
-    "libs/casacore/casa-measures/src"
+    "libs/casacore/casa-measures/src",
+    "surfaces/casa-tasks/src/runtime"
    ],
    "exclude_roots": [],
    "extensions": [
     ".rs"
    ],
    "regex": "\\benv::var(?:_os)?\\s*\\(|\\bstd::env\\b(?!::current_dir\\b)",
-   "grandfathered": [
-    "libs/casacore/casa-measures/src/lib.rs"
-   ]
+   "grandfathered": [],
+   "allowed_expressions": {
+    "libs/casacore/casa-measures/src/lib.rs": [
+     "std::env::var_os(DEFAULT_MEASURES_ENV)",
+     "std::env::var(DEFAULT_MEASURES_ENV)",
+     "std::env::var(\"CASA_RS_VLA_GAINCURVES\")",
+     "std::env::var_os(\"CASARS_EP_VLA_SURFACE\")",
+     "std::env::var_os(\"HOME\")",
+     "std::env::var_os(\"USERPROFILE\")"
+    ],
+    "surfaces/casa-tasks/src/runtime/storage.rs": [
+     "std::env::var_os(\"CASA_RS_STATE_DIR\")"
+    ]
+   }
   },
   {
    "id": "no-eprintln-in-imaging-crates",
