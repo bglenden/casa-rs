@@ -278,10 +278,6 @@ impl CompositeStorage {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "predates the function-length limit; #705"
-    )]
     pub(crate) fn save_with_bindings_and_column_overrides_borrowed(
         &self,
         control: StagedTableDat<'_>,
@@ -301,8 +297,6 @@ impl CompositeStorage {
         bindings: &std::collections::HashMap<String, crate::table::ColumnBinding>,
         column_overrides: &ColumnOverrides,
     ) -> Result<(), StorageError> {
-        use crate::table::DataManagerKind;
-
         let table_path = control.table_path();
 
         let mut profiler = StorageProfiler::start(format!(
@@ -347,126 +341,22 @@ impl CompositeStorage {
             );
         }
 
-        // Group columns by DM kind. Columns in `bindings` get their own DM;
-        // everything else goes into the default DM.
-        let mut groups: Vec<DmGroup> = Vec::new();
-
-        // Default DM group (seq_nr 0).
-        let default_type_name = match default_dm {
-            DataManagerKind::StManAipsIO => "StManAipsIO",
-            DataManagerKind::StandardStMan => "StandardStMan",
-            DataManagerKind::IncrementalStMan => "IncrementalStMan",
-            DataManagerKind::TiledColumnStMan => "TiledColumnStMan",
-            DataManagerKind::TiledShapeStMan => "TiledShapeStMan",
-            DataManagerKind::TiledCellStMan => "TiledCellStMan",
-            DataManagerKind::TiledDataStMan => "TiledDataStMan",
-        };
-        groups.push(DmGroup {
-            dm_kind: default_dm,
-            dm_type_name: default_type_name.to_string(),
-            dm_group_name: default_dm_group_name
-                .unwrap_or(default_type_name)
-                .to_string(),
-            seq_nr: 0,
-            col_names: Vec::new(),
-            tile_shape: default_tile_shape.map(|s| s.to_vec()),
-        });
-
-        // Collect virtual column names for filtering.
-        let virtual_col_names: HashSet<&str> = virtual_columns.iter().map(|s| s.as_str()).collect();
-
-        // Build additional DM groups from bindings, then assign columns.
-        let mut binding_seq_map: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-        let mut next_seq = 1u32;
-
-        for col in schema.columns() {
-            let col_name = col.name();
-            if virtual_col_names.contains(col_name) {
-                continue; // Virtual columns don't get stored DM entries.
-            }
-            if let Some(binding) = bindings.get(col_name) {
-                let group_key = if matches!(
-                    binding.data_manager,
-                    DataManagerKind::TiledColumnStMan
-                        | DataManagerKind::TiledShapeStMan
-                        | DataManagerKind::TiledCellStMan
-                        | DataManagerKind::TiledDataStMan
-                ) {
-                    format!("{:?}:{col_name}", binding.data_manager)
-                } else {
-                    format!("{:?}", binding.data_manager)
-                };
-                let group_idx = if let Some(&idx) = binding_seq_map.get(&group_key) {
-                    idx
-                } else {
-                    let dm_type = match binding.data_manager {
-                        DataManagerKind::StManAipsIO => "StManAipsIO",
-                        DataManagerKind::StandardStMan => "StandardStMan",
-                        DataManagerKind::IncrementalStMan => "IncrementalStMan",
-                        DataManagerKind::TiledColumnStMan => "TiledColumnStMan",
-                        DataManagerKind::TiledShapeStMan => "TiledShapeStMan",
-                        DataManagerKind::TiledCellStMan => "TiledCellStMan",
-                        DataManagerKind::TiledDataStMan => "TiledDataStMan",
-                    };
-                    let idx = groups.len();
-                    groups.push(DmGroup {
-                        dm_kind: binding.data_manager,
-                        dm_type_name: dm_type.to_string(),
-                        dm_group_name: dm_type.to_string(),
-                        seq_nr: next_seq,
-                        col_names: Vec::new(),
-                        tile_shape: binding.tile_shape.clone(),
-                    });
-                    next_seq += 1;
-                    binding_seq_map.insert(group_key, idx);
-                    idx
-                };
-                groups[group_idx].col_names.push(col_name.to_string());
-            } else {
-                groups[0].col_names.push(col_name.to_string());
-            }
-        }
-        if !groups[0].col_names.is_empty() && default_dm == DataManagerKind::StandardStMan {
-            let first_name = groups[0].dm_group_name.clone();
-            for group in groups.iter_mut().skip(1).filter(|group| {
-                group.dm_kind == DataManagerKind::StandardStMan && group.dm_group_name == first_name
-            }) {
-                if control
-                    .existing_ssm_name(group.seq_nr, &first_name)
-                    .is_none()
-                {
-                    group.dm_group_name = format!("{first_name}_1");
-                }
-            }
-        }
+        let mut groups = group_columns(
+            &control,
+            schema,
+            virtual_columns,
+            default_dm,
+            default_dm_group_name,
+            default_tile_shape,
+            bindings,
+        );
+        let next_seq = groups.len() as u32;
         if let Some(profiler) = profiler.as_mut() {
             profiler.mark_with_detail(
                 "group_columns",
                 Some(format!("groups={} next_seq={next_seq}", groups.len())),
             );
         }
-
-        // Build a combined table.dat with all DM entries.
-        // For now, use from_snapshot for the first DM and add extra DM entries manually.
-        // This is a simplified approach: we write each group's data separately.
-
-        // First, build a complete table_dat with all DMs.
-        let mut dm_entries = Vec::new();
-        let mut col_dm_map: std::collections::HashMap<String, u32> =
-            std::collections::HashMap::new();
-
-        for group in &groups {
-            dm_entries.push(table_control::DataManagerEntry {
-                type_name: group.dm_type_name.clone(),
-                seq_nr: group.seq_nr,
-                data: Vec::new(), // Will be filled in for SSM/ISM.
-            });
-            for col_name in &group.col_names {
-                col_dm_map.insert(col_name.clone(), group.seq_nr);
-            }
-        }
-
         // Build initial table_dat (using from_snapshot but overriding DM entries).
         let mut table_dat = if has_virtual {
             TableDatContents::from_snapshot_with_virtual(
@@ -496,389 +386,26 @@ impl CompositeStorage {
             profiler.mark("build_table_dat");
         }
 
-        // Override DM entries with our multi-DM setup.
-        // Preserve any virtual DM entries that from_snapshot_with_virtual added.
-        let virtual_dm_entries: Vec<_> = table_dat
-            .column_set
-            .data_managers
-            .iter()
-            .filter(|e| e.seq_nr > 0 && is_virtual_engine(&e.type_name))
-            .cloned()
-            .collect();
-
-        // Update each PlainColumnEntry's dm_seq_nr.
-        for pc in &mut table_dat.column_set.columns {
-            if let Some(&seq) = col_dm_map.get(&pc.original_name) {
-                pc.dm_seq_nr = seq;
-            }
-        }
-
-        // Override DM entries, filtering out empty groups that have no
-        // columns and no data file to avoid "missing table.f<N>" errors.
-        apply_tiled_group_hypercolumns(
+        bind_physical_groups(
             &mut table_dat,
             &mut groups,
             default_dm_group_name,
             private_keywords,
+            &mut profiler,
         );
-        let non_empty_groups: Vec<&DmGroup> =
-            groups.iter().filter(|g| !g.col_names.is_empty()).collect();
-        table_dat.column_set.data_managers = non_empty_groups
-            .iter()
-            .map(|g| table_control::DataManagerEntry {
-                type_name: g.dm_type_name.clone(),
-                seq_nr: g.seq_nr,
-                data: Vec::new(),
-            })
-            .collect();
-        let group_by_seq: HashMap<u32, &DmGroup> = non_empty_groups
-            .iter()
-            .map(|group| (group.seq_nr, *group))
-            .collect();
-        for desc in &mut table_dat.table_desc.columns {
-            if let Some(seq) = col_dm_map.get(&desc.col_name)
-                && let Some(group) = group_by_seq.get(seq)
-            {
-                desc.data_manager_type = group.dm_type_name.clone();
-                desc.data_manager_group = group.dm_group_name.clone();
-            }
-        }
-        table_dat
-            .column_set
-            .data_managers
-            .extend(virtual_dm_entries);
-        table_dat.column_set.seq_count = table_dat
-            .column_set
-            .data_managers
-            .iter()
-            .map(|e| e.seq_nr + 1)
-            .max()
-            .unwrap_or(1);
-        if let Some(profiler) = profiler.as_mut() {
-            profiler.mark_with_detail(
-                "finalize_table_dat",
-                Some(format!(
-                    "non_empty_groups={} seq_count={}",
-                    non_empty_groups.len(),
-                    table_dat.column_set.seq_count
-                )),
-            );
-        }
-
+        let source = GroupSource {
+            rows: filtered_rows,
+            row_count: effective_row_count,
+            positions: row_field_positions,
+            overrides: column_overrides,
+        };
         // Write data files per group.
         for group in &groups {
             if group.col_names.is_empty() {
                 continue;
             }
-            let data_path = table_path.join(format!("{}{}", TABLE_DATA_FILE_PREFIX, group.seq_nr));
 
-            let group_col_set: HashSet<&str> = group.col_names.iter().map(|s| s.as_str()).collect();
-            let group_col_descs: Vec<_> = table_dat
-                .table_desc
-                .columns
-                .iter()
-                .filter(|c| group_col_set.contains(c.col_name.as_str()))
-                .cloned()
-                .collect();
-            let group_col_indices = row_field_positions.as_ref().and_then(|positions| {
-                let indices: Vec<usize> = group_col_descs
-                    .iter()
-                    .filter_map(|desc| positions.get(&desc.col_name).copied())
-                    .collect();
-                (indices.len() == group_col_descs.len()).then_some(indices)
-            });
-            // A group holding a generated array column is written from its
-            // sources, or refused before any of its rows are projected.
-            let generated_array_sources = generated_array_group_sources(
-                group.dm_kind,
-                &group_col_descs,
-                column_overrides,
-                effective_row_count,
-            )?;
-            let deferred_group = group_col_descs.iter().all(|desc| {
-                matches!(
-                    column_overrides.get(&desc.col_name),
-                    Some(ColumnOverride::Deferred)
-                )
-            });
-            let use_borrowed_tiled_values = matches!(
-                group.dm_kind,
-                DataManagerKind::TiledColumnStMan
-                    | DataManagerKind::TiledShapeStMan
-                    | DataManagerKind::TiledCellStMan
-                    | DataManagerKind::TiledDataStMan
-            ) && group_col_descs.len() == 1;
-            let override_columns: Vec<_> = group_col_descs
-                .iter()
-                .filter_map(|desc| {
-                    column_overrides
-                        .contains_key(&desc.col_name)
-                        .then_some(desc.col_name.as_str())
-                })
-                .collect();
-            let use_direct_indexed_rows = matches!(
-                group.dm_kind,
-                DataManagerKind::StandardStMan | DataManagerKind::IncrementalStMan
-            ) && filtered_rows.len() == effective_row_count
-                && group_col_indices.is_some()
-                && override_columns.is_empty();
-            let group_col_index = group_col_indices
-                .as_ref()
-                .and_then(|indices| (indices.len() == 1).then_some(indices[0]));
-            let group_values = if use_borrowed_tiled_values {
-                match column_overrides.get(&group_col_descs[0].col_name) {
-                    Some(ColumnOverride::Values(override_values)) => {
-                        Some(override_values.iter().map(|value| value.as_ref()).collect())
-                    }
-                    Some(ColumnOverride::GeneratedScalar(_)) => {
-                        return Err(StorageError::FormatMismatch(format!(
-                            "tiled column override {} cannot be generated scalar",
-                            group_col_descs[0].col_name
-                        )));
-                    }
-                    Some(ColumnOverride::GeneratedArray(_)) => {
-                        return Err(StorageError::FormatMismatch(format!(
-                            "tiled column override {} cannot be generated array",
-                            group_col_descs[0].col_name
-                        )));
-                    }
-                    Some(ColumnOverride::StreamedScalar(_)) => {
-                        return Err(StorageError::FormatMismatch(format!(
-                            "tiled column override {} cannot be streamed scalar",
-                            group_col_descs[0].col_name
-                        )));
-                    }
-                    Some(ColumnOverride::Deferred) => None,
-                    None => {
-                        if filtered_rows.len() != effective_row_count {
-                            return Err(StorageError::FormatMismatch(format!(
-                                "column {} has no row values or override for {effective_row_count} generated rows",
-                                group_col_descs[0].col_name
-                            )));
-                        }
-                        Some(project_column_values_for_group(
-                            filtered_rows,
-                            &group_col_descs[0].col_name,
-                            group_col_index,
-                        ))
-                    }
-                }
-            } else {
-                None
-            };
-            let override_sources = match generated_array_sources {
-                Some(sources) => Some(sources),
-                None if matches!(
-                    group.dm_kind,
-                    DataManagerKind::StandardStMan | DataManagerKind::IncrementalStMan
-                ) =>
-                {
-                    override_columns_for_group(
-                        group.dm_kind,
-                        &group_col_descs,
-                        column_overrides,
-                        effective_row_count,
-                        filtered_rows,
-                    )?
-                }
-                None => None,
-            };
-            if deferred_group {
-                if let Some(profiler) = profiler.as_mut() {
-                    profiler.mark_with_detail(
-                        "group_projection",
-                        Some(format!(
-                            "seq={} dm={} cols={} rows={} indexed_projection={} mode=deferred",
-                            group.seq_nr,
-                            group.dm_type_name,
-                            group_col_descs.len(),
-                            effective_row_count,
-                            group_col_indices.is_some()
-                        )),
-                    );
-                    profiler.mark_with_detail(
-                        "group_save",
-                        Some(format!(
-                            "seq={} dm={} cols={} rows={} deferred=true",
-                            group.seq_nr,
-                            group.dm_type_name,
-                            group_col_descs.len(),
-                            effective_row_count
-                        )),
-                    );
-                }
-                continue;
-            }
-            let group_rows =
-                if group_values.is_none() && !use_direct_indexed_rows && override_sources.is_none()
-                {
-                    Some(project_rows_for_group(
-                        filtered_rows,
-                        effective_row_count,
-                        &group_col_descs,
-                        group_col_indices.as_deref(),
-                        column_overrides,
-                    ))
-                } else {
-                    None
-                };
-            if let Some(profiler) = profiler.as_mut() {
-                profiler.mark_with_detail(
-                    "group_projection",
-                    Some(format!(
-                        "seq={} dm={} cols={} rows={} indexed_projection={} mode={}",
-                        group.seq_nr,
-                        group.dm_type_name,
-                        group_col_descs.len(),
-                        effective_row_count,
-                        group_col_indices.is_some(),
-                        if group_values.is_some() {
-                            "borrowed_values"
-                        } else if use_direct_indexed_rows {
-                            "direct_rows"
-                        } else if override_sources.is_some() {
-                            "override_sources"
-                        } else {
-                            "projected_rows"
-                        }
-                    )),
-                );
-            }
-
-            match group.dm_kind {
-                DataManagerKind::StManAipsIO => {
-                    write_stman_file(
-                        &data_path,
-                        group.seq_nr,
-                        &group_col_descs,
-                        group_rows.as_ref().expect("row projection for StManAipsIO"),
-                        ByteOrder::BigEndian,
-                    )?;
-                }
-                DataManagerKind::StandardStMan => {
-                    let existing_name =
-                        control.existing_ssm_name(group.seq_nr, &group.dm_group_name);
-                    let name = existing_name.as_deref().unwrap_or(&group.dm_group_name);
-                    let dm_data = if let Some(override_sources) = override_sources.as_ref() {
-                        write_ssm_file_column_sources(
-                            &data_path,
-                            &group_col_descs,
-                            override_sources,
-                            big_endian,
-                            name,
-                        )?
-                    } else if let Some(group_col_indices) = group_col_indices.as_ref() {
-                        write_ssm_file_indexed(
-                            &data_path,
-                            &group_col_descs,
-                            filtered_rows,
-                            group_col_indices,
-                            big_endian,
-                            name,
-                        )?
-                    } else {
-                        write_ssm_file_with_options(
-                            &data_path,
-                            &group_col_descs,
-                            group_rows
-                                .as_ref()
-                                .expect("row projection for StandardStMan"),
-                            big_endian,
-                            false,
-                            name,
-                        )?
-                    };
-                    // Update the DM blob in the table_dat.
-                    if let Some(entry) = table_dat
-                        .column_set
-                        .data_managers
-                        .iter_mut()
-                        .find(|e| e.seq_nr == group.seq_nr)
-                    {
-                        entry.data = dm_data;
-                    }
-                }
-                DataManagerKind::IncrementalStMan => {
-                    let dm_data = if let Some(override_sources) = override_sources.as_ref() {
-                        write_ism_file_column_sources(
-                            &data_path,
-                            &group_col_descs,
-                            override_sources,
-                            big_endian,
-                        )?
-                    } else if let Some(group_col_indices) = group_col_indices.as_ref() {
-                        write_ism_file_indexed(
-                            &data_path,
-                            &group_col_descs,
-                            filtered_rows,
-                            group_col_indices,
-                            big_endian,
-                        )?
-                    } else {
-                        write_ism_file(
-                            &data_path,
-                            &group_col_descs,
-                            group_rows
-                                .as_ref()
-                                .expect("row projection for IncrementalStMan"),
-                            big_endian,
-                        )?
-                    };
-                    if let Some(entry) = table_dat
-                        .column_set
-                        .data_managers
-                        .iter_mut()
-                        .find(|e| e.seq_nr == group.seq_nr)
-                    {
-                        entry.data = dm_data;
-                    }
-                }
-                DataManagerKind::TiledColumnStMan
-                | DataManagerKind::TiledShapeStMan
-                | DataManagerKind::TiledCellStMan
-                | DataManagerKind::TiledDataStMan => {
-                    if let Some(group_values) = group_values.as_ref() {
-                        tiled_stman::save_tiled_single_column_values(
-                            table_path,
-                            group.seq_nr,
-                            &group_col_descs[0],
-                            group_values,
-                            tiled_stman::SingleColumnTiledSaveOptions {
-                                dm_type_name: &group.dm_type_name,
-                                big_endian,
-                                default_tile_shape: group.tile_shape.as_deref(),
-                                dm_name: &group.dm_group_name,
-                            },
-                        )?;
-                    } else {
-                        tiled_stman::save_tiled_columns(
-                            table_path,
-                            group.seq_nr,
-                            &group.dm_type_name,
-                            &group_col_descs,
-                            group_rows
-                                .as_ref()
-                                .expect("row projection for tiled storage"),
-                            big_endian,
-                            group.tile_shape.as_deref(),
-                            &group.dm_group_name,
-                            &table_dat.table_desc.private_keywords,
-                        )?;
-                    }
-                }
-            }
-            if let Some(profiler) = profiler.as_mut() {
-                profiler.mark_with_detail(
-                    "group_save",
-                    Some(format!(
-                        "seq={} dm={} cols={} rows={}",
-                        group.seq_nr,
-                        group.dm_type_name,
-                        group_col_descs.len(),
-                        effective_row_count
-                    )),
-                );
-            }
+            source.write(group, &control, &mut table_dat, big_endian, &mut profiler)?;
         }
 
         control.publish(&table_dat)?;
@@ -929,6 +456,543 @@ struct DmGroup {
     seq_nr: u32,
     col_names: Vec<String>,
     tile_shape: Option<Vec<usize>>,
+}
+
+fn manager_name(kind: crate::table::DataManagerKind) -> &'static str {
+    use crate::table::DataManagerKind;
+    match kind {
+        DataManagerKind::StManAipsIO => "StManAipsIO",
+        DataManagerKind::StandardStMan => "StandardStMan",
+        DataManagerKind::IncrementalStMan => "IncrementalStMan",
+        DataManagerKind::TiledColumnStMan => "TiledColumnStMan",
+        DataManagerKind::TiledShapeStMan => "TiledShapeStMan",
+        DataManagerKind::TiledCellStMan => "TiledCellStMan",
+        DataManagerKind::TiledDataStMan => "TiledDataStMan",
+    }
+}
+
+fn group_columns(
+    control: &StagedTableDat<'_>,
+    schema: &TableSchema,
+    virtual_columns: &HashSet<String>,
+    default_dm: crate::table::DataManagerKind,
+    default_dm_group_name: Option<&str>,
+    default_tile_shape: Option<&[usize]>,
+    bindings: &HashMap<String, crate::table::ColumnBinding>,
+) -> Vec<DmGroup> {
+    use crate::table::DataManagerKind;
+    // Group columns by DM kind. Columns in `bindings` get their own DM;
+    // everything else goes into the default DM.
+    let mut groups: Vec<DmGroup> = Vec::new();
+
+    // Default DM group (seq_nr 0).
+
+    let default_type_name = manager_name(default_dm);
+    groups.push(DmGroup {
+        dm_kind: default_dm,
+        dm_type_name: default_type_name.to_string(),
+        dm_group_name: default_dm_group_name
+            .unwrap_or(default_type_name)
+            .to_string(),
+        seq_nr: 0,
+        col_names: Vec::new(),
+        tile_shape: default_tile_shape.map(|s| s.to_vec()),
+    });
+
+    // Build additional DM groups from bindings, then assign columns.
+    let mut binding_seq_map: HashMap<&str, usize> = std::collections::HashMap::new();
+
+    for col in schema.columns() {
+        let col_name = col.name();
+        if virtual_columns.contains(col_name) {
+            continue; // Virtual columns don't get stored DM entries.
+        }
+
+        if let Some(binding) = bindings.get(col_name) {
+            let dm_type = manager_name(binding.data_manager);
+            let group_idx = if is_tiled_dm(binding.data_manager) {
+                None
+            } else {
+                binding_seq_map.get(dm_type).copied()
+            };
+            let group_idx = group_idx.unwrap_or_else(|| {
+                let idx = groups.len();
+                groups.push(DmGroup {
+                    dm_kind: binding.data_manager,
+                    dm_type_name: dm_type.to_string(),
+                    dm_group_name: dm_type.to_string(),
+                    seq_nr: idx as u32,
+                    col_names: Vec::new(),
+                    tile_shape: binding.tile_shape.clone(),
+                });
+
+                if !is_tiled_dm(binding.data_manager) {
+                    binding_seq_map.insert(dm_type, idx);
+                }
+                idx
+            });
+            groups[group_idx].col_names.push(col_name.to_string());
+        } else {
+            groups[0].col_names.push(col_name.to_string());
+        }
+    }
+    if !groups[0].col_names.is_empty() && default_dm == DataManagerKind::StandardStMan {
+        let first_name = groups[0].dm_group_name.clone();
+        for group in groups.iter_mut().skip(1).filter(|group| {
+            group.dm_kind == DataManagerKind::StandardStMan && group.dm_group_name == first_name
+        }) {
+            if control
+                .existing_ssm_name(group.seq_nr, &first_name)
+                .is_none()
+            {
+                group.dm_group_name = format!("{first_name}_1");
+            }
+        }
+    }
+
+    groups
+}
+
+fn bind_physical_groups(
+    table_dat: &mut TableDatContents,
+    groups: &mut [DmGroup],
+    default_dm_group_name: Option<&str>,
+    private_keywords: &RecordValue,
+    profiler: &mut Option<StorageProfiler>,
+) {
+    let col_dm_map: HashMap<_, _> = groups
+        .iter()
+        .flat_map(|group| {
+            group
+                .col_names
+                .iter()
+                .map(move |name| (name.clone(), group.seq_nr))
+        })
+        .collect();
+    // Override DM entries with our multi-DM setup.
+    // Preserve any virtual DM entries that from_snapshot_with_virtual added.
+    let virtual_dm_entries: Vec<_> = table_dat
+        .column_set
+        .data_managers
+        .iter()
+        .filter(|e| e.seq_nr > 0 && is_virtual_engine(&e.type_name))
+        .cloned()
+        .collect();
+
+    // Update each PlainColumnEntry's dm_seq_nr.
+    for pc in &mut table_dat.column_set.columns {
+        if let Some(&seq) = col_dm_map.get(&pc.original_name) {
+            pc.dm_seq_nr = seq;
+        }
+    }
+
+    // Override DM entries, filtering out empty groups that have no
+    // columns and no data file to avoid "missing table.f<N>" errors.
+    apply_tiled_group_hypercolumns(table_dat, groups, default_dm_group_name, private_keywords);
+    let non_empty_groups: Vec<&DmGroup> =
+        groups.iter().filter(|g| !g.col_names.is_empty()).collect();
+    table_dat.column_set.data_managers = non_empty_groups
+        .iter()
+        .map(|g| table_control::DataManagerEntry {
+            type_name: g.dm_type_name.clone(),
+            seq_nr: g.seq_nr,
+            data: Vec::new(),
+        })
+        .collect();
+    let group_by_seq: HashMap<u32, &DmGroup> = non_empty_groups
+        .iter()
+        .map(|group| (group.seq_nr, *group))
+        .collect();
+    for desc in &mut table_dat.table_desc.columns {
+        if let Some(seq) = col_dm_map.get(&desc.col_name)
+            && let Some(group) = group_by_seq.get(seq)
+        {
+            desc.data_manager_type = group.dm_type_name.clone();
+            desc.data_manager_group = group.dm_group_name.clone();
+        }
+    }
+    table_dat
+        .column_set
+        .data_managers
+        .extend(virtual_dm_entries);
+    table_dat.column_set.seq_count = table_dat
+        .column_set
+        .data_managers
+        .iter()
+        .map(|e| e.seq_nr + 1)
+        .max()
+        .unwrap_or(1);
+    if let Some(profiler) = profiler.as_mut() {
+        profiler.mark_with_detail(
+            "finalize_table_dat",
+            Some(format!(
+                "non_empty_groups={} seq_count={}",
+                non_empty_groups.len(),
+                table_dat.column_set.seq_count
+            )),
+        );
+    }
+}
+
+struct GroupSource<'a> {
+    rows: &'a [RecordValue],
+    row_count: usize,
+    positions: Option<HashMap<String, usize>>,
+    overrides: &'a ColumnOverrides,
+}
+
+struct GroupProjection<'a> {
+    columns: Vec<table_control::ColumnDescContents>,
+    direct_indices: Option<Vec<usize>>,
+    group_rows: Option<Vec<RecordValue>>,
+    group_values: Option<Vec<Option<&'a Value>>>,
+    override_sources: Option<ColumnSources<'a>>,
+}
+
+impl GroupSource<'_> {
+    fn project(
+        &self,
+        group: &DmGroup,
+        table_dat: &TableDatContents,
+        profiler: &mut Option<StorageProfiler>,
+    ) -> Result<Option<GroupProjection<'_>>, StorageError> {
+        use crate::table::DataManagerKind;
+        let filtered_rows = self.rows;
+        let effective_row_count = self.row_count;
+        let column_overrides = self.overrides;
+        let row_field_positions = &self.positions;
+        let group_col_set: HashSet<&str> = group.col_names.iter().map(|s| s.as_str()).collect();
+        let group_col_descs: Vec<_> = table_dat
+            .table_desc
+            .columns
+            .iter()
+            .filter(|c| group_col_set.contains(c.col_name.as_str()))
+            .cloned()
+            .collect();
+        let group_col_indices = row_field_positions.as_ref().and_then(|positions| {
+            let indices: Vec<usize> = group_col_descs
+                .iter()
+                .filter_map(|desc| positions.get(&desc.col_name).copied())
+                .collect();
+            (indices.len() == group_col_descs.len()).then_some(indices)
+        });
+        // A group holding a generated array column is written from its
+        // sources, or refused before any of its rows are projected.
+        let generated_array_sources = generated_array_group_sources(
+            group.dm_kind,
+            &group_col_descs,
+            column_overrides,
+            effective_row_count,
+        )?;
+        let deferred_group = group_col_descs.iter().all(|desc| {
+            matches!(
+                column_overrides.get(&desc.col_name),
+                Some(ColumnOverride::Deferred)
+            )
+        });
+
+        let use_borrowed_tiled_values = is_tiled_dm(group.dm_kind) && group_col_descs.len() == 1;
+        let has_overrides = group_col_descs
+            .iter()
+            .any(|desc| column_overrides.contains_key(&desc.col_name));
+        let use_direct_indexed_rows = matches!(
+            group.dm_kind,
+            DataManagerKind::StandardStMan | DataManagerKind::IncrementalStMan
+        ) && filtered_rows.len() == effective_row_count
+            && group_col_indices.is_some()
+            && !has_overrides;
+        let group_col_index = group_col_indices
+            .as_ref()
+            .and_then(|indices| (indices.len() == 1).then_some(indices[0]));
+        let group_values = if use_borrowed_tiled_values {
+            match column_overrides.get(&group_col_descs[0].col_name) {
+                Some(ColumnOverride::Values(override_values)) => {
+                    Some(override_values.iter().map(|value| value.as_ref()).collect())
+                }
+                Some(ColumnOverride::GeneratedScalar(_)) => {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "tiled column override {} cannot be generated scalar",
+                        group_col_descs[0].col_name
+                    )));
+                }
+                Some(ColumnOverride::GeneratedArray(_)) => {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "tiled column override {} cannot be generated array",
+                        group_col_descs[0].col_name
+                    )));
+                }
+                Some(ColumnOverride::StreamedScalar(_)) => {
+                    return Err(StorageError::FormatMismatch(format!(
+                        "tiled column override {} cannot be streamed scalar",
+                        group_col_descs[0].col_name
+                    )));
+                }
+                Some(ColumnOverride::Deferred) => None,
+                None => {
+                    if filtered_rows.len() != effective_row_count {
+                        return Err(StorageError::FormatMismatch(format!(
+                            "column {} has no row values or override for {effective_row_count} generated rows",
+                            group_col_descs[0].col_name
+                        )));
+                    }
+                    Some(project_column_values_for_group(
+                        filtered_rows,
+                        &group_col_descs[0].col_name,
+                        group_col_index,
+                    ))
+                }
+            }
+        } else {
+            None
+        };
+        let override_sources = match generated_array_sources {
+            Some(sources) => Some(sources),
+            None if matches!(
+                group.dm_kind,
+                DataManagerKind::StandardStMan | DataManagerKind::IncrementalStMan
+            ) =>
+            {
+                override_columns_for_group(
+                    group.dm_kind,
+                    &group_col_descs,
+                    column_overrides,
+                    effective_row_count,
+                    filtered_rows,
+                )?
+            }
+            None => None,
+        };
+        if deferred_group {
+            if let Some(profiler) = profiler.as_mut() {
+                profiler.mark_with_detail(
+                    "group_projection",
+                    Some(format!(
+                        "seq={} dm={} cols={} rows={} indexed_projection={} mode=deferred",
+                        group.seq_nr,
+                        group.dm_type_name,
+                        group_col_descs.len(),
+                        effective_row_count,
+                        group_col_indices.is_some()
+                    )),
+                );
+                profiler.mark_with_detail(
+                    "group_save",
+                    Some(format!(
+                        "seq={} dm={} cols={} rows={} deferred=true",
+                        group.seq_nr,
+                        group.dm_type_name,
+                        group_col_descs.len(),
+                        effective_row_count
+                    )),
+                );
+            }
+            return Ok(None);
+        }
+        let group_rows =
+            if group_values.is_none() && !use_direct_indexed_rows && override_sources.is_none() {
+                Some(project_rows_for_group(
+                    filtered_rows,
+                    effective_row_count,
+                    &group_col_descs,
+                    group_col_indices.as_deref(),
+                    column_overrides,
+                )?)
+            } else {
+                None
+            };
+        if let Some(profiler) = profiler.as_mut() {
+            profiler.mark_with_detail(
+                "group_projection",
+                Some(format!(
+                    "seq={} dm={} cols={} rows={} indexed_projection={} mode={}",
+                    group.seq_nr,
+                    group.dm_type_name,
+                    group_col_descs.len(),
+                    effective_row_count,
+                    group_col_indices.is_some(),
+                    if group_values.is_some() {
+                        "borrowed_values"
+                    } else if use_direct_indexed_rows {
+                        "direct_rows"
+                    } else if override_sources.is_some() {
+                        "override_sources"
+                    } else {
+                        "projected_rows"
+                    }
+                )),
+            );
+        }
+
+        Ok(Some(GroupProjection {
+            columns: group_col_descs,
+            direct_indices: group_col_indices.filter(|_| use_direct_indexed_rows),
+            group_rows,
+            group_values,
+            override_sources,
+        }))
+    }
+
+    fn write(
+        &self,
+        group: &DmGroup,
+        control: &StagedTableDat<'_>,
+        table_dat: &mut TableDatContents,
+        big_endian: bool,
+        profiler: &mut Option<StorageProfiler>,
+    ) -> Result<(), StorageError> {
+        use crate::table::DataManagerKind;
+        let Some(GroupProjection {
+            columns: group_col_descs,
+            direct_indices,
+            group_rows,
+            group_values,
+            override_sources,
+        }) = self.project(group, table_dat, profiler)?
+        else {
+            return Ok(());
+        };
+        let direct_indices = direct_indices.as_ref();
+        let filtered_rows = self.rows;
+        let effective_row_count = self.row_count;
+        let table_path = control.table_path();
+        let data_path = table_path.join(format!("{}{}", TABLE_DATA_FILE_PREFIX, group.seq_nr));
+
+        match group.dm_kind {
+            DataManagerKind::StManAipsIO => {
+                write_stman_file(
+                    &data_path,
+                    group.seq_nr,
+                    &group_col_descs,
+                    group_rows.as_ref().expect("row projection for StManAipsIO"),
+                    ByteOrder::BigEndian,
+                )?;
+            }
+            DataManagerKind::StandardStMan => {
+                let existing_name = control.existing_ssm_name(group.seq_nr, &group.dm_group_name);
+                let name = existing_name.as_deref().unwrap_or(&group.dm_group_name);
+                let dm_data = if let Some(override_sources) = override_sources.as_ref() {
+                    write_ssm_file_column_sources(
+                        &data_path,
+                        &group_col_descs,
+                        override_sources,
+                        big_endian,
+                        name,
+                    )?
+                } else if let Some(group_col_indices) = direct_indices {
+                    write_ssm_file_indexed(
+                        &data_path,
+                        &group_col_descs,
+                        filtered_rows,
+                        group_col_indices,
+                        big_endian,
+                        name,
+                    )?
+                } else {
+                    write_ssm_file_with_options(
+                        &data_path,
+                        &group_col_descs,
+                        group_rows
+                            .as_ref()
+                            .expect("row projection for StandardStMan"),
+                        big_endian,
+                        false,
+                        name,
+                    )?
+                };
+                // Update the DM blob in the table_dat.
+                if let Some(entry) = table_dat
+                    .column_set
+                    .data_managers
+                    .iter_mut()
+                    .find(|e| e.seq_nr == group.seq_nr)
+                {
+                    entry.data = dm_data;
+                }
+            }
+            DataManagerKind::IncrementalStMan => {
+                let dm_data = if let Some(override_sources) = override_sources.as_ref() {
+                    write_ism_file_column_sources(
+                        &data_path,
+                        &group_col_descs,
+                        override_sources,
+                        big_endian,
+                    )?
+                } else if let Some(group_col_indices) = direct_indices {
+                    write_ism_file_indexed(
+                        &data_path,
+                        &group_col_descs,
+                        filtered_rows,
+                        group_col_indices,
+                        big_endian,
+                    )?
+                } else {
+                    write_ism_file(
+                        &data_path,
+                        &group_col_descs,
+                        group_rows
+                            .as_ref()
+                            .expect("row projection for IncrementalStMan"),
+                        big_endian,
+                    )?
+                };
+                if let Some(entry) = table_dat
+                    .column_set
+                    .data_managers
+                    .iter_mut()
+                    .find(|e| e.seq_nr == group.seq_nr)
+                {
+                    entry.data = dm_data;
+                }
+            }
+            DataManagerKind::TiledColumnStMan
+            | DataManagerKind::TiledShapeStMan
+            | DataManagerKind::TiledCellStMan
+            | DataManagerKind::TiledDataStMan => {
+                if let Some(group_values) = group_values.as_ref() {
+                    tiled_stman::save_tiled_single_column_values(
+                        table_path,
+                        group.seq_nr,
+                        &group_col_descs[0],
+                        group_values,
+                        tiled_stman::SingleColumnTiledSaveOptions {
+                            dm_type_name: &group.dm_type_name,
+                            big_endian,
+                            default_tile_shape: group.tile_shape.as_deref(),
+                            dm_name: &group.dm_group_name,
+                        },
+                    )?;
+                } else {
+                    tiled_stman::save_tiled_columns(
+                        table_path,
+                        group.seq_nr,
+                        &group.dm_type_name,
+                        &group_col_descs,
+                        group_rows
+                            .as_ref()
+                            .expect("row projection for tiled storage"),
+                        big_endian,
+                        group.tile_shape.as_deref(),
+                        &group.dm_group_name,
+                        &table_dat.table_desc.private_keywords,
+                    )?;
+                }
+            }
+        }
+        if let Some(profiler) = profiler.as_mut() {
+            profiler.mark_with_detail(
+                "group_save",
+                Some(format!(
+                    "seq={} dm={} cols={} rows={}",
+                    group.seq_nr,
+                    group.dm_type_name,
+                    group_col_descs.len(),
+                    effective_row_count
+                )),
+            );
+        }
+
+        Ok(())
+    }
 }
 
 fn is_tiled_dm(kind: crate::table::DataManagerKind) -> bool {
