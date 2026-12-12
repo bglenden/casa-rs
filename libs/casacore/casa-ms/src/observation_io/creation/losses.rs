@@ -21,7 +21,7 @@
 //! catalogue does carry (an antenna's offset, a field's delay direction, a
 //! spectral window's resolution) are not inventoried, but an ephemeris
 //! table's are (`ephemeris_tables`), since the catalogue carries only the
-//! body's directions, distances and velocities. Fields whose direction is a
+//! body's directions, distances, velocities and optional disk centres. Fields whose direction is a
 //! polynomial in time are refused: the catalogue would hold a constant term
 //! as the phase centre.
 
@@ -371,7 +371,7 @@ fn refuse_polynomial_fields(
 
 /// What the ephemeris tables of the fields `destination` writes hold that
 /// the catalogue does not carry: columns other than `MJD`, `RA`, `DEC`,
-/// `Rho` and `RadVel`, and keywords other than those an MSv2 destination
+/// `Rho`, `RadVel` and a complete `DiskLong`/`DiskLat` pair, and keywords other than those an MSv2 destination
 /// writes. Into an MSv4, also the tables' `NAME` (an MSv4 ephemeris is
 /// named by its source) and the fields' `TIME`, at which an image without a
 /// phase centre is centred on the body (#987).
@@ -416,6 +416,8 @@ fn ephemeris_tables(
                     .map(|column| column.name().to_string())
                     .filter(|column| {
                         !["MJD", "RA", "DEC", "Rho", "RadVel"].contains(&column.as_str())
+                            && !(crate::ephemeris::has_disk_columns(&table)
+                                && matches!(column.as_str(), "DiskLong" | "DiskLat"))
                     })
                     .collect()
             })
@@ -663,12 +665,11 @@ fn msv4(source: &Path, losses: &mut Vec<Loss>) -> Result<(), ObservationError> {
 }
 
 /// The optional variables of XRADIO's `field_and_source_ephemeris`
-/// (from the table's `NP_ang`, `NP_dist`, `DiskLong`, `DiskLat`, `Sl_lon`,
+/// (from the table's `NP_ang`, `NP_dist`, `Sl_lon`,
 /// `Sl_lat`, `r`, `rdot` and `phang`), which the catalogue does not carry.
-const EPHEMERIS_EXTRAS: [&str; 7] = [
+const EPHEMERIS_EXTRAS: [&str; 6] = [
     "NORTH_POLE_POSITION_ANGLE",
     "NORTH_POLE_ANGULAR_DISTANCE",
-    "SUB_OBSERVER_DIRECTION",
     "SUB_SOLAR_DIRECTION",
     "SUB_SOLAR_DISTANCE",
     "HELIOCENTRIC_RADIAL_VELOCITY",

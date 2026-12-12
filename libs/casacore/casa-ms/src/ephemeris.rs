@@ -54,11 +54,12 @@ pub(crate) struct EvaluatedEphemerisSample {
     pub(crate) velocity_reference: RadialVelocityRef,
 }
 
-/// Bytes an ephemeris holds a sample: its time, direction, distance and
-/// radial velocity.
+/// Each sample holds time, direction, distance and radial velocity.
+/// A complete disk pair adds two doubles in preflight.
 const SAMPLE_BYTES: usize = 5 * size_of::<f64>();
 
 struct EphemerisSeriesPreflight {
+    disk: bool,
     table: Table,
     row_count: usize,
     position_reference: DirectionRef,
@@ -522,6 +523,14 @@ fn read_field_motion(path: &Path, allow_apparent: bool, allow_topocentric: bool)
     }
 }
 
+pub(crate) fn has_disk_columns(table: &Table) -> bool {
+    table.schema().is_some_and(|schema| {
+        ["DiskLong", "DiskLat"]
+            .iter()
+            .all(|name| schema.contains_column(name))
+    })
+}
+
 impl EphemerisSeriesPreflight {
     fn open(path: &Path) -> Result<Self, PhaseCentreEphemerisError> {
         let table = Table::open(TableOptions::new(path))?;
@@ -560,17 +569,19 @@ impl EphemerisSeriesPreflight {
         } else {
             RadialVelocityRef::GEO
         };
+        let disk = has_disk_columns(&table);
         let row_count = table.row_count();
         let retained_bytes = arc_allocation_bytes::<FieldEphemeris>()?
             .checked_add(name_bytes)
             .and_then(|bytes| {
                 row_count
-                    .checked_mul(SAMPLE_BYTES)
+                    .checked_mul(SAMPLE_BYTES + usize::from(disk) * size_of::<[f64; 2]>())
                     .and_then(|rows| bytes.checked_add(rows))
             })
             .ok_or(PhaseCentreEphemerisError::ByteOverflow)?;
         Ok(Self {
             table,
+            disk,
             row_count,
             position_reference,
             velocity_reference,
@@ -580,6 +591,7 @@ impl EphemerisSeriesPreflight {
 
     fn load(self) -> Result<FieldEphemeris, PhaseCentreEphemerisError> {
         let name = keyword_str(&self.table, "NAME")?.to_string();
+        let mut disk = self.disk.then(|| Vec::with_capacity(self.row_count));
         let mut times = Vec::with_capacity(self.row_count);
         let mut directions = Vec::with_capacity(self.row_count);
         let mut distances = Vec::with_capacity(self.row_count);
@@ -601,6 +613,12 @@ impl EphemerisSeriesPreflight {
             {
                 return Err(PhaseCentreEphemerisError::InvalidRow { row });
             }
+            if let Some(angles) = &mut disk {
+                angles.push([
+                    scalar_f64(&self.table, row, "DiskLong")?.to_radians(),
+                    scalar_f64(&self.table, row, "DiskLat")?.to_radians(),
+                ]);
+            }
             times.push(mjd_days);
             directions.push([longitude_rad, latitude_rad]);
             distances.push(distance_metres);
@@ -609,14 +627,18 @@ impl EphemerisSeriesPreflight {
         if times.len() < 2 {
             return Err(PhaseCentreEphemerisError::InsufficientRows);
         }
-        Ok(FieldEphemeris::new(
+        let series = FieldEphemeris::new(
             name,
             times,
             directions,
             self.position_reference,
             distances,
             (velocities, self.velocity_reference),
-        )?)
+        )?;
+        Ok(match disk {
+            Some(angles) => series.with_sub_observer_rad(angles)?,
+            None => series,
+        })
     }
 }
 

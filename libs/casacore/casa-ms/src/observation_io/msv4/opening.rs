@@ -387,8 +387,13 @@ fn project(
             let samples = shape(store, &format!("{dataset}/time_ephemeris"), times);
             // Times, directions (and their pairs), distances and radial
             // velocities; and each time's phase centre while it is read.
-            ephemeris_held += samples * 5 * size_of::<f64>();
-            ephemeris_transient += samples * 7 * size_of::<f64>() + times * 2 * size_of::<f64>();
+            // Two more retained angles and a flat decoding buffer only for disk samples.
+            let disk = usize::from(
+                open_array(store, &format!("{dataset}/SUB_OBSERVER_DIRECTION")).is_ok(),
+            );
+            ephemeris_held += samples * (5 + 2 * disk) * size_of::<f64>();
+            ephemeris_transient +=
+                samples * (7 + 4 * disk) * size_of::<f64>() + times * 2 * size_of::<f64>();
         }
     }
     let per_time = size_of::<f64>()

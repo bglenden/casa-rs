@@ -244,7 +244,7 @@ pub(super) fn mark_fields(
 }
 
 /// Bytes a table row holds in memory before the table is saved: its record
-/// of five fields, their names and values.
+/// of five fields, their names and values. Two disk angles add two fifths.
 const ROW_BYTES: usize = 1 << 10;
 
 /// The most writing the ephemeris tables of `catalogue`'s fields holds:
@@ -254,8 +254,15 @@ pub(super) fn tables_bytes(catalogue: &Catalogue) -> usize {
     followed(catalogue)
         .0
         .into_iter()
-        .filter_map(|ephemeris| table_grid(ephemeris))
-        .map(|grid| grid.rows.len() * (ROW_BYTES + size_of::<Option<usize>>()))
+        .filter_map(|ephemeris| {
+            let grid = table_grid(ephemeris)?;
+            let extra = if ephemeris.sub_observer_rad().is_some() {
+                (2 * ROW_BYTES).div_ceil(5)
+            } else {
+                0
+            };
+            Some(grid.rows.len() * (ROW_BYTES + extra + size_of::<Option<usize>>()))
+        })
         .max()
         .unwrap_or(0)
 }
@@ -306,8 +313,12 @@ fn write_table(
     let TableGrid { step, rows } = table_grid(ephemeris).ok_or(ObservationError::Unsupported {
         what: "writing an MSv2 ephemeris whose samples are not on one evenly spaced grid",
     })?;
+    let mut columns = COLUMNS.to_vec();
+    if ephemeris.sub_observer_rad().is_some() {
+        columns.extend([("DiskLong", "deg"), ("DiskLat", "deg")]);
+    }
     let schema = TableSchema::new(
-        COLUMNS
+        columns
             .iter()
             .map(|(column, _)| ColumnSchema::scalar(*column, PrimitiveType::Float64))
             .collect(),
@@ -316,16 +327,28 @@ fn write_table(
     let mut table = Table::with_schema(schema);
     let first = ephemeris.times_mjd()[0];
     for (row, sample) in rows.into_iter().enumerate() {
-        let values = table_row(ephemeris, first + row as f64 * step, sample).ok_or(
-            ObservationError::Unsupported {
-                what: "writing an MSv2 ephemeris row outside its samples",
-            },
-        )?;
+        let mjd = first + row as f64 * step;
+        let values = table_row(ephemeris, mjd, sample).ok_or(ObservationError::Unsupported {
+            what: "writing an MSv2 ephemeris row outside its samples",
+        })?;
+        let disk = if let Some(angles) = ephemeris.sub_observer_rad() {
+            let pair = match sample {
+                Some(index) => angles[index],
+                None => ephemeris
+                    .sub_observer_at(mjd)
+                    .ok_or(ObservationError::Unsupported {
+                        what: "writing an MSv2 disk centre outside its samples",
+                    })?,
+            };
+            Some(pair.map(f64::to_degrees))
+        } else {
+            None
+        };
         table
             .add_row(RecordValue::new(
-                COLUMNS
+                columns
                     .iter()
-                    .zip(values)
+                    .zip(values.into_iter().chain(disk.into_iter().flatten()))
                     .map(|((column, _), value)| {
                         RecordField::new(*column, Value::Scalar(ScalarValue::Float64(value)))
                     })
@@ -333,7 +356,7 @@ fn write_table(
             ))
             .map_err(storage)?;
     }
-    for (column, unit) in COLUMNS {
+    for (column, unit) in columns {
         table.set_column_keywords(
             column,
             RecordValue::new(vec![RecordField::new("UNIT", string(unit))]),
