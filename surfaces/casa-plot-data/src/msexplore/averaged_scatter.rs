@@ -906,7 +906,6 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                 });
                 plotms_columns::baseline_weight(weight)
             });
-        let mut row_panels = std::collections::BTreeSet::<String>::new();
         let visible_correlations = if collapsed_uv {
             &selected_correlations[..1]
         } else {
@@ -930,6 +929,19 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                 representative_scan,
                 Some((corr_label, code)),
             );
+            // Entirely skipped correlations must not create a panel. The
+            // first retained bin opens it for both endpoints and all channels.
+            let mut current_panel = std::cell::LazyCell::new(|| {
+                panels.entry(panel_key.clone()).or_insert_with(|| {
+                    panel_order.push(panel_key);
+                    AveragedPanelAccumulator {
+                        label: panel_label,
+                        iteration_rank,
+                        ..Default::default()
+                    }
+                })
+            });
+            let mut panel_used = false;
             let row_weight = weight_values[*corr_index];
             let row_sigma = sigma_values[*corr_index];
             let mut flag_samples = Vec::<bool>::new();
@@ -990,14 +1002,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                     {
                         continue;
                     }
-                    let panel = panels.entry(panel_key.clone()).or_insert_with(|| {
-                        panel_order.push(panel_key.clone());
-                        AveragedPanelAccumulator {
-                            label: panel_label.clone(),
-                            iteration_rank,
-                            ..Default::default()
-                        }
-                    });
+                    let panel = std::cell::LazyCell::force_mut(&mut current_panel);
                     if channel_masked {
                         // Keep the panel when the channel transform
                         // masks every bin in the selection.
@@ -1134,7 +1139,6 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                         spec,
                         &time_scope_origins,
                     );
-                    let mut panel_used = false;
                     for (y_index, y_axis) in spec.y_axes.iter().copied().enumerate() {
                         let (series_key, series_label, color_group) = visibility_columns
                             .series_identity(spec, y_index, &group_key, &group_label);
@@ -1399,18 +1403,14 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                             panel_used = true;
                         }
                     }
-                    if panel_used {
-                        row_panels.insert(panel_key.clone());
-                    }
                 }
             }
-        }
-
-        for panel_key in row_panels {
-            if let Some(panel) = panels.get_mut(&panel_key) {
-                panel.contributing_rows.insert(row);
+            if panel_used {
+                std::cell::LazyCell::force_mut(&mut current_panel)
+                    .contributing_rows
+                    .insert(row);
+                contributing_rows.insert(row);
             }
-            contributing_rows.insert(row);
         }
     }
 
