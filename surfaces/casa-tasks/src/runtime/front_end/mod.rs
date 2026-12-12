@@ -1174,27 +1174,24 @@ pub fn casa_null_parameter_refusal(
     values: &BTreeMap<String, ParameterValue>,
     nulls: &[NullParameter],
 ) -> Option<String> {
-    use crate::runtime::casa_type_diagnostics::combine_type_refusals;
+    use crate::runtime::casa_type_diagnostics::{
+        combine_type_refusals, direct_type, null_element_refusal, value_refusal,
+    };
     use crate::runtime::overrides::normalize_overrides;
 
     if nulls.is_empty() {
         return None;
     }
     let mut messages = Vec::with_capacity(nulls.len());
+    let surface = bundle.surface.id();
     for null in nulls {
-        let surface = bundle.surface.id();
         let (name, message) = match null {
             NullParameter::Value(name) => (name, null_refusal(surface, name)?),
             NullParameter::Element(name) => {
-                if crate::runtime::casa_type_diagnostics::direct_type(surface, name)
-                    == Some("cVariant")
-                {
+                if direct_type(surface, name) == Some("cVariant") {
                     continue;
                 }
-                (
-                    name,
-                    crate::runtime::casa_type_diagnostics::null_element_refusal(surface, name)?,
-                )
+                (name, null_element_refusal(surface, name)?)
             }
         };
         if values.contains_key(name) || !bundle.surface.bindings().iter().any(|b| &b.name == name) {
@@ -1210,6 +1207,15 @@ pub fn casa_null_parameter_refusal(
             }
         }
         Err(_) => return None,
+    }
+    // Some choices and bounds are checked only after normalization.
+    // Match the JSON refusal path without changing accepted invocations.
+    for (name, value) in values {
+        if let Some(message) = value_refusal(surface, name, value)
+            && !messages.iter().any(|(existing, _)| existing == name)
+        {
+            messages.push((name.clone(), message));
+        }
     }
     if messages.len() == 1 {
         return Some(messages.pop()?.1);

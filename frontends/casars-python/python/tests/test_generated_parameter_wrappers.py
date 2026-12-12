@@ -409,9 +409,10 @@ def test_null_path_combines_with_other_type_errors(monkeypatch):
 
     monkeypatch.setattr(_runner, "_execute", reject_run)
     with pytest.raises(AssertionError) as error:
-        tasks.tclean(vis=None, mask=17)
+        tasks.tclean(vis=None, mask=17, stokes="false")
     assert str(error.value) == (
         "{'mask': ['must be of cStr type', 'must be of cStrVec type'], "
+        "'stokes': ['unallowed value false'], "
         "'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}"
     )
     with pytest.raises(TypeError) as error:
