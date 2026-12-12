@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-04
+Last updated: 2026-12-12
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -42,9 +42,18 @@ might be of interest if:
 1. **CASA Python task and tool compatibility with good performance.** Match
    the signatures and scientific behavior of the most recent public CASA
    release (currently 6.7.6.14) and measure representative end-to-end
-   workloads. The
-   [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
-   distinguishes signature coverage, supported modes, and measured behavior.
+   workloads. What is believed to be the currently useful set of CASA tasks
+   and tools has been implemented, while deprecated, Multi-MS/MPI, shell-lock,
+   and niche or unneeded tasks and tools remain unimplemented; we are open to
+   adding anything missing — please
+   [open an issue](https://github.com/bglenden/casa-rs/issues) if you need one.
+   See the complete inventory of what is implemented and unimplemented (with
+   omission reasons) in the
+   [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/),
+   including
+   [unimplemented CASA tasks](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tasks)
+   and
+   [unimplemented CASA tools](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tools).
 2. **MSv2 and MSv4 across the public MeasurementSet API.** Accept either format
    where the operation and metadata permit it, let callers select the format of
    new stores, preserve the format of in-place updates, and report information
@@ -73,6 +82,17 @@ might be of interest if:
   deployments. Custom virtual column engines require their application code
   and conversion policy. See the
   [storage backlog](https://github.com/bglenden/casa-rs/issues/12).
+- Deprecated or superseded CASA tasks (`uvcontsub_old`, `cvel`, `exportuvfits`),
+  Multi-MS/MPI cluster tasks (`partition`, `listpartition`, `virtualconcat`,
+  `testconcat`), interactive shell/lock utilities (`clearstat`, `rmtables`),
+  and legacy/niche importers or internal C++ plumbing are omitted by design.
+  See the complete compatibility inventory for
+  [unimplemented CASA tasks](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tasks)
+  and
+  [unimplemented CASA tools](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tools)
+  (with per-item reasons), or
+  [open an issue](https://github.com/bglenden/casa-rs/issues) if you need one
+  added.
 
 ## Installation
 

@@ -402,12 +402,65 @@ def records(version: str) -> dict[str, dict[str, Any]]:
     return {name: record(name, package, version) for name, package in TASKS}
 
 
+NON_TASK_EXPORTS = frozenset({"casalog", "version", "version_string"})
+
+
+def unimplemented_casatasks(implemented: set[str]) -> list[str]:
+    import casatasks
+
+    return sorted(set(casatasks.__all__) - NON_TASK_EXPORTS - implemented)
+
+
+def implemented_casatools() -> list[str]:
+    tools_init = (
+        Path(__file__).resolve().parents[2]
+        / "frontends"
+        / "casars-python"
+        / "python"
+        / "casars"
+        / "tools"
+        / "__init__.py"
+    )
+    tree = ast.parse(tools_init.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in node.targets
+        ):
+            return sorted(ast.literal_eval(node.value))
+    raise ValueError(f"{tools_init} is missing __all__")
+
+
+def casa_tool_classes() -> set[str]:
+    import casatools
+
+    return {
+        name
+        for name in dir(casatools)
+        if not name.startswith("_")
+        and inspect.isclass(getattr(casatools, name))
+        and not issubclass(getattr(casatools, name), BaseException)
+    }
+
+
+def unimplemented_casatools(implemented: list[str]) -> list[str]:
+    return sorted(casa_tool_classes() - set(implemented))
+
+
 def write(directory: Path, version: str, tasks: dict[str, dict[str, Any]]) -> None:
     (directory / "tasks").mkdir(parents=True, exist_ok=True)
     for name, entry in tasks.items():
         path = directory / "tasks" / f"{name}.json"
         path.write_text(json.dumps(entry, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    index = {"casa_version": version, "tasks": sorted(tasks)}
+    casatasks_implemented = {name for name, package in TASKS if package == "casatasks"}
+    tools_implemented = implemented_casatools()
+    index = {
+        "casa_version": version,
+        "tasks": sorted(tasks),
+        "tools": tools_implemented,
+        "unimplemented_tasks": unimplemented_casatasks(casatasks_implemented),
+        "unimplemented_tools": unimplemented_casatools(tools_implemented),
+    }
     (directory / "inventory.json").write_text(
         json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -423,6 +476,14 @@ def differences(directory: Path, version: str, tasks: dict[str, dict[str, Any]])
         found.append(f"the fixtures record CASA {index.get('casa_version')}, the installed CASA is {version}")
     if sorted(index.get("tasks", [])) != sorted(tasks):
         found.append(f"the fixtures list {index.get('tasks')}, the inventory {sorted(tasks)}")
+    casatasks_implemented = {name for name, package in TASKS if package == "casatasks"}
+    if index.get("unimplemented_tasks") != unimplemented_casatasks(casatasks_implemented):
+        found.append("the fixtures' unimplemented_tasks list differs from the installed CASA")
+    tools_implemented = implemented_casatools()
+    if index.get("tools") != tools_implemented:
+        found.append("the fixtures' tools list differs from casars.tools.__all__")
+    if index.get("unimplemented_tools") != unimplemented_casatools(tools_implemented):
+        found.append("the fixtures' unimplemented_tools list differs from the installed CASA")
     for name, entry in tasks.items():
         path = directory / "tasks" / f"{name}.json"
         if not path.is_file():
