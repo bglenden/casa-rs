@@ -137,7 +137,7 @@ pub struct SingleDishBaseline<'a> {
 impl SingleDishSession {
     /// Fit or apply baselines for the selected spectra.
     pub fn baseline(&self, request: SingleDishBaseline<'_>) -> Result<MsTransformReport, String> {
-        let path = self.name()?;
+        let path = self.msv2_input()?;
         let input = MeasurementSet::open(path).map_err(error_text)?;
         let mask = masks(&input, request.mask)?;
         let noise = request

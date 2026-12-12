@@ -92,3 +92,53 @@ def test_sdsmooth_spectra_and_flags_match_casa(tmp_path, reference_root, kernel)
             # An interior sample is the four-point mean, with flagged channels contributing zero.
             np.testing.assert_allclose(smoothed[:, 50], np.where(flags, 0., raw)[:, 48:52].mean(1),
                                        rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize("kernel", ["boxcar", "gaussian"])
+def test_msv4_smoothing_matches_casa(tmp_path, reference_root, kernel):
+    # The independent CASA fixture contains two cross-correlations. Only
+    # the 240 autocorrelations are part of the single-dish product.
+    source = tmp_path / "autos.ms"
+    tasks.split(vis=str(reference_root / "smooth-input.ms"), outputvis=str(source),
+                antenna="0&&&", datacolumn="all")
+    if kernel == "gaussian":
+        # MSv4 stores a single channel weight. For observed DATA supply
+        # CASA's inverse sigma squared instead of the corrected weight.
+        table = tools.table()
+        assert table.open(str(source), nomodify=False)
+        try:
+            sigma = table.getcol("SIGMA_SPECTRUM")
+            assert table.putcol("WEIGHT_SPECTRUM", 1. / np.square(sigma))
+        finally:
+            table.close()
+    store = tmp_path / "autos.ps.zarr"
+    tasks.msconvert(vis=str(source), outputvis=str(store), outformat="msv4", withpointing=False)
+    product = tmp_path / "smooth.ps.zarr"
+    with np.load(reference_root / f"{kernel}.npz") as expected:
+        options = json.loads(str(expected["options"]))
+        if kernel == "boxcar":
+            tasks.sdsmooth(str(store), outfile=str(product), **options)
+        else:
+            sd = tools.singledishms()
+            assert sd.open(str(store))
+            try:
+                assert sd.smooth(type=kernel, width=options["kwidth"], outfile=str(product))
+            finally:
+                sd.close()
+        ms = tools.ms()
+        assert ms.open(str(product))
+        try:
+            actual = ms.getdata(["data", "flag", "time"])
+            order = np.argsort(actual["time"])
+            ref = np.argsort(expected["TIME"])
+            np.testing.assert_allclose(actual["time"][order], expected["TIME"][ref], rtol=0, atol=1e-6)
+            np.testing.assert_array_equal(actual["flag"][..., order], expected["FLAG"][..., ref])
+            np.testing.assert_allclose(actual["data"][..., order], expected["DATA"][..., ref],
+                                       rtol=2e-6, atol=1e-5)
+            for channel in (0, 2, 50, 95):
+                assert ms.selectchannel(nchan=1, start=channel, width=1, inc=1)
+                weight = ms.getdata(["weight"])["weight"]
+                np.testing.assert_allclose(weight[:, order], expected["WEIGHT_SPECTRUM"][:, channel, :][:, ref],
+                                           rtol=2e-6, atol=1e-5)
+        finally:
+            ms.close()

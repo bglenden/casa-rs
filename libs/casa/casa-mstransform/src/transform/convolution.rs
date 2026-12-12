@@ -87,7 +87,6 @@ pub(super) fn statistics(
     let mut sigma_spectrum = Array2::zeros((correlations, channels));
     let mut weight = Array1::zeros(correlations);
     let mut sigma = Array1::zeros(correlations);
-    let half = kernel.len() / 2;
     for (correlation, mask) in flags.axis_iter(Axis(0)).enumerate() {
         let incoming = input.index_axis(Axis(0), correlation);
         let values = incoming
@@ -103,32 +102,8 @@ pub(super) fn statistics(
         let mut valid = 0;
         let mut weight_sum = 0.;
         let mut sigma_sum = 0.;
-        for (channel, &original) in values.iter().enumerate() {
-            let interior = half <= channel && channel < channels.saturating_sub(half);
-            let (weighted, flag) = if interior {
-                let from = channel - half;
-                let mut inverse = 0.;
-                let mut flagged = false;
-                for (offset, &coefficient) in kernel.iter().enumerate() {
-                    let value = values[from + offset];
-                    if value > f32::MIN_POSITIVE {
-                        inverse += coefficient * coefficient / value;
-                        flagged |= mask[from + offset];
-                    } else {
-                        flagged = true;
-                    }
-                }
-                (
-                    if inverse > f32::MIN_POSITIVE {
-                        inverse.recip()
-                    } else {
-                        inverse
-                    },
-                    flagged,
-                )
-            } else {
-                (original, true)
-            };
+        for channel in 0..values.len() {
+            let (weighted, flag) = channel_weight(channel, &values, &mask, kernel);
             let deviation = sigma_from_weight(weighted);
             weight_spectrum[[correlation, channel]] = weighted;
             sigma_spectrum[[correlation, channel]] = deviation;
@@ -240,13 +215,21 @@ fn stage_spectra(
         .map_err(|error| path_error(error.to_string()))?;
     let mut physical = request.clone();
     physical.output_ms = stage.path().to_path_buf();
-    let product = super::transform_product(
-        &physical,
-        RowGrammar::Transform,
-        options,
-        None,
-        Some(operation),
-    );
+    let product = match operation.kernel {
+        #[cfg(all(unix, feature = "msv4"))]
+        SpectrumOperator::Convolution(kernel)
+            if casa_ms::observation_io::is_msv4_store(&physical.input_ms) =>
+        {
+            super::observation::smooth(&physical, options, operation.reindex, kernel)
+        }
+        _ => super::transform_product(
+            &physical,
+            RowGrammar::Transform,
+            options,
+            None,
+            Some(operation),
+        ),
+    };
     let commit = product.and_then(|mut report| {
         if let Some(replacement) = replacement {
             replacement
@@ -266,4 +249,78 @@ fn stage_spectra(
         stage.remove();
     }
     commit
+}
+
+fn channel_weight(
+    channel: usize,
+    values: &[f32],
+    mask: &ndarray::ArrayViewD<'_, bool>,
+    kernel: &[f32],
+) -> (f32, bool) {
+    let channels = values.len();
+    let original = values[channel];
+    let half = kernel.len() / 2;
+    let interior = half <= channel && channel < channels.saturating_sub(half);
+    if interior {
+        let from = channel - half;
+        let mut inverse = 0.;
+        let mut flagged = false;
+        for (offset, &coefficient) in kernel.iter().enumerate() {
+            let value = values[from + offset];
+            if value > f32::MIN_POSITIVE {
+                inverse += coefficient * coefficient / value;
+                flagged |= mask[from + offset];
+            } else {
+                flagged = true;
+            }
+        }
+        (
+            if inverse > f32::MIN_POSITIVE {
+                inverse.recip()
+            } else {
+                inverse
+            },
+            flagged,
+        )
+    } else {
+        (original, true)
+    }
+}
+
+#[cfg(all(unix, feature = "msv4"))]
+pub(super) fn smooth_sample(
+    kernel: &mut dyn SpectrumConvolution,
+    values: Array2<casa_core::Complex32>,
+    flags: Array2<bool>,
+    mut weights: Array2<f32>,
+) -> Result<
+    (Array2<casa_core::Complex32>, Array2<bool>, Array2<f32>),
+    casa_observation::ObservationError,
+> {
+    let mut data = ArrayValue::Complex32(values.into_dyn());
+    let flags = flags.into_dyn();
+    kernel
+        .apply(&mut data, &flags)
+        .map_err(|reason| casa_observation::ObservationError::InvalidRequest { reason })?;
+    let ArrayValue::Complex32(data) = data else {
+        return Err(casa_observation::ObservationError::InvalidRequest {
+            reason: "single-dish convolution changed the visibility type".into(),
+        });
+    };
+    for (mut row, mask) in weights.rows_mut().into_iter().zip(flags.axis_iter(Axis(0))) {
+        let original = row.to_vec();
+        for (index, value) in row.iter_mut().enumerate() {
+            *value = channel_weight(index, &original, &mask, kernel.weight_kernel()).0;
+        }
+    }
+    let data = data
+        .into_dimensionality::<ndarray::Ix2>()
+        .map_err(|error| casa_observation::ObservationError::InvalidRequest {
+            reason: error.to_string(),
+        })?;
+    Ok((
+        data,
+        flags.into_dimensionality().expect("rank-two input"),
+        weights,
+    ))
 }

@@ -52,13 +52,14 @@ The matrix links each format claim to its workflow or acceptance test.
 | `tasks.calibrate(vis=…)` | Unified calibration workflow (`mode=…`) | Yes | Supported solve/apply modes (`export_corrected_data` refuses MSv4 at `vis`; use `tasks.split(datacolumn="corrected")`) | [MS format matrix][format-matrix-tests] |
 | `tasks.blcal(vis=…)` | Baseline calibration | Yes | M and MF for unmodeled data, whole windows, seconds or `inf`. Use `combine=""` for multiple scans. Priors, parang, model groups and frequency binning require MSv2 (#2599) | [MS format matrix][format-matrix-tests] |
 | `tasks.fringefit(vis=…)`, `tasks.pccor(vis=…)`, `tasks.appendantab(vis=…, outvis=…)`, `tasks.getjyperkalma(vis=…)`, `tasks.plotweather(vis=…)`, `tasks.wvrgcal(vis=…)`, `tasks.polcal(vis=…)` | Specialized MSv2 calibration and weather tasks | Yes | No (typed MSv4 parameter refusal at `vis`) | [MS format matrix][format-matrix-tests] |
-| `tasks.sdcal(infile=…)`, `tasks.sdgaincal(infile=…)`, `tasks.sdsmooth(infile=…)`, `tasks.sdbaseline(infile=…)`, `tasks.sdfit(infile=…)`, `tasks.sdatmcor(infile=…)` | Single-dish calibration and baseline tasks | Yes | No (typed MSv4 parameter refusal at `infile`) | [MS format matrix][format-matrix-tests] |
+| `tasks.sdsmooth(infile=…)` | Single-dish Gaussian and boxcar smoothing | Yes | Total-power autocorrelations, DATA or CORRECTED, reindex=True. Writes an MSv4 processing set. See [single-dish weights](#single-dish-weights) | [CASA spectra](../../frontends/casars-python/python/tests/test_sdspectra_regression.py) |
+| `tasks.sdcal(infile=…)`, `tasks.sdgaincal(infile=…)`, `tasks.sdbaseline(infile=…)`, `tasks.sdfit(infile=…)`, `tasks.sdatmcor(infile=…)` | Single-dish calibration and baseline tasks | Yes | No (typed MSv4 parameter refusal at `infile`) | [MS format matrix][format-matrix-tests] |
 | `tools.ms.open(thems=…)` | Read-only summary, metadata, selection, and `getdata` | Yes | [Read-only summary](#summarize-an-observation), [metadata catalogue](#read-the-stored-catalogue), and MSv4 `nrow`/`select*`/`msselect`/`getdata`/`reset`/`msseltoindex` (writes/`ifraxis`/`average`/`taql` raise `NotImplementedError`) | [MS tool summary checks][ms-tool-summary-tests] and [MS format matrix][format-matrix-tests] |
 | `tools.msmetadata.open(msfile=…)` | Read antenna, field, source, observation, scan, intent, and spectral-window metadata | Yes | [Catalogue, source, direction, baseline, scan/SPW/intent, and acquired-time queries](#read-the-stored-catalogue) (`STATE` / native subtable-row / `arrayid>=0` queries raise `NotImplementedError`) | [MS metadata format checks][msmetadata-format-tests] and [MS format matrix][format-matrix-tests] |
 | `tools.agentflagger.open(msname=…)` | Low-level flagging tool | Yes | No (`NotImplementedError`; use `tasks.flagdata`) | [MS format matrix][format-matrix-tests] |
 | `tools.calibrater.open(filename=…)` | Low-level calibration tool | Yes | Point-source G solves with `addcorr=False, addmodel=False`, `selectvis`, `setptmodel`, `setsolve` and `solve`. Use the modern iterator and seconds or `inf` for the solution interval (#2597) | [MS format matrix][format-matrix-tests] |
 | `tools.imager.open(thems=…)` | Low-level imaging tool | Yes | Component-list `ft` with `usescratch=True` and optional `selectvis` by field, scan or whole spectral window. The first prediction writes the model group. Image and incremental prediction require MSv2 (#2597) | [MS format matrix][format-matrix-tests] |
-| `tools.singledishms.open(ms_name=…)` | Low-level single-dish tool | Yes | No (`NotImplementedError`) | [MS format matrix][format-matrix-tests] |
+| `tools.singledishms.open(ms_name=…)` | Low-level single-dish tool | Yes | Total-power `open`, `set_selection` and `smooth` with the same limits as `sdsmooth` (#2600) | [MS format matrix][format-matrix-tests] |
 | `tools.wvr.gcal(vis=…)` | Low-level WVR tool | Yes | No (`NotImplementedError`) | [MS format matrix][format-matrix-tests] |
 
 [simulator-tests]: https://github.com/bglenden/casa-rs/blob/main/tools/simulation/sm_creation_oracle.py
@@ -541,3 +542,17 @@ and field grids.
 - **Concatenation.** Mixed MSv2 and MSv4 inputs are supported. The task
   retains distinct field and window identities within `dirtol` and `freqtol`,
   applies `visweightscale`, and checks the existing store's format on append.
+
+### Single-dish weights
+
+For MSv4 input, `sdsmooth` and `tools.singledishms().smooth` publish MSv4
+output. Use a name such as `smooth.ps.zarr`. Supply a total-power store
+containing only autocorrelations. Smoothing uses the stored channel
+weights, preserves flags and treats flagged input samples as zero.
+
+MSv2 can carry distinct `SIGMA_SPECTRUM` and `WEIGHT_SPECTRUM` values.
+MSv4 conversion can discard the former. To reproduce CASA smoothing of
+observed DATA when those columns disagree, prepare the base group with
+inverse squared observed sigmas. For corrected data use the corrected
+weights. Float-only spectra, mixed baselines and simultaneous time or
+polarization averaging still require MSv2 (#2600).

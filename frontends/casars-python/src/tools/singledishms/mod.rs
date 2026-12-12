@@ -35,17 +35,13 @@ impl PySingleDishMs {
 
     #[pyo3(signature = (ms_name = ""))]
     fn open(&self, py: Python<'_>, ms_name: &str) -> PyResult<bool> {
-        if !ms_name.is_empty() && casa_ms::observation_io::is_msv4_store(Path::new(ms_name)) {
-            return Err(PyNotImplementedError::new_err(
-                "tools.singledishms requires an MSv2 MeasurementSet (#1055)",
-            ));
-        }
-        Ok(py.detach(|| {
-            self.session
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .open(ms_name)
-        }))
+        py.detach(|| {
+            let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+            session.close();
+            SingleDishSession::validate_input(Path::new(ms_name))
+                .map_err(PyNotImplementedError::new_err)?;
+            Ok(session.open(ms_name))
+        })
     }
 
     fn close(&self, py: Python<'_>) -> bool {

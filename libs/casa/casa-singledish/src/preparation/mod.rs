@@ -43,6 +43,39 @@ pub struct SingleDishSmoothing<'a> {
 }
 
 impl SingleDishSession {
+    /// Check that an MSv4 input has total-power baselines before accepting
+    /// it for single-dish smoothing. MSv2 keeps its deferred selection.
+    pub fn validate_input(path: &Path) -> Result<(), String> {
+        if !casa_ms::observation_io::is_msv4_store(path) {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        {
+            let source = casa_ms::observation_io::open(path, &Default::default())
+                .map_err(|error| format!("MSv4 single-dish input: {error}"))?;
+            let partitions = &source.catalogue().partitions;
+            if !partitions.is_empty()
+                && partitions.iter().all(|part| {
+                    !part.baselines.is_empty()
+                        && part.baselines.iter().all(|baseline| baseline.is_auto())
+                })
+            {
+                return Ok(());
+            }
+        }
+        Err("MSv4 single-dish processing requires a total-power autocorrelation store. Use MSv2 for mixed baselines (#2600)".into())
+    }
+
+    fn msv2_input(&self) -> Result<&Path, String> {
+        let path = self.name()?;
+        if casa_ms::observation_io::is_msv4_store(path) {
+            return Err(
+                "This single-dish operation requires MSv2. MSv4 supports smoothing (#2600)".into(),
+            );
+        }
+        Ok(path)
+    }
+
     /// Set the path for future operations and discard any previous selection.
     pub fn open(&mut self, name: impl Into<PathBuf>) -> bool {
         *self = Self {
