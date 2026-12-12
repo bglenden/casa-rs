@@ -18,7 +18,7 @@ use super::table_control::ColumnDescContents;
 use super::virtual_engine::{VirtualColumnEngine, VirtualContext};
 use crate::taql;
 use crate::taql::eval::{EvalContext, ExprValue, eval_expr};
-use crate::taql::exec::expr_array_to_typed_value;
+use crate::taql::exec::{expr_array_to_typed_value, expr_scalar_to_type};
 
 /// The column keyword name that stores the TaQL expression.
 ///
@@ -137,15 +137,21 @@ pub(super) fn expr_value_to_value(
             Err("array result for a scalar column".to_string())
         }
         _ if desc.is_array => Err("scalar result for an array column".to_string()),
-        ExprValue::Bool(b) => Ok(Value::Scalar(ScalarValue::Bool(*b))),
-        ExprValue::Int(n) => Ok(Value::Scalar(ScalarValue::Int64(*n))),
-        ExprValue::Float(v) => Ok(Value::Scalar(ScalarValue::Float64(*v))),
-        ExprValue::Quantity(q) => Ok(Value::Scalar(ScalarValue::Float64(q.value()))),
-        ExprValue::Complex(c) => Ok(Value::Scalar(ScalarValue::Complex64(*c))),
-        ExprValue::String(s) => Ok(Value::Scalar(ScalarValue::String(s.clone()))),
-        ExprValue::DateTime(v) => Ok(Value::Scalar(ScalarValue::Float64(*v))),
-        ExprValue::Regex { pattern, .. } => Ok(Value::Scalar(ScalarValue::String(pattern.clone()))),
-        ExprValue::Null => Ok(Value::Scalar(ScalarValue::Bool(false))),
+        _ => {
+            let ptype = desc
+                .require_primitive_type()
+                .map_err(|error| error.to_string())?;
+            // VirtualTaQLColumn checks the expression family first, then
+            // narrows the evaluator's wide value at the column boundary.
+            if accepts_element(ptype)(val)
+                && let Some(value) = expr_scalar_to_type(val, ptype)
+            {
+                return Ok(Value::Scalar(value));
+            }
+            Err(format!(
+                "expression result has an incompatible scalar type for {ptype:?}"
+            ))
+        }
     }
 }
 
@@ -166,6 +172,28 @@ pub(super) fn validate_shape(shape: &[usize], desc: &ColumnDescContents) -> Resu
     Ok(())
 }
 
+fn accepts_element(ptype: PrimitiveType) -> fn(&ExprValue) -> bool {
+    match ptype {
+        PrimitiveType::Bool => |value| matches!(value, ExprValue::Bool(_)),
+        PrimitiveType::UInt8
+        | PrimitiveType::UInt16
+        | PrimitiveType::UInt32
+        | PrimitiveType::Int16
+        | PrimitiveType::Int32
+        | PrimitiveType::Int64 => |value| matches!(value, ExprValue::Int(_)),
+        PrimitiveType::Float32 | PrimitiveType::Float64 => |value| {
+            matches!(
+                value,
+                ExprValue::Float(_) | ExprValue::Quantity(_) | ExprValue::DateTime(_)
+            )
+        },
+        PrimitiveType::Complex32 | PrimitiveType::Complex64 => {
+            |value| matches!(value, ExprValue::Complex(_))
+        }
+        PrimitiveType::String => |value| matches!(value, ExprValue::String(_)),
+    }
+}
+
 fn materialize_array(
     array: &taql::eval::ArrayValue,
     desc: &ColumnDescContents,
@@ -174,22 +202,7 @@ fn materialize_array(
         .require_primitive_type()
         .map_err(|error| error.to_string())?;
     validate_shape(&array.shape, desc)?;
-    let accepts: fn(&ExprValue) -> bool = match ptype {
-        PrimitiveType::Bool => |value| matches!(value, ExprValue::Bool(_)),
-        PrimitiveType::UInt8
-        | PrimitiveType::UInt16
-        | PrimitiveType::UInt32
-        | PrimitiveType::Int16
-        | PrimitiveType::Int32
-        | PrimitiveType::Int64 => |value| matches!(value, ExprValue::Int(_)),
-        PrimitiveType::Float32 | PrimitiveType::Float64 => {
-            |value| matches!(value, ExprValue::Float(_) | ExprValue::Quantity(_))
-        }
-        PrimitiveType::Complex32 | PrimitiveType::Complex64 => {
-            |value| matches!(value, ExprValue::Complex(_))
-        }
-        PrimitiveType::String => |value| matches!(value, ExprValue::String(_)),
-    };
+    let accepts = accepts_element(ptype);
     if array.data.iter().any(|value| !accepts(value)) {
         return Err(format!(
             "expression result has an incompatible element type for {ptype:?}"
@@ -400,8 +413,8 @@ mod tests {
     }
 
     #[test]
-    fn expr_value_conversion_handles_quantity_and_fallback_cases() {
-        let desc = make_col_desc("value", "0");
+    fn virtual_scalars_obey_declared_types() {
+        let mut desc = make_col_desc("value", "0");
         let quantity = expr_value_to_value(
             &ExprValue::Quantity(casa_core::quanta::Quantity::new(2.5, "rad").unwrap()),
             &desc,
@@ -409,18 +422,39 @@ mod tests {
         .unwrap();
         assert_eq!(quantity, Value::Scalar(ScalarValue::Float64(2.5)));
 
-        let regex = expr_value_to_value(
-            &ExprValue::Regex {
-                pattern: "a.*".to_string(),
-                flags: "i".to_string(),
+        for invalid in [
+            ExprValue::Regex {
+                pattern: "a.*".to_owned(),
+                flags: "i".to_owned(),
             },
-            &desc,
-        )
-        .unwrap();
-        assert_eq!(regex, Value::Scalar(ScalarValue::String("a.*".to_string())));
-
-        let null = expr_value_to_value(&ExprValue::Null, &desc).unwrap();
-        assert_eq!(null, Value::Scalar(ScalarValue::Bool(false)));
+            ExprValue::Null,
+            ExprValue::Int(1),
+        ] {
+            assert!(expr_value_to_value(&invalid, &desc).is_err());
+        }
+        for (kind, input, expected) in [
+            (
+                PrimitiveType::UInt8,
+                ExprValue::Int(257),
+                ScalarValue::UInt8(1),
+            ),
+            (
+                PrimitiveType::Int16,
+                ExprValue::Int(65535),
+                ScalarValue::Int16(-1),
+            ),
+            (
+                PrimitiveType::Float32,
+                ExprValue::Float(256.000001),
+                ScalarValue::Float32(256.0),
+            ),
+        ] {
+            desc.primitive_type = Some(kind);
+            assert_eq!(
+                expr_value_to_value(&input, &desc).unwrap(),
+                Value::Scalar(expected)
+            );
+        }
     }
 
     #[test]

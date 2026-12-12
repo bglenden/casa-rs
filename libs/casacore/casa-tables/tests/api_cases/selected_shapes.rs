@@ -99,10 +99,13 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
         TableSchema::new(vec![
             ColumnSchema::array_variable("DATA", PrimitiveType::Float32, Some(2)),
             ColumnSchema::scalar("CUT", PrimitiveType::Int32),
+            ColumnSchema::scalar("BYTE_CUT", PrimitiveType::UInt8),
         ])
         .unwrap(),
     );
+    source.bind_taql_column("BYTE_CUT", "CUT + 256").unwrap();
     for (name, expr) in [
+        ("above_byte", "array(1.,2,ntrue(DATA > BYTE_CUT))"),
         ("above_cut", "array(1.,2,ntrue(DATA > CUT))"),
         ("below_cut", "flatten(marray(DATA, CUT + 1 > DATA))"),
         ("negative", "array(1.,2,ntrue(-1. >= DATA))"),
@@ -131,6 +134,7 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
         source
             .add_row(RecordValue::new(vec![
                 RecordField::new("CUT", Value::Scalar(casa_core::ScalarValue::Int32(cut))),
+                RecordField::new("BYTE_CUT", Value::Scalar(casa_core::ScalarValue::UInt8(0))),
                 RecordField::new("DATA", Value::Array(ArrayValue::Float32(cell))),
             ]))
             .unwrap();
@@ -157,6 +161,7 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
             .unwrap();
         let table = Table::open(TableOptions::new(path)).unwrap();
         for (name, answers) in [
+            ("above_byte", [false, false, true, false, false]),
             ("above_cut", [false, true, true, false, false]),
             ("below_cut", [false, true, true, false, true]),
             ("positive", [true, false, true, false, false]),
