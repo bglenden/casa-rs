@@ -15,10 +15,10 @@ use casa_calibration::wvr::{
 
 pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
-    if casa_ms::observation_io::is_msv4_store(&vis) {
+    if casa_ms::observation_io::is_msv4_store(&vis) && !task.flag("usefieldtab")? {
         return Err(super::refuse_msv4(
             "vis",
-            "wvrgcal requires an MSv2 MeasurementSet with WVR spectral windows (#1055)",
+            "MSv4 WVR requires usefieldtab=True. Use MSv2 for POINTING (#2599)",
         ));
     }
     let destination = task.path("caltable")?;

@@ -74,9 +74,9 @@ impl PyWvr {
                 -1,
             );
         }
-        if casa_ms::observation_io::is_msv4_store(Path::new(vis)) {
+        if !usefieldtab && casa_ms::observation_io::is_msv4_store(Path::new(vis)) {
             return Err(PyNotImplementedError::new_err(
-                "tools.wvr.gcal requires an MSv2 MeasurementSet with WVR data (#1055)",
+                "MSv4 WVR requires usefieldtab=True. Use MSv2 for POINTING (#2599)",
             ));
         }
         if !segsource
