@@ -1264,6 +1264,20 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
                 "array(1.0, 2, nelements(flatten(marray(array(1.0, shape(DATA)), DATA))))",
             )
             .unwrap();
+        for (name, expr) in [
+            ("some", "iif(any(DATA),array(1.,2,1),array(1.,2,0))"),
+            ("every", "iif(all(DATA),array(1.,2,1),array(1.,2,0))"),
+            ("same", "iif(any(DATA),array(1.,2,1),array(2.,2,1))"),
+            ("mixed", "array(1.,ntrue(DATA),nfalse(DATA))"),
+        ] {
+            source
+                .add_column(
+                    ColumnSchema::array_variable(name, PrimitiveType::Float32, Some(2)),
+                    None,
+                )
+                .unwrap();
+            source.bind_taql_column(name, expr).unwrap();
+        }
         for (width, flag) in [(8, true), (4096, false), (0, false)] {
             source
                 .add_row(RecordValue::new(vec![RecordField::new(
@@ -1275,14 +1289,35 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
                 )]))
                 .unwrap();
         }
+        source
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "DATA",
+                Value::Array(ArrayValue::Bool(
+                    ArrayD::from_shape_vec(IxDyn(&[2, 1]), vec![true, false]).unwrap(),
+                )),
+            )]))
+            .unwrap();
         save(&source, &path, manager);
         let table = Table::open(TableOptions::new(&path)).unwrap();
-        for name in ["weights", "sigma"] {
+        assert!(
+            table
+                .column_accessor("same")
+                .unwrap()
+                .array_cell_has_content_uncached(1)
+                .unwrap()
+        );
+        for (name, answers) in [
+            ("weights", [false, true, false, true]),
+            ("sigma", [false, true, false, true]),
+            ("some", [true, false, false, true]),
+            ("every", [true, false, true, false]),
+            ("mixed", [false, false, false, true]),
+        ] {
             let cells = table.column_accessor(name).unwrap();
             assert!(cells.array_cell_has_content_uncached(1).is_err());
             let denied = cells.probe_taql_array_content(1, &mut Err).unwrap_err();
             assert!(denied >= 2 * 4096, "{manager:?}");
-            for (row, expected) in [(0, false), (1, true), (2, false)] {
+            for (row, expected) in answers.into_iter().enumerate() {
                 let mut requests = vec![];
                 let actual = cells
                     .probe_taql_array_content(row, &mut |bytes| {
