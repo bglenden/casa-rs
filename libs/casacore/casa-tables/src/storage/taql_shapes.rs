@@ -3,8 +3,8 @@
 
 use super::table_control::ColumnDescContents;
 use super::{
-    CompositeStorage, RetainedTableReadMetadata, StorageError, column_is_virtual,
-    virtual_taql_column,
+    CompositeStorage, RetainedTableReadMetadata, StorageError, column_manager_type,
+    is_virtual_engine, virtual_taql_column,
 };
 use crate::taql::ast::{Expr, IndexStyle, Literal};
 use crate::taql::eval::{EvalContext, ExprValue, eval_expr};
@@ -28,88 +28,118 @@ pub(super) fn shapes(
     desc: &ColumnDescContents,
     rows: &[usize],
 ) -> Result<Shapes, StorageError> {
-    let calc = virtual_taql_column::parse_expression(desc)?;
-    let ResultShape::Array(shapes) = infer(&calc.expr, path, metadata, rows, calc.style)? else {
-        return Err(unavailable());
-    };
-    for shape in shapes.iter().flatten() {
-        virtual_taql_column::validate_shape(shape, desc).map_err(StorageError::FormatMismatch)?;
+    ShapeReader {
+        path,
+        metadata,
+        rows,
+        cache: Default::default(),
     }
-    Ok(shapes)
+    .column(desc)
 }
 
-fn infer(
-    expr: &Expr,
-    path: &Path,
-    metadata: &RetainedTableReadMetadata,
-    rows: &[usize],
-    style: IndexStyle,
-) -> Result<ResultShape, StorageError> {
-    use ResultShape::{Array, Scalar};
-    let recurse = |operand| infer(operand, path, metadata, rows, style);
-    match expr {
-        Expr::Literal(_) => Ok(Scalar),
-        Expr::ColumnRef(reference) if reference.table.is_none() => {
-            let name = &reference.column;
-            let table = &metadata.table_dat;
-            let desc = table
-                .table_desc
-                .columns
-                .iter()
-                .find(|desc| desc.col_name == *name)
-                .ok_or_else(unavailable)?;
-            if !desc.is_array {
-                return Ok(Scalar);
-            }
-            // Do not recursively evaluate another expression or follow a
-            // potentially cyclic virtual dependency.
-            if column_is_virtual(table, name) {
-                return Err(unavailable());
-            }
-            CompositeStorage
-                .plain_array_cell_shapes_uncached(path, metadata, name, rows)
-                .map(Array)
+struct ShapeReader<'a> {
+    path: &'a Path,
+    metadata: &'a RetainedTableReadMetadata,
+    rows: &'a [usize],
+    // A pending entry marks the current dependency path. Shared expressions
+    // are resolved only once per selected batch.
+    cache: std::collections::HashMap<String, Option<Shapes>>,
+}
+
+impl ShapeReader<'_> {
+    fn column(&mut self, desc: &ColumnDescContents) -> Result<Shapes, StorageError> {
+        if let Some(entry) = self.cache.get(&desc.col_name) {
+            return entry.clone().ok_or_else(unavailable);
         }
-        // TaQL broadcasts scalars. Two arrays must conform at each row.
-        Expr::Binary { left, right, .. } => match (recurse(left)?, recurse(right)?) {
-            (Scalar, other) | (other, Scalar) => Ok(other),
-            (Array(a), Array(b)) if a == b => Ok(Array(a)),
-            _ => Err(unavailable()),
-        },
-        Expr::ArrayLiteral(items) if items.iter().all(|item| matches!(item, Expr::Literal(_))) => {
-            Ok(Array(vec![Some(vec![items.len()]); rows.len()]))
+        let root = self.cache.is_empty();
+        self.cache.insert(desc.col_name.clone(), None);
+        let calc = virtual_taql_column::parse_expression(desc)?;
+        let ResultShape::Array(shapes) = self.infer(&calc.expr, calc.style)? else {
+            return Err(unavailable());
+        };
+        for shape in shapes.iter().flatten() {
+            virtual_taql_column::validate_shape(shape, desc)
+                .map_err(StorageError::FormatMismatch)?;
         }
-        Expr::FunctionCall { name, args }
-            if name.eq_ignore_ascii_case("array") && args.len() > 1 =>
-        {
-            let mut shapes = vec![Vec::with_capacity(args.len() - 1); rows.len()];
-            for axis in &args[1..] {
-                if let Expr::Literal(Literal::Int(n)) = axis {
-                    let extent = usize::try_from(*n).map_err(|_| unavailable())?;
-                    for shape in &mut shapes {
-                        shape.push(extent);
-                    }
-                } else {
-                    let extents = integer_rows(axis, style, path, &metadata.table_dat, rows)?;
-                    for (shape, n) in shapes.iter_mut().zip(extents) {
-                        shape.push(usize::try_from(n).map_err(|_| unavailable())?);
-                    }
+        if !root {
+            self.cache
+                .insert(desc.col_name.clone(), Some(shapes.clone()));
+        }
+        Ok(shapes)
+    }
+
+    fn infer(&mut self, expr: &Expr, style: IndexStyle) -> Result<ResultShape, StorageError> {
+        let (path, metadata, rows) = (self.path, self.metadata, self.rows);
+        use ResultShape::{Array, Scalar};
+
+        match expr {
+            Expr::Literal(_) => Ok(Scalar),
+            Expr::ColumnRef(reference) if reference.table.is_none() => {
+                let name = &reference.column;
+                let table = &metadata.table_dat;
+                let desc = table
+                    .table_desc
+                    .columns
+                    .iter()
+                    .find(|desc| desc.col_name == *name)
+                    .ok_or_else(unavailable)?;
+                if !desc.is_array {
+                    return Ok(Scalar);
+                }
+                match column_manager_type(table, name) {
+                    Some("VirtualTaQLColumn") => return self.column(desc).map(Array),
+                    Some(manager) if is_virtual_engine(manager) => return Err(unavailable()),
+                    _ => {}
+                }
+                CompositeStorage
+                    .plain_array_cell_shapes_uncached(path, metadata, name, rows)
+                    .map(Array)
+            }
+            // TaQL broadcasts scalars. Two arrays must conform at each row.
+            Expr::Binary { left, right, .. } => {
+                match (self.infer(left, style)?, self.infer(right, style)?) {
+                    (Scalar, other) | (other, Scalar) => Ok(other),
+                    (Array(a), Array(b)) if a == b => Ok(Array(a)),
+                    _ => Err(unavailable()),
                 }
             }
-            Ok(Array(shapes.into_iter().map(Some).collect()))
-        }
-        Expr::FunctionCall { name, args }
-            if name.eq_ignore_ascii_case("transpose") && args.len() == 1 =>
-        {
-            let Array(mut shapes) = recurse(&args[0])? else {
-                return Err(unavailable());
-            };
-            for shape in shapes.iter_mut().flatten() {
-                shape.reverse();
+            Expr::ArrayLiteral(items)
+                if items.iter().all(|item| matches!(item, Expr::Literal(_))) =>
+            {
+                Ok(Array(vec![Some(vec![items.len()]); rows.len()]))
             }
-            Ok(Array(shapes))
+            Expr::FunctionCall { name, args }
+                if name.eq_ignore_ascii_case("array") && args.len() > 1 =>
+            {
+                let mut shapes = vec![Vec::with_capacity(args.len() - 1); rows.len()];
+                for axis in &args[1..] {
+                    if let Expr::Literal(Literal::Int(n)) = axis {
+                        let extent = usize::try_from(*n).map_err(|_| unavailable())?;
+                        for shape in &mut shapes {
+                            shape.push(extent);
+                        }
+                    } else {
+                        let extents = integer_rows(axis, style, path, &metadata.table_dat, rows)?;
+                        for (shape, n) in shapes.iter_mut().zip(extents) {
+                            shape.push(usize::try_from(n).map_err(|_| unavailable())?);
+                        }
+                    }
+                }
+                Ok(Array(shapes.into_iter().map(Some).collect()))
+            }
+            Expr::FunctionCall { name, args }
+                if name.eq_ignore_ascii_case("transpose") && args.len() == 1 =>
+            {
+                let Array(mut shapes) = self.infer(&args[0], style)? else {
+                    return Err(unavailable());
+                };
+                for shape in shapes.iter_mut().flatten() {
+                    shape.reverse();
+                }
+                Ok(Array(shapes))
+            }
+            _ => Err(unavailable()),
         }
-        _ => Err(unavailable()),
     }
 }
 

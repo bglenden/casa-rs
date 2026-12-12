@@ -842,7 +842,9 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         .unwrap();
     for (name, expression) in [
         ("alias", "DATA"),
+        ("cycle", "cycle + DATA"),
         ("scaled", "DATA * 2.0 + DATA"),
+        ("chained", "transpose(scaled + alias) + transpose(scaled)"),
         ("reversed", "transpose(DATA)"),
         ("wide", "array(1.0, 2, 1048576)"),
         ("dynamic", "array(1.0, 2, WIDTH * 2)"),
@@ -867,11 +869,18 @@ fn computed_array_shapes_need_no_numerical_tiles() {
     }
     assert!(removed > 0);
     let reopened = Table::open(TableOptions::new(&path)).unwrap();
-    for name in ["alias", "scaled", "reversed", "wide", "dynamic"] {
+    assert!(
+        reopened
+            .column_accessor("cycle")
+            .unwrap()
+            .array_shapes_uncached(&[0])
+            .is_err()
+    );
+    for name in ["alias", "scaled", "chained", "reversed", "wide", "dynamic"] {
         let col = reopened.column_accessor(name).unwrap();
         let (full, empty) = match name {
             "wide" => (vec![2, 1048576], vec![2, 1048576]),
-            "reversed" => (vec![4096, 2], vec![0, 2]),
+            "reversed" | "chained" => (vec![4096, 2], vec![0, 2]),
             _ => (vec![2, 4096], vec![2, 0]),
         };
         assert_eq!(

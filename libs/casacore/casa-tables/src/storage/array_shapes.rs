@@ -390,18 +390,10 @@ impl CompositeStorage {
         )?;
         let origin = super::virtual_forward::indexed_forward_table_name(forwarded)?;
         let path = add_directory_for_link(&origin, table_path);
-        if column_is_virtual(table, row_column) {
-            let is_taql = table
-                .column_set
-                .columns
-                .iter()
-                .find(|entry| entry.original_name == row_column)
-                .is_some_and(|entry| {
-                    table.column_set.data_managers.iter().any(|dm| {
-                        dm.seq_nr == entry.dm_seq_nr && dm.type_name == "VirtualTaQLColumn"
-                    })
-                });
-            if is_taql {
+        if let Some(manager) =
+            column_manager_type(table, row_column).filter(|m| is_virtual_engine(m))
+        {
+            if manager == "VirtualTaQLColumn" {
                 return Ok((
                     path,
                     super::taql_shapes::indexed_rows(table_path, table, row_column, rows)?,

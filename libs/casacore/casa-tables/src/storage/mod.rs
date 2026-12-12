@@ -552,20 +552,21 @@ impl CompositeStorage {
     }
 }
 
-fn column_is_virtual(table_dat: &TableDatContents, column: &str) -> bool {
-    let Some(binding) = table_dat
-        .column_set
+fn column_manager_type<'a>(table: &'a TableDatContents, column: &str) -> Option<&'a str> {
+    let managers = &table.column_set;
+    let binding = managers
         .columns
         .iter()
-        .find(|entry| entry.original_name == column)
-    else {
-        return false;
-    };
-    table_dat
-        .column_set
+        .find(|entry| entry.original_name == column)?;
+    managers
         .data_managers
         .iter()
-        .any(|manager| manager.seq_nr == binding.dm_seq_nr && is_virtual_engine(&manager.type_name))
+        .find(|dm| dm.seq_nr == binding.dm_seq_nr)
+        .map(|dm| dm.type_name.as_str())
+}
+
+fn column_is_virtual(table: &TableDatContents, column: &str) -> bool {
+    column_manager_type(table, column).is_some_and(is_virtual_engine)
 }
 
 #[cfg(test)]
