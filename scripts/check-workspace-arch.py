@@ -15,6 +15,7 @@ Checks, from `resources/imaging-architecture/dependency-policy.json`:
 4. source rules: regexes that must not match outside grandfathered files.
    A rule whose `roots` is `"definitional"` covers the definitional packages'
    sources.
+   An allowed expression exempts only that literal call in its named file.
    The grandfather list only shrinks: a listed file that no longer exists or
    no longer matches fails the check so the entry is removed. Test code is
    skipped unless a rule says otherwise: items gated by `#[cfg(test)]`, and
@@ -245,6 +246,11 @@ def self_test() -> int:
         if found != expected:
             failures += 1
             print(f"workspace-arch self-test failed: {name}", file=sys.stderr)
+    discovery = 'std::env::var_os("DATA_ROOT")'
+    rule = {"allowed_expressions": {"data.rs": [discovery]}}
+    assert not source_matches(rule, pattern, "data.rs", discovery)
+    assert source_matches(rule, pattern, "other.rs", discovery)
+    assert source_matches(rule, pattern, "data.rs", discovery + '; std::env::var("SWITCH")')
     for name, files, expected in MODULE_CASES:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -592,6 +598,12 @@ def rule_files(rule: dict) -> list[Path]:
     return files
 
 
+def source_matches(rule: dict, pattern: re.Pattern, path: str, source: str) -> bool:
+    for expression in rule.get("allowed_expressions", {}).get(path, ()):
+        source = source.replace(expression, " ")
+    return pattern.search(source) is not None
+
+
 def rule_violations(rule: dict) -> set[str]:
     pattern = re.compile(rule["regex"], re.MULTILINE)
     violating: set[str] = set()
@@ -599,8 +611,9 @@ def rule_violations(rule: dict) -> set[str]:
         source = path.read_text(encoding="utf-8")
         if rule.get("ignore_inline_tests", True):
             source = strip_inline_tests(source)
-        if pattern.search(source):
-            violating.add(str(path.relative_to(REPO_ROOT)))
+        relative = str(path.relative_to(REPO_ROOT))
+        if source_matches(rule, pattern, relative, source):
+            violating.add(relative)
     return violating
 
 
