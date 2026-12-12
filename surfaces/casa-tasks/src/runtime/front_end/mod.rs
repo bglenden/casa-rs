@@ -960,12 +960,12 @@ where
             };
             // Checked here, so that a value the surface refuses is named.
             if let Err(error) = crate::runtime::cli::checked_value(bundle, binding, &value) {
-                if let Some(combined) =
+                if let Some((parameter, combined)) =
                     combined_json_type_refusals(bundle, &request, name, &error, || {
                         raw.as_ref().map(|r| &r.values)
                     })
                 {
-                    return refuse(&request.surface, combined, Some(name.clone()));
+                    return refuse(&request.surface, combined, Some(parameter));
                 }
                 return refuse(&request.surface, error, Some(name.clone()));
             }
@@ -1146,16 +1146,17 @@ fn open_session(request: OpenSessionRequest) -> Result<ParameterSession, String>
 }
 
 /// On a JSON refusal, combine only errors that are all covered by the
-/// pinned CASA type rules. The ordinary first error handles mixed refusals.
+/// pinned rules. A native parser can fail before the first CASA error.
 fn combined_json_type_refusals<'a>(
     bundle: &SurfaceContractBundle,
     request: &TaskRunRequest,
     first_name: &str,
     first_error: &str,
     raw_values: impl Fn() -> Option<&'a BTreeMap<String, &'a RawValue>>,
-) -> Option<String> {
+) -> Option<(String, String)> {
     use crate::runtime::casa_type_diagnostics::{
-        combine_type_refusals, direct_type, parse_variant_json, type_refusal, value_refusal,
+        accepts_empty_vector, combine_type_refusals, direct_type, parse_variant_json, type_refusal,
+        value_refusal,
     };
 
     if request.values.len() < 2 {
@@ -1179,10 +1180,12 @@ fn combined_json_type_refusals<'a>(
         if let Err(error) = crate::runtime::cli::checked_value(bundle, binding, &value) {
             // A variant may pass CASA's checker and fail a later native
             // quantity parser. It cannot suppress independent CASA errors.
-            if name != first_name
-                && direct_type(&request.surface, name) == Some("cVariant")
+            if direct_type(&request.surface, name) == Some("cVariant")
                 && !matches!(value, ParameterValue::Complex(_))
             {
+                continue;
+            }
+            if accepts_empty_vector(&request.surface, name, &value) {
                 continue;
             }
             let exact = type_refusal(&request.surface, name, &value)
@@ -1196,7 +1199,13 @@ fn combined_json_type_refusals<'a>(
             messages.push((name.as_str(), message));
         }
     }
-    combine_type_refusals(messages.iter().map(|(name, error)| (*name, error.as_str())))
+    let parameter = messages.first()?.0.to_owned();
+    let message = if messages.len() == 1 {
+        messages.pop()?.1
+    } else {
+        combine_type_refusals(messages.iter().map(|(name, error)| (*name, error.as_str())))?
+    };
+    Some((parameter, message))
 }
 
 fn apply_typed_values(

@@ -1210,16 +1210,31 @@ fn json_run_combines_casa_choices_bounds_and_types_with_variants() {
             json!({"threshold":"bad", "mask":17, "nterms":"x"}),
             "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'nterms': ['must be of cInt type']}",
         ),
+        (
+            json!({"threshold":"bad", "weighting":17}),
+            "{'weighting': ['must be of cStr type']}",
+        ),
+        (
+            json!({"imsize":[], "weighting":17}),
+            "{'weighting': ['must be of cStr type']}",
+        ),
+        (
+            json!({"threshold":"bad", "weighting":17, "wprojplanes":"bad"}),
+            "{'weighting': ['must be of cStr type'], 'wprojplanes': ['must be of cInt type']}",
+        ),
     ] {
         values["vis"] = json!(workspace.path());
         let request = json!({"surface":"tclean","values":values});
         std::fs::write(&path, request.to_string()).unwrap();
         let output = front_end.dispatch(&args(&["--json-run", path.to_str().unwrap()]));
-        let TaskReply::Failed { message, .. } = serde_json::from_str(&output.stdout).unwrap()
+        let TaskReply::Failed {
+            message, parameter, ..
+        } = serde_json::from_str(&output.stdout).unwrap()
         else {
             panic!("expected refusal")
         };
         assert_eq!(message, expected, "{request}");
+        assert_eq!(parameter.as_deref(), expected.split('\'').nth(1));
     }
 }
 

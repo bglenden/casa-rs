@@ -200,6 +200,17 @@ fn vector_accepts(
     }
 }
 
+/// CASA accepts an empty vector for a vector alternative even if the task
+/// subsequently requires one or more elements (for example tclean imsize).
+pub(super) fn accepts_empty_vector(surface: &str, name: &str, value: &ParameterValue) -> bool {
+    matches!(value, ParameterValue::Array(items) if items.is_empty())
+        && union_types(surface, name).is_some_and(|types| {
+            types
+                .iter()
+                .any(|kind| type_accepts(kind, value) == Some(true))
+        })
+}
+
 /// Whether the pinned CASA schema declares a parameter as a single `cInt`.
 pub(crate) fn integer_parameter(surface: &str, name: &str) -> bool {
     direct_type(surface, name) == Some("cInt")
