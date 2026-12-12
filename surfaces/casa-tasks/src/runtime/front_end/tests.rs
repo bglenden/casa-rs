@@ -1496,3 +1496,29 @@ fn required_input_precedes_unrelated_value_errors() {
     std::fs::write(missing, "").unwrap();
     assert!(run().contains("axes"));
 }
+
+#[test]
+fn catalog_help_includes_selection_and_output_examples() {
+    for (task, examples) in [
+        (
+            "immoments",
+            &[
+                "5~12",
+                "[0.002, 100.0]",
+                "result.image",
+                "target.crtf",
+                "\"cube.image\" > 0.002",
+            ][..],
+        ),
+        ("flagdata", &["0:5~12", "09:00:00~09:30:00"][..]),
+    ] {
+        let bundle = builtin_surface_bundle(task).unwrap();
+        let text = help::render_help(task, std::slice::from_ref(&bundle), &bundle);
+        for example in examples {
+            assert!(
+                text.contains(&format!("Example value: {example}")),
+                "{task}: {example}"
+            );
+        }
+    }
+}

@@ -201,6 +201,9 @@ def format_summary(concept: dict[str, Any], binding: dict[str, Any], context: st
         required(concept, "documentation", context), f"{context}.documentation"
     )
     summary = plain_cell(required(documentation, "summary", f"{context}.documentation"))
+    example = next((v for v in documentation.get("examples", []) if v.strip()), None)
+    if example:
+        summary += f"<br>Example value: {code_cell(example)}"
     surface_note = binding.get("surface_note")
     if surface_note:
         summary += f"<br><em>Surface:</em> {plain_cell(surface_note)}"
