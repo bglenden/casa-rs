@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Canonical syntax and dataset-context validation for MeasurementSet selectors.
 
-use crate::selection::syntax::{
-    first_invalid_id, parse_numeric_id_ranges, parse_numeric_id_selector, parse_spw_ranges,
-};
+use crate::selection::syntax::{first_invalid_id, parse_numeric_id_ranges, parse_spw_ranges};
 use crate::{MeasurementSet, MsError, MsResult, MsSelection};
 
 /// Selector fields accepted by [`validate_ms_selector_edit`].
@@ -61,7 +59,9 @@ pub fn validate_ms_selector_edit(
 
     let mut request = MsSelection::default();
     match kind {
-        MsSelectorKind::Field => request.field = Some(value.to_string()),
+        // Resolve once against the catalogue. CASA retains partial matches
+        // and permits out-of-range numbers as FIELD names or codes.
+        MsSelectorKind::Field => return ms.resolve_field_selector(value).map(|_| ()),
         MsSelectorKind::SpectralWindow => return validate_spw_bounds(ms, value),
         MsSelectorKind::TimeRange => request.timerange = Some(value.to_string()),
         MsSelectorKind::UvRange => request.uvrange = Some(value.to_string()),
@@ -100,17 +100,11 @@ pub fn validate_ms_selector_edit(
     }
 
     request.compile(ms)?;
-    match kind {
-        MsSelectorKind::Field => {
-            let numeric = numeric_parts(value);
-            validate_ids_below(&numeric, "field", ms.field()?.row_count())
-        }
-        MsSelectorKind::Antenna => {
-            let ids = antenna_numeric_parts(value);
-            validate_ids_below(&ids, "antenna", ms.antenna()?.row_count())
-        }
-        _ => Ok(()),
+    if matches!(kind, MsSelectorKind::Antenna) {
+        let ids = antenna_numeric_parts(value);
+        validate_ids_below(&ids, "antenna", ms.antenna()?.row_count())?;
     }
+    Ok(())
 }
 
 fn validate_spw_bounds(ms: &MeasurementSet, value: &str) -> MsResult<()> {
@@ -134,20 +128,6 @@ fn validate_spw_bounds(ms: &MeasurementSet, value: &str) -> MsResult<()> {
         }
     }
     Ok(())
-}
-
-fn numeric_parts(value: &str) -> Vec<i32> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|part| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|character| character.is_ascii_digit() || character == '~')
-        })
-        .flat_map(|part| parse_numeric_id_selector(part, "selector").unwrap_or_default())
-        .collect()
 }
 
 fn antenna_numeric_parts(value: &str) -> Vec<i32> {

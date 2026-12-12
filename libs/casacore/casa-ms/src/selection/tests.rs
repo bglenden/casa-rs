@@ -277,6 +277,36 @@ fn state_selection() {
 }
 
 #[test]
+fn field_edits_use_catalogue_matches_even_for_wide_numeric_ranges() {
+    use casa_core::{ScalarValue, Value};
+    let mut ms =
+        MeasurementSet::create_memory(crate::builder::MeasurementSetBuilder::new()).unwrap();
+    add_selection_test_fields(&mut ms, 1);
+    let fields = ms.subtable_mut(SubtableId::Field).unwrap();
+    for (name, text) in [("NAME", "123"), ("CODE", "456")] {
+        fields
+            .row_accessor_mut()
+            .set_cell(0, name, Value::Scalar(ScalarValue::String(text.to_owned())))
+            .unwrap();
+    }
+    let check = |value: &str| {
+        validate_ms_selector_edit(
+            &ms,
+            MsSelectorKind::Field,
+            value,
+            MsSelectorEditContext::default(),
+        )
+    };
+    for value in ["0~2147483647", "0,999", "123", "456", "1~124"] {
+        check(value).unwrap();
+        assert_eq!(ms.resolve_field_selector(value).unwrap(), [0], "{value}");
+    }
+    for value in ["999", "999~2147483647", "5~1", "0,,1"] {
+        assert!(check(value).is_err(), "{value}");
+    }
+}
+
+#[test]
 fn unmatched_numeric_fields_select_no_rows_in_structured_and_taql_paths() {
     let mut ms =
         MeasurementSet::create_memory(crate::builder::MeasurementSetBuilder::new()).unwrap();
