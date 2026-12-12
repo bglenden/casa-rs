@@ -19,6 +19,8 @@ mod memory_harness;
 mod selected_incremental_arrays;
 #[path = "api_cases/selected_read_footprint.rs"]
 mod selected_read_footprint;
+#[path = "api_cases/selected_shapes.rs"]
+mod selected_shapes;
 #[path = "api_cases/selected_write_footprint.rs"]
 mod selected_write_footprint;
 #[path = "api_cases/ssm_long_strings.rs"]

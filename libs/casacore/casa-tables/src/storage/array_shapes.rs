@@ -284,6 +284,24 @@ impl CompositeStorage {
         })
     }
 
+    /// Probe the layout header before choosing a reader. A saved reference
+    /// can contain millions of row numbers even for a one-cell inspection.
+    pub(crate) fn load_array_shapes_for_projection(
+        &self,
+        table_path: &Path,
+        column: &str,
+        rows: &[usize],
+    ) -> Result<Option<Vec<Option<Vec<usize>>>>, StorageError> {
+        if matches!(
+            read_table_link(&table_path.join(TABLE_CONTROL_FILE))?,
+            TableLink::Plain
+        ) {
+            return Ok(None);
+        }
+        self.forwarded_shapes(table_path.to_owned(), None, column, rows, &HashSet::new())
+            .map(Some)
+    }
+
     pub(crate) fn plain_array_cell_shapes_uncached(
         &self,
         table_path: &Path,
@@ -333,8 +351,7 @@ impl CompositeStorage {
                     &forwarded.col_name,
                 )?;
                 let path = add_directory_for_link(&origin, table_path);
-                let layout = read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?;
-                self.load_array_shapes_in_layout(&path, layout, &forwarded.col_name, rows)
+                self.forwarded_shapes(path, None, &forwarded.col_name, rows, &HashSet::new())
             }
             "StManAipsIO" => {
                 let data = table_path.join(format!("{TABLE_DATA_FILE_PREFIX}{}", manager.seq_nr));
@@ -524,7 +541,7 @@ impl CompositeStorage {
                     }
                     TableLink::Concatenation => {
                         check_forward_path(&mut seen, &path)?;
-                        let selected = self.indexed_concat_shapes(&path, &column, &rows, &seen)?;
+                        let selected = self.concat_member_shapes(&path, &column, &rows, &seen)?;
                         for (slot, shape) in slots.into_iter().zip(selected) {
                             shapes[slot] = shape;
                         }
@@ -579,7 +596,7 @@ impl CompositeStorage {
         Ok(shapes)
     }
 
-    fn indexed_concat_shapes(
+    fn concat_member_shapes(
         &self,
         path: &Path,
         column: &str,
