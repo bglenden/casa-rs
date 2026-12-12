@@ -4,6 +4,7 @@ use super::*;
 
 mod fast_arrays;
 mod metadata;
+mod noise;
 mod publication;
 mod row_order;
 mod selection;
@@ -522,6 +523,7 @@ pub(super) fn mstransform_staged(
             .map(|(&spw, bins)| (spw, (0..bins.len()).map(|channel| vec![channel]).collect()))
             .collect::<BTreeMap<i32, Vec<Vec<usize>>>>()
     });
+    let slots = noise::SpectrumSlots::new(row_spectrum_names);
     let mut spectrum_available = vec![false; row_spectrum_names.len()];
     let mut time_projection = time_groups.as_ref().map(|_| {
         TimeProjection::new(
@@ -649,8 +651,8 @@ pub(super) fn mstransform_staged(
                 coordinates.flag_row = continuum::row_flag(flags.as_ref(), None);
             }
         }
-        let legacy_row_flags = if legacy_channel_averaging {
-            Some(
+        let row_flags = (legacy_channel_averaging || polarization.is_some())
+            .then(|| {
                 input
                     .main_table()
                     .column_accessor("FLAG_ROW")
@@ -658,24 +660,14 @@ pub(super) fn mstransform_staged(
                     .map_err(|source| MsTransformError::MutateMeasurementSet {
                         path: request.input_ms.display().to_string(),
                         source: Box::new(source),
-                    })?,
-            )
-        } else {
-            None
-        };
-        let mut input_row_flags = if let Some(projection) = &polarization {
-            let row_flags = input
-                .main_table()
-                .column_accessor("FLAG_ROW")
-                .and_then(|column| column.scalar_cells_owned_for_rows(input_rows))
-                .map_err(|source| MsTransformError::MutateMeasurementSet {
-                    path: request.input_ms.display().to_string(),
-                    source: Box::new(source),
-                })?;
+                    })
+            })
+            .transpose()?;
+        if let (Some(projection), Some(row_flags)) = (&polarization, &row_flags) {
             projection
                 .apply(
                     &mut input_block,
-                    (descriptions, &row_flags),
+                    (descriptions, row_flags),
                     (&ddid_to_spw, &channel_selection),
                     &spectra.source,
                 )
@@ -683,10 +675,12 @@ pub(super) fn mstransform_staged(
                     path: request.input_ms.display().to_string(),
                     source: Box::new(source),
                 })?;
-            writes_rows.then(|| row_flags.into_iter())
-        } else {
-            None
-        };
+        }
+        let legacy_row_flags = row_flags.as_ref().filter(|_| legacy_channel_averaging);
+        let mut input_row_flags = row_flags
+            .as_ref()
+            .filter(|_| writes_rows && polarization.is_some())
+            .map(|rows| rows.iter().cloned());
         let mut data_values = visibility
             .copies()
             .iter()
@@ -825,15 +819,8 @@ pub(super) fn mstransform_staged(
                     .map(|value| select_correlations(value, name))
                     .transpose()?;
             }
-            let source_spectrum =
-                |name| row_spectrum_names.iter().position(|&source| source == name);
-            let spectra_cells = SpectrumCells {
-                weight: source_spectrum("WEIGHT_SPECTRUM")
-                    .and_then(|index| row_spectra[index].as_ref()),
-                sigma: source_spectrum("SIGMA_SPECTRUM")
-                    .and_then(|index| row_spectra[index].as_ref()),
-            };
-            let legacy_averages = if let Some(row_flags) = &legacy_row_flags
+            let spectra_cells = slots.cells(&row_spectra);
+            let legacy_averages = if let Some(row_flags) = legacy_row_flags
                 && !bins_are_single_channel(bins)
             {
                 let flag_row =
@@ -1165,239 +1152,53 @@ pub(super) fn mstransform_staged(
             }
             let averaged_noise =
                 combined_noise.or_else(|| averages.map(|averages| averages.statistics()));
-            if let Some(weights) = baseline_weights
-                && let Some((original_weight, sigma)) = &noise
-            {
-                let (mut original_weight, mut sigma) = (original_weight.clone(), sigma.clone());
-                visibility.align_scalar_weights(&mut original_weight, &mut sigma);
-                push_f32_array_row(
-                    &mut write_session,
-                    "WEIGHT",
-                    &weights,
-                    &request.output_ms,
-                    row_index,
-                )?;
-                push_f32_array_row(
-                    &mut write_session,
-                    "SIGMA",
-                    &sigma,
-                    &request.output_ms,
-                    row_index,
-                )?;
-                for &column in &spectra.output {
-                    undefined(&mut write_session, column)?;
-                }
-                touched_spws.insert(spw_id);
-                continue;
-            }
-            let Some((weight, sigma)) = noise else {
-                // CASA publishes these columns with undefined cells when the
-                // transformed visibility column is FLOAT_DATA.
-                for column in ["WEIGHT", "SIGMA"]
-                    .into_iter()
-                    .chain(spectra.output.iter().copied())
-                {
-                    undefined(&mut write_session, column)?;
-                }
-                touched_spws.insert(spw_id);
-                continue;
-            };
-            if let Some(parts) = &partitions {
-                let statistics = averaged_noise.ok_or_else(|| {
-                    MsTransformError::Spectrum("Missing split-regrid noise statistics.".into())
-                })?;
-                parts.write_noise(
-                    &mut write_session,
-                    &statistics,
-                    &transformed_flags,
-                    spectra.fill_standard,
-                    &request.output_ms,
-                    row_index,
-                )?;
-                if !spectra.fill_standard {
-                    for &column in &spectra.output {
-                        undefined(&mut write_session, column)?;
-                    }
-                }
-                touched_spws.insert(spw_id);
-                continue;
-            }
-            // TimeProjection already put the legacy weights on this grid.
-            let projected_legacy_weight = legacy
-                && averaging_time
-                && spectra.fill_standard
-                && spectra_cells.weight.is_some_and(|weight| {
-                    weight.shape() == flags.shape()
-                        && weight.shape().get(1) == Some(&bins.len())
-                        && bins
-                            .iter()
-                            .enumerate()
-                            .all(|(i, bin)| bin.as_slice() == [i])
-                });
-            let (mut weight, mut sigma, task_spectra) = if let Some(SpectralOperation {
-                kernel: SpectrumOperator::Convolution(kernel),
-                ..
-            }) = &operation
-            {
-                let corrected = visibility.corrected_becomes_data();
-                let (weight, sigma) =
-                    unaveraged_spectra(&weight, &sigma, spectra_cells, &flags, bins, corrected)
-                        .map_err(mutation_error)?;
-                let ArrayValue::Bool(output_flags) = &transformed_flags else {
-                    return Err(MsTransformError::Spectrum(
-                        "Spectral flags must be Bool.".into(),
-                    ));
-                };
-                let statistics = convolution::statistics(
-                    weight,
-                    sigma,
-                    output_flags,
-                    kernel.weight_kernel(),
-                    corrected,
-                )
-                .map_err(mutation_error)?;
-                (
-                    statistics.weight,
-                    statistics.sigma,
-                    spectra
-                        .fill_standard
-                        .then_some((statistics.weight_spectrum, statistics.sigma_spectrum)),
-                )
-            } else if let Some(averages) = averaged_noise {
-                (
-                    averages.weight,
-                    averages.sigma,
-                    spectra
-                        .fill_standard
-                        .then_some((averages.weight_spectrum, averages.sigma_spectrum)),
-                )
-            } else if spectra.fill_standard && !projected_legacy_weight {
-                let values = unaveraged_spectra(
-                    &weight,
-                    &sigma,
-                    spectra_cells,
-                    &flags,
-                    bins,
-                    visibility.corrected_becomes_data() && !averaging_time,
-                )
-                .map_err(mutation_error)?;
-                (weight, sigma, Some(values))
-            } else {
-                (weight, sigma, None)
-            };
-            if let Some(regrid) = &regrid
-                && legacy_grid.is_some()
-            {
-                regrid
-                    .scale_noise(&mut weight, false, hanning)
-                    .map_err(mutation_error)?;
-                regrid
-                    .scale_noise(&mut sigma, true, hanning)
-                    .map_err(mutation_error)?;
-            } else if continuum.is_some()
-                && !task_average
-                && !convolving
-                && !hanning
-                && combination.is_none()
-                && regrid.is_none()
-            {
-                let channels =
-                    (!averaging_time).then_some(channel_selection[&spw_id].channels.as_slice());
-                continuum::mean_noise(&mut weight, spectra_cells.weight, &flags, channels);
-                continuum::mean_noise(&mut sigma, spectra_cells.sigma, &flags, channels);
-                visibility.align_scalar_weights(&mut weight, &mut sigma);
-            } else if splitting && !averaging_time {
-                if let Some(bin) = bins.first().filter(|bin| bin.len() > 1) {
-                    let width = bin[0].abs_diff(bin[bin.len() - 1]) + 1;
-                    legacy_split::scale_channel_noise(&visibility, width, &mut weight, &mut sigma)
-                        .map_err(mutation_error)?;
-                }
-                legacy_split::align_row_noise(&visibility, &mut weight, &mut sigma)
-                    .map_err(mutation_error)?;
-            } else if grammar == RowGrammar::Transform
-                && !task_average
-                && !averaging_time
-                && !convolving
-                && !hanning
-                && combination.is_none()
-                && regrid.is_none()
-                && !legacy
-            {
-                visibility.align_scalar_weights(&mut weight, &mut sigma);
-            }
-            push_f32_array_row(
-                &mut write_session,
-                "WEIGHT",
-                &weight,
-                &request.output_ms,
+            let kernel = operation.as_ref().and_then(|op| match &op.kernel {
+                SpectrumOperator::Convolution(kernel) => Some(kernel.weight_kernel()),
+                SpectrumOperator::Baseline(_) => None,
+            });
+            noise::RowNoise {
+                output: &request.output_ms,
                 row_index,
-            )?;
-            push_f32_array_row(
-                &mut write_session,
-                "SIGMA",
-                &sigma,
-                &request.output_ms,
-                row_index,
-            )?;
-            let (mut task_weight, mut task_sigma) =
-                task_spectra.map_or((None, None), |(weight, sigma)| (Some(weight), Some(sigma)));
-            let mut legacy_weight_spectrum = legacy_averages
-                .as_ref()
-                .map(legacy_split::ChannelAverages::weight_spectrum);
-            for &name in &spectra.output {
-                let transformed = match name {
-                    _ if legacy_grid.is_some() => {
-                        let projector = regrid.as_ref().expect("legacy spectral rewrite grid");
-                        source_spectrum(name)
-                            .and_then(|index| row_spectra[index].take())
-                            .map(|value| {
-                                let mut output = projector.apply(value, fft_flags.as_ref())?;
-                                projector.scale_noise(
-                                    &mut output,
-                                    name == "SIGMA_SPECTRUM",
-                                    hanning,
-                                )?;
-                                Ok(output)
-                            })
-                            .transpose()
-                            .map_err(mutation_error)?
-                    }
-                    "WEIGHT_SPECTRUM" if legacy_weight_spectrum.is_some() => {
-                        legacy_weight_spectrum.take().flatten()
-                    }
-                    "WEIGHT_SPECTRUM" if projected_legacy_weight => {
-                        source_spectrum(name).and_then(|index| row_spectra[index].take())
-                    }
-                    "WEIGHT_SPECTRUM"
-                        if grammar == RowGrammar::Transform && (!legacy || averaging_time) =>
-                    {
-                        task_weight.take()
-                    }
-                    "SIGMA_SPECTRUM" if grammar == RowGrammar::Transform => task_sigma.take(),
-                    _ => source_spectrum(name)
-                        .and_then(|index| row_spectra[index].take())
-                        .map(|value| {
-                            if name == "SIGMA_SPECTRUM" {
-                                transform_sigma_channels(value, &flags, bins)
-                            } else {
-                                transform_weight_channels(value, &flags, bins)
-                            }
-                        })
-                        .transpose()
-                        .map_err(mutation_error)?,
-                };
-                if let Some(transformed) = transformed {
-                    push_f32_array_row(
-                        &mut write_session,
-                        name,
-                        &transformed,
-                        &request.output_ms,
-                        row_index,
-                    )?;
+                visibility: &visibility,
+                spectra: &spectra,
+                partitions: partitions.as_ref(),
+                regrid: regrid.as_ref(),
+                legacy_grid: legacy_grid.is_some(),
+                legacy,
+                splitting,
+                averaging_time,
+                unmodified_grid: !task_average
+                    && !convolving
+                    && !hanning
+                    && combination.is_none()
+                    && regrid.is_none(),
+                has_continuum: continuum.is_some(),
+                hanning,
+                grammar,
+                flags: &flags,
+                transformed_flags: &transformed_flags,
+                fft_flags: fft_flags.as_ref(),
+                bins,
+                kernel,
+                selected_channels: if continuum.is_some() && !averaging_time {
+                    channel_selection
+                        .get(&spw_id)
+                        .map(|s| s.channels.as_slice())
                 } else {
-                    undefined(&mut write_session, name)?;
-                }
+                    None
+                },
+                slots,
             }
+            .write(
+                &mut write_session,
+                noise,
+                baseline_weights,
+                averaged_noise,
+                legacy_averages
+                    .as_ref()
+                    .map(legacy_split::ChannelAverages::weight_spectrum),
+                &mut row_spectra,
+            )?;
             touched_spws.insert(spw_id);
         }
         #[cfg(feature = "transform-test-hooks")]
