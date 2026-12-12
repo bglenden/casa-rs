@@ -7,7 +7,6 @@ use casa_core::measures::{
     direction::MDirection,
     frequency::{FrequencyRef, MFrequencyConverter},
 };
-use casa_imaging_runtime::{Demand, admit};
 use casa_ms::CubeInterpolation;
 
 use super::{
@@ -93,14 +92,11 @@ pub(super) fn plan(
         .map(|window| window.frequencies_hz.len())
         .sum();
     let frequency_scratch = channels.max(1).saturating_mul(2 * size_of::<f64>()) as u64;
-    let mut charge = admit(
-        &context.host,
-        &context.policy,
-        &Demand {
-            phase: "AWP2 dish surface",
-            memory: (16_u64 << 20).saturating_add(frequency_scratch),
-        },
-    )?;
+    let mut charge = casa_imaging_runtime::OwnerBytes {
+        cf_cells: (16_u64 << 20).saturating_add(frequency_scratch),
+        ..Default::default()
+    }
+    .admit(&context.host, &context.policy, "AWP2 dish surface")?;
     let frequencies_hz = beam_frequencies(windows, band)?;
     let count = wprojplanes.map_or(1, std::num::NonZeroUsize::get);
     let maximum_w = surveyed.survey.w.maximum_abs_m * frequencies_hz.last().unwrap()

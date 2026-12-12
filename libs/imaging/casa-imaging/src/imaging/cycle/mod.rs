@@ -29,7 +29,7 @@ use casa_imaging_runtime::pass::{
 };
 use casa_imaging_runtime::{
     Admitted, CubeState, Demand, Diagnostics, HostResources, MinorCycleOutcome, MinorCycleSetup,
-    MinorLayout, PsfCache, Reservation, ResourcePolicy, RunSummary, admit, admit_with_extra,
+    MinorLayout, PsfCache, Reservation, ResourcePolicy, RunSummary, admit, admit_owned,
     free_memory, mask_bytes, prepare_bytes, prepare_bytes_for,
     prepare_minor_cycle_with_residual_masks, psf_cache_bytes, run_bytes, run_bytes_for,
     run_minor_cycle, run_phase,
@@ -850,7 +850,11 @@ impl<'a> Run<'a> {
 
     /// Admit `memory` bytes for `phase` under the run's policy.
     fn admit(&self, phase: &'static str, memory: u64) -> Result<Reservation, ImagingError> {
-        Ok(admit(&self.host, &self.policy, &Demand { phase, memory })?)
+        Ok(casa_imaging_runtime::OwnerBytes {
+            scratch: memory,
+            ..Default::default()
+        }
+        .admit(&self.host, &self.policy, phase)?)
     }
 
     /// Hand the pass's charge on to what `major` holds resident: join it to
@@ -881,6 +885,10 @@ impl<'a> Run<'a> {
             )?);
         }
         self.retained.retain(resident);
+        self.retained.reassign(casa_imaging_runtime::OwnerBytes {
+            taylor_planes: resident,
+            ..Default::default()
+        });
         Ok(())
     }
 
@@ -1007,8 +1015,10 @@ impl<'a> Run<'a> {
         // planned (#736, #449).
         let minimum = demand.bytes(if writes { demand.planes() } else { 1 });
         (demand.chunk_placements, demand.chunk_sets) = demand.plan_chunks(planes, free, writes);
-        let wave = demand.bytes(planes);
-        let reservation = admit_with_extra(
+        let mut owners = demand.owners(planes);
+        let wave = owners.total();
+        owners.scratch += besides;
+        let reservation = admit_owned(
             &self.host,
             &self.policy,
             &Demand {
@@ -1016,6 +1026,7 @@ impl<'a> Run<'a> {
                 memory: wave + besides,
             },
             wave.saturating_sub(minimum),
+            owners,
         )?;
         Ok(Admitted {
             value: PassPlan {
@@ -1042,7 +1053,12 @@ impl<'a> Run<'a> {
             self.source.maximum_block().channels(),
             free_memory(&self.host, &self.policy),
         )?;
-        let charge = self.admit("kept imaging weights", bytes).ok()?;
+        let charge = casa_imaging_runtime::OwnerBytes {
+            visibilities: bytes,
+            ..Default::default()
+        }
+        .admit(&self.host, &self.policy, "kept imaging weights")
+        .ok()?;
         Some((WeightCache::new(samples), charge))
     }
 
@@ -1102,7 +1118,13 @@ impl<'a> Run<'a> {
             return;
         }
         let bytes = row_work.bytes();
-        match self.admit("region row work", bytes) {
+        match (casa_imaging_runtime::OwnerBytes {
+            workers: bytes,
+            ..Default::default()
+        })
+        .admit(&self.host, &self.policy, "region row work")
+        .map_err(ImagingError::from)
+        {
             Ok(charge) => self.row_work = Some((row_work, charge)),
             Err(_) => tracing::info!(
                 "imaging region row work: no room to keep {bytes} bytes; \

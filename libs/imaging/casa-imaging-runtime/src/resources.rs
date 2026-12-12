@@ -213,10 +213,123 @@ pub struct Admission {
     pub available: u64,
 }
 
+/// Reservations by memory owner, in bytes. Each byte belongs to one
+/// owner. A compound phase reports the owners of its largest planned stage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct OwnerBytes {
+    /// Grids and model accumulators.
+    pub grids: u64,
+    /// Resident model, normal and Taylor image planes.
+    pub taylor_planes: u64,
+    /// Temporary workspaces, including FFT planning.
+    pub scratch: u64,
+    /// Visibility input and prediction batches.
+    pub visibilities: u64,
+    /// Convolution functions and their caches.
+    pub cf_cells: u64,
+    /// Parallel worker state and work distribution.
+    pub workers: u64,
+    /// Product formation and publication buffers.
+    pub products: u64,
+    /// Shared caches, metadata and remaining support allocations.
+    pub other: u64,
+}
+
+impl OwnerBytes {
+    const ZERO: Self = Self {
+        grids: 0,
+        taylor_planes: 0,
+        scratch: 0,
+        visibilities: 0,
+        cf_cells: 0,
+        workers: 0,
+        products: 0,
+        other: 0,
+    };
+
+    /// Total live charge. Independent owner peaks need not coincide.
+    #[must_use]
+    pub fn total(self) -> u64 {
+        [
+            self.grids,
+            self.taylor_planes,
+            self.scratch,
+            self.visibilities,
+            self.cf_cells,
+            self.workers,
+            self.products,
+            self.other,
+        ]
+        .into_iter()
+        .fold(0, u64::strict_add)
+    }
+
+    /// Reserve the combined charge for a phase without optional extras.
+    ///
+    /// # Errors
+    /// Returns [`Admission`] if the charge exceeds available memory.
+    pub fn admit(
+        self,
+        host: &HostResources,
+        policy: &ResourcePolicy,
+        phase: &'static str,
+    ) -> Result<Reservation, Admission> {
+        admit_owned(
+            host,
+            policy,
+            &Demand {
+                phase,
+                memory: self.total(),
+            },
+            0,
+            self,
+        )
+    }
+
+    fn zip(self, rhs: Self, f: impl Fn(u64, u64) -> u64) -> Self {
+        Self {
+            grids: f(self.grids, rhs.grids),
+            taylor_planes: f(self.taylor_planes, rhs.taylor_planes),
+            scratch: f(self.scratch, rhs.scratch),
+            visibilities: f(self.visibilities, rhs.visibilities),
+            cf_cells: f(self.cf_cells, rhs.cf_cells),
+            workers: f(self.workers, rhs.workers),
+            products: f(self.products, rhs.products),
+            other: f(self.other, rhs.other),
+        }
+    }
+
+    // Split temporary charges first. State handed on by a major pass
+    // receives its own classification when the pass completes.
+    fn take(&mut self, mut bytes: u64) -> Self {
+        let mut part = Self::ZERO;
+        for (src, dst) in [
+            (&mut self.scratch, &mut part.scratch),
+            (&mut self.workers, &mut part.workers),
+            (&mut self.visibilities, &mut part.visibilities),
+            (&mut self.grids, &mut part.grids),
+            (&mut self.products, &mut part.products),
+            (&mut self.cf_cells, &mut part.cf_cells),
+            (&mut self.other, &mut part.other),
+            (&mut self.taylor_planes, &mut part.taylor_planes),
+        ] {
+            *dst = bytes.min(*src);
+            *src -= *dst;
+            bytes -= *dst;
+            if bytes == 0 {
+                break;
+            }
+        }
+        debug_assert_eq!(bytes, 0);
+        part
+    }
+}
+
 /// Memory admitted to one phase; it is released when this drops.
 #[must_use = "the memory is released when the reservation drops"]
 #[derive(Debug)]
 pub struct Reservation {
+    owners: OwnerBytes,
     memory: u64,
     extra: u64,
 }
@@ -225,6 +338,7 @@ impl Reservation {
     /// A reservation holding nothing, for state not yet formed.
     pub const fn none() -> Self {
         Self {
+            owners: OwnerBytes::ZERO,
             memory: 0,
             extra: 0,
         }
@@ -252,6 +366,10 @@ impl Reservation {
         if released != 0 {
             let extra = released.min(self.extra);
             let mut ledger = windows();
+            ledger.live.owners = ledger
+                .live
+                .owners
+                .zip(self.owners.take(released), u64::strict_sub);
             ledger.live.total -= released;
             ledger.live.extra -= extra;
             self.extra -= extra;
@@ -274,11 +392,32 @@ impl Reservation {
         // Transfer required bytes first (e.g. the seed model).
         let extra = self.extra.saturating_sub(self.memory);
         self.extra -= extra;
-        Self { memory, extra }
+        Self {
+            memory,
+            extra,
+            owners: self.owners.take(memory),
+        }
+    }
+
+    /// Reassign an existing charge as a phase hands its state on.
+    ///
+    /// # Panics
+    /// If the replacement changes the number of bytes held.
+    pub fn reassign(&mut self, owners: OwnerBytes) {
+        assert_eq!(owners.total(), self.memory);
+        let mut ledger = windows();
+        ledger.live.owners = ledger
+            .live
+            .owners
+            .zip(self.owners, u64::strict_sub)
+            .zip(owners, u64::strict_add);
+        self.owners = owners;
+        ledger.record_peaks();
     }
 
     /// Hold `other`'s bytes too, until this reservation drops.
     pub fn join(&mut self, mut other: Self) {
+        self.owners = self.owners.zip(other.owners, u64::strict_add);
         self.memory += std::mem::take(&mut other.memory);
         self.extra += std::mem::take(&mut other.extra);
     }
@@ -304,13 +443,18 @@ pub struct Admitted<T> {
 // phase boundary cannot sample opposite sides of a release.
 #[derive(Clone, Copy, Default)]
 struct Usage {
+    owners: OwnerBytes,
     total: u64,
     extra: u64,
 }
 
 static WINDOWS: Mutex<Windows> = Mutex::new(Windows {
     next: 0,
-    live: Usage { total: 0, extra: 0 },
+    live: Usage {
+        total: 0,
+        extra: 0,
+        owners: OwnerBytes::ZERO,
+    },
     open: Vec::new(),
 });
 
@@ -318,6 +462,20 @@ struct Windows {
     next: u64,
     live: Usage,
     open: Vec<(u64, Usage)>,
+}
+
+impl Windows {
+    fn record_peaks(&mut self) {
+        let held = self.live;
+        debug_assert_eq!(held.owners.total(), held.total);
+        for (_, peak) in &mut self.open {
+            peak.owners = peak.owners.zip(held.owners, u64::max);
+            if held.total > peak.total || (held.total == peak.total && held.extra < peak.extra) {
+                peak.total = held.total;
+                peak.extra = held.extra;
+            }
+        }
+    }
 }
 
 fn windows() -> MutexGuard<'static, Windows> {
@@ -355,7 +513,7 @@ impl ReservationWindow {
     }
 
     /// Peak, optional bytes held at that peak, and closing live bytes.
-    pub(crate) fn snapshot(&self) -> (u64, u64, u64) {
+    pub(crate) fn snapshot(&self) -> (u64, u64, u64, OwnerBytes, OwnerBytes) {
         let mut windows = windows();
         let now = windows.live;
         let (_, peak) = windows
@@ -364,7 +522,7 @@ impl ReservationWindow {
             .find(|(id, _)| *id == self.id)
             .expect("a window is open until it drops");
         let peak = std::mem::replace(peak, now);
-        (peak.total, peak.extra, now.total)
+        (peak.total, peak.extra, now.total, now.owners, peak.owners)
     }
 }
 
@@ -416,6 +574,33 @@ pub fn admit_with_extra(
     demand: &Demand,
     extra: u64,
 ) -> Result<Reservation, Admission> {
+    admit_owned(
+        host,
+        policy,
+        demand,
+        extra,
+        OwnerBytes {
+            other: demand.memory,
+            ..OwnerBytes::ZERO
+        },
+    )
+}
+
+/// Admit a demand with explicit ownership and its optional portion.
+///
+/// # Errors
+/// Returns [`Admission`] if the demand does not fit.
+///
+/// # Panics
+/// If the owners do not sum to the demand or the optional charge exceeds it.
+pub fn admit_owned(
+    host: &HostResources,
+    policy: &ResourcePolicy,
+    demand: &Demand,
+    extra: u64,
+    owners: OwnerBytes,
+) -> Result<Reservation, Admission> {
+    assert_eq!(owners.total(), demand.memory);
     assert!(extra <= demand.memory);
     let capacity = policy.memory(host);
     let mut windows = windows();
@@ -429,13 +614,10 @@ pub fn admit_with_extra(
     }
     windows.live.total += demand.memory;
     windows.live.extra += extra;
-    let held = windows.live;
-    for (_, peak) in &mut windows.open {
-        if held.total > peak.total || (held.total == peak.total && held.extra < peak.extra) {
-            *peak = held;
-        }
-    }
+    windows.live.owners = windows.live.owners.zip(owners, u64::strict_add);
+    windows.record_peaks();
     Ok(Reservation {
+        owners,
         extra,
         memory: demand.memory,
     })
@@ -726,7 +908,7 @@ mod tests {
         assert_eq!((pass.extra, tail.extra), (30, 10));
         pass.join(tail);
         pass.join(seed);
-        let (peak, extra, live) = window.snapshot();
+        let (peak, extra, live, ..) = window.snapshot();
         assert!(peak >= 100 && live >= 100);
         assert_eq!(extra, 40);
         pass.retain(75);

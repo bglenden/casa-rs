@@ -1203,14 +1203,11 @@ impl AwPlan {
             .rev()
             .find(|&workers| AwCatalog::generation_bytes(input, workers) <= free)
             .unwrap_or(1);
-        let generating = casa_imaging_runtime::admit(
-            host,
-            resources,
-            &casa_imaging_runtime::Demand {
-                phase: "native AW generation",
-                memory: AwCatalog::generation_bytes(input, workers),
-            },
-        )?;
+        let generating = casa_imaging_runtime::OwnerBytes {
+            cf_cells: AwCatalog::generation_bytes(input, workers),
+            ..Default::default()
+        }
+        .admit(host, resources, "native AW generation")?;
         tracing::info!(
             "generating {cells} native AW cells into {} on {workers} workers",
             root.display()
@@ -1415,14 +1412,11 @@ fn aw_rotation(
         return Err(PrepareError::AwRotationScope);
     }
     // The vector and the Arc slice can coexist while converting it.
-    let _admission = casa_imaging_runtime::admit(
-        &context.host,
-        &context.policy,
-        &casa_imaging_runtime::Demand {
-            phase: "AW rotation epochs",
-            memory: (2 * epochs.len() * size_of::<(f64, f32)>() + 2 * size_of::<usize>()) as u64,
-        },
-    )?;
+    let _admission = casa_imaging_runtime::OwnerBytes {
+        cf_cells: (2 * epochs.len() * size_of::<(f64, f32)>() + 2 * size_of::<usize>()) as u64,
+        ..Default::default()
+    }
+    .admit(&context.host, &context.policy, "AW rotation epochs")?;
     let mut samples = Vec::with_capacity(epochs.len());
     for (time, field) in rotation_times(epochs) {
         let pa = native_aw::feed_pa(surveyed, time, field, feed_angle)?;

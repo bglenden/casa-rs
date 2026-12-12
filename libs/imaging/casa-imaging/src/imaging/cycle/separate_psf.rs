@@ -10,7 +10,7 @@ use casa_imaging_deconvolution::{
 };
 use casa_imaging_model::CompiledProblem;
 use casa_imaging_runtime::pass::PassError;
-use casa_imaging_runtime::{Admitted, Demand, HostResources, ResourcePolicy, admit};
+use casa_imaging_runtime::{Admitted, HostResources, ResourcePolicy};
 
 use super::{BatchRoute, Forms, ImagingError, ImagingInputs, Run};
 use crate::ApplicationRuntime;
@@ -141,14 +141,11 @@ fn admit_samples(
     (host, policy): (&HostResources, &ResourcePolicy),
 ) -> Result<Admitted<Vec<f32>>, ImagingError> {
     let bytes = (samples as u64).saturating_mul(size_of::<f32>() as u64);
-    let reservation = admit(
-        host,
-        policy,
-        &Demand {
-            phase: "separate mosaic PSF samples",
-            memory: bytes,
-        },
-    )?;
+    let reservation = casa_imaging_runtime::OwnerBytes {
+        visibilities: bytes,
+        ..Default::default()
+    }
+    .admit(host, policy, "separate mosaic PSF samples")?;
     Ok(Admitted {
         value: Vec::with_capacity(samples),
         reservation,

@@ -78,14 +78,11 @@ pub(super) fn resolve(
         let key_limit = (usize::from(u16::MAX) + 1) / groups_per_pa;
         let epochs = surveyed.survey.window_epochs(window.spw_id);
         let limit = cell_limit.min(key_limit).min(epochs.len());
-        let _admission = casa_imaging_runtime::admit(
-            &context.host,
-            &context.policy,
-            &casa_imaging_runtime::Demand {
-                phase: "native AW PA centres",
-                memory: (2 * limit * size_of::<f64>()) as u64,
-            },
-        )?;
+        let _admission = casa_imaging_runtime::OwnerBytes {
+            cf_cells: (2 * limit * size_of::<f64>()) as u64,
+            ..Default::default()
+        }
+        .admit(&context.host, &context.policy, "native AW PA centres")?;
         let angles = epochs
             .iter()
             .filter(|epoch| epoch.has_unflagged_cross)

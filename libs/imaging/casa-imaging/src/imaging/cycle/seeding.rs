@@ -24,7 +24,7 @@ use casa_imaging_model::{CompiledProblem, ProductNormalization, ReconstructionBa
 use casa_imaging_operator::{Basis, ModeSet, PlaneRange};
 use casa_imaging_products::{MinorCycleImageResponse, MosaicSensitivity};
 use casa_imaging_runtime::pass::{NativeBlock, SampleContent};
-use casa_imaging_runtime::{Admitted, Demand, Reservation, admit};
+use casa_imaging_runtime::{Admitted, Reservation};
 
 use super::{Major, Run};
 use crate::compile::StartModel;
@@ -124,14 +124,11 @@ impl Run<'_> {
         let first = *first;
         let count = correlations.len();
         let shape = self.source.maximum_block();
-        let _charge = admit(
-            &self.host,
-            &self.policy,
-            &Demand {
-                phase: "Taylor flag diagnosis",
-                memory: shape.bytes(),
-            },
-        )
+        let _charge = casa_imaging_runtime::OwnerBytes {
+            scratch: shape.bytes(),
+            ..Default::default()
+        }
+        .admit(&self.host, &self.policy, "Taylor flag diagnosis")
         .ok()?;
         let mut block = NativeBlock::with_capacity(shape);
         self.source

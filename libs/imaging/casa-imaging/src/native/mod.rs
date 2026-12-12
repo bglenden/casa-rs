@@ -18,8 +18,8 @@ use casa_imaging_products::{
 };
 use casa_imaging_runtime::pass::{PassError, WorkerTeam};
 use casa_imaging_runtime::{
-    Admission, Admitted, Cancelled, Demand, Reservation, RunSummary, admit, admit_with_extra,
-    free_memory, run_phase,
+    Admission, Admitted, Cancelled, Demand, Reservation, RunSummary, admit_owned, free_memory,
+    run_phase,
 };
 use casa_observation::FieldEphemeris;
 
@@ -1103,13 +1103,14 @@ fn publish_mvc_products(
             .ok_or_else(overflow)?,
         |sum, member| sum.checked_add(member.name().len()).ok_or_else(overflow),
     )?;
-    let names_reservation = admit(
+    let names_reservation = casa_imaging_runtime::OwnerBytes {
+        products: u64::try_from(bytes).map_err(|_| overflow())?,
+        ..Default::default()
+    }
+    .admit(
         &runtime.host,
         &runtime.resource_policy,
-        &Demand {
-            phase: "MVC product inventory",
-            memory: u64::try_from(bytes).map_err(|_| overflow())?,
-        },
+        "MVC product inventory",
     )?;
     let mut taylor_names = Vec::with_capacity(count);
     taylor_names.extend(
@@ -1273,7 +1274,7 @@ fn stage_products(
     } else {
         0
     };
-    let held = admit_with_extra(
+    let held = admit_owned(
         &runtime.host,
         &runtime.resource_policy,
         &Demand {
@@ -1281,6 +1282,10 @@ fn stage_products(
             memory: demand.peak_residency_bytes(),
         },
         extra,
+        casa_imaging_runtime::OwnerBytes {
+            products: demand.peak_residency_bytes(),
+            ..Default::default()
+        },
     )?;
     let generation =
         produce_continuum_members(&planned, &inputs, window, team, &publication.writer)?;
