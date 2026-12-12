@@ -26,10 +26,12 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             ))
             .at("vis"));
         }
-        return Err(super::refuse_msv4(
-            "vis",
-            "polcal requires an MSv2 MeasurementSet (#1055)",
-        ));
+        if !cfg!(unix) || task.numbers("smodel")?.is_empty() {
+            return Err(super::refuse_msv4(
+                "vis",
+                "MSv4 polcal requires an explicit smodel. Use MSv2 for stored models (#2599)",
+            ));
+        }
     }
     let request = super::casa_read::leakage_request(task, &vis)?;
     if casa_calibration::paths::overlap(&vis, &request.output)
@@ -52,15 +54,28 @@ pub(super) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         paths.extend(request.priors.iter().map(|table| table.path.clone()));
         super::refuse_report_in_products(path, paths, task)?;
     }
-    let ms = MeasurementSet::open(&vis)
-        .map_err(|error| TaskFailure::execution(error.to_string()).at("vis"))?;
-    let outcome = solve_polarization_with_cancellation(&ms, &request, task.cancellation())
-        .map_err(|error| match error {
-            GainSolveError::Interrupted => {
-                TaskFailure::interrupted(format!("{} interrupted", task.surface()))
-            }
-            error => TaskFailure::execution(error.to_string()),
-        })?;
+    let outcome = if casa_ms::observation_io::is_msv4_store(&vis) {
+        #[cfg(unix)]
+        {
+            casa_calibration::solve::grouping::leakage::solve_msv4(
+                &vis,
+                &request,
+                task.cancellation(),
+            )
+        }
+        #[cfg(not(unix))]
+        unreachable!()
+    } else {
+        let ms = MeasurementSet::open(&vis)
+            .map_err(|error| TaskFailure::execution(error.to_string()).at("vis"))?;
+        solve_polarization_with_cancellation(&ms, &request, task.cancellation())
+    }
+    .map_err(|error| match error {
+        GainSolveError::Interrupted => {
+            TaskFailure::interrupted(format!("{} interrupted", task.surface()))
+        }
+        error => TaskFailure::execution(error.to_string()),
+    })?;
     if let Some((stats, report)) = outcome.gain_stats.zip(report) {
         let result = crate::calibration::casa_return::solve_record(
             &request.priors,

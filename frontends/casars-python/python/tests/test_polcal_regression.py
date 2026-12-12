@@ -43,9 +43,12 @@ def assert_casa_rms(actual, expected, label):
 
 @pytest.mark.parametrize("basis", ["linear", "circular"])
 @pytest.mark.parametrize(
-    "mode", ["D", "Df", "Df-binned", "Dlls", "Dgen", "Dfgen", "Dgen+QU", "Dfgen+QU", "Dgen+X", "Dfgen+X"]
+    "mode", ["D", "Df", "Df-binned", "Dlls", "Dgen", "Dfgen", "Dgen+QU", "Dfgen+QU", "Dgen+X", "Dfgen+X",
+             "msv4-D", "msv4-Df", "msv4-Dlls", "msv4-Dgen", "msv4-Dfgen"]
 )
 def test_polarization_leakage_matches_casa(tmp_path, polcal_reference, basis, mode):
+    msv4 = mode.startswith("msv4-")
+    mode = mode.removeprefix("msv4-")
     source = polcal_reference / (f"{basis}-general" if "gen" in mode else basis)
     vis = tmp_path / "input.ms"
     copytree(source / "input.ms", vis)
@@ -55,7 +58,12 @@ def test_polarization_leakage_matches_casa(tmp_path, polcal_reference, basis, mo
         dict(poltype="Df", spw="0:2~6", solint="inf,2chan")
         if mode == "Df-binned" else dict(poltype=mode, smodel=stokes)
     )
-    tasks.polcal(vis=str(vis), caltable=str(caltable), field="0", refant="A0", **options)
+    solve_input = vis
+    if msv4:
+        solve_input = tmp_path / "input.ps.zarr"
+        tasks.msconvert(vis=str(vis), outputvis=str(solve_input), outformat="msv4", withpointing=False)
+    tasks.polcal(vis=str(solve_input), caltable=str(caltable), field="0",
+                 refant="0" if msv4 else "A0", **options)
 
     with np.load(source / f"{mode}.npz") as reference:
         with opened(caltable) as actual:
@@ -92,3 +100,16 @@ def test_polarization_leakage_matches_casa(tmp_path, polcal_reference, basis, mo
             # A successful no-op cannot satisfy this fixture.
             assert np.linalg.norm(corrupted[valid] - expected) > 0.01 * np.linalg.norm(expected)
             assert_casa_rms(corrected[valid], expected, "CORRECTED_DATA")
+
+
+def test_msv4_leakage_refuses_ambiguous_selection(tmp_path, polcal_reference):
+    store = tmp_path / "input.ps.zarr"
+    tasks.msconvert(vis=str(polcal_reference / "linear/input.ms"), outputvis=str(store),
+                    outformat="msv4", withpointing=False)
+    output = tmp_path / "bad.cal"
+    for selectors, message in [({}, "one field and scan"),
+                               ({"msselect": "SCAN_NUMBER==1"}, "whole spectral windows")]:
+        with pytest.raises(RuntimeError, match=message):
+            tasks.polcal(vis=str(store), caltable=str(output), poltype="D", smodel=[1.],
+                         refant="0", **selectors)
+        assert not output.exists()

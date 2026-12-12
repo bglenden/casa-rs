@@ -57,7 +57,7 @@ pub(crate) fn apply(
 }
 
 /// Corrupt a model with the two feed Jones matrices in CASA's order.
-pub(super) fn corrupt(
+pub(crate) fn corrupt(
     data_desc_id: i32,
     correlations: &[i32],
     first_angle: f64,

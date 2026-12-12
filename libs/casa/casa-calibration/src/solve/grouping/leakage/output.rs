@@ -17,6 +17,7 @@ use crate::writer::{
 
 pub(super) fn write(
     ms: &MeasurementSet,
+    path: Option<&std::path::Path>,
     request: &LeakageSolveRequest,
     selected_rows: &[SelectedSolveRow],
     solutions: &[LeakageSolution],
@@ -35,8 +36,7 @@ pub(super) fn write(
             schema: new_calibration_table_schema(complex),
             subtype: request.kind.subtype(),
             parameter_type: Some(if complex { "Complex" } else { "Float" }),
-            measurement_set_name: ms
-                .path()
+            measurement_set_name: path
                 .map_or_else(|| "<memory>".into(), |path| path.display().to_string()),
             include_polarization_basis: true,
             time_extra_precision_column: None,
