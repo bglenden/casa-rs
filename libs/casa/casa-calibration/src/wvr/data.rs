@@ -281,10 +281,14 @@ fn temperatures(
     let values = std::array::from_fn(|slot| {
         f64::from(data[[slot % correlations, slot / correlations]].re) - offset[slot]
     });
-    Ok(values
+    Ok(valid_temperatures(values))
+}
+
+pub(super) fn valid_temperatures(values: Temperatures) -> Option<Temperatures> {
+    values
         .iter()
         .all(|&value| 2.7 < value && value < 300.0)
-        .then_some(values))
+        .then_some(values)
 }
 
 fn read_offsets(table: &Table) -> Result<Vec<(f64, i32, Temperatures)>, MsError> {

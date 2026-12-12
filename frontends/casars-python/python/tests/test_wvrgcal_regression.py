@@ -101,3 +101,40 @@ def test_wvrgcal_solution_matches_casa(tmp_path, wvr_reference, monkeypatch, cas
         assert_wvr_solution(caltable, reference)
         if "applied_CORRECTED_DATA" in reference:
             assert_science_phases(vis, caltable, reference)
+
+
+@pytest.mark.parametrize("case", ["seed-0", "continuum-True"])
+def test_msv4_wvr_sky_solution_matches_casa(tmp_path, wvr_reference, case):
+    with np.load(wvr_reference / f"{case}.npz") as reference:
+        metadata = json.loads(str(reference["metadata"]))
+        source = tmp_path / "radiometer.ms"
+        copytree(wvr_reference / metadata["vis"], source)
+        store = tmp_path / "radiometer.ps.zarr"
+        tasks.msconvert(vis=str(source), outputvis=str(store), outformat="msv4", withpointing=False)
+        caltable = tmp_path / "wvr.cal"
+        if metadata["tool"]:
+            log = tmp_path / "wvr.log"
+            status = tools.wvr().gcal(str(store), str(caltable), logfile=str(log),
+                                      **metadata["options"])
+            assert status == int(reference["report_status"])
+            assert "Expected performance" in log.read_text()
+        else:
+            report = tasks.wvrgcal(str(store), str(caltable), **metadata["options"])
+            assert set(report) == {k.removeprefix("report_") for k in reference.files
+                                   if k.startswith("report_")}
+            for key, value in report.items():
+                expected = reference[f"report_{key}"]
+                if key == "Name":
+                    # The processing set persists antenna identifiers with station suffixes.
+                    with opened(source / "ANTENNA") as antenna:
+                        station = antenna.getcol("STATION")
+                    expected = [f"{name}_{pad}" for name, pad in zip(expected, station, strict=True)]
+                if key in ("RMS_um", "Disc_um"):
+                    np.testing.assert_allclose(value, expected, rtol=1e-3, atol=.1)
+                else:
+                    np.testing.assert_array_equal(value, expected)
+        assert_wvr_solution(caltable, reference)
+        with opened(caltable) as table:
+            assert table.getkeyword("MSName") == store.name
+        if "applied_CORRECTED_DATA" in reference:
+            assert_science_phases(source, caltable, reference)
