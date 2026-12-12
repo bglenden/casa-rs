@@ -38,6 +38,7 @@ pub fn create_calibration_table(
 ) -> Result<(), String> {
     let writer = prepare_empty_calibration_table(
         measurement_set,
+        measurement_set.path(),
         destination,
         partype,
         caltype,
@@ -53,6 +54,7 @@ pub fn create_calibration_table(
 
 pub(crate) fn prepare_empty_calibration_table<'a>(
     measurement_set: &'a MeasurementSet,
+    input_path: Option<&Path>,
     destination: &Path,
     partype: &str,
     caltype: &str,
@@ -72,8 +74,7 @@ pub(crate) fn prepare_empty_calibration_table<'a>(
             schema: new_calibration_table_schema(complex),
             subtype: caltype,
             parameter_type: Some(if complex { "Complex" } else { "Float" }),
-            measurement_set_name: measurement_set
-                .path()
+            measurement_set_name: input_path
                 .map_or_else(|| "none".into(), |path| path.display().to_string()),
             include_polarization_basis: true,
             time_extra_precision_column: None,

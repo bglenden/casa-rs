@@ -159,6 +159,7 @@ pub fn accumulate_calibration(
 
     let mut writer = prepare_empty_calibration_table(
         ms,
+        ms.path(),
         destination,
         "Complex",
         &subtype,

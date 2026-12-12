@@ -2,6 +2,8 @@
 //! Pulse calibration aligned to a reference fringe solution.
 
 mod fringe;
+#[cfg(unix)]
+mod observation;
 mod pulse;
 mod selection;
 mod table;
@@ -109,9 +111,21 @@ pub struct PccorReport {
 /// Execute `pccor` alignment and write the calibration table.
 pub fn run_pccor(request: &PccorRequest) -> Result<PccorReport, PccorError> {
     let open = crate::timing::Phase::start("pccor_select_read");
-    let ms = MeasurementSet::open(&request.vis)?;
-    let selection = Selection::read(&ms, request)?;
-    let pulses = pulse::read(&request.vis, &selection)?;
+    let (ms, selection, pulses) = if casa_ms::observation_io::is_msv4_store(&request.vis) {
+        #[cfg(unix)]
+        {
+            observation::read(request)?
+        }
+        #[cfg(not(unix))]
+        return Err(PccorError::Execution(
+            "MSv4 pccor requires Unix (#2599)".into(),
+        ));
+    } else {
+        let ms = MeasurementSet::open(&request.vis)?;
+        let selection = Selection::read(&ms, request)?;
+        let pulses = pulse::read(&request.vis, &selection)?;
+        (ms, selection, pulses)
+    };
     drop(open);
 
     let fit = crate::timing::Phase::start("pccor_reference_fringe");
@@ -166,7 +180,13 @@ pub fn run_pccor(request: &PccorRequest) -> Result<PccorReport, PccorError> {
     drop(align);
     let publish = crate::timing::Phase::start("pccor_write");
     let rows_written = table_rows.len();
-    table::write(&ms, &request.output, selection.reference, table_rows)?;
+    table::write(
+        &ms,
+        &request.vis,
+        &request.output,
+        selection.reference,
+        table_rows,
+    )?;
     drop(publish);
     Ok(PccorReport {
         antennas,

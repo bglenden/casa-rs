@@ -130,3 +130,85 @@ def test_fringefit_and_application_match_casa(tmp_path, fringe_reference, case):
                 np.testing.assert_allclose(actual.getcol("CORRECTED_DATA")[..., selected],
                                            np.broadcast_to(residual[:, None, :], flags.shape),
                                            rtol=0, atol=1e-3)
+
+
+def _phase_array(root, name, dims, values, attrs):
+    # One uncompressed Zarr v3 chunk in XRADIO's declared axis order.
+    node = root / name
+    dtype = str(values.dtype)
+    metadata = dict(zarr_format=3, node_type="array", shape=values.shape, data_type=dtype,
+                    chunk_grid=dict(name="regular", configuration=dict(chunk_shape=values.shape)),
+                    chunk_key_encoding=dict(name="default", configuration=dict(separator="/")),
+                    codecs=[dict(name="bytes", configuration=dict(endian="little"))],
+                    dimension_names=dims, attributes=attrs,
+                    fill_value=[0., 0.] if np.iscomplexobj(values) else 0.)
+    chunk = node / "c" / "/".join(["0"] * values.ndim)
+    chunk.parent.mkdir(parents=True)
+    chunk.write_bytes(values.astype(values.dtype.newbyteorder("<")).tobytes())
+    (node / "zarr.json").write_text(json.dumps(metadata))
+
+
+def test_pccor_native_tones_match_msv2(tmp_path, fringe_reference):
+    vis = tmp_path / "input.ms"
+    tasks.split(vis=str(fringe_reference / "source.ms"), outputvis=str(vis), datacolumn="data")
+    store = tmp_path / "input.ps.zarr"
+    tasks.msconvert(vis=str(vis), outputvis=str(store), outformat="msv4", withpointing=False)
+    fringe = tmp_path / "fringe.cal"
+    tasks.fringefit(str(vis), str(fringe), field="0", refant="A0", globalsolve=False,
+                    delaywindow=[-250., 250.], ratewindow=[-2e-12, 2e-12])
+    with opened(vis) as ms:
+        epochs = ms.getcol("TIME").min() + np.array([1., 21., 41.])
+    ant, time, hand, tone = np.indices((5, 3, 2, 2))
+    frequency = 8.4e9 + tone * 1.e6
+    phasors = np.exp(1j * (.01 * time + .03 * hand + .02 * tone * (ant + 1) + .1 * ant))
+    cable = np.arange(15).reshape(5, 3) * 1.e-11
+
+    table = tools.table()
+    desc = {"ANTENNA_ID": {"valueType": "int"}, "SPECTRAL_WINDOW_ID": {"valueType": "int"},
+            "TIME": {"valueType": "double"}, "CABLE_CAL": {"valueType": "double"},
+            "TONE_FREQUENCY": {"valueType": "double", "ndim": 2},
+            "PHASE_CAL": {"valueType": "dcomplex", "ndim": 2}}
+    assert table.create(str(vis / "PHASE_CAL"), desc, nrow=15)
+    try:
+        assert table.putcol("ANTENNA_ID", np.repeat(np.arange(5), 3))
+        assert table.putcol("SPECTRAL_WINDOW_ID", np.zeros(15, dtype=np.int32))
+        assert table.putcol("TIME", np.tile(epochs, 5))
+        assert table.putcol("CABLE_CAL", cable.ravel())
+        for name, values in (("PHASE_CAL", phasors), ("TONE_FREQUENCY", frequency)):
+            assert table.putcol(name, values.reshape(15, 2, 2).transpose(1, 2, 0))
+    finally:
+        table.close()
+    dataset, = store.glob("*_0")
+    root = dataset / "phase_calibration_xds"
+    root.mkdir()
+    (root / "zarr.json").write_text(json.dumps(dict(zarr_format=3, node_type="group",
+                                                   attributes=dict(type="phase_calibration"))))
+    copytree(dataset / "antenna_xds/antenna_name", root / "antenna_name")
+    axes = ["antenna_name", "time_phase_cal", "receptor_label", "tone_label"]
+    _phase_array(root, "time_phase_cal", axes[1:2], epochs - 40587 * 86400.,
+                 dict(type="time", units="s", format="unix", scale="utc"))
+    _phase_array(root, "PHASE_CAL_CABLE_CAL", axes[:2], cable, dict(units="s"))
+    _phase_array(root, "PHASE_CAL_TONE_FREQUENCY", axes, frequency, dict(units="Hz"))
+    _phase_array(root, "PHASE_CAL", axes, phasors, {})
+    outputs = []
+    for path, ref in [(vis, "A0"), (store, "A0_P0")]:
+        output = tmp_path / (ref + ".cal")
+        tasks.pccor(vis=str(path), pccor_caltable=str(output), refant=ref, scan="1",
+                    ff_table=str(fringe), cablecal_correction=True)
+        with opened(output) as result:
+            assert result.nrows() == 15
+            assert result.getkeyword("MSName") == path.name
+            outputs.append({key: result.getcol(key) for key in (
+                "FPARAM", "TIME", "FLAG", "SCAN_NUMBER", "FIELD_ID", "ANTENNA1", "ANTENNA2")})
+    for key, expected in outputs[0].items():
+        np.testing.assert_array_equal(outputs[1][key], expected, err_msg=key)
+
+    meta = root / "PHASE_CAL_TONE_FREQUENCY/zarr.json"
+    document = json.loads(meta.read_text())
+    document["attributes"]["units"] = "MHz"
+    meta.write_text(json.dumps(document))
+    refused = tmp_path / "refused.cal"
+    with pytest.raises(RuntimeError, match="MHz"):
+        tasks.pccor(vis=str(store), pccor_caltable=str(refused), refant="A0_P0", scan="1",
+                    ff_table=str(fringe))
+    assert not refused.exists()

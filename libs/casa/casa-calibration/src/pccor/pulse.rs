@@ -34,7 +34,7 @@ pub(super) struct PulseSample {
 }
 
 #[derive(Clone, Copy)]
-struct MissingPulse {
+pub(super) struct MissingPulse {
     time: f64,
     tones: usize,
     inside_interval: bool,
@@ -113,7 +113,15 @@ pub(super) fn read(
             )?;
         }
     }
-    for (antenna, window) in pairs {
+    finish(series, selection, missing)
+}
+
+pub(super) fn finish(
+    mut series: BTreeMap<Pair, PulseSeries>,
+    selection: &Selection,
+    missing: Option<MissingPulse>,
+) -> Result<BTreeMap<Pair, PulseSeries>, PccorError> {
+    for (antenna, window) in selection.pairs() {
         let series = series.entry((antenna, window)).or_default();
         if antenna == selection.reference && series.count == 0 {
             let name = &selection.antenna_names[antenna as usize];
@@ -134,7 +142,7 @@ fn missing_subtable(ms_path: &Path) -> PccorError {
 }
 
 impl PulseSeries {
-    fn observe(
+    pub(super) fn observe(
         &mut self,
         time: f64,
         cable: f64,

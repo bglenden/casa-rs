@@ -73,7 +73,7 @@ pub use msv4::update::remove_data_group as remove_msv4_data_group;
 pub use msv4::{
     Msv4CatalogueSource, Msv4Codec, Msv4Cursor, Msv4Observation, Msv4ProcessingSetWriter,
     Msv4StorageOptions, Msv4TimeSelection, Msv4WriteCounters, Msv4WriteScratch, Msv4Writer,
-    STATION_NAMED, check_fields, kept_samples, unix_times,
+    PhaseCalibration, STATION_NAMED, check_fields, kept_samples, unix_times,
 };
 pub use namespace::{
     AntennaNamespace, NamespaceAntenna, NamespaceField, NamespaceRows, NamespaceWindow,

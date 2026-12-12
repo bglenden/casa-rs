@@ -24,6 +24,7 @@ pub(super) struct Row {
 
 pub(super) fn write(
     ms: &MeasurementSet,
+    input: &Path,
     destination: &Path,
     reference: i32,
     mut rows: Vec<Row>,
@@ -36,6 +37,7 @@ pub(super) fn write(
     });
     let mut writer = prepare_empty_calibration_table(
         ms,
+        Some(input),
         destination,
         "Float",
         "Fringe Jones",
