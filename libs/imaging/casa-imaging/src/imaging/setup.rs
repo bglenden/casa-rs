@@ -15,9 +15,9 @@
 //! - a minor cycle, or a refresh pass, each beside what the run keeps then:
 //!   the normal state and model, the imaging weights it kept, the masks, a
 //!   cached Clark refresh, the minor cycle's terms and the record of every
-//!   cycle before it. Static primary masks share their support and use the
-//!   iteration budget when `nmajor` is absent. Evolving masks without
-//!   `nmajor` still fit the first refresh (#763 review).
+//!   cycle before it. The iteration budget bounds the number of cycles.
+//!   Static primary masks share one support. Automatic masks may change
+//!   on every refresh (#769).
 //! - the pass that writes visibilities, at every plane: the first pass of a
 //!   run that does not clean, or else a refresh pass (#778 review).
 //!
@@ -27,15 +27,17 @@
 //! ([`StageCharges::largest`]).
 //!
 //! The count is chosen once, from those charges, and each phase is then
-//! admitted as before. A run that no count fits takes one worker, which
-//! admission refuses. The products, whose scratch grows with their lanes,
+//! admitted as before. If no count fits the upper bound, one worker
+//! attempts the run under the ordinary phase admission checks. The products, whose scratch grows with their lanes,
 //! choose their lanes when they start, from their own demand
 //! (`native::publish_products`).
 
 use std::path::Path;
 
+use casa_imaging_deconvolution::ImageDomainReconstructionMaskPlans;
 use casa_imaging_model::{
-    CompiledProblem, ReconstructionBasis, WeightDensityScope, WeightingScheme,
+    CompiledProblem, ReconstructionBasis, ReconstructionControls, WeightDensityScope,
+    WeightingScheme,
 };
 use casa_imaging_operator::{BandwidthTaper, DensityCellRule, ModeSet, WeightingGeneration};
 use casa_imaging_runtime::pass::{
@@ -45,8 +47,8 @@ use casa_imaging_runtime::pass::{
     row_work_pass_bytes, run_density_pass, run_per_field_cube_weight_pass,
 };
 use casa_imaging_runtime::{
-    CoreAllocation, CubeState, Demand, HostResources, Reservation, ResourcePolicy, admit,
-    free_memory,
+    CoreAllocation, CubeState, Demand, HostResources, MinorCycleSetup, MinorLayout, Reservation,
+    ResourcePolicy, admit, free_memory,
 };
 
 use super::ImagingError;
@@ -205,9 +207,49 @@ pub(super) struct RefreshDemand {
     /// holds its own charge and the refresh pass holds until the model
     /// takes them (#778 review).
     pub(super) results: u64,
-    /// Records through the allowed refreshes, bounded by minor iterations
-    /// for static masks and by `nmajor` for evolving automasks.
+    /// Upper bound on all retained record payloads for the worker fit.
     pub(super) records: u64,
+    /// Payload used to check product feasibility before the first pass.
+    pub(super) preflight_records: u64,
+}
+
+impl RefreshDemand {
+    pub(super) fn cleaning(
+        layout: &MinorLayout,
+        setup: &MinorCycleSetup,
+        masks: &ImageDomainReconstructionMaskPlans,
+        iterations: usize,
+        controls: ReconstructionControls,
+    ) -> Self {
+        // Each continuing cycle spends at least one iteration. A cycle
+        // spending none ends the run before the budget is exhausted.
+        let maximum = controls.max_minor_iterations();
+        let limit = controls.maximum_major_cycles();
+        let cycles = limit.unwrap_or(maximum).min(maximum).max(1) as u64;
+        let dynamic = masks.automatic();
+        let payload = |count| {
+            let supports = if dynamic { count } else { 1 };
+            layout
+                .run_record_detail_bytes(setup, iterations, maximum, count)
+                .saturating_add(layout.record_support_bytes().saturating_mul(supports))
+        };
+        let records = payload(cycles);
+        // The fit must cover a new mask every cycle. For an uncapped
+        // automask, keep the one-cycle feasibility check so an early stop
+        // can still succeed on one worker. Actual records are admitted
+        // individually as each cycle completes.
+        let preflight_records = if dynamic && limit.is_none() {
+            payload(1)
+        } else {
+            records
+        };
+        Self {
+            masks: 2 * layout.mask_bytes(masks) + layout.psf_cache_bytes(),
+            results: layout.result_bytes(setup, masks, iterations),
+            records,
+            preflight_records,
+        }
+    }
 }
 
 impl SetupDemand<'_> {
@@ -220,22 +262,26 @@ impl SetupDemand<'_> {
     /// ([`StageCharges::largest`]); or, if more, the products
     /// ([`Self::products_bytes`]).
     pub(super) fn bytes(&self, cores: CoreAllocation) -> Result<u64, ImagingError> {
-        let (passes, products) = self.stages(cores)?;
+        let (passes, products) = self.stages(cores, |d| d.records)?;
         Ok(passes.max(products))
     }
 
-    /// What the products hold beside the run on `cores`, net of the
+    /// Preflight estimate for products beside the run on `cores`, net of the
     /// source's charge, which the run releases before them: the products on
     /// one lane, the completion they publish (the normal state and model,
     /// and a cube's paged state with its cache), and the masks and
     /// minor-cycle records the run keeps. The kernel sets are released with
     /// the passes.
     pub(super) fn products_bytes(&self, cores: CoreAllocation) -> Result<u64, ImagingError> {
-        Ok(self.stages(cores)?.1)
+        Ok(self.stages(cores, |d| d.preflight_records)?.1)
     }
 
     /// [`Self::bytes`]' two parts: the setup and cycles, and the products.
-    fn stages(&self, cores: CoreAllocation) -> Result<(u64, u64), ImagingError> {
+    fn stages(
+        &self,
+        cores: CoreAllocation,
+        product_records: fn(&RefreshDemand) -> u64,
+    ) -> Result<(u64, u64), ImagingError> {
         let streaming = cores.streaming_workers;
         let kernels = self
             .domains
@@ -359,10 +405,9 @@ impl SetupDemand<'_> {
                 refresh_pass: demand.masks + refresh,
             }),
         };
-        let kept = self
-            .refresh
-            .as_ref()
-            .map_or(0, |demand| demand.masks.saturating_add(demand.records));
+        let kept = self.refresh.as_ref().map_or(0, |demand| {
+            demand.masks.saturating_add(product_records(demand))
+        });
         let products = (cube + refreshing.resident_normal_bytes() + self.model_bytes)
             .saturating_add(kept)
             .saturating_add(self.products)

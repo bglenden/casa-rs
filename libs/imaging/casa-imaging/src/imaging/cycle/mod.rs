@@ -421,27 +421,13 @@ fn refresh_demand(
             .map_or(inputs.problem, |view| view.taylor_problem)
             .reconstruction()
             .controls();
-        let dynamic = inputs.masks.automatic();
-        // A refresh spends at least one iteration. A cycle that spends
-        // none ends the run, so it can occur only before the last planned
-        // iteration has been spent. This bounds metadata for a static mask
-        // even without a limit on the number of major cycles.
-        let maximum = controls.max_minor_iterations();
-        let cycles = controls
-            .maximum_major_cycles()
-            .unwrap_or(if dynamic { 1 } else { maximum })
-            .min(maximum)
-            .max(1) as u64;
-        let supports = if dynamic { cycles } else { 1 };
-        let support = layout.record_support_bytes();
-        let records = layout
-            .run_record_detail_bytes(setup, iterations, maximum, cycles)
-            .saturating_add(support.saturating_mul(supports));
-        return Some(RefreshDemand {
-            masks: 2 * layout.mask_bytes(&inputs.masks) + layout.psf_cache_bytes(),
-            results: layout.result_bytes(setup, &inputs.masks, iterations),
-            records,
-        });
+        return Some(RefreshDemand::cleaning(
+            layout,
+            setup,
+            &inputs.masks,
+            iterations,
+            controls,
+        ));
     }
     (seeding::reseed_response(inputs.start_model.as_ref(), inputs.image_response).is_some()
         || inputs
@@ -451,6 +437,7 @@ fn refresh_demand(
         masks: 0,
         results: 0,
         records: 0,
+        preflight_records: 0,
     })
 }
 
