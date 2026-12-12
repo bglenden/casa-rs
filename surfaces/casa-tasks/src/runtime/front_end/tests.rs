@@ -1199,6 +1199,18 @@ fn json_run_combines_casa_choices_bounds_and_types_with_variants() {
     let path = workspace.path().join("request.json");
     for (mut values, expected) in [
         (
+            json!({"vis":null,"mask":17}),
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}",
+        ),
+        (
+            json!({"mask":null,"nterms":"x"}),
+            "{'mask': ['null value not allowed', 'null value not allowed', 'null value not allowed'], 'nterms': ['must be of cInt type']}",
+        ),
+        (
+            json!({"threshold":null,"nterms":null}),
+            "{'nterms': ['null value not allowed'], 'threshold': ['null value not allowed']}",
+        ),
+        (
             json!({"mask":17, "deconvolver":"unknown", "nterms":"x"}),
             "{'deconvolver': ['unallowed value unknown'], 'mask': ['must be of cStr type', 'must be of cStrVec type'], 'nterms': ['must be of cInt type']}",
         ),
@@ -1223,7 +1235,9 @@ fn json_run_combines_casa_choices_bounds_and_types_with_variants() {
             "{'weighting': ['must be of cStr type'], 'wprojplanes': ['must be of cInt type']}",
         ),
     ] {
-        values["vis"] = json!(workspace.path());
+        if values.get("vis").is_none() {
+            values["vis"] = json!(workspace.path());
+        }
         let request = json!({"surface":"tclean","values":values});
         std::fs::write(&path, request.to_string()).unwrap();
         let output = front_end.dispatch(&args(&["--json-run", path.to_str().unwrap()]));

@@ -20,6 +20,16 @@ fn vector_parameter(surface: &str) -> Option<&'static str> {
     })
 }
 
+/// Number of alternative validators for a known required path.
+pub(super) fn alternatives(surface: &str, name: &str) -> Option<usize> {
+    if vector_parameter(surface) == Some(name) {
+        return Some(if surface == "tclean" { 2 } else { 0 });
+    }
+    (required_path_name(surface) == Some(name)
+        || required_pair(surface).is_some_and(|names| names.contains(&name)))
+    .then_some(0)
+}
+
 /// Check explicit path vectors before other task values. Only tclean also
 /// checks a scalar path alternative and has an empty scalar default.
 pub(super) fn json_vector_refusal(

@@ -882,6 +882,19 @@ where
         }
         // Several variants can share one pass over the original JSON.
         let raw = std::cell::LazyCell::new(|| serde_json::from_str::<RawValues<'_>>(&text).ok());
+        let reject_value = |name: &str, error: String| {
+            if let Some((path, message)) = required_paths::json_single_refusal(bundle, &request) {
+                return refuse(&request.surface, message, Some(path.into()));
+            }
+            if let Some((parameter, combined)) =
+                combined_json_type_refusals(bundle, &request, name, &error, || {
+                    raw.as_ref().map(|r| &r.values)
+                })
+            {
+                return refuse(&request.surface, combined, Some(parameter));
+            }
+            refuse(&request.surface, error, Some(name.to_owned()))
+        };
         for (name, value) in &request.values {
             let Some(binding) = bundle
                 .surface
@@ -895,6 +908,11 @@ where
                     Some(name.clone()),
                 );
             };
+            if value.is_null()
+                && let Some(error) = null_refusal(&request.surface, name)
+            {
+                return reject_value(name, error);
+            }
             let is_variant = bundle
                 .catalog
                 .concept(&binding.concept)
@@ -960,18 +978,7 @@ where
             };
             // Checked here, so that a value the surface refuses is named.
             if let Err(error) = crate::runtime::cli::checked_value(bundle, binding, &value) {
-                if let Some((path, message)) = required_paths::json_single_refusal(bundle, &request)
-                {
-                    return refuse(&request.surface, message, Some(path.into()));
-                }
-                if let Some((parameter, combined)) =
-                    combined_json_type_refusals(bundle, &request, name, &error, || {
-                        raw.as_ref().map(|r| &r.values)
-                    })
-                {
-                    return refuse(&request.surface, combined, Some(parameter));
-                }
-                return refuse(&request.surface, error, Some(name.clone()));
+                return reject_value(name, error);
             }
             overrides.values.insert(name.clone(), value);
         }
@@ -1149,6 +1156,18 @@ fn open_session(request: OpenSessionRequest) -> Result<ParameterSession, String>
     open_named_session(request).map_err(|(message, _)| message)
 }
 
+// CasaValidator reports a null once for the parameter and once per
+// alternative. Unknown native parameters keep their transport diagnostics.
+fn null_refusal(surface: &str, name: &str) -> Option<String> {
+    use crate::runtime::casa_type_diagnostics::{direct_type, union_types};
+    let alternatives = direct_type(surface, name)
+        .map(|_| 0)
+        .or_else(|| union_types(surface, name).map(<[String]>::len))
+        .or_else(|| required_paths::alternatives(surface, name))?;
+    let causes = vec!["'null value not allowed'"; alternatives + 1].join(", ");
+    Some(format!("{{'{name}': [{causes}]}}"))
+}
+
 /// On a JSON refusal, combine only errors that are all covered by the
 /// pinned rules. A native parser can fail before the first CASA error.
 fn combined_json_type_refusals<'a>(
@@ -1170,6 +1189,10 @@ fn combined_json_type_refusals<'a>(
     for (name, raw) in &request.values {
         let binding = bundle.surface.bindings().iter().find(|b| b.name == *name)?;
         let concept = bundle.catalog.concept(&binding.concept)?;
+        if raw.is_null() {
+            messages.push((name.as_str(), null_refusal(&request.surface, name)?));
+            continue;
+        }
         let value = if has_variant_domain(&concept.value_domain) {
             parse_variant_json(raw_values()?.get(name)?.get()).ok()?
         } else {

@@ -109,12 +109,14 @@ pub(crate) fn combine_type_refusals<'a>(
         .iter()
         .any(|prefix| causes.starts_with(prefix))
             && !causes.split(", ").all(|cause| {
-                cause
-                    .strip_prefix("'must be of c")
-                    .and_then(|kind| kind.strip_suffix(" type'"))
-                    .is_some_and(|kind| {
-                        !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                    })
+                cause == "'null value not allowed'"
+                    || cause
+                        .strip_prefix("'must be of c")
+                        .and_then(|kind| kind.strip_suffix(" type'"))
+                        .is_some_and(|kind| {
+                            !kind.is_empty()
+                                && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                        })
             })
         {
             return None;
@@ -226,7 +228,7 @@ pub(super) fn direct_type(surface: &str, name: &str) -> Option<&'static str> {
     parameters.get(surface)?.get(name).map(String::as_str)
 }
 
-fn union_types(surface: &str, name: &str) -> Option<&'static [String]> {
+pub(super) fn union_types(surface: &str, name: &str) -> Option<&'static [String]> {
     static PARAMETERS: OnceLock<BTreeMap<String, BTreeMap<String, Vec<String>>>> = OnceLock::new();
     let parameters = PARAMETERS.get_or_init(|| {
         serde_json::from_str(include_str!("../../resources/casa-type-unions.json"))
