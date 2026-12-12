@@ -19,6 +19,17 @@ use crate::schema::main_table::initial_model_visibility;
 
 const CORRECTED_BATCH_ROWS: usize = 256;
 
+// Bound the variable part of a corrected-data read by the normal MS
+// batch target, or one row when a single cell exceeds it. Admission and
+// execution use the same largest cell even for interleaved partitions.
+fn corrected_batch_rows(row_count: usize, cell_bytes: usize) -> usize {
+    let per_row = SelectedReadFootprint::WholeCells
+        .staging_bytes_per_row(cell_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(size_of::<usize>());
+    row_count.min((crate::TARGET_BATCH_BYTES / per_row).clamp(1, CORRECTED_BATCH_ROWS))
+}
+
 enum Seed {
     Model,
     Corrected { read_workspace: usize },
@@ -138,7 +149,7 @@ impl<'a> StandardScratch<'a> {
             Seed::Model => cell,
             Seed::Corrected { read_workspace } => {
                 let footprint = SelectedReadFootprint::WholeCells;
-                let rows = self.rows.min(CORRECTED_BATCH_ROWS);
+                let rows = corrected_batch_rows(self.rows, cell);
                 let row = footprint.staging_bytes_per_row(cell).unwrap_or(usize::MAX);
                 let per_read = footprint.staging_fixed_bytes(cell).unwrap_or(usize::MAX);
                 // A fallback packing buffer may survive into the next batch read.
@@ -417,12 +428,16 @@ fn seed_corrected<'a>(
     writer: &mut StreamingTiledShapeWriter,
 ) -> Result<(), ObservationError> {
     let source = table.column_accessor("DATA").map_err(storage)?;
-    let mut rows = Vec::with_capacity(CORRECTED_BATCH_ROWS);
+    let batch_rows = corrected_batch_rows(
+        row_count,
+        max_samples.saturating_mul(size_of::<Complex32>()),
+    );
+    let mut rows = Vec::with_capacity(batch_rows);
     let mut packed = Vec::new();
     let mut start = 0;
     while start < row_count {
         let shape = cell_shape(entry_for_row(start));
-        let limit = (start + CORRECTED_BATCH_ROWS).min(row_count);
+        let limit = start.saturating_add(batch_rows).min(row_count);
         let end = (start + 1..limit)
             .find(|&row| cell_shape(entry_for_row(row)) != shape)
             .unwrap_or(limit);
@@ -476,6 +491,22 @@ fn visibility_samples<'a>(
 mod tests {
     use super::*;
     use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+    #[test]
+    fn corrected_batches_respect_row_and_byte_limits() {
+        assert_eq!(corrected_batch_rows(0, 1), 0);
+        assert_eq!(corrected_batch_rows(3, 256), 3);
+        assert_eq!(corrected_batch_rows(500, 256), CORRECTED_BATCH_ROWS);
+        assert_eq!(corrected_batch_rows(500, usize::MAX), 1);
+        let cell = 4 * 65536 * size_of::<Complex32>();
+        let rows = corrected_batch_rows(500, cell);
+        let per_row = SelectedReadFootprint::WholeCells
+            .staging_bytes_per_row(cell)
+            .unwrap()
+            + size_of::<usize>();
+        assert!(rows * per_row <= crate::TARGET_BATCH_BYTES);
+        assert!((rows + 1) * per_row > crate::TARGET_BATCH_BYTES);
+    }
 
     #[test]
     fn visibility_samples_borrow_fortran_order_and_pack_other_layouts() {
