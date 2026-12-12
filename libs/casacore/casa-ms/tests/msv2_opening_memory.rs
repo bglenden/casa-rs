@@ -150,6 +150,11 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
         ];
         if bitflags {
             columns.push(ColumnSchema::array_variable(
+                "SIGMA_SPECTRUM",
+                PrimitiveType::Float32,
+                Some(2),
+            ));
+            columns.push(ColumnSchema::array_variable(
                 "BITS",
                 PrimitiveType::Int32,
                 Some(2),
@@ -157,6 +162,12 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
         }
         let mut source = Table::with_schema(TableSchema::new(columns).unwrap());
         let stored = if bitflags {
+            source
+                .bind_taql_column(
+                    "SIGMA_SPECTRUM",
+                    "array(1.,2,ntrue(BITS > 0) + nfalse(BITS > 0))",
+                )
+                .unwrap();
             source.bind_bitflags_column("FLAG", "BITS", 4, 1).unwrap();
             "BITS"
         } else {
@@ -197,29 +208,35 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
             .unwrap();
         drop(source);
         let table = Table::open(TableOptions::new(&path)).unwrap();
-        let column = table.column_accessor("WEIGHT_SPECTRUM").unwrap();
-        let (denied, before) = peak_of(|| column.probe_taql_array_content(1, &mut Err));
-        let Err(casa_tables::ArrayProbeError::Refused(required)) = denied else {
-            panic!("expected a refused mask probe, got {denied:?}")
+        let check = |name: &str| {
+            let column = table.column_accessor(name).unwrap();
+            let (denied, before) = peak_of(|| column.probe_taql_array_content(1, &mut Err));
+            let Err(casa_tables::ArrayProbeError::Refused(required)) = denied else {
+                panic!("expected a refused mask probe, got {denied:?}")
+            };
+            assert!(
+                before < width as u64,
+                "{manager:?} staged {before} bytes before admission"
+            );
+            let mut requests = 0;
+            let (accepted, peak) = peak_of(|| {
+                column.probe_taql_array_content(1, &mut |bytes| {
+                    requests += 1;
+                    assert_eq!(bytes, required);
+                    Ok::<_, ()>(())
+                })
+            });
+            assert_eq!(requests, 1);
+            assert_eq!(accepted.unwrap(), Some(true));
+            eprintln!(
+                "{manager:?} {stored} {name} mask probe: before admission {before}, peak {peak}, grant {required}"
+            );
+            assert!(peak <= required as u64);
         };
-        assert!(
-            before < width as u64,
-            "{manager:?} staged {before} bytes before admission"
-        );
-        let mut requests = 0;
-        let (accepted, peak) = peak_of(|| {
-            column.probe_taql_array_content(1, &mut |bytes| {
-                requests += 1;
-                assert_eq!(bytes, required);
-                Ok::<_, ()>(())
-            })
-        });
-        assert_eq!(requests, 1);
-        assert_eq!(accepted.unwrap(), Some(true));
-        eprintln!(
-            "{manager:?} {stored} mask probe: before admission {before}, peak {peak}, grant {required}"
-        );
-        assert!(peak <= required as u64);
+        check("WEIGHT_SPECTRUM");
+        if bitflags {
+            check("SIGMA_SPECTRUM");
+        }
     }
 }
 

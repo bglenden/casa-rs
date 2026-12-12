@@ -882,7 +882,7 @@ pub(super) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlE
     }
 }
 
-pub(super) fn eval_binary(
+pub(crate) fn eval_binary(
     op: BinaryOp,
     lhs: ExprValue,
     rhs: ExprValue,

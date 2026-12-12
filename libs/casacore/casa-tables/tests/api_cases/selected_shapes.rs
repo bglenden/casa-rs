@@ -91,3 +91,76 @@ fn ordinary_forward_cycle_reports_a_storage_error() {
         "{error}"
     );
 }
+
+#[test]
+fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = arrays();
+    for (name, expr) in [
+        ("positive", "array(1.,2,ntrue(DATA > 0))"),
+        ("remaining", "flatten(marray(DATA, 0. < DATA))"),
+        ("mixed", "array(1.,ntrue(DATA > 0),nfalse(DATA > 0))"),
+        ("different", "array(1.,ntrue(DATA > 0),ntrue(DATA > 2))"),
+    ] {
+        source
+            .add_column(
+                ColumnSchema::array_variable(name, PrimitiveType::Float32, None),
+                None,
+            )
+            .unwrap();
+        source.bind_taql_column(name, expr).unwrap();
+    }
+    for values in [vec![1., 2.], vec![0., -1.], vec![1., 0.], vec![]] {
+        let cell = ArrayD::from_shape_vec(IxDyn(&[2, values.len() / 2]), values).unwrap();
+        source
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "DATA",
+                Value::Array(ArrayValue::Float32(cell)),
+            )]))
+            .unwrap();
+    }
+    for kind in [
+        DataManagerKind::StandardStMan,
+        DataManagerKind::TiledShapeStMan,
+        DataManagerKind::IncrementalStMan,
+        DataManagerKind::StManAipsIO,
+    ] {
+        let path = dir.path().join(format!("{kind:?}"));
+        source
+            .save(TableOptions::new(&path).with_data_manager(kind))
+            .unwrap();
+        let table = Table::open(TableOptions::new(path)).unwrap();
+        for (name, answers) in [
+            ("positive", [true, false, true, false]),
+            ("remaining", [false, true, true, false]),
+            ("mixed", [false, false, true, false]),
+            ("different", [false, false, false, false]),
+        ] {
+            let column = table.column_accessor(name).unwrap();
+            assert!(matches!(
+                column.probe_taql_array_content(0, &mut Err),
+                Err(casa_tables::ArrayProbeError::Refused(_))
+            ));
+            for (row, expected) in answers.into_iter().enumerate() {
+                let mut requests = 0;
+                let result = column
+                    .probe_taql_array_content(row, &mut |_| {
+                        requests += 1;
+                        Ok::<_, ()>(())
+                    })
+                    .unwrap();
+                assert_eq!(result, Some(expected), "{kind:?} {name} {row}");
+                assert_eq!(
+                    requests,
+                    if row == 3 {
+                        0
+                    } else if name == "different" {
+                        2
+                    } else {
+                        1
+                    }
+                );
+            }
+        }
+    }
+}

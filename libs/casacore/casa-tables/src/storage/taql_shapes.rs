@@ -6,7 +6,7 @@ use super::{
     CompositeStorage, RetainedTableReadMetadata, StorageError, column_manager_type,
     virtual_taql_column,
 };
-use crate::taql::ast::{Expr, IndexElement, IndexStyle, Literal};
+use crate::taql::ast::{BinaryOp, Expr, IndexElement, IndexStyle, Literal};
 use crate::taql::eval::{EvalContext, ExprValue, eval_expr};
 use crate::taql::functions::array::{axis_extent, element_count};
 use casa_core::{PrimitiveType, RecordValue, Value};
@@ -78,8 +78,8 @@ pub(crate) fn probe_content(
 
 struct ShapeReader<'a, 'g> {
     grant: Option<&'g mut dyn FnMut(usize) -> bool>,
-    // Only a single-row granted probe reads flags. Keep counts, never cells.
-    counts: std::collections::HashMap<String, (usize, usize)>,
+    // Only a single-row granted probe reads cells. Keep counts, never cells.
+    counts: Vec<(Expr, (usize, usize))>,
     path: &'a Path,
     metadata: &'a RetainedTableReadMetadata,
     rows: &'a [usize],
@@ -103,6 +103,78 @@ fn may_have_mask(expr: &Expr) -> bool {
         }
         Expr::Binary { left, right, .. } => may_have_mask(left) || may_have_mask(right),
         _ => false,
+    }
+}
+
+/// A comparison with a constant does not require a materialized Bool
+/// array. Compare in the original operand order with TaQL scalar semantics.
+struct Comparison {
+    op: BinaryOp,
+    value: ExprValue,
+    reversed: bool,
+}
+
+impl Comparison {
+    fn operand(expr: &Expr) -> Result<(&str, Option<Self>), StorageError> {
+        use BinaryOp::*;
+        let (column, comparison) = match expr {
+            Expr::ColumnRef(reference) => (reference, None),
+            Expr::Binary { left, op, right } if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) => {
+                let (column, constant, reversed) = match (left.as_ref(), right.as_ref()) {
+                    (Expr::ColumnRef(c), Expr::Literal(v)) => (c, v, false),
+                    (Expr::Literal(v), Expr::ColumnRef(c)) => (c, v, true),
+                    _ => return Err(unavailable()),
+                };
+                let value = match constant {
+                    Literal::Int(n) => ExprValue::Int(*n),
+                    Literal::Float(n) => ExprValue::Float(*n),
+                    _ => return Err(unavailable()),
+                };
+                (
+                    column,
+                    Some(Self {
+                        op: *op,
+                        value,
+                        reversed,
+                    }),
+                )
+            }
+            _ => return Err(unavailable()),
+        };
+        if column.table.is_some() {
+            return Err(unavailable());
+        }
+        Ok((&column.column, comparison))
+    }
+
+    fn count(&self, array: &casa_core::ArrayValue) -> Result<usize, StorageError> {
+        use casa_core::ArrayValue as A;
+        let add = |count, element| {
+            let constant = self.value.clone();
+            let (left, right) = if self.reversed {
+                (constant, element)
+            } else {
+                (element, constant)
+            };
+            match crate::taql::eval::eval_binary(self.op, left, right) {
+                Ok(ExprValue::Bool(hit)) => Ok(count + usize::from(hit)),
+                _ => Err(unavailable()),
+            }
+        };
+        match array {
+            A::Float32(a) => a
+                .iter()
+                .map(|&v| ExprValue::Float(v.into()))
+                .try_fold(0, add),
+            A::Float64(a) => a.iter().map(|&v| ExprValue::Float(v)).try_fold(0, add),
+            A::Int32(a) => a.iter().map(|&v| ExprValue::Int(v.into())).try_fold(0, add),
+            A::Int16(a) => a.iter().map(|&v| ExprValue::Int(v.into())).try_fold(0, add),
+            A::Int64(a) => a.iter().map(|&v| ExprValue::Int(v)).try_fold(0, add),
+            A::UInt8(a) => a.iter().map(|&v| ExprValue::Int(v.into())).try_fold(0, add),
+            A::UInt16(a) => a.iter().map(|&v| ExprValue::Int(v.into())).try_fold(0, add),
+            A::UInt32(a) => a.iter().map(|&v| ExprValue::Int(v.into())).try_fold(0, add),
+            _ => Err(unavailable()),
+        }
     }
 }
 
@@ -434,7 +506,7 @@ impl ShapeReader<'_, '_> {
         }
     }
 
-    /// Resolve a direct Boolean mask reduction with one shape-checked cell.
+    /// Resolve a mask or numeric comparison with one shape-checked cell.
     /// Only the admitted path can call this. A manager without a selected
     /// reader must never silently substitute a whole-table read here.
     fn true_count(&mut self, expr: &Expr) -> Result<(usize, usize), StorageError> {
@@ -446,31 +518,39 @@ impl ShapeReader<'_, '_> {
             let (yes, total) = self.true_count(operand)?;
             return Ok((total - yes, total));
         }
-        let &[row] = self.rows else {
-            return Err(unavailable());
-        };
-        let Some(grant) = self.grant.as_mut() else {
-            return Err(unavailable());
-        };
-        let Expr::ColumnRef(reference) = expr else {
-            return Err(unavailable());
-        };
-        let logical = reference.column.as_str();
-        if reference.table.is_some() {
-            return Err(unavailable());
-        }
-        if let Some(&counts) = self.counts.get(logical) {
-            return Ok(counts);
+        let (logical, comparison) = Comparison::operand(expr)?;
+        if let Some((_, counts)) = self.counts.iter().find(|(key, _)| key == expr) {
+            return Ok(*counts);
         }
         let table = &self.metadata.table_dat;
         let columns = &table.table_desc.columns;
         let desc = columns
             .iter()
-            .find(|d| {
-                d.col_name == logical && d.is_array && d.primitive_type == Some(PrimitiveType::Bool)
-            })
+            .find(|d| d.col_name == logical && d.is_array)
             .ok_or_else(unavailable)?;
-        let (name, width, mask) = if column_manager_type(table, logical)
+        let kind = desc.require_primitive_type()?;
+        let (name, width, mask) = if comparison.is_some() {
+            if !matches!(
+                kind,
+                PrimitiveType::Float32
+                    | PrimitiveType::Float64
+                    | PrimitiveType::Int16
+                    | PrimitiveType::Int32
+                    | PrimitiveType::Int64
+                    | PrimitiveType::UInt8
+                    | PrimitiveType::UInt16
+                    | PrimitiveType::UInt32
+            ) {
+                return Err(unavailable());
+            }
+            (
+                logical,
+                kind.fixed_width_bytes().ok_or_else(unavailable)?,
+                None,
+            )
+        } else if kind != PrimitiveType::Bool {
+            return Err(unavailable());
+        } else if column_manager_type(table, logical)
             .is_some_and(|kind| kind.starts_with("BitFlagsEngine"))
         {
             let (name, width, mask) = super::virtual_bitflags::mask_source(columns, desc)?;
@@ -478,6 +558,37 @@ impl ShapeReader<'_, '_> {
         } else {
             (logical, 1, None)
         };
+        let Some(cell) = self.admitted_cell(name, width)? else {
+            return Ok((0, 0));
+        };
+        let yes = match (comparison, mask, &cell) {
+            (Some(test), _, array) => test.count(array)?,
+            (_, Some(mask), array) => super::virtual_bitflags::count_set(array, mask)?,
+            (_, None, casa_core::ArrayValue::Bool(values)) => values.iter().filter(|&&v| v).count(),
+            _ => {
+                return Err(StorageError::FormatMismatch(format!(
+                    "expected Boolean cell in '{name}'"
+                )));
+            }
+        };
+        let counts = (yes, cell.len());
+        self.counts.push((expr.clone(), counts));
+        Ok(counts)
+    }
+
+    /// None represents a defined, zero-element cell and requires no read.
+    fn admitted_cell(
+        &mut self,
+        name: &str,
+        width: usize,
+    ) -> Result<Option<casa_core::ArrayValue>, StorageError> {
+        let &[row] = self.rows else {
+            return Err(unavailable());
+        };
+        let Some(grant) = self.grant.as_mut() else {
+            return Err(unavailable());
+        };
+        let table = &self.metadata.table_dat;
         let storage = CompositeStorage;
         let tiled = match column_manager_type(table, name) {
             Some("StandardStMan" | "IncrementalStMan" | "StManAipsIO") => false,
@@ -493,7 +604,7 @@ impl ShapeReader<'_, '_> {
             .ok_or_else(unavailable)?;
         let total = element_count(&shape).map_err(StorageError::FormatMismatch)?;
         if total == 0 {
-            return Ok((0, 0));
+            return Ok(None);
         }
         let workspace = if tiled {
             storage.plain_array_batch_read_buffer_bytes(self.metadata, name)?
@@ -522,28 +633,17 @@ impl ShapeReader<'_, '_> {
         } else {
             storage.checked_array_cells_with_shape(self.path, table, name, &[row], &shape)?
         };
-        let Some(bits) = cells.pop().flatten() else {
+        let Some(cell) = cells.pop().flatten() else {
             return Err(StorageError::FormatMismatch(format!(
-                "missing flag cell {name} at row {row}"
+                "missing mask operand {name} at row {row}"
             )));
         };
-        if bits.shape() != shape {
+        if cell.shape() != shape {
             return Err(StorageError::FormatMismatch(format!(
-                "Flag column '{name}' changed shape while reading row {row}"
+                "Mask operand '{name}' changed shape while reading row {row}"
             )));
         }
-        let yes = match (mask, &bits) {
-            (Some(mask), array) => super::virtual_bitflags::count_set(array, mask)?,
-            (None, casa_core::ArrayValue::Bool(values)) => values.iter().filter(|&&v| v).count(),
-            _ => {
-                return Err(StorageError::FormatMismatch(format!(
-                    "expected Boolean cell in '{name}'"
-                )));
-            }
-        };
-        let counts = (yes, total);
-        self.counts.insert(logical.to_owned(), counts);
-        Ok(counts)
+        Ok(Some(cell))
     }
 
     /// Substitute admitted mask counts before the ordinary scalar evaluator
