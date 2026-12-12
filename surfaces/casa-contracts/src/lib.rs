@@ -35,7 +35,7 @@ pub use provider::{
 };
 pub use reply::{
     EXIT_EXECUTION_FAILED, EXIT_INTERRUPTED, EXIT_SUCCEEDED, EXIT_VALIDATION_FAILED,
-    TaskFailureKind, TaskFrontEndSchemas, TaskReply, TaskRunRequest,
+    TaskFailureKind, TaskFrontEndSchemas, TaskReply, TaskReplyWith, TaskRunRequest,
 };
 pub use semantic::{
     ObjectConstructorDescriptor, ObjectMethodDescriptor, ObjectPropertyDescriptor,

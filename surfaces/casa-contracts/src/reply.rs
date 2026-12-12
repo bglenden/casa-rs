@@ -81,10 +81,16 @@ impl TaskFailureKind {
     }
 }
 
+/// A decoded task reply, with its provider report in JSON.
+pub type TaskReply = TaskReplyWith<Value>;
+
+// Serialize typed provider reports directly to avoid allocating a JSON
+// value for every mask pixel. Keep the decoded schema unchanged.
 /// The typed reply a task binary writes to stdout for `--json-run`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
-pub enum TaskReply {
+#[schemars(rename = "TaskReply")]
+pub enum TaskReplyWith<R> {
     /// The task succeeded.
     Succeeded {
         /// Surface that ran.
@@ -96,7 +102,7 @@ pub enum TaskReply {
         value: CasaValue,
         /// The provider's full typed result, from which the surface's declared
         /// products are projected.
-        result: Value,
+        result: R,
     },
     /// The task failed.
     Failed {
@@ -112,7 +118,7 @@ pub enum TaskReply {
     },
 }
 
-impl TaskReply {
+impl<R> TaskReplyWith<R> {
     /// The surface the reply is about.
     pub fn surface(&self) -> &str {
         match self {
