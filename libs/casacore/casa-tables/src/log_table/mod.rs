@@ -174,6 +174,29 @@ impl CasaLogRecord {
     }
 }
 
+/// A reusable scalar Boolean TaQL predicate over the five CASA log columns.
+pub struct LogFilterTaql(crate::taql::RecordExpression);
+
+impl LogFilterTaql {
+    /// Parse a filter such as `PRIORITY == 'WARN' && LOCATION == 'gaincal'`.
+    ///
+    /// # Errors
+    /// Returns a syntax error for invalid expressions. Field names and
+    /// result types are checked at evaluation.
+    pub fn parse(source: &str) -> Result<Self, crate::taql::TaqlError> {
+        crate::taql::RecordExpression::parse(source).map(Self)
+    }
+
+    /// Test a message using the same values that the log table stores.
+    ///
+    /// # Errors
+    /// Returns an error for invalid fields, evaluation errors or a result
+    /// other than a scalar Boolean.
+    pub fn matches(&self, message: &CasaLogRecord) -> Result<bool, crate::taql::TaqlError> {
+        self.0.matches(&log_record_to_row(message))
+    }
+}
+
 /// Convert `SystemTime` to CASA TableLogSink TIME units: MJD seconds UTC.
 pub fn system_time_to_mjd_seconds(time: SystemTime) -> f64 {
     match time.duration_since(UNIX_EPOCH) {

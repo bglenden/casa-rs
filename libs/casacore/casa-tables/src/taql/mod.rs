@@ -60,6 +60,7 @@ mod mscal_help;
 mod mscal_lookup;
 mod mscal_stokes;
 mod mscal_wavelengths;
+mod record;
 mod row_function;
 mod selection_filter;
 mod type_check;
@@ -71,6 +72,7 @@ pub use exec::{
     TaqlExecution, TaqlResult, execute_for_tool, execute_readonly_for_tool, execute_with_rows,
 };
 pub use mscal_wavelengths::UvwWavelengthScale;
+pub use record::RecordExpression;
 pub use row_function::BoundRowFunction;
 #[doc(hidden)]
 pub use selection_filter::first_matching_row;

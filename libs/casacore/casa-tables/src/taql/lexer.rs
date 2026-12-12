@@ -18,6 +18,7 @@ pub struct Lexer<'src> {
     inner: logos::Lexer<'src, Token>,
     peeked: Option<Option<(Token, Range<usize>)>>,
     source: &'src str,
+    pub(super) invalid: Option<SourcePos>,
 }
 
 impl<'src> Lexer<'src> {
@@ -26,6 +27,7 @@ impl<'src> Lexer<'src> {
         Self {
             inner: Token::lexer(source),
             peeked: None,
+            invalid: None,
             source,
         }
     }
@@ -103,8 +105,7 @@ impl<'src> Lexer<'src> {
         match result {
             Ok(token) => Some((token, span)),
             Err(()) => {
-                // logos skip failures: return None to signal a lex error.
-                // The parser will interpret this as unexpected EOF or error.
+                self.invalid = Some(self.position(span.start));
                 None
             }
         }
