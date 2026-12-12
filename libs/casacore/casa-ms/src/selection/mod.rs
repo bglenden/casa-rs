@@ -835,12 +835,10 @@ impl CompiledMsSelection {
     /// Select rows matching a CASA spectral-window selector and retain any
     /// channel ranges for consumers that operate inside row array cells.
     pub(crate) fn spw_selector(mut self, selector: &str) -> MsResult<Self> {
-        for parsed in parse_spw_selector(selector)? {
-            self.spw_ids.push(parsed.spw_id);
-            if let Some(channels) = parsed.channels {
-                self.spw_channel_selections.insert(parsed.spw_id, channels);
-            }
-        }
+        let clauses = parse_spw_selector(selector)?;
+        self.spw_ids
+            .extend(clauses.iter().map(|clause| clause.spw_id));
+        self.spw_channel_selections = syntax::SpwSelector::channel_restrictions(clauses);
         Ok(self)
     }
 

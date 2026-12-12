@@ -9,6 +9,7 @@
 use crate::error::{MsError, MsResult};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, btree_map::Entry};
 
 /// One `spw[:channel-selection]` clause from a CASA spectral-window selector.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -17,6 +18,36 @@ pub struct SpwSelector {
     pub spw_id: i32,
     /// Optional channel-selection clause following `:`.
     pub channels: Option<ChannelSelection>,
+}
+
+impl SpwSelector {
+    /// Combine the channel restrictions for each selected window in expression
+    /// order. A whole-window clause removes any restriction for that window.
+    /// The caller selects rows separately using all the spectral-window IDs.
+    pub fn channel_restrictions(clauses: Vec<Self>) -> BTreeMap<i32, ChannelSelection> {
+        let mut restrictions = BTreeMap::<i32, ChannelSelection>::new();
+        // A clause without channels dominates both earlier and later
+        // restrictions, so skip those windows before collecting segments.
+        let whole: std::collections::BTreeSet<_> = clauses
+            .iter()
+            .filter(|clause| clause.channels.is_none())
+            .map(|clause| clause.spw_id)
+            .collect();
+        for Self { spw_id, channels } in clauses {
+            let Some(channels) = channels.filter(|_| !whole.contains(&spw_id)) else {
+                continue;
+            };
+            match restrictions.entry(spw_id) {
+                Entry::Vacant(entry) => {
+                    entry.insert(channels);
+                }
+                Entry::Occupied(mut entry) => {
+                    entry.get_mut().segments.extend(channels.segments);
+                }
+            }
+        }
+        restrictions
+    }
 }
 
 /// Parsed CASA channel selector such as `4~9;12~14` or `0~10^2`.
@@ -553,6 +584,18 @@ mod tests {
         assert_eq!(
             parsed[1].channels.as_ref().unwrap().indices(20).unwrap(),
             vec![0, 2, 4, 6, 8, 10]
+        );
+    }
+
+    #[test]
+    fn repeated_windows_keep_channel_clauses_in_order() {
+        let clauses = parse_spw_selector("0:6~7,1:2~3,0:0~3,1,2,2:4~7,0:3~4").unwrap();
+        let restrictions = SpwSelector::channel_restrictions(clauses);
+        assert_eq!(restrictions.len(), 1);
+        assert_eq!(restrictions[&0].indices(8).unwrap(), [6, 7, 0, 1, 2, 3, 4]);
+        assert_eq!(
+            restrictions[&0].indices_with_overlaps(8).unwrap(),
+            [6, 7, 0, 1, 2, 3, 3, 4]
         );
     }
 
