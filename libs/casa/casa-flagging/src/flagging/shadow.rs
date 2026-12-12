@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -9,12 +9,11 @@ use casa_core::measures::{EpochRef, MEpoch, MPosition, MeasFrame, MeasuresProvid
 use casa_core::{ArrayValue, ScalarValue};
 
 use casa_ms::derived::engine::MsCalEngine;
-use casa_ms::selection::syntax::ChannelSelection;
 use casa_ms::{MeasurementSet, MsReadPlan, MsResult, MsSelectionIoBudget, open_measures_runtime};
 
 use super::clip_time::{ClipTimedRow, integration_blocks, read_clip_times, sort_iterator_rows};
-use super::geometry::{apply_geometric_flags, phase_center};
-use super::{Cancellation, ChangeSet, CorrelationSelection, FlaggingError, check_cancelled};
+use super::geometry::{GeometricFlagTarget, apply_geometric_flags, phase_center};
+use super::{Cancellation, ChangeSet, FlaggingError, check_cancelled};
 
 /// A dish used for flagging shadows. Additional dishes do not become MS rows.
 #[derive(Clone, Copy, Debug)]
@@ -50,10 +49,8 @@ pub(super) fn apply(
     ms: &mut MeasurementSet,
     selected: &[usize],
     options: &ShadowOptions,
-    channels: Option<&BTreeMap<i32, ChannelSelection>>,
-    correlations: Option<&CorrelationSelection>,
+    target: GeometricFlagTarget<'_>,
     path: &str,
-    cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
     if !options.enabled {
         return Ok(ChangeSet {
@@ -64,8 +61,8 @@ pub(super) fn apply(
     if selected.is_empty() {
         return Ok(ChangeSet::default());
     }
-    let affected = shadowed_rows(ms, selected, options, path, cancellation)?;
-    apply_geometric_flags(ms, &affected, channels, correlations, cancellation)
+    let affected = shadowed_rows(ms, selected, options, path, target.cancellation)?;
+    apply_geometric_flags(ms, &affected, target)
 }
 
 pub(crate) struct Baseline {

@@ -286,7 +286,9 @@ pub(super) fn validate_casa_signature(
                 ),
             ));
         }
-        if !matches!(binding.default, DefaultSpec::Literal { .. }) {
+        if !matches!(binding.default, DefaultSpec::Literal { .. })
+            && !(surface.id() == "msuvbinflag" && binding.name == "binnedvis")
+        {
             errors.push(error(
                 "casa_default",
                 "a CASA parameter takes CASA's literal default; one that must be given is \

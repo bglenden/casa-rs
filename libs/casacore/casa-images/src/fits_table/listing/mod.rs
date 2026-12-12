@@ -59,6 +59,32 @@ pub fn list_fits(path: &CStr) -> Vec<FitsListingMessage> {
     messages
 }
 
+/// Validate that `path` exists as a regular file and list its FITS HDUs.
+///
+/// # Errors
+/// Returns an error if `path` is empty, missing, not a readable file, or contains NUL bytes.
+pub fn list_fits_path(path: &std::path::Path) -> Result<Vec<FitsListingMessage>> {
+    if path.as_os_str().is_empty() || !path.is_file() {
+        return Err(FitsTableError::Fits(format!(
+            "fits file not found - please verify the name ({})",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    let bytes = {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes()
+    };
+    #[cfg(not(unix))]
+    let bytes = path
+        .to_str()
+        .ok_or_else(|| FitsTableError::Fits("FITS path is not valid UTF-8".into()))?
+        .as_bytes();
+    let c_path = std::ffi::CString::new(bytes)
+        .map_err(|_| FitsTableError::Fits("FITS path contains NUL byte".into()))?;
+    Ok(list_fits(&c_path))
+}
+
 // The FITS library accepts byte filenames. fitsio::FitsFile expects paths
 // to be UTF-8 even when the platform supports other filename encodings.
 struct ListingFile(NonNull<sys::fitsfile>);
@@ -283,4 +309,17 @@ pub(super) fn real(value: f64) -> String {
 fn trim_decimal(text: &str) -> &str {
     text.split_once('.')
         .map_or(text, |_| text.trim_end_matches('0').trim_end_matches('.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_fits_path_rejects_empty_missing_and_directory() {
+        assert!(list_fits_path(std::path::Path::new("")).is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(list_fits_path(tmp.path()).is_err());
+        assert!(list_fits_path(&tmp.path().join("missing.fits")).is_err());
+    }
 }

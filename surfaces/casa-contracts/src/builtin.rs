@@ -246,8 +246,8 @@ mod tests {
                 cell_bindings += 1;
             }
         }
-        assert_eq!(imsize_bindings, 1);
-        assert_eq!(cell_bindings, 1);
+        assert_eq!(imsize_bindings, 2);
+        assert_eq!(cell_bindings, 2);
     }
 
     #[test]
@@ -332,6 +332,7 @@ mod tests {
         // exposing an overwrite parameter.
         let casa = BTreeMap::from([
             ("appendantab", false),
+            ("conjugatevis", false),
             ("exportfits", false),
             ("feather", true),
             ("getantposalma", false),
@@ -796,8 +797,10 @@ mod tests {
                 "impbcor.mode",
                 "impv.mode",
                 "makemask.mode",
+                "msuvbin.mode",
                 "regridms.mode",
                 "single_dish.mode",
+                "vishead.mode",
             ]
             .into_iter()
             .map(str::to_string)

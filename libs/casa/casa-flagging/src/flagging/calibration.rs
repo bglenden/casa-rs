@@ -694,9 +694,21 @@ fn select(
             })
         };
         let antenna_id = |column| id(column).map(|id| usize::try_from(id).unwrap_or(usize::MAX));
+        let has_observation = main
+            .schema()
+            .is_some_and(|schema| schema.contains_column("OBSERVATION_ID"));
+        let observation_matches = if has_observation {
+            includes_range(observation.as_deref(), "OBSERVATION_ID")?
+        } else {
+            observation.as_deref().is_none_or(|ranges| {
+                ranges
+                    .iter()
+                    .any(|&(first, last)| (first..=last).contains(&0))
+            })
+        };
         if includes(&field, "FIELD_ID")?
             && includes_range(scan.as_deref(), "SCAN_NUMBER")?
-            && includes_range(observation.as_deref(), "OBSERVATION_ID")?
+            && observation_matches
             && (spw.selects_all()
                 || usize::try_from(id("SPECTRAL_WINDOW_ID")?)
                     .is_ok_and(|id| spw.spw_ids().contains(&id)))

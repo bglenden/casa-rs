@@ -310,6 +310,7 @@ pub(super) struct TimeClip<'a> {
     pub(super) channels: Option<&'a BTreeMap<i32, ChannelSelection>>,
     pub(super) correlations: Option<&'a CorrelationSelection>,
     pub(super) options: ClipOptions<'a>,
+    pub(super) flag_value: bool,
     pub(super) path: &'a str,
     pub(super) cancellation: Option<&'a Cancellation>,
 }
@@ -360,7 +361,7 @@ impl TimeClip<'_> {
             total_samples: 0,
         };
         let mut matched = Vec::new();
-        let mut selected = 0;
+        let mut selected_count = 0;
         for members in self.averaging.groups(&timed) {
             let (average, before, last_unflagged) = collect_time_bin(
                 ms,
@@ -374,7 +375,7 @@ impl TimeClip<'_> {
             if !self.averaging.holds(members, last_unflagged) {
                 continue;
             }
-            selected += members.len();
+            selected_count += members.len();
             counts.flagged_samples += before.flagged_samples;
             counts.total_samples += before.total_samples;
             let first = &members[0];
@@ -409,19 +410,30 @@ impl TimeClip<'_> {
             if changes_in_group.is_empty() {
                 continue;
             }
-            let changed = apply_time_bin_flags(
+            let changed = self.apply_time_bin_flags(
                 ms,
                 members,
                 rows_per_block,
                 &changes_in_group,
+                &mut changes,
+            )?;
+            if self.flag_value {
+                counts.flagged_samples += changed;
+            } else {
+                counts.flagged_samples = counts.flagged_samples.saturating_sub(changed);
+            }
+            changes.changed_samples += changed;
+        }
+        if !self.flag_value {
+            super::clear_flag_row_for_unflag(
+                ms,
+                selected,
                 self.path,
                 &mut changes,
                 self.cancellation,
             )?;
-            counts.flagged_samples += changed;
-            changes.changed_samples += changed;
         }
-        changes.selected_rows = self.averaging.filter.map(|_| selected);
+        changes.selected_rows = self.averaging.filter.map(|_| selected_count);
         changes.summary = Some(counts);
         Ok(changes)
     }
@@ -440,9 +452,14 @@ impl TimeClip<'_> {
             .bins
             .as_ref()
             .map_or((averaged.flags, channels), |bins| (bins.flags(), None));
+        let eval_flags: Cow<'_, ArrayD<bool>> = if self.flag_value {
+            Cow::Borrowed(flags)
+        } else {
+            Cow::Owned(ArrayD::from_elem(flags.shape(), false))
+        };
         apply_clip_array(
             &averaged.data,
-            flags,
+            eval_flags.as_ref(),
             channels,
             options,
             self.path,
@@ -514,46 +531,50 @@ impl ClipTimeAccumulator {
     }
 }
 
-fn apply_time_bin_flags(
-    ms: &mut MeasurementSet,
-    members: &[ClipTimedRow],
-    block_size: usize,
-    matched: &[(usize, usize)],
-    path: &str,
-    changes: &mut ChangeSet,
-    cancellation: Option<&Cancellation>,
-) -> Result<usize, FlaggingError> {
-    let mut changed_samples = 0;
-    for block in members.chunks(block_size) {
-        check_cancelled(cancellation)?;
-        let rows = block.iter().map(|entry| entry.row).collect::<Vec<_>>();
-        let flags = read_flags(ms.main_table(), &rows, path)?;
-        let mut partial = BTreeMap::new();
-        let mut complete = BTreeMap::new();
-        for (row, mut flags) in rows.into_iter().zip(flags) {
-            let new = matched
-                .iter()
-                .filter(|&&(plane, channel)| !std::mem::replace(&mut flags[[plane, channel]], true))
-                .count();
-            if new != 0 {
-                changed_samples += new;
-                // The row flag covers the original MS axes, including all
-                // samples outside the channels and planes used for clipping.
-                if flags.iter().all(|flag| *flag) {
-                    complete.insert(row, flags);
-                } else {
-                    partial.insert(row, flags);
+impl TimeClip<'_> {
+    fn apply_time_bin_flags(
+        &self,
+        ms: &mut MeasurementSet,
+        members: &[ClipTimedRow],
+        block_size: usize,
+        matched: &[(usize, usize)],
+        changes: &mut ChangeSet,
+    ) -> Result<usize, FlaggingError> {
+        let mut changed_samples = 0;
+        for block in members.chunks(block_size) {
+            check_cancelled(self.cancellation)?;
+            let rows = block.iter().map(|entry| entry.row).collect::<Vec<_>>();
+            let flags = read_flags(ms.main_table(), &rows, self.path)?;
+            let mut partial = BTreeMap::new();
+            let mut complete = BTreeMap::new();
+            for (row, mut flags) in rows.into_iter().zip(flags) {
+                let new = matched
+                    .iter()
+                    .filter(|&&(plane, channel)| {
+                        std::mem::replace(&mut flags[[plane, channel]], self.flag_value)
+                            != self.flag_value
+                    })
+                    .count();
+                if new != 0 {
+                    changed_samples += new;
+                    // The row flag covers the original MS axes, including all
+                    // samples outside the channels and planes used for clipping.
+                    if flags.iter().all(|flag| *flag) {
+                        complete.insert(row, flags);
+                    } else {
+                        partial.insert(row, flags);
+                    }
+                }
+            }
+            for (updates, set_row_flag) in [(partial, false), (complete, true)] {
+                if !updates.is_empty() {
+                    let touched: BTreeSet<_> = updates.keys().copied().collect();
+                    write_touched_flag_updates(ms, updates, touched, |_| set_row_flag, changes)?;
                 }
             }
         }
-        for (updates, set_row_flag) in [(partial, false), (complete, true)] {
-            if !updates.is_empty() {
-                let touched: BTreeSet<_> = updates.keys().copied().collect();
-                write_touched_flag_updates(ms, updates, touched, |_| set_row_flag, changes)?;
-            }
-        }
+        Ok(changed_samples)
     }
-    Ok(changed_samples)
 }
 
 pub(super) fn collect_time_bin(

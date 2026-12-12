@@ -230,6 +230,106 @@ path = "src/bin/msexplore.rs"
 required-features = ["ms"]
 
 [[bin]]
+name = "uvcontsub"
+path = "src/bin/uvcontsub.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "phaseshift"
+path = "src/bin/phaseshift.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "fixvis"
+path = "src/bin/fixvis.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "fixplanets"
+path = "src/bin/fixplanets.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "cvel2"
+path = "src/bin/cvel2.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "conjugatevis"
+path = "src/bin/conjugatevis.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "visstat"
+path = "src/bin/visstat.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "vishead"
+path = "src/bin/vishead.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "listvis"
+path = "src/bin/listvis.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "listhistory"
+path = "src/bin/listhistory.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "flagcmd"
+path = "src/bin/flagcmd.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "defintent"
+path = "src/bin/defintent.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "asdmsummary"
+path = "src/bin/asdmsummary.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "listsdm"
+path = "src/bin/listsdm.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "plotants"
+path = "src/bin/plotants.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "importuvfits"
+path = "src/bin/importuvfits.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "importfitsidi"
+path = "src/bin/importfitsidi.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "listfits"
+path = "src/bin/listfits.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "msuvbin"
+path = "src/bin/msuvbin.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "msuvbinflag"
+path = "src/bin/msuvbinflag.rs"
+required-features = ["ms"]
+
+[[bin]]
 name = "calibrate"
 path = "src/bin/calibrate.rs"
 required-features = ["calibration"]

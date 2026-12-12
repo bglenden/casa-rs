@@ -16,6 +16,8 @@ pub mod plot_data;
 pub mod plot_document;
 #[cfg(feature = "ms")]
 pub(crate) mod plot_visibility;
+#[cfg(feature = "ms")]
+pub mod plotants;
 #[cfg(feature = "simulation")]
 pub mod simulation;
 
@@ -54,6 +56,8 @@ pub use plot_document::{
     MeasurementSetPlot, MeasurementSetPlotError, MeasurementSetPlotRequest,
     PLOT_DOCUMENT_DEFAULT_MAX_POINTS, build_measurement_set_plot,
 };
+#[cfg(feature = "ms")]
+pub use plotants::{PlotantsFigure, PlotantsPoint, PlotantsRequest, build_plotants_figure};
 
 #[cfg(not(feature = "ms"))]
 pub mod plot_document {

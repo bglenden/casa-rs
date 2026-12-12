@@ -478,6 +478,10 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
         return _call_predictcomp(values, arguments)
     if name == "plotweather":
         return _call_plotweather(values, arguments)
+    from ._wave2 import WAVE2_TASKS, call_wave2
+
+    if name in WAVE2_TASKS:
+        return call_wave2(name, values, arguments, run)
     if name in ("split", "mstransform"):
         _validate_ms_transform_datacolumn(arguments["datacolumn"])
         _coerce_ms_task_options(name, arguments, values)
@@ -2215,7 +2219,7 @@ def _execute_task(
             raise TaskResultError(f"{task} plot rendering failed: {error}") from error
 
     details = {}
-    if reply.status == "succeeded" and task in {"setjy", "listcal", "plotbandpass", "plotweather", "predictcomp"}:
+    if reply.status == "succeeded" and task in {"setjy", "listcal", "plotbandpass", "plotweather", "predictcomp", "plotants", "flagcmd"}:
         details = reply.details()
     if task == "plotweather" and (plot := details.get("plot")) is not None:
         from ._weather_plot import render_weather
@@ -2225,6 +2229,18 @@ def _execute_task(
         from ._predictcomp_plot import render_prediction
 
         render_prediction(plot, workspace)
+    if task == "plotants" and (
+        plot := (details.get("result") or {}).get("plot") or details.get("plot")
+    ) is not None:
+        from ._plotants_plot import render_plotants
+
+        render_plotants(plot, workspace)
+    if task == "flagcmd" and (
+        plot := (details.get("result") or {}).get("plot") or details.get("plot")
+    ) is not None:
+        from ._flagcmd_plot import render_flagcmd
+
+        render_flagcmd(plot, workspace)
 
     output_values = [
         (name, _display_value(state.value))

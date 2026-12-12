@@ -306,9 +306,12 @@ def casa_parameter(
         if distinguish_explicit_string and not stub:
             text = f"_ImplicitStringDefault({text})"
         annotation = binding_annotation(binding, concepts)
-    else:
-        text = "..." if stub else "_UNSET"
-        annotation = binding_annotation(binding, concepts) + ("" if stub else " | object")
+        return f"    {binding['name']}: {annotation} = {text},"
+    if default.get("kind") == "required" and not binding["projections"]["python"].get("keyword_only", False):
+        annotation = binding_annotation(binding, concepts)
+        return f"    {binding['name']}: {annotation},"
+    text = "..." if stub else "_UNSET"
+    annotation = binding_annotation(binding, concepts) + ("" if stub else " | object")
     return f"    {binding['name']}: {annotation} = {text},"
 
 

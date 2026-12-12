@@ -75,7 +75,10 @@ def test_a_casa_task_takes_casas_parameters_then_keyword_only_controls(name: str
     for parameter, casa in zip(ours, theirs):
         # sdcal's intent is keyword-only in the pinned CASA signature.
         assert parameter.kind.name == casa["kind"], parameter.name
-        assert repr(parameter.default) == casa["default"], parameter.name
+        if casa["default"] is None:
+            assert parameter.default is inspect.Parameter.empty, parameter.name
+        else:
+            assert repr(parameter.default) == casa["default"], parameter.name
     for parameter in ours[len(theirs) :]:
         assert parameter.kind is inspect.Parameter.KEYWORD_ONLY, parameter.name
 

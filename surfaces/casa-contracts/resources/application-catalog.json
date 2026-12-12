@@ -927,6 +927,228 @@
         "image"
       ],
       "include_in_suite": true
+    },
+    {
+      "id": "uvcontsub",
+      "launch": {
+        "executable": "uvcontsub",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "phaseshift",
+      "launch": {
+        "executable": "phaseshift",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "fixvis",
+      "launch": {
+        "executable": "fixvis",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "fixplanets",
+      "launch": {
+        "executable": "fixplanets",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "cvel2",
+      "launch": {
+        "executable": "cvel2",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "conjugatevis",
+      "launch": {
+        "executable": "conjugatevis",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "visstat",
+      "launch": {
+        "executable": "visstat",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "vishead",
+      "launch": {
+        "executable": "vishead",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "listvis",
+      "launch": {
+        "executable": "listvis",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "listhistory",
+      "launch": {
+        "executable": "listhistory",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "flagcmd",
+      "launch": {
+        "executable": "flagcmd",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "defintent",
+      "launch": {
+        "executable": "defintent",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "asdmsummary",
+      "launch": {
+        "executable": "asdmsummary",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "archive"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "listsdm",
+      "launch": {
+        "executable": "listsdm",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "archive"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "plotants",
+      "launch": {
+        "executable": "plotants",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "importuvfits",
+      "launch": {
+        "executable": "importuvfits",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "fits",
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "importfitsidi",
+      "launch": {
+        "executable": "importfitsidi",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "fits",
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "listfits",
+      "launch": {
+        "executable": "listfits",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "fits"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "msuvbin",
+      "launch": {
+        "executable": "msuvbin",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
+    },
+    {
+      "id": "msuvbinflag",
+      "launch": {
+        "executable": "msuvbinflag",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set"
+      ],
+      "include_in_suite": true
     }
   ]
 }

@@ -48,6 +48,8 @@ TOOLS = (
     "imagemetadata",
     "imagepol",
     "linearmosaic",
+    "vpmanager",
+    "mstransformer",
 )
 
 

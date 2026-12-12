@@ -12560,3 +12560,37 @@ formatting, and shifting `2` underdetermined `1`-channel pixels (`[339, 268]`,
 `[496, 179]`) by `1 ULP` of `f32` (`2.384e-7`). `casa-rs` sets exact `0.0` error
 when `dof <= 0`, and `test_task_spxfit.py` guards `< 2.5e-7` and normalizes
 `+/- 0.0000000000` log lines when `CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.
+
+## `uvcontsub` leaves a partial `outputvis` directory when `fitspec` validation fails
+
+- Status: CASA defect; `casa-rs` stages and refuses cleanly before publishing
+- Affected code: `UVContSubTVI` setup inside CASA's `mstransform` pipeline
+
+In `test_task_uvcontsub.py` (`test_fitspec_multifield_wrong_field` and
+`test_fitspec_multifield_wrong_format`), CASA 6.7.6.14 creates the `outputvis`
+MeasurementSet directory via `mstransform` before validating `fitspec` field,
+SPW, and dictionary keys, leaving a partial/empty MS on disk when the task
+raises `RuntimeError`. The upstream test file calls `shutil.rmtree(self.output)`
+without `ignore_errors` between sub-cases. `casa-rs` parses and validates
+`fitspec` (field IDs, SPW IDs, and channel specifications) against the input
+MS before creating `outputvis`, so rejected calls leave no stale directory on
+disk. `test_task_uvcontsub.py` keeps `shutil.rmtree(self.output)` strict for
+CASA and passes `ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs")`
+between error sub-cases.
+
+## `msuvbin` omits `UVW` and phase rotation for shifted `phasecenter` when `wproject=False`
+
+- Status: CASA defect; `casa-rs` rotates `UVW` and visibility phases to the target `phasecenter`
+- Affected code: `MSUVBin::gridData` vs `MSUVBin::gridDataConv` / `inplaceSmallBW` / `inplaceLargeBW`
+
+In CASA 6.7.6.14, `msuvbin(..., phasecenter='J2000 19h59m38.5s +40d44m01.5s', wproject=False)`
+writes the requested `phasecenter` into the output `FIELD.PHASE_DIR` and `MSUVBIN`
+coordinate system, yet `MSUVBin::gridData` does not call `VisBufferUtil::rotateUVW`
+(which CASA's `gridDataConv` for `wproject=True` and `inplaceSmallBW`/`inplaceLargeBW`
+do call), so `UVW` and visibility phases remain referenced to the input `FIELD.PHASE_DIR`
+(e.g., first unflagged `ch0` `W = 82.64547715` on `refim_point.ms`, identical to unshifted
+`19h59m28.5s`). `casa-rs` applies the `PhaseShiftingTvi` `UVW` and phase rotation to
+`options.phasecenter` before binning (`W = 82.61477305`), matching running CASA
+`phaseshift` followed by `msuvbin` (`W = 82.61477305`).
+
+

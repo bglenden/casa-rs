@@ -31,12 +31,14 @@ from .._core import (
     measures,
     ms,
     msmetadata,
+    mstransformer,
     quanta,
     regionmanager,
     simulator,
     singledishms,
     table,
     tablerow,
+    vpmanager,
     wvr,
 )
 
@@ -55,11 +57,13 @@ __all__ = [
     "measures",
     "ms",
     "msmetadata",
+    "mstransformer",
     "quanta",
     "regionmanager",
     "simulator",
     "singledishms",
     "table",
     "tablerow",
+    "vpmanager",
     "wvr",
 ]

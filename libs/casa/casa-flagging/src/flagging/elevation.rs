@@ -6,23 +6,20 @@ use casa_core::measures::direction::{DirectionRef, MDirection};
 
 use casa_ms::MeasurementSet;
 use casa_ms::derived::engine::MsCalEngine;
-use casa_ms::selection::syntax::ChannelSelection;
 
 use super::clip_time::{read_clip_times, sort_iterator_rows};
-use super::geometry::{apply_geometric_flags, phase_center};
-use super::{Cancellation, ChangeSet, CorrelationSelection, FlaggingError, check_cancelled};
+use super::geometry::{GeometricFlagTarget, apply_geometric_flags, phase_center};
+use super::{Cancellation, ChangeSet, FlaggingError, check_cancelled};
 
 pub(super) fn apply(
     ms: &mut MeasurementSet,
     selected: &[usize],
     limits: [f64; 2],
-    channels: Option<&BTreeMap<i32, ChannelSelection>>,
-    correlations: Option<&CorrelationSelection>,
+    target: GeometricFlagTarget<'_>,
     path: &str,
-    cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
-    let outside = rows_outside_limits(ms, selected, limits, path, cancellation)?;
-    apply_geometric_flags(ms, &outside, channels, correlations, cancellation)
+    let outside = rows_outside_limits(ms, selected, limits, path, target.cancellation)?;
+    apply_geometric_flags(ms, &outside, target)
 }
 
 fn rows_outside_limits(

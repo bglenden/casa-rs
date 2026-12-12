@@ -7,6 +7,8 @@ mod observation_memory_gate;
 #[cfg(feature = "msv4")]
 #[path = "common/review_regressions.rs"]
 mod review_regressions;
+#[path = "common/wave2_flagging.rs"]
+mod wave2_flagging;
 
 use casa_core::{ArrayValue, Complex32, PrimitiveType, ScalarValue, Value};
 use casa_flagging::{

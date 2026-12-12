@@ -7,6 +7,8 @@ mod observation_io;
 #[cfg(feature = "transform-test-hooks")]
 #[path = "api_cases/transform_cancellation.rs"]
 mod transform_cancellation;
+#[path = "api_cases/wave2.rs"]
+mod wave2;
 
 use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::schema::main_table::VisibilityDataColumn;

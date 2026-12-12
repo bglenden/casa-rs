@@ -36,7 +36,7 @@ use thiserror::Error;
 
 pub mod antenna_expr;
 pub(crate) mod array_expr;
-mod columns;
+pub(crate) mod columns;
 pub use columns::load_uvw_column;
 use columns::{SelectedRowColumns, load_f64_column, load_field_ids, load_i32_column};
 mod edit;
@@ -788,7 +788,7 @@ pub fn resolve_flagdata_selection_with_system_budget(
     )
 }
 
-fn resolve_row_indices_with_grammar(
+pub(crate) fn resolve_row_indices_with_grammar(
     ms: &MeasurementSet,
     request: &MsSelection,
     grammar: RowGrammar,

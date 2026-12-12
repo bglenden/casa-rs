@@ -90,6 +90,8 @@ fn _core(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<tools::imagemetadata::PyImageMetadata>()?;
     module.add_class::<tools::imagepol::PyImagePol>()?;
     module.add_class::<tools::linearmosaic::PyLinearMosaic>()?;
+    module.add_class::<tools::vpmanager::PyVpManager>()?;
+    module.add_class::<tools::mstransformer::PyMsTransformer>()?;
     module.add_function(wrap_pyfunction!(linearmosaic, module)?)?;
     module.add_function(wrap_pyfunction!(
         measures_update::default_measures_path,

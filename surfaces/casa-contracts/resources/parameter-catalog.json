@@ -9202,7 +9202,7 @@
       "semantic_role": "algorithm",
       "documentation": {
         "summary": "Spacing of the map's pointings: an angle, `<n>PB`, or `nyquist`.",
-        "details": "Empty takes λ/D/√3 for an interferometer and λ/D/3 for a single dish.",
+        "details": "Empty takes \u03bb/D/\u221a3 for an interferometer and \u03bb/D/3 for a single dish.",
         "examples": [
           "0.5arcsec",
           "0.5PB"
@@ -20425,7 +20425,7 @@
       },
       "semantic_role": "physical_quantity",
       "documentation": {
-        "summary": "Rotation measure in rad/m²."
+        "summary": "Rotation measure in rad/m\u00b2."
       },
       "persistence_class": "profile"
     },
@@ -21100,7 +21100,7 @@
       "unit_dimension": null,
       "semantic_role": "algorithm",
       "documentation": {
-        "summary": "Minimum good fraction required to use an antenna’s measured temperatures.",
+        "summary": "Minimum good fraction required to use an antenna\u2019s measured temperatures.",
         "examples": []
       },
       "persistence_class": "profile"
@@ -21182,7 +21182,7 @@
       "unit_dimension": null,
       "semantic_role": "algorithm",
       "documentation": {
-        "summary": "Seed the atmospheric fit. Zero selects CASA’s default seed.",
+        "summary": "Seed the atmospheric fit. Zero selects CASA\u2019s default seed.",
         "examples": []
       },
       "persistence_class": "profile"
@@ -24924,6 +24924,1121 @@
       "semantic_role": "algorithm",
       "documentation": {
         "summary": "Axes to collapse, as integer indices or axis names.",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "ms.flagcmd.action",
+      "semantic_revision": 1,
+      "casa_name": "action",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "apply",
+          "clear",
+          "plot",
+          "list",
+          "extract",
+          "unapply"
+        ]
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Operation to perform on flag commands",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "plotants.antindex",
+      "semantic_revision": 1,
+      "casa_name": "antindex",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "presentation",
+      "documentation": {
+        "summary": "Label antennas with both name and ID",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "flagcmd.ants",
+      "semantic_revision": 1,
+      "casa_name": "ants",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "casa_field"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "selection",
+      "documentation": {
+        "summary": "Antennas to select for plotting flag commands",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "listvis.average",
+      "semantic_revision": 1,
+      "casa_name": "average",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "",
+          "none",
+          "chan",
+          "both",
+          "time"
+        ]
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Averaging mode for visibility listing",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "visstat.axis",
+      "semantic_revision": 1,
+      "casa_name": "axis",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "data_desc_id",
+          "field_id",
+          "flag",
+          "imaginary",
+          "feed1",
+          "flag_row",
+          "interval",
+          "imag",
+          "phase",
+          "array_id",
+          "amp",
+          "real",
+          "antenna2",
+          "weight_spectrum",
+          "scan_number",
+          "amplitude",
+          "uvrange",
+          "antenna1",
+          "feed2",
+          "time",
+          "scan"
+        ]
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "MeasurementSet quantity over which statistics are computed",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "msuvbinflag.binnedvis",
+      "semantic_revision": 1,
+      "casa_name": "binnedvis",
+      "value_domain": {
+        "kind": "path",
+        "resource_kind": "measurement_set"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "input_data",
+      "documentation": {
+        "summary": "Input UV-binned MeasurementSet from msuvbin",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "plotants.checkbaselines",
+      "semantic_revision": 1,
+      "casa_name": "checkbaselines",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Only plot antennas present in the MAIN table",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "flagcmd.clearall",
+      "semantic_revision": 1,
+      "casa_name": "clearall",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Clear all rows from FLAG_CMD when action is clear",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "importfitsidi.constobsid",
+      "semantic_revision": 1,
+      "casa_name": "constobsid",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Use constant OBSERVATION_ID across FITS-IDI files",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "importfitsidi.coordframe",
+      "semantic_revision": 1,
+      "casa_name": "coordframe",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "trim"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Coordinate frame override for FITS-IDI import",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "transform.direction",
+      "semantic_revision": 1,
+      "casa_name": "direction",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Target direction or ephemeris table name",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "fixvis.distances",
+      "semantic_revision": 1,
+      "casa_name": "distances",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "List of object distances for refocusing",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "msuvbinflag.doplot",
+      "semantic_revision": 1,
+      "casa_name": "doplot",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "output_policy",
+      "documentation": {
+        "summary": "Generate diagnostic radial profile plots",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "visstat.doquantiles",
+      "semantic_revision": 1,
+      "casa_name": "doquantiles",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Compute median, quartiles, and median absolute deviation",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "plotants.exclude",
+      "semantic_revision": 1,
+      "casa_name": "exclude",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "casa_field"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "selection",
+      "documentation": {
+        "summary": "Antenna IDs or names to exclude from plotting",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "visualization.figfile",
+      "semantic_revision": 1,
+      "casa_name": "figfile",
+      "value_domain": {
+        "kind": "path",
+        "resource_kind": "file"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "output_data",
+      "documentation": {
+        "summary": "Output figure filename",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "uvcontsub.fitmethod",
+      "semantic_revision": 1,
+      "casa_name": "fitmethod",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "gsl",
+          "casacore",
+          "GSL",
+          "CASACORE"
+        ]
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Continuum polynomial fitting solver",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "fits.input.fitsfile",
+      "semantic_revision": 1,
+      "casa_name": "fitsfile",
+      "value_domain": {
+        "kind": "path",
+        "resource_kind": "file"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "input_data",
+      "documentation": {
+        "summary": "Input FITS file path",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "fits.input.fitsidifile",
+      "semantic_revision": 1,
+      "casa_name": "fitsidifile",
+      "value_domain": {
+        "kind": "array",
+        "element": {
+          "kind": "path",
+          "resource_kind": "file"
+        },
+        "min_items": 0,
+        "max_items": null,
+        "allow_scalar": true
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "input_data",
+      "documentation": {
+        "summary": "Input FITS-IDI file path or list of paths",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "uvcontsub.fitspec",
+      "semantic_revision": 1,
+      "casa_name": "fitspec",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Line-free spectral window/channel specification for continuum fitting",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "fixplanets.fixuvw",
+      "semantic_revision": 1,
+      "casa_name": "fixuvw",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Recalculate UVW coordinates after changing planet/field direction",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "vishead.hdindex",
+      "semantic_revision": 1,
+      "casa_name": "hdindex",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "trim"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Zero-based index when accessing array header keywords",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "flagcmd.inpmode",
+      "semantic_revision": 1,
+      "casa_name": "inpmode",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "table",
+          "list",
+          "xml"
+        ]
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Source mode for input flag commands",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "state.intent",
+      "semantic_revision": 1,
+      "casa_name": "intent",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "trim"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Observing intent string to assign in STATE",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "vishead.listitems",
+      "semantic_revision": 1,
+      "casa_name": "listitems",
+      "value_domain": {
+        "kind": "array",
+        "element": {
+          "kind": "string"
+        },
+        "min_items": 0,
+        "max_items": null,
+        "allow_scalar": true
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Keyword names to list in list mode",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "plotants.logpos",
+      "semantic_revision": 1,
+      "casa_name": "logpos",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "presentation",
+      "documentation": {
+        "summary": "Use logarithmic radial coordinates for antenna positions",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "msuvbin.memfrac",
+      "semantic_revision": 1,
+      "casa_name": "memfrac",
+      "value_domain": {
+        "kind": "float"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Fraction of available memory to allocate for UV grid",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "msuvbinflag.method",
+      "semantic_revision": 1,
+      "casa_name": "method",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Outlier flagging method over the UV grid",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "vishead.mode",
+      "semantic_revision": 1,
+      "casa_name": "mode",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "put",
+          "get",
+          "summary",
+          "list",
+          ""
+        ]
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "vishead inspection or editing mode",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "msuvbin.mode",
+      "semantic_revision": 1,
+      "casa_name": "mode",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "bin",
+          "write_flags_back"
+        ]
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "msuvbin binning or flag-backpropagation mode",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "msuvbin.ncorr",
+      "semantic_revision": 1,
+      "casa_name": "ncorr",
+      "value_domain": {
+        "kind": "integer"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Number of output correlation products (1, 2, or 4)",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "defintent.obsid",
+      "semantic_revision": 1,
+      "casa_name": "obsid",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "casa_field"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "selection",
+      "documentation": {
+        "summary": "Observation ID selection",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "listvis.options",
+      "semantic_revision": 1,
+      "casa_name": "options",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "trim"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "presentation",
+      "documentation": {
+        "summary": "Display options such as ap or ri",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "cvel2.passall",
+      "semantic_revision": 1,
+      "casa_name": "passall",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Pass through unselected data unmodified",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "transform.refant",
+      "semantic_revision": 1,
+      "casa_name": "refant",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Reference antenna name or index for UVW computation",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "fixvis.refcode",
+      "semantic_revision": 1,
+      "casa_name": "refcode",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "trim"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Target direction reference frame",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "fixplanets.reftime",
+      "semantic_revision": 1,
+      "casa_name": "reftime",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "trim"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Reference timestamp for POINTING lookup",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "visstat.reportingaxes",
+      "semantic_revision": 1,
+      "casa_name": "reportingaxes",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "ddid",
+          "field",
+          "integration"
+        ]
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Axis over which statistics are partitioned",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "fixvis.reuse",
+      "semantic_revision": 1,
+      "casa_name": "reuse",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Reuse existing UVW coordinates as a starting point",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "flagcmd.rowlist",
+      "semantic_revision": 1,
+      "casa_name": "rowlist",
+      "value_domain": {
+        "kind": "array",
+        "element": {
+          "kind": "integer"
+        },
+        "min_items": 0,
+        "max_items": null,
+        "allow_scalar": true
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "selection",
+      "documentation": {
+        "summary": "Selected FLAG_CMD row indices",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "importfitsidi.scanreindexgap_s",
+      "semantic_revision": 1,
+      "casa_name": "scanreindexgap_s",
+      "value_domain": {
+        "kind": "float"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Time gap threshold in seconds for scan re-indexing",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdm.import.sdm",
+      "semantic_revision": 1,
+      "casa_name": "sdm",
+      "value_domain": {
+        "kind": "path",
+        "resource_kind": "archive"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "input_data",
+      "documentation": {
+        "summary": "Input Science Data Model (SDM/ASDM) directory",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "listvis.showflags",
+      "semantic_revision": 1,
+      "casa_name": "showflags",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "presentation",
+      "documentation": {
+        "summary": "Display flag state beside listed visibilities",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "importfitsidi.specframe",
+      "semantic_revision": 1,
+      "casa_name": "specframe",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "trim"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Spectral reference frame for FITS-IDI import",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "transform.spwlist",
+      "semantic_revision": 1,
+      "casa_name": "spwlist",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Spectral window IDs whose visibilities should be conjugated",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "flagcmd.tablerows",
+      "semantic_revision": 1,
+      "casa_name": "tablerows",
+      "value_domain": {
+        "kind": "array",
+        "element": {
+          "kind": "integer"
+        },
+        "min_items": 0,
+        "max_items": null,
+        "allow_scalar": true
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "selection",
+      "documentation": {
+        "summary": "Row indices of FLAG_CMD table to process",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "flagcmd.useapplied",
+      "semantic_revision": 1,
+      "casa_name": "useapplied",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "selection",
+      "documentation": {
+        "summary": "Select commands already marked as APPLIED",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "visstat.useflags",
+      "semantic_revision": 1,
+      "casa_name": "useflags",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "selection",
+      "documentation": {
+        "summary": "Exclude flagged data from visibility statistics",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "data.output.vis",
+      "semantic_revision": 2,
+      "casa_name": "vis",
+      "value_domain": {
+        "kind": "path",
+        "resource_kind": "measurement_set"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "output_data",
+      "documentation": {
+        "summary": "Output MeasurementSet path for FITS import",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "msuvbin.wproject",
+      "semantic_revision": 1,
+      "casa_name": "wproject",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Apply W-projection gridding when binning visibilities",
+        "details": null,
+        "examples": []
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "uvcontsub.writemodel",
+      "semantic_revision": 1,
+      "casa_name": "writemodel",
+      "value_domain": {
+        "kind": "bool"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "output_policy",
+      "documentation": {
+        "summary": "Write fitted continuum model into MODEL_DATA column of input MS",
         "details": null,
         "examples": []
       },

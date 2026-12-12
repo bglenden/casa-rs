@@ -57,7 +57,10 @@ pub mod derived;
 mod ephemeris;
 mod error;
 pub mod fits_visibility;
+pub mod fixplanets;
 mod grouping;
+pub mod header;
+pub mod intents;
 mod listobs;
 mod metadata;
 mod ms;
@@ -78,7 +81,7 @@ mod tool_scan_summary;
 mod validate;
 mod virtual_model;
 mod visibility_buffer;
-mod voltage_pattern;
+pub mod voltage_pattern;
 mod write_session;
 
 #[cfg(test)]
@@ -92,7 +95,13 @@ pub use ephemeris::{
     EphemerisBudget, PhaseCentreEphemeris, PhaseCentreEphemerisError, find_ephemeris_in_field,
 };
 pub use error::{MsError, MsResult};
+pub use fixplanets::{FixplanetsError, FixplanetsReport, FixplanetsRequest, apply_fixplanets};
 pub use grouping::{DEFAULT_SORT_COLUMNS, iter_ms, iter_ms_by};
+pub use header::{
+    VISHEAD_KEYWORDS, VisHeadEntry, VisHeadKeywordSpec, VisHeadListResult, VisHeadPutValue,
+    VisHeadValue, vishead_get, vishead_keyword_spec, vishead_list, vishead_put,
+};
+pub use intents::{DefintentMode, DefintentReport, DefintentRequest, apply_defintent};
 pub use listobs::{
     AntennaSummary, DataDescriptionSummary, FieldSummary, ListObsOptions,
     ListObsOptions as MeasurementSetSummaryOptions,
@@ -157,7 +166,9 @@ pub use subtables::{
 };
 pub use tool_ephemeris::{ToolEphemeris, add_tool_ephemeris};
 pub use tool_history::{
-    ToolHistoryEntry, append_tool_history, history_rows, plain_history_path, read_tool_history,
+    ToolHistoryEntry, ToolHistoryLine, ToolHistoryLogLevel, append_tool_history,
+    format_tool_history_lines, history_rows, list_tool_history, plain_history_path,
+    read_tool_history,
 };
 pub use tool_scan_summary::{ToolScanSummary, tool_scan_summary};
 pub use validate::ValidationIssue;
@@ -176,8 +187,10 @@ pub use visibility_buffer::{
     VisibilityComplexSamples, VisibilityFloatSamples, VisibilityReadBlockPlan, VisibilityShape,
 };
 pub use voltage_pattern::{
-    VoltagePatternError, VoltagePatternTable, radial_curve_storage, radial_lookup, radial_pattern,
-    radial_squint,
+    AntennaFunctionType, AntennaResponseRow, VoltagePatternError, VoltagePatternTable, VpManager,
+    VpRadialOptions, create_antenna_responses, lookup_response_image,
+    observatory_antenna_responses_path, radial_curve_storage, radial_lookup, radial_pattern,
+    radial_squint, read_antenna_responses,
 };
 pub use write_session::{
     ArrayColumnId, MeasurementSetArrayColumnPlan, MeasurementSetArrayShapePlan,

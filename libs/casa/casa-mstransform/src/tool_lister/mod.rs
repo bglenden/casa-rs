@@ -13,8 +13,10 @@ use casa_ms::selection::{ResolvedMsSelection, resolve_casa_selection_with_system
 use casa_ms::{MeasurementSet, MsError, MsResult, MsSelection};
 
 mod render;
+pub mod task;
 
 use render::{ListingState, report_chunk};
+pub use task::{ListVisOptions, list_vis};
 
 /// CASA visibility-listing arguments that affect output and MS selection.
 pub struct ToolListerOptions {

@@ -481,3 +481,91 @@ fn engine_public_methods_cover_observatory_and_invalid_index_paths() {
     assert!(engine.field_direction_j2000(1).is_err());
     assert!(engine.hour_angle(time, 0, 9).is_err());
 }
+
+#[test]
+fn integration_uvw_projection_matches_casa_calcuvw_across_frames() {
+    let Ok(measures) = crate::open_measures_runtime() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mssel_test_small.ms.tgz");
+    tar::Archive::new(flate2::read::GzDecoder::new(
+        std::fs::File::open(archive).unwrap(),
+    ))
+    .unpack(tmp.path())
+    .unwrap();
+    let ms_path = tmp.path().join("mssel_test_small.ms");
+    let ms = MeasurementSet::open(&ms_path).unwrap();
+    let engine = MsCalEngine::with_measures(&ms, measures).unwrap();
+    let time_s = 4_917_926_159.808;
+    let cases = [
+        (
+            DirectionRef::J2000,
+            [
+                2744.804_207_255_943_8,
+                -251.201_357_269_111_33,
+                5077.668_728_880_251,
+            ],
+        ),
+        (
+            DirectionRef::ICRS,
+            [
+                2744.804_273_960_902,
+                -251.200_628_402_358_92,
+                5077.668_728_880_249,
+            ],
+        ),
+        (
+            DirectionRef::B1950,
+            [
+                2739.423_650_274_773_5,
+                -305.161_355_258_094_2,
+                5077.618_200_483_811,
+            ],
+        ),
+        (
+            DirectionRef::GALACTIC,
+            [
+                1670.120_028_079_106_8,
+                -2192.658_509_988_638_3,
+                5077.668_729_795_592,
+            ],
+        ),
+    ];
+    for (target_ref, expected) in cases {
+        let proj = engine
+            .integration_uvw_projection(time_s, 0, target_ref)
+            .unwrap();
+        let actual = proj.baseline_uvw(0, 9).unwrap();
+        for axis in 0..3 {
+            let err = (actual[axis] - expected[axis]).abs();
+            assert!(
+                err < 1.0e-5,
+                "{target_ref:?} axis {axis}: actual={} expected={} err={err}",
+                actual[axis],
+                expected[axis]
+            );
+        }
+    }
+
+    drop(ms);
+    let updated = recalculate_ms_uvw(
+        &ms_path,
+        &RecalculateUvwOptions {
+            fields: Some(vec![0]),
+            target_ref: Some(DirectionRef::J2000),
+            reuse: false,
+            update_field_directions: false,
+            field_direction_overrides: Default::default(),
+        },
+    )
+    .unwrap();
+    assert!(updated > 0);
+    let reopened = MeasurementSet::open(&ms_path).unwrap();
+    let uvw = crate::selection::load_uvw_column(reopened.main_table(), &[0]).unwrap()[0];
+    for axis in 0..3 {
+        let err = (uvw[axis] - cases[0].1[axis]).abs();
+        assert!(err < 1.0e-5, "recalculated row 0 axis {axis}: err={err}");
+    }
+}

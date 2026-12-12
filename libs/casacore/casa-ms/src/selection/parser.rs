@@ -555,7 +555,7 @@ fn apply_correlation_selector(
         let corr_types = polarization.corr_type(pol_id as usize)?;
         if requested_codes
             .iter()
-            .all(|code| corr_types.iter().any(|candidate| candidate == code))
+            .any(|code| corr_types.iter().any(|candidate| candidate == code))
         {
             matching_ddids.push(row as i32);
         }
@@ -1149,6 +1149,17 @@ pub(super) fn parse_state_selector_with_mode(
 
 /// Parse a CASA correlation/Stokes selector string into Stokes enum codes.
 pub fn parse_correlation_selector(value: &str) -> MsResult<Vec<i32>> {
+    fn strip_operator_prefix(token: &str) -> &str {
+        [
+            "ABS_", "ARG_", "REAL_", "IMAG_", "NORM_", "PHASE_", "AMP_", "ABS ", "ARG ", "REAL ",
+            "IMAG ", "NORM ", "PHASE ", "AMP ",
+        ]
+        .into_iter()
+        .find_map(|prefix| token.strip_prefix(prefix))
+        .unwrap_or(token)
+        .trim()
+    }
+
     let mut codes = Vec::new();
     for raw_part in value.split(',') {
         let part = raw_part.trim();
@@ -1159,7 +1170,16 @@ pub fn parse_correlation_selector(value: &str) -> MsResult<Vec<i32>> {
             .trim_matches('\'')
             .trim_matches('"')
             .to_ascii_uppercase();
-        let Some(code) = stokes_code(&normalized) else {
+        let product = strip_operator_prefix(&normalized);
+        if product == "ALL" || product == "*" {
+            codes.extend(1..=12);
+            continue;
+        }
+        if product == "WVR" {
+            codes.push(1);
+            continue;
+        }
+        let Some(code) = stokes_code(product) else {
             return Err(MsError::VersionError(format!(
                 "correlation selector {part:?} is not a supported Stokes/correlation name"
             )));

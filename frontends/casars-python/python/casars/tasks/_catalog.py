@@ -2499,6 +2499,347 @@ def imbaseline(
     """
     return _call_casa(imbaseline, locals())
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline')
+def uvcontsub(
+    vis: StrPath = '',
+    outputvis: StrPath = '',
+    field: ParameterData = '',
+    spw: ParameterData = '',
+    scan: ParameterData = '',
+    intent: ParameterData = '',
+    array: ParameterData = '',
+    observation: ParameterData = '',
+    datacolumn: str = 'data',
+    fitspec: ParameterData = '',
+    fitmethod: Literal['gsl', 'casacore', 'GSL', 'CASACORE'] = 'gsl',
+    fitorder: int = 0,
+    writemodel: bool = False,
+) -> Any:
+    """Subtract continuum from visibility data and write output MeasurementSet.
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline']
+    CASA's ``uvcontsub``: its parameters, defaults and return value.
+    """
+    return _call_casa(uvcontsub, locals())
+
+def phaseshift(
+    vis: StrPath = '',
+    outputvis: StrPath = '',
+    keepmms: bool = True,
+    field: ParameterData = '',
+    spw: ParameterData = '',
+    scan: ParameterData = '',
+    intent: ParameterData = '',
+    array: ParameterData = '',
+    observation: ParameterData = '',
+    datacolumn: str = 'all',
+    phasecenter: ParameterData = '',
+) -> Any:
+    """Shift the phase center of a MeasurementSet.
+
+    CASA's ``phaseshift``: its parameters, defaults and return value.
+    """
+    return _call_casa(phaseshift, locals())
+
+def fixvis(
+    vis: StrPath = '',
+    outputvis: StrPath = '',
+    field: ParameterData = [],
+    refcode: str = '',
+    reuse: bool = True,
+    phasecenter: ParameterData = '',
+    distances: ParameterData = [],
+    datacolumn: str = 'all',
+) -> Any:
+    """Recalculate UVW coordinates and optionally shift phase center.
+
+    CASA's ``fixvis``: its parameters, defaults and return value.
+    """
+    return _call_casa(fixvis, locals())
+
+def fixplanets(
+    vis: StrPath = '',
+    field: ParameterData = [],
+    fixuvw: bool = False,
+    direction: ParameterData = '',
+    refant: ParameterData = 0,
+    reftime: str = 'first',
+) -> Any:
+    """Attach ephemerides or fix moving-target directions and UVW coordinates.
+
+    CASA's ``fixplanets``: its parameters, defaults and return value.
+    """
+    return _call_casa(fixplanets, locals())
+
+def cvel2(
+    vis: StrPath = '',
+    outputvis: StrPath = '',
+    keepmms: bool = True,
+    passall: bool = False,
+    field: ParameterData = '',
+    spw: ParameterData = '',
+    scan: ParameterData = '',
+    antenna: ParameterData = '',
+    correlation: ParameterData = '',
+    timerange: ParameterData = '',
+    intent: ParameterData = '',
+    array: ParameterData = '',
+    uvrange: ParameterData = '',
+    observation: ParameterData = '',
+    feed: ParameterData = '',
+    datacolumn: str = 'all',
+    mode: str = 'channel',
+    nchan: int = -1,
+    start: ParameterData = 0,
+    width: ParameterData = 1,
+    interpolation: str = 'linear',
+    phasecenter: ParameterData = '',
+    restfreq: str = '',
+    outframe: str = '',
+    veltype: str = 'radio',
+    hanning: bool = False,
+) -> Any:
+    """Regrid a MeasurementSet onto a uniform spectral coordinate system.
+
+    CASA's ``cvel2``: its parameters, defaults and return value.
+    """
+    return _call_casa(cvel2, locals())
+
+def conjugatevis(
+    vis: StrPath = '',
+    spwlist: ParameterData = [],
+    outputvis: StrPath = '',
+    overwrite: bool = False,
+) -> Any:
+    """Conjugate complex visibility columns in a MeasurementSet.
+
+    CASA's ``conjugatevis``: its parameters, defaults and return value.
+    """
+    return _call_casa(conjugatevis, locals())
+
+def visstat(
+    vis: StrPath = '',
+    axis: Literal['data_desc_id', 'field_id', 'flag', 'imaginary', 'feed1', 'flag_row', 'interval', 'imag', 'phase', 'array_id', 'amp', 'real', 'antenna2', 'weight_spectrum', 'scan_number', 'amplitude', 'uvrange', 'antenna1', 'feed2', 'time', 'scan'] = 'amplitude',
+    datacolumn: str = 'data',
+    useflags: bool = True,
+    spw: ParameterData = '',
+    field: ParameterData = '',
+    selectdata: bool = True,
+    antenna: ParameterData = '',
+    uvrange: ParameterData = '',
+    timerange: ParameterData = '',
+    correlation: ParameterData = '',
+    scan: ParameterData = '',
+    array: ParameterData = '',
+    observation: ParameterData = '',
+    timeaverage: bool = False,
+    timebin: str = '0s',
+    timespan: ParameterData = '',
+    maxuvwdistance: float = 0.0,
+    disableparallel: bool = False,
+    ddistart: int = -1,
+    taql: str = '',
+    monolithic_processing: bool = False,
+    intent: ParameterData = '',
+    reportingaxes: Literal['ddid', 'field', 'integration'] = 'ddid',
+    doquantiles: bool = True,
+) -> Any:
+    """Compute descriptive statistics over MeasurementSet columns.
+
+    CASA's ``visstat``: its parameters, defaults and return value.
+    """
+    return _call_casa(visstat, locals())
+
+def vishead(
+    vis: StrPath = '',
+    mode: Literal['put', 'get', 'summary', 'list', ''] = 'summary',
+    listitems: str | list[str] | tuple[str, ...] = ['telescope', 'observer', 'project', 'field', 'freq_group_name', 'spw_name', 'schedule', 'schedule_type', 'release_date'],
+    hdkey: str = '',
+    hdindex: str = '',
+    hdvalue: ParameterData = '',
+) -> Any:
+    """Inspect or edit MeasurementSet header keywords.
+
+    CASA's ``vishead``: its parameters, defaults and return value.
+    """
+    return _call_casa(vishead, locals())
+
+def listvis(
+    vis: StrPath = '',
+    options: str = 'ap',
+    datacolumn: str = 'data',
+    field: ParameterData = '',
+    spw: ParameterData = '*',
+    selectdata: bool = False,
+    antenna: ParameterData = '',
+    timerange: ParameterData = '',
+    correlation: ParameterData = '',
+    scan: ParameterData = '',
+    feed: ParameterData = '',
+    array: ParameterData = '',
+    observation: ParameterData = '',
+    uvrange: ParameterData = '',
+    average: Literal['', 'none', 'chan', 'both', 'time'] = '',
+    showflags: bool = False,
+    pagerows: int = 50,
+    listfile: StrPath = '',
+) -> Any:
+    """List visibility records from a MeasurementSet.
+
+    CASA's ``listvis``: its parameters, defaults and return value.
+    """
+    return _call_casa(listvis, locals())
+
+def listhistory(
+    vis: StrPath = '',
+) -> Any:
+    """List HISTORY subtable entries of a MeasurementSet.
+
+    CASA's ``listhistory``: its parameters, defaults and return value.
+    """
+    return _call_casa(listhistory, locals())
+
+def flagcmd(
+    vis: StrPath = '',
+    inpmode: Literal['table', 'list', 'xml'] = 'table',
+    inpfile: ParameterData = '',
+    tablerows: int | list[int] | tuple[int, ...] = [],
+    reason: ParameterData = 'any',
+    useapplied: bool = False,
+    tbuff: ParameterData = 0.0,
+    ants: str = '',
+    action: Literal['apply', 'clear', 'plot', 'list', 'extract', 'unapply'] = 'apply',
+    flagbackup: bool = True,
+    clearall: bool = False,
+    rowlist: int | list[int] | tuple[int, ...] = [],
+    plotfile: StrPath = '',
+    savepars: bool = False,
+    outfile: str = '',
+    overwrite: bool = True,
+) -> Any:
+    """Manipulate and apply FLAG_CMD flagging commands.
+
+    CASA's ``flagcmd``: its parameters, defaults and return value.
+    """
+    return _call_casa(flagcmd, locals())
+
+def defintent(
+    vis: StrPath = '',
+    intent: str = '',
+    mode: str = '',
+    outputvis: StrPath = '',
+    scan: ParameterData = '',
+    field: ParameterData = '',
+    obsid: str = '',
+) -> Any:
+    """Add or replace scan observing intents in STATE and MAIN.
+
+    CASA's ``defintent``: its parameters, defaults and return value.
+    """
+    return _call_casa(defintent, locals())
+
+def asdmsummary(
+    asdm: StrPath = '',
+) -> Any:
+    """Summarize an ASDM/SDM dataset structure.
+
+    CASA's ``asdmsummary``: its parameters, defaults and return value.
+    """
+    return _call_casa(asdmsummary, locals())
+
+def listsdm(
+    sdm: StrPath = '',
+) -> Any:
+    """Inspect SDM observation metadata and return scan summary.
+
+    CASA's ``listsdm``: its parameters, defaults and return value.
+    """
+    return _call_casa(listsdm, locals())
+
+def plotants(
+    vis: StrPath = '',
+    figfile: StrPath = '',
+    antindex: bool = False,
+    logpos: bool = False,
+    exclude: str = '',
+    checkbaselines: bool = False,
+    title: str = '',
+    showgui: bool = True,
+) -> Any:
+    """Plot antenna positions of a MeasurementSet.
+
+    CASA's ``plotants``: its parameters, defaults and return value.
+    """
+    return _call_casa(plotants, locals())
+
+def importuvfits(
+    fitsfile: StrPath = '',
+    vis: StrPath = '',
+    antnamescheme: Literal['new', 'old'] = 'old',
+) -> Any:
+    """Convert a UVFITS file into a MeasurementSet.
+
+    CASA's ``importuvfits``: its parameters, defaults and return value.
+    """
+    return _call_casa(importuvfits, locals())
+
+def importfitsidi(
+    fitsidifile: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
+    vis: StrPath = '',
+    constobsid: bool = False,
+    scanreindexgap_s: float = 0.0,
+    specframe: str = 'GEO',
+    coordframe: str = '',
+) -> Any:
+    """Convert FITS-IDI file(s) into a MeasurementSet.
+
+    CASA's ``importfitsidi``: its parameters, defaults and return value.
+    """
+    return _call_casa(importfitsidi, locals())
+
+def listfits(
+    fitsfile: StrPath = '',
+) -> Any:
+    """List FITS HDU headers and summary information.
+
+    CASA's ``listfits``: its parameters, defaults and return value.
+    """
+    return _call_casa(listfits, locals())
+
+def msuvbin(
+    vis: StrPath = '',
+    field: ParameterData = '',
+    spw: ParameterData = '',
+    taql: str = '',
+    outputvis: StrPath = '',
+    phasecenter: ParameterData = '',
+    imsize: int | list[int] | tuple[int, ...] = [100],
+    cell: str | list[str] | tuple[str, ...] = '1arcsec',
+    ncorr: int = 1,
+    nchan: int = 1,
+    start: ParameterData = '',
+    width: ParameterData = '',
+    wproject: bool = False,
+    memfrac: float = 0.5,
+    mode: Literal['bin', 'write_flags_back'] = 'bin',
+    flagbackup: bool = False,
+) -> Any:
+    """Grid visibility data onto a regular UVW plane MeasurementSet.
+
+    CASA's ``msuvbin``: its parameters, defaults and return value.
+    """
+    return _call_casa(msuvbin, locals())
+
+def msuvbinflag(
+    binnedvis: StrPath,
+    method: ParameterData = 'radial_per_plane',
+    nsigma: float = 5.0,
+    doplot: bool = False,
+) -> Any:
+    """Flag outlier binned visibilities in an msuvbin MeasurementSet.
+
+    CASA's ``msuvbinflag``: its parameters, defaults and return value.
+    """
+    return _call_casa(msuvbinflag, locals())
+
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag')
+
+__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag']

@@ -17,7 +17,10 @@ mod reduction;
 mod rows;
 mod scalar;
 mod spec;
+pub mod task;
 mod time_average;
+
+pub use task::{VisStatOptions, visstat, visstat_ms};
 
 use cube::{CubeInput, CubeReduction, SampleAxes};
 use record::{legacy_record, modern_record};

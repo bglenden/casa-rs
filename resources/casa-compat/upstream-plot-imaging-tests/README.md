@@ -6,8 +6,16 @@ whitespace was removed. See the shared
 
 - [CASA 6.7.6.14](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse?at=refs%2Ftags%2F6.7.6.14)
   at `9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2` supplies the public
-  `casatasks/tests/tasks/test_task_tclean.py` and the tclean-only regression
-  and performance modules under `casatests/`.
+  `casatasks/tests/tasks/test_task_tclean.py`,
+  `casatasks/tests/tasks/test_task_sdintimaging.py`,
+  `casatools/tests/tools/synthesisutils/test_tool_synthesisutils.py`,
+  `casatools/tests/tools/vpmanager/test_tool_vpmanager.py`, and the
+  tclean-only regression and performance modules under `casatests/`. There
+  are no standalone upstream test modules for `widebandpbcor`,
+  `apparentsens`, `synthesisdeconvolver`, `synthesisimager`,
+  `synthesismaskhandler`, `synthesisnormalizer`, `synthesisimstore`, or
+  `iterbotsink` in CASA 6.7.6.14 (`test_task_tclean.py` exercises
+  `widebandpbcor` and `synthesisimager`).
   Use [the accepted case scope](../tclean-case-scope.json) and #980 for
   the casa-rs imaging checks. The upstream modules require CASA fixtures
   and include MPI and performance configurations.
@@ -35,3 +43,15 @@ python3 -I tools/casa-compat/classify_tclean_test_cases.py \\
 
 Pass the generated matrix to `tclean_case_matrix.py --cases` for a CASA
 comparison. That comparison needs the pinned CASA runtime and casatestdata.
+
+In `test_tool_vpmanager.py`, `vpmanager_test.tearDownClass` guards
+`shutil.rmtree` for `aperture_pol9.im`, `imaperture_pol9.im`, and
+`reaperture_pol9.im` with `ignore_errors`, and skips unlinking
+`AntennaResponsesDesc.tabdsc` if absent, when
+`CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"` because CASA C++
+`ALMAAperture` ray-tracing leaves those scratch images in the working
+directory during `test9` and `createantresp` leaves the scratch table
+descriptor file `AntennaResponsesDesc.tabdsc` in the working directory
+during `test12`-`test14`, whereas `casa-rs` resolves `AntennaResponses`
+records and writes `<imdir>/AntennaResponses` without writing scratch
+directories or files to the working directory.

@@ -6,14 +6,13 @@ use std::mem::size_of;
 use casa_core::ArrayValue;
 use casa_core::quanta::format::{YMD, format_time};
 
-use casa_ms::selection::syntax::ChannelSelection;
 use casa_ms::{MeasurementSet, MsReadPlan, MsResult, MsSelectionIoBudget};
 
 use super::clip_time::{ClipTimedRow, read_clip_times, sort_iterator_rows};
-use super::geometry::apply_geometric_flags;
+use super::geometry::{GeometricFlagTarget, apply_geometric_flags};
 use super::{
-    Cancellation, ChangeSet, CorrelationSelection, FLAG_COLUMN, FlaggingError, check_cancelled,
-    data_description_spw_map, maximum_flag_elements,
+    Cancellation, ChangeSet, FLAG_COLUMN, FlaggingError, check_cancelled, data_description_spw_map,
+    maximum_flag_elements,
 };
 
 /// Controls propagation from a reference antenna's baselines to its integrations.
@@ -41,24 +40,20 @@ pub(super) fn apply(
     ms: &mut MeasurementSet,
     selected: &[usize],
     options: &AntennaIntegrationOptions,
-    channels: Option<&BTreeMap<i32, ChannelSelection>>,
-    correlations: Option<&CorrelationSelection>,
+    target: GeometricFlagTarget<'_>,
     path: &str,
-    cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
-    let affected = affected_rows(ms, selected, options, path, cancellation)?;
-    apply_affected(ms, affected, channels, correlations, cancellation)
+    let affected = affected_rows(ms, selected, options, path, target.cancellation)?;
+    apply_affected(ms, affected, target)
 }
 
 pub(super) fn apply_affected(
     ms: &mut MeasurementSet,
     affected: Option<Vec<usize>>,
-    channels: Option<&BTreeMap<i32, ChannelSelection>>,
-    correlations: Option<&CorrelationSelection>,
-    cancellation: Option<&Cancellation>,
+    target: GeometricFlagTarget<'_>,
 ) -> Result<ChangeSet, FlaggingError> {
     if let Some(affected) = affected {
-        apply_geometric_flags(ms, &affected, channels, correlations, cancellation)
+        apply_geometric_flags(ms, &affected, target)
     } else {
         Ok(ChangeSet {
             agent_skipped: true,

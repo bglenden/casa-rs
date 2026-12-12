@@ -28,11 +28,19 @@ from _casa_tools import (
 #: Each tool, and the issue its refused methods name.
 ISSUES = {"image": 1027, "coordsys": 1027, "table": 1028, "msmetadata": 1029, "ms": 1030,
           "calibrater": 1528, "calanalysis": 1529, "agentflagger": 1527, "wvr": 1531, "singledishms": 1532, "atmosphere": 1533,
-          "regionmanager": 2699, "imagemetadata": 2699, "imagepol": 2699, "linearmosaic": 2699}
+          "regionmanager": 2699, "imagemetadata": 2699, "imagepol": 2699, "linearmosaic": 2699,
+          "vpmanager": 2699, "mstransformer": 2699}
 
 #: The methods each tool implements.
 IMPLEMENTED: dict[str, set[str]] = {tool: set() for tool in ISSUES}
-for _wave1_tool in ("regionmanager", "imagemetadata", "imagepol", "linearmosaic"):
+for _wave1_tool in (
+    "regionmanager",
+    "imagemetadata",
+    "imagepol",
+    "linearmosaic",
+    "vpmanager",
+    "mstransformer",
+):
     IMPLEMENTED[_wave1_tool] = set(casa_signatures(_wave1_tool)["methods"])
 IMPLEMENTED["calanalysis"] = {
     "antenna", "antenna1", "antenna2", "calname", "close", "feed", "field", "fit", "freq", "get",

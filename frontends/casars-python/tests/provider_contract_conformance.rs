@@ -42,6 +42,7 @@ fn every_builtin_provider_validates_through_the_shared_envelope() {
         "tsdimaging",
         casa_tasks::imaging::single_dish::tsdimaging_task_schema_bundle(),
     );
+    assert_task_provider("ms-wave2", casa_tasks::ms::ms_wave2_task_schema_bundle());
 }
 
 fn assert_task_provider(name: &str, mut bundle: casa_contracts::TaskProviderContract) {

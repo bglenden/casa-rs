@@ -109,7 +109,7 @@ pub(super) fn set_selected_flags(
         let path = display_ms_path(ms);
         let row_flags = load_bool_cells(ms.main_table(), selected_rows, FLAG_ROW_COLUMN, &path)?;
         for (&row, flag_row) in selected_rows.iter().zip(row_flags) {
-            if !flag_row && updates.get(&row).is_some_and(|flags| !flags.is_empty()) {
+            if flag_row != flag && updates.get(&row).is_some_and(|flags| !flags.is_empty()) {
                 touched_rows.insert(row);
             }
         }
@@ -316,5 +316,58 @@ fn stage_touched_flag_updates(
         changed.changed_rows += 1;
         changed.changed_row_indices.push(row);
     }
+    Ok(())
+}
+
+pub(super) fn clear_flag_row_for_unflag(
+    ms: &mut MeasurementSet,
+    rows: &[usize],
+    path: &str,
+    changed: &mut ChangeSet,
+    cancellation: Option<&Cancellation>,
+) -> Result<(), FlaggingError> {
+    if rows.is_empty() || is_calibration_table(ms) {
+        return Ok(());
+    }
+    let current = load_bool_cells(ms.main_table(), rows, FLAG_ROW_COLUMN, path)?;
+    let to_clear: Vec<usize> = rows
+        .iter()
+        .copied()
+        .zip(current)
+        .filter_map(|(row, flag_row)| flag_row.then_some(row))
+        .collect();
+    if to_clear.is_empty() {
+        return Ok(());
+    }
+    {
+        let mut writer = ms
+            .main_table_mut()
+            .row_accessor_mut()
+            .prepare(&[FLAG_ROW_COLUMN])
+            .map_err(|source| FlaggingError::MutateFlags {
+                path: path.to_owned(),
+                reason: format!("prepare FLAG_ROW unflag updates: {source}"),
+            })?;
+        let slot = writer
+            .column_index(FLAG_ROW_COLUMN)
+            .expect("prepared FLAG_ROW slot");
+        for (idx, &row) in to_clear.iter().enumerate() {
+            if idx % FLAG_BATCH_ROWS == 0 {
+                check_cancelled(cancellation)?;
+            }
+            writer
+                .seek(row)
+                .and_then(|()| writer.set_value_at(slot, Value::Scalar(ScalarValue::Bool(false))))
+                .map_err(|source| FlaggingError::MutateFlags {
+                    path: path.to_owned(),
+                    reason: format!("clear FLAG_ROW row {row}: {source}"),
+                })?;
+        }
+    }
+    changed.changed_flag_row_rows += to_clear.len();
+    changed.changed_row_indices.extend(to_clear);
+    changed.changed_row_indices.sort_unstable();
+    changed.changed_row_indices.dedup();
+    changed.changed_rows = changed.changed_row_indices.len();
     Ok(())
 }

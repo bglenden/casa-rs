@@ -1437,10 +1437,14 @@ fn current_value_for_column(
     col_desc: &crate::storage::table_control::ColumnDescContents,
 ) -> Result<Option<Value>, TableError> {
     if col_desc.is_record() {
-        return Err(TableError::Storage(format!(
-            "partial in-place save does not support record column {}",
-            col_desc.col_name
-        )));
+        return match table
+            .column_accessor(&col_desc.col_name)
+            .and_then(|column| column.record_cell(row_index))
+        {
+            Ok(value) => Ok(Some(Value::Record(value))),
+            Err(TableError::ColumnNotFound { .. }) => Ok(None),
+            Err(err) => Err(err),
+        };
     }
     if col_desc.is_array {
         match table

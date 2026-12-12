@@ -13,11 +13,20 @@ and independently read outputs. Each run has its own fixture copy, working
 directory and JUnit report. Fixture copies preserve `table.lock`, which in
 some upstream datasets contains the current subtable row counts.
 
-The public tool modules are `msmetadata`, `ms`, `ms_createmultims`, and
-`ms_statwt`. The general `ms` and multi-MS modules use the `mstool`
-fixture group, and `msmetadata` uses its own group. For a focused run,
-use `--fixture` to stage only the files used by the selected cases.
-Open native tool behavior differences are tracked on #1029 and #1030.
+The public tool modules are `msmetadata`, `ms`, `ms_createmultims`,
+`ms_statwt`, and `msuvbinner` (the underlying C++ tool for `msuvbin`;
+`msuvbin` has no standalone `test_task_msuvbin.py` and is also exercised by
+`test_task_msuvbinflag.py`). There is no standalone `mstransformer` tool
+test module in CASA 6.7.6.14. The task modules cover `flagdata`,
+`flagmanager`, `split`, `mstransform`, `importvla`, `uvcontsub`,
+`phaseshift`, `fixvis`, `fixplanets`, `cvel2`, `conjugatevis`, `visstat`,
+`vishead`, `listvis`, `listhistory`, `flagcmd`, `defintent`,
+`asdmsummary`, `listsdm`, `plotants`, `importuvfits`, `importfitsidi`,
+`msuvbinflag`, and `listfits`. The general `ms` and multi-MS modules use
+the `mstool` fixture group, and `msmetadata` uses its own group. For a
+focused run, use `--fixture` to stage only the files used by the selected
+cases. Open native tool behavior differences are tracked on #1029 and
+#1030.
 
 The native `agentflagger` currently supports calibration tables. Use
 `--only 'test_tsys or test_bpass'` for its two supported upstream groups.
@@ -28,3 +37,10 @@ The stock `split::test_updateFlagcmd1` and
 The default replay preserves their `AsdmStMan` visibility columns and reads
 the original BDF payloads. Add `--eager-asdm-fixtures` to run a control with
 materialized input on both implementations.
+
+In `test_task_uvcontsub.py` (`test_fitspec_multifield_wrong_field` and
+`test_fitspec_multifield_wrong_format`), `casa-rs` validates `fitspec` before
+creating `outputvis` rather than leaving a partial directory behind on
+`RuntimeError`; cleanup between failing calls keeps `shutil.rmtree` strict for
+CASA and sets `ignore_errors` when `CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.
+

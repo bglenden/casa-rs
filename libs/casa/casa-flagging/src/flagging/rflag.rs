@@ -180,14 +180,14 @@ pub(super) fn apply_rflag_flags(
     let mut changes = if let Some(view) = view {
         view.stage(&samples, &modified, request.action.value())
     } else {
-        apply_tfcrop_mask(
+        apply_rflag_result(
             &samples,
             &modified,
             loaded.flags_by_row,
             &loaded.axes,
             ms,
-            !request.casa_row_selection,
-            request.action.value(),
+            selected_rows,
+            request,
         )?
     };
     changes.selected_rows = loaded.axes.time_selected_rows(averaged_time);
@@ -211,6 +211,36 @@ pub(super) fn apply_rflag_flags(
         })
     });
     Ok(changes)
+}
+
+fn apply_rflag_result(
+    samples: &[Sample],
+    modified: &[bool],
+    flags_by_row: BTreeMap<usize, ArrayD<bool>>,
+    axes: &AveragedSampleAxes,
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    request: &FlagDataRequest,
+) -> Result<ChangeSet, FlaggingError> {
+    let mut out = apply_tfcrop_mask(
+        samples,
+        modified,
+        flags_by_row,
+        axes,
+        ms,
+        !request.casa_row_selection || !request.action.value(),
+        request.action.value(),
+    )?;
+    if !request.action.value() {
+        clear_flag_row_for_unflag(
+            ms,
+            selected_rows,
+            &display_ms_path(ms),
+            &mut out,
+            request.cancellation.as_ref(),
+        )?;
+    }
+    Ok(out)
 }
 
 fn extend_rflag_selected_channels(
@@ -865,8 +895,9 @@ pub(super) fn is_rflag_flagged(
     sample: &Sample,
     partners: &HashMap<usize, usize>,
     modified: &[bool],
+    check_existing_flag: bool,
 ) -> bool {
-    sample.flag
+    (check_existing_flag && sample.flag)
         || modified[sample.index]
         || partners
             .get(&sample.index)
@@ -902,6 +933,7 @@ pub(super) fn rflag_group_flags(
     let Some(first) = group.first() else {
         return Ok(());
     };
+    let check_existing = request.action.value();
     let key = (first.field, first.spw);
     let timedev = thresholds
         .timedev
@@ -939,7 +971,12 @@ pub(super) fn rflag_group_flags(
                         .is_some_and(|deviation| deviation > timedev)
                     {
                         for sample in window {
-                            if !is_rflag_flagged(sample, &series.partners, masks.modified) {
+                            if !is_rflag_flagged(
+                                sample,
+                                &series.partners,
+                                masks.modified,
+                                check_existing,
+                            ) {
                                 mark_rflag_flagged(
                                     &series.partners,
                                     sample.index,
@@ -965,7 +1002,7 @@ pub(super) fn rflag_group_flags(
                     || stats.std_real < request.spectralmin
                     || stats.std_imag < request.spectralmin;
                 for sample in by_row {
-                    if is_rflag_flagged(sample, &series.partners, masks.modified) {
+                    if is_rflag_flagged(sample, &series.partners, masks.modified, check_existing) {
                         continue;
                     }
                     let bound = f64::from(roundoff.get(sample.index) + row_roundoff);

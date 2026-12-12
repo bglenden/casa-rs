@@ -16,6 +16,12 @@ mod msv2;
 mod msv4;
 #[cfg(test)]
 mod pipeline_tests;
+pub mod summary;
+
+pub use summary::{
+    SdmAntennaInfo, SdmFieldInfo, SdmListing, SdmScanEntry, SdmSpectralWindowInfo, asdm_summary,
+    list_sdm,
+};
 
 type Result<T> = std::result::Result<T, ObservationError>;
 

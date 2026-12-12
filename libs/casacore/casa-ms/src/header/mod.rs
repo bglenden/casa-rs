@@ -1,0 +1,666 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! MeasurementSet metadata header inspection and updates (`vishead`).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use casa_core::quanta::format::{ANGLE, TIME, YMD, format_angle, format_time};
+use casa_core::quanta::{Quantity, Unit};
+use casa_core::{ArrayValue, PrimitiveType, RecordValue, ScalarValue, Value};
+use casa_tables::{ArrayShapeContract, ColumnType, Table, TableOptions, TableWriteLock};
+
+use crate::ms::measurement_set_table_options;
+use crate::{MeasurementSet, MsError, MsResult, SubtableId};
+
+/// Subtable and column mapping for a CASA `vishead` keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisHeadKeywordSpec {
+    /// Public CASA keyword name (e.g. `"field"`, `"telescope"`).
+    pub keyword: &'static str,
+    /// Target subtable containing the column.
+    pub subtable: SubtableId,
+    /// Column name within `subtable`.
+    pub column: &'static str,
+}
+
+/// All 14 standard CASA `vishead` keyword mappings.
+pub const VISHEAD_KEYWORDS: [VisHeadKeywordSpec; 14] = [
+    VisHeadKeywordSpec {
+        keyword: "cal_grp",
+        subtable: SubtableId::Source,
+        column: "CALIBRATION_GROUP",
+    },
+    VisHeadKeywordSpec {
+        keyword: "field",
+        subtable: SubtableId::Field,
+        column: "NAME",
+    },
+    VisHeadKeywordSpec {
+        keyword: "fld_code",
+        subtable: SubtableId::Field,
+        column: "CODE",
+    },
+    VisHeadKeywordSpec {
+        keyword: "freq_group_name",
+        subtable: SubtableId::SpectralWindow,
+        column: "FREQ_GROUP_NAME",
+    },
+    VisHeadKeywordSpec {
+        keyword: "log",
+        subtable: SubtableId::Observation,
+        column: "LOG",
+    },
+    VisHeadKeywordSpec {
+        keyword: "observer",
+        subtable: SubtableId::Observation,
+        column: "OBSERVER",
+    },
+    VisHeadKeywordSpec {
+        keyword: "project",
+        subtable: SubtableId::Observation,
+        column: "PROJECT",
+    },
+    VisHeadKeywordSpec {
+        keyword: "ptcs",
+        subtable: SubtableId::Field,
+        column: "PHASE_DIR",
+    },
+    VisHeadKeywordSpec {
+        keyword: "release_date",
+        subtable: SubtableId::Observation,
+        column: "RELEASE_DATE",
+    },
+    VisHeadKeywordSpec {
+        keyword: "schedule",
+        subtable: SubtableId::Observation,
+        column: "SCHEDULE",
+    },
+    VisHeadKeywordSpec {
+        keyword: "schedule_type",
+        subtable: SubtableId::Observation,
+        column: "SCHEDULE_TYPE",
+    },
+    VisHeadKeywordSpec {
+        keyword: "source_name",
+        subtable: SubtableId::Source,
+        column: "NAME",
+    },
+    VisHeadKeywordSpec {
+        keyword: "spw_name",
+        subtable: SubtableId::SpectralWindow,
+        column: "NAME",
+    },
+    VisHeadKeywordSpec {
+        keyword: "telescope",
+        subtable: SubtableId::Observation,
+        column: "TELESCOPE_NAME",
+    },
+];
+
+/// Look up the subtable/column specification for a `vishead` keyword.
+pub fn vishead_keyword_spec(keyword: &str) -> Option<VisHeadKeywordSpec> {
+    VISHEAD_KEYWORDS
+        .iter()
+        .copied()
+        .find(|spec| spec.keyword == keyword)
+}
+
+/// Value returned by [`vishead_get`] and [`vishead_list`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum VisHeadValue {
+    /// A single row's cell value (returned when `hdindex` is specified).
+    Cell(Value),
+    /// A full scalar column vector (returned when `hdindex` is omitted on a scalar column).
+    ScalarColumn(Vec<ScalarValue>),
+    /// A full fixed-shape array column (returned as `[shape..., nrows]` rows).
+    ArrayColumn(Vec<ArrayValue>),
+    /// A variable-shaped array column keyed `"r1"`, `"r2"`, ..., `"rN"`.
+    VarRows(Vec<(String, ArrayValue)>),
+}
+
+/// One `(value, colkeywords)` tuple returned by `vishead(mode='get'|'list')`.
+#[derive(Debug, Clone)]
+pub struct VisHeadEntry {
+    /// Keyword name.
+    pub keyword: String,
+    /// Value read from the subtable column or cell.
+    pub value: VisHeadValue,
+    /// Column keywords (`MEASINFO`, `QuantumUnits`, etc.).
+    pub column_keywords: RecordValue,
+    /// Formatted summary digest string for `mode='list'`.
+    pub display: String,
+}
+
+/// Output of `vishead(mode='list')`.
+#[derive(Debug, Clone, Default)]
+pub struct VisHeadListResult {
+    /// Resolved header entries keyed by keyword name (preserving sorted order).
+    pub entries: BTreeMap<String, VisHeadEntry>,
+    /// Ordered log lines (`"<key>: <digest>"` or `"<key>: <undefined>"`).
+    pub info_lines: Vec<String>,
+    /// Warnings for unrecognized keyword names.
+    pub warnings: Vec<String>,
+}
+
+/// Input value accepted by [`vishead_put`].
+#[derive(Debug, Clone)]
+pub enum VisHeadPutValue {
+    /// Single scalar value (allowed when `hdindex` is given, or when the target
+    /// column has 1 row or broadcasts).
+    Scalar(ScalarValue),
+    /// Full column of scalar values matching `table.row_count()`.
+    ScalarColumn(Vec<ScalarValue>),
+}
+
+/// Read one `vishead` keyword (or a single cell at `hdindex`) from `ms`.
+///
+/// # Errors
+/// Returns an error if `hdkey` is unrecognized, the subtable/column is missing,
+/// `hdindex` is out of range, or a cell cannot be decoded.
+pub fn vishead_get(
+    ms: &MeasurementSet,
+    hdkey: &str,
+    hdindex: Option<usize>,
+) -> MsResult<VisHeadEntry> {
+    let spec = vishead_keyword_spec(hdkey).ok_or_else(|| {
+        let valid: Vec<_> = VISHEAD_KEYWORDS.iter().map(|s| s.keyword).collect();
+        MsError::InvalidInput(format!(
+            "hdkey {hdkey} is not a recognized keyword. Your options are {valid:?}"
+        ))
+    })?;
+    let table = ms
+        .subtable(spec.subtable)
+        .ok_or_else(|| MsError::MissingSubtable(spec.subtable.name().to_string()))?;
+    read_keyword_entry(table, spec, hdindex)
+}
+
+/// List metadata keywords on `ms` for `vishead(mode='list')`.
+///
+/// When `listitems` is empty, all 14 standard keywords are inspected in
+/// alphabetical order, matching CASA.
+///
+/// # Errors
+/// Returns an error if an existing keyword column fails to read.
+pub fn vishead_list(ms: &MeasurementSet, listitems: &[String]) -> MsResult<VisHeadListResult> {
+    let mut result = VisHeadListResult::default();
+    let requested: Vec<String> = if listitems.is_empty() {
+        let mut all: Vec<String> = VISHEAD_KEYWORDS
+            .iter()
+            .map(|spec| spec.keyword.to_string())
+            .collect();
+        all.sort();
+        all
+    } else {
+        listitems.to_vec()
+    };
+
+    for key in requested {
+        let Some(spec) = vishead_keyword_spec(&key) else {
+            result.warnings.push(format!("Unrecognized item: {key}"));
+            continue;
+        };
+        let Some(table) = ms.subtable(spec.subtable) else {
+            result.info_lines.push(format!("{key}: <undefined>"));
+            continue;
+        };
+        if !table
+            .schema()
+            .is_some_and(|schema| schema.contains_column(spec.column))
+        {
+            result.info_lines.push(format!("{key}: <undefined>"));
+            continue;
+        }
+        let entry = read_keyword_entry(table, spec, None)?;
+        result.info_lines.push(format!("{key}: {}", entry.display));
+        result.entries.insert(key, entry);
+    }
+
+    Ok(result)
+}
+
+/// Update one `vishead` keyword (or single cell at `hdindex`) in place on `ms_path`.
+///
+/// # Errors
+/// Returns an error if `hdkey` is unrecognized, the column is variably sized,
+/// `hdindex` is out of range, the value type/length does not match the column,
+/// or the subtable cannot be locked and saved.
+pub fn vishead_put(
+    ms_path: &Path,
+    hdkey: &str,
+    hdindex: Option<usize>,
+    hdvalue: &VisHeadPutValue,
+) -> MsResult<()> {
+    let spec = vishead_keyword_spec(hdkey).ok_or_else(|| {
+        let valid: Vec<_> = VISHEAD_KEYWORDS.iter().map(|s| s.keyword).collect();
+        MsError::InvalidInput(format!(
+            "hdkey {hdkey} is not a recognized keyword. Your options are {valid:?}"
+        ))
+    })?;
+    let ms = MeasurementSet::open(ms_path)?;
+    let subtable_paths =
+        MeasurementSet::linked_subtable_paths_strict(ms.main_table(), spec.subtable)?;
+    if subtable_paths.len() != 1 {
+        return Err(MsError::InvalidInput(format!(
+            "vishead put requires a single plain {} subtable",
+            spec.subtable.name()
+        )));
+    }
+    let subtable_path = &subtable_paths[0];
+    drop(ms);
+
+    let mut lock = TableWriteLock::acquire_to_reread(subtable_path, 0)?;
+    let res = mutate_subtable_under_lock(subtable_path, spec, hdindex, hdvalue, &mut lock);
+    let released = lock.release();
+    res?;
+    released?;
+    Ok(())
+}
+
+fn mutate_subtable_under_lock(
+    subtable_path: &Path,
+    spec: VisHeadKeywordSpec,
+    hdindex: Option<usize>,
+    hdvalue: &VisHeadPutValue,
+    lock: &mut TableWriteLock,
+) -> MsResult<()> {
+    let mut table = lock.open_table(TableOptions::new(subtable_path))?;
+    let schema = table.schema().ok_or_else(|| {
+        MsError::InvalidInput(format!("subtable {} has no schema", spec.subtable.name()))
+    })?;
+    let col_schema = schema.column(spec.column).ok_or_else(|| {
+        MsError::InvalidInput(format!(
+            "column {} missing from {}",
+            spec.column,
+            spec.subtable.name()
+        ))
+    })?;
+    if !matches!(col_schema.column_type(), ColumnType::Scalar) {
+        return Err(MsError::InvalidInput(
+            "vishead does not yet read/write variably sized columns".to_string(),
+        ));
+    }
+    let target_type = col_schema.data_type().ok_or_else(|| {
+        MsError::InvalidInput(format!("column {} has no primitive data type", spec.column))
+    })?;
+    let row_count = table.row_count();
+
+    match (hdindex, hdvalue) {
+        (Some(row), VisHeadPutValue::Scalar(scalar)) => {
+            if row >= row_count {
+                return Err(MsError::InvalidIndex {
+                    index: row,
+                    max: row_count,
+                    context: format!("{}.{}", spec.subtable.name(), spec.column),
+                });
+            }
+            let coerced = coerce_scalar(scalar, target_type)?;
+            table
+                .cell_accessor_mut(row, spec.column)?
+                .set(Value::Scalar(coerced))?;
+        }
+        (None, VisHeadPutValue::Scalar(scalar)) => {
+            let coerced = coerce_scalar(scalar, target_type)?;
+            for row in 0..row_count {
+                table
+                    .cell_accessor_mut(row, spec.column)?
+                    .set(Value::Scalar(coerced.clone()))?;
+            }
+        }
+        (None, VisHeadPutValue::ScalarColumn(values)) => {
+            if values.len() == 1 && row_count > 1 {
+                let coerced = coerce_scalar(&values[0], target_type)?;
+                for row in 0..row_count {
+                    table
+                        .cell_accessor_mut(row, spec.column)?
+                        .set(Value::Scalar(coerced.clone()))?;
+                }
+            } else if values.len() != row_count {
+                return Err(MsError::InvalidInput(format!(
+                    "vishead put for {}.{}: expected {} values, got {}",
+                    spec.subtable.name(),
+                    spec.column,
+                    row_count,
+                    values.len()
+                )));
+            } else {
+                for (row, scalar) in values.iter().enumerate() {
+                    let coerced = coerce_scalar(scalar, target_type)?;
+                    table
+                        .cell_accessor_mut(row, spec.column)?
+                        .set(Value::Scalar(coerced))?;
+                }
+            }
+        }
+        (Some(_), VisHeadPutValue::ScalarColumn(_)) => {
+            return Err(MsError::InvalidInput(
+                "vishead put with hdindex requires a scalar value".to_string(),
+            ));
+        }
+    }
+
+    lock.record_write();
+    table
+        .prepare_write()
+        .using_write_lock(Some(lock))
+        .save(measurement_set_table_options(subtable_path))?;
+    Ok(())
+}
+
+fn read_keyword_entry(
+    table: &Table,
+    spec: VisHeadKeywordSpec,
+    hdindex: Option<usize>,
+) -> MsResult<VisHeadEntry> {
+    let schema = table.schema().ok_or_else(|| {
+        MsError::InvalidInput(format!("subtable {} has no schema", spec.subtable.name()))
+    })?;
+    let col_schema = schema.column(spec.column).ok_or_else(|| {
+        MsError::InvalidInput(format!(
+            "column {} missing from {}",
+            spec.column,
+            spec.subtable.name()
+        ))
+    })?;
+    let column_keywords = table
+        .column_keywords(spec.column)
+        .cloned()
+        .unwrap_or_default();
+    let row_count = table.row_count();
+
+    let value = if let Some(row) = hdindex {
+        if row >= row_count {
+            return Err(MsError::InvalidIndex {
+                index: row,
+                max: row_count,
+                context: format!("{}.{}", spec.subtable.name(), spec.column),
+            });
+        }
+        let val = table
+            .cell_accessor(row, spec.column)?
+            .value()?
+            .cloned()
+            .ok_or_else(|| {
+                MsError::InvalidInput(format!(
+                    "cell {}.{}[{row}] is undefined",
+                    spec.subtable.name(),
+                    spec.column
+                ))
+            })?;
+        VisHeadValue::Cell(val)
+    } else if matches!(col_schema.column_type(), ColumnType::Scalar) {
+        let mut scalars = Vec::with_capacity(row_count);
+        for row in 0..row_count {
+            scalars.push(table.cell_accessor(row, spec.column)?.scalar()?.clone());
+        }
+        VisHeadValue::ScalarColumn(scalars)
+    } else if is_variable_array_column(col_schema) {
+        let dtype = col_schema.data_type().unwrap_or(PrimitiveType::Float64);
+        let mut rows = Vec::with_capacity(row_count);
+        for row in 0..row_count {
+            let arr = if table.is_cell_defined(row, spec.column)? {
+                table.cell_accessor(row, spec.column)?.array()?.clone()
+            } else {
+                empty_array_of_type(dtype)
+            };
+            rows.push((format!("r{}", row + 1), arr));
+        }
+        VisHeadValue::VarRows(rows)
+    } else {
+        let mut arrays = Vec::with_capacity(row_count);
+        for row in 0..row_count {
+            let arr = table.cell_accessor(row, spec.column)?.array()?.clone();
+            arrays.push(arr);
+        }
+        VisHeadValue::ArrayColumn(arrays)
+    };
+
+    let display = format_digest(spec.keyword, &value, &column_keywords);
+    Ok(VisHeadEntry {
+        keyword: spec.keyword.to_string(),
+        value,
+        column_keywords,
+        display,
+    })
+}
+
+fn is_variable_array_column(col: &casa_tables::ColumnSchema) -> bool {
+    matches!(
+        col.column_type(),
+        ColumnType::Array(ArrayShapeContract::Variable { .. })
+    )
+}
+
+fn empty_array_of_type(dtype: PrimitiveType) -> ArrayValue {
+    use ndarray::ArrayD;
+    match dtype {
+        PrimitiveType::Bool => ArrayValue::Bool(ArrayD::from_shape_vec(vec![0], vec![]).unwrap()),
+        PrimitiveType::Int32 => ArrayValue::Int32(ArrayD::from_shape_vec(vec![0], vec![]).unwrap()),
+        PrimitiveType::Float32 => {
+            ArrayValue::Float32(ArrayD::from_shape_vec(vec![0], vec![]).unwrap())
+        }
+        PrimitiveType::Float64 => {
+            ArrayValue::Float64(ArrayD::from_shape_vec(vec![0], vec![]).unwrap())
+        }
+        PrimitiveType::String => {
+            ArrayValue::String(ArrayD::from_shape_vec(vec![0], vec![]).unwrap())
+        }
+        _ => ArrayValue::Float64(ArrayD::from_shape_vec(vec![0], vec![]).unwrap()),
+    }
+}
+
+fn coerce_scalar(value: &ScalarValue, target: PrimitiveType) -> MsResult<ScalarValue> {
+    match (target, value) {
+        (PrimitiveType::String, ScalarValue::String(s)) => Ok(ScalarValue::String(s.clone())),
+        (PrimitiveType::Int32, ScalarValue::Int32(v)) => Ok(ScalarValue::Int32(*v)),
+        (PrimitiveType::Int32, ScalarValue::Int64(v)) => i32::try_from(*v)
+            .map(ScalarValue::Int32)
+            .map_err(|_| MsError::InvalidInput(format!("Int64 {v} overflows Int32"))),
+        (PrimitiveType::Int32, ScalarValue::Float64(v)) if v.is_finite() => {
+            Ok(ScalarValue::Int32(*v as i32))
+        }
+        (PrimitiveType::Float64, ScalarValue::Float64(v)) => Ok(ScalarValue::Float64(*v)),
+        (PrimitiveType::Float64, ScalarValue::Float32(v)) => {
+            Ok(ScalarValue::Float64(f64::from(*v)))
+        }
+        (PrimitiveType::Float64, ScalarValue::Int32(v)) => Ok(ScalarValue::Float64(f64::from(*v))),
+        (PrimitiveType::Float64, ScalarValue::Int64(v)) => Ok(ScalarValue::Float64(*v as f64)),
+        (PrimitiveType::Bool, ScalarValue::Bool(v)) => Ok(ScalarValue::Bool(*v)),
+        _ => Err(MsError::ColumnTypeMismatch {
+            column: "vishead".into(),
+            table: "subtable".into(),
+            expected: format!("{target:?}"),
+            found: format!("{:?}", value.primitive_type()),
+        }),
+    }
+}
+
+fn format_digest(keyword: &str, value: &VisHeadValue, colkw: &RecordValue) -> String {
+    if keyword == "ptcs"
+        && let VisHeadValue::VarRows(rows) = value
+    {
+        let refer = measinfo_ref(colkw).unwrap_or("UNKNOWN");
+        let (u0, u1) = angle_units(colkw);
+        let formatted: Vec<String> = rows
+            .iter()
+            .filter_map(|(_, arr)| match arr {
+                ArrayValue::Float64(a) if a.len() >= 2 => {
+                    let mut iter = a.iter().copied();
+                    let ra = to_radians(iter.next()?, u0).unwrap_or(0.0);
+                    let dec = to_radians(iter.next()?, u1).unwrap_or(0.0);
+                    Some(format!(
+                        "{refer} {} {}",
+                        format_angle(ra, TIME, 9),
+                        format_angle(dec, ANGLE, 9)
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        return format!("{formatted:?}");
+    }
+    if keyword == "release_date"
+        && let VisHeadValue::ScalarColumn(vals) = value
+        && let Some(ScalarValue::Float64(sec)) = vals.first()
+    {
+        let days =
+            to_days(*sec, first_quantum_unit(colkw).unwrap_or("s")).unwrap_or(*sec / 86_400.0);
+        return format_time(days, YMD, 0);
+    }
+    let body = match value {
+        VisHeadValue::Cell(v) => format!("{v:?}"),
+        VisHeadValue::ScalarColumn(v) => format!(
+            "[{}]",
+            v.iter()
+                .map(format_scalar_compact)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        VisHeadValue::ArrayColumn(v) => format!("{v:?}"),
+        VisHeadValue::VarRows(rows) => {
+            if let Some((_, first)) = rows.iter().find(|(k, _)| k == "r1") {
+                format!("{first:?}")
+            } else {
+                "{}".to_string()
+            }
+        }
+    };
+    if colkw.is_empty() {
+        body
+    } else {
+        format!("{body} {colkw:?}")
+    }
+}
+
+fn measinfo_ref(colkw: &RecordValue) -> Option<&str> {
+    let Value::Record(rec) = colkw.get("MEASINFO")? else {
+        return None;
+    };
+    let Value::Scalar(ScalarValue::String(refer)) = rec.get("Ref")? else {
+        return None;
+    };
+    Some(refer.as_str())
+}
+
+fn angle_units(colkw: &RecordValue) -> (&str, &str) {
+    if let Some(Value::Array(ArrayValue::String(units))) = colkw.get("QuantumUnits") {
+        let mut it = units.iter().map(String::as_str);
+        let u0 = it.next().unwrap_or("rad");
+        let u1 = it.next().unwrap_or(u0);
+        (u0, u1)
+    } else {
+        ("rad", "rad")
+    }
+}
+
+fn first_quantum_unit(colkw: &RecordValue) -> Option<&str> {
+    let Value::Array(ArrayValue::String(units)) = colkw.get("QuantumUnits")? else {
+        return None;
+    };
+    units.iter().next().map(String::as_str)
+}
+
+fn to_radians(value: f64, unit: &str) -> Option<f64> {
+    if unit == "rad" {
+        return Some(value);
+    }
+    let rad = Unit::new("rad").ok()?;
+    Quantity::new(value, unit).ok()?.get_value_in(&rad).ok()
+}
+
+fn to_days(value: f64, unit: &str) -> Option<f64> {
+    if unit == "s" {
+        return Some(value / 86_400.0);
+    }
+    let days = Unit::new("d").ok()?;
+    Quantity::new(value, unit).ok()?.get_value_in(&days).ok()
+}
+
+fn format_scalar_compact(scalar: &ScalarValue) -> String {
+    match scalar {
+        ScalarValue::String(s) => format!("{s:?}"),
+        ScalarValue::Int32(v) => v.to_string(),
+        ScalarValue::Int64(v) => v.to_string(),
+        ScalarValue::Float32(v) => v.to_string(),
+        ScalarValue::Float64(v) => v.to_string(),
+        ScalarValue::Bool(v) => v.to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn extract_small_ms(dir: &Path) -> PathBuf {
+        let archive =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mssel_test_small.ms.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            std::fs::File::open(archive).unwrap(),
+        ))
+        .unpack(dir)
+        .unwrap();
+        dir.join("mssel_test_small.ms")
+    }
+
+    #[test]
+    fn vishead_list_get_and_put_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ms_path = extract_small_ms(tmp.path());
+        let ms = MeasurementSet::open(&ms_path).unwrap();
+
+        let listed = vishead_list(&ms, &[]).unwrap();
+        assert!(listed.warnings.is_empty());
+        assert!(listed.entries.contains_key("field"));
+        assert!(listed.entries.contains_key("telescope"));
+        assert!(listed.entries.contains_key("ptcs"));
+
+        // Variable-shape column returns VarRows keyed r1, r2, ...
+        let ptcs = vishead_get(&ms, "ptcs", None).unwrap();
+        let VisHeadValue::VarRows(rows) = ptcs.value else {
+            panic!("expected VarRows for ptcs");
+        };
+        assert!(!rows.is_empty());
+        assert_eq!(rows[0].0, "r1");
+
+        // Cell get
+        let cell = vishead_get(&ms, "field", Some(0)).unwrap();
+        let VisHeadValue::Cell(Value::Scalar(ScalarValue::String(orig_name))) = cell.value else {
+            panic!("expected String cell");
+        };
+        assert!(!orig_name.is_empty());
+
+        // Out-of-bounds index refuses cleanly
+        assert!(vishead_get(&ms, "field", Some(999)).is_err());
+
+        drop(ms);
+
+        // Put single cell with longer string
+        vishead_put(
+            &ms_path,
+            "field",
+            Some(0),
+            &VisHeadPutValue::Scalar(ScalarValue::String("UPDATED_FIELD_LONGER".into())),
+        )
+        .unwrap();
+        let ms_after = MeasurementSet::open(&ms_path).unwrap();
+        let updated = vishead_get(&ms_after, "field", Some(0)).unwrap();
+        assert_eq!(
+            updated.value,
+            VisHeadValue::Cell(Value::Scalar(ScalarValue::String(
+                "UPDATED_FIELD_LONGER".into()
+            )))
+        );
+
+        // Refusing put on variable-length column
+        assert!(
+            vishead_put(
+                &ms_path,
+                "ptcs",
+                None,
+                &VisHeadPutValue::Scalar(ScalarValue::Float64(0.0)),
+            )
+            .is_err()
+        );
+    }
+}

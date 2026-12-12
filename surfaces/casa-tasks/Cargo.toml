@@ -41,6 +41,7 @@ ms = [
     "casa-flagging/msv4",
     "casa-mstransform/msv4",
     "dep:casa-atmosphere",
+    "dep:casa-images",
     "dep:casa-measures",
     "dep:casa-ms",
     "dep:casa-numerics",

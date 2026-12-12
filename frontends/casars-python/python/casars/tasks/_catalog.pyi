@@ -2142,6 +2142,267 @@ def imbaseline(
 ) -> Any:
     ...
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline')
+def uvcontsub(
+    vis: StrPath = ...,
+    outputvis: StrPath = ...,
+    field: ParameterData = ...,
+    spw: ParameterData = ...,
+    scan: ParameterData = ...,
+    intent: ParameterData = ...,
+    array: ParameterData = ...,
+    observation: ParameterData = ...,
+    datacolumn: str = ...,
+    fitspec: ParameterData = ...,
+    fitmethod: Literal['gsl', 'casacore', 'GSL', 'CASACORE'] = ...,
+    fitorder: int = ...,
+    writemodel: bool = ...,
+) -> Any:
+    ...
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline']
+def phaseshift(
+    vis: StrPath = ...,
+    outputvis: StrPath = ...,
+    keepmms: bool = ...,
+    field: ParameterData = ...,
+    spw: ParameterData = ...,
+    scan: ParameterData = ...,
+    intent: ParameterData = ...,
+    array: ParameterData = ...,
+    observation: ParameterData = ...,
+    datacolumn: str = ...,
+    phasecenter: ParameterData = ...,
+) -> Any:
+    ...
+
+def fixvis(
+    vis: StrPath = ...,
+    outputvis: StrPath = ...,
+    field: ParameterData = ...,
+    refcode: str = ...,
+    reuse: bool = ...,
+    phasecenter: ParameterData = ...,
+    distances: ParameterData = ...,
+    datacolumn: str = ...,
+) -> Any:
+    ...
+
+def fixplanets(
+    vis: StrPath = ...,
+    field: ParameterData = ...,
+    fixuvw: bool = ...,
+    direction: ParameterData = ...,
+    refant: ParameterData = ...,
+    reftime: str = ...,
+) -> Any:
+    ...
+
+def cvel2(
+    vis: StrPath = ...,
+    outputvis: StrPath = ...,
+    keepmms: bool = ...,
+    passall: bool = ...,
+    field: ParameterData = ...,
+    spw: ParameterData = ...,
+    scan: ParameterData = ...,
+    antenna: ParameterData = ...,
+    correlation: ParameterData = ...,
+    timerange: ParameterData = ...,
+    intent: ParameterData = ...,
+    array: ParameterData = ...,
+    uvrange: ParameterData = ...,
+    observation: ParameterData = ...,
+    feed: ParameterData = ...,
+    datacolumn: str = ...,
+    mode: str = ...,
+    nchan: int = ...,
+    start: ParameterData = ...,
+    width: ParameterData = ...,
+    interpolation: str = ...,
+    phasecenter: ParameterData = ...,
+    restfreq: str = ...,
+    outframe: str = ...,
+    veltype: str = ...,
+    hanning: bool = ...,
+) -> Any:
+    ...
+
+def conjugatevis(
+    vis: StrPath = ...,
+    spwlist: ParameterData = ...,
+    outputvis: StrPath = ...,
+    overwrite: bool = ...,
+) -> Any:
+    ...
+
+def visstat(
+    vis: StrPath = ...,
+    axis: Literal['data_desc_id', 'field_id', 'flag', 'imaginary', 'feed1', 'flag_row', 'interval', 'imag', 'phase', 'array_id', 'amp', 'real', 'antenna2', 'weight_spectrum', 'scan_number', 'amplitude', 'uvrange', 'antenna1', 'feed2', 'time', 'scan'] = ...,
+    datacolumn: str = ...,
+    useflags: bool = ...,
+    spw: ParameterData = ...,
+    field: ParameterData = ...,
+    selectdata: bool = ...,
+    antenna: ParameterData = ...,
+    uvrange: ParameterData = ...,
+    timerange: ParameterData = ...,
+    correlation: ParameterData = ...,
+    scan: ParameterData = ...,
+    array: ParameterData = ...,
+    observation: ParameterData = ...,
+    timeaverage: bool = ...,
+    timebin: str = ...,
+    timespan: ParameterData = ...,
+    maxuvwdistance: float = ...,
+    disableparallel: bool = ...,
+    ddistart: int = ...,
+    taql: str = ...,
+    monolithic_processing: bool = ...,
+    intent: ParameterData = ...,
+    reportingaxes: Literal['ddid', 'field', 'integration'] = ...,
+    doquantiles: bool = ...,
+) -> Any:
+    ...
+
+def vishead(
+    vis: StrPath = ...,
+    mode: Literal['put', 'get', 'summary', 'list', ''] = ...,
+    listitems: str | list[str] | tuple[str, ...] = ...,
+    hdkey: str = ...,
+    hdindex: str = ...,
+    hdvalue: ParameterData = ...,
+) -> Any:
+    ...
+
+def listvis(
+    vis: StrPath = ...,
+    options: str = ...,
+    datacolumn: str = ...,
+    field: ParameterData = ...,
+    spw: ParameterData = ...,
+    selectdata: bool = ...,
+    antenna: ParameterData = ...,
+    timerange: ParameterData = ...,
+    correlation: ParameterData = ...,
+    scan: ParameterData = ...,
+    feed: ParameterData = ...,
+    array: ParameterData = ...,
+    observation: ParameterData = ...,
+    uvrange: ParameterData = ...,
+    average: Literal['', 'none', 'chan', 'both', 'time'] = ...,
+    showflags: bool = ...,
+    pagerows: int = ...,
+    listfile: StrPath = ...,
+) -> Any:
+    ...
+
+def listhistory(
+    vis: StrPath = ...,
+) -> Any:
+    ...
+
+def flagcmd(
+    vis: StrPath = ...,
+    inpmode: Literal['table', 'list', 'xml'] = ...,
+    inpfile: ParameterData = ...,
+    tablerows: int | list[int] | tuple[int, ...] = ...,
+    reason: ParameterData = ...,
+    useapplied: bool = ...,
+    tbuff: ParameterData = ...,
+    ants: str = ...,
+    action: Literal['apply', 'clear', 'plot', 'list', 'extract', 'unapply'] = ...,
+    flagbackup: bool = ...,
+    clearall: bool = ...,
+    rowlist: int | list[int] | tuple[int, ...] = ...,
+    plotfile: StrPath = ...,
+    savepars: bool = ...,
+    outfile: str = ...,
+    overwrite: bool = ...,
+) -> Any:
+    ...
+
+def defintent(
+    vis: StrPath = ...,
+    intent: str = ...,
+    mode: str = ...,
+    outputvis: StrPath = ...,
+    scan: ParameterData = ...,
+    field: ParameterData = ...,
+    obsid: str = ...,
+) -> Any:
+    ...
+
+def asdmsummary(
+    asdm: StrPath = ...,
+) -> Any:
+    ...
+
+def listsdm(
+    sdm: StrPath = ...,
+) -> Any:
+    ...
+
+def plotants(
+    vis: StrPath = ...,
+    figfile: StrPath = ...,
+    antindex: bool = ...,
+    logpos: bool = ...,
+    exclude: str = ...,
+    checkbaselines: bool = ...,
+    title: str = ...,
+    showgui: bool = ...,
+) -> Any:
+    ...
+
+def importuvfits(
+    fitsfile: StrPath = ...,
+    vis: StrPath = ...,
+    antnamescheme: Literal['new', 'old'] = ...,
+) -> Any:
+    ...
+
+def importfitsidi(
+    fitsidifile: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    vis: StrPath = ...,
+    constobsid: bool = ...,
+    scanreindexgap_s: float = ...,
+    specframe: str = ...,
+    coordframe: str = ...,
+) -> Any:
+    ...
+
+def listfits(
+    fitsfile: StrPath = ...,
+) -> Any:
+    ...
+
+def msuvbin(
+    vis: StrPath = ...,
+    field: ParameterData = ...,
+    spw: ParameterData = ...,
+    taql: str = ...,
+    outputvis: StrPath = ...,
+    phasecenter: ParameterData = ...,
+    imsize: int | list[int] | tuple[int, ...] = ...,
+    cell: str | list[str] | tuple[str, ...] = ...,
+    ncorr: int = ...,
+    nchan: int = ...,
+    start: ParameterData = ...,
+    width: ParameterData = ...,
+    wproject: bool = ...,
+    memfrac: float = ...,
+    mode: Literal['bin', 'write_flags_back'] = ...,
+    flagbackup: bool = ...,
+) -> Any:
+    ...
+
+def msuvbinflag(
+    binnedvis: StrPath,
+    method: ParameterData = ...,
+    nsigma: float = ...,
+    doplot: bool = ...,
+) -> Any:
+    ...
+
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag')
+
+__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag']

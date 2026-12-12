@@ -75,6 +75,81 @@ pub fn read_tool_history(main: &Table, main_is_plain: bool) -> MsResult<Vec<Tool
     Ok(entries)
 }
 
+/// Log severity associated with a formatted HISTORY entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolHistoryLogLevel {
+    /// Debug-priority history entries.
+    Debug,
+    /// Informational/normal history entries.
+    Info,
+    /// Warning history entries.
+    Warning,
+    /// Severe/error history entries.
+    Error,
+}
+
+/// One formatted line emitted by `listhistory` / `ms.listhistory()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolHistoryLine {
+    /// Log level matching CASA's `HISTORY.PRIORITY` mapping.
+    pub level: ToolHistoryLogLevel,
+    /// Formatted log message (`History table entries: N`, or `YYYY-MM-DD HH:MM:SS\t::ORIGIN\tMESSAGE`).
+    pub message: String,
+}
+
+/// Format HISTORY entries into CASA's `listhistory` / `ms.listhistory()` log lines.
+pub fn format_tool_history_lines(
+    entries: &[ToolHistoryEntry],
+    include_debug: bool,
+) -> Vec<ToolHistoryLine> {
+    let mut lines = Vec::with_capacity(entries.len() + 1);
+    let heading = if entries.is_empty() {
+        "The HISTORY table is empty".to_string()
+    } else {
+        format!("History table entries: {}", entries.len())
+    };
+    lines.push(ToolHistoryLine {
+        level: ToolHistoryLogLevel::Info,
+        message: heading,
+    });
+    for entry in entries {
+        let level = match entry.priority.as_str() {
+            "SEVERE" => ToolHistoryLogLevel::Error,
+            "WARN" => ToolHistoryLogLevel::Warning,
+            "NORMAL" | "INFO" | "NORMAL1" | "INFO1" | "NORMAL2" | "INFO2" | "NORMAL3" | "INFO3"
+            | "NORMAL4" | "INFO4" | "NORMAL5" | "INFO5" => ToolHistoryLogLevel::Info,
+            _ => {
+                if !include_debug {
+                    continue;
+                }
+                ToolHistoryLogLevel::Debug
+            }
+        };
+        let timestamp = casa_core::quanta::format::format_time(
+            entry.time / 86_400.0,
+            casa_core::quanta::format::YMD,
+            0,
+        );
+        lines.push(ToolHistoryLine {
+            level,
+            message: format!("{timestamp}\t::{}\t{}", entry.origin, entry.message),
+        });
+    }
+    lines
+}
+
+/// Read HISTORY through an open MeasurementSet and format CASA's `listhistory` lines.
+///
+/// # Errors
+/// Returns an error if MAIN or HISTORY is missing or unreadable.
+pub fn list_tool_history(
+    ms: &MeasurementSet,
+    include_debug: bool,
+) -> MsResult<Vec<ToolHistoryLine>> {
+    let entries = read_tool_history(ms.main_table(), false)?;
+    Ok(format_tool_history_lines(&entries, include_debug))
+}
+
 /// Resolve the linked HISTORY of an already verified plain MAIN.
 pub fn plain_history_path(main: &Table) -> MsResult<PathBuf> {
     let path = main.path().ok_or_else(|| {
@@ -329,4 +404,46 @@ pub fn history_rows(
             ]))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_tool_history_lines_handles_empty_and_priorities() {
+        let empty = format_tool_history_lines(&[], false);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].message, "The HISTORY table is empty");
+
+        let entries = vec![
+            ToolHistoryEntry {
+                time: 4_800_000_000.0,
+                priority: "INFO".into(),
+                origin: "ms".into(),
+                message: "hello".into(),
+            },
+            ToolHistoryEntry {
+                time: 4_800_000_001.0,
+                priority: "DEBUGGING".into(),
+                origin: "ms".into(),
+                message: "hidden".into(),
+            },
+            ToolHistoryEntry {
+                time: 4_800_000_002.0,
+                priority: "WARN".into(),
+                origin: "ms".into(),
+                message: "careful".into(),
+            },
+        ];
+        let without_debug = format_tool_history_lines(&entries, false);
+        assert_eq!(without_debug.len(), 3);
+        assert_eq!(without_debug[0].message, "History table entries: 3");
+        assert_eq!(without_debug[1].level, ToolHistoryLogLevel::Info);
+        assert_eq!(without_debug[2].level, ToolHistoryLogLevel::Warning);
+
+        let with_debug = format_tool_history_lines(&entries, true);
+        assert_eq!(with_debug.len(), 4);
+        assert_eq!(with_debug[2].level, ToolHistoryLogLevel::Debug);
+    }
 }

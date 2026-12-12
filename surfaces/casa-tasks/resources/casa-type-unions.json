@@ -23,6 +23,22 @@
       "cInt"
     ]
   },
+  "cvel2": {
+    "correlation": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
+  "flagcmd": {
+    "inpfile": [
+      "cStr",
+      "cStrVec"
+    ],
+    "reason": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
   "flagdata": {
     "inpfile": [
       "cStr",
@@ -183,6 +199,12 @@
       "cInt"
     ]
   },
+  "listvis": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
   "makemask": {
     "inpimage": [
       "cStr",
@@ -209,6 +231,12 @@
     "timespan": [
       "cStr",
       "cStrVec"
+    ]
+  },
+  "msuvbin": {
+    "imsize": [
+      "cInt",
+      "cIntVec"
     ]
   },
   "plotbandpass": {
@@ -375,6 +403,16 @@
     "width": [
       "cStr",
       "cInt"
+    ]
+  },
+  "visstat": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ],
+    "timespan": [
+      "cStr",
+      "cStrVec"
     ]
   }
 }

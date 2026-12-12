@@ -52,6 +52,7 @@ mod clip_columns;
 mod clip_models;
 mod clip_time;
 mod command;
+pub mod commands;
 pub(crate) mod correlation;
 mod elevation;
 pub(crate) mod extend;
@@ -63,6 +64,7 @@ mod shared_average;
 pub(crate) mod summary;
 #[cfg(feature = "flagdata-test-hooks")]
 pub mod test_hooks;
+pub mod uvbinflag;
 
 pub use antint::AntennaIntegrationOptions;
 use clip::{ClipOptions, apply_clip_array};
@@ -70,6 +72,10 @@ use clip_average::{ChannelBins, bin_members, check_channel_bins};
 use clip_columns::ClipColumns;
 use clip_time::{TimeClip, time_bin_seconds};
 pub use command::{append_flag_command, append_flag_commands};
+pub use commands::{
+    FlagCmdAction, FlagCmdEntry, FlagCmdInputMode, FlagCmdListInput, FlagCmdOptions,
+    FlagCmdOutcome, FlagCmdParam, FlagCmdPlotData, flag_cmd,
+};
 use correlation::{ClipMetric, ClipProjection, CorrelationSelection, TfcropCorrelations};
 pub use initial_version::save_initial_flag_version;
 pub use program::{
@@ -77,6 +83,7 @@ pub use program::{
 };
 pub use shadow::{ShadowAntenna, ShadowOptions};
 use shared_average::{SharedAgentSelection, SharedFlagView};
+pub use uvbinflag::{MsUvBinFlagMethod, MsUvBinFlagOptions, MsUvBinFlagReport, msuvbinflag};
 mod version_backup;
 mod version_storage;
 pub use clip_models::{FlagDataModelFactory, FlagDataModelPredictor};

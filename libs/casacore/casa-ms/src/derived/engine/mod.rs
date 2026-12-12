@@ -32,16 +32,18 @@ mod feed_angle;
 
 use feed_angle::FeedMount;
 
+mod recalculate;
 mod references;
 mod uvw;
 
+pub use recalculate::{RecalculateUvwOptions, recalculate_ms_uvw, recalculate_ms_uvw_holding};
 pub use references::detect_epoch_reference;
 pub use references::raw_field_phase_direction;
 pub use references::raw_field_reference_direction;
 pub use references::resolve_direction_reference;
 pub use references::resolve_direction_reference_selected;
 use references::*;
-pub use uvw::UvwRotation;
+pub use uvw::{IntegrationUvwProjection, UvwFrameRotation, UvwRotation};
 
 /// Engine for computing derived quantities from MS metadata.
 ///
@@ -1113,6 +1115,159 @@ impl MsCalEngine {
         }
         let source_dir = self.field_dir(source_field_id)?;
         Ok(UvwRotation::new(target_direction, source_dir).apply(raw_uvw_m))
+    }
+
+    /// The ITRF position of `antenna_id`.
+    pub fn antenna_position(&self, antenna_id: usize) -> MsResult<&MPosition> {
+        self.antenna_positions
+            .get(antenna_id)
+            .ok_or_else(|| MsError::InvalidIndex {
+                index: antenna_id,
+                max: self.antenna_positions.len(),
+                context: "antenna_id".to_string(),
+            })
+    }
+
+    /// The stored constant term of `FIELD.PHASE_DIR` for `field_id` in its original frame.
+    pub fn field_raw_direction(&self, field_id: usize) -> MsResult<MDirection> {
+        self.field_dir(field_id)?;
+        let [longitude, latitude] = self.field_phase_offsets[field_id];
+        Ok(MDirection::from_angles(
+            longitude,
+            latitude,
+            self.field_phase_references[field_id],
+        ))
+    }
+
+    /// Convert an arbitrary [`MDirection`] into `target_ref` at `(time_mjd_sec, observatory_position)`.
+    pub fn convert_direction(
+        &self,
+        time_mjd_sec: f64,
+        direction: &MDirection,
+        target_ref: DirectionRef,
+    ) -> MsResult<MDirection> {
+        if direction.refer() == target_ref {
+            return Ok(direction.clone());
+        }
+        let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, self.time_reference);
+        let measures = self
+            .measures
+            .clone()
+            .map_or_else(crate::open_measures_runtime, Ok)?;
+        let frame = MeasFrame::new()
+            .with_epoch(epoch)
+            .with_position(self.observatory_position.clone())
+            .with_measures(measures);
+        Ok(direction.convert_to(target_ref, &frame)?)
+    }
+
+    /// Evaluate the phase direction of `field_id` at `time_mjd_sec` in `target_ref`.
+    pub fn field_direction_in_ref_at(
+        &self,
+        time_mjd_sec: f64,
+        field_id: usize,
+        target_ref: DirectionRef,
+    ) -> MsResult<MDirection> {
+        let direction = if self.field_moves(field_id) {
+            self.direction_at(time_mjd_sec, field_id)?.into_owned()
+        } else {
+            self.field_raw_direction(field_id)?
+        };
+        self.convert_direction(time_mjd_sec, &direction, target_ref)
+    }
+
+    /// Build a reusable per-integration [`IntegrationUvwProjection`] for `(time_mjd_sec, field_id)`
+    /// in `target_ref`, matching CASA `calcuvw(..., reuse=False)`.
+    pub fn integration_uvw_projection(
+        &self,
+        time_mjd_sec: f64,
+        field_id: usize,
+        target_ref: DirectionRef,
+    ) -> MsResult<IntegrationUvwProjection> {
+        let direction = if self.field_moves(field_id) {
+            self.direction_at(time_mjd_sec, field_id)?.into_owned()
+        } else {
+            self.field_raw_direction(field_id)?
+        };
+        self.integration_uvw_projection_for_direction(time_mjd_sec, &direction, target_ref)
+    }
+
+    /// Build a reusable per-integration [`IntegrationUvwProjection`] for an explicit `direction`
+    /// in `target_ref`, matching CASA `calcuvw(..., reuse=False)`.
+    pub fn integration_uvw_projection_for_direction(
+        &self,
+        time_mjd_sec: f64,
+        direction: &MDirection,
+        target_ref: DirectionRef,
+    ) -> MsResult<IntegrationUvwProjection> {
+        let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, self.time_reference);
+        let measures = self
+            .measures
+            .clone()
+            .map_or_else(crate::open_measures_runtime, Ok)?;
+        IntegrationUvwProjection::new(
+            epoch,
+            &self.observatory_position,
+            direction,
+            target_ref,
+            &self.antenna_positions,
+            measures,
+        )
+    }
+
+    /// Build a reusable per-integration [`UvwFrameRotation`] from `from_ref` to `to_ref`
+    /// for a constant sky phase centre (`calcuvw(..., reuse=True)`).
+    pub fn uvw_frame_rotation(
+        &self,
+        time_mjd_sec: f64,
+        phase_center: &MDirection,
+        from_ref: DirectionRef,
+        to_ref: DirectionRef,
+    ) -> MsResult<UvwFrameRotation> {
+        let epoch = MEpoch::from_mjd_seconds(time_mjd_sec, self.time_reference);
+        let measures = self
+            .measures
+            .clone()
+            .map_or_else(crate::open_measures_runtime, Ok)?;
+        UvwFrameRotation::new(
+            epoch,
+            &self.observatory_position,
+            phase_center,
+            from_ref,
+            to_ref,
+            measures,
+        )
+    }
+
+    /// Reproject raw MS UVW coordinates across arbitrary phase directions and
+    /// UVW reference frames (`J2000`, `ICRS`, `GALACTIC`, `B1950`, `B1950_VLA`, etc.).
+    ///
+    /// Returns `(reprojected_uvw_m, path_difference_m)`.
+    pub fn reproject_raw_uvw_between_directions(
+        &self,
+        time_mjd_sec: f64,
+        raw_uvw_m: [f64; 3],
+        source_direction: &MDirection,
+        source_uvw_ref: DirectionRef,
+        target_direction: &MDirection,
+        target_uvw_ref: DirectionRef,
+    ) -> MsResult<([f64; 3], f64)> {
+        let uvw_in_target_ref = if source_uvw_ref == target_uvw_ref {
+            raw_uvw_m
+        } else {
+            self.uvw_frame_rotation(
+                time_mjd_sec,
+                source_direction,
+                source_uvw_ref,
+                target_uvw_ref,
+            )?
+            .apply(raw_uvw_m)
+        };
+        let source_in_ref =
+            self.convert_direction(time_mjd_sec, source_direction, target_uvw_ref)?;
+        let target_in_ref =
+            self.convert_direction(time_mjd_sec, target_direction, target_uvw_ref)?;
+        Ok(UvwRotation::new(&target_in_ref, &source_in_ref).apply(uvw_in_target_ref))
     }
 
     /// The observatory position used by this engine.

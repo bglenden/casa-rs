@@ -1,0 +1,724 @@
+{
+  "casa_version": "6.7.6-14",
+  "constructor": [
+    {
+      "default": null,
+      "kind": "VAR_POSITIONAL",
+      "name": "args"
+    },
+    {
+      "default": null,
+      "kind": "VAR_KEYWORD",
+      "name": "kwargs"
+    }
+  ],
+  "methods": {
+    "createantresp": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "imdir"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "starttime"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "bandnames"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "bandminfreq"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "bandmaxfreq"
+      }
+    ],
+    "getanttypes": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "obstime"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "freq"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "obsdirection"
+      }
+    ],
+    "getrespimagename": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "starttime"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "frequency"
+      },
+      {
+        "default": "'ANY'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "functype"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "anttype"
+      },
+      {
+        "default": "'0deg'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "azimuth"
+      },
+      {
+        "default": "'45deg'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "elevation"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "rectype"
+      },
+      {
+        "default": "0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "beamnumber"
+      }
+    ],
+    "getuserdefault": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "anttype"
+      }
+    ],
+    "getvp": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "antennatype"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "obstime"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "freq"
+      },
+      {
+        "default": "'AZEL 0deg 90deg'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "obsdirection"
+      }
+    ],
+    "getvps": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "antennas"
+      },
+      {
+        "default": "'1970/01/01T00:00:00'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "obstimestart"
+      },
+      {
+        "default": "'1970/01/01T00:00:00'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "obstimeend"
+      },
+      {
+        "default": "'1GHz'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "minfreq"
+      },
+      {
+        "default": "'1GHz'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "maxfreq"
+      },
+      {
+        "default": "'AZEL 0deg 90deg'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "obsdirection"
+      }
+    ],
+    "loadfromtable": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "tablename"
+      }
+    ],
+    "numvps": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "obstime"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "freq"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "obsdirection"
+      }
+    ],
+    "reset": [],
+    "saveastable": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "tablename"
+      }
+    ],
+    "setcannedpb": [
+      {
+        "default": "'VLA'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "othertelescope"
+      },
+      {
+        "default": "True",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dopb"
+      },
+      {
+        "default": "'DEFAULT'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "commonpb"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dosquint"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "paincrement"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "usesymmetricbeam"
+      }
+    ],
+    "setpbairy": [
+      {
+        "default": "'VLA'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "othertelescope"
+      },
+      {
+        "default": "True",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dopb"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dishdiam"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "blockagediam"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "maxrad"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "reffreq"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintdir"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintreffreq"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dosquint"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "paincrement"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "usesymmetricbeam"
+      }
+    ],
+    "setpbantresptable": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "othertelescope"
+      },
+      {
+        "default": "True",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dopb"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "antresppath"
+      }
+    ],
+    "setpbcospoly": [
+      {
+        "default": "'VLA'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "othertelescope"
+      },
+      {
+        "default": "True",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dopb"
+      },
+      {
+        "default": "[-1.0]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "coeff"
+      },
+      {
+        "default": "[-1.0]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "scale"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "maxrad"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "reffreq"
+      },
+      {
+        "default": "'PB'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "isthispb"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintdir"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintreffreq"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dosquint"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "paincrement"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "usesymmetricbeam"
+      }
+    ],
+    "setpbgauss": [
+      {
+        "default": "'VLA'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "othertelescope"
+      },
+      {
+        "default": "True",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dopb"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "halfwidth"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "maxrad"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "reffreq"
+      },
+      {
+        "default": "'PB'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "isthispb"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintdir"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintreffreq"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dosquint"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "paincrement"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "usesymmetricbeam"
+      }
+    ],
+    "setpbimage": [
+      {
+        "default": "'VLA'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "othertelescope"
+      },
+      {
+        "default": "True",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dopb"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "realimage"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "imagimage"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "compleximage"
+      },
+      {
+        "default": "['*']",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "antnames"
+      }
+    ],
+    "setpbinvpoly": [
+      {
+        "default": "'VLA'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "othertelescope"
+      },
+      {
+        "default": "True",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dopb"
+      },
+      {
+        "default": "[-1.0]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "coeff"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "maxrad"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "reffreq"
+      },
+      {
+        "default": "'PB'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "isthispb"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintdir"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintreffreq"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dosquint"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "paincrement"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "usesymmetricbeam"
+      }
+    ],
+    "setpbnumeric": [
+      {
+        "default": "'VLA'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "othertelescope"
+      },
+      {
+        "default": "True",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dopb"
+      },
+      {
+        "default": "[-1.0]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "vect"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "maxrad"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "reffreq"
+      },
+      {
+        "default": "'PB'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "isthispb"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintdir"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintreffreq"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dosquint"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "paincrement"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "usesymmetricbeam"
+      }
+    ],
+    "setpbpoly": [
+      {
+        "default": "'VLA'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "othertelescope"
+      },
+      {
+        "default": "True",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dopb"
+      },
+      {
+        "default": "[-1.0]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "coeff"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "maxrad"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "reffreq"
+      },
+      {
+        "default": "'PB'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "isthispb"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintdir"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "squintreffreq"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "dosquint"
+      },
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "paincrement"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "usesymmetricbeam"
+      }
+    ],
+    "setuserdefault": [
+      {
+        "default": "-1",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "vplistnum"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "telescope"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "anttype"
+      }
+    ],
+    "summarizevps": [
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "verbose"
+      }
+    ]
+  },
+  "tool": "vpmanager"
+}

@@ -34,7 +34,7 @@ CALIBRATION_FIXTURE_GROUPS = {
     "predictcomp": None,
     "sdatmcor": None,
 }
-CALIBRATION_REFERENCE_DATA_SUITES = {"predictcomp", "sdatmcor"}
+REFERENCE_DATA_SUITES = {"predictcomp", "sdatmcor", "cvel2", "phaseshift", "msuvbinflag"}
 _fixture_errors = []
 
 
@@ -122,6 +122,26 @@ def _timed_task(task, output):
 def _native_task(task, casalog, name):
     @wraps(task)
     def run(*args, **kwargs):
+        transport = nullcontext()
+        if name == "gencal":
+            from upstream_gencal_services import jyperk_transport
+            transport = jyperk_transport(kwargs)
+        if name in ("asdmsummary", "listhistory"):
+            from casatasks.private.task_logging import end_log, except_log, start_log
+
+            _flush_fixture_writes()
+            state = start_log(name, [f"{k}={v!r}" for k, v in kwargs.items()])
+            result = None
+            try:
+                log = Path(casalog.logfile()).open("a", encoding="utf-8")
+                with log, redirect_stderr(log), transport:
+                    result = task(*args, **kwargs)
+            except Exception as exc:
+                except_log(name, exc)
+                raise
+            finally:
+                result = end_log(state, name, result)
+            return result
         try:
             _flush_fixture_writes()
             # Upstream log assertions read the file chosen by casalog.
@@ -130,10 +150,6 @@ def _native_task(task, casalog, name):
             # Upstream expected-failure assertions may catch this exception.
             _fixture_errors.append(str(error))
             raise
-        transport = nullcontext()
-        if name == "gencal":
-            from upstream_gencal_services import jyperk_transport
-            transport = jyperk_transport(kwargs)
         with log, redirect_stderr(log), transport:
             return task(*args, **kwargs)
     return run
@@ -178,6 +194,10 @@ def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures
             "specsmooth": (task, None),
             "getantposalma": (task, None),
             "getcalmodvla": (task, None),
+            "cvel2": ("cvel2", "cvel"),
+            "msuvbinflag": ("msuvbinflag", None),
+            "msuvbinner": ("msuvbinner", "msuvbinner"),
+            "vpmanager": ("vpmanager", None),
         }.get(name, (task, CALIBRATION_FIXTURE_GROUPS.get(name, task)))
     source = casatestdata / "unittest" / fixture_group if fixture_group else None
     if source is not None and fixture_group != "exportfits" and not source.is_dir():
@@ -204,7 +224,7 @@ def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures
         }
         if script_kind == "tool":
             env["CASARS_UPSTREAM_TEST_TOOL"] = tool
-        if name in CALIBRATION_REFERENCE_DATA_SUITES:
+        if name in REFERENCE_DATA_SUITES:
             env["CASARS_UPSTREAM_REFERENCE_DATA"] = str(casatestdata)
         if eager_asdm_fixtures:
             env["CASARS_UPSTREAM_EAGER_ASDM_FIXTURES"] = "1"
@@ -244,6 +264,10 @@ def copy_fixture(source, target):
 def main(family, description):
     root = Path(__file__).resolve().parents[2] / "resources/casa-compat"
     suites_dir = root / f"upstream-{family}-tests" / CASA_VERSION
+    if not suites_dir.is_dir():
+        alt = root / f"upstream-{family}-tests" / f"casa-{CASA_VERSION}"
+        if alt.is_dir():
+            suites_dir = alt
     suites = {path.stem.split("_", 2)[2]: path
               for path in sorted(suites_dir.glob("test_*.py"))}
     parser = argparse.ArgumentParser(description=description)
