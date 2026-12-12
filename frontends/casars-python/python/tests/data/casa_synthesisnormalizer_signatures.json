@@ -1,0 +1,53 @@
+{
+  "casa_version": "6.7.6-14",
+  "constructor": [
+    {
+      "default": null,
+      "kind": "VAR_POSITIONAL",
+      "name": "args"
+    },
+    {
+      "default": null,
+      "kind": "VAR_KEYWORD",
+      "name": "kwargs"
+    }
+  ],
+  "methods": {
+    "dividemodelbyweight": [],
+    "dividepsfbyweight": [],
+    "divideresidualbyweight": [
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "singledish"
+      }
+    ],
+    "divideweightbysumwt": [],
+    "done": [],
+    "gatherpsfweight": [],
+    "gatherresidual": [],
+    "gatherweightdensity": [],
+    "getimstore": [],
+    "makepsfbeamset": [],
+    "multiplymodelbyweight": [],
+    "normalizeprimarybeam": [],
+    "scattermodel": [],
+    "scatterweightdensity": [],
+    "setimstore": [
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "imstore"
+      }
+    ],
+    "setupnormalizer": [
+      {
+        "default": "{}",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "normpars"
+      }
+    ],
+    "unlockimages": []
+  },
+  "tool": "synthesisnormalizer"
+}

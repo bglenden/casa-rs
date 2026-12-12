@@ -1,0 +1,52 @@
+{
+  "casa_version": "6.7.6-14",
+  "constructor": [
+    {
+      "default": null,
+      "kind": "VAR_POSITIONAL",
+      "name": "args"
+    },
+    {
+      "default": null,
+      "kind": "VAR_KEYWORD",
+      "name": "kwargs"
+    }
+  ],
+  "methods": {
+    "checkrestoringbeam": [],
+    "done": [],
+    "estimatememory": [
+      {
+        "default": "[]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "imsize"
+      }
+    ],
+    "executeminorcycle": [
+      {
+        "default": "{}",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "iterbotrecord"
+      }
+    ],
+    "initminorcycle": [],
+    "interactivegui": [
+      {
+        "default": "{}",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "iterbotrecord"
+      }
+    ],
+    "pbcor": [],
+    "restore": [],
+    "setupdeconvolution": [
+      {
+        "default": "{}",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "decpars"
+      }
+    ],
+    "setupmask": []
+  },
+  "tool": "synthesisdeconvolver"
+}

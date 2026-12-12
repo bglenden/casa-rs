@@ -1,0 +1,75 @@
+{
+  "casa_version": "6.7.6-14",
+  "constructor": [
+    {
+      "default": null,
+      "kind": "VAR_POSITIONAL",
+      "name": "args"
+    },
+    {
+      "default": null,
+      "kind": "VAR_KEYWORD",
+      "name": "kwargs"
+    }
+  ],
+  "methods": {
+    "changestopflag": [
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "stopflag"
+      }
+    ],
+    "cleanComplete": [
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "lastcyclecheck"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "reachedMajorLimit"
+      }
+    ],
+    "done": [],
+    "endmajorcycle": [],
+    "getiterationdetails": [],
+    "getiterationsummary": [],
+    "getminorcyclecontrols": [],
+    "mergeexecrecord": [
+      {
+        "default": "{}",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "execrecord"
+      },
+      {
+        "default": "0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "immod"
+      }
+    ],
+    "mergeinitrecord": [
+      {
+        "default": "{}",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "initrecord"
+      },
+      {
+        "default": "0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "immod"
+      }
+    ],
+    "pauseforinteraction": [],
+    "resetminorcycleinfo": [],
+    "setupiteration": [
+      {
+        "default": "{}",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "iterpars"
+      }
+    ]
+  },
+  "tool": "iterbotsink"
+}
