@@ -913,6 +913,14 @@ where
             {
                 return reject_value(name, error);
             }
+            if has_null_element(value)
+                && let Some(error) = crate::runtime::casa_type_diagnostics::null_element_refusal(
+                    &request.surface,
+                    name,
+                )
+            {
+                return reject_value(name, error);
+            }
             let is_variant = bundle
                 .catalog
                 .concept(&binding.concept)
@@ -1150,13 +1158,21 @@ fn open_session(request: OpenSessionRequest) -> Result<ParameterSession, String>
     open_named_session(request).map_err(|(message, _)| message)
 }
 
-/// Diagnose explicit top-level nulls that cannot be represented by
+/// Location of a null that cannot be converted into a parameter value.
+pub enum NullParameter {
+    /// The named parameter itself is null.
+    Value(String),
+    /// A sequence supplied for the named parameter contains a null.
+    Element(String),
+}
+
+/// Diagnose explicit nulls that cannot be represented by
 /// [`ParameterValue`], along with other invalid task overrides. Returns
 /// `None` when the recorded CASA rules cannot describe the whole refusal.
 pub fn casa_null_parameter_refusal(
     bundle: &SurfaceContractBundle,
     values: &BTreeMap<String, ParameterValue>,
-    nulls: &[String],
+    nulls: &[NullParameter],
 ) -> Option<String> {
     use crate::runtime::casa_type_diagnostics::combine_type_refusals;
     use crate::runtime::overrides::normalize_overrides;
@@ -1165,11 +1181,26 @@ pub fn casa_null_parameter_refusal(
         return None;
     }
     let mut messages = Vec::with_capacity(nulls.len());
-    for name in nulls {
+    for null in nulls {
+        let surface = bundle.surface.id();
+        let (name, message) = match null {
+            NullParameter::Value(name) => (name, null_refusal(surface, name)?),
+            NullParameter::Element(name) => {
+                if crate::runtime::casa_type_diagnostics::direct_type(surface, name)
+                    == Some("cVariant")
+                {
+                    continue;
+                }
+                (
+                    name,
+                    crate::runtime::casa_type_diagnostics::null_element_refusal(surface, name)?,
+                )
+            }
+        };
         if values.contains_key(name) || !bundle.surface.bindings().iter().any(|b| &b.name == name) {
             return None;
         }
-        messages.push((name.clone(), null_refusal(bundle.surface.id(), name)?));
+        messages.push((name.clone(), message));
     }
     match normalize_overrides(bundle, values) {
         Ok(_) => (),
@@ -1188,6 +1219,12 @@ pub fn casa_null_parameter_refusal(
             .iter()
             .map(|(name, message)| (name.as_str(), message.as_str())),
     )
+}
+
+fn has_null_element(value: &serde_json::Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|items| items.iter().any(serde_json::Value::is_null))
 }
 
 // CasaValidator reports a null once for the parameter and once per
@@ -1225,6 +1262,18 @@ fn combined_json_type_refusals<'a>(
         let concept = bundle.catalog.concept(&binding.concept)?;
         if raw.is_null() {
             messages.push((name.as_str(), null_refusal(&request.surface, name)?));
+            continue;
+        }
+        if has_null_element(raw) {
+            if direct_type(&request.surface, name) != Some("cVariant") {
+                messages.push((
+                    name.as_str(),
+                    crate::runtime::casa_type_diagnostics::null_element_refusal(
+                        &request.surface,
+                        name,
+                    )?,
+                ));
+            }
             continue;
         }
         let value = if has_variant_domain(&concept.value_domain) {

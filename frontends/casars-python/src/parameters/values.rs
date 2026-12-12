@@ -151,18 +151,17 @@ pub(crate) fn parameter_values(
     convert_mapping(values, None)
 }
 
-/// Preserve explicit top-level nulls for CASA diagnostics. Nested nulls
-/// still use the ordinary parameter conversion rules.
+/// Preserve null parameters and null vector elements for CASA diagnostics.
 pub(super) fn parameter_overrides(
     values: &Bound<'_, PyDict>,
-    nulls: &mut Vec<String>,
+    nulls: &mut Vec<casa_tasks::NullParameter>,
 ) -> PyResult<BTreeMap<String, ParameterValue>> {
     convert_mapping(values, Some(nulls))
 }
 
 fn convert_mapping(
     values: &Bound<'_, PyDict>,
-    mut nulls: Option<&mut Vec<String>>,
+    mut nulls: Option<&mut Vec<casa_tasks::NullParameter>>,
 ) -> PyResult<BTreeMap<String, ParameterValue>> {
     let mut converted = BTreeMap::new();
     for (key, value) in values.iter() {
@@ -170,9 +169,28 @@ fn convert_mapping(
         if value.is_none()
             && let Some(names) = nulls.as_mut()
         {
-            names.push(name);
-        } else {
-            converted.insert(name, parameter_value(&value)?);
+            names.push(casa_tasks::NullParameter::Value(name));
+            continue;
+        }
+        match parameter_value(&value) {
+            Ok(item) => {
+                converted.insert(name, item);
+            }
+            Err(error) => {
+                // Inspect only failed conversions and only concrete sequences.
+                if let Some(names) = nulls.as_mut()
+                    && (value
+                        .cast::<PyList>()
+                        .is_ok_and(|v| v.iter().any(|x| x.is_none()))
+                        || value
+                            .cast::<PyTuple>()
+                            .is_ok_and(|v| v.iter().any(|x| x.is_none())))
+                {
+                    names.push(casa_tasks::NullParameter::Element(name));
+                } else {
+                    return Err(error);
+                }
+            }
         }
     }
     Ok(converted)

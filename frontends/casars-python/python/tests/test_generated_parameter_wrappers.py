@@ -421,7 +421,7 @@ def test_null_path_combines_with_other_type_errors(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("size", [1.0, 1.5, [1.5], [1, 1.5]])
+@pytest.mark.parametrize("size", [1.0, 1.5, [1.5], [1, 1.5], [None], (1, None)])
 def test_null_path_preserves_integer_union_refusals(size):
     with pytest.raises(AssertionError) as error:
         tasks.tclean(vis=None, imsize=size, phasecenter=1.5)

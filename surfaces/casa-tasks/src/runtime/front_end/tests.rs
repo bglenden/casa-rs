@@ -1190,22 +1190,23 @@ fn command_line_reports_missing_tclean_visibility_before_other_parameter_errors(
 
 #[test]
 fn null_parameters_combine_with_normalized_task_overrides() {
+    let null = |s: &str| NullParameter::Value(s.into());
     let bundle = builtin_surface_bundle("tclean").unwrap();
     let values = BTreeMap::from([("mask".to_string(), ParameterValue::Integer(17))]);
     assert_eq!(
-        casa_null_parameter_refusal(&bundle, &values, &["vis".into()]).as_deref(),
+        casa_null_parameter_refusal(&bundle, &values, &[null("vis")]).as_deref(),
         Some(
             "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}"
         )
     );
-    for nulls in [vec![], vec!["unknown".into()], vec!["mask".into()]] {
+    for nulls in [vec![], vec![null("unknown")], vec![null("mask")]] {
         assert_eq!(casa_null_parameter_refusal(&bundle, &values, &nulls), None);
     }
     assert_eq!(
         casa_null_parameter_refusal(
             &bundle,
             &BTreeMap::new(),
-            &["threshold".into(), "nterms".into()]
+            &[null("threshold"), null("nterms")]
         )
         .as_deref(),
         Some("{'nterms': ['null value not allowed'], 'threshold': ['null value not allowed']}")
@@ -1222,6 +1223,10 @@ fn json_run_combines_casa_choices_bounds_and_types_with_variants() {
     let workspace = tempfile::tempdir().unwrap();
     let path = workspace.path().join("request.json");
     for (mut values, expected) in [
+        (
+            json!({"mask":[null],"nterms":[null]}),
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'nterms': ['must be of cInt type']}",
+        ),
         (
             json!({"vis":null,"mask":17}),
             "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}",

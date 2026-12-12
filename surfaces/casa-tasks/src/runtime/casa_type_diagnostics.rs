@@ -26,12 +26,25 @@ pub(crate) fn type_refusal(surface: &str, name: &str, value: &ParameterValue) ->
     {
         return None;
     }
+    Some(union_refusal(name, alternatives))
+}
+
+// CASA accepts null elements in variants, but none of the recorded
+// scalar or vector types accept a sequence containing a null.
+pub(super) fn null_element_refusal(surface: &str, name: &str) -> Option<String> {
+    if let Some(kind) = direct_type(surface, name) {
+        return (kind != "cVariant").then(|| format!("{{'{name}': ['must be of {kind} type']}}"));
+    }
+    Some(union_refusal(name, union_types(surface, name)?))
+}
+
+fn union_refusal(name: &str, alternatives: &[String]) -> String {
     let messages = alternatives
         .iter()
         .map(|kind| format!("'must be of {kind} type'"))
         .collect::<Vec<_>>()
         .join(", ");
-    Some(format!("{{'{name}': [{messages}]}}"))
+    format!("{{'{name}': [{messages}]}}")
 }
 
 /// Generic variant and quantity domains can accept floats as indices
