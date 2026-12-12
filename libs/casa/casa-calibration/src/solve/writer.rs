@@ -125,7 +125,7 @@ pub(super) fn write_tf_caltable(
     )
 }
 
-enum GainTableSpectrum<'a> {
+pub(super) enum GainTableSpectrum<'a> {
     Collapsed,
     Channelized(GainChannelGrid<'a>),
     LegacyMueller(Option<GainChannelGrid<'a>>),
@@ -175,7 +175,7 @@ pub(super) fn write_baseline_caltable(
     write_gain_table(ms, name, request, solved, publication, subtype, spectrum)
 }
 
-fn write_gain_table(
+pub(super) fn write_gain_table(
     ms: &MeasurementSet,
     measurement_set_name: String,
     request: &GainSolveRequest,
