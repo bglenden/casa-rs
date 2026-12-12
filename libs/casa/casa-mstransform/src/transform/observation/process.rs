@@ -126,6 +126,7 @@ impl Drop for StageGuard {
 pub(super) fn execute(
     request: &MsTransformRequest,
     options: &MsTransformTaskOptions,
+    mut smoothing: Option<&mut dyn super::super::SpectrumConvolution>,
 ) -> Result<MsTransformReport, MsTransformError> {
     let started = Instant::now();
     let memory_bytes = default_memory_bytes().map_err(map_obs_err)?;
@@ -229,6 +230,26 @@ pub(super) fn execute(
         ));
     }
 
+    if let Some(kernel) = smoothing.as_deref_mut() {
+        let mut counts = Vec::new();
+        for plan in &plans {
+            let part = source.catalogue.partition(plan.input_pid);
+            if plan
+                .kept_baselines
+                .iter()
+                .any(|&b| !part.baselines[b].is_auto())
+            {
+                return Err(c6_refusal(
+                    "infile",
+                    "MSv4 smoothing requires total-power autocorrelations (#2600)",
+                ));
+            }
+            counts.push(plan.output_channels());
+        }
+        kernel
+            .prepare(&counts)
+            .map_err(MsTransformError::Spectrum)?;
+    }
     let out_catalogue = Arc::new(out_catalogue);
     let staged_msv4 = unused_sibling_stage(&request.output_ms)?;
     let mut guard = StageGuard(Some(staged_msv4.clone()));
@@ -250,6 +271,7 @@ pub(super) fn execute(
             request.keep_flags,
             options.uses_hanning(plan.spw_id),
             collapse_scalar_weights,
+            &mut smoothing,
             &creator,
             &creation_date,
             (batch_bytes, memory_bytes),
