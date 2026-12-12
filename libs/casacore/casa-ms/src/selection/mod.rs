@@ -575,7 +575,7 @@ impl MsSelection {
 
     /// Add a CASA spectral-window and optional channel selector.
     pub fn spw_selector(mut self, selector: &str) -> MsResult<Self> {
-        parse_spw_selector(selector)?;
+        syntax::parse_spw_ranges(selector)?;
         append_csv(&mut self.spw, selector);
         Ok(self)
     }
@@ -587,8 +587,10 @@ impl MsSelection {
     /// and returns `None`. A missing or unparseable selection also returns
     /// `None`.
     pub fn channel_selection_for_spw(&self, spw_id: i32) -> Option<ChannelSelection> {
-        let clauses = parse_spw_selector(self.spw.as_deref()?).ok()?;
-        let mut matching = clauses.into_iter().filter(|clause| clause.spw_id == spw_id);
+        let clauses = syntax::parse_spw_ranges(self.spw.as_deref()?).ok()?;
+        let mut matching = clauses
+            .into_iter()
+            .filter(|clause| clause.windows.contains(&spw_id));
         let mut selection = matching.next()?.channels?;
         for clause in matching {
             selection.segments.extend(clause.channels?.segments);

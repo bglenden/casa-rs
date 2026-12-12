@@ -154,18 +154,36 @@ pub(crate) fn parse_numeric_id_ranges(value: &str, label: &str) -> MsResult<Vec<
         .split(',')
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .map(|part| {
-            if let Some((start, end)) = parse_numeric_range_endpoints(part) {
-                return Ok((start.min(end), start.max(end)));
-            }
-            part.parse::<i32>().map(|id| (id, id)).map_err(|_| {
-                MsError::VersionError(format!(
-                    "{label} selector {part:?} is not a supported numeric id or range"
-                ))
-            })
-        })
+        .map(|part| numeric_id_interval(part, label))
         .collect::<MsResult<Vec<_>>>()?;
     Ok(canonical_numeric_ranges(ranges))
+}
+
+fn numeric_id_interval(part: &str, label: &str) -> MsResult<(i32, i32)> {
+    if let Some(range) = parse_numeric_range(part) {
+        return Ok(range);
+    }
+    part.parse::<i32>().map(|id| (id, id)).map_err(|_| {
+        MsError::VersionError(format!(
+            "{label} selector {part:?} is not a supported numeric id or range"
+        ))
+    })
+}
+
+/// Intersect inclusive legacy IDs with the catalogue before expansion.
+#[cfg(any(unix, test))]
+pub(crate) fn catalogue_ids(
+    value: &str,
+    label: &str,
+    count: usize,
+) -> MsResult<impl Iterator<Item = u32> + use<>> {
+    let limit = count.min(i32::MAX as usize + 1) as u32;
+    Ok(parse_numeric_id_ranges(value, label)?
+        .into_iter()
+        .flat_map(move |(lo, hi)| {
+            let stop = (i64::from(hi) + 1).max(0) as u32;
+            lo.max(0) as u32..limit.min(stop)
+        }))
 }
 
 /// Whole-window flag summary selectors accept one ID or ascending interval
@@ -287,7 +305,39 @@ pub(super) fn canonical_numeric_ranges(mut values: Vec<(i32, i32)>) -> Vec<(i32,
 /// - `0:4~9;12~14`
 /// - `0:0~10^2`
 pub fn parse_spw_selector(value: &str) -> MsResult<Vec<SpwSelector>> {
-    let mut selectors = Vec::<SpwSelector>::new();
+    let mut selectors = Vec::new();
+    for clause in parse_spw_ranges(value)? {
+        selectors.extend(clause.windows.map(|spw_id| SpwSelector {
+            spw_id,
+            channels: clause.channels.clone(),
+        }));
+    }
+    Ok(selectors)
+}
+
+/// Keep each window interval compact until the consumer knows its catalogue.
+pub(crate) struct SpwRange {
+    pub(crate) windows: std::ops::RangeInclusive<i32>,
+    pub(crate) channels: Option<ChannelSelection>,
+}
+
+#[cfg(any(unix, test))]
+impl SpwRange {
+    pub(crate) fn first_invalid_window(&self, count: usize) -> Option<i32> {
+        let first = *self.windows.start();
+        let last = *self.windows.end();
+        if first < 0 || first as usize >= count {
+            Some(first)
+        } else if last as usize >= count {
+            Some(count as i32)
+        } else {
+            None
+        }
+    }
+}
+
+pub(crate) fn parse_spw_ranges(value: &str) -> MsResult<Vec<SpwRange>> {
+    let mut selectors = Vec::new();
     for raw_part in value.split(',') {
         let part = raw_part.trim();
         if part.is_empty() {
@@ -297,20 +347,20 @@ pub fn parse_spw_selector(value: &str) -> MsResult<Vec<SpwSelector>> {
             Some((spw, channels)) => (spw.trim(), Some(channels.trim())),
             None => (part, None),
         };
-        let spw_ids = parse_numeric_id_selector(spw_text, "spw")?;
-        if spw_ids.is_empty() {
+        if spw_text.is_empty() {
             return Err(MsError::VersionError(format!(
                 "spw selector {part:?} does not start with a numeric spectral-window id"
             )));
         }
+        let (start, end) = numeric_id_interval(spw_text, "spw")?;
         let channels = match channel_text {
             Some(text) if !text.is_empty() => Some(parse_channel_selection(text)?),
             _ => None,
         };
-        selectors.extend(spw_ids.into_iter().map(|spw_id| SpwSelector {
-            spw_id,
-            channels: channels.clone(),
-        }));
+        selectors.push(SpwRange {
+            windows: start..=end,
+            channels,
+        });
     }
     if selectors.is_empty() {
         return Err(MsError::VersionError("spw selector was empty".to_string()));
@@ -584,6 +634,30 @@ mod tests {
         assert_eq!(
             parsed[1].channels.as_ref().unwrap().indices(20).unwrap(),
             vec![0, 2, 4, 6, 8, 10]
+        );
+    }
+
+    #[test]
+    fn channel_validation_keeps_huge_window_ranges_compact() {
+        let clauses = parse_spw_ranges("2~2147483647:1~3,1~0:5,-2~4").unwrap();
+        assert_eq!(clauses.len(), 3);
+        assert_eq!(clauses[0].first_invalid_window(4), Some(4));
+        assert_eq!(clauses[0].first_invalid_window(1), Some(2));
+        assert_eq!(clauses[1].first_invalid_window(2), None);
+        assert_eq!(clauses[2].first_invalid_window(4), Some(-2));
+        assert!(clauses[0].windows.contains(&i32::MAX));
+        assert!(parse_spw_ranges("0~2147483647:bad").is_err());
+        assert_eq!(
+            catalogue_ids("-8~-1,2147483647~2,3", "observation", 5)
+                .unwrap()
+                .collect::<Vec<_>>(),
+            [2, 3, 4]
+        );
+        assert_eq!(
+            catalogue_ids("0~2147483647", "observation", 0)
+                .unwrap()
+                .next(),
+            None
         );
     }
 
