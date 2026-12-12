@@ -394,7 +394,7 @@ pub fn initialize_hanning_scratch_holding(
         add_scratch_schema(ms, CORRECTED, observed)?;
         lock.record_write();
         ms.main_table_mut()
-            .prepare_write()
+            .prepare_patch()?
             .using_write_lock(Some(lock))
             .add_tiled_column_clone(observed, CORRECTED.name(), "TiledCORRECTED_DATA")?;
         if !has_model {
@@ -403,7 +403,7 @@ pub fn initialize_hanning_scratch_holding(
             add_scratch_schema(ms, MODEL, observed)?;
             lock.record_write();
             ms.main_table_mut()
-                .prepare_write()
+                .prepare_patch()?
                 .using_write_lock(Some(lock))
                 .add_streamed_tiled_shape_column(MODEL.name(), model)?;
         }

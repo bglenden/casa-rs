@@ -714,27 +714,29 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
                     // fails, the lock still publishes the columns installed
                     // before it, and any part of this one, as persisted.
                     active_lock.record_write();
-                    if let Some(source) = &column.create_source_column {
-                        measurement_set
-                            .main_table_mut()
-                            .prepare_write()
-                            .using_write_lock(Some(active_lock))
-                            .add_tiled_column_clone(
-                                source,
-                                &column.name,
-                                &format!("Tiled{}", column.name),
-                            )
-                    } else {
-                        measurement_set
-                            .main_table_mut()
-                            .prepare_write()
-                            .using_write_lock(Some(active_lock))
-                            .add_tiled_shape_column(&column.name, &[], column.tile_shape.as_deref())
-                    }
-                    .map_err(|error| MeasurementSetWriteError::Install {
-                        column: column.name.clone(),
-                        reason: error.to_string(),
-                    })?;
+                    measurement_set
+                        .main_table_mut()
+                        .prepare_patch()
+                        .and_then(|patch| {
+                            let mut patch = patch.using_write_lock(Some(active_lock));
+                            if let Some(source) = &column.create_source_column {
+                                patch.add_tiled_column_clone(
+                                    source,
+                                    &column.name,
+                                    &format!("Tiled{}", column.name),
+                                )
+                            } else {
+                                patch.add_tiled_shape_column(
+                                    &column.name,
+                                    &[],
+                                    column.tile_shape.as_deref(),
+                                )
+                            }
+                        })
+                        .map_err(|error| MeasurementSetWriteError::Install {
+                            column: column.name.clone(),
+                            reason: error.to_string(),
+                        })?;
                 }
             }
         }
@@ -1042,9 +1044,17 @@ fn write_direct_tiled_mutation_columns(
             MeasurementSetMutationColumnValues::Complex32Grid { cell_shape, values } => {
                 let applied = measurement_set
                     .main_table_mut()
-                    .prepare_write()
-                    .using_write_lock(Some(guard))
-                    .patch_tiled_complex32_rows(&column.name, row_indices, cell_shape, &values)
+                    .prepare_patch()
+                    .and_then(|patch| {
+                        patch
+                            .using_write_lock(Some(guard))
+                            .patch_tiled_complex32_rows(
+                                &column.name,
+                                row_indices,
+                                cell_shape,
+                                &values,
+                            )
+                    })
                     .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
                 if !applied {
                     let samples = cell_shape[0] * cell_shape[1];
@@ -1071,9 +1081,17 @@ fn write_direct_tiled_mutation_columns(
             } => {
                 let applied = measurement_set
                     .main_table_mut()
-                    .prepare_write()
-                    .using_write_lock(Some(guard))
-                    .patch_tiled_complex32_constant(&column.name, row_indices, cell_shape, value)
+                    .prepare_patch()
+                    .and_then(|patch| {
+                        patch
+                            .using_write_lock(Some(guard))
+                            .patch_tiled_complex32_constant(
+                                &column.name,
+                                row_indices,
+                                cell_shape,
+                                value,
+                            )
+                    })
                     .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
                 if !applied {
                     let samples = cell_shape[0] * cell_shape[1];
@@ -1153,7 +1171,8 @@ fn write_fallback_mutation_columns(
     drop(writer);
     let mut writer = measurement_set
         .main_table_mut()
-        .prepare_write()
+        .prepare_patch()
+        .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?
         .using_write_lock(Some(guard));
     let saved = if allow_standard_rewrite {
         writer.save_selected_rows(&column_refs, row_indices)

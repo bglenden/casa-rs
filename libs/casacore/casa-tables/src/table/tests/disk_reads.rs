@@ -661,7 +661,8 @@ fn incremental_selected_array_cell_writes_retain_at_most_one_cell_and_no_rows() 
             1
         );
         reopened
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["MODEL_DATA"], &[row])
             .expect("persist one row");
         reopened.discard_persisted_cell_updates(&["MODEL_DATA"], &[row]);
@@ -722,9 +723,9 @@ fn adding_a_streamed_tiled_shape_rejects_incompatible_type_and_rank() {
             StreamedTiledShapeValueType::Float64 => writer.push_f64_row(&shape, &[1.0; 4]).unwrap(),
             _ => writer.push_f32_row(&shape, &[1.0; 4]).unwrap(),
         }
-        let result = table
-            .prepare_write()
-            .add_streamed_tiled_shape_column("SPECTRUM", writer.finish().unwrap());
+        let result = table.prepare_patch().and_then(|mut patch| {
+            patch.add_streamed_tiled_shape_column("SPECTRUM", writer.finish().unwrap())
+        });
         assert!(
             matches!(result, Err(TableError::Storage(message)) if message.contains("type or rank"))
         );
@@ -786,7 +787,8 @@ fn a_selected_row_save_across_tiled_shape_cubes_patches_each_row_in_its_cube() {
     }
     assert!(!reopened.inner.has_loaded_rows());
     reopened
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["MODEL_DATA"], &[0, 1, 2, 3])
         .expect("persist rows of both cubes");
 

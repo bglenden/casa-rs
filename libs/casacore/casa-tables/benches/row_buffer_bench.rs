@@ -314,7 +314,8 @@ fn bench_sparse_partial_writes(c: &mut Criterion) {
                     .expect("set row 4097 scan");
                 drop(writer);
                 table
-                    .prepare_write()
+                    .prepare_patch()
+                    .expect("row-stable patch")
                     .save_selected_rows(&["id", "scan"], &[2, 4097])
                     .expect("sparse incremental partial save");
                 black_box(table.row_count())
@@ -347,7 +348,8 @@ fn bench_sparse_partial_writes(c: &mut Criterion) {
                     .expect("set sparse tiled cell");
                 drop(writer);
                 table
-                    .prepare_write()
+                    .prepare_patch()
+                    .expect("row-stable patch")
                     .save_selected_rows(&["data"], &[1024])
                     .expect("sparse tiled partial save");
                 black_box(table.row_count())

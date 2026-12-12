@@ -304,7 +304,8 @@ fn rc_published_writes_relock_in_cpp() {
         .expect("add the column");
     lock.record_write();
     plain
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .using_write_lock(Some(&lock))
         .add_tiled_shape_column("extra", &[], None)
         .expect("install the column");
@@ -447,7 +448,8 @@ fn cpp_shrink_sets_the_extent_for_rust_reads_and_in_place_writes() {
             .expect("update the surviving row");
 
         lock.record_write();
-        rust.prepare_write()
+        rust.prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["id"], &[0])
             .expect("persist the surviving row in place");
         lock.release().expect("publish the write");
@@ -1330,7 +1332,8 @@ fn held_cpp_reader_sees_selected_rows_saved_before_a_resync() {
     let (before, after, cpp_id) = write_under_a_held_cpp_reader(&table, |writer, _| {
         set_id(writer, 2);
         writer
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["id"], &[0])
             .expect("save the selected row");
         writer.resync().expect("resync");
@@ -1379,8 +1382,8 @@ fn held_cpp_reader_sees_the_persisted_part_of_a_failed_write_after_a_resync() {
         std::fs::create_dir(&storage).expect("block it with a directory");
         std::fs::write(storage.join("blocker"), b"").expect("keep the directory non-empty");
         let saved = writer
-            .prepare_write()
-            .save_selected_rows(&["id", "name"], &[0]);
+            .prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&["id", "name"], &[0]));
         std::fs::remove_dir_all(&storage).expect("remove the blocker");
         std::fs::rename(&hidden, &storage).expect("restore name's storage");
         assert!(saved.is_err(), "the blocked save succeeded");

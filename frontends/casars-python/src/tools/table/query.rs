@@ -188,7 +188,10 @@ fn persist_mutating_table(
         rows.sort_unstable();
         rows.dedup();
         let col_refs: Vec<&str> = columns.iter().map(String::as_str).collect();
-        match table.prepare_write().save_selected_rows(&col_refs, &rows) {
+        match table
+            .prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&col_refs, &rows))
+        {
             Ok(()) => return Ok(()),
             Err(casa_tables::TableError::Storage(msg))
                 if msg.starts_with("partial in-place save does not support") => {}

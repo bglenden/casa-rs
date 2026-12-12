@@ -71,8 +71,8 @@ fn streamed_column_publication_cleans_new_manager_files_on_failure() {
     let staged = stream();
     FAIL_AFTER_UPDATES.set(Some(2));
     let result = opened
-        .prepare_write()
-        .add_streamed_tiled_shape_column("model", staged);
+        .prepare_patch()
+        .and_then(|mut patch| patch.add_streamed_tiled_shape_column("model", staged));
     FAIL_AFTER_UPDATES.set(None);
     assert!(result.unwrap_err().to_string().contains("injected failure"));
     assert_eq!(std::fs::read(path.join("table.dat")).unwrap(), before);
@@ -81,7 +81,8 @@ fn streamed_column_publication_cleans_new_manager_files_on_failure() {
 
     let staged = stream();
     opened
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .add_streamed_tiled_shape_column("model", staged)
         .unwrap();
     let table = Table::open(options).unwrap();

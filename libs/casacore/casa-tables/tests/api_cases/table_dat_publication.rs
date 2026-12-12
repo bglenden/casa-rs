@@ -96,7 +96,9 @@ fn bound_save_refuses_a_linked_descriptor_before_replacing_rows() {
 #[test]
 fn selected_row_save_refuses_a_linked_descriptor_before_replacing_rows() {
     linked_descriptor_is_refused_before_row_writes(|table, _| {
-        table.prepare_write().save_selected_rows(&["id"], &[0])
+        table
+            .prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&["id"], &[0]))
     });
 }
 
@@ -274,7 +276,8 @@ mod linux {
         );
         set_id(&mut table, 2);
         table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["id"], &[0])
             .unwrap();
         assert_eq!(read_id(&path), value(2));

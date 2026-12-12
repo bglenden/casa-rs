@@ -231,7 +231,8 @@ fn cpp_relocks_a_stale_table_after_casa_rs_writes_it() {
     let mut lock = TableWriteLock::acquire(&table, 1).expect("write lock");
     lock.record_write();
     handle
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .using_write_lock(Some(&lock))
         .save_selected_rows(&["DATA"], &[2])
         .expect("write row 2 in place");
@@ -253,9 +254,10 @@ fn cpp_relocks_a_stale_table_after_casa_rs_writes_it() {
     lock.record_write();
     assert!(
         handle
-            .prepare_write()
-            .using_write_lock(Some(&lock))
-            .save_selected_rows(&["DATA"], &[2])
+            .prepare_patch()
+            .and_then(|patch| patch
+                .using_write_lock(Some(&lock))
+                .save_selected_rows(&["DATA"], &[2]))
             .is_err()
     );
     lock.release().expect("publish");

@@ -160,7 +160,8 @@ fn rc_casacore_reads_mixed_size_columns_casa_rs_patched() {
         row.flush().expect("flush rows");
         drop(row);
         table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["data", "flag"], &PATCHED_ROWS)
             .expect("casa-rs patches the rows in place");
         drop(table);

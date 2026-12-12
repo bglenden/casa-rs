@@ -232,7 +232,8 @@ fn set_main_cells(ms_path: &Path, column: &str, rows: &[usize], value: impl Fn(u
             .expect("write MAIN cell");
     }
     table
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&[column], rows)
         .expect("save MAIN cells");
 }
