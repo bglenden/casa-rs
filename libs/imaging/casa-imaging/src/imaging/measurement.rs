@@ -17,8 +17,7 @@ use casa_imaging_operator::{
 };
 use casa_imaging_runtime::pass::{BackendChoice, RowSamples};
 use casa_imaging_runtime::{
-    Demand, FRAME_MARGIN, HostResources, Reservation, ResourcePolicy, admit, admit_with_extra,
-    row_layout,
+    Demand, FRAME_MARGIN, HostResources, Reservation, ResourcePolicy, admit_owned, row_layout,
 };
 
 use super::ImagingError;
@@ -123,7 +122,7 @@ impl DomainOperator {
             }
             let memory = charge.bytes(holders, bound.bytes());
             self.kernels = Kernels::Admitted {
-                _charge: admit_with_extra(
+                _charge: admit_owned(
                     admission.host,
                     admission.policy,
                     &Demand {
@@ -131,6 +130,10 @@ impl DomainOperator {
                         memory,
                     },
                     memory.saturating_sub(minimum),
+                    casa_imaging_runtime::OwnerBytes {
+                        cf_cells: memory,
+                        ..Default::default()
+                    },
                 )?,
             };
         }
@@ -456,7 +459,16 @@ pub(crate) struct KernelAdmission<'a> {
 
 impl KernelAdmission<'_> {
     fn admit(self, phase: &'static str, memory: u64) -> Result<Reservation, ImagingError> {
-        Ok(admit(self.host, self.policy, &Demand { phase, memory })?)
+        Ok(admit_owned(
+            self.host,
+            self.policy,
+            &Demand { phase, memory },
+            0,
+            casa_imaging_runtime::OwnerBytes {
+                cf_cells: memory,
+                ..Default::default()
+            },
+        )?)
     }
 }
 

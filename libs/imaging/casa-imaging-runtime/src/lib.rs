@@ -34,8 +34,8 @@ pub use minor::{
     run_bytes, run_bytes_for, run_minor_cycle,
 };
 pub use resources::{
-    Admission, Admitted, CoreAllocation, Demand, HostError, HostResources, Reservation,
-    ReservationWindow, ResourcePolicy, STREAM_PRODUCERS, admit, admit_with_extra,
+    Admission, Admitted, CoreAllocation, Demand, HostError, HostResources, OwnerBytes, Reservation,
+    ReservationWindow, ResourcePolicy, STREAM_PRODUCERS, admit, admit_owned, admit_with_extra,
     charge_process_caches, free_memory, process_cache_bytes, reserved_memory,
 };
 pub use source_access::{BOOTSTRAP_SOURCE_BYTES, FRAME_MARGIN, row_layout};

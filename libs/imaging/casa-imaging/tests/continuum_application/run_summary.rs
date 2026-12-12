@@ -149,6 +149,33 @@ fn a_completed_run_records_every_phase_with_its_memory() {
             "{phase}"
         );
         assert!(field("peak_reserved_bytes") <= capacity, "{phase}");
+        let live = phase["live_bytes_by_owner"].as_object().unwrap();
+        assert_eq!(
+            live.values().map(|v| v.as_u64().unwrap()).sum::<u64>(),
+            field("reserved_bytes")
+        );
+        for (owner, bytes) in live {
+            assert!(
+                phase["peak_bytes_by_owner"][owner].as_u64().unwrap() >= bytes.as_u64().unwrap(),
+                "{phase}"
+            );
+        }
+    }
+    for owner in [
+        "grids",
+        "taylor_planes",
+        "products",
+        "cf_cells",
+        "visibilities",
+    ] {
+        assert!(
+            summary["phases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|phase| phase["peak_bytes_by_owner"][owner].as_u64().unwrap() > 0),
+            "missing {owner}: {summary}"
+        );
     }
     let setup = &summary["phases"][1];
     assert!(

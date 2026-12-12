@@ -47,8 +47,8 @@ use casa_imaging_runtime::pass::{
     row_work_pass_bytes, run_density_pass, run_per_field_cube_weight_pass,
 };
 use casa_imaging_runtime::{
-    CoreAllocation, CubeState, Demand, HostResources, MinorCycleSetup, MinorLayout, Reservation,
-    ResourcePolicy, admit, free_memory,
+    CoreAllocation, CubeState, HostResources, MinorCycleSetup, MinorLayout, Reservation,
+    ResourcePolicy, free_memory,
 };
 
 use super::ImagingError;
@@ -284,14 +284,13 @@ impl SetupDemand<'_> {
         *chosen = Some(choice.clone());
         // The products run after the passes: a run whose products do not
         // fit even on one lane is refused now, not after its passes.
-        drop(admit(
-            host,
-            policy,
-            &Demand {
-                phase: "products",
-                memory: self.products_bytes(choice.cores)?,
-            },
-        )?);
+        drop(
+            casa_imaging_runtime::OwnerBytes {
+                products: self.products_bytes(choice.cores)?,
+                ..Default::default()
+            }
+            .admit(host, policy, "products")?,
+        );
         if let Some(reason) = &choice.reason {
             tracing::warn!(
                 "imaging on {} workers, not the resource policy's {}: {reason}",
@@ -704,14 +703,11 @@ pub(super) fn weighting(
         (team.workers(), source.partition_count()),
         (spill_directory, plan_free),
     )? {
-        let mut weights = admit(
-            host,
-            policy,
-            &Demand {
-                phase: "imaging weights",
-                memory: plan.pass_bytes,
-            },
-        )?;
+        let mut weights = casa_imaging_runtime::OwnerBytes {
+            visibilities: plan.pass_bytes,
+            ..Default::default()
+        }
+        .admit(host, policy, "imaging weights")?;
         let rule = match scheme {
             WeightingScheme::Uniform => CubeDensityRule::Uniform { taper },
             WeightingScheme::Briggs { robust }
@@ -746,14 +742,11 @@ pub(super) fn weighting(
         return Ok((WeightingGeneration::StoredCube, Some(store), weights));
     }
     let (pass, grid) = weights_bytes(problem, main, source.maximum_block(), team.workers())?;
-    let mut weights = admit(
-        host,
-        policy,
-        &Demand {
-            phase: "imaging weights",
-            memory: pass,
-        },
-    )?;
+    let mut weights = casa_imaging_runtime::OwnerBytes {
+        visibilities: pass,
+        ..Default::default()
+    }
+    .admit(host, policy, "imaging weights")?;
     let grid_values =
         run_density_pass(&main.operator, &main.resampler, shape, source, team, cancel)?;
     weights.retain(grid);
@@ -831,14 +824,11 @@ pub(super) fn cube_state(
         (workers, weight_image),
         free_memory(host, policy).saturating_add(raised),
     )?;
-    let reservation = admit(
-        host,
-        policy,
-        &Demand {
-            phase: "paged cube state",
-            memory: cache as u64,
-        },
-    )?;
+    let reservation = casa_imaging_runtime::OwnerBytes {
+        taylor_planes: cache as u64,
+        ..Default::default()
+    }
+    .admit(host, policy, "paged cube state")?;
     let target = problem.model_lifecycle().target();
     let domains = target
         .domains()

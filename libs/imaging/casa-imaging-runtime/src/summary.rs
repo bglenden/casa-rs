@@ -156,6 +156,10 @@ pub struct Phase {
     /// The process's reservations still held when the phase ended, in
     /// bytes.
     pub reserved_bytes: u64,
+    /// Live reservations by owner. The entries sum to [`Self::reserved_bytes`].
+    pub live_bytes_by_owner: crate::OwnerBytes,
+    /// Each owner's independent high-water mark during the phase.
+    pub peak_bytes_by_owner: crate::OwnerBytes,
 }
 
 /// Where a run writes its summary, and the request it echoes there.
@@ -242,7 +246,13 @@ pub fn run_phase<T, E: From<Cancelled>>(
     }
     let started = Instant::now();
     let result = step();
-    let (peak_reserved_bytes, peak_extra_bytes, reserved_bytes) = summary.reservations.snapshot();
+    let (
+        peak_reserved_bytes,
+        peak_extra_bytes,
+        reserved_bytes,
+        live_bytes_by_owner,
+        peak_bytes_by_owner,
+    ) = summary.reservations.snapshot();
     let phase = Phase {
         name: name.into(),
         completed: result.is_ok(),
@@ -251,6 +261,8 @@ pub fn run_phase<T, E: From<Cancelled>>(
         peak_reserved_bytes,
         peak_extra_bytes,
         reserved_bytes,
+        live_bytes_by_owner,
+        peak_bytes_by_owner,
     };
     if diagnostics.stage_timing {
         tracing::info!(
@@ -388,6 +400,78 @@ mod tests {
         .expect("runs");
         // Other tests of this process may hold reservations too.
         assert!(first.phases[0].peak_reserved_bytes >= 5 << 20);
+        for phase in &first.phases {
+            assert_eq!(phase.live_bytes_by_owner.total(), phase.reserved_bytes);
+        }
+    }
+
+    #[test]
+    fn live_owners_balance_and_peaks_survive_release_and_transfer() {
+        use crate::{Demand, OwnerBytes, admit_owned};
+        let host = crate::HostResources {
+            threads: 1,
+            performance_cores: 1,
+            available_memory: 1 << 30,
+            metal: false,
+        };
+        let policy = crate::ResourcePolicy::Explicit {
+            workers: 1,
+            memory: 1 << 30,
+        };
+        let mut summary = RunSummary::begin(serde_json::Value::Null, 1, BackendChoice::Cpu);
+        let cancel = Cancel::new();
+        let mut held = run_phase("wave", &cancel, QUIET, &mut summary, || {
+            let mut pass = admit_owned(
+                &host,
+                &policy,
+                &Demand {
+                    phase: "wave",
+                    memory: 100,
+                },
+                10,
+                OwnerBytes {
+                    grids: 60,
+                    workers: 10,
+                    scratch: 30,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let seed = pass.split(20);
+            assert_eq!(seed.memory(), 20);
+            pass.join(seed);
+            pass.retain(60);
+            pass.reassign(OwnerBytes {
+                taylor_planes: 60,
+                ..Default::default()
+            });
+            Ok::<_, Cancelled>(pass)
+        })
+        .unwrap();
+        run_phase("products", &cancel, QUIET, &mut summary, || {
+            held.retain(0);
+            Ok::<_, Cancelled>(())
+        })
+        .unwrap();
+        for phase in &summary.phases {
+            let value = serde_json::to_value(phase).unwrap();
+            let live = value["live_bytes_by_owner"].as_object().unwrap();
+            assert_eq!(
+                live.values().map(|v| v.as_u64().unwrap()).sum::<u64>(),
+                phase.reserved_bytes
+            );
+            for (owner, bytes) in live {
+                assert!(
+                    value["peak_bytes_by_owner"][owner].as_u64().unwrap()
+                        >= bytes.as_u64().unwrap()
+                );
+            }
+        }
+        let wave = &summary.phases[0];
+        assert!(wave.peak_bytes_by_owner.grids >= 60);
+        assert!(wave.peak_bytes_by_owner.scratch >= 30);
+        assert!(wave.live_bytes_by_owner.taylor_planes >= 60);
+        assert!(summary.phases[1].peak_bytes_by_owner.taylor_planes >= 60);
     }
 
     #[test]
