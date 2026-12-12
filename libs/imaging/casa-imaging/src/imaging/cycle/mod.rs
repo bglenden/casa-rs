@@ -609,6 +609,7 @@ impl<'a> Run<'a> {
             weight: weight_image,
         };
         let reseed = seeding::reseed_response(inputs.start_model.as_ref(), inputs.image_response);
+        let replaces_cube_model = reseed.is_some() || inputs.mvc.is_some();
         let demand = SetupDemand {
             problem,
             domains: &domains,
@@ -628,6 +629,7 @@ impl<'a> Run<'a> {
             },
             start_model: inputs.seeding_bytes(reseed.is_some()),
             reseeds: reseed.is_some(),
+            replaces_cube_model,
             write: inputs.visibility_write.as_ref().map(|_| {
                 let seeded = (inputs.has_model_seed(), reseed.is_some());
                 let (modes, with_model) = write_pass(problem, inputs.forms, initial, seeded);
@@ -687,7 +689,7 @@ impl<'a> Run<'a> {
                 setup::cube_state(
                     problem,
                     inputs.spill_directory,
-                    (teams.compute().workers(), weight_image),
+                    (teams.compute().workers(), weight_image, replaces_cube_model),
                     raised,
                     &host,
                     &policy,
