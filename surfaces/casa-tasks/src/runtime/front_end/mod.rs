@@ -673,7 +673,10 @@ where
                 }
             },
             Action::ProtocolInfo => pretty(&self.protocol),
-            Action::JsonRun(source) => self.run_json(bundle, &source, default_stderr_logs),
+            Action::JsonRun(source) => {
+                let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                self.run_json(bundle, &source, default_stderr_logs, workspace)
+            }
             Action::Template => match render_documented_template(bundle) {
                 Ok(text) => FrontEndOutput::print(text),
                 Err(error) => FrontEndOutput::refused(format_profile_error(error)),
@@ -828,9 +831,10 @@ where
         default: &SurfaceContractBundle,
         source: &str,
         default_stderr_logs: bool,
+        workspace: PathBuf,
     ) -> FrontEndOutput {
         let mut lines = Vec::new();
-        let reply = self.json_reply(default, source, default_stderr_logs, &mut lines);
+        let reply = self.json_reply(default, source, default_stderr_logs, workspace, &mut lines);
         let mut output = reply_output(&reply);
         output.stderr.extend(lines);
         output
@@ -841,6 +845,7 @@ where
         default: &SurfaceContractBundle,
         source: &str,
         default_stderr_logs: bool,
+        workspace: PathBuf,
         output_lines: &mut Vec<String>,
     ) -> TaskReplyWith<Report> {
         let refuse =
@@ -1001,7 +1006,6 @@ where
             overrides.values.insert(name.clone(), value);
         }
         drop(text);
-        let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let session = match open_named_session(OpenSessionRequest {
             bundle: bundle.clone(),
             workspace: workspace.clone(),
