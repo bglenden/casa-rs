@@ -29,9 +29,10 @@ use casa_imaging_runtime::pass::{
 };
 use casa_imaging_runtime::{
     Admitted, CubeState, Demand, Diagnostics, HostResources, MinorCycleOutcome, MinorCycleSetup,
-    MinorLayout, PsfCache, Reservation, ResourcePolicy, RunSummary, admit, free_memory, mask_bytes,
-    prepare_bytes, prepare_bytes_for, prepare_minor_cycle_with_residual_masks, psf_cache_bytes,
-    run_bytes, run_bytes_for, run_minor_cycle, run_phase,
+    MinorLayout, PsfCache, Reservation, ResourcePolicy, RunSummary, admit, admit_with_extra,
+    free_memory, mask_bytes, prepare_bytes, prepare_bytes_for,
+    prepare_minor_cycle_with_residual_masks, psf_cache_bytes, run_bytes, run_bytes_for,
+    run_minor_cycle, run_phase,
 };
 
 use super::charts::{Chart, ChartStitch, charts};
@@ -349,6 +350,7 @@ pub(crate) fn run(
     if let Some(workers) = chosen {
         summary.workers = workers.cores.workers;
         summary.workers_policy = workers.policy.workers;
+        summary.workers_demand_bytes = workers.demand_bytes;
         summary.workers_reason = workers.reason;
     }
     let mut run = opened?;
@@ -647,30 +649,8 @@ impl<'a> Run<'a> {
             free: free_memory(&host, &policy),
         };
         let cancel = inputs.cancel;
-        let choice = setup::fit_workers(ceiling, demand.free, |cores| demand.bytes(cores))?;
-        *chosen = Some(choice.clone());
-        // The products run after the passes: a run whose products do not
-        // fit even on one lane is refused now, not after its passes.
-        drop(admit(
-            &host,
-            &policy,
-            &Demand {
-                phase: "products",
-                memory: demand.products_bytes(choice.cores)?,
-            },
-        )?);
-        if let Some(reason) = &choice.reason {
-            tracing::warn!(
-                "imaging on {} workers, not the resource policy's {}: {reason}",
-                choice.cores.workers,
-                choice.policy.workers
-            );
-        }
-        tracing::info!(
-            "workers: {} computing, {} streaming beside the source's producer",
-            choice.cores.workers,
-            choice.cores.streaming_workers
-        );
+        let (choice, unraised) =
+            demand.choose_workers(ceiling, facet_weights.memory(), &host, &policy, chosen)?;
         let formed = WorkerTeams::new(choice.cores).map_err(ImagingError::Pass)?;
         let teams = inputs.teams.get_or_init(move || formed);
         // An automatic AW cell cache takes what the chosen workers leave
@@ -681,7 +661,6 @@ impl<'a> Run<'a> {
             .map(|d| d.pending_kernel_bytes(choice.cores.streaming_workers))
             .sum();
         let plan_free = demand.free.saturating_sub(kernels);
-        let unraised = demand.free.saturating_sub(demand.bytes(choice.cores)?);
         let mut spare = unraised;
         for domain in &mut domains {
             domain.admit_kernels(admission, choice.cores.streaming_workers, &mut spare)?;
@@ -1026,14 +1005,17 @@ impl<'a> Run<'a> {
         // Region owners pipeline over a second set of chunks, and share
         // larger slices more evenly; take what fits beside the waves just
         // planned (#736, #449).
+        let minimum = demand.bytes(if writes { demand.planes() } else { 1 });
         (demand.chunk_placements, demand.chunk_sets) = demand.plan_chunks(planes, free, writes);
-        let reservation = admit(
+        let wave = demand.bytes(planes);
+        let reservation = admit_with_extra(
             &self.host,
             &self.policy,
             &Demand {
                 phase: "major-cycle pass",
-                memory: demand.bytes(planes) + besides,
+                memory: wave + besides,
             },
+            wave.saturating_sub(minimum),
         )?;
         Ok(Admitted {
             value: PassPlan {

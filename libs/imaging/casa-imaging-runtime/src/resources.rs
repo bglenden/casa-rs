@@ -10,7 +10,6 @@
 
 #[cfg(target_os = "macos")]
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// The host's capacity, detected once per process by
@@ -219,12 +218,16 @@ pub struct Admission {
 #[derive(Debug)]
 pub struct Reservation {
     memory: u64,
+    extra: u64,
 }
 
 impl Reservation {
     /// A reservation holding nothing, for state not yet formed.
     pub const fn none() -> Self {
-        Self { memory: 0 }
+        Self {
+            memory: 0,
+            extra: 0,
+        }
     }
 
     /// Bytes held.
@@ -244,7 +247,15 @@ impl Reservation {
             memory <= self.memory,
             "a reservation retains at most what it holds"
         );
-        RESERVED.fetch_sub(self.memory - memory, Ordering::AcqRel);
+        // Optional scratch is released before retained state.
+        let released = self.memory - memory;
+        if released != 0 {
+            let extra = released.min(self.extra);
+            let mut ledger = windows();
+            ledger.live.total -= released;
+            ledger.live.extra -= extra;
+            self.extra -= extra;
+        }
         self.memory = memory;
     }
 
@@ -260,18 +271,22 @@ impl Reservation {
             "a reservation splits off at most what it holds"
         );
         self.memory -= memory;
-        Self { memory }
+        // Transfer required bytes first (e.g. the seed model).
+        let extra = self.extra.saturating_sub(self.memory);
+        self.extra -= extra;
+        Self { memory, extra }
     }
 
     /// Hold `other`'s bytes too, until this reservation drops.
     pub fn join(&mut self, mut other: Self) {
         self.memory += std::mem::take(&mut other.memory);
+        self.extra += std::mem::take(&mut other.extra);
     }
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        RESERVED.fetch_sub(self.memory, Ordering::AcqRel);
+        self.retain(0);
     }
 }
 
@@ -285,20 +300,24 @@ pub struct Admitted<T> {
     pub reservation: Reservation,
 }
 
-/// Bytes held by the live reservations of this process. Only [`admit`]
-/// raises it, holding [`WINDOWS`]; releases lower it without the lock.
-static RESERVED: AtomicU64 = AtomicU64::new(0);
+// Keep totals and optional portions in the same critical section so a
+// phase boundary cannot sample opposite sides of a release.
+#[derive(Clone, Copy, Default)]
+struct Usage {
+    total: u64,
+    extra: u64,
+}
 
-/// The open [`ReservationWindow`]s, each with the most [`RESERVED`] has
-/// held since it last closed.
 static WINDOWS: Mutex<Windows> = Mutex::new(Windows {
     next: 0,
+    live: Usage { total: 0, extra: 0 },
     open: Vec::new(),
 });
 
 struct Windows {
     next: u64,
-    open: Vec<(u64, u64)>,
+    live: Usage,
+    open: Vec<(u64, Usage)>,
 }
 
 fn windows() -> MutexGuard<'static, Windows> {
@@ -323,7 +342,8 @@ impl ReservationWindow {
         let mut windows = windows();
         let id = windows.next;
         windows.next += 1;
-        windows.open.push((id, RESERVED.load(Ordering::Acquire)));
+        let now = windows.live;
+        windows.open.push((id, now));
         Self { id }
     }
 
@@ -331,14 +351,20 @@ impl ReservationWindow {
     /// closes; the next starts at what they hold now, so a reservation that
     /// outlives an interval counts in the next too.
     pub fn close(&self) -> u64 {
+        self.snapshot().0
+    }
+
+    /// Peak, optional bytes held at that peak, and closing live bytes.
+    pub(crate) fn snapshot(&self) -> (u64, u64, u64) {
         let mut windows = windows();
-        let now = RESERVED.load(Ordering::Acquire);
+        let now = windows.live;
         let (_, peak) = windows
             .open
             .iter_mut()
             .find(|(id, _)| *id == self.id)
             .expect("a window is open until it drops");
-        std::mem::replace(peak, now).max(now)
+        let peak = std::mem::replace(peak, now);
+        (peak.total, peak.extra, now.total)
     }
 }
 
@@ -351,15 +377,13 @@ impl Drop for ReservationWindow {
 /// Bytes `policy` leaves free on `host` beside the live reservations.
 #[must_use]
 pub fn free_memory(host: &HostResources, policy: &ResourcePolicy) -> u64 {
-    policy
-        .memory(host)
-        .saturating_sub(RESERVED.load(Ordering::Acquire))
+    policy.memory(host).saturating_sub(reserved_memory())
 }
 
 /// Bytes the live reservations of this process hold.
 #[must_use]
 pub fn reserved_memory() -> u64 {
-    RESERVED.load(Ordering::Acquire)
+    windows().live.total
 }
 
 /// Admit `demand` if it fits what `policy` leaves free on `host`, and raise
@@ -373,11 +397,29 @@ pub fn admit(
     policy: &ResourcePolicy,
     demand: &Demand,
 ) -> Result<Reservation, Admission> {
+    admit_with_extra(host, policy, demand, 0)
+}
+
+/// Admit a demand including optional scratch above the worker fit, e.g.
+/// additional planes per wave. The full amount counts against capacity.
+///
+/// # Errors
+///
+/// Returns [`Admission`] if the full demand exceeds free memory.
+///
+/// # Panics
+///
+/// If the optional bytes exceed the demand.
+pub fn admit_with_extra(
+    host: &HostResources,
+    policy: &ResourcePolicy,
+    demand: &Demand,
+    extra: u64,
+) -> Result<Reservation, Admission> {
+    assert!(extra <= demand.memory);
     let capacity = policy.memory(host);
     let mut windows = windows();
-    // Only admissions raise the total, and they hold the lock, so releases
-    // between this read and the add only leave more free.
-    let available = capacity.saturating_sub(RESERVED.load(Ordering::Acquire));
+    let available = capacity.saturating_sub(windows.live.total);
     if demand.memory > available {
         return Err(Admission {
             phase: demand.phase,
@@ -385,11 +427,16 @@ pub fn admit(
             available,
         });
     }
-    let held = RESERVED.fetch_add(demand.memory, Ordering::AcqRel) + demand.memory;
+    windows.live.total += demand.memory;
+    windows.live.extra += extra;
+    let held = windows.live;
     for (_, peak) in &mut windows.open {
-        *peak = (*peak).max(held);
+        if held.total > peak.total || (held.total == peak.total && held.extra < peak.extra) {
+            *peak = held;
+        }
     }
     Ok(Reservation {
+        extra,
         memory: demand.memory,
     })
 }
@@ -654,6 +701,39 @@ mod tests {
         );
         drop(held);
         assert_eq!(free_memory(&HOST, &policy), 1 << 20);
+    }
+
+    #[test]
+    fn optional_scratch_follows_the_peak_and_releases_before_retained_state() {
+        let policy = ResourcePolicy::Explicit {
+            workers: 1,
+            memory: 1 << 30,
+        };
+        let mut pass = admit_with_extra(
+            &HOST,
+            &policy,
+            &Demand {
+                phase: "pass",
+                memory: 100,
+            },
+            40,
+        )
+        .unwrap();
+        let window = ReservationWindow::open();
+        let seed = pass.split(20);
+        assert_eq!(seed.extra, 0);
+        let tail = pass.split(50);
+        assert_eq!((pass.extra, tail.extra), (30, 10));
+        pass.join(tail);
+        pass.join(seed);
+        let (peak, extra, live) = window.snapshot();
+        assert!(peak >= 100 && live >= 100);
+        assert_eq!(extra, 40);
+        pass.retain(75);
+        assert_eq!(pass.extra, 15);
+        pass.retain(60);
+        assert_eq!(pass.extra, 0);
+        assert_eq!(ReservationWindow::open().snapshot().1, 0);
     }
 
     fn admit_bytes(memory: u64) -> Reservation {

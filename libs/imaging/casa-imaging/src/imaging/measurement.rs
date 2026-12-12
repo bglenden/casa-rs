@@ -17,7 +17,8 @@ use casa_imaging_operator::{
 };
 use casa_imaging_runtime::pass::{BackendChoice, RowSamples};
 use casa_imaging_runtime::{
-    Demand, FRAME_MARGIN, HostResources, Reservation, ResourcePolicy, admit, row_layout,
+    Demand, FRAME_MARGIN, HostResources, Reservation, ResourcePolicy, admit, admit_with_extra,
+    row_layout,
 };
 
 use super::ImagingError;
@@ -98,10 +99,11 @@ impl DomainOperator {
         } = &self.kernels
         {
             let holders = workers.clamp(1, *ceiling);
+            let minimum = charge.bytes(holders, bound.bytes());
             if *automatic {
                 let floor_bytes = bound.bytes() as u64;
                 let spare_before_bytes = *spare;
-                let charged_before_bytes = charge.bytes(holders, bound.bytes());
+                let charged_before_bytes = minimum;
                 let charged_after_bytes = charge.raise_within(holders, bound, spare);
                 let every_bytes = charge.every_bytes();
                 let raised_bytes = bound.bytes().min(every_bytes as usize) as u64;
@@ -121,7 +123,15 @@ impl DomainOperator {
             }
             let memory = charge.bytes(holders, bound.bytes());
             self.kernels = Kernels::Admitted {
-                _charge: admission.admit("convolution functions", memory)?,
+                _charge: admit_with_extra(
+                    admission.host,
+                    admission.policy,
+                    &Demand {
+                        phase: "convolution functions",
+                        memory,
+                    },
+                    memory.saturating_sub(minimum),
+                )?,
             };
         }
         Ok(())
