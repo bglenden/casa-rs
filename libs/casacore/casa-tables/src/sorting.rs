@@ -28,7 +28,8 @@ use crate::table::{SortOrder, Table, TableError};
 /// owned data instead of a sub-`RefTable` to avoid mutable-borrow conflicts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableGroup {
-    /// The key column values shared by all rows in this group.
+    /// The first row's original key values. Custom comparisons can group
+    /// distinct values and omit a missing key from the record.
     ///
     /// Contains one field per key column, in the same order as the key columns
     /// were specified when creating the iterator.
@@ -469,6 +470,76 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["alpha", "BRAVO", "Charlie"]);
+    }
+
+    #[test]
+    fn iter_groups_by_real_interval() {
+        let mut table = Table::with_schema(
+            TableSchema::new(vec![ColumnSchema::scalar("time", PrimitiveType::Float64)]).unwrap(),
+        );
+        let compare = |a: &Value, b: &Value| {
+            let bin = |value: &Value| match value {
+                Value::Scalar(ScalarValue::Float64(t)) => ((t - 1.) / 2.).floor(),
+                _ => panic!("expected time"),
+            };
+            bin(a).partial_cmp(&bin(b)).unwrap()
+        };
+        assert!(
+            table
+                .iter_groups_by("time", compare)
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        assert!(table.iter_groups_by("unknown", compare).is_err());
+        for t in [3., 0.99, 2., -1., 1., -1.01, 4.9] {
+            table
+                .add_row(RecordValue::new(vec![RecordField::new(
+                    "time",
+                    Value::Scalar(ScalarValue::Float64(t)),
+                )]))
+                .unwrap();
+        }
+        // casacore 3.7.1 CompareIntervalReal<double>(2, 1), stable sort.
+        let groups: Vec<_> = table.iter_groups_by("time", compare).unwrap().collect();
+        assert_eq!(
+            groups[1].keys.get("time"),
+            Some(&Value::Scalar(ScalarValue::Float64(0.99)))
+        );
+        assert_eq!(
+            groups
+                .into_iter()
+                .map(|g| g.row_indices)
+                .collect::<Vec<_>>(),
+            [vec![5], vec![1, 3], vec![2, 4], vec![0, 6]]
+        );
+    }
+
+    #[test]
+    fn iter_groups_by_descending_with_missing_cells() {
+        let mut table = Table::new();
+        for value in [Some(2), None, Some(3), None, Some(2)] {
+            let fields = value
+                .into_iter()
+                .map(|v| RecordField::new("id", Value::Scalar(ScalarValue::Int32(v))))
+                .collect();
+            table.add_row(RecordValue::new(fields)).unwrap();
+        }
+        let groups: Vec<_> = table
+            .iter_groups_by("id", |a, b| match (a, b) {
+                (Value::Scalar(a), Value::Scalar(b)) => b.sort_cmp(a).unwrap(),
+                _ => panic!("expected scalars"),
+            })
+            .unwrap()
+            .collect();
+        assert_eq!(groups[2].keys, RecordValue::default());
+        assert_eq!(
+            groups
+                .into_iter()
+                .map(|g| g.row_indices)
+                .collect::<Vec<_>>(),
+            [vec![2], vec![0, 4], vec![1, 3]]
+        );
     }
 
     #[test]

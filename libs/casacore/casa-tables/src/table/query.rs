@@ -412,6 +412,44 @@ impl Table {
         crate::sorting::TableIterator::new(self, keys)
     }
 
+    /// Groups one column using the same stable ordering as [`Table::sort_by`].
+    ///
+    /// Supply a consistent total ordering of groups. Values comparing equal
+    /// stay in input order, and the first row supplies the original key.
+    /// Missing cells form a final group with an empty key record. They are
+    /// never passed to `compare`. Reverse the comparison for descending order.
+    ///
+    /// For example, to reproduce casacore's real interval comparison on
+    /// finite times, compare `((time - start) / width).floor()` for each
+    /// value with a positive width. Bins include their lower edge.
+    pub fn iter_groups_by<'a>(
+        &'a self,
+        column: &'a str,
+        compare: impl Fn(&Value, &Value) -> std::cmp::Ordering + 'a,
+    ) -> Result<impl Iterator<Item = crate::TableGroup> + 'a, TableError> {
+        let indices = sort_indices_by_column(self, column, &compare)?;
+        let rows = self.rows()?;
+        let mut cursor = 0;
+        Ok(std::iter::from_fn(move || {
+            let start = cursor;
+            let key = rows[*indices.get(start)?].get(column);
+            cursor += 1;
+            while let Some(&next) = indices.get(cursor) {
+                if !compare_cells(key, rows[next].get(column), &compare).is_eq() {
+                    break;
+                }
+                cursor += 1;
+            }
+            let keys = key.map_or_else(RecordValue::default, |value| {
+                RecordValue::new(vec![RecordField::new(column, value.clone())])
+            });
+            Some(crate::TableGroup {
+                keys,
+                row_indices: indices[start..cursor].to_vec(),
+            })
+        }))
+    }
+
     /// Groups rows by key columns in natural (insertion) order, without sorting.
     ///
     /// Consecutive rows with equal key values are grouped together, but
@@ -612,43 +650,26 @@ fn sort_indices_by_column<F>(
 where
     F: Fn(&Value, &Value) -> std::cmp::Ordering,
 {
-    let n = table.row_count();
-    let mut indices: Vec<usize> = (0..n).collect();
-    let error = std::cell::RefCell::new(None);
-
-    indices.sort_by(|&a, &b| {
-        if error.borrow().is_some() {
-            return std::cmp::Ordering::Equal;
-        }
-
-        let va = match table.cell_accessor(a, column).and_then(|cell| cell.value()) {
-            Ok(value) => value,
-            Err(err) => {
-                *error.borrow_mut() = Some(err);
-                return std::cmp::Ordering::Equal;
-            }
-        };
-        let vb = match table.cell_accessor(b, column).and_then(|cell| cell.value()) {
-            Ok(value) => value,
-            Err(err) => {
-                *error.borrow_mut() = Some(err);
-                return std::cmp::Ordering::Equal;
-            }
-        };
-
-        match (va, vb) {
-            (Some(a), Some(b)) => compare(a, b),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
-    });
-
-    if let Some(err) = error.into_inner() {
-        return Err(err);
-    }
-
+    table.require_column(column)?;
+    // Resolve the rows once, avoiding two owned column names per comparison.
+    let rows = table.rows()?;
+    let mut indices: Vec<usize> = (0..rows.len()).collect();
+    indices.sort_by(|&a, &b| compare_cells(rows[a].get(column), rows[b].get(column), compare));
     Ok(indices)
+}
+
+fn compare_cells(
+    a: Option<&Value>,
+    b: Option<&Value>,
+    compare: &impl Fn(&Value, &Value) -> std::cmp::Ordering,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Some(a), Some(b)) => compare(a, b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
 }
 
 // ── Slicer helpers ────────────────────────────────────────────────────
