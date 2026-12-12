@@ -350,26 +350,15 @@ impl ShapeReader<'_, '_> {
             (Array(mut yes), Array(no)) => {
                 if yes != no {
                     // A scalar predicate only matters when the shapes differ.
-                    let flags = if let Expr::FunctionCall { name, args } = &args[0]
-                        && args.len() == 1
-                        && (name.eq_ignore_ascii_case("any") || name.eq_ignore_ascii_case("all"))
-                    {
-                        let (yes, total) = self.true_count(&args[0])?;
-                        vec![if name.eq_ignore_ascii_case("any") {
-                            yes != 0
-                        } else {
-                            yes == total
-                        }]
-                    } else {
-                        scalar_rows(
-                            &args[0],
-                            style,
-                            self.path,
-                            &self.metadata.table_dat,
-                            self.rows,
-                            |v| v.to_bool().ok(),
-                        )?
-                    };
+                    let predicate = self.fold_mask_reductions(&args[0])?;
+                    let flags = scalar_rows(
+                        &predicate,
+                        style,
+                        self.path,
+                        &self.metadata.table_dat,
+                        self.rows,
+                        |v| v.to_bool().ok(),
+                    )?;
                     for ((dest, other), keep) in yes.iter_mut().zip(no).zip(flags) {
                         if !keep {
                             *dest = other;
@@ -461,24 +450,61 @@ impl ShapeReader<'_, '_> {
         Ok(counts)
     }
 
+    /// Substitute admitted mask counts before the ordinary scalar evaluator
+    /// handles arithmetic and comparisons. No mask data enters the expression.
+    fn fold_mask_reductions<'a>(
+        &mut self,
+        expr: &'a Expr,
+    ) -> Result<std::borrow::Cow<'a, Expr>, StorageError> {
+        use std::borrow::Cow;
+        if self.grant.is_none()
+            || !matches!(
+                expr,
+                Expr::Unary { .. } | Expr::Binary { .. } | Expr::FunctionCall { .. }
+            )
+        {
+            return Ok(Cow::Borrowed(expr));
+        }
+        let mut folded = expr.clone();
+        let mut pending = vec![&mut folded];
+        while let Some(node) = pending.pop() {
+            match node {
+                Expr::Unary { operand, .. } => pending.push(operand),
+                Expr::Binary { left, right, .. } => {
+                    pending.push(right);
+                    pending.push(left);
+                }
+                Expr::FunctionCall { name, args }
+                    if args.len() == 1 && !crate::taql::functions::has_udf(name) =>
+                {
+                    let function = name.to_ascii_lowercase();
+                    if !matches!(function.as_str(), "any" | "all" | "ntrue" | "nfalse") {
+                        continue;
+                    }
+                    let (yes, total) = self.true_count(&args[0])?;
+                    *node = Expr::Literal(match function.as_str() {
+                        "any" => Literal::Bool(yes != 0),
+                        "all" => Literal::Bool(yes == total),
+                        "ntrue" => Literal::Int(yes as i64),
+                        _ => Literal::Int((total - yes) as i64),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(Cow::Owned(folded))
+    }
+
     fn axis_values(&mut self, axis: &Expr, style: IndexStyle) -> Result<Vec<i64>, StorageError> {
         if let Expr::FunctionCall { name, args } = axis
             && args.len() == 1
             && matches!(
                 name.to_ascii_lowercase().as_str(),
-                "ndim" | "nelements" | "count" | "ntrue" | "nfalse"
+                "ndim" | "nelements" | "count"
             )
             && !crate::taql::functions::has_udf(name)
         {
             let name = name.to_ascii_lowercase();
-            if matches!(name.as_str(), "ntrue" | "nfalse") {
-                let (yes, total) = self.true_count(&args[0])?;
-                return Ok(vec![if name == "ntrue" {
-                    yes as i64
-                } else {
-                    (total - yes) as i64
-                }]);
-            }
             let ResultShape::Array(shapes) = self.infer(&args[0], style)? else {
                 return Err(unavailable());
             };
@@ -495,7 +521,8 @@ impl ShapeReader<'_, '_> {
                 })
                 .collect();
         }
-        integer_rows(axis, style, self.path, &self.metadata.table_dat, self.rows)
+        let axis = self.fold_mask_reductions(axis)?;
+        integer_rows(&axis, style, self.path, &self.metadata.table_dat, self.rows)
     }
 
     fn constructed_shapes(

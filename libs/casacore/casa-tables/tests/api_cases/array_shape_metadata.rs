@@ -1268,6 +1268,9 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
             ("some", "iif(any(DATA),array(1.,2,1),array(1.,2,0))"),
             ("every", "iif(all(DATA),array(1.,2,1),array(1.,2,0))"),
             ("same", "iif(any(DATA),array(1.,2,1),array(2.,2,1))"),
+            ("sum", "array(1.,2,ntrue(DATA)+nfalse(DATA))"),
+            ("compare", "iif(nfalse(DATA)>0,array(1.,2,1),array(1.,2,0))"),
+            ("none", "iif(!any(DATA),array(1.,2,1),array(1.,2,0))"),
             ("mixed", "array(1.,ntrue(DATA),nfalse(DATA))"),
         ] {
             source
@@ -1311,6 +1314,9 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
             ("sigma", [false, true, false, true]),
             ("some", [true, false, false, true]),
             ("every", [true, false, true, false]),
+            ("sum", [true, true, false, true]),
+            ("compare", [false, true, false, true]),
+            ("none", [false, true, true, false]),
             ("mixed", [false, false, false, true]),
         ] {
             let cells = table.column_accessor(name).unwrap();

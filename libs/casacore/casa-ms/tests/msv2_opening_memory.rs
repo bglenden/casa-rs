@@ -151,7 +151,10 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
             .unwrap(),
         );
         source
-            .bind_taql_column("WEIGHT_SPECTRUM", "array(1.0, 2, nfalse(FLAG))")
+            .bind_taql_column(
+                "WEIGHT_SPECTRUM",
+                "array(1.0, 2, nfalse(FLAG) + ntrue(FLAG))",
+            )
             .unwrap();
         let width = 1 << 20;
         for n in [8, width] {
@@ -185,12 +188,15 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
             before < width as u64,
             "{manager:?} staged {before} bytes before admission"
         );
+        let mut requests = 0;
         let (accepted, peak) = peak_of(|| {
             column.probe_taql_array_content(1, &mut |bytes| {
+                requests += 1;
                 assert_eq!(bytes, required);
                 Ok::<_, ()>(())
             })
         });
+        assert_eq!(requests, 1);
         assert_eq!(accepted, Ok(Some(true)));
         eprintln!(
             "{manager:?} mask probe: before admission {before}, peak {peak}, grant {required}"
