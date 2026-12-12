@@ -5,7 +5,6 @@ use super::*;
 pub(super) fn apply_structured_selection(
     sel: &CompiledMsSelection,
     ms: &MeasurementSet,
-    effective_ddids: &[i32],
     rows_per_block: Option<usize>,
     exclude_autocorrelations: bool,
     first_only: bool,
@@ -19,7 +18,7 @@ pub(super) fn apply_structured_selection(
     let spw_ddids: HashSet<i32> = sel
         .spw_data_desc_ids
         .as_deref()
-        .unwrap_or(effective_ddids)
+        .unwrap_or_default()
         .iter()
         .copied()
         .collect();
@@ -42,7 +41,7 @@ pub(super) fn apply_structured_selection(
         BTreeMap::new()
     };
 
-    if (!sel.spw_ids.is_empty() || sel.spw_data_desc_ids.is_some()) && spw_ddids.is_empty() {
+    if sel.spw_data_desc_ids.is_some() && spw_ddids.is_empty() {
         return Ok(Vec::new());
     }
 

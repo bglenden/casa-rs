@@ -116,7 +116,7 @@ impl ParsedMsToolSelection {
                 Vec::new()
             });
         }
-        self.compiled.apply_internal(
+        self.compiled.clone().apply_internal(
             ms,
             Some(self.rows_per_block),
             false,

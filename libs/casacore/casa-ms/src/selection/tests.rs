@@ -72,6 +72,7 @@ fn first_match_stops_before_loading_later_uv_blocks() {
     );
     assert!(
         selection
+            .clone()
             .apply_internal(&ms, Some(1), false, SelectionWork::default())
             .is_err()
     );
@@ -479,8 +480,24 @@ fn apply_spw_selection_without_matching_ddid_returns_no_rows() {
         .add_row(RecordValue::new(row_fields))
         .unwrap();
 
-    let rows = apply_for_test(&MsSelection::new().spw(&[7]), &ms);
-    assert!(rows.is_empty());
+    let missing = ms
+        .resolve_selection(
+            &MsSelection::new().spw(&[7]),
+            default_selection_budget().unwrap(),
+        )
+        .unwrap();
+    assert!(missing.selected_rows.is_empty());
+    assert_eq!(missing.taql_predicate, "SELECT * WHERE FALSE");
+
+    let disjoint = MsSelection::new().spw(&[0]).data_description(&[7]);
+    let resolved = ms
+        .resolve_selection(&disjoint, default_selection_budget().unwrap())
+        .unwrap();
+    assert!(resolved.selected_rows.is_empty());
+    assert_eq!(
+        resolved.taql_predicate,
+        "SELECT * WHERE DATA_DESC_ID IN [0] AND DATA_DESC_ID IN [7]"
+    );
 }
 
 #[test]

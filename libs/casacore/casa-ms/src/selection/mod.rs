@@ -911,27 +911,13 @@ impl CompiledMsSelection {
         }
     }
 
-    fn resolved_to_taql(&self, ms: &MeasurementSet) -> MsResult<String> {
-        let mut resolved = self.clone();
-        if !resolved.antenna_names.is_empty() {
-            let ids = resolve_antenna_names(ms, &resolved.antenna_names)?;
-            resolved.antenna_ids.extend(ids);
-            resolved.antenna_names.clear();
-        }
-        if !resolved.spw_ids.is_empty() {
-            let ddids = resolve_spw_to_ddid(ms, &resolved.spw_ids)?;
-            resolved.data_desc_ids.extend(ddids);
-            resolved.spw_ids.clear();
-        }
-        Ok(resolved.to_taql())
-    }
-
     /// Apply this selection to a MeasurementSet, returning the selected row indices.
     ///
     /// If antenna names were specified, they are resolved against the ANTENNA
     /// subtable first.
     pub(crate) fn apply(&self, ms: &MeasurementSet) -> MsResult<Vec<usize>> {
-        self.apply_internal(ms, None, false, SelectionWork::default())
+        self.clone()
+            .apply_internal(ms, None, false, SelectionWork::default())
     }
 
     fn first_match(
@@ -940,46 +926,47 @@ impl CompiledMsSelection {
         rows_per_block: Option<usize>,
         work: SelectionWork<'_>,
     ) -> MsResult<Option<usize>> {
-        self.apply_internal(ms, rows_per_block, true, work)
+        self.clone()
+            .apply_internal(ms, rows_per_block, true, work)
             .map(|rows| rows.first().copied())
     }
 
     fn apply_internal(
-        &self,
+        &mut self,
         ms: &MeasurementSet,
         structured_rows_per_block: Option<usize>,
         first_only: bool,
         work: SelectionWork<'_>,
     ) -> MsResult<Vec<usize>> {
         let apply_started_at = Instant::now();
-        let mut sel = self.clone();
 
         // Resolve antenna names to IDs
         let resolve_antenna_started_at = Instant::now();
-        if !sel.antenna_names.is_empty() {
-            let resolved = resolve_antenna_names(ms, &sel.antenna_names)?;
-            sel.antenna_ids.extend(resolved);
-            sel.antenna_names.clear();
+        if !self.antenna_names.is_empty() {
+            let resolved = resolve_antenna_names(ms, &self.antenna_names)?;
+            self.antenna_ids.extend(resolved);
+            self.antenna_names.clear();
         }
         let resolve_antenna_ns = resolve_antenna_started_at.elapsed().as_nanos() as u64;
 
         // Resolve SPW IDs to DATA_DESC_IDs
-        let mut effective_ddids = Vec::new();
         let resolve_spw_started_at = Instant::now();
-        if !sel.spw_ids.is_empty() {
-            effective_ddids = resolve_spw_to_ddid(ms, &sel.spw_ids)?;
+        if !self.spw_ids.is_empty() {
+            // Keep the window predicate separate from explicit DATA_DESC_IDs:
+            // the two filters intersect, and an empty match must remain FALSE.
+            self.spw_data_desc_ids = Some(resolve_spw_to_ddid(ms, &self.spw_ids)?);
+            self.spw_ids.clear();
         }
         let resolve_spw_ns = resolve_spw_started_at.elapsed().as_nanos() as u64;
 
         // gaincal supplies this predicate even when there is no user TaQL.
         // It only needs two scalar columns, so keep the bounded scan path.
-        let exclude_autocorrelations = sel.taql_exprs == ["ANTENNA1!=ANTENNA2"];
-        if sel.taql_exprs.is_empty() || exclude_autocorrelations {
+        let exclude_autocorrelations = self.taql_exprs == ["ANTENNA1!=ANTENNA2"];
+        if self.taql_exprs.is_empty() || exclude_autocorrelations {
             let structured_started_at = Instant::now();
             let rows = apply_structured_selection(
-                &sel,
+                self,
                 ms,
-                &effective_ddids,
                 structured_rows_per_block,
                 exclude_autocorrelations,
                 first_only,
@@ -999,31 +986,7 @@ impl CompiledMsSelection {
             return Ok(rows);
         }
 
-        let taql = if sel.spw_ids.is_empty() {
-            sel.to_taql()
-        } else {
-            // Replace spw_ids with direct DATA_DESC_ID filter
-            let mut sel2 = sel.clone();
-            sel2.spw_ids.clear();
-            let mut clauses = sel2.where_clauses();
-            if effective_ddids.is_empty() {
-                clauses.push("FALSE".to_string());
-            } else {
-                clauses.push(format!(
-                    "DATA_DESC_ID IN [{}]",
-                    effective_ddids
-                        .iter()
-                        .map(|id| id.to_string())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                ));
-            }
-            if clauses.is_empty() {
-                "SELECT *".to_string()
-            } else {
-                format!("SELECT * WHERE {}", clauses.join(" AND "))
-            }
-        };
+        let taql = self.to_taql();
 
         work.check()?;
         let taql_started_at = Instant::now();
@@ -1212,9 +1175,9 @@ impl MeasurementSet {
         }
         work.check()?;
         let rows_per_block = Some(rows_per_block_for_budget(io)?.min(row_limit));
-        let compiled = request.compile_with_work(self, grammar, rows_per_block, work)?;
-        let taql_predicate = compiled.resolved_to_taql(self)?;
+        let mut compiled = request.compile_with_work(self, grammar, rows_per_block, work)?;
         let selected_row_indices = compiled.apply_internal(self, rows_per_block, false, work)?;
+        let taql_predicate = compiled.to_taql();
         let row_blocks =
             row_planning::plan_selected_row_blocks_limited(&selected_row_indices, io, row_limit)?;
         let selected_rows = row_planning::resolve_selected_row_facts_checked(
