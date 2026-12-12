@@ -235,6 +235,17 @@ impl AttachedImage {
             return super::saved_expression::open(path);
         }
         let key = key(path)?;
+        // A local writer may be rewriting table.info. Reuse its handle
+        // before probing disk metadata. The lease checks directory identity.
+        let name = std::path::absolute(path)?;
+        let shared = Self::shared(&registry(), &key, &name);
+        if let Some(shared) = shared {
+            if keep_read_lock {
+                shared.read_current_beams()?;
+            }
+            return Ok(shared);
+        }
+
         let has_table_control = key.join("table.dat").is_file();
         let paged = has_table_control
             && fs::read_to_string(key.join("table.info"))
@@ -245,15 +256,6 @@ impl AttachedImage {
             }
             return Err(unrecognized());
         }
-        let name = std::path::absolute(path)?;
-        let shared = Self::shared(&registry(), &key, &name);
-        if let Some(shared) = shared {
-            if keep_read_lock {
-                shared.read_current_beams()?;
-            }
-            return Ok(shared);
-        }
-
         // The data lock may wait for a different process. Keep the registry
         // available to other image names while this open is in progress.
         let mut opened = Self::open_native(
