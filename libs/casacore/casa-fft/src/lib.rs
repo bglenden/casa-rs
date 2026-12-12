@@ -55,14 +55,18 @@ pub const fn plan_pair_bytes(threads: usize) -> usize {
     threads.saturating_add(1).saturating_mul(1 << 20)
 }
 
-// Linux FFTW 3.3.10 retained ~112 bytes per point for a 131071 x 1
-// real f64 pair and ~33 with axes reversed. Allow 128 for both axes.
-// The measured square allowance covers the ordinary range through 8192².
+// Linux FFTW 3.3.10 used up to 131 bytes per point in a sweep of
+// elongated prime axes. The cold 19457 x 1 real f64 pair retained
+// 2,743,504 bytes including initialization. Allow 144 bytes per point
+// plus 256 KiB of fixed overhead on long axes. The square law covers
+// the ordinary range through 8192².
 const fn long_axis_bytes([rows, cols]: [usize; 2]) -> usize {
     if rows <= 8192 && cols <= 8192 {
         0
     } else {
-        rows.saturating_add(cols).saturating_mul(128)
+        rows.saturating_add(cols)
+            .saturating_mul(144)
+            .saturating_add(256 << 10)
     }
 }
 

@@ -336,7 +336,14 @@ fn elongated_owned_plans_fit_their_shape_charge() {
     measure_alone(
         "plan_memory::elongated_owned_plans_fit_their_shape_charge",
         || {
-            for (shape, threads) in [([131071, 1], 1), ([131071, 2], 2), ([2, 131071], 2)] {
+            for (shape, threads) in [
+                ([19457, 1], 1),
+                ([16381, 1], 1),
+                ([58369, 1], 1),
+                ([131071, 1], 1),
+                ([131071, 2], 2),
+                ([2, 131071], 2),
+            ] {
                 let (alive, _) = owned(|| {
                     let mut fft = RealFft2::<f64>::with_threads(shape, threads)
                         .unwrap()
