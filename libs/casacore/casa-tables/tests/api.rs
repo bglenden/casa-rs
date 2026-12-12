@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #[path = "api_cases/array_shape_metadata.rs"]
 mod array_shape_metadata;
+#[path = "api_cases/bitflags.rs"]
+mod bitflags;
 #[path = "api_cases/casacore_ism_indirect_arrays.rs"]
 mod casacore_ism_indirect_arrays;
 #[path = "api_cases/fixed_array_storage.rs"]
