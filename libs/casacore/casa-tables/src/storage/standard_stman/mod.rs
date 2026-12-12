@@ -24,11 +24,8 @@ use casa_aipsio::{AipsIo, ByteOrder};
 use casa_core::{ArrayValue, ScalarValue, Value};
 
 use super::canonical::{
-    canonical_element_size, read_bool_bits, read_f32_be, read_f32_le, read_f32_slice_be,
-    read_f32_slice_le, read_f64_be, read_f64_le, read_f64_slice_be, read_f64_slice_le,
-    read_i16_slice_be, read_i16_slice_le, read_i32_be, read_i32_slice_be, read_i32_slice_le,
-    read_i64_slice_be, read_i64_slice_le, read_u16_slice_be, read_u16_slice_le, read_u32_slice_be,
-    read_u32_slice_le, write_bool_bits, write_i32_be, write_i32_le, write_i64_be, write_i64_le,
+    canonical_element_size, read_bool_bits, read_f32_be, read_f32_le, read_f64_be, read_f64_le,
+    read_i32_be, write_bool_bits, write_i32_be, write_i32_le, write_i64_be, write_i64_le,
 };
 use super::cell_elements::{cell_bools, encode_fixed_cell};
 use super::data_file::{DataFile, DataRead};
