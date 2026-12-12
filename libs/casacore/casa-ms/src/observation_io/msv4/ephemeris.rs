@@ -168,7 +168,7 @@ pub(super) fn read(
                    a dataset of one time)",
         });
     }
-    let ephemeris = FieldEphemeris::new(
+    let mut ephemeris = FieldEphemeris::new(
         name,
         sample_times_s
             .iter()
@@ -180,6 +180,24 @@ pub(super) fn read(
         (velocities, RadialVelocityRef::GEO),
     )
     .map_err(|error| invalid(format!("{path}: {error}")))?;
+    if has_node(store, &format!("{path}/SUB_OBSERVER_DIRECTION"))? {
+        let (angles, attrs) = series(
+            store,
+            path,
+            "SUB_OBSERVER_DIRECTION",
+            &[axis, "ellipsoid_dir_label"],
+            &[samples, 2],
+            "rad",
+        )?;
+        if text(&attrs, "coordinate_system", "SUB_OBSERVER_DIRECTION")? != "planetodetic" {
+            return Err(invalid(format!(
+                "{path}: expected planetodetic sub-observer angles"
+            )));
+        }
+        ephemeris = ephemeris
+            .with_sub_observer_rad(angles.as_chunks::<2>().0.to_vec())
+            .map_err(|error| invalid(format!("{path}: {error}")))?;
+    }
     Ok(MovingFields {
         fields,
         per_time,
@@ -330,8 +348,8 @@ const SAMPLE_TIME_RESOLUTION_DAYS: f64 = TIME_RESOLUTION_S / SECONDS_PER_DAY;
 /// about 1e-16.
 const SAMPLE_RESOLUTION: f64 = 1.0e-12;
 
-/// One sample: time, direction, distance and radial velocity.
-type Sample = (f64, [f64; 2], f64, f64);
+/// Time, direction, distance, radial velocity and optional disk centre.
+type Sample = (f64, [f64; 2], f64, f64, Option<[f64; 2]>);
 
 /// How far past a time its TDB can be, seconds: 69.184 s since 2017 (TT −
 /// TAI 32.184 s, TAI − UTC 37 s), TDB − TT within 2 ms, and room for two
@@ -465,53 +483,54 @@ pub(super) fn union(
     if **known == *other {
         return Some(Arc::clone(known));
     }
-    if known.frame() != other.frame() || known.velocity_frame() != other.velocity_frame() {
+    if known.sub_observer_rad().is_some() != other.sub_observer_rad().is_some()
+        || known.frame() != other.frame()
+        || known.velocity_frame() != other.velocity_frame()
+    {
         return None;
     }
-    let samples = |ephemeris: &FieldEphemeris| -> Vec<Sample> {
-        (0..ephemeris.times_mjd().len())
-            .map(|index| {
-                (
-                    ephemeris.times_mjd()[index],
-                    ephemeris.directions_rad()[index],
-                    ephemeris.distances_m()[index],
-                    ephemeris.radial_velocities_m_s()[index],
-                )
-            })
-            .collect()
+    // Read the two sorted inputs in place. Only the merged sequence
+    // needs storage, even when both inputs also carry disk centres.
+    let sample = |ephemeris: &FieldEphemeris, index: usize| -> Option<Sample> {
+        Some((
+            *ephemeris.times_mjd().get(index)?,
+            ephemeris.directions_rad()[index],
+            ephemeris.distances_m()[index],
+            ephemeris.radial_velocities_m_s()[index],
+            ephemeris.sub_observer_rad().map(|v| v[index]),
+        ))
     };
-    let (left, right) = (samples(known), samples(other));
     let (mut a, mut b) = (0, 0);
-    let mut merged: Vec<Sample> = Vec::with_capacity(left.len() + right.len());
-    while a < left.len() || b < right.len() {
-        let next = match (left.get(a), right.get(b)) {
+    let mut merged = Vec::with_capacity(known.times_mjd().len() + other.times_mjd().len());
+    loop {
+        let next = match (sample(known, a), sample(other, b)) {
             (Some(mine), Some(theirs))
                 if (mine.0 - theirs.0).abs() <= SAMPLE_TIME_RESOLUTION_DAYS =>
             {
-                if !same_sample(mine, theirs) {
+                if !same_sample(&mine, &theirs) {
                     return None;
                 }
                 a += 1;
                 b += 1;
-                *mine
+                mine
             }
             (Some(mine), Some(theirs)) if mine.0 < theirs.0 => {
                 a += 1;
-                *mine
+                mine
             }
             (Some(mine), None) => {
                 a += 1;
-                *mine
+                mine
             }
             (_, Some(theirs)) => {
                 b += 1;
-                *theirs
+                theirs
             }
-            (None, None) => unreachable!("the loop ends when both are exhausted"),
+            (None, None) => break,
         };
         merged.push(next);
     }
-    FieldEphemeris::new(
+    let mut series = FieldEphemeris::new(
         known.name(),
         merged.iter().map(|sample| sample.0).collect(),
         merged.iter().map(|sample| sample.1).collect(),
@@ -522,15 +541,28 @@ pub(super) fn union(
             known.velocity_frame(),
         ),
     )
-    .ok()
-    .map(Arc::new)
+    .ok()?;
+    if known.sub_observer_rad().is_some() {
+        series = series
+            .with_sub_observer_rad(
+                merged
+                    .iter()
+                    .map(|sample| sample.4)
+                    .collect::<Option<Vec<_>>>()?,
+            )
+            .ok()?;
+    }
+    Some(Arc::new(series))
 }
 
 /// Whether two samples at one time hold one body's values
 /// ([`SAMPLE_RESOLUTION`]; angles to [`OFFSET_RESOLUTION_RAD`]).
 fn same_sample(a: &Sample, b: &Sample) -> bool {
     let close = |x: f64, y: f64| (x - y).abs() <= SAMPLE_RESOLUTION * x.abs().max(y.abs());
-    same_angles(a.1, b.1) && close(a.2, b.2) && (close(a.3, b.3) || (a.3 - b.3).abs() <= 1.0e-9)
+    a.4.zip(b.4).is_none_or(|(x, y)| same_angles(x, y))
+        && same_angles(a.1, b.1)
+        && close(a.2, b.2)
+        && (close(a.3, b.3) || (a.3 - b.3).abs() <= 1.0e-9)
 }
 
 /// Whether the angles `a` and `b` (longitude, latitude) are one, to the
@@ -597,6 +629,20 @@ mod tests {
             (times.to_vec(), RadialVelocityRef::GEO),
         )
         .expect("an ephemeris")
+    }
+
+    #[test]
+    fn disk_samples_unite_only_when_the_overlap_agrees() {
+        let disk = |times: &[f64], start: f64| {
+            ephemeris(times)
+                .with_sub_observer_rad(vec![[start, 0.], [start + 0.1, 0.]])
+                .unwrap()
+        };
+        let first = Arc::new(disk(&[1., 2.], 0.1));
+        let merged = union(&first, &disk(&[2., 3.], 0.2)).unwrap();
+        assert_eq!(merged.sub_observer_rad().unwrap().len(), 3);
+        assert!(union(&first, &disk(&[2., 3.], 0.5)).is_none());
+        assert!(union(&first, &ephemeris(&[2., 3.])).is_none());
     }
 
     #[test]

@@ -263,6 +263,16 @@ fn moving_fields(
             &labels,
         )?;
     }
+    if let Some(disk) = ephemeris.sub_observer_rad() {
+        variable(
+            store,
+            &format!("{path}/SUB_OBSERVER_DIRECTION"),
+            &[samples, 2],
+            &["time_ephemeris", "ellipsoid_dir_label"],
+            disk[kept.clone()].as_flattened(),
+            json!({"type":"location","frame":"Undefined","origin_object_name":ephemeris.name(),"coordinate_system":"planetodetic","units":"rad"}),
+        )?;
+    }
     variable(
         store,
         &format!("{path}/SOURCE_DIRECTION"),
