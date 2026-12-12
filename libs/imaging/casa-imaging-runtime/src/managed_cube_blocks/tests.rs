@@ -531,3 +531,30 @@ fn scratch_only_workspaces_wait_without_partial_pins() {
     drop(next);
     assert_eq!(manager.state.lock().unwrap().scratch, 0);
 }
+
+#[test]
+fn blocked_admission_announces_evictions_once_without_pinning_the_new_set() {
+    let (_root, manager, array) = fixture(4, 2, Some(0.0_f32));
+    let read = |plane| array.request(plane, false).unwrap();
+    let held = manager.admit(&[read(0)], 0).unwrap();
+    drop(manager.admit(&[read(1)], 0).unwrap());
+    let version = || manager.state.lock().unwrap().version;
+    let before = version();
+    let pair = [read(3), read(2)];
+    for _ in 0..2 {
+        assert_eq!(
+            manager.try_admit(&pair, 0).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(version(), before + 1);
+    }
+    {
+        let state = manager.state.lock().unwrap();
+        assert!(!state.entries[&read(1).id].resident);
+        for request in &pair {
+            assert_eq!(state.entries[&request.id].read_pins, 0);
+        }
+    }
+    drop(held);
+    drop(manager.try_admit(&pair, 0).unwrap());
+}
