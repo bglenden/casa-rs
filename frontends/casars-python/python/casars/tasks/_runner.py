@@ -216,6 +216,26 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
         if not _is_default(value, defaults.get(name, _MISSING))
     }
     name = wrapper.__name__
+    try:
+        return _dispatch_casa(name, values, arguments)
+    except _NullPath as error:
+        if len(values) > 1:
+            # Ask the same native validator for all failures together.
+            # Never execute a task just to obtain parameter diagnostics.
+            resolved = TaskParameters.defaults(name, workspace=Path.cwd())
+            try:
+                resolved.set_many(values)
+            except TypeError as combined:
+                if str(combined).startswith("{'"):
+                    raise AssertionError(str(combined)) from None
+        raise AssertionError(str(error)) from None
+
+
+class _NullPath(AssertionError):
+    """A required path was null, so other parameter errors can still apply."""
+
+
+def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
     if name in ("applycal", "clearcal", "delmod", "ft", "initweights", "statwt", "uvmodelfit", "uvsub"):
         _validate_required_path(values, "vis", arguments["vis"])
     if name == "tclean":
@@ -1805,7 +1825,7 @@ def _validate_required_paths(
             raise AssertionError(f"the {max(names)} parameter must be a path that exists ('{path}' does not exist)")
         raise AssertionError(f"the path parameter must contain a path that exists ('{path}' does not exist)")
     if nulls:
-        raise AssertionError(str(dict(sorted(nulls.items()))))
+        raise _NullPath(str(dict(sorted(nulls.items()))))
 
 
 def _missing_path(
@@ -1836,7 +1856,7 @@ def _validate_path_vector(
     # CASA checks these paths before reporting other parameter errors.
     if argument is None:
         errors = ["null value not allowed"] * (3 if scalar_alternative else 1)
-        raise AssertionError(str({parameter: errors}))
+        raise _NullPath(str({parameter: errors}))
     scalar = isinstance(argument, (str, PathLike))
     if scalar:
         names = [os.fspath(argument)]

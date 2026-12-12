@@ -1150,6 +1150,46 @@ fn open_session(request: OpenSessionRequest) -> Result<ParameterSession, String>
     open_named_session(request).map_err(|(message, _)| message)
 }
 
+/// Diagnose explicit top-level nulls that cannot be represented by
+/// [`ParameterValue`], along with other invalid task overrides. Returns
+/// `None` when the recorded CASA rules cannot describe the whole refusal.
+pub fn casa_null_parameter_refusal(
+    bundle: &SurfaceContractBundle,
+    values: &BTreeMap<String, ParameterValue>,
+    nulls: &[String],
+) -> Option<String> {
+    use crate::runtime::casa_type_diagnostics::combine_type_refusals;
+    use crate::runtime::overrides::normalize_overrides;
+
+    if nulls.is_empty() {
+        return None;
+    }
+    let mut messages = Vec::with_capacity(nulls.len());
+    for name in nulls {
+        if values.contains_key(name) || !bundle.surface.bindings().iter().any(|b| &b.name == name) {
+            return None;
+        }
+        messages.push((name.clone(), null_refusal(bundle.surface.id(), name)?));
+    }
+    match normalize_overrides(bundle, values) {
+        Ok(_) => (),
+        Err(ProfileError::Diagnostics(errors)) => {
+            for error in errors {
+                messages.push((error.parameter?, error.message));
+            }
+        }
+        Err(_) => return None,
+    }
+    if messages.len() == 1 {
+        return Some(messages.pop()?.1);
+    }
+    combine_type_refusals(
+        messages
+            .iter()
+            .map(|(name, message)| (name.as_str(), message.as_str())),
+    )
+}
+
 // CasaValidator reports a null once for the parameter and once per
 // alternative. Unknown native parameters keep their transport diagnostics.
 fn null_refusal(surface: &str, name: &str) -> Option<String> {

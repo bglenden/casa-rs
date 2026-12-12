@@ -401,3 +401,21 @@ def test_single_missing_path_masks_parameter_key(monkeypatch, tmp_path):
         "all elements of the vector parameter must be a path that exists "
         '(at least one element of "vis" does not exist)'
     )
+
+
+def test_null_path_combines_with_other_type_errors(monkeypatch):
+    def reject_run(*args, **kwargs):
+        pytest.fail("invalid parameters must not reach task execution")
+
+    monkeypatch.setattr(_runner, "_execute", reject_run)
+    with pytest.raises(AssertionError) as error:
+        tasks.tclean(vis=None, mask=17)
+    assert str(error.value) == (
+        "{'mask': ['must be of cStr type', 'must be of cStrVec type'], "
+        "'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}"
+    )
+    with pytest.raises(TypeError) as error:
+        tasks.tclean(vis=str(Path.cwd()), threshold=None, nterms=None)
+    assert str(error.value) == (
+        "{'nterms': ['null value not allowed'], 'threshold': ['null value not allowed']}"
+    )

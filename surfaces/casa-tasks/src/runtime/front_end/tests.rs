@@ -1189,6 +1189,30 @@ fn command_line_reports_missing_tclean_visibility_before_other_parameter_errors(
 }
 
 #[test]
+fn null_parameters_combine_with_normalized_task_overrides() {
+    let bundle = builtin_surface_bundle("tclean").unwrap();
+    let values = BTreeMap::from([("mask".to_string(), ParameterValue::Integer(17))]);
+    assert_eq!(
+        casa_null_parameter_refusal(&bundle, &values, &["vis".into()]).as_deref(),
+        Some(
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}"
+        )
+    );
+    for nulls in [vec![], vec!["unknown".into()], vec!["mask".into()]] {
+        assert_eq!(casa_null_parameter_refusal(&bundle, &values, &nulls), None);
+    }
+    assert_eq!(
+        casa_null_parameter_refusal(
+            &bundle,
+            &BTreeMap::new(),
+            &["threshold".into(), "nterms".into()]
+        )
+        .as_deref(),
+        Some("{'nterms': ['null value not allowed'], 'threshold': ['null value not allowed']}")
+    );
+}
+
+#[test]
 fn json_run_combines_casa_choices_bounds_and_types_with_variants() {
     let surfaces = ["tclean"];
     let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {

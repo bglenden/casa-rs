@@ -148,10 +148,34 @@ pub(crate) fn parameter_value(value: &Bound<'_, PyAny>) -> PyResult<ParameterVal
 pub(crate) fn parameter_values(
     values: &Bound<'_, PyDict>,
 ) -> PyResult<BTreeMap<String, ParameterValue>> {
-    values
-        .iter()
-        .map(|(name, value)| Ok((name.extract::<String>()?, parameter_value(&value)?)))
-        .collect()
+    convert_mapping(values, None)
+}
+
+/// Preserve explicit top-level nulls for CASA diagnostics. Nested nulls
+/// still use the ordinary parameter conversion rules.
+pub(super) fn parameter_overrides(
+    values: &Bound<'_, PyDict>,
+    nulls: &mut Vec<String>,
+) -> PyResult<BTreeMap<String, ParameterValue>> {
+    convert_mapping(values, Some(nulls))
+}
+
+fn convert_mapping(
+    values: &Bound<'_, PyDict>,
+    mut nulls: Option<&mut Vec<String>>,
+) -> PyResult<BTreeMap<String, ParameterValue>> {
+    let mut converted = BTreeMap::new();
+    for (key, value) in values.iter() {
+        let name = key.extract::<String>()?;
+        if value.is_none()
+            && let Some(names) = nulls.as_mut()
+        {
+            names.push(name);
+        } else {
+            converted.insert(name, parameter_value(&value)?);
+        }
+    }
+    Ok(converted)
 }
 
 /// A [`ParameterValue`] that serializes as its plain value: a boolean,
