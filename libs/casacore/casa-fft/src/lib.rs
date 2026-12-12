@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_int, c_uint, c_void};
 use std::fmt;
 use std::marker::PhantomData;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 
 use num_complex::Complex;
 
@@ -23,25 +23,25 @@ static F64_PLANS: LazyLock<Mutex<PlanCache<f64>>> =
 static F32_THREADS: OnceLock<c_int> = OnceLock::new();
 static F64_THREADS: OnceLock<c_int> = OnceLock::new();
 
-// Temporary product/analysis callers drop their Fft2 after each plane. Retain
-// a small bounded set of measured plans rather than replanning every channel.
-const CACHED_PLAN_PAIRS_PER_PRECISION: usize = 8;
-
-/// The admitted C heap for a cached, single-threaded plan pair (twiddles
-/// and buffers). Linux FFTW keeps over 1 MiB for a measured prime 8191²
-/// real pair (#782); the macOS tests stay below 1 MiB.
+/// Base C heap charge for a cached single-threaded plan pair. Linux CI
+/// measured 2,179,088 bytes for a cold 8191² real pair (#782). Reserve
+/// 2.5 MiB for planner variability within the existing 32 MiB cache.
 pub const PLAN_PAIR_BYTES: usize = if cfg!(target_os = "linux") {
-    2 << 20
+    5 << 19
 } else {
     1 << 20
 };
 
-/// The admitted C heap for the plans this crate caches for the
-/// process: [`PLAN_PAIR_BYTES`] for each of the plan pairs cached per
-/// precision, as measured for the transforms the law runs, up to 8192². A
-/// plan a live transform still holds after the cache drops it is the
-/// transform's.
-pub const PLAN_CACHE_BYTES: usize = 2 * CACHED_PLAN_PAIRS_PER_PRECISION * PLAN_PAIR_BYTES;
+/// Retained FFTW cache allowance across both precisions. Each precision
+/// has its own half. Long axes consume multiple slots and plans exceeding
+/// that half are built for one execution only. Idle transforms do not pin
+/// evicted entries. This excludes active calls (including FFTW execution
+/// scratch of up to 256 KiB per buffered node) and explicitly owned plans.
+pub const PLAN_CACHE_BYTES: usize = if cfg!(target_os = "linux") {
+    32 << 20
+} else {
+    16 << 20
+};
 
 /// The admitted C heap for one FFTW plan pair on `threads` threads,
 /// which a transform that owns its plans charges
@@ -52,15 +52,61 @@ pub const PLAN_CACHE_BYTES: usize = 2 * CACHED_PLAN_PAIRS_PER_PRECISION * PLAN_P
 /// law `an_owned_threaded_plan_pair_keeps_at_most_its_bytes`).
 #[must_use]
 pub const fn plan_pair_bytes(threads: usize) -> usize {
-    threads.saturating_add(1).saturating_mul(1 << 20)
+    let bytes = threads.saturating_add(1).saturating_mul(1 << 20);
+    if bytes < PLAN_PAIR_BYTES {
+        PLAN_PAIR_BYTES
+    } else {
+        bytes
+    }
 }
+
+// Linux FFTW 3.3.10 used up to 131 bytes per point in a sweep of
+// elongated prime axes. The cold 19457 x 1 real f64 pair retained
+// 2,743,504 bytes including initialization. Allow 144 bytes per point
+// plus 256 KiB of fixed overhead on long axes. The square law covers
+// the ordinary range through 8192².
+const fn long_axis_bytes([rows, cols]: [usize; 2]) -> usize {
+    if rows <= 8192 && cols <= 8192 {
+        0
+    } else {
+        rows.saturating_add(cols)
+            .saturating_mul(144)
+            .saturating_add(256 << 10)
+    }
+}
+
+/// C heap allowance for an explicitly owned pair, including long prime axes.
+/// Each worker can hold independent twiddle tables.
+#[must_use]
+pub const fn owned_plan_bytes(shape: [usize; 2], threads: usize) -> usize {
+    let threads = if threads == 0 { 1 } else { threads };
+    let base = plan_pair_bytes(threads);
+    let axes = long_axis_bytes(shape).saturating_mul(threads);
+    if axes > base { axes } else { base }
+}
+
+/// Plan memory outside the cache for a default transform. Single-thread
+/// plans exceeding one precision's budget live only during execution.
+#[must_use]
+pub const fn uncached_plan_bytes(shape: [usize; 2], threads: usize) -> usize {
+    if threads > 1 || long_axis_bytes(shape) > PLAN_CACHE_BYTES / 2 {
+        owned_plan_bytes(shape, threads)
+    } else {
+        0
+    }
+}
+
+const ALIGNMENT_SLOTS: usize = 64;
 
 /// Heap bytes planning a transform of `elements` values of `T` holds while
 /// FFTW plans it, beside the plans: the aligned scratch plane it plans on.
-/// A transform plans when its plan is not cached.
+/// A transform plans when its plan is not cached. The estimate saturates
+/// at `u64::MAX` when the requested allocation would overflow.
 #[must_use]
 pub const fn planning_bytes<T: FftScalar>(elements: usize) -> u64 {
-    ((elements + 64) * size_of::<Complex<T>>()) as u64
+    (elements as u64)
+        .saturating_add(ALIGNMENT_SLOTS as u64)
+        .saturating_mul(size_of::<Complex<T>>() as u64)
 }
 
 struct PlanCache<T: FftScalar> {
@@ -84,13 +130,20 @@ impl<T: FftScalar> PlanCache<T> {
             self.oldest_first.push_back(key);
             return Ok(Arc::clone(plans));
         }
+        let charge = key.cache_bytes();
+        let budget = PLAN_CACHE_BYTES / 2;
+        if charge > budget {
+            return Plans::<T>::create(key, elements).map(Arc::new);
+        }
+        let mut retained: usize = self.plans.keys().map(Key::cache_bytes).sum();
+        while retained > budget - charge {
+            let expired = self.oldest_first.pop_front().expect("nonempty cache");
+            self.plans.remove(&expired);
+            retained -= expired.cache_bytes();
+        }
         let plans = Arc::new(Plans::<T>::create(key, elements)?);
         self.plans.insert(key, Arc::clone(&plans));
         self.oldest_first.push_back(key);
-        if self.plans.len() > CACHED_PLAN_PAIRS_PER_PRECISION {
-            let expired = self.oldest_first.pop_front().expect("nonempty cache");
-            self.plans.remove(&expired);
-        }
         Ok(plans)
     }
 }
@@ -103,6 +156,12 @@ pub struct Key {
     threads: usize,
     real: bool,
     estimate: bool,
+}
+
+impl Key {
+    fn cache_bytes(&self) -> usize {
+        PLAN_PAIR_BYTES.max(long_axis_bytes(self.shape))
+    }
 }
 
 /// A shape, layout, or native planner error.
@@ -359,10 +418,10 @@ impl<T: FftScalar> Plans<T> {
         }
         // SAFETY: FFTW planner and global thread settings are serialized.
         unsafe { T::set_threads(threads) };
-        let mut scratch = vec![Complex::<T>::default(); elements + 64];
-        let pointer = (0..64)
+        let mut scratch = vec![Complex::<T>::default(); elements + ALIGNMENT_SLOTS];
+        let pointer = (0..ALIGNMENT_SLOTS)
             .map(|offset| {
-                // SAFETY: the allocation contains at least elements + 64 entries.
+                // SAFETY: the allocation contains at least elements + ALIGNMENT_SLOTS entries.
                 unsafe { scratch.as_mut_ptr().add(offset) }
             })
             .find(|&pointer| T::alignment(pointer) == key.alignment)
@@ -403,6 +462,20 @@ impl<T: FftScalar> Plans<T> {
     }
 }
 
+enum PlanHandle<T: FftScalar> {
+    Owned(Arc<Plans<T>>),
+    Cached(Weak<Plans<T>>),
+}
+
+impl<T: FftScalar> PlanHandle<T> {
+    fn get(&self) -> Option<Arc<Plans<T>>> {
+        match self {
+            Self::Owned(plan) => Some(Arc::clone(plan)),
+            Self::Cached(plan) => plan.upgrade(),
+        }
+    }
+}
+
 /// A reusable direct in-place two-dimensional complex FFT. FFTW transforms
 /// are unnormalized; callers own centering and inverse normalization.
 pub struct Fft2<T: FftScalar> {
@@ -413,7 +486,7 @@ pub struct Fft2<T: FftScalar> {
     /// Whether the transform plans for itself, outside the process cache
     /// ([`Self::with_owned_plan`]).
     owned: bool,
-    current: Option<(Key, Arc<Plans<T>>)>,
+    current: Option<(Key, PlanHandle<T>)>,
 }
 
 impl<T: FftScalar> fmt::Debug for Fft2<T> {
@@ -435,14 +508,18 @@ impl<T: FftScalar> Fft2<T> {
     /// Validate a two-dimensional shape and the native FFT thread count the
     /// caller chooses. A single-threaded transform runs on the caller and
     /// can share its plan with the process cache. A threaded transform owns
-    /// its plan pair, charged at [`plan_pair_bytes`].
+    /// its plan pair, charged at [`owned_plan_bytes`].
     pub fn with_threads(shape: [usize; 2], threads: usize) -> Result<Self, FftError> {
         let elements = shape[0]
             .checked_mul(shape[1])
             .ok_or(FftError::InvalidShape)?;
+        Self::for_storage(shape, threads, elements)
+    }
+
+    fn for_storage(shape: [usize; 2], threads: usize, elements: usize) -> Result<Self, FftError> {
         if shape.contains(&0)
             || shape.iter().any(|&n| c_int::try_from(n).is_err())
-            || elements.checked_add(64).is_none()
+            || planning_bytes::<T>(elements) > isize::MAX as u64
         {
             return Err(FftError::InvalidShape);
         }
@@ -470,7 +547,7 @@ impl<T: FftScalar> Fft2<T> {
 
     /// Plan for this transform alone, outside the process cache: its plans
     /// are made at its first transform of a layout and destroyed with it,
-    /// and its owner charges them ([`plan_pair_bytes`]). For a threaded
+    /// and its owner charges them ([`owned_plan_bytes`]). For a threaded
     /// transform, whose plans the cache's allowance ([`PLAN_CACHE_BYTES`])
     /// does not cover (#780 review). FFTW's in-process wisdom keeps
     /// replanning a measured layout cheap.
@@ -503,18 +580,25 @@ impl<T: FftScalar> Fft2<T> {
             real,
             estimate: self.estimate,
         };
-        if self.current.as_ref().is_none_or(|(held, _)| *held != key) {
-            let plans = if self.owned {
-                // The owner's reservation holds one pair, even when a new
-                // alignment needs a different plan.
-                self.current = None;
-                Arc::new(Plans::create(key, self.elements)?)
-            } else {
-                T::get_plan(key, self.elements)?
-            };
-            self.current = Some((key, plans));
-        }
-        let plans = &self.current.as_ref().expect("plan exists").1;
+        let held = self
+            .current
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .and_then(|(_, handle)| handle.get());
+        // Hold a strong reference through execution even if a concurrent
+        // insertion evicts this key.
+        let plans = if let Some(plans) = held {
+            plans
+        } else if self.owned {
+            self.current = None;
+            let plans = Arc::new(Plans::create(key, self.elements)?);
+            self.current = Some((key, PlanHandle::Owned(Arc::clone(&plans))));
+            plans
+        } else {
+            let plans = T::get_plan(key, self.elements)?;
+            self.current = Some((key, PlanHandle::Cached(Arc::downgrade(&plans))));
+            plans
+        };
         let plan = if inverse {
             plans.inverse
         } else {
@@ -557,7 +641,10 @@ pub struct RealFft2<T: FftScalar> {
 impl<T: FftScalar> RealFft2<T> {
     /// Validate the logical shape with an explicit native FFT thread count.
     pub fn with_threads(shape: [usize; 2], threads: usize) -> Result<Self, FftError> {
-        Self::from_fft(Fft2::with_threads(shape, threads)?)
+        let elements = Self::spectrum_len(shape).ok_or(FftError::InvalidShape)?;
+        Ok(Self {
+            fft: Fft2::for_storage(shape, threads, elements)?,
+        })
     }
 
     /// Use FFTW's inexpensive planning policy for a bounded transform sequence.
@@ -572,11 +659,6 @@ impl<T: FftScalar> RealFft2<T> {
     pub fn with_owned_plan(mut self) -> Self {
         self.fft = self.fft.with_owned_plan();
         self
-    }
-
-    fn from_fft(mut fft: Fft2<T>) -> Result<Self, FftError> {
-        fft.elements = Self::spectrum_len(fft.shape).ok_or(FftError::InvalidShape)?;
-        Ok(Self { fft })
     }
 
     /// Complex values of the shared real/spectrum allocation of a `shape`
@@ -612,6 +694,27 @@ impl<T: FftScalar> RealFft2<T> {
 mod tests {
     use super::*;
     use std::thread;
+
+    #[test]
+    fn planning_charge_covers_alignment_and_rejects_impossible_allocations() {
+        assert_eq!(super::planning_bytes::<f32>(1), 65 * 8);
+        let huge = [i32::MAX as usize; 2];
+        assert!(matches!(
+            Fft2::<f64>::with_threads(huge, 1),
+            Err(super::FftError::InvalidShape)
+        ));
+        assert!(matches!(
+            RealFft2::<f64>::with_threads(huge, 1),
+            Err(super::FftError::InvalidShape)
+        ));
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(super::planning_bytes::<f64>(usize::MAX), u64::MAX);
+            let shape = [1 << 30, 1 << 29];
+            assert!(Fft2::<f64>::with_threads(shape, 1).is_err());
+            assert!(RealFft2::<f64>::with_threads(shape, 1).is_ok());
+        }
+    }
 
     fn direct(input: &[Complex<f64>], shape: [usize; 2], inverse: bool) -> Vec<Complex<f64>> {
         let sign = if inverse { 1.0 } else { -1.0 };
@@ -714,12 +817,12 @@ mod tests {
                     let mut storage = vec![Complex::<f32>::new(1.0, 1.0); fft.storage_len()];
                     fft.forward(&mut storage).unwrap();
                     assert!((storage[0].re - 288.0).abs() < 1e-4);
-                    let retained = Arc::clone(&fft.fft.current.as_ref().unwrap().1);
+                    let retained = fft.fft.current.as_ref().unwrap().1.get().unwrap();
                     let mut another = RealFft2::<f32>::with_threads(shape, 1).unwrap();
                     another.inverse(&mut storage).unwrap();
                     assert!(Arc::ptr_eq(
                         &retained,
-                        &another.fft.current.as_ref().unwrap().1
+                        &another.fft.current.as_ref().unwrap().1.get().unwrap()
                     ));
                     for row in storage.chunks_exact(fft.real_row_stride() / 2) {
                         for value in &row[..shape[1] / 2] {
@@ -732,7 +835,7 @@ mod tests {
                     complex.transform(&mut full, false).unwrap();
                     assert!(!Arc::ptr_eq(
                         &retained,
-                        &complex.current.as_ref().unwrap().1
+                        &complex.current.as_ref().unwrap().1.get().unwrap()
                     ));
                 })
             })
@@ -770,11 +873,14 @@ mod tests {
         let mut plane = vec![Complex::<f64>::new(1.0, 0.0); 37 * 43];
         let mut first = Fft2::<f64>::with_threads([37, 43], 1).unwrap();
         first.transform(&mut plane, false).unwrap();
-        let retained = Arc::clone(&first.current.as_ref().unwrap().1);
+        let retained = first.current.as_ref().unwrap().1.get().unwrap();
         drop(first);
         let mut second = Fft2::<f64>::with_threads([37, 43], 1).unwrap();
         second.transform(&mut plane, true).unwrap();
-        assert!(Arc::ptr_eq(&retained, &second.current.as_ref().unwrap().1));
+        assert!(Arc::ptr_eq(
+            &retained,
+            &second.current.as_ref().unwrap().1.get().unwrap()
+        ));
     }
 
     #[test]
@@ -791,7 +897,7 @@ mod tests {
         for (actual, expected) in actual.iter().zip(direct(&initial, shape, false)) {
             assert!((*actual - expected).norm() < 1e-10);
         }
-        let estimated = Arc::clone(&fft.current.as_ref().unwrap().1);
+        let estimated = fft.current.as_ref().unwrap().1.get().unwrap();
         fft.transform(&mut actual, true).unwrap();
         for (actual, expected) in actual.iter().zip(&initial) {
             assert!((*actual / 35.0 - expected).norm() < 1e-11);
@@ -800,13 +906,16 @@ mod tests {
         measured.transform(&mut actual, false).unwrap();
         assert!(!Arc::ptr_eq(
             &estimated,
-            &measured.current.as_ref().unwrap().1
+            &measured.current.as_ref().unwrap().1.get().unwrap()
         ));
         let mut reused = Fft2::<f64>::with_threads(shape, 1)
             .unwrap()
             .with_estimated_plan();
         reused.transform(&mut actual, true).unwrap();
-        assert!(Arc::ptr_eq(&estimated, &reused.current.as_ref().unwrap().1));
+        assert!(Arc::ptr_eq(
+            &estimated,
+            &reused.current.as_ref().unwrap().1.get().unwrap()
+        ));
     }
 
     #[test]

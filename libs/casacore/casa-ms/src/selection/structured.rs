@@ -5,31 +5,28 @@ use super::*;
 pub(super) fn apply_structured_selection(
     sel: &CompiledMsSelection,
     ms: &MeasurementSet,
-    effective_ddids: &[i32],
     rows_per_block: Option<usize>,
     exclude_autocorrelations: bool,
     first_only: bool,
     work: SelectionWork<'_>,
 ) -> MsResult<Vec<usize>> {
     let setup_started_at = Instant::now();
-    if sel.field_ids.as_ref().is_some_and(Vec::is_empty) {
+    if sel.field_ids.as_ref().is_some_and(Vec::is_empty)
+        || sel.state_ranges.as_ref().is_some_and(Vec::is_empty)
+        || sel.data_desc_ranges.as_ref().is_some_and(Vec::is_empty)
+    {
         return Ok(Vec::new());
     }
     let field_ids: HashSet<i32> = sel.field_ids.iter().flatten().copied().collect();
     let spw_ddids: HashSet<i32> = sel
         .spw_data_desc_ids
         .as_deref()
-        .unwrap_or(effective_ddids)
+        .unwrap_or_default()
         .iter()
         .copied()
         .collect();
-    let data_desc_ids: HashSet<i32> = sel.data_desc_ids.iter().copied().collect();
     let antenna_ids: HashSet<i32> = sel.antenna_ids.iter().copied().collect();
     let baselines: HashSet<(i32, i32)> = sel.baselines.iter().copied().collect();
-    let scan_numbers: HashSet<i32> = sel.scan_numbers.iter().copied().collect();
-    let state_ids: HashSet<i32> = sel.state_ids.iter().copied().collect();
-    let observation_ids: HashSet<i32> = sel.observation_ids.iter().copied().collect();
-    let array_ids: HashSet<i32> = sel.array_ids.iter().copied().collect();
     let uv_lambda_by_ddid = if sel
         .uv_ranges
         .iter()
@@ -42,7 +39,7 @@ pub(super) fn apply_structured_selection(
         BTreeMap::new()
     };
 
-    if (!sel.spw_ids.is_empty() || sel.spw_data_desc_ids.is_some()) && spw_ddids.is_empty() {
+    if sel.spw_data_desc_ids.is_some() && spw_ddids.is_empty() {
         return Ok(Vec::new());
     }
 
@@ -50,11 +47,12 @@ pub(super) fn apply_structured_selection(
     let needs_antennas = exclude_autocorrelations
         || !antenna_ids.is_empty()
         || !baselines.is_empty()
+        || !sel.baseline_groups.is_empty()
         || sel.casa_baseline.is_some();
     let column_request = StructuredSelectionColumnRequest {
         field: !field_ids.is_empty(),
         data_desc: !spw_ddids.is_empty()
-            || !data_desc_ids.is_empty()
+            || sel.data_desc_ranges.is_some()
             || !uv_lambda_by_ddid.is_empty()
             || sel
                 .casa_uv
@@ -63,10 +61,10 @@ pub(super) fn apply_structured_selection(
         antenna1: needs_antennas,
         antenna2: needs_antennas,
         time: sel.time_range.is_some() || sel.casa_time.is_some(),
-        scan: !scan_numbers.is_empty() || sel.casa_scan_ranges.is_some(),
-        state: !state_ids.is_empty(),
-        observation: !observation_ids.is_empty() || sel.casa_observation_ranges.is_some(),
-        array: !array_ids.is_empty() || sel.casa_array_ranges.is_some(),
+        scan: sel.casa_scan_ranges.is_some(),
+        state: sel.state_ranges.is_some(),
+        observation: sel.casa_observation_ranges.is_some(),
+        array: sel.casa_array_ranges.is_some(),
         feed: sel.casa_feed.is_some(),
         uvw: !sel.uv_ranges.is_empty() || sel.casa_uv.is_some(),
     };
@@ -98,13 +96,8 @@ pub(super) fn apply_structured_selection(
                 &columns,
                 &field_ids,
                 &spw_ddids,
-                &data_desc_ids,
                 &antenna_ids,
                 &baselines,
-                &scan_numbers,
-                &state_ids,
-                &observation_ids,
-                &array_ids,
                 &uv_lambda_by_ddid,
             ) {
                 rows.push(row);
@@ -138,7 +131,7 @@ pub(super) fn apply_structured_selection(
             needs_antennas,
             column_request.time,
             column_request.scan,
-            !state_ids.is_empty(),
+            sel.state_ranges.is_some(),
             column_request.observation,
             column_request.array,
             column_request.feed,
@@ -156,13 +149,8 @@ pub(super) fn structured_row_matches(
     columns: &StructuredSelectionColumns,
     field_ids: &HashSet<i32>,
     spw_ddids: &HashSet<i32>,
-    data_desc_ids: &HashSet<i32>,
     antenna_ids: &HashSet<i32>,
     baselines: &HashSet<(i32, i32)>,
-    scan_numbers: &HashSet<i32>,
-    state_ids: &HashSet<i32>,
-    observation_ids: &HashSet<i32>,
-    array_ids: &HashSet<i32>,
     uv_lambda_by_ddid: &BTreeMap<i32, f64>,
 ) -> bool {
     if columns
@@ -175,7 +163,7 @@ pub(super) fn structured_row_matches(
     if let Some(column) = columns.data_desc.as_ref() {
         let data_desc_id = column[slot];
         if (!spw_ddids.is_empty() && !spw_ddids.contains(&data_desc_id))
-            || (!data_desc_ids.is_empty() && !data_desc_ids.contains(&data_desc_id))
+            || !row_id_matches(data_desc_id, &sel.data_desc_ranges)
         {
             return false;
         }
@@ -186,7 +174,14 @@ pub(super) fn structured_row_matches(
         if (!antenna_ids.is_empty()
             && !antenna_ids.contains(&pair.0)
             && !antenna_ids.contains(&pair.1))
-            || (!baselines.is_empty() && !baselines.contains(&pair))
+            || ((!baselines.is_empty() || !sel.baseline_groups.is_empty())
+                && !baselines.contains(&pair)
+                && !baselines.contains(&(pair.1, pair.0))
+                && !sel.baseline_groups.iter().any(|(left, right)| {
+                    let matches =
+                        |a, b| left.binary_search(&a).is_ok() && right.binary_search(&b).is_ok();
+                    matches(pair.0, pair.1) || matches(pair.1, pair.0)
+                }))
             || sel.casa_baseline.as_ref().is_some_and(|selection| {
                 // Existing and out-of-table IDs have distinct predicate
                 // slots. Offset signed IDs into out-of-table slots without
@@ -234,31 +229,25 @@ pub(super) fn structured_row_matches(
     columns
         .scan
         .as_ref()
-        .is_none_or(|column| row_id_matches(column[slot], scan_numbers, &sel.casa_scan_ranges))
+        .is_none_or(|column| row_id_matches(column[slot], &sel.casa_scan_ranges))
         && columns
             .state
             .as_ref()
-            .is_none_or(|column| state_ids.contains(&column[slot]))
-        && columns.observation.as_ref().is_none_or(|column| {
-            row_id_matches(column[slot], observation_ids, &sel.casa_observation_ranges)
-        })
+            .is_none_or(|column| row_id_matches(column[slot], &sel.state_ranges))
+        && columns
+            .observation
+            .as_ref()
+            .is_none_or(|column| row_id_matches(column[slot], &sel.casa_observation_ranges))
         && columns
             .array
             .as_ref()
-            .is_none_or(|column| row_id_matches(column[slot], array_ids, &sel.casa_array_ranges))
+            .is_none_or(|column| row_id_matches(column[slot], &sel.casa_array_ranges))
 }
 
-pub(super) fn row_id_matches(
-    id: i32,
-    ids: &HashSet<i32>,
-    ranges: &Option<Vec<(i32, i32)>>,
-) -> bool {
-    (ids.is_empty() || ids.contains(&id))
-        && ranges.as_ref().is_none_or(|ranges| {
-            ranges
-                .iter()
-                .any(|&(start, end)| (start..=end).contains(&id))
-        })
+fn row_id_matches(id: i32, ranges: &Option<Vec<(i32, i32)>>) -> bool {
+    ranges
+        .as_ref()
+        .is_none_or(|ranges| syntax::ranges_contain(ranges, id))
 }
 
 pub(super) fn uv_range_matches(
@@ -454,34 +443,39 @@ pub(super) fn append_csv(target: &mut Option<String>, value: &str) {
     }
 }
 
-/// Resolve antenna names to IDs using the ANTENNA subtable.
-pub(super) fn resolve_antenna_names(ms: &MeasurementSet, names: &[String]) -> MsResult<Vec<i32>> {
-    let ant = ms.antenna()?;
-    let mut ids = Vec::new();
-    for row in 0..ant.row_count() {
-        let name = ant.name(row)?;
-        if names.iter().any(|n| n == &name) {
-            ids.push(row as i32);
-        }
-    }
-    if ids.is_empty() {
-        return Err(MsError::MissingColumn {
-            column: format!("antenna names {names:?}"),
-            table: "ANTENNA".to_string(),
-        });
-    }
-    Ok(ids)
-}
-
 /// Resolve spectral window IDs to DATA_DESC_IDs using the DATA_DESCRIPTION subtable.
-pub(super) fn resolve_spw_to_ddid(ms: &MeasurementSet, spw_ids: &[i32]) -> MsResult<Vec<i32>> {
+pub(super) fn resolve_spw_to_ddid(
+    ms: &MeasurementSet,
+    clauses: &[syntax::SpwRange],
+    channels: &mut BTreeMap<i32, ChannelSelection>,
+) -> MsResult<Vec<i32>> {
     let dd = ms.data_description()?;
+    let intervals = syntax::window_intervals(clauses);
+    let retain_channels = clauses.iter().any(|clause| clause.channels.is_some());
+    let mut matched = std::collections::BTreeSet::new();
     let mut ddids = Vec::new();
     for row in 0..dd.row_count() {
-        let spw_id = dd.spectral_window_id(row)?;
-        if spw_ids.contains(&spw_id) {
+        let id = dd.spectral_window_id(row)?;
+        if syntax::ranges_contain(&intervals, id) {
             ddids.push(row as i32);
+            if retain_channels {
+                matched.insert(id);
+            }
         }
+    }
+    if retain_channels {
+        // Keep clause order and whole-window dominance. Multiple DD rows
+        // for the same SPW must not duplicate its channel segments.
+        let mut selectors = Vec::new();
+        for clause in clauses {
+            selectors.extend(matched.range(clause.windows.clone()).map(|&spw_id| {
+                syntax::SpwSelector {
+                    spw_id,
+                    channels: clause.channels.clone(),
+                }
+            }));
+        }
+        *channels = syntax::SpwSelector::channel_restrictions(selectors);
     }
     Ok(ddids)
 }

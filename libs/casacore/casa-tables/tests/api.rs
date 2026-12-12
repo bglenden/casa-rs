@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #[path = "api_cases/array_shape_metadata.rs"]
 mod array_shape_metadata;
+#[path = "api_cases/bitflags.rs"]
+mod bitflags;
 #[path = "api_cases/casacore_ism_indirect_arrays.rs"]
 mod casacore_ism_indirect_arrays;
 #[path = "api_cases/fixed_array_storage.rs"]
@@ -17,6 +19,8 @@ mod memory_harness;
 mod selected_incremental_arrays;
 #[path = "api_cases/selected_read_footprint.rs"]
 mod selected_read_footprint;
+#[path = "api_cases/selected_shapes.rs"]
+mod selected_shapes;
 #[path = "api_cases/selected_write_footprint.rs"]
 mod selected_write_footprint;
 #[path = "api_cases/ssm_long_strings.rs"]

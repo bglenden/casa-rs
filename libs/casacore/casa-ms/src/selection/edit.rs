@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Canonical syntax and dataset-context validation for MeasurementSet selectors.
 
-use crate::selection::syntax::{parse_numeric_id_selector, parse_spw_selector};
+use crate::selection::syntax::{first_invalid_id, parse_numeric_id_ranges, parse_spw_ranges};
 use crate::{MeasurementSet, MsError, MsResult, MsSelection};
 
 /// Selector fields accepted by [`validate_ms_selector_edit`].
@@ -59,18 +59,33 @@ pub fn validate_ms_selector_edit(
 
     let mut request = MsSelection::default();
     match kind {
-        MsSelectorKind::Field => request.field = Some(value.to_string()),
-        MsSelectorKind::SpectralWindow => request.spw = Some(value.to_string()),
+        // Resolve once against the catalogue. CASA retains partial matches
+        // and permits out-of-range numbers as FIELD names or codes.
+        MsSelectorKind::Field => return ms.resolve_field_selector(value).map(|_| ()),
+        MsSelectorKind::SpectralWindow => return validate_spw_bounds(ms, value),
         MsSelectorKind::TimeRange => request.timerange = Some(value.to_string()),
         MsSelectorKind::UvRange => request.uvrange = Some(value.to_string()),
         MsSelectorKind::Antenna => request.antenna = Some(value.to_string()),
-        MsSelectorKind::Scan => request.scan = Some(value.to_string()),
+        MsSelectorKind::Scan | MsSelectorKind::Array => {
+            return parse_numeric_id_ranges(value, selector_label(kind)).map(|_| ());
+        }
         MsSelectorKind::Correlation => request.correlation = Some(value.to_string()),
-        MsSelectorKind::Array => request.array = Some(value.to_string()),
-        MsSelectorKind::Observation => request.observation = Some(value.to_string()),
+        MsSelectorKind::Observation => {
+            let ranges = parse_numeric_id_ranges(value, "observation")?;
+            let count = ms.observation()?.row_count();
+            if let Some(id) = ranges
+                .into_iter()
+                .find_map(|(first, last)| first_invalid_id(first, last, count))
+            {
+                return Err(MsError::InvalidInput(format!(
+                    "observation id {id} is not present in this MeasurementSet"
+                )));
+            }
+            return Ok(());
+        }
         MsSelectorKind::Intent => request.intent = Some(value.to_string()),
         MsSelectorKind::Feed => {
-            validate_numeric_membership(value, "feed", feed_ids(ms)?.as_slice())?;
+            validate_feed_ids(ms, value)?;
             return Ok(());
         }
         MsSelectorKind::MsSelect => request.msselect = Some(value.to_string()),
@@ -80,90 +95,39 @@ pub fn validate_ms_selector_edit(
                     "channel edit validation requires a selected spectral window".to_string(),
                 )
             })?;
-            request.spw = Some(format!("{spw_id}:{value}"));
+            return validate_spw_bounds(ms, &format!("{spw_id}:{value}"));
         }
     }
 
     request.compile(ms)?;
-    validate_dataset_bounds(ms, kind, value, context)
-}
-
-fn validate_dataset_bounds(
-    ms: &MeasurementSet,
-    kind: MsSelectorKind,
-    value: &str,
-    context: MsSelectorEditContext,
-) -> MsResult<()> {
-    match kind {
-        MsSelectorKind::Field => {
-            let numeric = numeric_parts(value);
-            validate_ids_below(&numeric, "field", ms.field()?.row_count())
-        }
-        MsSelectorKind::SpectralWindow => validate_spw_bounds(ms, value),
-        MsSelectorKind::ImageChannels => {
-            let spw_id = context.spectral_window_id.expect("checked by caller");
-            validate_spw_bounds(ms, &format!("{spw_id}:{value}"))
-        }
-        MsSelectorKind::Antenna => {
-            let ids = antenna_numeric_parts(value);
-            validate_ids_below(&ids, "antenna", ms.antenna()?.row_count())
-        }
-        MsSelectorKind::Observation => validate_numeric_membership(
-            value,
-            "observation",
-            &(0..ms.observation()?.row_count() as i32).collect::<Vec<_>>(),
-        ),
-        MsSelectorKind::Scan | MsSelectorKind::Array => {
-            parse_numeric_id_selector(value, selector_label(kind)).map(|_| ())
-        }
-        MsSelectorKind::TimeRange
-        | MsSelectorKind::UvRange
-        | MsSelectorKind::Correlation
-        | MsSelectorKind::Intent
-        | MsSelectorKind::Feed
-        | MsSelectorKind::MsSelect => Ok(()),
-    }
-}
-
-fn validate_spw_bounds(ms: &MeasurementSet, value: &str) -> MsResult<()> {
-    let spectral_window = ms.spectral_window()?;
-    for selector in parse_spw_selector(value)? {
-        let spw_id = usize::try_from(selector.spw_id).map_err(|_| {
-            MsError::InvalidInput(format!(
-                "spectral-window id {} is negative",
-                selector.spw_id
-            ))
-        })?;
-        if spw_id >= spectral_window.row_count() {
-            return Err(MsError::InvalidInput(format!(
-                "spectral-window id {spw_id} is outside 0..{}",
-                spectral_window.row_count()
-            )));
-        }
-        if let Some(channels) = selector.channels {
-            let total = usize::try_from(spectral_window.num_chan(spw_id)?).map_err(|_| {
-                MsError::InvalidInput(format!(
-                    "spectral-window {spw_id} has a negative channel count"
-                ))
-            })?;
-            channels.indices(total)?;
-        }
+    if matches!(kind, MsSelectorKind::Antenna) {
+        let ids = antenna_numeric_parts(value);
+        validate_ids_below(&ids, "antenna", ms.antenna()?.row_count())?;
     }
     Ok(())
 }
 
-fn numeric_parts(value: &str) -> Vec<i32> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|part| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|character| character.is_ascii_digit() || character == '~')
-        })
-        .flat_map(|part| parse_numeric_id_selector(part, "selector").unwrap_or_default())
-        .collect()
+fn validate_spw_bounds(ms: &MeasurementSet, value: &str) -> MsResult<()> {
+    let clauses = parse_spw_ranges(value)?;
+    let spectral_window = ms.spectral_window()?;
+    let count = spectral_window.row_count();
+    for clause in clauses {
+        if let Some(id) = clause.first_invalid_window(count) {
+            validate_ids_below(&[id], "spectral-window", count)?;
+        }
+        if let Some(channels) = clause.channels {
+            for spw_id in clause.windows {
+                let total =
+                    usize::try_from(spectral_window.num_chan(spw_id as usize)?).map_err(|_| {
+                        MsError::InvalidInput(format!(
+                            "spectral-window {spw_id} has a negative channel count"
+                        ))
+                    })?;
+                channels.validate_bounds(total)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn antenna_numeric_parts(value: &str) -> Vec<i32> {
@@ -187,27 +151,21 @@ fn validate_ids_below(ids: &[i32], label: &str, upper: usize) -> MsResult<()> {
     Ok(())
 }
 
-fn validate_numeric_membership(value: &str, label: &str, allowed: &[i32]) -> MsResult<()> {
-    for id in parse_numeric_id_selector(value, label)? {
-        if !allowed.contains(&id) {
+fn validate_feed_ids(ms: &MeasurementSet, value: &str) -> MsResult<()> {
+    let ranges = parse_numeric_id_ranges(value, "feed")?;
+    let feed = ms.feed()?;
+    let mut allowed = std::collections::HashSet::new();
+    for row in 0..feed.row_count() {
+        allowed.insert(feed.i32(row, "FEED_ID")?);
+    }
+    for (first, last) in ranges {
+        if let Some(id) = (first..=last).find(|id| !allowed.contains(id)) {
             return Err(MsError::InvalidInput(format!(
-                "{label} id {id} is not present in this MeasurementSet"
+                "feed id {id} is not present in this MeasurementSet"
             )));
         }
     }
     Ok(())
-}
-
-fn feed_ids(ms: &MeasurementSet) -> MsResult<Vec<i32>> {
-    let feed = ms.feed()?;
-    let mut ids = Vec::new();
-    for row in 0..feed.row_count() {
-        let id = feed.i32(row, "FEED_ID")?;
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    Ok(ids)
 }
 
 fn selector_label(kind: MsSelectorKind) -> &'static str {
@@ -215,5 +173,25 @@ fn selector_label(kind: MsSelectorKind) -> &'static str {
         MsSelectorKind::Scan => "scan",
         MsSelectorKind::Array => "array",
         _ => "selector",
+    }
+}
+
+#[test]
+fn selector_edits_check_large_intervals_without_expansion() {
+    use crate::builder::MeasurementSetBuilder;
+    let ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+    let check = |kind| {
+        validate_ms_selector_edit(&ms, kind, "0~2147483647", MsSelectorEditContext::default())
+    };
+    for kind in [MsSelectorKind::Scan, MsSelectorKind::Array] {
+        check(kind).unwrap();
+    }
+    for kind in [
+        MsSelectorKind::SpectralWindow,
+        MsSelectorKind::Observation,
+        MsSelectorKind::Feed,
+    ] {
+        let error = check(kind).unwrap_err();
+        assert!(error.to_string().contains("id 0 "), "{error}");
     }
 }

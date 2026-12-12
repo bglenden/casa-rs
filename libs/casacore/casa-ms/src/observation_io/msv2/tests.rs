@@ -72,10 +72,8 @@ fn spectral_content_can_be_evaluated_for_dynamic_virtual_arrays() {
         let reopened = Table::open(TableOptions::new(&path)).unwrap();
         let column = reopened.column_accessor("WEIGHT_SPECTRUM").unwrap();
         if computed {
-            assert!(matches!(
-                column.array_cell_has_content_uncached(0),
-                Err(casa_tables::TableError::ArrayShapeUnavailable { .. })
-            ));
+            assert!(!column.array_cell_has_content_uncached(0).unwrap());
+            assert!(column.array_cell_has_content_uncached(1).unwrap());
         } else {
             assert!(column.array_cell_has_content_uncached(0).unwrap());
             assert!(!column.array_cell_has_content_uncached(1).unwrap());
@@ -87,11 +85,11 @@ fn spectral_content_can_be_evaluated_for_dynamic_virtual_arrays() {
             assert!(cells[2].is_none() && cells[3].is_none());
         }
         assert_eq!(
-            has_content(&reopened, "WEIGHT_SPECTRUM", 0).unwrap(),
+            has_content(&reopened, "WEIGHT_SPECTRUM", 0, &mut |_| Ok(())).unwrap(),
             !computed
         );
         assert_eq!(
-            has_content(&reopened, "WEIGHT_SPECTRUM", 1).unwrap(),
+            has_content(&reopened, "WEIGHT_SPECTRUM", 1, &mut |_| Ok(())).unwrap(),
             computed
         );
     }
@@ -137,4 +135,50 @@ fn sigma_weights_follow_casas_column_rule() {
         (stored.rule, stored.variable.as_str(), stored.per_channel),
         (WeightRule::Stored, "WEIGHT_SPECTRUM", true)
     );
+}
+
+#[test]
+fn spectral_flag_probe_propagates_admission_refusal() {
+    use super::ObservationError;
+    use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue, Value};
+    use casa_tables::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("weights");
+    let mut main = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
+            ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
+        ])
+        .unwrap(),
+    );
+    main.bind_taql_column("WEIGHT_SPECTRUM", "array(1.0, 2, nfalse(FLAG))")
+        .unwrap();
+    for flag in [true, false] {
+        let flags = ArrayD::from_elem(IxDyn(&[2, 8192]), flag);
+        main.add_row(RecordValue::new(vec![RecordField::new(
+            "FLAG",
+            Value::Array(ArrayValue::Bool(flags)),
+        )]))
+        .unwrap();
+    }
+    main.save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let table = Table::open(TableOptions::new(&path)).unwrap();
+    for row in 0..2 {
+        let denied = has_content(&table, "WEIGHT_SPECTRUM", row, &mut |required| {
+            Err(ObservationError::OverBudget {
+                what: "flag cell",
+                required,
+                budget: 0,
+            })
+        });
+        assert!(
+            matches!(denied, Err(ObservationError::OverBudget{required,..}) if required >= 2*8192)
+        );
+        assert_eq!(
+            has_content(&table, "WEIGHT_SPECTRUM", row, &mut |_| Ok(())).unwrap(),
+            row == 1
+        );
+    }
 }

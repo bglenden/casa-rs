@@ -14,11 +14,11 @@
 //! - `_BitFlagsEngine_WriteMask` (UInt32) — bitmask for write direction
 //! - `_BitFlagsEngine_ReadMaskKeys` (String array) — symbolic mask names
 //! - `_BitFlagsEngine_WriteMaskKeys` (String array) — symbolic mask names
-//! - `_BaseMappedArrayEngine_StoredColumnName` (String) — stored column name
+//! - `_BaseMappedArrayEngine_Name` (String) — stored column name
 //!
 //! # DM type strings
 //!
-//! `"BitFlagsEngine<uChar"`, `"BitFlagsEngine<Short"`, `"BitFlagsEngine<Int"`
+//! `"BitFlagsEngine<uChar   "`, `"BitFlagsEngine<Short   "`, `"BitFlagsEngine<Int     "`
 //! (note: no closing `>` — this is a C++ quirk).
 //!
 //! # C++ equivalent
@@ -36,10 +36,47 @@ use super::virtual_engine::{VirtualColumnEngine, VirtualContext};
 // -- Keyword name constants --------------------------------------------------
 
 /// Keyword storing the name of the underlying integer column.
-const KW_STORED_COL: &str = "_BaseMappedArrayEngine_StoredColumnName";
+const KW_STORED_COL: &str = "_BaseMappedArrayEngine_Name";
 
 /// Keyword storing the read-direction bitmask (UInt32).
 const KW_READ_MASK: &str = "_BitFlagsEngine_ReadMask";
+
+/// casacore uses the full eight-byte padded valDataTypeId in className().
+pub(super) fn manager_type(
+    schema: &crate::TableSchema,
+    name: &str,
+    stored: &str,
+) -> Option<&'static str> {
+    use casa_core::PrimitiveType;
+    let view = schema.column(name)?;
+    if !matches!(view.column_type(), crate::ColumnType::Array(_))
+        || view.data_type() != Some(PrimitiveType::Bool)
+    {
+        return None;
+    }
+    let col = schema.column(stored)?;
+    if !matches!(col.column_type(), crate::ColumnType::Array(_)) {
+        return None;
+    }
+    match col.data_type()? {
+        PrimitiveType::UInt8 => Some("BitFlagsEngine<uChar   "),
+        PrimitiveType::Int16 => Some("BitFlagsEngine<Short   "),
+        PrimitiveType::Int32 => Some("BitFlagsEngine<Int     "),
+        _ => None,
+    }
+}
+
+pub(super) fn stored_column(kw: &RecordValue, column: &str) -> Result<String, StorageError> {
+    // Older casa-rs tables used this spelling instead of casacore's keyword.
+    let key = if kw.get(KW_STORED_COL).is_none()
+        && kw.get("_BaseMappedArrayEngine_StoredColumnName").is_some()
+    {
+        "_BaseMappedArrayEngine_StoredColumnName"
+    } else {
+        KW_STORED_COL
+    };
+    get_string_keyword(kw, key, column)
+}
 
 // -- Engine struct -----------------------------------------------------------
 
@@ -73,15 +110,20 @@ impl VirtualColumnEngine for BitFlagsEngine {
             let kw = &col_desc.keywords;
 
             // Read stored column name from keywords.
-            let stored_col_name = get_string_keyword(kw, KW_STORED_COL, col_name)?;
+            let stored_col_name = stored_column(kw, col_name)?;
 
-            // Read the bitmask (default: all bits set).
-            let read_mask = get_uint32_keyword(kw, KW_READ_MASK).unwrap_or(0xFFFF_FFFF);
+            let backing = ctx
+                .col_descs
+                .iter()
+                .find(|desc| desc.col_name == stored_col_name);
+            let read_mask = read_mask(kw, backing.map(|desc| &desc.keywords))?;
+            let can_be_undefined = col_desc.is_array && backing.is_some_and(|desc| desc.is_array);
 
             for (row_idx, row) in rows.iter_mut().enumerate() {
                 let stored_value = ctx.rows[row_idx].get(&stored_col_name);
                 let virtual_value = match stored_value {
                     Some(v) => apply_bitmask(v, read_mask)?,
+                    None if can_be_undefined => continue,
                     None => {
                         return Err(StorageError::FormatMismatch(format!(
                             "BitFlagsEngine: stored column '{stored_col_name}' \
@@ -93,6 +135,78 @@ impl VirtualColumnEngine for BitFlagsEngine {
             }
         }
         Ok(())
+    }
+}
+
+// casacore BFEngineMask::makeMask resolves names against the stored
+// column each time the engine opens. An existing FLAGSETS supersedes the
+// numeric mask even if every requested name has since been removed.
+fn read_mask(kw: &RecordValue, stored: Option<&RecordValue>) -> Result<u32, StorageError> {
+    let numeric = get_uint32_keyword(kw, KW_READ_MASK).unwrap_or(u32::MAX);
+    let Some(Value::Array(ArrayValue::String(keys))) = kw.get("_BitFlagsEngine_ReadMaskKeys")
+    else {
+        return Ok(numeric);
+    };
+    if keys.is_empty() {
+        return Ok(numeric);
+    }
+    let Some(sets) = stored.and_then(|kw| kw.get("FLAGSETS")) else {
+        return Ok(numeric);
+    };
+    let Value::Record(sets) = sets else {
+        return Err(StorageError::FormatMismatch(
+            "BitFlagsEngine: expected FLAGSETS record".into(),
+        ));
+    };
+    let mut mask = 0;
+    for key in keys {
+        if sets.get(key).is_some() {
+            mask |= get_uint32_keyword(sets, key).ok_or_else(|| {
+                StorageError::FormatMismatch(format!("invalid FLAGSETS mask for '{key}'"))
+            })?;
+        }
+    }
+    Ok(mask)
+}
+
+/// Resolve a persisted flag view to the physical cell and effective mask.
+/// Symbolic FLAGSETS take precedence exactly as for normal materialization.
+pub(super) fn mask_source<'a>(
+    columns: &'a [super::table_control::ColumnDescContents],
+    view: &super::table_control::ColumnDescContents,
+) -> Result<(&'a str, usize, u32), StorageError> {
+    let stored = stored_column(&view.keywords, &view.col_name)?;
+    let backing = columns
+        .iter()
+        .find(|d| d.col_name == stored && d.is_array)
+        .ok_or_else(|| {
+            StorageError::FormatMismatch(format!("missing bit flag array '{stored}'"))
+        })?;
+    let dtype = backing.require_primitive_type()?;
+    use casa_core::PrimitiveType;
+    if !matches!(
+        dtype,
+        PrimitiveType::UInt8 | PrimitiveType::Int16 | PrimitiveType::Int32
+    ) {
+        return Err(StorageError::ArrayShapeUnavailable("BitFlagsEngine".into()));
+    }
+    let mask = read_mask(&view.keywords, Some(&backing.keywords))?;
+    Ok((
+        &backing.col_name,
+        dtype.fixed_width_bytes().expect("fixed-width flag storage"),
+        mask,
+    ))
+}
+
+/// Count selected flags directly in the admitted integer cell.
+pub(super) fn count_set(array: &ArrayValue, mask: u32) -> Result<usize, StorageError> {
+    match array {
+        ArrayValue::UInt8(a) => Ok(a.iter().filter(|&&v| v & mask as u8 != 0).count()),
+        ArrayValue::Int16(a) => Ok(a.iter().filter(|&&v| v & mask as i16 != 0).count()),
+        ArrayValue::Int32(a) => Ok(a.iter().filter(|&&v| v & mask as i32 != 0).count()),
+        _ => Err(StorageError::FormatMismatch(
+            "unexpected bit flag array type".into(),
+        )),
     }
 }
 
@@ -125,7 +239,7 @@ fn apply_bitmask(stored: &Value, mask: u32) -> Result<Value, StorageError> {
 fn scalar_to_u32(sv: &ScalarValue) -> Result<u32, StorageError> {
     match sv {
         ScalarValue::UInt8(v) => Ok(*v as u32),
-        ScalarValue::Int16(v) => Ok(*v as u32),
+        ScalarValue::Int16(v) => Ok(u32::from(*v as u16)),
         ScalarValue::Int32(v) => Ok(*v as u32),
         ScalarValue::UInt16(v) => Ok(*v as u32),
         ScalarValue::UInt32(v) => Ok(*v),
@@ -140,7 +254,9 @@ fn scalar_to_u32(sv: &ScalarValue) -> Result<u32, StorageError> {
 fn array_to_bool(av: &ArrayValue, mask: u32) -> Result<ArrayD<bool>, StorageError> {
     match av {
         ArrayValue::UInt8(a) => Ok(a.mapv(|x| (x as u32 & mask) != 0)),
-        ArrayValue::Int16(a) => Ok(a.mapv(|x| (x as u32 & mask) != 0)),
+        // BitFlagsEngine<T> narrows its read mask to T before applying it.
+        // Widening a negative Short first would invent high flag bits.
+        ArrayValue::Int16(a) => Ok(a.mapv(|x| (x & mask as i16) != 0)),
         ArrayValue::Int32(a) => Ok(a.mapv(|x| (x as u32 & mask) != 0)),
         ArrayValue::UInt16(a) => Ok(a.mapv(|x| (x as u32 & mask) != 0)),
         ArrayValue::UInt32(a) => Ok(a.mapv(|x| (x & mask) != 0)),
@@ -209,7 +325,7 @@ mod tests {
             class_name: String::new(),
             col_name: col_name.to_string(),
             comment: String::new(),
-            data_manager_type: "BitFlagsEngine<uChar".to_string(),
+            data_manager_type: "BitFlagsEngine<uChar   ".to_string(),
             data_manager_group: "BitFlagsEngine".to_string(),
             data_type: CasacoreDataType::TpBool,
             option: 0,
@@ -478,4 +594,31 @@ mod tests {
             other => panic!("expected Bool array, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn named_flag_masks_override_numeric_masks_when_flagsets_exist() {
+    let mut kw = RecordValue::default();
+    kw.upsert(
+        "_BaseMappedArrayEngine_StoredColumnName",
+        Value::Scalar(ScalarValue::String("BITS".into())),
+    );
+    assert_eq!(stored_column(&kw, "FLAG").unwrap(), "BITS");
+    kw.upsert(KW_READ_MASK, Value::Scalar(ScalarValue::UInt32(2)));
+    kw.upsert(
+        "_BitFlagsEngine_ReadMaskKeys",
+        Value::Array(ArrayValue::String(
+            ndarray::arr1(&["one".to_string(), "unused".to_string(), "three".to_string()])
+                .into_dyn(),
+        )),
+    );
+    let mut stored = RecordValue::default();
+    assert_eq!(read_mask(&kw, Some(&stored)).unwrap(), 2);
+    stored.upsert("FLAGSETS", Value::Record(RecordValue::default()));
+    assert_eq!(read_mask(&kw, Some(&stored)).unwrap(), 0);
+    let mut sets = RecordValue::default();
+    sets.upsert("one", Value::Scalar(ScalarValue::UInt32(1)));
+    sets.upsert("three", Value::Scalar(ScalarValue::UInt32(4)));
+    stored.upsert("FLAGSETS", Value::Record(sets));
+    assert_eq!(read_mask(&kw, Some(&stored)).unwrap(), 5);
 }

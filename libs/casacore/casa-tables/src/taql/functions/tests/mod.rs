@@ -1066,68 +1066,56 @@ fn extract_floats(val: ExprValue) -> Vec<f64> {
 
 #[test]
 fn runningsum_basic() {
-    // halfWidth=1: window of 3 centered on each element
-    // [1,2,3,4]: i=0 [1,2]→3, i=1 [1,2,3]→6, i=2 [2,3,4]→9, i=3 [3,4]→7
     let v = call(
         "runningsum",
         vec![make_array(vec![1.0, 2.0, 3.0, 4.0]), ExprValue::Int(1)],
     );
     let result = extract_floats(v);
-    assert_eq!(result, vec![3.0, 6.0, 9.0, 7.0]);
+    assert_eq!(result, vec![0.0, 6.0, 9.0, 0.0]);
 }
 
 #[test]
 fn runningmean_basic() {
-    // halfWidth=1: window of 3 centered on each element
-    // [2,4,6]: i=0 [2,4]→3, i=1 [2,4,6]→4, i=2 [4,6]→5
     let v = call(
         "runningmean",
         vec![make_array(vec![2.0, 4.0, 6.0]), ExprValue::Int(1)],
     );
     let result = extract_floats(v);
-    assert_eq!(result, vec![3.0, 4.0, 5.0]);
+    assert_eq!(result, vec![0.0, 4.0, 0.0]);
 }
 
 #[test]
 fn runningmin_basic() {
-    // halfWidth=1
-    // [3,1,4,1]: i=0 [3,1]→1, i=1 [3,1,4]→1, i=2 [1,4,1]→1, i=3 [4,1]→1
     let v = call(
         "runningmin",
         vec![make_array(vec![3.0, 1.0, 4.0, 1.0]), ExprValue::Int(1)],
     );
     let result = extract_floats(v);
-    assert_eq!(result, vec![1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(result, vec![0.0, 1.0, 1.0, 0.0]);
 }
 
 #[test]
 fn runningmax_basic() {
-    // halfWidth=1
-    // [1,3,2,4]: i=0 [1,3]→3, i=1 [1,3,2]→3, i=2 [3,2,4]→4, i=3 [2,4]→4
     let v = call(
         "runningmax",
         vec![make_array(vec![1.0, 3.0, 2.0, 4.0]), ExprValue::Int(1)],
     );
     let result = extract_floats(v);
-    assert_eq!(result, vec![3.0, 3.0, 4.0, 4.0]);
+    assert_eq!(result, vec![0.0, 3.0, 4.0, 0.0]);
 }
 
 #[test]
 fn runningmedian_basic() {
-    // halfWidth=1
-    // [3,1,4]: i=0 [3,1]→2, i=1 [3,1,4]→3, i=2 [1,4]→2.5
     let v = call(
         "runningmedian",
         vec![make_array(vec![3.0, 1.0, 4.0]), ExprValue::Int(1)],
     );
     let result = extract_floats(v);
-    assert_eq!(result, vec![2.0, 3.0, 2.5]);
+    assert_eq!(result, vec![0.0, 3.0, 0.0]);
 }
 
 #[test]
 fn runningany_basic() {
-    // halfWidth=1
-    // [0,0,1,0]: i=0 [0,0]→F, i=1 [0,0,1]→T, i=2 [0,1,0]→T, i=3 [1,0]→T
     let v = call(
         "runningany",
         vec![make_array(vec![0.0, 0.0, 1.0, 0.0]), ExprValue::Int(1)],
@@ -1142,7 +1130,7 @@ fn runningany_basic() {
                     _ => panic!("expected Bool"),
                 })
                 .collect();
-            assert_eq!(bools, vec![false, true, true, true]);
+            assert_eq!(bools, vec![false, true, true, false]);
         }
         _ => panic!("expected Array"),
     }
@@ -1150,8 +1138,6 @@ fn runningany_basic() {
 
 #[test]
 fn runningall_basic() {
-    // halfWidth=1
-    // [1,1,0,1]: i=0 [1,1]→T, i=1 [1,1,0]→F, i=2 [1,0,1]→F, i=3 [0,1]→F
     let v = call(
         "runningall",
         vec![make_array(vec![1.0, 1.0, 0.0, 1.0]), ExprValue::Int(1)],
@@ -1166,7 +1152,7 @@ fn runningall_basic() {
                     _ => panic!("expected Bool"),
                 })
                 .collect();
-            assert_eq!(bools, vec![true, false, false, false]);
+            assert_eq!(bools, vec![false, false, false, false]);
         }
         _ => panic!("expected Array"),
     }
@@ -1174,18 +1160,12 @@ fn runningall_basic() {
 
 #[test]
 fn boxedmean_basic() {
-    // box_size=3, array=[1,2,3,4,5]
-    // i=0: window [1,2] → 1.5
-    // i=1: window [1,2,3] → 2.0
-    // i=2: window [2,3,4] → 3.0
-    // i=3: window [3,4,5] → 4.0
-    // i=4: window [4,5] → 4.5
     let v = call(
         "boxedmean",
         vec![make_array(vec![1.0, 2.0, 3.0, 4.0, 5.0]), ExprValue::Int(3)],
     );
     let result = extract_floats(v);
-    assert_eq!(result, vec![1.5, 2.0, 3.0, 4.0, 4.5]);
+    assert_eq!(result, vec![2.0, 4.5]);
 }
 
 #[test]
@@ -1195,8 +1175,7 @@ fn boxedmin_basic() {
         vec![make_array(vec![3.0, 1.0, 4.0, 1.0, 5.0]), ExprValue::Int(3)],
     );
     let result = extract_floats(v);
-    // i=0: [3,1]→1, i=1: [3,1,4]→1, i=2: [1,4,1]→1, i=3: [4,1,5]→1, i=4: [1,5]→1
-    assert_eq!(result, vec![1.0, 1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(result, vec![1.0, 1.0]);
 }
 
 #[test]
@@ -1206,14 +1185,44 @@ fn boxedmax_boundary() {
         vec![make_array(vec![1.0, 5.0, 3.0]), ExprValue::Int(1)],
     );
     let result = extract_floats(v);
-    // box_size=1: each element is its own window
     assert_eq!(result, vec![1.0, 5.0, 3.0]);
 }
 
 #[test]
-fn boxed_zero_size_error() {
-    let result = call_err("boxedsum", &[make_array(vec![1.0, 2.0]), ExprValue::Int(0)]);
-    assert!(result.is_err());
+fn boxed_and_running_windows_respect_axes_and_masks() {
+    use crate::taql::eval::ArrayValue;
+    use ExprValue::{Array, Int};
+    let input = ArrayValue {
+        shape: vec![3, 2],
+        data: (1..=6).map(Int).collect(),
+    };
+    for (name, width, shape, values) in [
+        ("boxedsum", 2, [2, 2], vec![3, 3, 9, 6]),
+        ("boxedsum", 0, [1, 2], vec![6, 15]),
+        ("boxedsum", -1, [1, 2], vec![6, 15]),
+        ("runningsum", 1, [3, 2], vec![0, 6, 0, 0, 15, 0]),
+        ("runningsum", i64::MAX, [3, 2], vec![0; 6]),
+    ] {
+        assert_eq!(
+            call(name, vec![Array(input.clone()), Int(width)]),
+            Array(ArrayValue {
+                shape: shape.to_vec(),
+                data: values.into_iter().map(Int).collect()
+            })
+        );
+    }
+    assert!(call_err("runningsum", &[Array(input), Int(-1)]).is_err());
+    let masked = ExprValue::MaskedArray(
+        Box::new(ArrayValue {
+            shape: vec![5],
+            data: (1..=5).map(Int).collect(),
+        }),
+        vec![false, true, true, true, false],
+    );
+    let result = call("runningsum", vec![masked, Int(1)]);
+    let (data, mask) = result.array_with_mask().unwrap();
+    assert_eq!(data.data, [Int(0), Int(1), Int(0), Int(5), Int(0)]);
+    assert_eq!(mask.unwrap(), [true, false, true, false, true]);
 }
 
 #[test]
@@ -1338,3 +1347,95 @@ fn udf_clear_all() {
 }
 
 mod arrays;
+
+#[test]
+fn partial_reduction_axes_preserve_rank_precision_and_masks() {
+    use crate::taql::{ast::IndexStyle, eval::ArrayValue};
+    use ExprValue::{Array, Int};
+    let array = |shape: &[usize], values: &[i64]| ArrayValue {
+        shape: shape.to_vec(),
+        data: values.iter().copied().map(Int).collect(),
+    };
+    let input = array(&[2, 3], &[1, 2, 3, 4, 5, 6]);
+    let sums = |v, axis| call("sums", vec![v, Int(axis)]);
+    assert_eq!(
+        sums(Array(input.clone()), 1),
+        Array(array(&[3], &[3, 7, 11]))
+    );
+    assert_eq!(sums(Array(input.clone()), 2), Array(array(&[2], &[9, 12])));
+    assert_eq!(sums(Array(input.clone()), 4), Array(input.clone()));
+    for (op, expected) in [
+        ("variances", vec![0., 0.]),
+        ("rmss", vec![-1., 2.]),
+        ("means", vec![-1., 2.]),
+    ] {
+        assert_eq!(
+            call(op, vec![Array(array(&[2], &[-1, 2])), Int(4)]),
+            make_float_array(expected)
+        );
+    }
+    assert_eq!(
+        sums(Array(array(&[2], &[9007199254740992, 1])), 1),
+        Array(array(&[1], &[9007199254740993]))
+    );
+    let (row, row_index) = dummy_ctx();
+    let ctx = EvalContext {
+        row: &row,
+        row_index,
+        style: IndexStyle::Python,
+        measures: None,
+    };
+    assert_eq!(
+        call_function("sums", &[Array(input.clone()), Int(0)], &ctx).unwrap(),
+        Array(array(&[2], &[9, 12]))
+    );
+    assert_eq!(
+        call("medians", vec![Array(input.clone()), Int(1)]),
+        make_float_array(vec![1., 3., 5.]),
+    );
+    let masked =
+        ExprValue::MaskedArray(Box::new(input), vec![false, true, true, true, false, false]);
+    let result = sums(masked, 1);
+    let (values, mask) = result.array_with_mask().unwrap();
+    assert_eq!(values.data, [Int(1), Int(0), Int(11)]);
+    assert_eq!(mask.unwrap(), [false, true, false]);
+    let empty = Array(array(&[2, 0], &[]));
+    assert_eq!(sums(empty.clone(), 1), Array(array(&[0], &[])));
+    assert!(call_err("sums", &[empty, Int(2)]).is_err());
+}
+
+#[test]
+fn floating_predicates_keep_axes_masks_and_casacore_complex_semantics() {
+    use crate::taql::eval::ArrayValue;
+    use ExprValue::{Complex, Float, MaskedArray};
+    let nan = f64::NAN;
+    let inf = f64::INFINITY;
+    let input = ArrayValue {
+        shape: vec![2, 2],
+        data: vec![Float(0.), Float(nan), Float(inf), Float(-inf)],
+    };
+    let mask = vec![false, true, false, false];
+    for (name, answers) in [
+        ("isfinite", [true, false, false, false]),
+        ("isinf", [false, false, true, true]),
+        ("isnan", [false, true, false, false]),
+    ] {
+        let value = call(
+            name,
+            vec![MaskedArray(Box::new(input.clone()), mask.clone())],
+        );
+        let (array, flags) = value.array_with_mask().unwrap();
+        assert_eq!(array.shape, [2, 2]);
+        assert_eq!(array.data, answers.map(ExprValue::Bool));
+        assert_eq!(flags.unwrap(), mask);
+    }
+    for (re, im, finite) in [(1., inf, true), (nan, 1., true), (nan, inf, false)] {
+        assert_eq!(
+            call(
+                "isfinite",
+                vec![Complex(num_complex::Complex64::new(re, im))]
+            ),
+            ExprValue::Bool(finite)
+        );
+    }
+}

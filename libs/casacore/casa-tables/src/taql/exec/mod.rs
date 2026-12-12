@@ -1184,7 +1184,10 @@ fn expr_scalar_as_c64(val: &ExprValue) -> Option<num_complex::Complex64> {
     }
 }
 
-fn expr_scalar_to_type(val: &ExprValue, ptype: casa_core::PrimitiveType) -> Option<ScalarValue> {
+pub(crate) fn expr_scalar_to_type(
+    val: &ExprValue,
+    ptype: casa_core::PrimitiveType,
+) -> Option<ScalarValue> {
     use casa_core::PrimitiveType as PT;
     let as_i64 = expr_scalar_as_i64(val);
     let as_f64 = expr_scalar_as_f64(val);

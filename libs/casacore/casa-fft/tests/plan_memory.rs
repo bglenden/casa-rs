@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! A plan pair keeps at most [`PLAN_PAIR_BYTES`] of C heap in FFTW, so the
-//! plan cache keeps at most [`casa_fft::PLAN_CACHE_BYTES`].
+//! Cached pairs through 8192² fit the base charge [`PLAN_PAIR_BYTES`].
+//! Elongated primes share a byte budget per precision, even with live handles.
 //!
 //! FFTW allocates with the C allocator, which a Rust counting allocator
 //! does not see; the law reads C heap bytes in use before and after a
@@ -293,4 +293,74 @@ fn check_an_owned_threaded_plan_pair_keeps_at_most_its_bytes() {
             );
         }
     }
+}
+
+#[test]
+fn elongated_prime_plans_fit_the_cache_with_live_transforms() {
+    measure_alone(
+        "plan_memory::elongated_prime_plans_fit_the_cache_with_live_transforms",
+        || {
+            // Keep each transform alive after it leaves the cache. Reversing
+            // the axes exercises FFTW's more expensive complex prime planner.
+            let mut transforms = Vec::new();
+            let retained = kept(|| {
+                for prime in [32749, 65521, 131071] {
+                    for shape in [[1, prime], [prime, 1]] {
+                        let mut fft = RealFft2::<f64>::with_threads(shape, 1)
+                            .unwrap()
+                            .with_estimated_plan();
+                        let mut data = vec![Complex::<f64>::default(); fft.storage_len()];
+                        fft.forward(&mut data).unwrap();
+                        transforms.push(fft);
+                    }
+                }
+            });
+            eprintln!("elongated plans retained {retained} bytes");
+            assert!(
+                retained <= casa_fft::PLAN_CACHE_BYTES / 2,
+                "f64 plans retained {retained} bytes"
+            );
+            let mut data = vec![Complex::<f64>::default(); transforms[0].storage_len()];
+            data[0].re = 1.0;
+            transforms[0].forward(&mut data).unwrap();
+            assert!(
+                data.iter()
+                    .all(|z| (z.re - 1.0).abs() < 1e-10 && z.im.abs() < 1e-10)
+            );
+        },
+    );
+}
+
+#[test]
+fn elongated_owned_plans_fit_their_shape_charge() {
+    measure_alone(
+        "plan_memory::elongated_owned_plans_fit_their_shape_charge",
+        || {
+            for (shape, threads) in [
+                ([19457, 1], 1),
+                ([16381, 1], 1),
+                ([58369, 1], 1),
+                ([131071, 1], 1),
+                ([131071, 2], 2),
+                ([2, 131071], 2),
+            ] {
+                let (alive, _) = owned(|| {
+                    let mut fft = RealFft2::<f64>::with_threads(shape, threads)
+                        .unwrap()
+                        .with_owned_plan()
+                        .with_estimated_plan();
+                    let mut data = vec![Complex::<f64>::default(); fft.storage_len()];
+                    fft.forward(&mut data).unwrap();
+                    fft.inverse(&mut data).unwrap();
+                    Box::new(fft)
+                });
+                let charge = casa_fft::owned_plan_bytes(shape, threads);
+                eprintln!("{shape:?} on {threads} threads retained {alive} of {charge} bytes");
+                assert!(alive <= charge);
+            }
+            let oversized = [262139, 1];
+            assert!(casa_fft::uncached_plan_bytes(oversized, 1) > casa_fft::PLAN_CACHE_BYTES / 2);
+            assert_eq!(casa_fft::uncached_plan_bytes([8192, 8192], 1), 0);
+        },
+    );
 }

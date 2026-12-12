@@ -72,6 +72,7 @@ fn first_match_stops_before_loading_later_uv_blocks() {
     );
     assert!(
         selection
+            .clone()
             .apply_internal(&ms, Some(1), false, SelectionWork::default())
             .is_err()
     );
@@ -251,6 +252,7 @@ fn baseline_selection() {
     let taql = sel.to_taql();
     assert!(taql.contains("ANTENNA1==0 AND ANTENNA2==1"));
     assert!(taql.contains("ANTENNA1==2 AND ANTENNA2==3"));
+    assert!(taql.contains("ANTENNA1==3 AND ANTENNA2==2"));
 }
 
 #[test]
@@ -273,6 +275,36 @@ fn state_selection() {
     let sel = MsSelection::new().state(&[1, 5]);
     let taql = sel.to_taql();
     assert!(taql.contains("STATE_ID IN [1,5]"));
+}
+
+#[test]
+fn field_edits_use_catalogue_matches_even_for_wide_numeric_ranges() {
+    use casa_core::{ScalarValue, Value};
+    let mut ms =
+        MeasurementSet::create_memory(crate::builder::MeasurementSetBuilder::new()).unwrap();
+    add_selection_test_fields(&mut ms, 1);
+    let fields = ms.subtable_mut(SubtableId::Field).unwrap();
+    for (name, text) in [("NAME", "123"), ("CODE", "456")] {
+        fields
+            .row_accessor_mut()
+            .set_cell(0, name, Value::Scalar(ScalarValue::String(text.to_owned())))
+            .unwrap();
+    }
+    let check = |value: &str| {
+        validate_ms_selector_edit(
+            &ms,
+            MsSelectorKind::Field,
+            value,
+            MsSelectorEditContext::default(),
+        )
+    };
+    for value in ["0~2147483647", "0,999", "123", "456", "1~124"] {
+        check(value).unwrap();
+        assert_eq!(ms.resolve_field_selector(value).unwrap(), [0], "{value}");
+    }
+    for value in ["999", "999~2147483647", "5~1", "0,,1"] {
+        assert!(check(value).is_err(), "{value}");
+    }
 }
 
 #[test]
@@ -440,6 +472,50 @@ fn apply_antenna_name_selection() {
     let rows = apply_for_test(&sel, &ms);
     // VLA01 is antenna 0, which appears in rows 0 (ant1=0) and 1 (ant1=0)
     assert_eq!(rows.len(), 2);
+    let compiled = sel.compile(&ms).unwrap();
+    assert!(compiled.to_taql().contains("ANTENNA1 IN [0]"));
+    for name in ["missing", "VLA01,missing", "VLA01&&missing", "missing&&2"] {
+        let err = validate_ms_selector_edit(
+            &ms,
+            MsSelectorKind::Antenna,
+            name,
+            MsSelectorEditContext::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("missing"));
+    }
+    let pair = MsSelection::new().antenna_name(&["VLA01&&VLA03", "VLA02&&2"]);
+    assert_eq!(apply_for_test(&pair, &ms), [1, 2]);
+    let all = MsSelection::new().antenna_name(&["VLA01", "VLA03", "VLA01"]);
+    assert_eq!(apply_for_test(&all, &ms), [0, 1, 2]);
+
+    assert_eq!(
+        apply_for_test(&MsSelection::new().baseline(&[(2, 0)]), &ms),
+        [1]
+    );
+    ms.antenna_mut().unwrap().put_name(1, "VLA01").unwrap();
+    for selector in ["VLA01&&2", "VLA03&&VLA01"] {
+        let sel = MsSelection::new().antenna_name(&[selector]);
+        assert_eq!(apply_for_test(&sel, &ms), [1, 2]);
+        let taql = sel.compile(&ms).unwrap().to_taql();
+        assert!(taql.contains("ANTENNA1 IN [0,1]"));
+        assert!(taql.contains("ANTENNA2 IN [0,1]"));
+    }
+    let same = MsSelection::new().antenna_name(&["VLA01&&VLA01"]);
+    assert_eq!(apply_for_test(&same, &ms), [0]);
+
+    {
+        let mut antennas = ms.antenna_mut().unwrap();
+        antennas.put_station(0, "WEST").unwrap();
+        antennas.put_station(1, "WEST").unwrap();
+        antennas.put_station(2, "VLA01").unwrap();
+    }
+    let by_station = MsSelection::new().antenna_name(&["WEST&&VLA03"]);
+    assert_eq!(apply_for_test(&by_station, &ms), [1, 2]);
+    // A station named VLA01 cannot expand the exact VLA01 name match.
+    assert_eq!(apply_for_test(&same, &ms), [0]);
+    let combined = MsSelection::new().antenna_name(&["VLA01&&WEST"]);
+    assert_eq!(apply_for_test(&combined, &ms), [0]);
 }
 
 #[test]
@@ -479,8 +555,44 @@ fn apply_spw_selection_without_matching_ddid_returns_no_rows() {
         .add_row(RecordValue::new(row_fields))
         .unwrap();
 
-    let rows = apply_for_test(&MsSelection::new().spw(&[7]), &ms);
-    assert!(rows.is_empty());
+    let missing = ms
+        .resolve_selection(
+            &MsSelection::new().spw(&[7]),
+            default_selection_budget().unwrap(),
+        )
+        .unwrap();
+    assert!(missing.selected_rows.is_empty());
+    assert_eq!(missing.taql_predicate, "SELECT * WHERE FALSE");
+
+    let broad = MsSelection::new()
+        .spw_selector("0~2147483647:2~3,0:1")
+        .unwrap();
+    assert_eq!(
+        broad.to_taql(),
+        "SELECT * WHERE ((DATA_DESC_ID >= 0 AND DATA_DESC_ID <= 2147483647) OR DATA_DESC_ID IN [0])"
+    );
+    let resolved = ms
+        .resolve_selection(&broad, default_selection_budget().unwrap())
+        .unwrap();
+    assert_eq!(
+        resolved.taql_predicate,
+        "SELECT * WHERE DATA_DESC_ID IN [0]"
+    );
+    assert_eq!(resolved.channel_selections.len(), 1);
+    assert_eq!(
+        resolved.channel_selections[&0].indices(4).unwrap(),
+        [2, 3, 1]
+    );
+
+    let disjoint = MsSelection::new().spw(&[0]).data_description(&[7]);
+    let resolved = ms
+        .resolve_selection(&disjoint, default_selection_budget().unwrap())
+        .unwrap();
+    assert!(resolved.selected_rows.is_empty());
+    assert_eq!(
+        resolved.taql_predicate,
+        "SELECT * WHERE DATA_DESC_ID IN [0] AND DATA_DESC_ID IN [7]"
+    );
 }
 
 #[test]
@@ -543,4 +655,102 @@ fn apply_field_and_spw_selection_returns_only_intersection() {
 
     let rows = apply_for_test(&MsSelection::new().field(&[0]).spw(&[1]), &ms);
     assert_eq!(rows, vec![1]);
+}
+
+#[test]
+fn numeric_row_filters_intersect_intent_and_polarization_ids() {
+    use crate::builder::MeasurementSetBuilder;
+    use casa_core::{RecordField, RecordValue, ScalarValue, Value};
+
+    let mut ms = MeasurementSet::create_memory(MeasurementSetBuilder::new()).unwrap();
+    let schema = ms.main_table().schema().unwrap().clone();
+    for id in [0, 1, 2, 4] {
+        let fields = schema
+            .columns()
+            .iter()
+            .map(|col| {
+                let name = col.name();
+                let value = match name {
+                    "DATA_DESC_ID" | "STATE_ID" | "OBSERVATION_ID" | "ARRAY_ID" | "SCAN_NUMBER" => {
+                        Value::Scalar(ScalarValue::Int32(id))
+                    }
+                    _ => default_value(name),
+                };
+                RecordField::new(name, value)
+            })
+            .collect();
+        ms.main_table_mut()
+            .add_row(RecordValue::new(fields))
+            .unwrap();
+    }
+    let request = MsSelection {
+        state: Some("1~2147483647".to_string()),
+        data_description: Some("0~2147483647".to_string()),
+        scan: Some("2147483647~0".to_string()),
+        observation: Some("0,2~2147483647".to_string()),
+        array: Some("0~2,4".to_string()),
+        ..MsSelection::default()
+    };
+    assert!(!request.to_taql().contains('~'));
+    let compiled = request.compile(&ms).unwrap();
+    assert_eq!(compiled.apply(&ms).unwrap(), [2, 3]);
+    // These lists are what the intent and correlation parsers resolve.
+    let filtered = compiled
+        .clone()
+        .state(&[0, 2, 4])
+        .data_description(&[0, 1, 2]);
+    assert_eq!(filtered.apply(&ms).unwrap(), [2]);
+    let taql = filtered.to_taql();
+    assert_eq!(
+        apply_for_test(
+            &MsSelection::new().taql(taql.strip_prefix("SELECT * WHERE ").unwrap()),
+            &ms
+        ),
+        [2]
+    );
+    let disjoint = compiled.state(&[0]);
+    assert!(disjoint.apply(&ms).unwrap().is_empty());
+    assert!(disjoint.to_taql().contains("FALSE"));
+}
+
+#[test]
+fn tool_polarization_and_explicit_descriptions_both_restrict_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mssel_test_small_multifield_spw.ms.tgz");
+    tar::Archive::new(flate2::read::GzDecoder::new(
+        std::fs::File::open(fixture).unwrap(),
+    ))
+    .unpack(root.path())
+    .unwrap();
+    let ms = MeasurementSet::open(root.path().join("mssel_test_small_multifield_spw.ms")).unwrap();
+    let mut indices = MsSelectionIndices::default();
+    let request = MsSelection {
+        correlation: Some("YY".into()),
+        ..MsSelection::default()
+    };
+    let all = ms
+        .parse_ms_tool_selection(&request, &mut indices)
+        .unwrap()
+        .select_rows(&ms)
+        .unwrap();
+    assert!(!all.is_empty());
+    assert!(indices.poldd.len() > 1);
+    let poldd = indices.poldd.clone();
+    let first = MsSelection::new().data_description(&[poldd[0]]);
+    let expected = apply_for_test(&first, &ms);
+    assert!(!expected.is_empty() && expected.len() < all.len());
+    let selected = ms
+        .parse_ms_tool_selection(&request.clone().data_description(&[poldd[0]]), &mut indices)
+        .unwrap();
+    assert_eq!(selected.select_rows(&ms).unwrap(), expected);
+    let none = ms
+        .parse_ms_tool_selection(&request.data_description(&[i32::MAX]), &mut indices)
+        .unwrap();
+    assert!(none.select_rows(&ms).unwrap().is_empty());
+    let unrestricted = ms
+        .parse_ms_tool_selection(&MsSelection::new(), &mut indices)
+        .unwrap();
+    assert!(!unrestricted.has_row_expression());
+    assert_eq!(indices.poldd, poldd);
 }

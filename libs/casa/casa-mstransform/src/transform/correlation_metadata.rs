@@ -8,7 +8,7 @@ use casa_tables::TableError;
 use ndarray::{ArrayD, Axis};
 
 use casa_ms::selection::MsSelection;
-use casa_ms::selection::syntax::parse_numeric_id_selector;
+use casa_ms::selection::syntax::NumericIdSet;
 use casa_ms::{MeasurementSet, MsError, MsResult, SubtableId};
 
 use super::{MsTransformError, MsTransformRequest, rewrite_table_rows_with_variable_arrays};
@@ -100,13 +100,13 @@ impl CorrelationSelection {
         let explicit = selection
             .data_description
             .take()
-            .map(|text| parse_numeric_id_selector(&text, "data-description"))
+            .map(|text| NumericIdSet::parse(&text, "data-description"))
             .transpose()?;
         let ids = self
             .by_ddid
             .keys()
             .copied()
-            .filter(|ddid| explicit.as_ref().is_none_or(|ids| ids.contains(ddid)))
+            .filter(|ddid| explicit.as_ref().is_none_or(|ids| ids.contains(*ddid)))
             .map(|ddid| ddid.to_string())
             .collect::<Vec<_>>();
         if ids.is_empty() {

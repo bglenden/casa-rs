@@ -8,7 +8,7 @@ use super::antenna_expr::AntennaSelectionIndices;
 use super::syntax::{row_id_interval, trim_row_id_space};
 use super::{
     CompiledMsSelection, MsSelection, RowGrammar, SelectionWork, default_selection_budget,
-    int_list, rows_per_block_for_budget,
+    rows_per_block_for_budget,
 };
 use crate::{MeasurementSet, MsError, MsResult};
 
@@ -116,7 +116,7 @@ impl ParsedMsToolSelection {
                 Vec::new()
             });
         }
-        self.compiled.apply_internal(
+        self.compiled.clone().apply_internal(
             ms,
             Some(self.rows_per_block),
             false,
@@ -186,11 +186,16 @@ impl MeasurementSet {
                 .iter()
                 .map(|plan| plan.description_id)
                 .collect();
-            if !indices.poldd.is_empty() {
-                rows.data_description = Some(int_list(&indices.poldd));
-            }
         }
+        // The side record retains earlier clauses. Only this call's
+        // polarization projection can restrict the current row predicate.
+        let polarization_ddids: &[i32] = if correlations.is_empty() {
+            &[]
+        } else {
+            &indices.poldd
+        };
         let taql = rows.msselect.take();
+        let has_selectors = rows.has_text_selection() || !polarization_ddids.is_empty();
         let (taql_type, constant_taql) =
             if let Some(text) = nonempty(taql.as_deref().map(str::trim)) {
                 super::taql_selection::validate_predicate(
@@ -202,22 +207,28 @@ impl MeasurementSet {
                 (RecordExpressionType::PossibleRowPredicate, None)
             };
         let taql_is_row_predicate = taql_type == RecordExpressionType::PossibleRowPredicate;
-        if (taql_type == RecordExpressionType::NonBoolean && rows.has_text_selection())
+        if (taql_type == RecordExpressionType::NonBoolean && has_selectors)
             || (!taql_is_row_predicate && rows.timerange.is_some())
         {
             return Err(MsError::InvalidInput(
                 "TaQL expression cannot be combined with the other row selectors".into(),
             ));
         }
-        let constant_taql = if rows.has_text_selection() {
-            None
-        } else {
-            constant_taql
-        };
+        let constant_taql = if has_selectors { None } else { constant_taql };
         rows.msselect = taql;
-        let compiled =
-            rows.compile_with_row_grammar(self, RowGrammar::Transform, Some(rows_per_block))?;
-        indices.state.clone_from(&compiled.state_ids);
+        let compiled = rows.compile_with_work(
+            self,
+            RowGrammar::Transform,
+            Some(rows_per_block),
+            SelectionWork::default(),
+            polarization_ddids,
+        )?;
+        indices.state = compiled
+            .state_ranges
+            .iter()
+            .flatten()
+            .flat_map(|&(first, last)| first..=last)
+            .collect();
         indices.observation.clear();
         if let Some(text) = nonempty(request.observation.as_deref()) {
             indices.observation = observation_indices(text, self.observation()?.row_count())?;

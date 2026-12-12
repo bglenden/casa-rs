@@ -124,7 +124,121 @@ fn the_msv2_adapter_holds_at_most_its_bounds() {
     partially_filled_tree_nodes_fit_their_bound();
     many_small_partitions_fit_the_retained_charge(&root.path().join("partitions"));
     first_row_lookup_allocates_nothing(&root.path().join("first-row"));
+    spectral_mask_probe_fits_its_grant(&root.path().join("spectral-mask"));
     spectral_content_checks_fit_the_opening_grant(&root.path().join("spectral-content"));
+}
+
+/// A computed width uses a single admitted flag cell. Refusal must precede
+/// decoding even when the first row of the later group is substantially wider.
+fn spectral_mask_probe_fits_its_grant(root: &Path) {
+    use casa_core::{PrimitiveType, RecordField, RecordValue};
+    use casa_tables::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
+    use ndarray::{ArrayD, IxDyn};
+
+    std::fs::create_dir(root).unwrap();
+    for (manager, bitflags) in [
+        (DataManagerKind::StandardStMan, false),
+        (DataManagerKind::IncrementalStMan, false),
+        (DataManagerKind::StManAipsIO, false),
+        (DataManagerKind::TiledShapeStMan, false),
+        (DataManagerKind::TiledShapeStMan, true),
+    ] {
+        let path = root.join(format!("{manager:?}-{bitflags}"));
+        let mut columns = vec![
+            ColumnSchema::scalar("CUT", PrimitiveType::Int32),
+            ColumnSchema::array_variable("FLAG", PrimitiveType::Bool, Some(2)),
+            ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2)),
+        ];
+        if bitflags {
+            columns.push(ColumnSchema::array_variable(
+                "SIGMA_SPECTRUM",
+                PrimitiveType::Float32,
+                Some(2),
+            ));
+            columns.push(ColumnSchema::array_variable(
+                "BITS",
+                PrimitiveType::Int32,
+                Some(2),
+            ));
+        }
+        let mut source = Table::with_schema(TableSchema::new(columns).unwrap());
+        let stored = if bitflags {
+            source
+                .bind_taql_column(
+                    "SIGMA_SPECTRUM",
+                    "array(1.,2,ntrue(BITS > CUT) + nfalse(BITS > CUT))",
+                )
+                .unwrap();
+            source.bind_bitflags_column("FLAG", "BITS", 4, 1).unwrap();
+            "BITS"
+        } else {
+            "FLAG"
+        };
+        source
+            .bind_taql_column(
+                "WEIGHT_SPECTRUM",
+                "array(1.0, 2, nfalse(FLAG) + ntrue(FLAG))",
+            )
+            .unwrap();
+        let width = 1 << 20;
+        for n in [8, width] {
+            let flags = if bitflags {
+                ArrayValue::Int32(ArrayD::from_elem(IxDyn(&[2, n]), 1))
+            } else {
+                ArrayValue::Bool(ArrayD::from_elem(IxDyn(&[2, n]), false))
+            };
+            source
+                .add_row(RecordValue::new(vec![
+                    RecordField::new(stored, Value::Array(flags)),
+                    RecordField::new("CUT", Value::Scalar(ScalarValue::Int32(i32::from(n == 8)))),
+                ]))
+                .unwrap();
+        }
+        let bindings = std::collections::HashMap::from([(
+            stored.to_owned(),
+            casa_tables::ColumnBinding {
+                data_manager: manager,
+                tile_shape: Some(vec![2, 1024, 1]),
+            },
+        )]);
+        source
+            .save_with_bindings(
+                TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan),
+                &bindings,
+            )
+            .unwrap();
+        drop(source);
+        let table = Table::open(TableOptions::new(&path)).unwrap();
+        let check = |name: &str| {
+            let column = table.column_accessor(name).unwrap();
+            let (denied, before) = peak_of(|| column.probe_taql_array_content(1, &mut Err));
+            let Err(casa_tables::ArrayProbeError::Refused(required)) = denied else {
+                panic!("expected a refused mask probe, got {denied:?}")
+            };
+            assert!(
+                before < width as u64,
+                "{manager:?} staged {before} bytes before admission"
+            );
+            let mut requests = 0;
+            let (accepted, peak) = peak_of(|| {
+                column.probe_taql_array_content(1, &mut |bytes| {
+                    requests += 1;
+                    assert_eq!(bytes, required);
+                    Ok::<_, ()>(())
+                })
+            });
+            assert_eq!(requests, 1);
+            assert_eq!(accepted.unwrap(), Some(true));
+            eprintln!(
+                "{manager:?} {stored} {name} mask probe: before admission {before}, peak {peak}, grant {required}"
+            );
+            assert!(peak <= required as u64);
+        };
+        check("WEIGHT_SPECTRUM");
+        if bitflags {
+            check("SIGMA_SPECTRUM");
+        }
+    }
 }
 
 fn spectral_content_checks_fit_the_opening_grant(root: &Path) {

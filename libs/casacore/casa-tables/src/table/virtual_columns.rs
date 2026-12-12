@@ -2,6 +2,49 @@
 use super::*;
 
 impl Table {
+    /// Reconstruct persisted bindings before a full save. Keeping the
+    /// original column keywords also preserves the TaQL indexing style.
+    pub(super) fn bindings_for_save(
+        &self,
+    ) -> Result<std::borrow::Cow<'_, [VirtualColumnBinding]>, TableError> {
+        use std::borrow::Cow;
+        if self.virtual_columns.is_empty()
+            || self.virtual_columns.len() == self.virtual_bindings.len()
+        {
+            return Ok(Cow::Borrowed(&self.virtual_bindings));
+        }
+        let mut bindings = self.virtual_bindings.clone();
+        for manager in &self.dm_info {
+            // Forwarded tables need path rebasing. Only copy engines whose
+            // configuration travels with the table's own column keywords.
+            if !crate::storage::virtual_engine::is_virtual_engine(&manager.dm_type)
+                || manager.dm_type.starts_with("ForwardColumn")
+            {
+                continue;
+            }
+            for name in &manager.columns {
+                if self.virtual_columns.contains(name)
+                    && !bindings.iter().any(|b| b.column_name() == name)
+                {
+                    bindings.push(VirtualColumnBinding::Persisted {
+                        col_name: name.clone(),
+                        dm_type: manager.dm_type.clone(),
+                        group: manager.name.clone(),
+                    });
+                }
+            }
+        }
+        if bindings.len() == self.virtual_bindings.len() {
+            return Ok(Cow::Borrowed(&self.virtual_bindings));
+        }
+        if bindings.len() != self.virtual_columns.len() {
+            return Err(TableError::Storage(
+                "a full save cannot preserve all virtual bindings of this table".into(),
+            ));
+        }
+        Ok(Cow::Owned(bindings))
+    }
+
     /// Read the physical backing of a persisted CASA CompressComplex column.
     #[doc(hidden)]
     pub fn complex_compression(
@@ -169,7 +212,7 @@ impl Table {
     ///
     /// The column `virtual_col` produces `(stored_col & read_mask) != 0`.
     /// Both columns must exist in the schema. The stored column holds
-    /// integer data; the virtual column exposes Bool values.
+    /// a UInt8, Int16 or Int32 array. The virtual column exposes a Bool array.
     ///
     /// # C++ equivalent
     ///

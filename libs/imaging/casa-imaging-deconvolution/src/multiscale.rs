@@ -86,7 +86,7 @@ fn multiscale_prepared_bytes(scales: &[f64], shape: PlaneShape, fft_threads: usi
     let cross_count = count * (count + 1) / 2;
     let meta = 2 * count * size_of::<f64>() as u64 + cross_count * size_of::<Vec<f64>>() as u64;
     ScaleBank::resident_bytes(scales, shape)
-        + owned_plan_bytes(fft_threads)
+        + owned_plan_bytes(shape, fft_threads)
         + cross_count * plane_bytes(shape)
         + spectrum_bytes(shape)
         + meta
@@ -401,8 +401,8 @@ impl Solver for Multiscale {
         let scales = self.scales.len() as u64;
         let cross_count = scales * (scales + 1) / 2;
         let (plane, spectrum) = (plane_bytes(shape), spectrum_bytes(shape));
-        let bank =
-            ScaleBank::resident_bytes(&self.scales, shape) + owned_plan_bytes(self.fft_threads);
+        let bank = ScaleBank::resident_bytes(&self.scales, shape)
+            + owned_plan_bytes(shape, self.fft_threads);
         let cross = cross_count * plane;
         let meta =
             2 * scales * size_of::<f64>() as u64 + cross_count * size_of::<Vec<f64>>() as u64;

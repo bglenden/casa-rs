@@ -22,6 +22,8 @@ use casa_core::{RecordValue, ScalarValue, Value};
 use num_complex::Complex64;
 #[path = "../eval_arrays.rs"]
 mod arrays;
+mod indices;
+pub(crate) use indices::{single_index, slice_shape};
 
 use super::ast::{self, *};
 use super::error::TaqlError;
@@ -835,7 +837,7 @@ fn eval_column_ref(col_ref: &ColumnRef, ctx: &EvalContext<'_>) -> Result<ExprVal
     }
 }
 
-pub(super) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlError> {
+pub(crate) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlError> {
     if let Some((array, mask)) = val.array_with_mask() {
         let data = array
             .data
@@ -855,7 +857,7 @@ pub(super) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlE
     }
     match op {
         UnaryOp::Negate => match val {
-            ExprValue::Int(n) => Ok(ExprValue::Int(-n)),
+            ExprValue::Int(n) => Ok(ExprValue::Int(n.wrapping_neg())),
             ExprValue::Float(v) => Ok(ExprValue::Float(-v)),
             ExprValue::Quantity(q) => Ok(ExprValue::Quantity(Quantity::with_unit(
                 -q.value(),
@@ -880,7 +882,7 @@ pub(super) fn eval_unary(op: UnaryOp, val: ExprValue) -> Result<ExprValue, TaqlE
     }
 }
 
-pub(super) fn eval_binary(
+pub(crate) fn eval_binary(
     op: BinaryOp,
     lhs: ExprValue,
     rhs: ExprValue,
@@ -952,13 +954,22 @@ fn eval_predicate_order(
             _ => Some(lhs.compare(&rhs)?),
         }
     };
-    Ok(ExprValue::Bool(order.is_some_and(|order| match op {
-        BinaryOp::Lt => order == Ordering::Less,
-        BinaryOp::Le => order != Ordering::Greater,
-        BinaryOp::Gt => order == Ordering::Greater,
-        BinaryOp::Ge => order != Ordering::Less,
-        _ => unreachable!("ordered comparison"),
-    })))
+    Ok(ExprValue::Bool(predicate_matches(op, order)))
+}
+
+/// Compare a numeric pair in a query predicate. Unordered operands (NaN)
+/// satisfy only inequality, including in a streamed array reduction.
+pub(crate) fn predicate_matches(op: BinaryOp, order: Option<Ordering>) -> bool {
+    use Ordering::*;
+    match op {
+        BinaryOp::Eq => order == Some(Equal),
+        BinaryOp::Ne => order != Some(Equal),
+        BinaryOp::Lt => order == Some(Less),
+        BinaryOp::Le => matches!(order, Some(Less | Equal)),
+        BinaryOp::Gt => order == Some(Greater),
+        BinaryOp::Ge => matches!(order, Some(Greater | Equal)),
+        _ => unreachable!("comparison operator"),
+    }
 }
 
 fn equal_values(lhs: &ExprValue, rhs: &ExprValue) -> Result<bool, TaqlError> {
@@ -1200,107 +1211,6 @@ fn like_match_recursive(text: &[u8], pattern: &[u8]) -> bool {
     pi == pattern.len()
 }
 
-/// Convert a user-supplied index to a 0-based index, respecting [`IndexStyle`].
-///
-/// - `one_based` (Glish/`base1`): subtract 1 (negative indices count from end).
-/// - `0-based` (Python/`base0`): use as-is (negative indices count from end).
-fn to_zero_based(idx: i64, len: usize, style: ast::IndexStyle) -> Result<usize, TaqlError> {
-    let len_i = len as i64;
-    let actual = relative_array_index(idx, len_i, style);
-    if actual < 0 || actual >= len_i {
-        return Err(TaqlError::TypeError {
-            message: format!("array index {idx} out of bounds (length {len})"),
-        });
-    }
-    Ok(actual as usize)
-}
-
-fn relative_array_index(idx: i64, len: i64, style: ast::IndexStyle) -> i64 {
-    let shifted = idx - i64::from(idx >= 0 && style.is_one_based());
-    if shifted < 0 { len + shifted } else { shifted }
-}
-
-/// Resolve a slice (`start:end[:step]`) to a Vec of 0-based indices.
-fn resolve_slice(
-    start: Option<i64>,
-    end: Option<i64>,
-    step: Option<i64>,
-    dim_len: usize,
-    style: ast::IndexStyle,
-) -> Result<Vec<usize>, TaqlError> {
-    let step = step.unwrap_or(1);
-    if step == 0 {
-        return Err(TaqlError::TypeError {
-            message: "slice step cannot be zero".to_string(),
-        });
-    }
-    if dim_len == 0 {
-        return Ok(Vec::new());
-    }
-    let len_i = dim_len as i64;
-    let to_idx = |v| relative_array_index(v, len_i, style);
-
-    if style == ast::IndexStyle::Glish {
-        let first = start.map_or(0, to_idx);
-        let last = end.map_or(len_i - 1, to_idx);
-        if step < 0 || !(0..len_i).contains(&first) || !(first..len_i).contains(&last) {
-            return Err(TaqlError::TypeError {
-                message: format!(
-                    "Slicer error: invalid bounds or stride for axis of length {dim_len}"
-                ),
-            });
-        }
-        return Ok((first as usize..=last as usize)
-            .step_by(step as usize)
-            .collect());
-    }
-
-    let mut result = Vec::new();
-    if style.is_end_inclusive() {
-        if step > 0 {
-            let mut i = start.map_or(0, to_idx);
-            if i < 0 {
-                let hops = (-i + step - 1) / step;
-                i += hops * step;
-            }
-            let e0 = end.map_or(len_i - 1, |e| to_idx(e).min(len_i - 1));
-            while i <= e0 {
-                result.push(i as usize);
-                i += step;
-            }
-        } else {
-            let mut i = start.map_or(len_i - 1, to_idx);
-            if i >= len_i {
-                let neg_step = -step;
-                let hops = (i - (len_i - 1) + neg_step - 1) / neg_step;
-                i += hops * step;
-            }
-            let e0 = end.map_or(0, |e| to_idx(e).max(0));
-            while i >= e0 {
-                result.push(i as usize);
-                i += step;
-            }
-        }
-    } else if step > 0 {
-        let s0 = start.map_or(0, |s| to_idx(s).clamp(0, len_i));
-        let e0 = end.map_or(len_i, |e| to_idx(e).clamp(0, len_i));
-        let mut i = s0;
-        while i < e0 {
-            result.push(i as usize);
-            i += step;
-        }
-    } else {
-        let s0 = start.map_or(len_i - 1, |s| to_idx(s).clamp(-1, len_i - 1));
-        let e0 = end.map_or(-1, |e| to_idx(e).clamp(-1, len_i - 1));
-        let mut i = s0;
-        while i > e0 {
-            result.push(i as usize);
-            i += step;
-        }
-    }
-    Ok(result)
-}
-
 /// Evaluate array indexing/slicing with style-aware offset.
 ///
 /// Supports N-dimensional arrays with single-element access and slicing.
@@ -1316,66 +1226,8 @@ pub(super) fn eval_array_index(
 ) -> Result<ExprValue, TaqlError> {
     let ndim = arr.shape.len();
 
-    // If fewer indices than dimensions, remaining dims are taken in full.
-    if indices.len() > ndim {
-        return Err(TaqlError::TypeError {
-            message: format!(
-                "#indices mismatches array dimensionality ({} for {}-dimensional array)",
-                indices.len(),
-                ndim
-            ),
-        });
-    }
-
-    let fortran_order = ctx.style.is_fortran_order();
-    let index_for_dim = |dim: usize| -> Option<&ast::IndexElement> {
-        let user_pos = if fortran_order { dim } else { ndim - 1 - dim };
-        indices.get(user_pos)
-    };
-
-    // Resolve each index dimension to a list of positions.
-    let mut dim_indices: Vec<Vec<usize>> = Vec::with_capacity(ndim);
-    for (dim, &dim_len) in arr.shape.iter().enumerate() {
-        if let Some(elem) = index_for_dim(dim) {
-            match elem {
-                ast::IndexElement::Single(expr) => {
-                    let val = eval_expr(expr, ctx)?;
-                    let idx = val.to_int()?;
-                    let pos = to_zero_based(idx, dim_len, ctx.style)?;
-                    dim_indices.push(vec![pos]);
-                }
-                ast::IndexElement::Slice { start, end, step } => {
-                    let s = start
-                        .as_ref()
-                        .map(|e| eval_expr(e, ctx)?.to_int())
-                        .transpose()?;
-                    let e = end
-                        .as_ref()
-                        .map(|e| eval_expr(e, ctx)?.to_int())
-                        .transpose()?;
-                    let st = step
-                        .as_ref()
-                        .map(|e| eval_expr(e, ctx)?.to_int())
-                        .transpose()?;
-                    dim_indices.push(resolve_slice(s, e, st, dim_len, ctx.style)?);
-                }
-            }
-        } else {
-            // Remaining dims: take all elements.
-            dim_indices.push((0..dim_len).collect());
-        }
-    }
-
-    // Compute output shape: dims with Single index are squeezed.
-    let mut result_shape = Vec::new();
-    for (dim, idxs) in dim_indices.iter().enumerate() {
-        let is_single = matches!(index_for_dim(dim), Some(ast::IndexElement::Single(_)));
-        if !is_single {
-            result_shape.push(idxs.len());
-        }
-    }
-
-    if dim_indices.iter().any(Vec::is_empty) {
+    let (axes, result_shape) = indices::plan(&arr.shape, indices, ctx)?;
+    if axes.iter().any(|axis| axis.len == 0) {
         return Ok(ExprValue::Array(ArrayValue {
             shape: result_shape,
             data: Vec::new(),
@@ -1393,7 +1245,7 @@ pub(super) fn eval_array_index(
         let mut flat = 0;
         let mut stride = 1;
         for dim in 0..ndim {
-            flat += dim_indices[dim][combo[dim]] * stride;
+            flat += axes[dim].position(combo[dim]) * stride;
             stride *= arr.shape[dim];
         }
         if flat < arr.data.len() {
@@ -1408,7 +1260,7 @@ pub(super) fn eval_array_index(
         for dim in 0..ndim {
             if carry {
                 combo[dim] += 1;
-                if combo[dim] < dim_indices[dim].len() {
+                if combo[dim] < axes[dim].len {
                     carry = false;
                 } else {
                     combo[dim] = 0;

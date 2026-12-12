@@ -458,14 +458,12 @@ pub fn virtual_model_clear_ids(
         ..MsSelection::default()
     };
     let compiled = selection.compile(ms)?;
+    let spws = compiled.requested_windows();
     let fields = if field.is_some() {
         compiled.field_ids.unwrap_or_default()
     } else {
         Vec::new()
     };
-    let mut spws = compiled.spw_ids;
-    spws.sort_unstable();
-    spws.dedup();
     Ok((fields, spws))
 }
 

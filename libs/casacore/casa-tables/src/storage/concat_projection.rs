@@ -73,24 +73,30 @@ impl CompositeStorage {
         path: &Path,
         concat: &ConcatTableDatContents,
         selected: &[usize],
-        read: impl FnMut(&Path, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
+        mut read: impl FnMut(&Path, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
     ) -> Result<Vec<Option<T>>, StorageError> {
-        self.load_concat_rows_with_count(
-            path,
-            concat,
+        let mut members = concat.table_paths.iter();
+        self.load_member_rows(
             selected,
-            |member| Ok(self.load_metadata_only(member)?.row_count),
-            read,
+            || {
+                let Some(member) = members.next() else {
+                    return Ok(None);
+                };
+                let path = add_directory_for_link(member, path);
+                let count = self.load_metadata_only(&path)?.row_count;
+                Ok(Some((path, count)))
+            },
+            |path, rows| read(&path, rows),
         )
     }
 
-    pub(super) fn load_concat_rows_with_count<T>(
+    /// Consume members only up to the last requested row. The source may
+    /// traverse nested concatenations without building a flat table list.
+    pub(super) fn load_member_rows<T, M>(
         &self,
-        path: &Path,
-        concat: &ConcatTableDatContents,
         selected: &[usize],
-        mut row_count: impl FnMut(&Path) -> Result<usize, StorageError>,
-        mut read: impl FnMut(&Path, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
+        mut next: impl FnMut() -> Result<Option<(M, usize)>, StorageError>,
+        mut read: impl FnMut(M, &[usize]) -> Result<Vec<Option<T>>, StorageError>,
     ) -> Result<Vec<Option<T>>, StorageError> {
         // Group the caller's slots by physical table while retaining their
         // original order and duplicates in the returned block.
@@ -99,12 +105,11 @@ impl CompositeStorage {
         let mut pending = order.as_slice();
         let mut values = (0..selected.len()).map(|_| None).collect::<Vec<_>>();
         let mut offset = 0usize;
-        for member in &concat.table_paths {
-            if pending.is_empty() {
+        while !pending.is_empty() {
+            let Some((member, length)) = next()? else {
                 break;
-            }
-            let path = add_directory_for_link(member, path);
-            let row_end = offset.checked_add(row_count(&path)?).ok_or_else(|| {
+            };
+            let row_end = offset.checked_add(length).ok_or_else(|| {
                 StorageError::FormatMismatch("concat table row count overflows usize".to_string())
             })?;
             let count = pending.partition_point(|&(_, row)| row < row_end);
@@ -113,7 +118,7 @@ impl CompositeStorage {
                     .iter()
                     .map(|&(_, row)| row - offset)
                     .collect::<Vec<_>>();
-                let loaded = read(&path, &local)?;
+                let loaded = read(member, &local)?;
                 for ((slot, _), value) in pending[..count].iter().copied().zip(loaded) {
                     values[slot] = value;
                 }
@@ -122,54 +127,6 @@ impl CompositeStorage {
             offset = row_end;
         }
         Ok(values)
-    }
-
-    pub(crate) fn load_array_shapes_for_projection(
-        &self,
-        table_path: &Path,
-        column: &str,
-        rows: &[usize],
-    ) -> Result<Option<Vec<Option<Vec<usize>>>>, StorageError> {
-        let layout = read_table_dat_dispatch(&table_path.join(TABLE_CONTROL_FILE))?;
-        if matches!(layout, TableDatResult::Plain(_)) {
-            return Ok(None);
-        }
-        self.load_array_shapes_in_layout(table_path, layout, column, rows)
-            .map(Some)
-    }
-
-    pub(super) fn load_array_shapes_in_layout(
-        &self,
-        table_path: &Path,
-        layout: TableDatResult,
-        column: &str,
-        rows: &[usize],
-    ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
-        match layout {
-            TableDatResult::Plain(table_dat) => {
-                let metadata = RetainedTableReadMetadata::open(table_path, table_dat)?;
-                self.plain_array_cell_shapes_uncached(table_path, &metadata, column, rows)
-            }
-            TableDatResult::Concat(concat) => {
-                self.load_concat_rows(table_path, &concat, rows, |path, selected| {
-                    let layout = read_table_dat_dispatch(&path.join(TABLE_CONTROL_FILE))?;
-                    self.load_array_shapes_in_layout(path, layout, column, selected)
-                })
-            }
-            TableDatResult::Ref(reference) => {
-                if !reference.column_names.iter().any(|name| name == column) {
-                    return Ok(vec![None; rows.len()]);
-                }
-                let parent = add_directory_for_link(&reference.parent_relative_path, table_path);
-                let layout = read_table_dat_dispatch(&parent.join(TABLE_CONTROL_FILE))?;
-                self.load_array_shapes_in_layout(
-                    &parent,
-                    layout,
-                    reference.parent_column(column),
-                    &reference.parent_rows(rows)?,
-                )
-            }
-        }
     }
 }
 

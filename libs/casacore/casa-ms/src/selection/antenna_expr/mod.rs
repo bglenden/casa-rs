@@ -362,6 +362,80 @@ enum BaselineType {
     Both,
 }
 
+/// Standard selectors use numeric IDs and exact names. Resolve names
+/// before reporting TaQL or applying edits, including both ends of a pair.
+pub(super) fn apply_standard_selector(
+    ms: &MeasurementSet,
+    mut selection: super::CompiledMsSelection,
+    value: &str,
+) -> MsResult<super::CompiledMsSelection> {
+    use super::syntax::dedup_i32;
+    use std::collections::BTreeMap;
+
+    let terms = value
+        .split(',')
+        .map(str::trim)
+        .filter(|term| !term.is_empty());
+    let mut matches = BTreeMap::<&str, (bool, Vec<i32>)>::new();
+    for term in terms.clone() {
+        for name in term.splitn(2, "&&").map(str::trim) {
+            if name.parse::<i32>().is_err() {
+                matches.entry(name).or_default().0 |= name == term;
+            }
+        }
+    }
+    if !matches.is_empty() {
+        let antenna = ms.antenna()?;
+        for row in 0..antenna.row_count() {
+            if let Some((_, ids)) = matches.get_mut(antenna.name(row)?.as_str()) {
+                ids.push(row as i32);
+            }
+        }
+        // MSAntennaIndex::matchAntennaName falls back to STATION per
+        // token, only if no NAME matched anywhere in the catalogue.
+        let mut missing: BTreeMap<_, _> = matches
+            .iter_mut()
+            .filter(|(_, (_, ids))| ids.is_empty())
+            .map(|(&name, (_, ids))| (name, ids))
+            .collect();
+        if !missing.is_empty() {
+            for row in 0..antenna.row_count() {
+                if let Some(ids) = missing.get_mut(antenna.station(row)?.as_str()) {
+                    ids.push(row as i32);
+                }
+            }
+        }
+        if let Some((name, _)) = matches.iter().find(|(_, (_, ids))| ids.is_empty()) {
+            return Err(MsError::InvalidInput(format!(
+                "Antenna Expression: No match found for token(s) {name:?}"
+            )));
+        }
+    }
+    let mut antenna_ids = Vec::new();
+    for part in terms {
+        if let Some((left, right)) = part.split_once("&&") {
+            let names = [left.trim(), right.trim()];
+            let ids = names.map(|name| name.parse::<i32>().ok());
+            let [a, b] = [0, 1].map(|i| match &ids[i] {
+                Some(id) => std::slice::from_ref(id),
+                None => matches[names[i]].1.as_slice(),
+            });
+            selection.add_baseline(a, b);
+        } else if let Ok(id) = part.parse::<i32>() {
+            antenna_ids.push(id);
+        }
+    }
+    for (_, (standalone, ids)) in matches {
+        if standalone {
+            antenna_ids.extend(ids);
+        }
+    }
+    if !antenna_ids.is_empty() {
+        selection = selection.antenna(&dedup_i32(antenna_ids));
+    }
+    Ok(selection)
+}
+
 fn resolve_antenna_expression(
     antennas: &[AntennaRow<'_>],
     text: &str,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Create independently tiled scratch visibilities when DATA uses StandardStMan.
+//! Create independently tiled scratch visibilities for untiled DATA.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +19,17 @@ use crate::schema::main_table::initial_model_visibility;
 
 const CORRECTED_BATCH_ROWS: usize = 256;
 
+// Bound the variable part of a corrected-data read by the normal MS
+// batch target, or one row when a single cell exceeds it. Admission and
+// execution use the same largest cell even for interleaved partitions.
+fn corrected_batch_rows(row_count: usize, cell_bytes: usize) -> usize {
+    let per_row = SelectedReadFootprint::WholeCells
+        .staging_bytes_per_row(cell_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(size_of::<usize>());
+    row_count.min((crate::TARGET_BATCH_BYTES / per_row).clamp(1, CORRECTED_BATCH_ROWS))
+}
+
 enum Seed {
     Model,
     Corrected { read_workspace: usize },
@@ -35,6 +46,17 @@ pub(super) struct StandardScratch<'a> {
     writer_layout_bytes: usize,
 }
 
+/// The initial model depends only on the correlations and channel count.
+/// Corrected visibilities also need a bounded reader for the DATA manager.
+fn supports_seed(table: &Table) -> bool {
+    table.data_manager_info().iter().any(|manager| {
+        matches!(
+            manager.dm_type.as_str(),
+            "StandardStMan" | "IncrementalStMan" | "StManAipsIO"
+        ) && manager.columns.iter().any(|name| name == "DATA")
+    })
+}
+
 impl<'a> StandardScratch<'a> {
     /// Seed a scratch column in physical row order without cloning DATA's manager.
     pub(super) fn for_target(
@@ -48,10 +70,7 @@ impl<'a> StandardScratch<'a> {
             (true, "CORRECTED_DATA") => "CORRECTED_DATA",
             _ => return Ok(None),
         };
-        if !table.data_manager_info().iter().any(|manager| {
-            manager.dm_type == "StandardStMan" && manager.columns.iter().any(|name| name == "DATA")
-        }) || !table.can_add_tiled_shape_column(column).map_err(storage)?
-        {
+        if !supports_seed(table) || !table.can_add_tiled_shape_column(column).map_err(storage)? {
             return Ok(None);
         }
         if column == "CORRECTED_DATA"
@@ -108,7 +127,7 @@ impl<'a> StandardScratch<'a> {
                 read_workspace: table
                     .column_accessor("DATA")
                     .map_err(storage)?
-                    .standard_array_workspace_bytes()
+                    .checked_array_workspace_bytes()
                     .map_err(storage)?,
             }
         };
@@ -130,10 +149,10 @@ impl<'a> StandardScratch<'a> {
             Seed::Model => cell,
             Seed::Corrected { read_workspace } => {
                 let footprint = SelectedReadFootprint::WholeCells;
-                let rows = self.rows.min(CORRECTED_BATCH_ROWS);
+                let rows = corrected_batch_rows(self.rows, cell);
                 let row = footprint.staging_bytes_per_row(cell).unwrap_or(usize::MAX);
                 let per_read = footprint.staging_fixed_bytes(cell).unwrap_or(usize::MAX);
-                // One row-order packing buffer also survives during the next batch's read.
+                // A fallback packing buffer may survive into the next batch read.
                 read_workspace
                     .saturating_add(per_read)
                     .saturating_add(rows.saturating_mul(row.saturating_add(size_of::<usize>())))
@@ -186,9 +205,7 @@ impl<'a> StandardScratch<'a> {
         table: &Table,
         observation: &Msv2Observation,
     ) -> Result<usize, ObservationError> {
-        if !table.data_manager_info().iter().any(|manager| {
-            manager.dm_type == "StandardStMan" && manager.columns.iter().any(|name| name == "DATA")
-        }) {
+        if !supports_seed(table) {
             return Ok(0);
         }
         let entries = &observation.catalogue().partitions;
@@ -411,20 +428,23 @@ fn seed_corrected<'a>(
     writer: &mut StreamingTiledShapeWriter,
 ) -> Result<(), ObservationError> {
     let source = table.column_accessor("DATA").map_err(storage)?;
-    let mut rows = Vec::with_capacity(CORRECTED_BATCH_ROWS);
-    let mut packed = Vec::with_capacity(max_samples);
+    let batch_rows = corrected_batch_rows(
+        row_count,
+        max_samples.saturating_mul(size_of::<Complex32>()),
+    );
+    let mut rows = Vec::with_capacity(batch_rows);
+    let mut packed = Vec::new();
     let mut start = 0;
     while start < row_count {
         let shape = cell_shape(entry_for_row(start));
-        let [correlations, channels] = shape;
-        let limit = (start + CORRECTED_BATCH_ROWS).min(row_count);
+        let limit = start.saturating_add(batch_rows).min(row_count);
         let end = (start + 1..limit)
             .find(|&row| cell_shape(entry_for_row(row)) != shape)
             .unwrap_or(limit);
         rows.clear();
         rows.extend(start..end);
         let cells = source
-            .read_standard_array_cells_with_shape(&rows, &shape)
+            .read_checked_array_cells_with_shape(&rows, &shape)
             .map_err(storage)?;
         for (row, cell) in rows.iter().zip(cells) {
             let Some(ArrayValue::Complex32(cell)) = cell else {
@@ -432,12 +452,9 @@ fn seed_corrected<'a>(
                     "cannot seed CORRECTED_DATA: MAIN DATA row {row} is undefined or not complex"
                 )));
             };
-            packed.clear();
-            for channel in 0..channels {
-                packed.extend((0..correlations).map(|correlation| cell[[correlation, channel]]));
-            }
+            let samples = visibility_samples(&cell, &mut packed, max_samples);
             writer
-                .push_complex32_row(&shape, &packed)
+                .push_complex32_row(&shape, samples)
                 .map_err(storage)?;
         }
         start = end;
@@ -451,4 +468,56 @@ fn layout(shape: &MeasurementSetArrayShapePlan) -> StreamedTiledShapeCubeLayout 
         shape.row_count,
         shape.tile_shape.clone(),
     )
+}
+
+/// The writer expects correlations to vary fastest. Borrow casacore-order
+/// cells directly and keep at most one reusable buffer for other layouts.
+fn visibility_samples<'a>(
+    cell: &'a ndarray::ArrayD<Complex32>,
+    packed: &'a mut Vec<Complex32>,
+    max_samples: usize,
+) -> &'a [Complex32] {
+    let channels = cell.t();
+    if let Some(samples) = channels.to_slice() {
+        return samples;
+    }
+    packed.clear();
+    packed.reserve_exact(max_samples);
+    packed.extend(channels.iter().copied());
+    packed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+    #[test]
+    fn corrected_batches_respect_row_and_byte_limits() {
+        assert_eq!(corrected_batch_rows(0, 1), 0);
+        assert_eq!(corrected_batch_rows(3, 256), 3);
+        assert_eq!(corrected_batch_rows(500, 256), CORRECTED_BATCH_ROWS);
+        assert_eq!(corrected_batch_rows(500, usize::MAX), 1);
+        let cell = 4 * 65536 * size_of::<Complex32>();
+        let rows = corrected_batch_rows(500, cell);
+        let per_row = SelectedReadFootprint::WholeCells
+            .staging_bytes_per_row(cell)
+            .unwrap()
+            + size_of::<usize>();
+        assert!(rows * per_row <= crate::TARGET_BATCH_BYTES);
+        assert!((rows + 1) * per_row > crate::TARGET_BATCH_BYTES);
+    }
+
+    #[test]
+    fn visibility_samples_borrow_fortran_order_and_pack_other_layouts() {
+        let value = |idx: IxDyn| Complex32::new(idx[0] as f32, idx[1] as f32);
+        let stored = ArrayD::from_shape_fn(IxDyn(&[2, 3]).f(), value);
+        let ordinary = ArrayD::from_shape_fn(IxDyn(&[2, 3]), value);
+        let mut packed = Vec::new();
+        let expected = stored.as_slice_memory_order().unwrap();
+        let direct = visibility_samples(&stored, &mut packed, 6);
+        assert_eq!(direct.as_ptr(), stored.as_ptr());
+        assert_eq!(packed.capacity(), 0);
+        assert_eq!(visibility_samples(&ordinary, &mut packed, 6), expected);
+    }
 }

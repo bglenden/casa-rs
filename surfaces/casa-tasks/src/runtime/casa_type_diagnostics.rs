@@ -17,7 +17,7 @@ pub(crate) fn type_refusal(surface: &str, name: &str, value: &ParameterValue) ->
     let alternatives = union_types(surface, name)?;
     // An input represented as Float might have been an oversized JSON
     // integer, which a scalar cInt alternative can accept in CASA.
-    if matches!(value, ParameterValue::Float(_)) && alternatives.iter().any(|kind| kind == "cInt") {
+    if possible_integer_overflow(value) && alternatives.iter().any(|kind| kind == "cInt") {
         return None;
     }
     if alternatives
@@ -26,15 +26,110 @@ pub(crate) fn type_refusal(surface: &str, name: &str, value: &ParameterValue) ->
     {
         return None;
     }
+    Some(union_refusal(name, alternatives))
+}
+
+// CASA accepts null elements in variants, but none of the recorded
+// scalar or vector types accept a sequence containing a null.
+pub(super) fn null_element_refusal(surface: &str, name: &str) -> Option<String> {
+    if let Some(kind) = direct_type(surface, name) {
+        return (kind != "cVariant").then(|| format!("{{'{name}': ['must be of {kind} type']}}"));
+    }
+    Some(union_refusal(name, union_types(surface, name)?))
+}
+
+fn union_refusal(name: &str, alternatives: &[String]) -> String {
     let messages = alternatives
         .iter()
         .map(|kind| format!("'must be of {kind} type'"))
         .collect::<Vec<_>>()
         .join(", ");
-    Some(format!("{{'{name}': [{messages}]}}"))
+    format!("{{'{name}': [{messages}]}}")
 }
 
-/// Join independent CASA type refusals in the order used by its formatter.
+/// Generic variant and quantity domains can accept floats as indices
+/// or convert mixed numeric/text vectors before CASA checks their types.
+/// Validate those original spellings while the input type is still known.
+pub(super) fn original_union_refusal(
+    surface: &str,
+    name: &str,
+    value: &ParameterValue,
+) -> Option<String> {
+    use ParameterValue::{Array, Float, Integer, String as Text};
+    if !matches!(value, Float(_) | Array(_)) {
+        return None;
+    }
+    let kinds = union_types(surface, name)?;
+    let has = |kind: &str| kinds.iter().any(|item| item == kind);
+    match value {
+        Float(_) if has("cInt") => type_refusal(surface, name, value),
+        Array(items)
+            if has("cStrVec")
+                && has("cFloatVec")
+                && items.iter().any(|v| matches!(v, Text(_)))
+                && items.iter().any(|v| matches!(v, Integer(_) | Float(_))) =>
+        {
+            type_refusal(surface, name, value)
+        }
+        _ => None,
+    }
+}
+
+/// Format a recorded late validator only on a native rejection. In
+/// particular, retain native diagnostics for narrower supported domains.
+pub(crate) fn value_refusal(surface: &str, name: &str, value: &ParameterValue) -> Option<String> {
+    use serde_json::Value;
+    type Rules = BTreeMap<String, BTreeMap<String, Value>>;
+    static RULES: OnceLock<Rules> = OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../resources/casa-value-rules.json"))
+            .expect("the checked CASA value rules")
+    });
+    let rule = rules.get(surface)?.get(name)?;
+    if !type_accepts(direct_type(surface, name)?, value)? {
+        return type_refusal(surface, name, value);
+    }
+    let message = if let Some(allowed) = rule.get("allowed").and_then(Value::as_array) {
+        let text = match value {
+            ParameterValue::String(text) => text.clone(),
+            ParameterValue::Integer(n) => n.to_string(),
+            _ => return None,
+        };
+        if allowed.contains(&value.to_plain_json()) || text.chars().any(char::is_control) {
+            return None;
+        }
+        format!("unallowed value {text}")
+    } else {
+        let number = value.to_plain_json().as_f64()?;
+        let bound = if rule
+            .get("min")
+            .and_then(Value::as_f64)
+            .is_some_and(|min| number < min)
+        {
+            "min"
+        } else if rule
+            .get("max")
+            .and_then(Value::as_f64)
+            .is_some_and(|max| number > max)
+        {
+            "max"
+        } else {
+            return None;
+        };
+        format!("{bound} value is {}", rule[bound])
+    };
+    let quote = if message.contains('\'') && !message.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let message = message
+        .replace('\\', "\\\\")
+        .replace(quote, &format!("\\{quote}"));
+    Some(format!("{{'{name}': [{quote}{message}{quote}]}}"))
+}
+
+/// Join independent CASA parameter refusals in the order used by its formatter.
 pub(crate) fn combine_type_refusals<'a>(
     messages: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Option<String> {
@@ -46,14 +141,25 @@ pub(crate) fn combine_type_refusals<'a>(
             return None;
         }
         let causes = causes.strip_prefix('[')?.strip_suffix(']')?;
-        if !causes.split(", ").all(|cause| {
-            cause
-                .strip_prefix("'must be of c")
-                .and_then(|kind| kind.strip_suffix(" type'"))
-                .is_some_and(|kind| {
-                    !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                })
-        }) {
+        if ![
+            "'unallowed value ",
+            "\"unallowed value ",
+            "'min value is ",
+            "'max value is ",
+        ]
+        .iter()
+        .any(|prefix| causes.starts_with(prefix))
+            && !causes.split(", ").all(|cause| {
+                cause == "'null value not allowed'"
+                    || cause
+                        .strip_prefix("'must be of c")
+                        .and_then(|kind| kind.strip_suffix(" type'"))
+                        .is_some_and(|kind| {
+                            !kind.is_empty()
+                                && kind.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                        })
+            })
+        {
             return None;
         }
         if entries.insert(name, entry).is_some() {
@@ -68,21 +174,32 @@ pub(crate) fn combine_type_refusals<'a>(
     })
 }
 
+// A JSON integer too large for i64 can arrive as a float. Rounding
+// may land on either endpoint, but cannot produce an interior value.
+fn possible_integer_overflow(value: &ParameterValue) -> bool {
+    matches!(value,ParameterValue::Float(x) if x.abs()>=i64::MAX as f64)
+}
+
 fn type_accepts(kind: &str, value: &ParameterValue) -> Option<bool> {
-    // JSON integers beyond i64 arrive here as floats. CASA accepts them in
-    // cIntVec, so do not claim a refusal when the original spelling is lost.
-    if kind == "cIntVec"
-        && match value {
-            ParameterValue::Float(_) => true,
-            ParameterValue::Array(items) => items
-                .iter()
-                .any(|item| matches!(item, ParameterValue::Float(_))),
-            _ => false,
+    if kind == "cIntVec" {
+        let items = match value {
+            ParameterValue::Array(items) => items.as_slice(),
+            ParameterValue::Table(items) => return Some(items.is_empty()),
+            _ => std::slice::from_ref(value),
+        };
+        let mut accepted = Some(true);
+        for item in items {
+            if possible_integer_overflow(item) {
+                accepted = None;
+            } else if !matches!(item, ParameterValue::Integer(_) | ParameterValue::Bool(_)) {
+                return Some(false);
+            }
         }
-    {
-        return None;
+        return accepted;
     }
     Some(match kind {
+        "cDict" => matches!(value, ParameterValue::Table(_)),
+        "cVariant" => !matches!(value, ParameterValue::Complex(_)),
         "cInt" => matches!(value, ParameterValue::Integer(_) | ParameterValue::Bool(_)),
         "cFloat" => matches!(
             value,
@@ -94,11 +211,6 @@ fn type_accepts(kind: &str, value: &ParameterValue) -> Option<bool> {
             value,
             |item| matches!(item, ParameterValue::String(_)),
             |item| matches!(item, ParameterValue::String(_)),
-        ),
-        "cIntVec" => vector_accepts(
-            value,
-            |item| matches!(item, ParameterValue::Integer(_) | ParameterValue::Bool(_)),
-            |item| matches!(item, ParameterValue::Integer(_) | ParameterValue::Bool(_)),
         ),
         "cFloatVec" => vector_accepts(
             value,
@@ -135,13 +247,24 @@ fn vector_accepts(
     }
 }
 
+/// CASA accepts an empty vector for a vector alternative even if the task
+/// subsequently requires one or more elements (for example tclean imsize).
+pub(super) fn accepts_empty_vector(surface: &str, name: &str, value: &ParameterValue) -> bool {
+    matches!(value, ParameterValue::Array(items) if items.is_empty())
+        && union_types(surface, name).is_some_and(|types| {
+            types
+                .iter()
+                .any(|kind| type_accepts(kind, value) == Some(true))
+        })
+}
+
 /// Whether the pinned CASA schema declares a parameter as a single `cInt`.
 pub(crate) fn integer_parameter(surface: &str, name: &str) -> bool {
     direct_type(surface, name) == Some("cInt")
 }
 
 /// The direct type recorded for this CASA parameter.
-fn direct_type(surface: &str, name: &str) -> Option<&'static str> {
+pub(super) fn direct_type(surface: &str, name: &str) -> Option<&'static str> {
     static PARAMETERS: OnceLock<BTreeMap<String, BTreeMap<String, String>>> = OnceLock::new();
     let parameters = PARAMETERS.get_or_init(|| {
         serde_json::from_str(include_str!("../../resources/casa-direct-types.json"))
@@ -150,7 +273,7 @@ fn direct_type(surface: &str, name: &str) -> Option<&'static str> {
     parameters.get(surface)?.get(name).map(String::as_str)
 }
 
-fn union_types(surface: &str, name: &str) -> Option<&'static [String]> {
+pub(super) fn union_types(surface: &str, name: &str) -> Option<&'static [String]> {
     static PARAMETERS: OnceLock<BTreeMap<String, BTreeMap<String, Vec<String>>>> = OnceLock::new();
     let parameters = PARAMETERS.get_or_init(|| {
         serde_json::from_str(include_str!("../../resources/casa-type-unions.json"))
@@ -161,6 +284,10 @@ fn union_types(surface: &str, name: &str) -> Option<&'static [String]> {
 
 /// A task with one direct required-path validator in its recorded schema.
 pub(crate) fn single_required_path(surface: &str, name: &str) -> bool {
+    required_path_name(surface) == Some(name)
+}
+
+pub(super) fn required_path_name(surface: &str) -> Option<&'static str> {
     static PARAMETERS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     let parameters = PARAMETERS.get_or_init(|| {
         serde_json::from_str(include_str!(
@@ -168,7 +295,7 @@ pub(crate) fn single_required_path(surface: &str, name: &str) -> bool {
         ))
         .expect("the checked CASA single-required-path inventory")
     });
-    parameters.get(surface).is_some_and(|value| value == name)
+    parameters.get(surface).map(String::as_str)
 }
 
 /// A JSON integer literal that cannot fit the native signed representation.
@@ -231,6 +358,32 @@ mod tests {
     use super::{integer_literal_outside_i64, single_required_path, type_refusal};
 
     #[test]
+    fn adapter_choice_errors_use_casa_messages_only_on_validation_failure() {
+        use crate::runtime::ParameterSession;
+        use crate::runtime::front_end::{TaskFailure, TaskInvocation, observe_task};
+        let mut session =
+            ParameterSession::defaults(casa_contracts::builtin_surface_bundle("tclean").unwrap())
+                .unwrap();
+        for (text, expected) in [
+            ("false", "{'stokes': ['unallowed value false']}"),
+            ("pseudoI", "native limitation"),
+        ] {
+            session
+                .set("stokes", ParameterValue::String(text.to_owned()))
+                .unwrap();
+            let invocation = TaskInvocation::new(&session, std::path::Path::new("."));
+            let validation = observe_task(&invocation, |_| {
+                Err(TaskFailure::validation("native limitation").at("stokes"))
+            });
+            assert_eq!(validation.unwrap_err().message, expected);
+            let execution = observe_task(&invocation, |_| {
+                Err(TaskFailure::execution("read failure").at("stokes"))
+            });
+            assert_eq!(execution.unwrap_err().message, "read failure");
+        }
+    }
+
+    #[test]
     fn variant_json_keeps_integer_negative_zero_and_rejects_nested_overflow() {
         let value = super::parse_variant_json("[0, -0, -0.0]").unwrap();
         assert_eq!(
@@ -261,6 +414,16 @@ mod tests {
         use std::collections::BTreeMap;
 
         for (name, value, message) in [
+            (
+                "cell",
+                Array(vec![Bool(true), Text("x".into())]),
+                "{'cell': ['must be of cIntVec type', 'must be of cStr type', 'must be of cFloat type', 'must be of cStrVec type', 'must be of cInt type', 'must be of cFloatVec type']}",
+            ),
+            (
+                "scales",
+                Array(vec![Text("bad".into())]),
+                "{'scales': ['must be of cIntVec type', 'must be of cFloatVec type']}",
+            ),
             (
                 "mask",
                 Integer(42),
@@ -300,7 +463,7 @@ mod tests {
             ("mask", Array(vec![])),
             ("mask", Text("region.crtf".into())),
             ("imsize", Bool(true)),
-            ("imsize", Float(1.5)),
+            ("imsize", Float(i64::MIN as f64)),
             ("imsize", Array(vec![Float(9_223_372_036_854_775_808.0)])),
             ("phasecenter", Float(9_223_372_036_854_775_808.0)),
             ("cell", Integer(33)),
@@ -351,11 +514,20 @@ mod tests {
             type_refusal("flagdata", "clipminmax", &Bool(true)),
             Some("{'clipminmax': ['must be of cFloatVec type']}".into())
         );
-        assert_eq!(type_refusal("immoments", "moments", &Float(1.5)), None);
-        assert_eq!(
-            type_refusal("immoments", "moments", &Array(vec![Float(1.5)])),
-            None
-        );
+        for value in [
+            Float(1.5),
+            Array(vec![Float(1.)]),
+            Array(vec![Float(1.5), Float(i64::MAX as f64)]),
+        ] {
+            assert_eq!(
+                type_refusal("immoments", "moments", &value).as_deref(),
+                Some("{'moments': ['must be of cIntVec type']}")
+            );
+            assert_eq!(
+                type_refusal("tclean", "imsize", &value).as_deref(),
+                Some("{'imsize': ['must be of cInt type', 'must be of cIntVec type']}")
+            );
+        }
     }
 
     #[test]

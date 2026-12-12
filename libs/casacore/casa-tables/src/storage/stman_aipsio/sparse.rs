@@ -116,107 +116,6 @@ pub(crate) fn save_stman_file_rows_in_place(
     Ok(true)
 }
 
-pub(crate) fn read_stman_array_column_rows(
-    path: &Path,
-    columns: &[ColumnDescContents],
-    target_col_idx: usize,
-    selected_rows: &[usize],
-    byte_order: ByteOrder,
-) -> Result<Option<Vec<Option<ArrayValue>>>, StorageError> {
-    if selected_rows.is_empty() {
-        return Ok(Some(Vec::new()));
-    }
-    let layouts = parse_sparse_column_layouts(path, columns, byte_order)?;
-    let Some(layout) = layouts
-        .get(target_col_idx)
-        .and_then(|layout| layout.as_ref())
-    else {
-        return Ok(None);
-    };
-    let column = columns.get(target_col_idx).ok_or_else(|| {
-        StorageError::FormatMismatch(format!(
-            "target StManAipsIO array column index {target_col_idx} is out of range"
-        ))
-    })?;
-
-    let mut requests: Vec<(usize, usize)> = selected_rows
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(out_idx, row_index)| (row_index, out_idx))
-        .collect();
-    requests.sort_unstable_by_key(|&(row_index, _)| row_index);
-    let mut main_file = std::fs::File::open(path)?;
-
-    match layout {
-        SparseColumnLayout::IndirectArrayOffsets { data_type, extents } => {
-            let array_file_path = indirect_array_file_path(path);
-            if std::fs::metadata(&array_file_path)
-                .map(|meta| meta.len())
-                .unwrap_or(0)
-                >= LARGE_OFFSET_MARKER as u64
-            {
-                return Ok(None);
-            }
-
-            let mut offsets = vec![0u32; selected_rows.len()];
-            for (row_index, out_idx) in requests {
-                let slot = locate_extent_slot(extents, row_index)?;
-                main_file.seek(SeekFrom::Start(slot))?;
-                offsets[out_idx] = read_be_u32(&mut main_file)?;
-            }
-
-            let mut reader =
-                StManArrayFileReader::open(&array_file_path, byte_order == ByteOrder::BigEndian)?;
-            let mut values = Vec::with_capacity(offsets.len());
-            for offset in offsets {
-                let value = reader
-                    .read_array_at(offset as i64, *data_type)?
-                    .map(|value| match value {
-                        Value::Array(array) => Ok(array),
-                        other => Err(StorageError::FormatMismatch(format!(
-                            "expected array value in indirect StManAipsIO column, found {:?}",
-                            other.kind()
-                        ))),
-                    })
-                    .transpose()?;
-                values.push(value);
-            }
-            Ok(Some(values))
-        }
-        SparseColumnLayout::DirectArrayFixed { data_type, extents } => {
-            let shape: Vec<usize> = column.shape.iter().map(|&dim| dim as usize).collect();
-            if shape.is_empty() {
-                return Ok(None);
-            }
-            let row_width = extents
-                .first()
-                .map(|extent| extent.row_width_bytes)
-                .ok_or_else(|| {
-                    StorageError::FormatMismatch(format!(
-                        "direct StManAipsIO array column '{}' has no extents",
-                        column.col_name
-                    ))
-                })?;
-            let mut row_bytes = vec![0u8; row_width];
-            let mut values = vec![None; selected_rows.len()];
-            for (row_index, out_idx) in requests {
-                let slot = locate_extent_slot(extents, row_index)?;
-                main_file.seek(SeekFrom::Start(slot))?;
-                main_file.read_exact(&mut row_bytes)?;
-                values[out_idx] = Some(decode_fixed_array_value(
-                    *data_type,
-                    &shape,
-                    &row_bytes,
-                    &column.col_name,
-                )?);
-            }
-            Ok(Some(values))
-        }
-        _ => Ok(None),
-    }
-}
-
 pub(crate) fn read_stman_scalar_column_rows(
     path: &Path,
     columns: &[ColumnDescContents],
@@ -367,15 +266,10 @@ pub(crate) fn read_stman_scalar_column(
     Ok(Some(values))
 }
 
-pub(super) fn parse_sparse_column_layouts(
+pub(super) fn sparse_header(
     path: &Path,
-    columns: &[ColumnDescContents],
-    byte_order: ByteOrder,
-) -> Result<Vec<Option<SparseColumnLayout>>, StorageError> {
-    if byte_order != ByteOrder::BigEndian {
-        return Ok(vec![None; columns.len()]);
-    }
-
+    column_count: usize,
+) -> Result<(std::fs::File, ObjectHeader, usize, Vec<CasacoreDataType>), StorageError> {
     let mut file = std::fs::File::open(path)?;
     let magic = read_be_u32(&mut file)?;
     if magic != AIPSIO_TOP_LEVEL_MAGIC {
@@ -391,15 +285,18 @@ pub(super) fn parse_sparse_column_layouts(
         )));
     }
 
-    let _name = read_be_string(&mut file)?;
+    if top.version >= 2 {
+        let name_len = read_be_u32(&mut file)?;
+        file.seek(SeekFrom::Current(i64::from(name_len)))?;
+    }
     let _seq_nr = read_be_u32(&mut file)?;
     let _uniq_nr = read_be_u32(&mut file)?;
     let nrrow = read_be_u32(&mut file)? as usize;
     let ncol = read_be_u32(&mut file)? as usize;
-    if ncol != columns.len() {
+    if ncol != column_count {
         return Err(StorageError::FormatMismatch(format!(
             "StManAipsIO column count mismatch: file has {ncol}, expected {}",
-            columns.len()
+            column_count
         )));
     }
 
@@ -412,6 +309,20 @@ pub(super) fn parse_sparse_column_layouts(
         data_types.push(dt);
     }
 
+    Ok((file, top, nrrow, data_types))
+}
+
+pub(super) fn parse_sparse_column_layouts(
+    path: &Path,
+    columns: &[ColumnDescContents],
+    byte_order: ByteOrder,
+) -> Result<Vec<Option<SparseColumnLayout>>, StorageError> {
+    if byte_order != ByteOrder::BigEndian {
+        return Ok(vec![None; columns.len()]);
+    }
+
+    let (mut file, top, nrrow, data_types) = sparse_header(path, columns.len())?;
+    let ncol = columns.len();
     let mut layouts = Vec::with_capacity(ncol);
     for (col_desc, data_type) in columns.iter().zip(data_types) {
         let column_header = read_object_header(&mut file)?;
@@ -548,29 +459,48 @@ pub(super) fn parse_direct_array_layout(
     let mut extents = Vec::new();
     let mut row_start = 0usize;
     while row_start < nrrow {
-        let raw_count = read_be_u32(file)? as usize;
-        let row_count = if raw_count == 0 {
-            nrrow - row_start
-        } else {
-            raw_count
-        };
-        let total_elements = read_be_u32(file)? as usize;
-        if total_elements != row_count * elements_per_row {
+        let Some(extent) =
+            direct_extent(file, nrrow, row_start, elements_per_row, row_width_bytes)?
+        else {
             return Ok(None);
-        }
-        let values_start = file.stream_position()?;
-        file.seek(SeekFrom::Current((row_count * row_width_bytes) as i64))?;
-        extents.push(ExtentLayout {
-            row_start,
-            row_count,
-            values_start,
-            row_width_bytes,
-        });
-        row_start += row_count;
+        };
+        row_start += extent.row_count;
+        extents.push(extent);
     }
     Ok(Some(SparseColumnLayout::DirectArrayFixed {
         data_type,
         extents,
+    }))
+}
+
+/// Read the next extent header and advance to its end, leaving the
+/// numerical payload on disk.
+pub(super) fn direct_extent(
+    file: &mut std::fs::File,
+    count: usize,
+    row_start: usize,
+    elements: usize,
+    row_width_bytes: usize,
+) -> Result<Option<ExtentLayout>, StorageError> {
+    let raw = read_be_u32(file)? as usize;
+    let row_count = if raw == 0 { count - row_start } else { raw };
+    let total = read_be_u32(file)? as usize;
+    if row_count > count - row_start || row_count.checked_mul(elements) != Some(total) {
+        return Ok(None);
+    }
+    let values_start = file.stream_position()?;
+    let skip = row_count
+        .checked_mul(row_width_bytes)
+        .and_then(|n| i64::try_from(n).ok())
+        .ok_or_else(|| {
+            StorageError::FormatMismatch("direct array extent length overflow".into())
+        })?;
+    file.seek(SeekFrom::Current(skip))?;
+    Ok(Some(ExtentLayout {
+        row_start,
+        row_count,
+        values_start,
+        row_width_bytes,
     }))
 }
 

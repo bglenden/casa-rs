@@ -12,6 +12,12 @@ pub(super) fn call_builtin(
     args: &[ExprValue],
     ctx: &EvalContext<'_>,
 ) -> Result<ExprValue, TaqlError> {
+    if let Some(test) = FloatTest::parse(lower) {
+        return test.evaluate(name, args);
+    }
+    if let Some(reduction) = reductions::Reduction::parse(lower) {
+        return reduction.evaluate(name, args, ctx.style);
+    }
     match lower {
         "mscal.help" | "derivedmscal.help" => super::super::mscal_help::help(name, args),
         // ── Math constants ─────────────────────────────────────────
@@ -50,19 +56,10 @@ pub(super) fn call_builtin(
         "exp" => unary_float(name, args, f64::exp),
         "log" | "ln" => unary_float(name, args, f64::ln),
         "log10" => unary_float(name, args, f64::log10),
-        "sqrt" => {
-            check_arity(name, args, 1)?;
-            if args[0].is_null() {
-                return Ok(ExprValue::Null);
-            }
-            match &args[0] {
-                ExprValue::Complex(c) => Ok(ExprValue::Complex(c.sqrt())),
-                _ => {
-                    let v = args[0].to_float()?;
-                    Ok(ExprValue::Float(v.sqrt()))
-                }
-            }
-        }
+        "sqrt" => map_unary(name, args, |value| match value {
+            ExprValue::Complex(c) => Ok(ExprValue::Complex(c.sqrt())),
+            _ => Ok(ExprValue::Float(value.to_float()?.sqrt())),
+        }),
         "pow" => {
             check_arity(name, args, 2)?;
             if args[0].is_null() || args[1].is_null() {
@@ -274,74 +271,21 @@ pub(super) fn call_builtin(
         }
 
         // ── Array inspection ───────────────────────────────────────
-        "shape" => {
+        "shape" | "ndim" | "nelements" | "count" => {
             check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Array(arr) => {
-                    let data = arr
-                        .shape
-                        .iter()
-                        .map(|&d| ExprValue::Int(d as i64))
-                        .collect();
-                    Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                        shape: vec![arr.shape.len()],
-                        data,
-                    }))
-                }
-                ExprValue::Null => Ok(ExprValue::Null),
-                // Scalar values have shape []
-                _ => Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                    shape: vec![0],
-                    data: vec![],
-                })),
+            if args[0].is_null() {
+                return Ok(ExprValue::Null);
             }
-        }
-        "ndim" => {
-            check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Array(arr) => Ok(ExprValue::Int(arr.shape.len() as i64)),
-                ExprValue::Null => Ok(ExprValue::Null),
-                _ => Ok(ExprValue::Int(0)), // scalars have 0 dimensions
-            }
-        }
-        "nelements" | "count" => {
-            check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Array(arr) => Ok(ExprValue::Int(arr.data.len() as i64)),
-                ExprValue::Null => Ok(ExprValue::Null),
-                _ => Ok(ExprValue::Int(1)), // scalar is 1 element
-            }
+            let shape = args[0]
+                .array_with_mask()
+                .map(|(array, _)| array.shape.as_slice());
+            Ok(array::inspect(lower, shape).map_err(TaqlError::Table)?)
         }
 
         // ── Boolean/null ───────────────────────────────────────────
-        "isnan" => {
-            check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Float(v) => Ok(ExprValue::Bool(v.is_nan())),
-                ExprValue::Null => Ok(ExprValue::Null),
-                _ => Ok(ExprValue::Bool(false)),
-            }
-        }
-        "isinf" => {
-            check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Float(v) => Ok(ExprValue::Bool(v.is_infinite())),
-                ExprValue::Null => Ok(ExprValue::Null),
-                _ => Ok(ExprValue::Bool(false)),
-            }
-        }
         "iif" => {
-            // iif(condition, true_val, false_val)
             check_arity(name, args, 3)?;
-            if args[0].is_null() {
-                return Ok(args[2].clone());
-            }
-            let cond = args[0].to_bool()?;
-            Ok(if cond {
-                args[1].clone()
-            } else {
-                args[2].clone()
-            })
+            array::conditional(&args[0], &args[1], &args[2])
         }
 
         // ── Complex construction ───────────────────────────────────
@@ -497,14 +441,6 @@ pub(super) fn call_builtin(
         }
 
         // ── Boolean/null: isfinite, isnull, isdefined ─────────────
-        "isfinite" => {
-            check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Float(v) => Ok(ExprValue::Bool(v.is_finite())),
-                ExprValue::Null => Ok(ExprValue::Bool(false)),
-                _ => Ok(ExprValue::Bool(true)),
-            }
-        }
         "isnull" => {
             check_arity(name, args, 1)?;
             Ok(ExprValue::Bool(args[0].is_null()))
@@ -968,134 +904,13 @@ pub(super) fn call_builtin(
         // ══════════════════════════════════════════════════════════════
         // Wave 5c: Array manipulation
         // ══════════════════════════════════════════════════════════════
-        "array" => {
-            // array(value, shape...) — create array filled with value
-            if args.len() < 2 {
-                return Err(TaqlError::ArgumentCount {
-                    name: name.to_string(),
-                    expected: "2+".to_string(),
-                    got: args.len(),
-                });
-            }
-            let value = args[0].clone();
-            let shape: Vec<usize> = args[1..]
-                .iter()
-                .map(|a| a.to_int().map(|v| v as usize))
-                .collect::<Result<_, _>>()?;
-            let total: usize = shape.iter().product();
-            let data = vec![value; total];
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape,
-                data,
-            }))
-        }
-        "transpose" => {
-            // Reverse axis order of an array
+        "array" => array::construct(name, args),
+        "transpose" | "areverse" | "diagonal" | "flatten" | "arrayflatten" => {
             check_arity(name, args, 1)?;
-            let arr = require_array(name, &args[0])?;
-            if arr.shape.len() <= 1 {
-                return Ok(args[0].clone());
-            }
-            // For 2D: transpose[i][j] = arr[j][i]
-            // General: reverse shape and permute data accordingly
-            let mut new_shape = arr.shape.clone();
-            new_shape.reverse();
-            let ndim = arr.shape.len();
-            let mut new_data = vec![ExprValue::Null; arr.data.len()];
-            for (flat_idx, val) in arr.data.iter().enumerate() {
-                let multi = flat_to_multi(flat_idx, &arr.shape);
-                let mut transposed = multi;
-                transposed.reverse();
-                let new_flat = multi_to_flat(&transposed, &new_shape);
-                new_data[new_flat] = val.clone();
-            }
-            let _ = ndim; // used only conceptually
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape: new_shape,
-                data: new_data,
-            }))
+            array::rearrange(lower, &args[0])
         }
-        "areverse" => {
-            // Reverse elements along each axis
-            check_arity(name, args, 1)?;
-            let arr = require_array(name, &args[0])?;
-            let mut new_data = arr.data.clone();
-            new_data.reverse();
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape: arr.shape.clone(),
-                data: new_data,
-            }))
-        }
-        "diagonal" => {
-            // Extract diagonal of a 2D array
-            check_arity(name, args, 1)?;
-            let arr = require_array(name, &args[0])?;
-            if arr.shape.len() != 2 {
-                return Err(TaqlError::TypeError {
-                    message: "diagonal() requires a 2D array".to_string(),
-                });
-            }
-            let rows = arr.shape[0];
-            let cols = arr.shape[1];
-            let n = rows.min(cols);
-            // Column-major: element (i,i) is at flat index i + rows * i = i * (rows + 1).
-            let data: Vec<ExprValue> = (0..n).map(|i| arr.data[i * (rows + 1)].clone()).collect();
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape: vec![n],
-                data,
-            }))
-        }
-        "flatten" | "arrayflatten" => {
-            // Flatten to 1D
-            check_arity(name, args, 1)?;
-            let arr = require_array(name, &args[0])?;
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape: vec![arr.data.len()],
-                data: arr.data.clone(),
-            }))
-        }
-        "nullarray" => {
-            // Create an empty array with given shape
-            if args.is_empty() {
-                return Err(TaqlError::ArgumentCount {
-                    name: name.to_string(),
-                    expected: "1+".to_string(),
-                    got: 0,
-                });
-            }
-            let shape: Vec<usize> = args
-                .iter()
-                .map(|a| a.to_int().map(|v| v as usize))
-                .collect::<Result<_, _>>()?;
-            let total: usize = shape.iter().product();
-            let data = vec![ExprValue::Null; total];
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape,
-                data,
-            }))
-        }
-        "resize" => {
-            // resize(array, new_shape...) — resize/reshape array (pad with 0/truncate)
-            if args.len() < 2 {
-                return Err(TaqlError::ArgumentCount {
-                    name: name.to_string(),
-                    expected: "2+".to_string(),
-                    got: args.len(),
-                });
-            }
-            let arr = require_array(name, &args[0])?;
-            let new_shape: Vec<usize> = args[1..]
-                .iter()
-                .map(|a| a.to_int().map(|v| v as usize))
-                .collect::<Result<_, _>>()?;
-            let total: usize = new_shape.iter().product();
-            let mut data = arr.data.clone();
-            data.resize(total, ExprValue::Float(0.0));
-            Ok(ExprValue::Array(super::super::eval::ArrayValue {
-                shape: new_shape,
-                data,
-            }))
-        }
+        "nullarray" => array::null_array(name, args),
+        "resize" => array::resize(name, args),
         "arraydata" | "getarrdata" | "arraymask" | "getarrmask" | "negatemask" => {
             check_arity(name, args, 1)?;
             masked_arrays::inspect(lower, &args[0])
@@ -1216,59 +1031,6 @@ pub(super) fn call_builtin(
                 })
             }
         }
-
-        // ── Running window aggregates ─────────────────────────────
-        //
-        // RUNNING*(array) — cumulative aggregate over array elements.
-        // Returns an array of the same length where element i is the
-        // aggregate of elements 0..=i.
-        //
-        // C++ reference: `TableExprGroupFuncRunning*.h`.
-        "runningmin" => running_aggregate(name, args, RunningOp::Min),
-        "runningmax" => running_aggregate(name, args, RunningOp::Max),
-        "runningsum" => running_aggregate(name, args, RunningOp::Sum),
-        "runningmean" => running_aggregate(name, args, RunningOp::Mean),
-        "runningmedian" => running_aggregate(name, args, RunningOp::Median),
-        "runningrms" => running_aggregate(name, args, RunningOp::Rms),
-        "runningvariance" => running_aggregate(name, args, RunningOp::Variance),
-        "runningstddev" => running_aggregate(name, args, RunningOp::StdDev),
-        "runningany" => running_aggregate(name, args, RunningOp::Any),
-        "runningall" => running_aggregate(name, args, RunningOp::All),
-
-        // ── Boxed (sliding) window aggregates ────────────────────
-        //
-        // BOXED*(array, box_size) — sliding window aggregate.
-        // Returns an array where element i is the aggregate of elements
-        // in the window centered on i with the given box size.
-        //
-        // C++ reference: `TableExprGroupFuncBoxed*.h`.
-        "boxedmin" => boxed_aggregate(name, args, RunningOp::Min),
-        "boxedmax" => boxed_aggregate(name, args, RunningOp::Max),
-        "boxedsum" => boxed_aggregate(name, args, RunningOp::Sum),
-        "boxedmean" => boxed_aggregate(name, args, RunningOp::Mean),
-        "boxedmedian" => boxed_aggregate(name, args, RunningOp::Median),
-        "boxedrms" => boxed_aggregate(name, args, RunningOp::Rms),
-        "boxedvariance" => boxed_aggregate(name, args, RunningOp::Variance),
-        "boxedstddev" => boxed_aggregate(name, args, RunningOp::StdDev),
-        "boxedany" => boxed_aggregate(name, args, RunningOp::Any),
-        "boxedall" => boxed_aggregate(name, args, RunningOp::All),
-
-        // ── Partial-axis array reductions ────────────────────────
-        //
-        // SUMS(array [, axis]) — reduce along an axis (or all axes).
-        // The pluralized forms (S suffix) collapse one dimension.
-        //
-        // C++ reference: `TableExprFuncNodeArray.cc`.
-        "sums" => partial_axis_reduce(name, args, RunningOp::Sum),
-        "means" => partial_axis_reduce(name, args, RunningOp::Mean),
-        "mins" => partial_axis_reduce(name, args, RunningOp::Min),
-        "maxs" => partial_axis_reduce(name, args, RunningOp::Max),
-        "medians" => partial_axis_reduce(name, args, RunningOp::Median),
-        "variances" => partial_axis_reduce(name, args, RunningOp::Variance),
-        "stddevs" => partial_axis_reduce(name, args, RunningOp::StdDev),
-        "rmss" => partial_axis_reduce(name, args, RunningOp::Rms),
-        "anys" => partial_axis_reduce(name, args, RunningOp::Any),
-        "alls" => partial_axis_reduce(name, args, RunningOp::All),
 
         // ── Wave 7: Missing utility functions ────────────────────
         //

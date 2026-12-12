@@ -3,7 +3,9 @@
 
 mod array_shapes;
 use array_shapes::parse_indirect_offsets_layout;
-pub(crate) use array_shapes::read_stman_array_column_shapes;
+pub(crate) use array_shapes::{
+    read_stman_array_column_rows, read_stman_array_column_shapes, read_stman_array_rows_with_shape,
+};
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -139,7 +141,6 @@ pub(crate) fn name_from_file(path: &Path) -> Option<String> {
 mod sparse;
 mod write;
 
-pub(crate) use sparse::read_stman_array_column_rows;
 pub(crate) use sparse::read_stman_scalar_column;
 pub(crate) use sparse::read_stman_scalar_column_rows;
 pub(crate) use sparse::save_stman_file_rows_in_place;

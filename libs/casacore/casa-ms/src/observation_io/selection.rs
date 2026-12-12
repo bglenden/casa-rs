@@ -18,8 +18,8 @@ use crate::selection::parser::{
     FieldSelectorRow, TimeBound, parse_time_bounds, resolve_field_selector_rows,
 };
 use crate::selection::syntax::{
-    IntentSelector, parse_intent_selector, parse_numeric_id_selector, parse_numeric_row_id_ranges,
-    parse_spw_selector,
+    IntentSelector, catalogue_ids, parse_intent_selector, parse_numeric_row_id_ranges,
+    parse_spw_ranges,
 };
 use crate::selection::{
     MsSelection, UvDistanceInterval, flagdata_lexer_prefix, parse_uv_distance_intervals,
@@ -402,13 +402,9 @@ fn resolve_observations(
     else {
         return Ok(None);
     };
-    let ids =
-        parse_numeric_id_selector(raw, "observation").map_err(|e| request_error(e.to_string()))?;
-    let max = catalogue.observations.len() as i32;
-    let selected: BTreeSet<ObservationId> = ids
-        .into_iter()
-        .filter(|&id| id >= 0 && id < max)
-        .map(|id| ObservationId(id as u32))
+    let selected: BTreeSet<_> = catalogue_ids(raw, "observation", catalogue.observations.len())
+        .map_err(|e| request_error(e.to_string()))?
+        .map(ObservationId)
         .collect();
     if selected.is_empty() {
         return Err(empty_selection());
@@ -445,41 +441,41 @@ fn resolve_spw_channels(
             )));
         }
     }
-    let selectors = parse_spw_selector(trimmed).map_err(|e| {
+    let selectors = parse_spw_ranges(trimmed).map_err(|e| {
         request_error(format!(
             "invalid spectral-window selection {trimmed:?}: {e}"
         ))
     })?;
-    let max_window = catalogue.windows.len() as i32;
     let mut per_window: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for sel in &selectors {
-        if sel.spw_id < 0 || sel.spw_id >= max_window {
+    for sel in selectors {
+        if let Some(id) = sel.first_invalid_window(catalogue.windows.len()) {
             return Err(request_error(format!(
-                "invalid spectral-window selection {trimmed:?}: No Spw ID(s) matched {}",
-                sel.spw_id
+                "invalid spectral-window selection {trimmed:?}: No Spw ID(s) matched {id}"
             )));
         }
-        let wid = sel.spw_id as usize;
-        let sample_nchan = catalogue
-            .partitions
-            .iter()
-            .find(|p| p.window.0 as usize == wid)
-            .map(|p| p.frequencies_hz.len())
-            .unwrap_or(0);
-        if sample_nchan == 0 {
-            continue;
-        }
-        let set = per_window.entry(wid).or_default();
-        match &sel.channels {
-            Some(chans) => {
-                let idxs = chans.indices(sample_nchan).map_err(|e| {
-                    request_error(format!(
-                        "invalid spectral-window selection {trimmed:?}: {e}"
-                    ))
-                })?;
-                set.extend(idxs);
+        for id in sel.windows {
+            let wid = id as usize;
+            let sample_nchan = catalogue
+                .partitions
+                .iter()
+                .find(|p| p.window.0 as usize == wid)
+                .map(|p| p.frequencies_hz.len())
+                .unwrap_or(0);
+            if sample_nchan == 0 {
+                continue;
             }
-            None => set.extend(0..sample_nchan),
+            let set = per_window.entry(wid).or_default();
+            match &sel.channels {
+                Some(chans) => {
+                    let idxs = chans.indices(sample_nchan).map_err(|e| {
+                        request_error(format!(
+                            "invalid spectral-window selection {trimmed:?}: {e}"
+                        ))
+                    })?;
+                    set.extend(idxs);
+                }
+                None => set.extend(0..sample_nchan),
+            }
         }
     }
     let mut out = BTreeMap::new();

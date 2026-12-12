@@ -586,8 +586,8 @@ fn seeds_model(main: &casa_tables::Table, targets: &[ResolvedTarget]) -> bool {
 }
 
 /// Refuse a target whose column cannot be written in place in bounded
-/// memory. A StandardStMan-backed input can create and seed an
-/// independently tiled scratch column. Existing StandardStMan scratch
+/// memory. Untiled DATA can seed an independent tiled model. Seeding
+/// corrected data requires a bounded reader. Existing StandardStMan scratch
 /// columns can use the selected-row writer.
 fn refuse_unbounded(
     main: &casa_tables::Table,
@@ -776,7 +776,7 @@ fn clear(
 /// seeds it, so rows a pass skips read as uncorrected; `MODEL_DATA` is
 /// installed and seeded directly with CASA's initial model by
 /// [`tiled_update::install_seeded_tiled_model`] (or [`StandardScratch`] when
-/// `DATA` uses `StandardStMan`).
+/// `DATA` uses a supported untiled manager).
 fn add_column(ms: &mut MeasurementSet, target: &ResolvedTarget) -> Result<(), ObservationError> {
     let Some((column, true)) = scratch(ms, target)? else {
         return Ok(());
@@ -1139,7 +1139,7 @@ fn column_cells(
         let cells = main.column_accessor(&column.name).map_err(storage)?;
         if is_standard_scratch(main, &column.name) {
             cells
-                .read_standard_array_cells_with_shape(&rows, &shape)
+                .read_checked_array_cells_with_shape(&rows, &shape)
                 .map_err(storage)?
         } else {
             cells.array_cells_owned_uncached(&rows).map_err(storage)?

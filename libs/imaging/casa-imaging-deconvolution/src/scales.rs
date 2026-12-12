@@ -110,16 +110,9 @@ pub(crate) const fn spectrum_bytes(shape: PlaneShape) -> u64 {
     }
 }
 
-/// C heap the plans of a [`PlaneFft`] on `threads` threads hold beside the
-/// process cache: a threaded transform owns its plans
-/// ([`casa_fft::plan_pair_bytes`], #780 review); one thread's are the
-/// cache's ([`casa_fft::PLAN_CACHE_BYTES`]).
-pub(crate) const fn owned_plan_bytes(threads: usize) -> u64 {
-    if threads > 1 {
-        casa_fft::plan_pair_bytes(threads) as u64
-    } else {
-        0
-    }
+/// Plan storage outside the shared cache, including oversized single-thread plans.
+pub(crate) const fn owned_plan_bytes(shape: PlaneShape, threads: usize) -> u64 {
+    casa_fft::uncached_plan_bytes([shape.nx, shape.ny], threads) as u64
 }
 
 /// Heap bytes planning the half-spectrum transform of `shape` holds while
@@ -337,7 +330,7 @@ impl ScaleBank {
             0
         };
         Self::resident_bytes(sizes, shape)
-            + owned_plan_bytes(fft_threads)
+            + owned_plan_bytes(shape, fft_threads)
             + active * plane_bytes(shape)
             + spectrum_bytes(shape)
             + planning_bytes(shape)

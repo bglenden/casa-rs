@@ -148,10 +148,52 @@ pub(crate) fn parameter_value(value: &Bound<'_, PyAny>) -> PyResult<ParameterVal
 pub(crate) fn parameter_values(
     values: &Bound<'_, PyDict>,
 ) -> PyResult<BTreeMap<String, ParameterValue>> {
-    values
-        .iter()
-        .map(|(name, value)| Ok((name.extract::<String>()?, parameter_value(&value)?)))
-        .collect()
+    convert_mapping(values, None)
+}
+
+/// Preserve null parameters and null vector elements for CASA diagnostics.
+pub(super) fn parameter_overrides(
+    values: &Bound<'_, PyDict>,
+    nulls: &mut Vec<casa_tasks::NullParameter>,
+) -> PyResult<BTreeMap<String, ParameterValue>> {
+    convert_mapping(values, Some(nulls))
+}
+
+fn convert_mapping(
+    values: &Bound<'_, PyDict>,
+    mut nulls: Option<&mut Vec<casa_tasks::NullParameter>>,
+) -> PyResult<BTreeMap<String, ParameterValue>> {
+    let mut converted = BTreeMap::new();
+    for (key, value) in values.iter() {
+        let name = key.extract::<String>()?;
+        if value.is_none()
+            && let Some(names) = nulls.as_mut()
+        {
+            names.push(casa_tasks::NullParameter::Value(name));
+            continue;
+        }
+        match parameter_value(&value) {
+            Ok(item) => {
+                converted.insert(name, item);
+            }
+            Err(error) => {
+                // Inspect only failed conversions and only concrete sequences.
+                if let Some(names) = nulls.as_mut()
+                    && (value
+                        .cast::<PyList>()
+                        .is_ok_and(|v| v.iter().any(|x| x.is_none()))
+                        || value
+                            .cast::<PyTuple>()
+                            .is_ok_and(|v| v.iter().any(|x| x.is_none())))
+                {
+                    names.push(casa_tasks::NullParameter::Element(name));
+                } else {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(converted)
 }
 
 /// A [`ParameterValue`] that serializes as its plain value: a boolean,

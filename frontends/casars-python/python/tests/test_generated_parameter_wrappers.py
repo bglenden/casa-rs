@@ -93,7 +93,7 @@ def test_tclean_hogbom_default_and_explicit_strict_override(monkeypatch, tmp_pat
     assert captured["overrides"]["hogbom_iteration_mode"] == "strict"
 
 
-def test_importvla_wrapper_preserves_the_archive_path_list(monkeypatch) -> None:
+def test_importvla_wrapper_preserves_the_archive_path_list(monkeypatch, tmp_path) -> None:
     # importvla takes CASA's signature (#931 PR 4c): its wrapper runs the
     # task through the runner's `run` and returns CASA's value.
     captured: dict[str, Any] = {}
@@ -103,7 +103,11 @@ def test_importvla_wrapper_preserves_the_archive_path_list(monkeypatch) -> None:
         return SimpleNamespace(value=None)
 
     monkeypatch.setattr(_runner, "run", fake_run)
+    monkeypatch.chdir(tmp_path)
     archivefiles = ["raw/one.exp", "raw/two.xp1"]
+    Path("raw").mkdir()
+    for archive in archivefiles:
+        Path(archive).touch()
     assert tasks.importvla(archivefiles=archivefiles, vis="target.ms") is None
 
     assert captured["task"] == "importvla"
@@ -281,6 +285,13 @@ def test_tclean_vis_missing_path_precedence_and_data_dir_vector(
 
     cases: list[tuple[Any, str]] = [
         (
+            ["existing.ms", "/missing.ms"],
+            'all elements of the vis vector parameter must be a path that exists '
+            """(at least one element of "['existing.ms', '/missing.ms']" does not exist)""",
+        ),
+        (17, "the vis parameter must be a path that exists ('17' does not exist)"),
+        ([17], "the vis parameter must be a path that exists ('[17]' does not exist)"),
+        (
             "",
             'all elements of the vis vector parameter must be a path that exists '
             '(at least one element of "[\'\']" does not exist)',
@@ -324,3 +335,115 @@ def test_tclean_vis_missing_path_precedence_and_data_dir_vector(
 
     tasks.tclean(vis=["data_dir_vis.ms"], imagename="out")
     assert captured["overrides"]["vis"] == [str(data_vis)]
+
+@pytest.mark.parametrize(("task", "parameter"), [
+    ("concat", "vis"), ("tsdimaging", "infiles"), ("importvla", "archivefiles"),
+])
+def test_required_path_vectors_precede_later_errors(task, parameter, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path("input").mkdir()
+    for value, displayed in [
+        ("./absent", "['./absent']"),
+        (["input", "./absent"], repr([str(tmp_path / "input"), "./absent"])),
+        (42, "42"),
+    ]:
+        with pytest.raises(AssertionError) as error:
+            getattr(tasks, task)(**{parameter: value})
+        assert str(error.value) == (
+            "all elements of the vector parameter must be a path that exists "
+            f'(at least one element of "{displayed}" does not exist)'
+        )
+
+
+@pytest.mark.parametrize(("task", "first", "second", "named"), [
+    ("listcal", "vis", "caltable", "vis"),
+    ("polfromgain", "vis", "tablein", "vis"),
+    ("smoothcal", "vis", "tablein", "vis"),
+    ("rerefant", "vis", "tablein", "vis"),
+    ("appendantab", "vis", "antab", "vis"),
+    ("feather", "highres", "lowres", "lowres"),
+])
+def test_required_path_pair_uses_casa_error_key_order(tmp_path, task, first, second, named):
+    call = getattr(tasks, task)
+    low = str(tmp_path / "a")
+    high = str(tmp_path / "z")
+    for left, right, parameter in [(low, high, named), (high, low, named),
+                                  (str(tmp_path), high, second), (high, str(tmp_path), first)]:
+        with pytest.raises(AssertionError) as error:
+            call(**{first: left, second: right})
+        assert str(error.value) == (
+            f"the {parameter} parameter must be a path that exists ('{high}' does not exist)"
+        )
+
+
+def test_missing_path_can_collide_with_a_parameter_name(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(AssertionError) as error:
+        tasks.listcal(vis="vis", caltable="caltable")
+    assert str(error.value) == "the path parameter must contain a path that exists ('vis' does not exist)"
+
+
+@pytest.mark.parametrize("task,count", [("applycal", 1), ("listobs", 1), ("concat", 1), ("tclean", 3)])
+def test_required_path_null(task, count):
+    with pytest.raises(AssertionError) as error:
+        getattr(tasks, task)(vis=None)
+    assert str(error.value) == str({"vis": ["null value not allowed"] * count})
+
+
+def test_single_missing_path_masks_parameter_key(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(AssertionError) as error:
+        tasks.applycal(vis="vis")
+    assert str(error.value) == "the path parameter must contain a path that exists ('vis' does not exist)"
+    with pytest.raises(AssertionError) as error:
+        tasks.tclean(vis="vis")
+    assert str(error.value) == (
+        "all elements of the vector parameter must be a path that exists "
+        '(at least one element of "vis" does not exist)'
+    )
+
+
+def test_null_path_combines_with_other_type_errors(monkeypatch):
+    def reject_run(*args, **kwargs):
+        pytest.fail("invalid parameters must not reach task execution")
+
+    monkeypatch.setattr(_runner, "_execute", reject_run)
+    with pytest.raises(AssertionError) as error:
+        tasks.tclean(vis=None, mask=17, stokes="false")
+    assert str(error.value) == (
+        "{'mask': ['must be of cStr type', 'must be of cStrVec type'], "
+        "'stokes': ['unallowed value false'], "
+        "'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}"
+    )
+    with pytest.raises(TypeError) as error:
+        tasks.tclean(vis=str(Path.cwd()), threshold=None, nterms=None)
+    assert str(error.value) == (
+        "{'nterms': ['null value not allowed'], 'threshold': ['null value not allowed']}"
+    )
+
+
+@pytest.mark.parametrize("size", [1.0, 1.5, [1.5], [1, 1.5], [None], (1, None)])
+def test_null_path_preserves_integer_union_refusals(size):
+    with pytest.raises(AssertionError) as error:
+        tasks.tclean(vis=None, imsize=size, phasecenter=1.5)
+    assert str(error.value) == (
+        "{'imsize': ['must be of cInt type', 'must be of cIntVec type'], "
+        "'phasecenter': ['must be of cInt type', 'must be of cStr type'], "
+        "'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}"
+    )
+
+
+def test_required_path_valid_does_not_dispatch_invalid_union_types(monkeypatch):
+    def reject_run(*args, **kwargs):
+        pytest.fail("invalid union types must not reach execution")
+
+    monkeypatch.setattr(_runner, "_execute", reject_run)
+    with pytest.raises(TypeError) as error:
+        tasks.tclean(vis=str(Path.cwd()), phasecenter=1.5)
+    assert str(error.value) == "{'phasecenter': ['must be of cInt type', 'must be of cStr type']}"
+    with pytest.raises(TypeError) as error:
+        tasks.tclean(vis=str(Path.cwd()), cell=["1arcsec", 1])
+    assert str(error.value) == (
+        "{'cell': ['must be of cIntVec type', 'must be of cStr type', 'must be of cFloat type', "
+        "'must be of cStrVec type', 'must be of cInt type', 'must be of cFloatVec type']}"
+    )

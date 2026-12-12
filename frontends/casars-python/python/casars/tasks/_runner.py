@@ -216,10 +216,33 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
         if not _is_default(value, defaults.get(name, _MISSING))
     }
     name = wrapper.__name__
+    try:
+        return _dispatch_casa(name, values, arguments)
+    except _NullPath as error:
+        if len(values) > 1:
+            # Ask the same native validator for all failures together.
+            # Never execute a task just to obtain parameter diagnostics.
+            resolved = TaskParameters.defaults(name, workspace=Path.cwd())
+            try:
+                resolved.set_many(values)
+            except TypeError as combined:
+                if str(combined).startswith("{'"):
+                    raise AssertionError(str(combined)) from None
+        raise AssertionError(str(error)) from None
+
+
+class _NullPath(AssertionError):
+    """A required path was null, so other parameter errors can still apply."""
+
+
+def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
     if name in ("applycal", "clearcal", "delmod", "ft", "initweights", "statwt", "uvmodelfit", "uvsub"):
         _validate_required_path(values, "vis", arguments["vis"])
     if name == "tclean":
-        _validate_tclean_vis(values, arguments["vis"])
+        _validate_path_vector(values, "vis", arguments["vis"], scalar_alternative=True)
+    elif name in ("concat", "importvla", "tsdimaging"):
+        parameter = {"concat": "vis", "importvla": "archivefiles", "tsdimaging": "infiles"}[name]
+        _validate_path_vector(values, parameter, arguments[parameter])
     if name == "wvrgcal":
         return _call_wvrgcal(values, arguments)
     if name == "listobs":
@@ -233,9 +256,7 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
     if name == "plotms":
         return _call_plotms(values, arguments)
     if name == "feather":
-        for parameter in ("highres", "lowres"):
-            if not arguments[parameter]:
-                raise AssertionError(f"{parameter} must be specified")
+        _validate_required_paths(values, arguments, "highres", "lowres", search_data=True)
     if name == "imtrans":
         return _call_imtrans(values, arguments)
     if name == "importfits":
@@ -520,8 +541,7 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
                 raise RuntimeError(error.completion.message) from error
             raise
     if name in ("smoothcal", "rerefant"):
-        for path in ("vis", "tablein"):
-            _validate_required_path(values, path, arguments[path])
+        _validate_required_paths(values, arguments, "vis", "tablein", search_data=False)
         if name == "smoothcal":
             width = arguments["smoothtime"]
             if isinstance(width, bool):
@@ -1290,11 +1310,7 @@ def _call_plotweather(values: dict[str, Any], arguments: Mapping[str, Any]) -> A
 
 
 def _call_listcal(values: dict[str, Any], arguments: Mapping[str, Any]) -> None:
-    for name in ("vis", "caltable"):
-        value = arguments[name]
-        if not isinstance(value, str):
-            raise AssertionError(f"the {name} parameter must be a path that exists ('{value}' does not exist)")
-        _validate_required_path(values, name, value, search_data=True)
+    _validate_required_paths(values, arguments, "vis", "caltable", search_data=True)
     for name in ("field", "antenna", "spw", "listfile"):
         if not isinstance(arguments[name], str):
             message = "null value not allowed" if arguments[name] is None else "must be of cStr type"
@@ -1784,6 +1800,37 @@ def _call_imtrans(values: dict[str, Any], arguments: Mapping[str, Any]) -> None:
 def _validate_required_path(
     values: dict[str, Any], name: str, argument: Any, *, search_data: bool = False
 ) -> None:
+    _validate_required_paths(values, {name: argument}, name, search_data=search_data)
+
+
+def _validate_required_paths(
+    values: dict[str, Any], arguments: Mapping[str, Any], *parameters: str, search_data: bool
+) -> None:
+    # CASA 6.7.6.14 errors.create_error_string walks sorted error keys.
+    # Missing paths and parameter names are independent keys, with the path
+    # taking precedence on collision. Scripts depend on this exact text.
+    missing = {}
+    nulls = {}
+    for name in parameters:
+        if arguments[name] is None:
+            nulls[name] = ["null value not allowed"]
+            continue
+        path = _missing_path(values, name, arguments[name], search_data)
+        if path is not None:
+            missing[name] = path
+    if missing:
+        path = max(missing.values())
+        names = missing.keys() - set(missing.values())
+        if names:
+            raise AssertionError(f"the {max(names)} parameter must be a path that exists ('{path}' does not exist)")
+        raise AssertionError(f"the path parameter must contain a path that exists ('{path}' does not exist)")
+    if nulls:
+        raise _NullPath(str(dict(sorted(nulls.items()))))
+
+
+def _missing_path(
+    values: dict[str, Any], name: str, argument: Any, search_data: bool
+) -> str | None:
     # CASA validates and expands a required path before opening the table.
     if isinstance(argument, (str, PathLike)):
         original = os.fspath(argument)
@@ -1794,18 +1841,22 @@ def _validate_required_path(
         if path and os.path.exists(path):
             if path != original:
                 values[name] = path
-            return
-    else:
-        path = argument
-    raise AssertionError(f"the {name} parameter must be a path that exists ('{path}' does not exist)")
+            return None
+        return str(path)
+    return str(argument)
 
 
 def _is_literal_path(path: str) -> bool:
     return not path or os.path.isabs(path) or path.startswith(("./", "../"))
 
 
-def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
+def _validate_path_vector(
+    values: dict[str, Any], parameter: str, argument: Any, *, scalar_alternative: bool = False
+) -> None:
     # CASA checks these paths before reporting other parameter errors.
+    if argument is None:
+        errors = ["null value not allowed"] * (3 if scalar_alternative else 1)
+        raise _NullPath(str({parameter: errors}))
     scalar = isinstance(argument, (str, PathLike))
     if scalar:
         names = [os.fspath(argument)]
@@ -1813,10 +1864,14 @@ def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
         isinstance(path, (str, PathLike)) for path in argument
     ):
         names = [os.fspath(path) for path in argument]
+    elif isinstance(argument, (int, float, list, tuple)):
+        vector = list(argument) if isinstance(argument, tuple) else argument
+        _refuse_path_vector(str(argument) if scalar_alternative else None, repr(vector))
+        return
     else:
         return
     paths = [os.path.expanduser(path) for path in names]
-    if scalar:
+    if scalar and scalar_alternative:
         if not _is_literal_path(paths[0]) and not os.path.exists(paths[0]):
             paths[0] = _resolve_relative_data_path(paths[0])
     elif (
@@ -1824,9 +1879,11 @@ def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
         and not all(_is_literal_path(path) for path in paths)
         and not all(path and os.path.exists(path) for path in paths)
     ):
+        # CASA's expand_pathvec resolves the entire vector if one path
+        # is missing. Its resolver keeps ./ and ../ in existing paths.
         paths = [
-            _resolve_relative_data_path(path)
-            if not _is_literal_path(path) and not os.path.exists(path)
+            os.path.join(os.getcwd(), path) if os.path.exists(path)
+            else _resolve_relative_data_path(path) if path and not os.path.isabs(path)
             else path
             for path in paths
         ]
@@ -1836,18 +1893,29 @@ def _validate_tclean_vis(values: dict[str, Any], argument: Any) -> None:
             if scalar
             else (repr(names) if isinstance(argument, list) else repr(tuple(names)))
         )
-        key2 = repr(paths)
-        if key1 == key2:
-            raise AssertionError(
-                f"the vis parameter must be a path that exists ('{key1}' does not exist)"
-            )
-        displayed = max(key1, key2)
-        raise AssertionError(
-            "all elements of the vis vector parameter must be a path that exists "
-            f'(at least one element of "{displayed}" does not exist)'
-        )
+        _refuse_path_vector(key1 if scalar_alternative else None, repr(paths))
     if paths != names:
-        values["vis"] = paths[0] if scalar else paths
+        values[parameter] = paths[0] if scalar else paths
+
+
+def _refuse_path_vector(key1: str | None, key2: str) -> None:
+    if key1 == "vis":
+        # The missing path masks the parameter key in CASA's error map.
+        key1, key2 = None, max(key1, key2)
+    if key1 is None:
+        raise AssertionError(
+            "all elements of the vector parameter must be a path that exists "
+            f'(at least one element of "{key2}" does not exist)'
+        )
+    if key1 == key2:
+        raise AssertionError(
+            f"the vis parameter must be a path that exists ('{key1}' does not exist)"
+        )
+    displayed = max(key1, key2)
+    raise AssertionError(
+        "all elements of the vis vector parameter must be a path that exists "
+        f'(at least one element of "{displayed}" does not exist)'
+    )
 
 
 def _resolve_relative_data_path(path: str) -> str:
@@ -1903,14 +1971,7 @@ def _call_wvrgcal(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
 
 
 def _call_appendantab(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
-    for key in ("vis", "antab"):
-        value = arguments[key]
-        if value is None:
-            continue
-        if not isinstance(value, str):
-            raise AssertionError(
-                f"the {key} parameter must be a path that exists ('{value}' does not exist)")
-        _validate_required_path(values, key, value, search_data=True)
+    _validate_required_paths(values, arguments, "vis", "antab", search_data=True)
     errors = {}
     for key, value in arguments.items():
         if value is None:
@@ -1963,8 +2024,7 @@ def _call_pccor(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
 def _call_polfromgain(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
     import numpy as np
 
-    for name in ("vis", "tablein"):
-        _validate_required_path(values, name, arguments[name], search_data=True)
+    _validate_required_paths(values, arguments, "vis", "tablein", search_data=True)
     output = arguments["caltable"]
     if not isinstance(output, (str, PathLike)):
         message = "null value not allowed" if output is None else "must be of cStr type"

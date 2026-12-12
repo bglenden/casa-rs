@@ -514,6 +514,16 @@ fn json_run_reports_missing_tclean_visibility_before_other_parameter_errors() {
         "the vis parameter must be a path that exists ('['{existing}', '{missing}']' does not exist)"
     );
     for (values, parameter, expected) in [
+        (
+            json!({"vis": 17, "mask": 17}),
+            "vis",
+            Some("the vis parameter must be a path that exists ('17' does not exist)"),
+        ),
+        (
+            json!({"vis": [17], "mask": 17}),
+            "vis",
+            Some("the vis parameter must be a path that exists ('[17]' does not exist)"),
+        ),
         (json!({"vis": "", "mask": 17}), "vis", Some(empty)),
         (json!({"vis": "", "imsize": []}), "vis", Some(empty)),
         (json!({"vis": "", "nterms": "abc"}), "vis", Some(empty)),
@@ -1123,4 +1133,366 @@ fn a_front_end_hosts_only_surfaces_its_contract_carries() {
     .err()
     .unwrap();
     assert!(error.contains("split"), "{error}");
+}
+
+#[test]
+fn command_line_reports_missing_tclean_visibility_before_other_parameter_errors() {
+    let surfaces = ["tclean"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("invalid parameters must not reach tclean")
+    })
+    .unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir(workspace.path().join("input.ms")).unwrap();
+    let run = |flags: &[&str]| {
+        let mut argv = args(&["--workspace", workspace.path().to_str().unwrap()]);
+        argv.extend(args(flags));
+        let output = front_end.dispatch(&argv);
+        assert_eq!(output.code, EXIT_VALIDATION_FAILED, "{flags:?}");
+        output.stderr.join("\n")
+    };
+    for flags in [
+        &["--nterms", "abc"][..],
+        &["--nterms", "abc", "--vis="],
+        &["--vis", "", "--deconvolver", "unknown"],
+    ] {
+        assert_eq!(
+            run(flags),
+            r#"Error: all elements of the vis vector parameter must be a path that exists (at least one element of "['']" does not exist)"#
+        );
+    }
+    for flags in [
+        ["--nterms=abc", "--vis=./missing.ms"],
+        ["--vis=./missing.ms", "--nterms=abc"],
+    ] {
+        assert_eq!(
+            run(&flags),
+            r#"Error: all elements of the vis vector parameter must be a path that exists (at least one element of "['./missing.ms']" does not exist)"#
+        );
+    }
+    for flags in [
+        &["--vis=input.ms", "--nterms=abc"][..],
+        &["--last", "--nterms=abc"],
+    ] {
+        let error = run(flags);
+        assert!(error.contains("nterms"), "{error}");
+    }
+    assert_eq!(
+        run(&["--vis=['./input.ms', './missing.ms']", "--nterms=abc"]),
+        "Error: the vis parameter must be a path that exists ('['./input.ms', './missing.ms']' does not exist)"
+    );
+    assert_eq!(
+        run(&["--vis=['input.ms', '/missing.ms']", "--nterms=abc"]),
+        r#"Error: all elements of the vis vector parameter must be a path that exists (at least one element of "['input.ms', '/missing.ms']" does not exist)"#
+    );
+    assert!(run(&["--vis=missing.ms", "--unknown"]).contains("unknown"));
+}
+
+#[test]
+fn null_parameters_combine_with_normalized_task_overrides() {
+    let null = |s: &str| NullParameter::Value(s.into());
+    let bundle = builtin_surface_bundle("tclean").unwrap();
+    let values = BTreeMap::from([("mask".to_string(), ParameterValue::Integer(17))]);
+    assert_eq!(
+        casa_null_parameter_refusal(&bundle, &values, &[null("vis")]).as_deref(),
+        Some(
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}"
+        )
+    );
+    for nulls in [vec![], vec![null("unknown")], vec![null("mask")]] {
+        assert_eq!(casa_null_parameter_refusal(&bundle, &values, &nulls), None);
+    }
+    assert_eq!(
+        casa_null_parameter_refusal(
+            &bundle,
+            &BTreeMap::new(),
+            &[null("threshold"), null("nterms")]
+        )
+        .as_deref(),
+        Some("{'nterms': ['null value not allowed'], 'threshold': ['null value not allowed']}")
+    );
+}
+
+#[test]
+fn json_run_combines_casa_choices_bounds_and_types_with_variants() {
+    let surfaces = ["tclean"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("invalid parameters must not reach tclean")
+    })
+    .unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("request.json");
+    for (mut values, expected) in [
+        (
+            json!({"mask":[null],"nterms":[null]}),
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'nterms': ['must be of cInt type']}",
+        ),
+        (
+            json!({"vis":null,"mask":17}),
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'vis': ['null value not allowed', 'null value not allowed', 'null value not allowed']}",
+        ),
+        (
+            json!({"mask":null,"nterms":"x"}),
+            "{'mask': ['null value not allowed', 'null value not allowed', 'null value not allowed'], 'nterms': ['must be of cInt type']}",
+        ),
+        (
+            json!({"threshold":null,"nterms":null}),
+            "{'nterms': ['null value not allowed'], 'threshold': ['null value not allowed']}",
+        ),
+        (
+            json!({"mask":17, "deconvolver":"unknown", "nterms":"x"}),
+            "{'deconvolver': ['unallowed value unknown'], 'mask': ['must be of cStr type', 'must be of cStrVec type'], 'nterms': ['must be of cInt type']}",
+        ),
+        (
+            json!({"mask":17,"robust":5}),
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'robust': ['max value is 2.0']}",
+        ),
+        (
+            json!({"threshold":"bad", "mask":17, "nterms":"x"}),
+            "{'mask': ['must be of cStr type', 'must be of cStrVec type'], 'nterms': ['must be of cInt type']}",
+        ),
+        (
+            json!({"threshold":"bad", "weighting":17}),
+            "{'weighting': ['must be of cStr type']}",
+        ),
+        (
+            json!({"imsize":[], "weighting":17}),
+            "{'weighting': ['must be of cStr type']}",
+        ),
+        (
+            json!({"threshold":"bad", "weighting":17, "wprojplanes":"bad"}),
+            "{'weighting': ['must be of cStr type'], 'wprojplanes': ['must be of cInt type']}",
+        ),
+    ] {
+        if values.get("vis").is_none() {
+            values["vis"] = json!(workspace.path());
+        }
+        let request = json!({"surface":"tclean","values":values});
+        std::fs::write(&path, request.to_string()).unwrap();
+        let output = front_end.dispatch(&args(&["--json-run", path.to_str().unwrap()]));
+        let TaskReply::Failed {
+            message, parameter, ..
+        } = serde_json::from_str(&output.stdout).unwrap()
+        else {
+            panic!("expected refusal")
+        };
+        assert_eq!(message, expected, "{request}");
+        assert_eq!(parameter.as_deref(), expected.split('\'').nth(1));
+    }
+}
+
+#[test]
+fn json_run_typed_variant_preserves_combined_refusals_and_duplicate_guard() {
+    let surfaces = ["imhead"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("invalid parameters must not reach imhead")
+    })
+    .unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("request.json");
+    let mut request = json!({
+        "surface":"imhead",
+        "values":{"imagename": workspace.path(), "hdkey":17, "verbose":"bad"},
+        "typed_values":{"hdvalue":ParameterValue::Integer(1)}
+    });
+    for expected in [
+        "{'hdkey': ['must be of cStr type'], 'verbose': ['must be of cBool type']}",
+        "parameter \"hdvalue\" occurs in both value maps",
+    ] {
+        std::fs::write(&path, request.to_string()).unwrap();
+        let output = front_end.dispatch(&args(&["--json-run", path.to_str().unwrap()]));
+        let TaskReply::Failed { message, .. } = serde_json::from_str(&output.stdout).unwrap()
+        else {
+            panic!("expected validation error")
+        };
+        assert_eq!(message, expected);
+        request["values"]["hdvalue"] = json!(1);
+    }
+}
+
+#[test]
+fn required_pair_uses_sorted_error_keys_and_respects_the_workspace() {
+    let surfaces = ["feather"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("missing paths must not reach feather")
+    })
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let request = dir.path().join("request.json");
+    let high = dir.path().join("z");
+    let low = dir.path().join("a");
+    for (name, path) in [("lowres", &high), ("lowres", &low)] {
+        let values = json!({"highres": high, "lowres": low, "sdfactor":"bad"});
+        std::fs::write(
+            &request,
+            json!({"surface":"feather","values":values}).to_string(),
+        )
+        .unwrap();
+        let output = front_end.dispatch(&args(&["--json-run", request.to_str().unwrap()]));
+        let TaskReply::Failed {
+            message, parameter, ..
+        } = serde_json::from_str(&output.stdout).unwrap()
+        else {
+            panic!("expected path refusal")
+        };
+        assert_eq!(parameter.as_deref(), Some(name));
+        assert_eq!(
+            message,
+            format!(
+                "the {name} parameter must be a path that exists ('{}' does not exist)",
+                path.display()
+            )
+        );
+        std::fs::write(&high, "").unwrap();
+    }
+    let run = |extra: &str| {
+        front_end
+            .dispatch(&args(&[
+                "--workspace",
+                dir.path().to_str().unwrap(),
+                extra,
+                "--highres=./z",
+                "--lowres=./a",
+            ]))
+            .stderr
+            .join("\n")
+    };
+    for flag in ["--sdfactor=bad", "--sdfactor=1"] {
+        assert_eq!(
+            run(flag),
+            "Error: the lowres parameter must be a path that exists ('./a' does not exist)"
+        );
+    }
+    assert!(run("--unknown").contains("unknown"));
+    std::fs::write(&low, "").unwrap();
+    assert!(run("--sdfactor=bad").contains("sdfactor"));
+}
+
+#[test]
+fn required_vectors_report_casa_paths_in_json_and_workspace_cli() {
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("request.json");
+    let expected = r#"all elements of the vector parameter must be a path that exists (at least one element of "['./missing']" does not exist)"#;
+    for (task, name) in [
+        ("concat", "vis"),
+        ("tsdimaging", "infiles"),
+        ("importvla", "archivefiles"),
+    ] {
+        let surfaces = [task];
+        let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+            panic!("invalid input ran a task")
+        })
+        .unwrap();
+        for value in [json!(["./missing"]), json!("./missing"), json!(17)] {
+            let request = json!({"surface":task,"values":{(name):value}});
+            std::fs::write(&path, request.to_string()).unwrap();
+            let output = front_end.dispatch(&args(&["--json-run", path.to_str().unwrap()]));
+            let TaskReply::Failed {
+                message, parameter, ..
+            } = serde_json::from_str(&output.stdout).unwrap()
+            else {
+                panic!("expected refusal")
+            };
+            assert_eq!(parameter.as_deref(), Some(name));
+            assert_eq!(
+                message,
+                if value == 17 {
+                    expected.replace("['./missing']", "17")
+                } else {
+                    expected.into()
+                },
+                "{request}"
+            );
+        }
+        let repeated = |middle: &[&str]| {
+            let mut argv = args(&[
+                "--workspace",
+                workspace.path().to_str().unwrap(),
+                &format!("--{name}=['./missing']"),
+            ]);
+            argv.extend(args(middle));
+            argv.extend(args(&[&format!("--{name}=['./request.json']")]));
+            front_end.dispatch(&argv).stderr.join("\n")
+        };
+        assert_eq!(
+            repeated(&[]),
+            format!(
+                "Error: {}",
+                expected.replace("['./missing']", "['./missing', './request.json']")
+            ),
+            "{task}"
+        );
+        assert_eq!(
+            repeated(&["--unset", name, &format!("--{name}=['./other']")]),
+            format!(
+                "Error: {}",
+                expected.replace("['./missing']", "['./other', './request.json']")
+            ),
+            "{task}"
+        );
+        let output = front_end.dispatch(&args(&[
+            "--workspace",
+            workspace.path().to_str().unwrap(),
+            &format!("--{name}=['./missing']"),
+        ]));
+        assert_eq!(
+            output.stderr.join("\n"),
+            format!("Error: {expected}"),
+            "{task}"
+        );
+    }
+}
+
+#[test]
+fn required_input_precedes_unrelated_value_errors() {
+    let surfaces = ["imstat", "split"];
+    let front_end = TaskFrontEnd::new("test", contract_hosting(&surfaces), &surfaces, |_| {
+        panic!("invalid input ran a task")
+    })
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let request = dir.path().join("request.json");
+    let missing = dir.path().join("missing");
+    for (task, name, value) in [
+        (
+            "imstat",
+            "imagename",
+            json!({"imagename":missing, "axes":"bad"}),
+        ),
+        ("split", "vis", json!({"vis":missing, "keepflags":17})),
+    ] {
+        std::fs::write(&request, json!({"surface":task,"values":value}).to_string()).unwrap();
+        let output = front_end.dispatch(&args(&["--json-run", request.to_str().unwrap()]));
+        let TaskReply::Failed {
+            parameter, message, ..
+        } = serde_json::from_str(&output.stdout).unwrap()
+        else {
+            panic!("expected refusal")
+        };
+        assert_eq!(parameter.as_deref(), Some(name), "{task} {message}");
+        assert_eq!(
+            message,
+            format!(
+                "the {name} parameter must be a path that exists ('{}' does not exist)",
+                missing.display()
+            )
+        );
+    }
+    let run = || {
+        front_end
+            .dispatch(&args(&[
+                "--workspace",
+                dir.path().to_str().unwrap(),
+                "--axes=bad",
+                "--imagename=./missing",
+            ]))
+            .stderr
+            .join("\n")
+    };
+    assert_eq!(
+        run(),
+        "Error: the imagename parameter must be a path that exists ('./missing' does not exist)"
+    );
+    std::fs::write(missing, "").unwrap();
+    assert!(run().contains("axes"));
 }

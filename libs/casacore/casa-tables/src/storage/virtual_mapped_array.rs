@@ -66,7 +66,7 @@ impl VirtualColumnEngine for MappedVisibilityEngine {
     }
 }
 
-fn backing_column<'a>(
+pub(super) fn backing_column<'a>(
     mapped: &'a ColumnDescContents,
     columns: &[ColumnDescContents],
 ) -> Result<&'a str, StorageError> {

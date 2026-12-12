@@ -66,13 +66,24 @@ pub(super) fn resolve(text: &str, catalogue: &Catalogue) -> Result<Intents, Prep
     let mut states = BTreeSet::new();
     for selector in parse_intent_selector(text) {
         match &selector {
-            IntentSelector::State(number) => {
-                let state = u32::try_from(*number)
-                    .ok()
-                    .filter(|state| (*state as usize) < catalogue.states.len())
-                    .ok_or_else(|| unmatched(number.to_string()))?;
-                modes.insert(catalogue.states[state as usize].obs_mode.clone());
-                states.insert(StateId(state));
+            IntentSelector::State(first) | IntentSelector::StateRange(first, _) => {
+                let last = match &selector {
+                    IntentSelector::StateRange(_, last) => *last,
+                    _ => *first,
+                };
+                // Preserve the first unmatched number without expanding a range
+                // or copying valid modes before discovering an invalid endpoint.
+                let count = catalogue.states.len();
+                if *first < 0 || *first as usize >= count {
+                    return Err(unmatched(first.to_string()));
+                }
+                if last as usize >= count {
+                    return Err(unmatched(count.to_string()));
+                }
+                for number in *first..=last {
+                    modes.insert(catalogue.states[number as usize].obs_mode.clone());
+                    states.insert(StateId(number as u32));
+                }
             }
             IntentSelector::Mode(pattern) => {
                 let matching: Vec<&String> = known
@@ -145,6 +156,28 @@ mod tests {
         match resolve(text, catalogue).ok()?.selection {
             IntentSelection::Only(modes) => Some(modes),
             IntentSelection::All => None,
+        }
+    }
+
+    #[test]
+    fn state_ranges_report_the_first_unmatched_number() {
+        let catalogue = Catalogue {
+            states: vec![state("A", None), state("B", None)],
+            ..Catalogue::default()
+        };
+        assert_eq!(
+            selected("1~0", &catalogue),
+            Some(vec!["A".to_owned(), "B".to_owned()])
+        );
+        for (text, expected) in [
+            ("0~2147483647", "2"),
+            ("8~2147483647", "8"),
+            ("-1~1", "-1"),
+            ("2", "2"),
+        ] {
+            assert!(
+                matches!(resolve(text,&catalogue),Err(PrepareError::UnmatchedIntent{selector}) if selector==expected)
+            );
         }
     }
 

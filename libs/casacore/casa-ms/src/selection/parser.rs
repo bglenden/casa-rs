@@ -12,7 +12,7 @@ use super::field_syntax::{
 };
 use super::intent::MatchMode;
 use crate::selection::antenna_expr::regex::FieldRegex;
-use crate::selection::syntax::{canonical_numeric_ranges, dedup_i32, parse_numeric_id_selector};
+use crate::selection::syntax::{canonical_numeric_ranges, dedup_i32, parse_numeric_id_ranges};
 use crate::selection::{CompiledMsSelection, UvBound, UvBoundOp, UvSelectionRange, UvUnit};
 use crate::subtables::{get_f64, has_column};
 use crate::{MeasurementSet, MsError, MsResult};
@@ -20,6 +20,22 @@ use crate::{MeasurementSet, MsError, MsResult};
 use crate::listobs::{ListObsOptions, format_float_compact};
 
 pub use super::field_syntax::field_selector_workspace_bytes;
+
+/// Preserve the standard grammar's descending ranges and empty selector
+/// semantics while sharing the CASA row predicate and range lookup.
+fn legacy_ranges(
+    text: &str,
+    label: &str,
+    column: &str,
+    predicates: &mut Vec<String>,
+) -> MsResult<Option<Vec<(i32, i32)>>> {
+    let ranges = parse_numeric_id_ranges(text, label)?;
+    if ranges.is_empty() {
+        return Ok(None);
+    }
+    predicates.push(super::row_grammar::row_ids_predicate(column, &ranges));
+    Ok(Some(ranges))
+}
 
 pub(crate) fn selection_from_options(
     ms: &MeasurementSet,
@@ -46,20 +62,26 @@ pub(crate) fn selection_from_options(
             selection = selection.spw_selector(spw)?;
         }
         if !flagdata && let Some(scan) = options.scan.as_deref() {
-            selection = selection.scan(&parse_numeric_id_selector(scan, "scan")?);
+            selection.casa_scan_ranges =
+                legacy_ranges(scan, "scan", "SCAN_NUMBER", &mut selection.casa_taql_exprs)?;
         }
         if !flagdata && let Some(observation) = options.observation.as_deref() {
-            selection =
-                selection.observation(&parse_numeric_id_selector(observation, "observation")?);
+            selection.casa_observation_ranges = legacy_ranges(
+                observation,
+                "observation",
+                "OBSERVATION_ID",
+                &mut selection.casa_taql_exprs,
+            )?;
         }
         if !flagdata && let Some(antenna) = options.antenna.as_deref() {
-            selection = apply_antenna_selector(ms, selection, antenna)?;
+            selection = super::antenna_expr::apply_standard_selector(ms, selection, antenna)?;
         }
     }
     if grammar == RowGrammar::Transform || flagdata {
         selection = super::row_grammar::apply_array_feed_uv(ms, selection, options, flagdata)?;
     } else if let Some(array) = options.array.as_deref() {
-        selection = selection.array(&parse_numeric_id_selector(array, "array")?);
+        selection.casa_array_ranges =
+            legacy_ranges(array, "array", "ARRAY_ID", &mut selection.casa_taql_exprs)?;
     }
     if grammar == RowGrammar::Casa {
         super::row_grammar::apply_feed(ms, &mut selection, options.feed.as_deref())?;
@@ -472,48 +494,6 @@ fn field_ids_by_name_or_code(
         }
     }
     Ok(ids)
-}
-
-fn apply_antenna_selector(
-    ms: &MeasurementSet,
-    mut selection: CompiledMsSelection,
-    value: &str,
-) -> MsResult<CompiledMsSelection> {
-    let mut antenna_ids = Vec::new();
-    let mut antenna_names = Vec::new();
-    let mut baselines = Vec::new();
-
-    for raw_part in value.split(',') {
-        let part = raw_part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        if let Some((left, right)) = part.split_once("&&") {
-            baselines.push((
-                resolve_antenna_ref(ms, left.trim())?,
-                resolve_antenna_ref(ms, right.trim())?,
-            ));
-            continue;
-        }
-        if let Ok(id) = part.parse::<i32>() {
-            antenna_ids.push(id);
-            continue;
-        }
-        antenna_names.push(part.to_string());
-    }
-
-    if !antenna_ids.is_empty() {
-        selection = selection.antenna(&dedup_i32(antenna_ids));
-    }
-    if !antenna_names.is_empty() {
-        let names = antenna_names.iter().map(String::as_str).collect::<Vec<_>>();
-        selection = selection.antenna_name(&names);
-    }
-    if !baselines.is_empty() {
-        selection = selection.baseline(&baselines);
-    }
-
-    Ok(selection)
 }
 
 fn apply_intent_selector(
@@ -1403,21 +1383,6 @@ fn build_uvdist_condition(range: &UvSelectionRange, lambda_m: Option<f64>) -> St
 fn scale_uv_bound(value: f64, lambda_m: Option<f64>) -> f64 {
     let meters = lambda_m.map(|scale| value * scale).unwrap_or(value);
     meters * meters
-}
-
-fn resolve_antenna_ref(ms: &MeasurementSet, value: &str) -> MsResult<i32> {
-    if let Ok(id) = value.parse::<i32>() {
-        return Ok(id);
-    }
-    let antenna = ms.antenna()?;
-    for row in 0..antenna.row_count() {
-        if antenna.name(row)? == value {
-            return Ok(row as i32);
-        }
-    }
-    Err(MsError::VersionError(format!(
-        "antenna selector {value:?} did not match any ANTENNA rows"
-    )))
 }
 
 pub(super) fn matches_simple_glob(pattern: &str, candidate: &str) -> bool {

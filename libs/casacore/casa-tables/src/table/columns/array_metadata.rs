@@ -5,13 +5,11 @@ use std::borrow::Cow;
 use super::*;
 
 impl TableColumn<'_> {
-    /// Storage workspace for a shape-checked StandardStMan array read,
+    /// Storage workspace for a shape-checked StandardStMan, IncrementalStMan or StManAipsIO array read,
     /// beyond the selected cells and their row/cell slots.
     #[doc(hidden)]
-    pub fn standard_array_workspace_bytes(&self) -> Result<usize, TableError> {
-        self.table
-            .inner
-            .standard_array_workspace_bytes(&self.column)
+    pub fn checked_array_workspace_bytes(&self) -> Result<usize, TableError> {
+        self.table.inner.checked_array_workspace_bytes(&self.column)
     }
 
     /// Temporary StandardStMan metadata and selected-row workspace for a
@@ -34,11 +32,11 @@ impl TableColumn<'_> {
         self.table.inner.standard_string_bucket_bytes(&self.column)
     }
 
-    /// Read persisted StandardStMan cells with an admitted shape. A
+    /// Read persisted StandardStMan, IncrementalStMan or StManAipsIO cells with an admitted shape. A
     /// defined cell with a different shape is refused before payload reads.
     /// The table's caller must hold its write or read lock.
     #[doc(hidden)]
-    pub fn read_standard_array_cells_with_shape(
+    pub fn read_checked_array_cells_with_shape(
         &self,
         rows: &[usize],
         shape: &[usize],
@@ -48,7 +46,7 @@ impl TableColumn<'_> {
         }
         self.table
             .inner
-            .standard_array_cells_with_shape(&self.column, rows, shape)
+            .checked_array_cells_with_shape(&self.column, rows, shape)
     }
 
     /// Upper bound on tiled I/O scratch for one uncached array-cell read,
@@ -86,12 +84,7 @@ impl TableColumn<'_> {
     /// The metadata-only probe uses the backing column for compressed
     /// arrays and requires a supported lazy, disk-backed manager.
     pub fn array_cell_is_defined_uncached(&self, row_index: usize) -> Result<bool, TableError> {
-        if row_index >= self.table.row_count() {
-            return Err(TableError::RowOutOfBounds {
-                row_index,
-                row_count: self.table.row_count(),
-            });
-        }
+        self.table.require_row(row_index)?;
         self.table
             .inner
             .array_cell_is_defined_uncached(row_index, &self.shape_column()?)
@@ -111,6 +104,48 @@ impl TableColumn<'_> {
         self.table
             .inner
             .array_cell_has_content_uncached(row_index, &self.shape_column()?)
+    }
+
+    /// Retry an unavailable metadata-only TaQL content probe, admitting
+    /// temporary storage before reading a Boolean operand. The caller holds
+    /// a read lock. Each grant covers one selected read and is reusable.
+    /// Returns `None` when this bounded path cannot resolve the expression.
+    ///
+    /// # Errors
+    /// Distinguishes a refused admission from a failed read. Neither should
+    /// be retried by materializing the whole table.
+    #[doc(hidden)]
+    pub fn probe_taql_array_content<E>(
+        &self,
+        row: usize,
+        grant: &mut dyn FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<bool>, ArrayProbeError<E>> {
+        let Some((path, metadata)) = self.table.path().zip(
+            self.table
+                .inner
+                .retained_read_metadata()
+                .map_err(ArrayProbeError::Read)?,
+        ) else {
+            return Ok(None);
+        };
+        if row >= self.table.row_count() || !self.table.inner.can_probe_persisted_expression() {
+            return Ok(None);
+        }
+        let mut refusal = None;
+        let content = crate::storage::taql_shapes::probe_content(
+            path,
+            metadata,
+            &self.column,
+            row,
+            &mut |bytes| {
+                refusal = grant(bytes).err();
+                refusal.is_none()
+            },
+        );
+        match refusal {
+            Some(error) => Err(ArrayProbeError::Refused(error)),
+            None => content.map_err(|error| ArrayProbeError::Read(error.into())),
+        }
     }
 
     /// Returns the selected cells' shapes without reading array payloads.
@@ -140,6 +175,17 @@ impl TableColumn<'_> {
     }
 
     fn shape_column(&self) -> Result<Cow<'_, str>, TableError> {
+        if self.table.is_mapped_visibility(&self.column) {
+            let backing = self
+                .table
+                .mapped_columns()?
+                .into_iter()
+                .find(|(name, _)| *name == self.column)
+                .ok_or_else(|| {
+                    TableError::Storage(format!("missing backing column for {}", self.column))
+                })?;
+            return Ok(Cow::Borrowed(backing.1));
+        }
         Ok(match self.table.complex_compression(&self.column)? {
             Some(compression) => Cow::Owned(compression.stored),
             None => Cow::Borrowed(&self.column),

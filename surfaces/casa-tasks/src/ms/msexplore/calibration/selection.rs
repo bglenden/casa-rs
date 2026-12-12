@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use casa_ms::selection::antenna_expr::{AntennaRow, BaselineSelection, resolve_antenna_selector};
 use casa_ms::selection::parser::{FieldSelectorRow, resolve_field_selector_rows};
 use casa_ms::selection::spw_expr::{DataDescriptionRow, SpectralWindowRow, resolve_spw_selector};
-use casa_ms::selection::syntax::parse_numeric_id_selector;
+use casa_ms::selection::syntax::NumericIdSet;
 use casa_ms::selection::time_expr::{
     TimeDefaults, TimeSelection, TimeSelector, TimeSelectorDefaults,
 };
@@ -29,8 +29,8 @@ pub(super) struct Selection {
     antennas: BaselineSelection,
     use_baseline: bool,
     fields: Vec<i32>,
-    scans: Vec<i32>,
-    observations: Vec<i32>,
+    scans: NumericIdSet,
+    observations: NumericIdSet,
     time: Option<TimeSelection>,
     taql_rows: Option<BTreeSet<usize>>,
     all_windows: bool,
@@ -63,9 +63,9 @@ impl Selection {
             })
             .collect::<Vec<_>>();
         let fields = resolve_field_selector_rows(&field_rows, expressions.field).map_err(error)?;
-        let scans = parse_numeric_id_selector(expressions.scan, "scan").map_err(error)?;
+        let scans = NumericIdSet::parse(expressions.scan, "scan").map_err(error)?;
         let observations =
-            parse_numeric_id_selector(expressions.observation, "observation").map_err(error)?;
+            NumericIdSet::parse(expressions.observation, "observation").map_err(error)?;
         let windows = table
             .windows
             .iter()
@@ -132,7 +132,7 @@ impl Selection {
     }
 
     pub(super) fn includes(&self, point: &SampleCoordinates) -> bool {
-        let includes_id = |values: &[i32], id| values.is_empty() || values.contains(&id);
+        let includes_id = |values: &NumericIdSet, id| values.is_empty() || values.contains(id);
         let [primary, secondary] = point
             .antennas
             .map(|id| usize::try_from(id).unwrap_or(usize::MAX));
@@ -144,7 +144,7 @@ impl Selection {
         self.taql_rows
             .as_ref()
             .is_none_or(|rows| rows.contains(&point.row))
-            && includes_id(&self.fields, point.field)
+            && (self.fields.is_empty() || self.fields.contains(&point.field))
             && includes_id(&self.scans, point.scan)
             && includes_id(&self.observations, point.observation)
             && self.time.as_ref().is_none_or(|time| time.holds(point.time))

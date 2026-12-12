@@ -145,7 +145,7 @@ fn taylor_prepared_bytes(
         patches * (patch * patch * size_of::<f64>() as u64 + size_of::<Vec<f64>>() as u64);
     let inverse = scales_count
         * (terms_u64 * terms_u64 * size_of::<f64>() as u64 + size_of::<Vec<f64>>() as u64);
-    let bank = ScaleBank::resident_bytes(&sizes, shape) + owned_plan_bytes(fft_threads);
+    let bank = ScaleBank::resident_bytes(&sizes, shape) + owned_plan_bytes(shape, fft_threads);
     bank + hessian + inverse + size_of_val(scales) as u64
 }
 
@@ -641,7 +641,8 @@ impl Solver for Taylor {
         let hessian =
             patches * (patch * patch * size_of::<f64>() as u64 + size_of::<Vec<f64>>() as u64);
         let spectrum = spectrum_bytes(shape);
-        let bank = ScaleBank::resident_bytes(&sizes, shape) + owned_plan_bytes(self.fft_threads);
+        let bank =
+            ScaleBank::resident_bytes(&sizes, shape) + owned_plan_bytes(shape, self.fft_threads);
         let lanes = self.convolution_lanes.max(1);
         let active_hessian = (lanes as u64).min(patches).max(1);
         let lane_extra = if lanes > 1 && patches > 1 {

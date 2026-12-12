@@ -973,8 +973,37 @@ impl CompositeStorage {
         row_hint: Option<u64>,
         preserve_ism_defaults: bool,
     ) -> Result<Vec<Option<ScalarValue>>, StorageError> {
+        if let Some(values) = self.selected_stored_scalars(
+            table_path,
+            table_dat,
+            column,
+            selected_rows,
+            preserve_ism_defaults,
+        )? {
+            return Ok(values);
+        }
+        if column_is_virtual(table_dat, column) {
+            let snapshot = self.load_plain_table_filtered(table_path, table_dat, row_hint, None)?;
+            let values = scalar_column_from_snapshot(&snapshot, column)?;
+            return Ok(select_scalar_rows(&values, selected_rows));
+        }
+
+        let values = self.load_plain_scalar_column(table_path, table_dat, column, row_hint)?;
+        Ok(select_scalar_rows(&values, selected_rows))
+    }
+
+    /// Only use managers with a selected-row reader. Shape probes must never
+    /// implicitly promote a scalar lookup to a snapshot or full-column read.
+    pub(super) fn selected_stored_scalars(
+        &self,
+        table_path: &Path,
+        table_dat: &TableDatContents,
+        column: &str,
+        selected_rows: &[usize],
+        preserve_ism_defaults: bool,
+    ) -> Result<Option<Vec<Option<ScalarValue>>>, StorageError> {
         if selected_rows.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         let desc_idx = table_dat
             .table_desc
@@ -989,12 +1018,6 @@ impl CompositeStorage {
             return Err(StorageError::FormatMismatch(format!(
                 "column '{column}' is not a scalar column"
             )));
-        }
-
-        if column_is_virtual(table_dat, column) {
-            let snapshot = self.load_plain_table_filtered(table_path, table_dat, row_hint, None)?;
-            let values = scalar_column_from_snapshot(&snapshot, column)?;
-            return Ok(select_scalar_rows(&values, selected_rows));
         }
 
         let dm_seq_nr = table_dat
@@ -1050,7 +1073,7 @@ impl CompositeStorage {
                     selected_rows,
                     ByteOrder::BigEndian,
                 )? {
-                    return Ok(values);
+                    return Ok(Some(values));
                 }
             }
             "StandardStMan" => {
@@ -1066,7 +1089,7 @@ impl CompositeStorage {
                     target_col_idx,
                     selected_rows,
                 )? {
-                    return Ok(values);
+                    return Ok(Some(values));
                 }
             }
             "IncrementalStMan" => {
@@ -1083,13 +1106,12 @@ impl CompositeStorage {
                     selected_rows,
                     preserve_ism_defaults,
                 )? {
-                    return Ok(values);
+                    return Ok(Some(values));
                 }
             }
             _ => {}
         }
 
-        let values = self.load_plain_scalar_column(table_path, table_dat, column, row_hint)?;
-        Ok(select_scalar_rows(&values, selected_rows))
+        Ok(None)
     }
 }
