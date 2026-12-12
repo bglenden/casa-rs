@@ -47,6 +47,7 @@ impl MsScatterPlotMsAverageSpw {
 #[derive(Default)]
 pub(super) struct SpectralAverageGroups {
     averages: Vec<Option<MsScatterPlotMsAverageSpw>>,
+    correlations: HashMap<(usize, usize), i32>,
     windows: HashMap<i32, SpectralWindowChannels>,
 }
 
@@ -55,7 +56,34 @@ struct SpectralWindowChannels {
     display_channels: Arc<[SpectralChannel]>,
 }
 
+pub(super) fn iteration_correlation<'a>(
+    groups: Option<&mut SpectralAverageGroups>,
+    axis: Option<super::MsIterationAxis>,
+    group: Option<usize>,
+    slot: usize,
+    label: &'a str,
+    raw_code: i32,
+) -> (&'a str, i32) {
+    if let (Some(groups), Some(super::MsIterationAxis::Correlation), Some(group)) =
+        (groups, axis, group)
+    {
+        let code = groups.panel_correlation(group, slot, raw_code);
+        if code != raw_code {
+            return (casa_ms::stokes_name(code), code);
+        }
+    }
+    (label, raw_code)
+}
+
 impl SpectralAverageGroups {
+    // PlotMSVBAverager accumulates by selected cube slot. MSCache reads
+    // the correlation axis from that averaged buffer, and PlotMSIndexer
+    // iterates the resulting Stokes codes. Keep the first buffer's labels
+    // across all input windows contributing to a group (#215).
+    pub(super) fn panel_correlation(&mut self, group: usize, slot: usize, code: i32) -> i32 {
+        *self.correlations.entry((group, slot)).or_insert(code)
+    }
+
     pub(super) fn output_window(&self, group: usize) -> Option<i32> {
         self.averages
             .get(group)?
@@ -149,4 +177,30 @@ fn check_input_channels(spw: i32, frequencies: usize, input_channels: usize) -> 
         ));
     }
     Ok(())
+}
+
+#[test]
+fn tied_windows_share_one_correlation_panel_per_selected_slot() {
+    let mut groups = SpectralAverageGroups::default();
+    let mut counts =
+        std::collections::BTreeMap::<i32, std::collections::BTreeSet<(usize, usize)>>::new();
+    for group in 0..2 {
+        for window in [[12, 9], [9, 12]] {
+            for (slot, code) in window.into_iter().enumerate() {
+                let (label, panel) = iteration_correlation(
+                    Some(&mut groups),
+                    Some(super::MsIterationAxis::Correlation),
+                    Some(group),
+                    slot,
+                    casa_ms::stokes_name(code),
+                    code,
+                );
+                assert_eq!(label, if slot == 0 { "YY" } else { "XX" });
+                counts.entry(panel).or_default().insert((group, slot));
+            }
+        }
+    }
+    assert_eq!(counts[&9], [(0, 1), (1, 1)].into());
+    assert_eq!(counts[&12], [(0, 0), (1, 0)].into());
+    assert_eq!(groups.panel_correlation(2, 0, 9), 9);
 }

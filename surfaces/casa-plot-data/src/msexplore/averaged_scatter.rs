@@ -912,6 +912,23 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
             &selected_correlations
         };
         for (selected_slot, (corr_index, corr_label)) in visible_correlations.iter().enumerate() {
+            let (corr_label, code) = plotms_spw::iteration_correlation(
+                spw_groups.as_mut(),
+                iteraxis,
+                group,
+                selected_slot,
+                corr_label,
+                corr_types.get(*corr_index).copied().unwrap_or_default(),
+            );
+            let (panel_key, panel_label, iteration_rank) = iteration_group(
+                iteraxis,
+                representative_field,
+                &field,
+                panel_spw,
+                &spectral_window,
+                representative_scan,
+                Some((corr_label, code)),
+            );
             let row_weight = weight_values[*corr_index];
             let row_sigma = sigma_values[*corr_index];
             let mut flag_samples = Vec::<bool>::new();
@@ -972,29 +989,14 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                     {
                         continue;
                     }
-                    let (panel_key, panel_label, iteration_rank) = iteration_group(
-                        iteraxis,
-                        representative_field,
-                        &field,
-                        panel_spw,
-                        &spectral_window,
-                        representative_scan,
-                        Some((
-                            corr_label,
-                            corr_types.get(*corr_index).copied().unwrap_or_default(),
-                        )),
-                    );
-                    if !panels.contains_key(&panel_key) {
+                    let panel = panels.entry(panel_key.clone()).or_insert_with(|| {
                         panel_order.push(panel_key.clone());
-                        panels.insert(
-                            panel_key.clone(),
-                            AveragedPanelAccumulator {
-                                label: panel_label,
-                                iteration_rank,
-                                ..Default::default()
-                            },
-                        );
-                    }
+                        AveragedPanelAccumulator {
+                            label: panel_label.clone(),
+                            iteration_rank,
+                            ..Default::default()
+                        }
+                    });
                     if channel_masked {
                         // Keep the panel when the channel transform
                         // masks every bin in the selection.
@@ -1131,9 +1133,6 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                         spec,
                         &time_scope_origins,
                     );
-                    let panel = panels
-                        .get_mut(&panel_key)
-                        .expect("panel inserted before mutation");
                     let mut panel_used = false;
                     for (y_index, y_axis) in spec.y_axes.iter().copied().enumerate() {
                         let (series_key, series_label, color_group) = visibility_columns

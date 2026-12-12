@@ -29,7 +29,9 @@ fn unpack_fixture_ms(archive_name: &str) -> (tempfile::TempDir, PathBuf) {
     let ms_dir_name = archive_name
         .strip_suffix(".tgz")
         .expect("fixture archive suffix");
-    let ms_path = temp.path().join(ms_dir_name);
+    let ms_path = temp
+        .path()
+        .join(Path::new(ms_dir_name).file_name().unwrap());
     assert!(
         ms_path.is_dir(),
         "expected unpacked MS at {}",
@@ -133,5 +135,110 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
         assert!(payload.summary.contains("Rows="));
         assert!(payload.summary.contains("Points="));
         assert!(payload.summary.contains("Data column=data"));
+    }
+}
+
+#[test]
+fn tied_windows_share_correlation_panels_after_spectral_averaging() {
+    use casa_core::{ArrayValue, ScalarValue, Value};
+    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
+    use casa_plot_data::msexplore::*;
+    use casa_tables::{Table, TableOptions};
+    let (_temp, path) = unpack_fixture_ms("ms_trial/ms_trial.ms.tgz");
+    // Two windows share both integration times but use opposite slot orders.
+    for name in ["SPECTRAL_WINDOW", "POLARIZATION", "DATA_DESCRIPTION"] {
+        let sub = path.join(name);
+        let mut table = Table::open(TableOptions::new(&sub)).unwrap();
+        let row = table.rows().unwrap()[0].clone();
+        table.add_row(row).unwrap();
+        if name == "POLARIZATION" {
+            for column in ["CORR_TYPE", "CORR_PRODUCT"] {
+                let ArrayValue::Int32(mut codes) = table
+                    .cell_accessor(0, column)
+                    .unwrap()
+                    .array()
+                    .unwrap()
+                    .clone()
+                else {
+                    panic!()
+                };
+                codes.invert_axis(ndarray::Axis(codes.ndim() - 1));
+                table
+                    .cell_accessor_mut(0, column)
+                    .unwrap()
+                    .set(Value::Array(ArrayValue::Int32(codes)))
+                    .unwrap();
+            }
+        } else if name == "DATA_DESCRIPTION" {
+            for column in ["POLARIZATION_ID", "SPECTRAL_WINDOW_ID"] {
+                table
+                    .cell_accessor_mut(1, column)
+                    .unwrap()
+                    .set(Value::Scalar(ScalarValue::Int32(1)))
+                    .unwrap();
+            }
+        }
+        table.save(TableOptions::new(&sub)).unwrap();
+    }
+    {
+        let mut table = Table::open(TableOptions::new(&path)).unwrap();
+        let remove = (0..table.row_count())
+            .filter(|&r| r != 0 && r != 10)
+            .collect::<Vec<_>>();
+        table.remove_rows(&remove).unwrap();
+        for r in 0..2 {
+            let row = table.rows().unwrap()[r].clone();
+            table.add_row(row).unwrap();
+            table
+                .cell_accessor_mut(r + 2, "DATA_DESC_ID")
+                .unwrap()
+                .set(Value::Scalar(ScalarValue::Int32(1)))
+                .unwrap();
+        }
+        table.save(TableOptions::new(&path)).unwrap();
+    }
+    let ms = MeasurementSet::open(&path).unwrap();
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
+    plot.averaging.avgspw = true;
+    plot.color_by = MsColorAxis::None;
+    plot.iteration.iteraxis = Some(MsIterationAxis::Correlation);
+    let spec = MsExploreSpec {
+        ms_path: path,
+        summary_format: MeasurementSetSummaryOutputFormat::Text,
+        selection: MsSelection {
+            spw: Some("0:1,1:1".into()),
+            correlation: Some("XX,YY".into()),
+            ..Default::default()
+        },
+        header_items: vec![],
+        page_title: None,
+        exprange: MsPageExportRange::All,
+        max_plot_points: 1000,
+        plots: vec![plot],
+    };
+    let columns = PlotMsColumnSelection {
+        x: None,
+        secondary_y: None,
+        additional_y: &[],
+        weights: [None; 3],
+        raw_symbols: None,
+        pointing: None,
+        phasecenter: None,
+        extended_derived: false,
+        implicit_derived_model: false,
+    };
+    let (payload, _) =
+        build_uncalibrated_plotms_payload(&ms, &spec, columns, false, None, false).unwrap();
+    let MsPlotPayload::ScatterGrid(grid) = payload else {
+        panic!("expected iterated grid")
+    };
+    assert_eq!(grid.panels[0].label, "XX");
+    for panel in grid.panels {
+        assert_eq!(
+            panel.series.iter().map(|s| s.points.len()).sum::<usize>(),
+            2,
+            "{}",
+            panel.label
+        );
     }
 }
