@@ -16,18 +16,46 @@ impl TableImpl {
             .map_err(TableError::from)
     }
 
-    /// Use the retained shape map when validating writes to an existing
-    /// stored array cell. A pending override or row edit owns the current shape.
+    /// Prefer the current cell, then retained storage headers. Unsupported
+    /// managers and expressions leave the ordinary value lookup in charge.
     pub(crate) fn try_retained_array_shape(
         &self,
         row: usize,
         column: &str,
+        computed: bool,
     ) -> Result<Option<Option<Vec<usize>>>, TableError> {
-        if self.loaded_rows.get().is_some()
-            || self.rows_reshaped()
-            || self.pending_array_cells.by_column.contains_key(column)
-        {
+        if self.loaded_rows.get().is_some() || self.rows_reshaped() {
             return Ok(None);
+        }
+        if let Some(value) = self
+            .pending_array_cells
+            .by_column
+            .get(column)
+            .and_then(|edits| edits.get(row))
+        {
+            return Ok(Some(Some(value.shape().to_vec())));
+        }
+        if computed
+            && (!self.pending_array_cells.by_column.is_empty()
+                || !self.pending_scalar_cells.by_column.is_empty())
+        {
+            // Any of the changed columns could feed a computed expression.
+            return Ok(None);
+        }
+        if let Some(cell) = self
+            .loaded_array_columns
+            .get(column)
+            .and_then(OnceLock::get)
+            .and_then(|cells| cells.get(row))
+            .or_else(|| {
+                self.buffered_array_cells
+                    .get(column)?
+                    .get()?
+                    .get(row)?
+                    .get()
+            })
+        {
+            return Ok(Some(cell.as_ref().map(|value| value.shape().to_vec())));
         }
         let Some(source) = &self.lazy_rows else {
             return Ok(None);
@@ -35,13 +63,18 @@ impl TableImpl {
         let Some(metadata) = source.read_metadata.get() else {
             return Ok(None);
         };
-        let shapes = CompositeStorage.plain_array_cell_shapes_uncached(
+        match CompositeStorage.plain_array_cell_shapes_uncached(
             &source.path,
             metadata,
             column,
             &[row],
-        )?;
-        Ok(shapes.into_iter().next())
+        ) {
+            Ok(mut shapes) => Ok(shapes.pop()),
+            Err(
+                StorageError::ArrayShapeUnavailable(_) | StorageError::UnsupportedDataManager(_),
+            ) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn metadata_source(&self, column: &str) -> Result<&LazyRowsSource, TableError> {

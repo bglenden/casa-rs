@@ -465,6 +465,9 @@ fn tiled_shape_metadata_never_reads_the_numerical_files() {
         }
         assert!(removed > 0);
         let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        assert_eq!(reopened.array_shape(1, "DATA").unwrap(), shapes[1]);
+        assert_eq!(reopened.array_shape_uncached(0, "DATA").unwrap(), shapes[0]);
+        assert!(reopened.is_cell_defined(1, "DATA").unwrap());
         assert_eq!(
             reopened
                 .column_accessor("DATA")
@@ -501,6 +504,11 @@ fn pending_array_edits_cannot_be_mistaken_for_persisted_shapes() {
             1.0,
         ))))
         .unwrap();
+    assert_eq!(reopened.array_shape(0, "DATA").unwrap(), Some(vec![2, 4]));
+    assert_eq!(
+        reopened.array_shape_uncached(0, "DATA").unwrap(),
+        Some(vec![2, 4])
+    );
     assert!(
         reopened
             .column_accessor("DATA")
@@ -523,6 +531,8 @@ fn compressed_cell_read_buffers_use_physical_headers_without_payloads() {
         assert!(!path.join("table.f0_TSM0").exists());
         let reopened = Table::open(TableOptions::new(&path)).unwrap();
         for name in ["DATA", "PACKED"] {
+            assert_eq!(reopened.array_shape(0, name).unwrap(), Some(vec![1, 9]));
+            assert!(reopened.is_cell_defined(0, name).unwrap());
             let column = reopened.column_accessor(name).unwrap();
             // Nine 32-byte Int32 tiles: one decoded tile plus all nine
             // tiles in the contiguous file buffer, independent of logical dtype.
@@ -957,6 +967,12 @@ fn computed_array_shapes_need_no_numerical_tiles() {
             "reversed" | "chained" => (vec![4096, 2], vec![0, 2]),
             _ => (vec![2, 4096], vec![2, 0]),
         };
+        assert_eq!(reopened.array_shape(0, name).unwrap(), Some(full.clone()));
+        assert_eq!(
+            reopened.array_shape_uncached(1, name).unwrap(),
+            Some(empty.clone())
+        );
+        assert!(reopened.is_cell_defined(1, name).unwrap());
         assert_eq!(
             col.array_shapes_uncached(&[1, 0, 1]).unwrap(),
             [Some(empty.clone()), Some(full), Some(empty)],
