@@ -174,6 +174,21 @@ pub struct CalibrationAttachment {
 }
 
 impl CalibrationAttachment {
+    // Observation-backed tools hold selectors, never a casacore table lock.
+    pub(crate) fn open_observation(path: &Path) -> Result<Self, AttachmentError> {
+        let path = table_cache_name(path)?;
+        validate_observation_selection(&path, &MsSelection::default())?;
+        Ok(Self {
+            path,
+            mode: AttachmentMode::Open,
+            options: AttachmentOptions::default(),
+            selection: MsSelection::default(),
+            imager_channels: None,
+            state: SelectionState::Initial,
+            uv_ranges: Vec::new(),
+        })
+    }
+
     /// Attach the specified MeasurementSet, optionally initializing its scratch model.
     ///
     /// # Errors
@@ -306,6 +321,13 @@ impl CalibrationAttachment {
         selection: MsSelection,
         channels: Option<ImagerChannelSelection>,
     ) -> Result<(), AttachmentError> {
+        if channels.is_none() && casa_ms::observation_io::is_msv4_store(&self.path) {
+            self.state = SelectionState::Rejected;
+            validate_observation_selection(&self.path, &selection)?;
+            self.selection = selection;
+            self.state = SelectionState::Selected;
+            return Ok(());
+        }
         let ms = MeasurementSet::open(&self.path)?;
         self.state = SelectionState::Rejected;
         self.uv_ranges.clear();
@@ -672,4 +694,27 @@ fn mean_inverse_wavelength(ms: &MeasurementSet, selector: Option<&str>) -> MsRes
         ));
     }
     Ok(sum / (count as f64 * LIGHT_SPEED_M_S))
+}
+
+/// Check the metadata and supported field, scan and whole-window selectors
+/// before accepting an MSv4 attachment or replacing its selection.
+pub fn validate_observation_selection(
+    path: &Path,
+    selection: &MsSelection,
+) -> Result<(), AttachmentError> {
+    use crate::solve::observation_selection::GainObservationSelection;
+    casa_ms::observation_io::with_calibration_observation(
+        path,
+        |_| Ok(()),
+        |input| {
+            GainObservationSelection::resolve_msv4_field_scan_spw(
+                &input,
+                selection,
+                "MSv4 tools support field, scan and whole spectral windows (#2597)",
+            )
+            .map(|_| ())
+        },
+    )
+    .and_then(|result| result)
+    .map_err(|error| casa_ms::MsError::InvalidInput(error.to_string()).into())
 }

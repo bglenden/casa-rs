@@ -316,27 +316,39 @@ impl CalibraterLifecycle {
         add_model: bool,
     ) -> Result<(), CalibraterLifecycleError> {
         self.equation = None;
-        let attachment = CalibrationAttachment::attach(
-            path,
-            AttachmentMode::Open,
-            AttachmentOptions::default(),
-            MsSelection::default(),
-        )?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(attachment.path().join("table.dat"))
-            .map_err(|error| {
-                AttachmentError::from(casa_ms::MsError::InvalidInput(format!(
-                    "cannot open {} for update: {error}",
-                    attachment.path().display(),
-                )))
-            })?;
-        if add_corrected || add_model {
-            let opened = OpenedMs::open(attachment.path())
-                .and_then(|opened| opened.initialize_calibrater(compress, add_corrected, add_model))
-                .map_err(AttachmentError::from)?;
-            opened.release().map_err(AttachmentError::from)?;
-        }
+        let attachment = if casa_ms::observation_io::is_msv4_store(path) {
+            if compress || add_corrected || add_model || self.legacy_iterator {
+                return Err(AttachmentError::from(casa_ms::MsError::InvalidInput(
+                    "MSv4 calibrater requires the modern iterator, compress=False, addcorr=False and addmodel=False (#2597)".into()
+                )).into());
+            }
+            CalibrationAttachment::open_observation(path)?
+        } else {
+            let attachment = CalibrationAttachment::attach(
+                path,
+                AttachmentMode::Open,
+                AttachmentOptions::default(),
+                MsSelection::default(),
+            )?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(attachment.path().join("table.dat"))
+                .map_err(|error| {
+                    AttachmentError::from(casa_ms::MsError::InvalidInput(format!(
+                        "cannot open {} for update: {error}",
+                        attachment.path().display(),
+                    )))
+                })?;
+            if add_corrected || add_model {
+                let opened = OpenedMs::open(attachment.path())
+                    .and_then(|opened| {
+                        opened.initialize_calibrater(compress, add_corrected, add_model)
+                    })
+                    .map_err(AttachmentError::from)?;
+                opened.release().map_err(AttachmentError::from)?;
+            }
+            attachment
+        };
         self.equation = Some(VisibilityEquation {
             attachment,
             model: CalibraterModel::FromMeasurementSet,
@@ -1193,6 +1205,7 @@ impl CalibraterLifecycle {
                 }
             };
         }
+        let observation = casa_ms::observation_io::is_msv4_store(equation.attachment.path());
         let generic = matches!(&equation.solve, Some(ConfiguredSolve::Task { request, invalid_mode, .. })
             if !invalid_mode || matches!(**request, CalibrationSolveRequest::Accor(_)));
         if generic {
@@ -1200,7 +1213,7 @@ impl CalibraterLifecycle {
         }
         let mut activity = crate::solve_stats::ToolSolveActivity::default();
         let solved = match self.solve_configured(
-            Some(&mut activity),
+            (!observation).then_some(&mut activity),
             crate::solve::control::SolveControl::from_options(options),
         ) {
             Ok(solved) => solved,

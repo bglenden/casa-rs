@@ -370,7 +370,7 @@ impl super::PyCalibrater {
         let combine = setsolve_text(combine, "combine", "")?;
         let fill_gaps = setsolve_integer(fillgaps, 16, 0)?;
         let solve_mode = setsolve_text(solmode, "solmode", "")?.to_ascii_uppercase();
-        if !self.with_lifecycle(py, |state| Ok(state.dataset_path().is_some()))? {
+        if !self.with_observation(py, |state| Ok(state.dataset_path().is_some()))? {
             emit(
                 py,
                 super::LOGGER,
@@ -437,7 +437,16 @@ impl super::PyCalibrater {
         };
         let table = PathBuf::from(table.unwrap_or(""));
         warn_phaseonly(py, phase_only)?;
-        self.with_lifecycle(py, move |state| {
+        self.with_observation(py, move |state| {
+            if state
+                .dataset_path()
+                .is_some_and(casa_ms::observation_io::is_msv4_store)
+                && !matches!(family.as_str(), "G" | "G JONES")
+            {
+                return Err(pyo3::exceptions::PyNotImplementedError::new_err(
+                    "MSv4 calibrater supports point-source G solves (#2597)",
+                ));
+            }
             if accor || fringe.is_some() || polarization || gather_only.is_some() {
                 state
                     .resolve_primary_tool_refant(reference.clone())
@@ -561,7 +570,7 @@ impl super::PyCalibrater {
     fn setcorrdepflags(&self, py: Python<'_>, corrdepflags: &Bound<'_, PyAny>) -> PyResult<bool> {
         use crate::tools::{LogLine, emit};
         let value = strict_bool(corrdepflags, "setcorrdepflags", 2)?;
-        self.with_lifecycle(py, |state| {
+        self.with_observation(py, |state| {
             state.set_correlation_dependent_flags(value);
             Ok(())
         })?;
@@ -586,17 +595,20 @@ impl super::PyCalibrater {
         let trace_path = std::env::var_os("CASA_RS_GAIN_TRACE")
             .filter(|value| !value.is_empty())
             .map(std::path::PathBuf::from);
-        let result = self.with_lifecycle(py, move |state| {
+        let result = self.with_observation(py, move |state| {
             if state.dataset_path().is_none() {
                 return Ok(None);
             }
+            let observation = state.dataset_path().is_some_and(casa_ms::observation_io::is_msv4_store);
             state
                 .solve_tool(casa_calibration::solve::SolveExecutionOptions {
                     cancellation: None,
                     max_workers,
                     trace_path: trace_path.as_deref(),
                 })
-                .map_err(|_| PyRuntimeError::new_err("Error in Calibrater::solve."))?;
+                .map_err(|error| if observation {
+                    PyRuntimeError::new_err(format!("MSv4 calibrater requires a point-source G solve with setptmodel (#2597): {error}"))
+                } else { PyRuntimeError::new_err("Error in Calibrater::solve.") })?;
             Ok(Some(true))
         })?;
         if let Some(solved) = result {

@@ -32,6 +32,7 @@ const LOGGER: &str = "casars.tools.imager";
 #[derive(Default)]
 struct ImagerState {
     attachments: ImagerAttachments,
+    observation: Option<(PathBuf, MsSelection)>,
     prediction: ImagerPrediction,
     valid: bool,
     uses_scratch: bool,
@@ -63,6 +64,21 @@ impl PyImager {
         py: Python<'_>,
         operation: impl FnOnce(&mut ImagerState) -> PyResult<T> + Send,
     ) -> PyResult<T> {
+        self.with_observation(py, |state| {
+            if state.observation.is_some() {
+                return Err(PyNotImplementedError::new_err(
+                    "This imager operation requires MSv2. MSv4 supports selectvis and component-list ft with usescratch=True (#2597)",
+                ));
+            }
+            operation(state)
+        })
+    }
+
+    fn with_observation<T: Send>(
+        &self,
+        py: Python<'_>,
+        operation: impl FnOnce(&mut ImagerState) -> PyResult<T> + Send,
+    ) -> PyResult<T> {
         py.detach(|| {
             let mut state = self.state.lock().map_err(runtime_error)?;
             operation(&mut state)
@@ -74,7 +90,21 @@ impl PyImager {
         py: Python<'_>,
         operation: impl FnOnce(&mut ImagerState) -> PyResult<bool> + Send,
     ) -> PyResult<bool> {
-        let result = self.with_state(py, |state| {
+        self.attached_operation(py, false, operation)
+    }
+
+    fn attached_operation(
+        &self,
+        py: Python<'_>,
+        prediction: bool,
+        operation: impl FnOnce(&mut ImagerState) -> PyResult<bool> + Send,
+    ) -> PyResult<bool> {
+        let result = self.with_observation(py, |state| {
+            if !prediction && state.observation.is_some() {
+                return Err(PyNotImplementedError::new_err(
+                    "This imager operation requires MSv2. MSv4 supports selectvis and component-list ft with usescratch=True (#2597)",
+                ));
+            }
             state.valid.then(|| operation(state)).transpose()
         })?;
         if let Some(result) = result {
@@ -110,7 +140,7 @@ impl PyImager {
     ) -> PyResult<bool> {
         // For this legacy tool both compression choices attach the same MODEL_DATA iterator.
         let _ = compress;
-        self.with_state(py, |state| {
+        self.with_observation(py, |state| {
             *state = ImagerState::default();
             let path = if thems.is_empty() {
                 std::env::current_dir().map_err(runtime_error)?
@@ -118,9 +148,14 @@ impl PyImager {
                 PathBuf::from(thems)
             };
             if casa_ms::observation_io::is_msv4_store(&path) {
-                return Err(PyNotImplementedError::new_err(
-                    "tools.imager requires an MSv2 MeasurementSet (#1055)",
-                ));
+                let path = std::path::absolute(path).map_err(runtime_error)?;
+                let selection = MsSelection::default();
+                casa_calibration::attachment::validate_observation_selection(&path, &selection)
+                    .map_err(runtime_error)?;
+                state.observation = Some((path, selection));
+                state.valid = true;
+                state.uses_scratch = usescratch;
+                return Ok(true);
             }
             let write_access = std::fs::OpenOptions::new()
                 .write(true)
@@ -143,7 +178,7 @@ impl PyImager {
     }
 
     fn close(&self, py: Python<'_>) -> PyResult<bool> {
-        self.with_state(py, |state| {
+        self.with_observation(py, |state| {
             *state = ImagerState::default();
             Ok(true)
         })
@@ -441,8 +476,21 @@ impl PyImager {
             start: start.values("start", 0)?,
             step: step.values("step", 1)?,
         };
-        let result = self.with_state(py, |state| {
+        let result = self.with_observation(py, |state| {
             let path = (!vis.is_empty()).then(|| Path::new(vis));
+            if let Some((source, current)) = &mut state.observation {
+                state.valid = false;
+                if path.is_some() || datainmemory || channels.count != [-1] || channels.start != [0] || channels.step != [1] {
+                    return Err(PyNotImplementedError::new_err(
+                        "MSv4 imager.selectvis supports field, scan and whole spectral windows on the opened store (#2597)",
+                    ));
+                }
+                casa_calibration::attachment::validate_observation_selection(source, &selection).map_err(runtime_error)?;
+                *current = selection;
+                state.valid = true;
+                state.reset_sky_model();
+                return Ok(Some(true));
+            }
             let explicit_open = state.attachments.inputs().first().is_some_and(|input| {
                 input.mode() == casa_calibration::attachment::AttachmentMode::Open
             });
@@ -663,7 +711,23 @@ impl PyImager {
         let images = model_images(model)?;
         let components = (!complist.is_empty()).then(|| PathBuf::from(complist));
         let mut preparation_error = None;
-        let result = self.attached(py, |state| {
+        let result = self.attached_operation(py, true, |state| {
+            if let Some((path, selection)) = &state.observation {
+                if !state.uses_scratch || !images.is_empty() || incremental || phasecentertime >= 0. {
+                    return Err(PyNotImplementedError::new_err(
+                        "MSv4 imager.ft requires usescratch=True, a component list and default prediction options (#2597)",
+                    ));
+                }
+                let Some(component) = components.as_deref().or(state.sky_model.components.as_deref()) else {
+                    return Err(PyNotImplementedError::new_err("MSv4 imager.ft requires complist (#2597)"));
+                };
+                if components.is_some() && state.sky_model.components.is_some() { return Ok(false); }
+                casa_calibration::ft::observation::write_component_scratch_msv4(
+                    path, selection, Some(component), false,
+                ).map_err(runtime_error)?;
+                if components.is_some() { state.sky_model.components = components; }
+                return Ok(true);
+            }
             // The sky equation has separate image and component slots.
             // A call can fill either vacant slot and predict both together.
             if (!images.is_empty() && !state.sky_model.images.is_empty())
