@@ -10,11 +10,13 @@ struct Binding<'a> {
     manager: &'a DataManagerEntry,
     columns: Vec<&'a ColumnDescContents>,
     column: usize,
+    component_axes: usize,
 }
 
 impl<'a> Binding<'a> {
     fn shape_source(table: &'a TableDatContents, column: &str) -> Result<Self, StorageError> {
         let mut binding = Self::of(table, column)?;
+        let mut component_axes = 0;
         for _ in 0..table.table_desc.columns.len() {
             let desc = binding.columns[binding.column];
             let stored = match binding.manager.type_name.as_str() {
@@ -25,13 +27,19 @@ impl<'a> Binding<'a> {
                 "CompressFloat" | "CompressComplex" | "CompressComplexSD" => {
                     virtual_compress::compressed_array_column(&desc.keywords, &desc.col_name)?
                 }
-                name if name.starts_with("ScaledArrayEngine") => {
+                name if name.starts_with("ScaledArrayEngine")
+                    || name.starts_with("ScaledComplexData") =>
+                {
+                    component_axes += usize::from(name.starts_with("ScaledComplexData"));
                     virtual_scaled_array::scaled_array_stored_column(
                         &desc.keywords,
                         &desc.col_name,
                     )?
                 }
-                _ => return Ok(binding),
+                _ => {
+                    binding.component_axes = component_axes;
+                    return Ok(binding);
+                }
             };
             binding = Self::of(table, &stored)?;
         }
@@ -109,6 +117,7 @@ impl<'a> Binding<'a> {
             manager,
             columns,
             column,
+            component_axes: 0,
         })
     }
 }
@@ -313,7 +322,7 @@ impl CompositeStorage {
     ) -> Result<Vec<Option<Vec<usize>>>, StorageError> {
         let column = &binding.columns[binding.column].col_name;
         let manager = binding.manager;
-        match manager.type_name.as_str() {
+        let mut shapes = match manager.type_name.as_str() {
             "ForwardColumnEngine" => {
                 let forwarded = binding.columns[binding.column];
                 let origin = super::virtual_forward::get_forward_table_name(
@@ -395,7 +404,18 @@ impl CompositeStorage {
             other => Err(StorageError::UnsupportedDataManager(format!(
                 "metadata-only array shapes for {other}"
             ))),
+        }?;
+        // ScaledComplexData stores real and imaginary parts on the leading
+        // axis. Only logical axes participate in transposes and content checks.
+        if binding.component_axes != 0 {
+            for shape in shapes.iter_mut().flatten() {
+                for _ in 0..binding.component_axes {
+                    virtual_scaled_array::complex_shape(shape)?;
+                    shape.remove(0);
+                }
+            }
         }
+        Ok(shapes)
     }
 
     fn indexed_forward_array_shapes(

@@ -1033,3 +1033,57 @@ fn checked_legacy_array_batches_respect_shapes_and_row_order() {
         }
     }
 }
+
+#[test]
+fn scaled_complex_shapes_hide_the_stored_component_axis() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("complex");
+    let mut source = Table::with_schema(
+        TableSchema::new(vec![
+            ColumnSchema::array_variable("stored", PrimitiveType::Int16, Some(3)),
+            ColumnSchema::array_variable("data", PrimitiveType::Complex32, Some(2)),
+            ColumnSchema::array_variable("derived", PrimitiveType::Complex32, Some(2)),
+        ])
+        .unwrap(),
+    );
+    source
+        .bind_scaled_complex_column(
+            "data",
+            "stored",
+            casa_core::Complex64::new(1.0, 1.0),
+            Default::default(),
+        )
+        .unwrap();
+    source
+        .bind_taql_column("derived", "transpose(data)")
+        .unwrap();
+    for shape in [[2, 4, 3], [2, 4, 0], [3, 4, 5]] {
+        source
+            .add_row(RecordValue::new(vec![RecordField::new(
+                "stored",
+                Value::Array(ArrayValue::Int16(ArrayD::zeros(IxDyn(&shape)))),
+            )]))
+            .unwrap();
+    }
+    source.add_row(RecordValue::default()).unwrap();
+    source
+        .save(TableOptions::new(&path).with_data_manager(DataManagerKind::StandardStMan))
+        .unwrap();
+    let table = Table::open(TableOptions::new(&path)).unwrap();
+    let data = table.column_accessor("data").unwrap();
+    assert_eq!(
+        data.array_shapes_uncached(&[3, 1, 0]).unwrap(),
+        [None, Some(vec![4, 0]), Some(vec![4, 3])]
+    );
+    assert!(data.array_cell_is_defined_uncached(1).unwrap());
+    assert!(!data.array_cell_has_content_uncached(1).unwrap());
+    assert!(data.array_shapes_uncached(&[2]).is_err());
+    assert_eq!(
+        table
+            .column_accessor("derived")
+            .unwrap()
+            .array_shapes_uncached(&[0])
+            .unwrap(),
+        [Some(vec![3, 4])]
+    );
+}
