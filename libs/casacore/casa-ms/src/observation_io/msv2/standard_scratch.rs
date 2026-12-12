@@ -141,7 +141,7 @@ impl<'a> StandardScratch<'a> {
                 let rows = self.rows.min(CORRECTED_BATCH_ROWS);
                 let row = footprint.staging_bytes_per_row(cell).unwrap_or(usize::MAX);
                 let per_read = footprint.staging_fixed_bytes(cell).unwrap_or(usize::MAX);
-                // One row-order packing buffer also survives during the next batch's read.
+                // A fallback packing buffer may survive into the next batch read.
                 read_workspace
                     .saturating_add(per_read)
                     .saturating_add(rows.saturating_mul(row.saturating_add(size_of::<usize>())))
@@ -418,11 +418,10 @@ fn seed_corrected<'a>(
 ) -> Result<(), ObservationError> {
     let source = table.column_accessor("DATA").map_err(storage)?;
     let mut rows = Vec::with_capacity(CORRECTED_BATCH_ROWS);
-    let mut packed = Vec::with_capacity(max_samples);
+    let mut packed = Vec::new();
     let mut start = 0;
     while start < row_count {
         let shape = cell_shape(entry_for_row(start));
-        let [correlations, channels] = shape;
         let limit = (start + CORRECTED_BATCH_ROWS).min(row_count);
         let end = (start + 1..limit)
             .find(|&row| cell_shape(entry_for_row(row)) != shape)
@@ -438,12 +437,9 @@ fn seed_corrected<'a>(
                     "cannot seed CORRECTED_DATA: MAIN DATA row {row} is undefined or not complex"
                 )));
             };
-            packed.clear();
-            for channel in 0..channels {
-                packed.extend((0..correlations).map(|correlation| cell[[correlation, channel]]));
-            }
+            let samples = visibility_samples(&cell, &mut packed, max_samples);
             writer
-                .push_complex32_row(&shape, &packed)
+                .push_complex32_row(&shape, samples)
                 .map_err(storage)?;
         }
         start = end;
@@ -457,4 +453,40 @@ fn layout(shape: &MeasurementSetArrayShapePlan) -> StreamedTiledShapeCubeLayout 
         shape.row_count,
         shape.tile_shape.clone(),
     )
+}
+
+/// The writer expects correlations to vary fastest. Borrow casacore-order
+/// cells directly and keep at most one reusable buffer for other layouts.
+fn visibility_samples<'a>(
+    cell: &'a ndarray::ArrayD<Complex32>,
+    packed: &'a mut Vec<Complex32>,
+    max_samples: usize,
+) -> &'a [Complex32] {
+    let channels = cell.t();
+    if let Some(samples) = channels.to_slice() {
+        return samples;
+    }
+    packed.clear();
+    packed.reserve_exact(max_samples);
+    packed.extend(channels.iter().copied());
+    packed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+    #[test]
+    fn visibility_samples_borrow_fortran_order_and_pack_other_layouts() {
+        let value = |idx: IxDyn| Complex32::new(idx[0] as f32, idx[1] as f32);
+        let stored = ArrayD::from_shape_fn(IxDyn(&[2, 3]).f(), value);
+        let ordinary = ArrayD::from_shape_fn(IxDyn(&[2, 3]), value);
+        let mut packed = Vec::new();
+        let expected = stored.as_slice_memory_order().unwrap();
+        let direct = visibility_samples(&stored, &mut packed, 6);
+        assert_eq!(direct.as_ptr(), stored.as_ptr());
+        assert_eq!(packed.capacity(), 0);
+        assert_eq!(visibility_samples(&ordinary, &mut packed, 6), expected);
+    }
 }
