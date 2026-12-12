@@ -37,24 +37,11 @@ impl ScanTiming {
         let numbers = ids(COL_SCAN_NUMBER)?;
         let fields = ids(COL_FIELD_ID)?;
         let observations = ids(COL_OBSERVATION_ID)?;
-        let mut by_scan = BTreeMap::new();
+        let mut timing = ScanRanges::default();
         for (row, &time) in times.iter().enumerate() {
-            let scan = by_scan.entry(numbers[row]).or_insert(Scan {
-                number: numbers[row],
-                field: fields[row],
-                observation: observations[row],
-                first_time: time,
-                last_time: time,
-            });
-            scan.first_time = scan.first_time.min(time);
-            scan.last_time = scan.last_time.max(time);
+            timing.include(numbers[row], fields[row], observations[row], time);
         }
-        let mut scans = by_scan.into_values().collect::<Vec<_>>();
-        if scans.is_empty() {
-            return Err("MeasurementSet has no visibility scans.".into());
-        }
-        scans.sort_by(|left, right| left.last_time.total_cmp(&right.last_time));
-        Ok(Self(scans))
+        timing.finish()
     }
 
     pub(crate) fn at(&self, time: f64) -> &Scan {
@@ -69,5 +56,31 @@ impl ScanTiming {
         } else {
             &scans[scans.partition_point(|scan| time > scan.last_time + 1e-5)]
         }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ScanRanges(BTreeMap<i32, Scan>);
+
+impl ScanRanges {
+    pub(crate) fn include(&mut self, number: i32, field: i32, observation: i32, time: f64) {
+        let scan = self.0.entry(number).or_insert(Scan {
+            number,
+            field,
+            observation,
+            first_time: time,
+            last_time: time,
+        });
+        scan.first_time = scan.first_time.min(time);
+        scan.last_time = scan.last_time.max(time);
+    }
+
+    pub(crate) fn finish(self) -> Result<ScanTiming, String> {
+        let mut scans = self.0.into_values().collect::<Vec<_>>();
+        if scans.is_empty() {
+            return Err("MeasurementSet has no visibility scans.".into());
+        }
+        scans.sort_by(|left, right| left.last_time.total_cmp(&right.last_time));
+        Ok(ScanTiming(scans))
     }
 }
