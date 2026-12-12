@@ -236,7 +236,7 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
     if name == "plotms":
         return _call_plotms(values, arguments)
     if name == "feather":
-        _validate_required_pair(values, arguments, "highres", "lowres", search_data=True)
+        _validate_required_paths(values, arguments, "highres", "lowres", search_data=True)
     if name == "imtrans":
         return _call_imtrans(values, arguments)
     if name == "importfits":
@@ -521,7 +521,7 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
                 raise RuntimeError(error.completion.message) from error
             raise
     if name in ("smoothcal", "rerefant"):
-        _validate_required_pair(values, arguments, "vis", "tablein", search_data=False)
+        _validate_required_paths(values, arguments, "vis", "tablein", search_data=False)
         if name == "smoothcal":
             width = arguments["smoothtime"]
             if isinstance(width, bool):
@@ -1290,7 +1290,7 @@ def _call_plotweather(values: dict[str, Any], arguments: Mapping[str, Any]) -> A
 
 
 def _call_listcal(values: dict[str, Any], arguments: Mapping[str, Any]) -> None:
-    _validate_required_pair(values, arguments, "vis", "caltable", search_data=True)
+    _validate_required_paths(values, arguments, "vis", "caltable", search_data=True)
     for name in ("field", "antenna", "spw", "listfile"):
         if not isinstance(arguments[name], str):
             message = "null value not allowed" if arguments[name] is None else "must be of cStr type"
@@ -1780,20 +1780,18 @@ def _call_imtrans(values: dict[str, Any], arguments: Mapping[str, Any]) -> None:
 def _validate_required_path(
     values: dict[str, Any], name: str, argument: Any, *, search_data: bool = False
 ) -> None:
-    missing = _missing_path(values, name, argument, search_data)
-    if missing is not None:
-        raise AssertionError(f"the {name} parameter must be a path that exists ('{missing}' does not exist)")
+    _validate_required_paths(values, {name: argument}, name, search_data=search_data)
 
 
-def _validate_required_pair(
-    values: dict[str, Any], arguments: Mapping[str, Any], first: str, second: str, *, search_data: bool
+def _validate_required_paths(
+    values: dict[str, Any], arguments: Mapping[str, Any], *parameters: str, search_data: bool
 ) -> None:
     # CASA 6.7.6.14 errors.create_error_string walks sorted error keys.
     # Missing paths and parameter names are independent keys, with the path
     # taking precedence on collision. Scripts depend on this exact text.
     missing = {}
     nulls = {}
-    for name in (first, second):
+    for name in parameters:
         if arguments[name] is None:
             nulls[name] = ["null value not allowed"]
             continue
@@ -1836,6 +1834,9 @@ def _validate_path_vector(
     values: dict[str, Any], parameter: str, argument: Any, *, scalar_alternative: bool = False
 ) -> None:
     # CASA checks these paths before reporting other parameter errors.
+    if argument is None:
+        errors = ["null value not allowed"] * (3 if scalar_alternative else 1)
+        raise AssertionError(str({parameter: errors}))
     scalar = isinstance(argument, (str, PathLike))
     if scalar:
         names = [os.fspath(argument)]
@@ -1878,6 +1879,9 @@ def _validate_path_vector(
 
 
 def _refuse_path_vector(key1: str | None, key2: str) -> None:
+    if key1 == "vis":
+        # The missing path masks the parameter key in CASA's error map.
+        key1, key2 = None, max(key1, key2)
     if key1 is None:
         raise AssertionError(
             "all elements of the vector parameter must be a path that exists "
@@ -1947,7 +1951,7 @@ def _call_wvrgcal(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
 
 
 def _call_appendantab(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
-    _validate_required_pair(values, arguments, "vis", "antab", search_data=True)
+    _validate_required_paths(values, arguments, "vis", "antab", search_data=True)
     errors = {}
     for key, value in arguments.items():
         if value is None:
@@ -2000,7 +2004,7 @@ def _call_pccor(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
 def _call_polfromgain(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
     import numpy as np
 
-    _validate_required_pair(values, arguments, "vis", "tablein", search_data=True)
+    _validate_required_paths(values, arguments, "vis", "tablein", search_data=True)
     output = arguments["caltable"]
     if not isinstance(output, (str, PathLike)):
         message = "null value not allowed" if output is None else "must be of cStr type"

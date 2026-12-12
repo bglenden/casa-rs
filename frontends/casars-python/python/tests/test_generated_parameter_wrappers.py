@@ -381,3 +381,23 @@ def test_missing_path_can_collide_with_a_parameter_name(monkeypatch, tmp_path):
     with pytest.raises(AssertionError) as error:
         tasks.listcal(vis="vis", caltable="caltable")
     assert str(error.value) == "the path parameter must contain a path that exists ('vis' does not exist)"
+
+
+@pytest.mark.parametrize("task,count", [("applycal", 1), ("listobs", 1), ("concat", 1), ("tclean", 3)])
+def test_required_path_null(task, count):
+    with pytest.raises(AssertionError) as error:
+        getattr(tasks, task)(vis=None)
+    assert str(error.value) == str({"vis": ["null value not allowed"] * count})
+
+
+def test_single_missing_path_masks_parameter_key(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(AssertionError) as error:
+        tasks.applycal(vis="vis")
+    assert str(error.value) == "the path parameter must contain a path that exists ('vis' does not exist)"
+    with pytest.raises(AssertionError) as error:
+        tasks.tclean(vis="vis")
+    assert str(error.value) == (
+        "all elements of the vector parameter must be a path that exists "
+        '(at least one element of "vis" does not exist)'
+    )
