@@ -137,8 +137,14 @@ pub struct SingleDishBaseline<'a> {
 impl SingleDishSession {
     /// Fit or apply baselines for the selected spectra.
     pub fn baseline(&self, request: SingleDishBaseline<'_>) -> Result<MsTransformReport, String> {
-        let path = self.msv2_input()?;
-        let input = MeasurementSet::open(path).map_err(error_text)?;
+        let path = self.name()?;
+        if casa_ms::observation_io::is_msv4_store(path)
+            && (request.update_weight
+                || !matches!(request.mode, SingleDishBaselineMode::Fit { .. }))
+        {
+            return Err("MSv4 baseline subtraction requires fixed fit parameters and updateweight=False (#2600)".into());
+        }
+        let input = Self::spectral_metadata(path)?;
         let mask = masks(&input, request.mask)?;
         let noise = request
             .update_weight

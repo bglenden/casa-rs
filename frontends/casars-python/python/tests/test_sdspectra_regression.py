@@ -34,10 +34,13 @@ def opened(path):
         assert table.close()
 
 
-def assert_fit_report(actual, reference):
+def assert_fit_report(actual, reference, *, ordered=True):
     left = reference.read_text().splitlines()
     right = actual.read_text().splitlines()
     assert right[0] == left[0]
+    if not ordered:
+        left[1:] = sorted(left[1:])
+        right[1:] = sorted(right[1:])
     for want, got in zip(left[1:], right[1:], strict=True):
         a, b = want.split("\t"), got.split("\t")
         assert a[:8] == b[:8]
@@ -142,3 +145,58 @@ def test_msv4_smoothing_matches_casa(tmp_path, reference_root, kernel):
                                            rtol=2e-6, atol=1e-5)
         finally:
             ms.close()
+
+
+@pytest.fixture(scope="module")
+def total_power_stores(reference_root, tmp_path_factory):
+    root = tmp_path_factory.mktemp("total-power")
+    source = root / "autos.ms"
+    store = root / "autos.ps.zarr"
+    tasks.split(vis=str(reference_root / "smooth-input.ms"), outputvis=str(source),
+                antenna="0&&&", datacolumn="all")
+    tasks.msconvert(vis=str(source), outputvis=str(store), outformat="msv4", withpointing=False)
+    return source, store
+
+
+@pytest.mark.parametrize("case", ["separate", "joint", "lorentzian"])
+def test_msv4_sdfit_matches_casa(tmp_path, reference_root, total_power_stores, case):
+    _, store = total_power_stores
+    reference = json.loads((reference_root / f"{case}.json").read_text())
+    report = tmp_path / "fits.txt"
+    actual = tasks.sdfit(str(store), outfile=str(report), **reference["options"])
+    assert actual["nfit"] == reference["result"]["nfit"]
+    # The processing set visits integrations in time order.
+    assert_fit_report(report, reference_root / f"{case}.txt", ordered=False)
+
+
+def test_msv4_baseline_subtracts_masked_polynomial(tmp_path, total_power_stores):
+    products = []
+    for source, filename in zip(total_power_stores, ("out.ms", "out.ps.zarr"), strict=True):
+        output = tmp_path / filename
+        tasks.sdbaseline(str(source), outfile=str(output), datacolumn="data", blformat=[""],
+                         blfunc="poly", order=2, spw="0:0~10;84~95")
+        ms = tools.ms()
+        assert ms.open(str(output))
+        try:
+            values = ms.getdata(["time", "flag", "data"])
+            order = np.argsort(values["time"])
+            products.append({k: v[..., order] for k, v in values.items()})
+        finally:
+            ms.close()
+    expected, actual = products
+    np.testing.assert_allclose(actual["time"], expected["time"], rtol=0, atol=1e-6)
+    np.testing.assert_array_equal(actual["flag"], expected["flag"])
+    np.testing.assert_allclose(actual["data"], expected["data"], rtol=2e-6, atol=1e-5)
+
+
+def test_msv4_fits_refuse_unsupported_weights_and_averaging(tmp_path, total_power_stores):
+    _, store = total_power_stores
+    output = tmp_path / "out.ps.zarr"
+    with pytest.raises(RuntimeError, match="updateweight"):
+        tasks.sdbaseline(str(store), outfile=str(output), datacolumn="data", blformat=[""],
+                         updateweight=True)
+    assert not output.exists()
+    report = tmp_path / "fit.txt"
+    with pytest.raises(RuntimeError, match="unaveraged"):
+        tasks.sdfit(str(store), outfile=str(report), timebin="8s")
+    assert not report.exists()

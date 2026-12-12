@@ -161,15 +161,36 @@ pub fn transform_baseline_spectra(
     reindex: bool,
     baseline: &mut dyn SpectrumBaseline,
 ) -> Result<MsTransformReport, MsTransformError> {
+    spectral_product(
+        request,
+        options,
+        SpectralOperation {
+            kernel: SpectrumOperator::Baseline(baseline),
+            reindex,
+        },
+    )
+}
+
+fn spectral_product(
+    request: &MsTransformRequest,
+    options: &MsTransformTaskOptions,
+    operation: SpectralOperation<'_>,
+) -> Result<MsTransformReport, MsTransformError> {
+    #[cfg(all(unix, feature = "msv4"))]
+    if casa_ms::observation_io::is_msv4_store(&request.input_ms) {
+        return super::observation::single_dish(
+            request,
+            options,
+            operation.reindex,
+            operation.kernel,
+        );
+    }
     super::transform_product(
         request,
         RowGrammar::Transform,
         options,
         None,
-        Some(SpectralOperation {
-            kernel: SpectrumOperator::Baseline(baseline),
-            reindex,
-        }),
+        Some(operation),
     )
 }
 
@@ -215,21 +236,7 @@ fn stage_spectra(
         .map_err(|error| path_error(error.to_string()))?;
     let mut physical = request.clone();
     physical.output_ms = stage.path().to_path_buf();
-    let product = match operation.kernel {
-        #[cfg(all(unix, feature = "msv4"))]
-        SpectrumOperator::Convolution(kernel)
-            if casa_ms::observation_io::is_msv4_store(&physical.input_ms) =>
-        {
-            super::observation::smooth(&physical, options, operation.reindex, kernel)
-        }
-        _ => super::transform_product(
-            &physical,
-            RowGrammar::Transform,
-            options,
-            None,
-            Some(operation),
-        ),
-    };
+    let product = spectral_product(&physical, options, operation);
     let commit = product.and_then(|mut report| {
         if let Some(replacement) = replacement {
             replacement
@@ -288,8 +295,9 @@ fn channel_weight(
 }
 
 #[cfg(all(unix, feature = "msv4"))]
-pub(super) fn smooth_sample(
-    kernel: &mut dyn SpectrumConvolution,
+pub(super) fn process_single_dish(
+    operation: &mut SpectrumOperator<'_>,
+    row: impl FnOnce() -> Result<super::SpectrumRow, String>,
     values: Array2<casa_core::Complex32>,
     flags: Array2<bool>,
     mut weights: Array2<f32>,
@@ -298,21 +306,37 @@ pub(super) fn smooth_sample(
     casa_observation::ObservationError,
 > {
     let mut data = ArrayValue::Complex32(values.into_dyn());
-    let flags = flags.into_dyn();
-    kernel
-        .apply(&mut data, &flags)
-        .map_err(|reason| casa_observation::ObservationError::InvalidRequest { reason })?;
-    let ArrayValue::Complex32(data) = data else {
-        return Err(casa_observation::ObservationError::InvalidRequest {
-            reason: "single-dish convolution changed the visibility type".into(),
-        });
-    };
-    for (mut row, mask) in weights.rows_mut().into_iter().zip(flags.axis_iter(Axis(0))) {
-        let original = row.to_vec();
-        for (index, value) in row.iter_mut().enumerate() {
-            *value = channel_weight(index, &original, &mask, kernel.weight_kernel()).0;
+    let mut flags = flags.into_dyn();
+    let invalid = |reason| casa_observation::ObservationError::InvalidRequest { reason };
+    match operation {
+        SpectrumOperator::Convolution(kernel) => {
+            kernel.apply(&mut data, &flags).map_err(invalid)?;
+            for (mut row, mask) in weights.rows_mut().into_iter().zip(flags.axis_iter(Axis(0))) {
+                let original = row.to_vec();
+                for (index, value) in row.iter_mut().enumerate() {
+                    *value = channel_weight(index, &original, &mask, kernel.weight_kernel()).0;
+                }
+            }
+        }
+        SpectrumOperator::Baseline(worker) => {
+            worker
+                .process(
+                    &row().map_err(invalid)?,
+                    &mut data,
+                    &mut flags,
+                    super::SpectrumWeights {
+                        scalar: None,
+                        spectrum: None,
+                    },
+                )
+                .map_err(invalid)?;
         }
     }
+    let ArrayValue::Complex32(data) = data else {
+        return Err(invalid(
+            "single-dish processing changed the visibility type".into(),
+        ));
+    };
     let data = data
         .into_dimensionality::<ndarray::Ix2>()
         .map_err(|error| casa_observation::ObservationError::InvalidRequest {

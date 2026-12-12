@@ -66,11 +66,21 @@ impl SingleDishSession {
         Err("MSv4 single-dish processing requires a total-power autocorrelation store. Use MSv2 for mixed baselines (#2600)".into())
     }
 
+    /// Resolve spectral selections against the same namespace as the input store.
+    pub fn spectral_metadata(path: &Path) -> Result<casa_ms::MeasurementSet, String> {
+        #[cfg(unix)]
+        if casa_ms::observation_io::is_msv4_store(path) {
+            return casa_ms::observation_io::calibration_subtables(path)
+                .map_err(|error| error.to_string());
+        }
+        casa_ms::MeasurementSet::open(path).map_err(|error| error.to_string())
+    }
+
     fn msv2_input(&self) -> Result<&Path, String> {
         let path = self.name()?;
         if casa_ms::observation_io::is_msv4_store(path) {
             return Err(
-                "This single-dish operation requires MSv2. MSv4 supports smoothing (#2600)".into(),
+                "This single-dish operation requires MSv2. MSv4 supports smoothing and unaveraged fits (#2600)".into(),
             );
         }
         Ok(path)

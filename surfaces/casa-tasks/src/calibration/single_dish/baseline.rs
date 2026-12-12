@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{TaskFailure, TaskInvocation, TaskSuccess};
 use casa_contracts::{CasaValue, ParameterValue};
-use casa_ms::{MeasurementSet, MsSelection};
+use casa_ms::MsSelection;
 use casa_mstransform::TransformTaskHistory;
 
 use casa_singledish::preparation::baseline::sinusoid::{FftThreshold, INVALID_WAVE, WaveSelection};
@@ -19,12 +19,8 @@ use super::selector;
 
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let input = task.input_path("infile")?;
-    if casa_ms::observation_io::is_msv4_store(&input) {
-        return Err(crate::calibration::cli::refuse_msv4(
-            "infile",
-            "sdbaseline requires an MSv2 MeasurementSet (#1055)",
-        ));
-    }
+    SingleDishSession::validate_input(&input)
+        .map_err(|error| TaskFailure::validation(error).at("infile"))?;
     let output = task
         .file_text("outfile")?
         .filter(|text| !text.is_empty())
@@ -248,8 +244,7 @@ fn wave_list(values: &[ParameterValue]) -> Result<WaveSelection, String> {
 }
 
 pub(super) fn selected_windows(input: &Path, mask: &str) -> Result<String, TaskFailure> {
-    let ms =
-        MeasurementSet::open(input).map_err(|error| TaskFailure::execution(error.to_string()))?;
+    let ms = SingleDishSession::spectral_metadata(input).map_err(TaskFailure::execution)?;
     let selection = ms
         .resolve_spw_selector(mask)
         .map_err(|error| TaskFailure::execution(error.to_string()).at("spw"))?;
