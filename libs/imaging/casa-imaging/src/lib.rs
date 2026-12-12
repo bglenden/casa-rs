@@ -15,6 +15,7 @@
 //!
 //! </details>
 
+mod apparentsens;
 pub mod availability;
 #[cfg(test)]
 mod aw_auto_raise_law;
@@ -46,11 +47,16 @@ mod start_model_law;
 mod store_law;
 mod tclean;
 mod virtual_model;
+mod widebandpbcor;
 
 #[cfg(test)]
 #[global_allocator]
 static HEAP: counting_heap::CountingHeap = counting_heap::CountingHeap;
 
+pub use apparentsens::{
+    ApparentSensError, ApparentSensOutcome, ApparentSensRequest, apparent_sensitivity,
+    apparent_sensitivity_with_context, default_apparentsens_parameters,
+};
 pub use casa_imaging_deconvolution::{CleanStop, ResidualStatistics};
 pub use casa_imaging_model::{
     HogbomIterationAccounting, PolarizationCoordinate, ProductNormalization, RestoringBeamPolicy,
@@ -73,6 +79,10 @@ pub use request::{
     SpectralMaskRange, UseMask, UserMaskBox, Weighting,
 };
 pub use tclean::{TcleanRefusal, default_tclean_parameters};
+pub use widebandpbcor::{
+    WidebandPbcorAction, WidebandPbcorError, WidebandPbcorOutcome, WidebandPbcorRequest,
+    default_widebandpbcor_parameters, wideband_pbcor, wideband_pbcor_with_context,
+};
 
 use std::{error::Error, fmt, path::PathBuf};
 

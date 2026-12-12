@@ -660,7 +660,7 @@ fn weights_bytes(
 /// domain shares (`SynthesisImagerVi2::weight`), with the charge of the
 /// density grid or stored cube weights kept across passes. The density pass
 /// is admitted under the run's `(host, policy)` before it allocates.
-pub(super) fn weighting(
+pub(crate) fn weighting(
     problem: &CompiledProblem,
     main: &DomainOperator,
     source: &mut dyn BoundedSource,

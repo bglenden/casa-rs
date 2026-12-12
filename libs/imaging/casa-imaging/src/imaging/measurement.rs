@@ -446,6 +446,44 @@ pub(crate) fn domain_operator(
     })
 }
 
+/// Build a lightweight standard continuum [`DomainOperator`] for density
+/// weighting on `domain`, allowing both even and odd image dimensions.
+pub(crate) fn standard_density_operator(
+    problem: &CompiledProblem,
+    domain: &CompiledImageDomain,
+    correlations: &[Correlation],
+    admission: KernelAdmission<'_>,
+) -> Result<DomainOperator, ImagingError> {
+    let shape = domain.shape().pixels();
+    let extent = ImageExtent {
+        shape,
+        increment_rad: domain.direction().increment_rad(),
+        reference_pixel: [shape[0] / 2, shape[1] / 2],
+    };
+    let geometry = GridGeometry::new(extent, GridPadding::CasaComposite(PaddingFactor::TCLEAN))?;
+    let polarization = PolarizationRouting::compile(
+        correlations,
+        problem.reconstruction().polarization().coordinates(),
+    )?;
+    let basis = Basis::Constant;
+    let resampler = SpectralResampler::direct(basis)?;
+    let (cf, kernels) = kernel_set(
+        problem,
+        KernelSetKind::Standard,
+        None,
+        (&geometry, &polarization),
+        (None, None),
+        &StoreKeys::new([], Vec::new()),
+        admission,
+    )?;
+    Ok(DomainOperator {
+        operator: MeasurementOperator::new(geometry, basis, polarization, cf, GridPrecision::F64),
+        resampler,
+        weight_image: false,
+        kernels,
+    })
+}
+
 /// Where a run admits its kernel sets: its host and policy, and the most
 /// workers that fetch cells from a paged set, the policy's; the run admits
 /// a paged set's charge once it has chosen how many do
