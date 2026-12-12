@@ -846,6 +846,7 @@ fn computed_array_shapes_need_no_numerical_tiles() {
         .unwrap();
     for (name, expression) in [
         ("alias", "DATA"),
+        ("sliced", "-DATA[:,::3]"),
         ("cycle", "cycle + DATA"),
         ("scaled", "DATA * 2.0 + DATA"),
         ("chained", "transpose(scaled + alias) + transpose(scaled)"),
@@ -880,9 +881,12 @@ fn computed_array_shapes_need_no_numerical_tiles() {
             .array_shapes_uncached(&[0])
             .is_err()
     );
-    for name in ["alias", "scaled", "chained", "reversed", "wide", "dynamic"] {
+    for name in [
+        "alias", "sliced", "scaled", "chained", "reversed", "wide", "dynamic",
+    ] {
         let col = reopened.column_accessor(name).unwrap();
         let (full, empty) = match name {
+            "sliced" => (vec![2, 1366], vec![2, 0]),
             "wide" => (vec![2, 1048576], vec![2, 1048576]),
             "reversed" | "chained" => (vec![4096, 2], vec![0, 2]),
             _ => (vec![2, 4096], vec![2, 0]),

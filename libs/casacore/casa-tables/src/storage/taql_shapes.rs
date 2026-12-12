@@ -95,6 +95,18 @@ impl ShapeReader<'_> {
                     .plain_array_cell_shapes_uncached(path, metadata, name, rows)
                     .map(Array)
             }
+            Expr::Unary { operand, .. } => self.infer(operand, style),
+            Expr::ArrayIndex { array, indices } => {
+                let Array(mut shapes) = self.infer(array, style)? else {
+                    return Err(unavailable());
+                };
+                for shape in shapes.iter_mut().flatten() {
+                    *shape = crate::taql::eval::literal_slice_shape(shape, indices, style)
+                        .filter(|dims| !dims.is_empty())
+                        .ok_or_else(unavailable)?;
+                }
+                Ok(Array(shapes))
+            }
             // TaQL broadcasts scalars. Two arrays must conform at each row.
             Expr::Binary { left, right, .. } => {
                 match (self.infer(left, style)?, self.infer(right, style)?) {
