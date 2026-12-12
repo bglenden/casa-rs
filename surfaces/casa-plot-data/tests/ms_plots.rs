@@ -316,3 +316,75 @@ fn calibrated_channels_follow_iterator_then_channel_then_correlation() {
         assert_eq!(series.points[i].0, point.chan_start as f64);
     }
 }
+
+#[test]
+#[ignore = "requires CASA test data measurementset/vla/ngc5921.ms"]
+fn mixed_uvw_time_and_channel_average_keeps_one_geometric_pair_per_baseline() {
+    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
+    use casa_plot_data::msexplore::*;
+    let path = PathBuf::from(std::env::var_os("CASA_RS_TESTDATA_ROOT").unwrap())
+        .join("measurementset/vla/ngc5921.ms");
+    let ms = MeasurementSet::open(&path).unwrap();
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime);
+    plot.x_axis = MsAxis::U;
+    plot.y_axes = vec![MsAxis::V, MsAxis::Amplitude];
+    plot.color_by = MsColorAxis::None;
+    plot.averaging.avgtime = Some(60.);
+    plot.averaging.avgchannel = Some(64);
+    let spec = MsExploreSpec {
+        ms_path: path,
+        summary_format: MeasurementSetSummaryOutputFormat::Text,
+        selection: MsSelection {
+            correlation: Some("RR,LL".into()),
+            ..Default::default()
+        },
+        header_items: vec![],
+        page_title: None,
+        exprange: MsPageExportRange::All,
+        max_plot_points: 100000,
+        plots: vec![plot],
+    };
+    let columns = PlotMsColumnSelection {
+        x: None,
+        secondary_y: None,
+        additional_y: &[],
+        weights: [None; 3],
+        raw_symbols: None,
+        pointing: None,
+        phasecenter: None,
+        extended_derived: false,
+        implicit_derived_model: false,
+    };
+    let (payload, _) =
+        build_uncalibrated_plotms_payload(&ms, &spec, columns, false, None, false).unwrap();
+    let MsPlotPayload::Scatter(plot) = payload else {
+        panic!("expected scatter")
+    };
+    let counts = plot
+        .series
+        .iter()
+        .map(|s| s.points.len())
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [18144, 36288]);
+    // CASA PlotMS 2.9.1 exports a single geometric position per averaged
+    // baseline and two parallel-hand amplitudes at that same U coordinate.
+    let geometry = &plot.series[0];
+    let amplitudes = &plot.series[1];
+    for ((u, _), pair) in geometry
+        .points
+        .iter()
+        .zip(amplitudes.points.chunks_exact(2))
+    {
+        assert_eq!((*u, *u), (pair[0].0, pair[1].0));
+    }
+    assert_eq!(
+        geometry.provenance.iter().filter(|p| p.corr == 1).count(),
+        9067
+    );
+    for (pair, expected) in [
+        (geometry.points[875], (46.0622, -215.055)),
+        (amplitudes.points[875], (241.571, 1.21866)),
+    ] {
+        assert!((pair.0 - expected.0).abs() < 0.001 && (pair.1 - expected.1).abs() < 0.001);
+    }
+}

@@ -196,6 +196,21 @@ pub(super) fn build_shared_time_average_scope_key(
     }
 }
 
+impl AveragingPointKey {
+    // Channel and correlation are axes of the visibility cube only.
+    // Keep the baseline and time group for a geometric ordinate.
+    pub(super) fn for_ordinate(&self, baseline_only: bool) -> Self {
+        let mut key = self.clone();
+        if baseline_only {
+            key.sample = AveragingSampleKey::SelectedChannel {
+                ordinal: 0,
+                correlation: 0,
+            };
+        }
+        key
+    }
+}
+
 pub(super) fn build_averaging_point_key(
     inputs: AveragingPointKeyInputs<'_>,
     spec: &MsPlotSpec,

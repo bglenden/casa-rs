@@ -42,10 +42,11 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
         && (phase_shift.is_some()
             || plotms_columns::uses_weighted_time_uvw(spec)
             || plotms_columns::uses_weighted_spw_time_u(spec));
+    let collapse_slots =
+        weighted_time_uvw && spec.iteration.iteraxis != Some(MsIterationAxis::Correlation);
+    let mixed_uvw = collapse_slots && plotms_columns::mixed_time_uvw(spec);
     let metadata_uvw = weighted_time_uvw && spec.has_uvw_coordinate_axes();
-    let collapsed_uv = metadata_uvw
-        && spec.y_axes.len() == 1
-        && spec.iteration.iteraxis != Some(MsIterationAxis::Correlation);
+    let collapsed_uv = collapse_slots && metadata_uvw && spec.y_axes.len() == 1;
     let uv_channels =
         collapsed_uv && (spec.x_axis.uses_wavelengths() || spec.y_axis().uses_wavelengths());
     let time_geometry =
@@ -686,7 +687,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                 )?;
             }
         }
-        if collapsed_uv {
+        if collapsed_uv || mixed_uvw {
             uv_selections.entry(ddid).or_insert_with(|| {
                 let correlations = selected_correlations
                     .iter()
@@ -1146,7 +1147,8 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                                 ..Default::default()
                             }
                         });
-                        let accumulator = series.points.entry(point_key.clone()).or_default();
+                        let key = point_key.for_ordinate(mixed_uvw && y_axis.uses_uvw_metres());
+                        let accumulator = series.points.entry(key).or_default();
                         if show_flagged && !accumulator.accept_visibility_sample(flagged_sample) {
                             continue;
                         }
@@ -1446,7 +1448,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
             uv_selections,
             clear_uv_channels,
             average_statistics,
-            collapsed_uv,
+            collapsed_uv: collapsed_uv || mixed_uvw,
             uv_channels,
             scalar_intervals,
             scalar_visibility,
