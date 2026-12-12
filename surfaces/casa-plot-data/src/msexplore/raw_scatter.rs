@@ -13,78 +13,20 @@ pub(super) fn build_generic_visibility_scatter(
     point_budget: &mut PointBudget,
     calibration: Option<&PlotMsInput<'_>>,
 ) -> Result<MsPlotPayload, String> {
-    let needs_row_axes = plotms_row_axes::requested(spec);
     let pointing = calibration.and_then(|input| input.pointing);
     let raw_symbols = calibration.and_then(|input| input.raw_symbols);
     let show_flagged = raw_symbols.is_some_and(|symbols| symbols.flagged);
     let uv_weight = spec.y_axes.len() == 1 && spec.x_axis.is_uv_weight_pair(spec.y_axis());
-    if needs_row_axes && calibration.is_none() {
-        return Err("MeasurementSet row identifier axes require the public plotms task".into());
-    }
-    let array_horizontal = calibration.is_some_and(|input| input.rows.is_none())
-        && spec.y_axes.len() == 1
-        && plotms_row_axes::array_horizontal_pair(spec.x_axis, spec.y_axis());
-    let correlation_metadata_panels = (array_horizontal
-        || (spec.x_axis.uses_uvw() && matches!(spec.y_axes.as_slice(), [axis] if axis.uses_uvw())))
-        && spec.iteration.iteraxis == Some(MsIterationAxis::Correlation);
-    let antenna_horizontal = spec
-        .y_axes
-        .iter()
-        .copied()
-        .any(MsAxis::is_antenna_horizontal);
-    if antenna_horizontal
-        && (calibration.is_none_or(|input| input.rows.is_some())
-            || spec.x_axis != MsAxis::Channel
-            || spec.y_axes.len() != 1
-            || uses_extended_averaging(spec)
-            || spec.averaging.avgchannel.is_some_and(|width| width > 1)
-            || spec.iteration.iteraxis.is_some())
-    {
-        return Err("This PlotMS antenna horizontal axis combination is pending (#1032)".into());
-    }
-    let ephemeris_ordinate = spec.y_axes.iter().copied().any(MsAxis::is_ephemeris);
-    if ephemeris_ordinate
-        && (calibration.is_none_or(|input| input.rows.is_some())
-            || !matches!(spec.x_axis, MsAxis::Channel | MsAxis::Time)
-            || !spec.y_axes.iter().copied().all(MsAxis::is_ephemeris)
-            || uses_extended_averaging(spec)
-            || spec.averaging.avgchannel.is_some_and(|width| width > 1)
-            || spec.iteration.iteraxis.is_some())
-    {
-        return Err("This PlotMS ephemeris axis combination is pending (#1032)".into());
-    }
-    let coordinate_mask = plotms_row_axes::unaveraged_coordinate_mask(
-        spec,
-        calibration.is_some_and(|input| input.rows.is_none()),
-    )?;
-    let metadata_pair = if pointing.is_some() {
-        Some(plotms_ordinates::PointDimensions {
-            channel: spec.x_axis.uses_channel_bins()
-                || spec.y_axes.iter().any(|axis| axis.uses_channel_bins()),
-            baseline: true,
-        })
-    } else if array_horizontal || ephemeris_ordinate {
-        Some(plotms_ordinates::PointDimensions {
-            channel: spec.x_axis == MsAxis::Channel,
-            baseline: false,
-        })
-    } else if needs_row_axes {
-        plotms_row_axes::metadata_pair(spec)
-    } else {
-        coordinate_mask
-    };
-    let metadata_pair = metadata_pair.map(|mut dimensions| {
-        dimensions.baseline |= matches!(
-            spec.iteration.iteraxis,
-            Some(MsIterationAxis::Antenna | MsIterationAxis::Baseline)
-        );
-        dimensions
-    });
-    if metadata_pair.is_some() && calibration.is_some_and(|input| input.rows.is_some()) {
-        return Err(
-            "PlotMS metadata-only row identifiers with a callibrary are pending (#1032)".into(),
-        );
-    }
+    let axes = raw_axes::Axes::resolve(spec, calibration)?;
+    let raw_axes::Axes {
+        needs_row_axes,
+        array_horizontal,
+        correlation_metadata_panels,
+        antenna_horizontal,
+        ephemeris_ordinate,
+        coordinate_mask,
+        metadata_pair,
+    } = axes;
     let timing_enabled = VisibilityScatterTiming::enabled();
     let scatter_started = Instant::now();
     let mut checkpoint_started = Instant::now();
@@ -145,7 +87,7 @@ pub(super) fn build_generic_visibility_scatter(
         && calibration.is_some_and(|input| input.rows.is_some());
     let order_visibility_series =
         iterated_ordinate_list || calibrated_ordinate_list || calibrated_channels;
-    let use_iterator_order = needs_row_axes
+    let ordered_axes = needs_row_axes
         || array_horizontal
         || antenna_horizontal
         || ephemeris_ordinate
@@ -157,7 +99,8 @@ pub(super) fn build_generic_visibility_scatter(
         || row_iteration.is_some()
         || channel_derived
         || channel_only_visibility
-        || order_visibility_series
+        || order_visibility_series;
+    let use_iterator_order = ordered_axes
         || calibration.is_some()
             && (ordered_feed_selection
                 || use_ordinate_masks
@@ -231,6 +174,7 @@ pub(super) fn build_generic_visibility_scatter(
     }
     let polarization = ms.polarization().map_err(|error| error.to_string())?;
     let data_description = ms.data_description().map_err(|error| error.to_string())?;
+    let mut descriptions = scatter_metadata::Descriptions::default();
     if timing_enabled {
         VisibilityScatterTiming::checkpoint("open_metadata_subtables", &mut checkpoint_started);
     }
@@ -330,52 +274,19 @@ pub(super) fn build_generic_visibility_scatter(
     if timing_enabled {
         VisibilityScatterTiming::checkpoint("load_aux_columns", &mut checkpoint_started);
     }
-    let derived_engine = if ephemeris_ordinate {
-        Some(MsCalEngine::for_ephemeris_scalars(ms).map_err(|error| error.to_string())?)
-    } else if antenna_horizontal
-        || spec.x_axis.uses_derived_geometry()
-        || spec
-            .y_axes
-            .iter()
-            .copied()
-            .any(MsAxis::uses_derived_geometry)
-        || (needs_spectral_coordinates && requested_freqframe.is_some())
-    {
-        Some(MsCalEngine::for_calibration(ms).map_err(|error| error.to_string())?)
-    } else {
-        None
-    };
-    if ephemeris_ordinate
-        && !derived_engine.as_ref().is_some_and(|engine| {
-            (0..field.row_count()).any(|field_id| engine.field_moves(field_id))
-        })
-    {
-        return Err("ephemeris data is not available for this MeasurementSet".into());
-    }
-    let buffer_geometry_axis = if array_horizontal {
-        Some(spec.y_axis())
-    } else if coordinate_mask.is_some() && spec.x_axis == MsAxis::Elevation {
-        Some(spec.x_axis)
-    } else if plotms_row_axes::uses_mixed_row_geometry(spec) {
-        Some(MsAxis::Elevation)
-    } else {
-        None
-    };
-    let mean_antenna_position = buffer_geometry_axis
-        .filter(|axis| axis.uses_derived_geometry())
-        .map(|_| plotms_row_axes::mean_antenna_position(ms))
-        .transpose()?;
-    let antenna_axes = antenna_horizontal
-        .then(|| plotms_row_axes::AntennaAxes::read(ms, spec.y_axis()))
-        .transpose()?;
-    let geometry_dedup_required = !use_ordinate_masks
-        && buffer_geometry_axis.is_none()
-        && (spec.x_axis.uses_derived_geometry()
-            || spec
-                .y_axes
-                .iter()
-                .copied()
-                .any(MsAxis::uses_derived_geometry));
+    let raw_axes::Geometry {
+        derived_engine,
+        buffer_geometry_axis,
+        mean_antenna_position,
+        antenna_axes,
+        geometry_dedup_required,
+    } = axes.geometry(
+        ms,
+        spec,
+        field.row_count(),
+        needs_spectral_coordinates && requested_freqframe.is_some(),
+        use_ordinate_masks,
+    )?;
     let mut geometry_samples_seen = std::collections::BTreeSet::new();
     let chan_freq = if needs_spectral_coordinates {
         Some(ChanFreqColumn::new(spectral_window.table()))
@@ -543,19 +454,8 @@ pub(super) fn build_generic_visibility_scatter(
             continue;
         }
         let ddid = ddid as usize;
-        let spw_id = data_description
-            .spectral_window_id(ddid)
-            .map_err(|error| error.to_string())?;
-        let pol_id = data_description
-            .polarization_id(ddid)
-            .map_err(|error| error.to_string())?;
-        let corr_types = if pol_id >= 0 && (pol_id as usize) < polarization.row_count() {
-            polarization
-                .corr_type(pol_id as usize)
-                .map_err(|error| error.to_string())?
-        } else {
-            Vec::new()
-        };
+        let spw_id = descriptions.window(&data_description, ddid)?;
+        let corr_types = descriptions.correlations(&data_description, &polarization, ddid)?;
 
         let row_grid_started = timing_enabled.then(Instant::now);
         visibility_columns.read_row(row_slot, project_plotms_columns, &mut visibility_grids)?;
@@ -676,7 +576,7 @@ pub(super) fn build_generic_visibility_scatter(
         }
 
         let selected_correlations =
-            select_correlation_slots(corr_count, &corr_types, requested_corr_codes.as_deref());
+            select_correlation_slots(corr_count, corr_types, requested_corr_codes.as_deref());
         if selected_correlations.is_empty() {
             continue;
         }
@@ -1162,21 +1062,7 @@ pub(super) fn build_generic_visibility_scatter(
         ));
     }
 
-    let order_series = needs_row_axes
-        || array_horizontal
-        || antenna_horizontal
-        || ephemeris_ordinate
-        || coordinate_mask.is_some()
-        || pointing.is_some()
-        || raw_symbols.is_some()
-        || phase_shift.is_some()
-        || paged_iteration
-        || row_iteration.is_some()
-        || channel_derived
-        || channel_only_visibility
-        || order_visibility_series
-        || ordered_feed_selection
-        || spec.y_axes.len() > 2;
+    let order_series = ordered_axes || ordered_feed_selection || spec.y_axes.len() > 2;
     let mut panels = panels.pack(
         spec.data_column,
         paged_iteration,

@@ -155,16 +155,14 @@ pub(super) fn averaging_baseline_tokens(
     antenna1: i32,
     antenna2: i32,
     spec: &MsPlotSpec,
-) -> Vec<AveragingBaselineToken> {
+) -> [Option<AveragingBaselineToken>; 2] {
+    use AveragingBaselineToken::*;
     if spec.averaging.avgantenna {
-        vec![
-            AveragingBaselineToken::Antenna(antenna1),
-            AveragingBaselineToken::Antenna(antenna2),
-        ]
+        [Some(Antenna(antenna1)), Some(Antenna(antenna2))]
     } else if spec.averaging.avgbaseline {
-        vec![AveragingBaselineToken::Averaged]
+        [Some(Averaged), None]
     } else {
-        vec![AveragingBaselineToken::Baseline(antenna1, antenna2)]
+        [Some(Baseline(antenna1, antenna2)), None]
     }
 }
 
