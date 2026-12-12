@@ -23,11 +23,6 @@
     }
   },
   "tasks": {
-    "apparentsens": {
-      "category": "planned_1_1",
-      "reason": "Imaging thermal sensitivity estimator queued for Wave 3 of the 1.1 release.",
-      "issues": [2699]
-    },
     "clearstat": {
       "category": "shell_lock_utilities",
       "reason": "Clears lingering casacore C++ table locks in an interactive CASA session; unnecessary in casa-rs's stateless task execution."
@@ -112,11 +107,6 @@
     "virtualconcat": {
       "category": "mms_mpi",
       "reason": "Creates Multi-MS virtual links across sub-MS directories; use `concat` on standard MeasurementSets."
-    },
-    "widebandpbcor": {
-      "category": "planned_1_1",
-      "reason": "Wideband primary-beam correction on multi-term MFS Taylor-coefficient outputs, queued for Wave 3 of the 1.1 release.",
-      "issues": [2699, 644]
     }
   },
   "tools": {

@@ -246,8 +246,8 @@ mod tests {
                 cell_bindings += 1;
             }
         }
-        assert_eq!(imsize_bindings, 2);
-        assert_eq!(cell_bindings, 2);
+        assert_eq!(imsize_bindings, 3);
+        assert_eq!(cell_bindings, 3);
     }
 
     #[test]
@@ -898,6 +898,7 @@ mod tests {
                                 | "plotms"
                                 | "immoments"
                                 | "predictcomp"
+                                | "widebandpbcor"
                         ),
                         "{} product sources",
                         surface.id()

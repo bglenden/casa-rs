@@ -11,11 +11,13 @@
 //! [`ImagerRunTaskResult`], and returns CASA's summary record
 //! ([`tclean_record`]).
 
+pub mod apparentsens;
 mod casa_return;
 mod deconvolve;
 mod history;
 pub mod single_dish;
 mod task_contract;
+pub mod widebandpbcor;
 
 use std::{path::PathBuf, time::Instant};
 

@@ -5,6 +5,56 @@
       "cInt"
     ]
   },
+  "apparentsens": {
+    "vis": [
+      "cStr",
+      "cStrVec"
+    ],
+    "field": [
+      "cStr",
+      "cStrVec"
+    ],
+    "spw": [
+      "cStr",
+      "cStrVec"
+    ],
+    "intent": [
+      "cStr",
+      "cStrVec"
+    ],
+    "timerange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "uvrange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "antenna": [
+      "cStr",
+      "cStrVec"
+    ],
+    "scan": [
+      "cStr",
+      "cStrVec"
+    ],
+    "observation": [
+      "cStr",
+      "cInt"
+    ],
+    "imsize": [
+      "cInt",
+      "cIntVec"
+    ],
+    "cell": [
+      "cIntVec",
+      "cStr",
+      "cFloat",
+      "cStrVec",
+      "cInt",
+      "cFloatVec"
+    ]
+  },
   "applycal": {
     "observation": [
       "cStr",

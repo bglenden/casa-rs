@@ -89,6 +89,8 @@ HOSTED_TASKS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("sdtimeaverage", ()),
     ("sdpolaverage", ()),
     ("sdfixscan", ()),
+    ("apparentsens", ()),
+    ("widebandpbcor", ()),
 )
 
 

@@ -2480,6 +2480,43 @@ def sdfixscan(
 ) -> Any:
     ...
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan')
+def widebandpbcor(
+    vis: StrPath = ...,
+    imagename: StrPath = ...,
+    nterms: int = ...,
+    threshold: str = ...,
+    action: Literal['calcalpha', 'pbcor'] = ...,
+    reffreq: str = ...,
+    pbmin: float = ...,
+    field: str = ...,
+    spwlist: int | list[int] | tuple[int, ...] = ...,
+    chanlist: int | list[int] | tuple[int, ...] = ...,
+    weightlist: float | list[float] | tuple[float, ...] = ...,
+) -> Any:
+    ...
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan']
+def apparentsens(
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    field: str | list[str] | tuple[str, ...] = ...,
+    spw: str | list[str] | tuple[str, ...] = ...,
+    intent: str | list[str] | tuple[str, ...] = ...,
+    selectdata: bool = ...,
+    timerange: str | list[str] | tuple[str, ...] = ...,
+    uvrange: str | list[str] | tuple[str, ...] = ...,
+    antenna: str | list[str] | tuple[str, ...] = ...,
+    scan: str | list[str] | tuple[str, ...] = ...,
+    observation: str | int = ...,
+    imsize: int | list[int] | tuple[int, ...] = ...,
+    cell: str | list[str] | tuple[str, ...] = ...,
+    stokes: str = ...,
+    specmode: Literal['cont', 'cube', 'cubedata', 'cubesource', 'mfs', 'mvc'] = ...,
+    weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = ...,
+    robust: float = ...,
+    npixels: int = ...,
+    uvtaper: str | list[str] | tuple[str, ...] = ...,
+) -> Any:
+    ...
+
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens')
+
+__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens']

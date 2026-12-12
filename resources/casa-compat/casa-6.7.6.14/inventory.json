@@ -2,6 +2,7 @@
   "casa_version": "6.7.6.14",
   "tasks": [
     "accor",
+    "apparentsens",
     "appendantab",
     "applycal",
     "asdmsummary",
@@ -105,6 +106,7 @@
     "uvsub",
     "vishead",
     "visstat",
+    "widebandpbcor",
     "wvrgcal"
   ],
   "tools": [
@@ -133,7 +135,6 @@
     "wvr"
   ],
   "unimplemented_tasks": [
-    "apparentsens",
     "clearstat",
     "cvel",
     "exportasdm",
@@ -154,8 +155,7 @@
     "splattotable",
     "testconcat",
     "uvcontsub_old",
-    "virtualconcat",
-    "widebandpbcor"
+    "virtualconcat"
   ],
   "unimplemented_tools": [
     "atcafiller",

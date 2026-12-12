@@ -6329,6 +6329,110 @@ def sdfixscan(
     """
     return _call_casa(sdfixscan, locals())
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan')
+def widebandpbcor(
+    vis: StrPath = '',
+    imagename: StrPath = '',
+    nterms: int = 2,
+    threshold: str = '',
+    action: Literal['calcalpha', 'pbcor'] = 'pbcor',
+    reffreq: str = '',
+    pbmin: float = 0.2,
+    field: str = '',
+    spwlist: int | list[int] | tuple[int, ...] = [0],
+    chanlist: int | list[int] | tuple[int, ...] = [0],
+    weightlist: float | list[float] | tuple[float, ...] = [0.0],
+) -> Any:
+    """Perform wideband primary-beam correction and compute spectral index and curvature on MT-MFS images.
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan']
+    CASA's ``widebandpbcor``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        imagename: Output CASA image prefix
+            Example value: result.image
+        nterms: Number of Taylor terms.
+            Example value: 1
+        threshold: Intensity threshold with units (e.g. '1mJy') above which spectral index and curvature are calculated.
+            Example value: 1mJy
+        action: Wideband PB action.
+            Example value: pbcor
+        reffreq: Reference frequency.
+        pbmin: Minimum PB.
+            Example value: 0.2
+        field: CASA field selector text. Empty selects every field.
+            Example value: 0
+        spwlist: List of spectral window IDs at which to evaluate the primary beam.
+            Example value: [0, 0]
+        chanlist: List of channel indices paired with spwlist at which to evaluate the primary beam.
+            Example value: [2, 9, 16]
+        weightlist: List of relative weights paired with spwlist and chanlist for fitting the PB Taylor spectrum.
+            Example value: [1.0, 1.0]
+    """
+    return _call_casa(widebandpbcor, locals())
+
+def apparentsens(
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    field: str | list[str] | tuple[str, ...] = '',
+    spw: str | list[str] | tuple[str, ...] = '',
+    intent: str | list[str] | tuple[str, ...] = '',
+    selectdata: bool = True,
+    timerange: str | list[str] | tuple[str, ...] = '',
+    uvrange: str | list[str] | tuple[str, ...] = '',
+    antenna: str | list[str] | tuple[str, ...] = '',
+    scan: str | list[str] | tuple[str, ...] = '',
+    observation: str | int = '',
+    imsize: int | list[int] | tuple[int, ...] = [100],
+    cell: str | list[str] | tuple[str, ...] = [],
+    stokes: str = 'I',
+    specmode: Literal['cont', 'cube', 'cubedata', 'cubesource', 'mfs', 'mvc'] = 'mfs',
+    weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = 'natural',
+    robust: float = 0.5,
+    npixels: int = 0,
+    uvtaper: str | list[str] | tuple[str, ...] = [''],
+) -> Any:
+    """Calculate apparent point-source sensitivity and its ratio relative to natural weighting.
+
+    CASA's ``apparentsens``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: Input MeasurementSet path or paths.
+            Example value: input.ms
+        field: CASA field selector, one per MeasurementSet or one for all
+            Example value: 0
+        spw: Comma-separated SPECTRAL_WINDOW_ID integers, one per MeasurementSet or one for all
+            Example value: 0,2
+        intent: Intent selector, one per MeasurementSet or one for all
+        selectdata: Whether detailed data-selection controls are enabled.
+            Example value: true
+        timerange: CASA time selection, exact text, one per MeasurementSet or one for all
+            Example value: 09:00:00~09:30:00
+        uvrange: UV range selector, one per MeasurementSet or one for all
+        antenna: CASA antenna (baseline) selection, exact text, one per MeasurementSet or one for all
+            Example value: ea05
+        scan: Syntax-preserving numeric scan selection, one per MeasurementSet or one for all
+            Example value: 1
+        observation: Accepts selector text or an observation ID. Preserve the input type for HISTORY.
+            Example value: 0
+        imsize: Image dimensions in pixels
+            Example value: 512
+        cell: Image cell size
+            Example value: '1arcsec'
+        stokes: Stokes selector.
+            Example value: I
+        specmode: MFS continuum imaging; cube with CASA Doppler/frame handling; cubedata in the native data frame; or cubesource tracked in the source rest frame
+            Example value: mfs
+        weighting: Visibility weighting policy
+            Example value: natural
+        robust: Briggs robust parameter when weighting=briggs or briggsbwtaper
+            Example value: 0.5
+        npixels: Size, in pixels, of the uv cell of super-uniform and Briggs weighting; 0 for the default.
+            Example value: 0
+        uvtaper: Gaussian taper of the imaging weights: [bmaj], [bmaj, bmin] or [bmaj, bmin, bpa]; [''] is none.
+            Example value: ['10arcsec']
+    """
+    return _call_casa(apparentsens, locals())
+
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens')
+
+__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens']

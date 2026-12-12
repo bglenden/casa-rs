@@ -51,6 +51,7 @@ PINNED_VERSION = "6.7.6.14"
 # its own decision, so its contract is recorded beside the others.
 TASKS: tuple[tuple[str, str], ...] = (
     ("applycal", "casatasks"),
+    ("apparentsens", "casatasks"),
     ("asdmsummary", "casatasks"),
     ("bandpass", "casatasks"),
     ("calstat", "casatasks"),
@@ -150,6 +151,7 @@ TASKS: tuple[tuple[str, str], ...] = (
     ("uvsub", "casatasks"),
     ("vishead", "casatasks"),
     ("visstat", "casatasks"),
+    ("widebandpbcor", "casatasks"),
     ("ft", "casatasks"),
     ("uvmodelfit", "casatasks"),
     ("wvrgcal", "casatasks"),

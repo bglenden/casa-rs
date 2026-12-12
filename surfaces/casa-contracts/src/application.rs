@@ -265,6 +265,7 @@ mod tests {
         assert_eq!(
             suite,
             BTreeSet::from([
+                "apparentsens",
                 "asdmsummary",
                 "calibrate",
                 "concat",
@@ -329,6 +330,7 @@ mod tests {
                 "uvcontsub",
                 "vishead",
                 "visstat",
+                "widebandpbcor",
             ])
         );
     }

@@ -12708,3 +12708,25 @@ raising `TypeError` on 2D and 3D inputs.
 accumulates thresholded pixel restorations in `nx * ny` plane coordinates,
 supporting 2D, 3D, and 4D images consistently while matching CASA's 4D numerical
 results.
+
+## `widebandpbcor` assigns uniform frequencies to non-uniform `spwlist`/`chanlist` and fails on `nterms=1` or zero-sum weights
+
+- Status: CASA defects (`dead Tabular branch`, `ia.imageconcat` `<2` error, NaN/Inf error); `casa-rs` fixes all three (#644, #2699)
+- Affected code: `casatasks/private/task_widebandpbcor.py:184-187`, `casatasks/private/task_widebandpbcor.py:353-364`, `casatasks/private/task_widebandpbcor.py:388-486`
+
+In CASA 6.7.6.14's `widebandpbcor`:
+1. `_calcTaylorFromCube` checks `csys.axiscoordinatetypes()[3] == "Spectral"`
+   first; because `ia.imageconcat` still labels a combined cube's axis 3 as
+   `"Spectral"`, the `elif == "Tabular"` branch is dead code. For non-uniformly
+   spaced `(spwlist, chanlist)` pairs (for example `chanlist=[2, 10, 17]` on
+   `refim_point.ms`), CASA assigns linear `ref + k * inc` frequencies instead of
+   the true channel frequencies (treating a `1.50 GHz` beam as `1.475 GHz`,
+   shifting `pb.tt0 > 0.2` mask count from `3149` to `3061`). `casa-rs` uses the
+   actual LSRK channel frequencies of every `(spw, chan)` pair.
+2. When `nterms=1` with a single-element `spwlist`/`chanlist` (`[0]`, `[1]`),
+   CASA's `ia.imageconcat` fails because it requires at least two input images;
+   `casa-rs` handles single-channel `nterms=1` beam evaluation directly.
+3. When `weightlist` sums to zero (`[0.0, 0.0]`), CASA divides by zero in
+   `_linfit` (`hess / normval`) and raises `ValueError: array must not contain
+   infs or NaNs`; `casa-rs` validates `weightlist` upfront and refuses zero-sum
+   or negative weights cleanly at `weightlist`.

@@ -42,6 +42,14 @@ fn every_builtin_provider_validates_through_the_shared_envelope() {
         "tsdimaging",
         casa_tasks::imaging::single_dish::tsdimaging_task_schema_bundle(),
     );
+    assert_task_provider(
+        "apparentsens",
+        casa_tasks::imaging::apparentsens::apparentsens_task_schema_bundle(),
+    );
+    assert_task_provider(
+        "widebandpbcor",
+        casa_tasks::imaging::widebandpbcor::widebandpbcor_task_schema_bundle(),
+    );
     assert_task_provider("ms-wave2", casa_tasks::ms::ms_wave2_task_schema_bundle());
 }
 

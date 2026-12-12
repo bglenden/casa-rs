@@ -93891,6 +93891,1381 @@
           "reviewed_homonym": null
         }
       ]
+    },
+    {
+      "kind": "task",
+      "id": "widebandpbcor",
+      "contract_version": 1,
+      "display_name": "Wideband Primary-Beam Correction",
+      "category": "Imaging",
+      "summary": "Perform wideband primary-beam correction and compute spectral index and curvature on MT-MFS images.",
+      "provider_family": "imager",
+      "casa_task": "widebandpbcor",
+      "execution": {
+        "invocation_name": "widebandpbcor",
+        "fixed_args": [],
+        "managed_output": {
+          "raw_stderr_available": true,
+          "raw_stdout_available": true,
+          "stdout_format": "json",
+          "decoder": "simobserve-run-v1"
+        },
+        "products": {
+          "kind": "declared",
+          "products": [
+            {
+              "id": "widebandpbcor-products",
+              "role": "primary",
+              "resource_kind": "casa_image",
+              "source": {
+                "kind": "decoded_artifacts"
+              },
+              "cardinality": "many",
+              "optional": false,
+              "probe_supported": true
+            }
+          ]
+        }
+      },
+      "bindings": [
+        {
+          "name": "vis",
+          "concept": {
+            "id": "data.input.vis",
+            "semantic_revision": 3
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "input_dataset",
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--vis"
+              ],
+              "metavar": "PATH"
+            },
+            "provider": {
+              "field": "vis",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "vis"
+            },
+            "presentation": {
+              "label": "MeasurementSet",
+              "group": "Input"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 0,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "imagename",
+          "concept": {
+            "id": "image.output.imagename",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "output_product",
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--imagename"
+              ],
+              "metavar": "PREFIX"
+            },
+            "provider": {
+              "field": "imagename",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "imagename"
+            },
+            "presentation": {
+              "label": "Image Prefix",
+              "group": "Input"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 1,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "nterms",
+          "concept": {
+            "id": "parameter.nterms",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--nterms"
+              ],
+              "metavar": "N"
+            },
+            "provider": {
+              "field": "nterms",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "nterms"
+            },
+            "presentation": {
+              "label": "Taylor Terms",
+              "group": "Algorithm"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 2,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "integer",
+              "value": 2
+            }
+          }
+        },
+        {
+          "name": "threshold",
+          "concept": {
+            "id": "widebandpbcor.threshold",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--threshold"
+              ],
+              "metavar": "QUANTITY"
+            },
+            "provider": {
+              "field": "threshold",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "threshold"
+            },
+            "presentation": {
+              "label": "Intensity Threshold",
+              "group": "Algorithm"
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "#2699",
+            "reason": "CASA widebandpbcor requires threshold as a string with flux-density units (cStr, defaulting to '') and rejects numeric scalars, unlike tclean/deconvolve's quantity(Jy)."
+          },
+          "order": 3,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "action",
+          "concept": {
+            "id": "widebandpbcor.action",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--action"
+              ],
+              "metavar": "MODE"
+            },
+            "provider": {
+              "field": "action",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "action"
+            },
+            "presentation": {
+              "label": "Action",
+              "group": "Algorithm"
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "#2699",
+            "reason": "widebandpbcor action selects 'pbcor' or 'calcalpha', distinct from flagdata and flagcmd actions."
+          },
+          "order": 4,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "pbcor"
+            }
+          }
+        },
+        {
+          "name": "reffreq",
+          "concept": {
+            "id": "parameter.reffreq",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--reffreq"
+              ],
+              "metavar": "FREQ"
+            },
+            "provider": {
+              "field": "reffreq"
+            },
+            "python": {
+              "name": "reffreq"
+            },
+            "presentation": {
+              "label": "Reference Frequency",
+              "group": "Algorithm",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 5,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "pbmin",
+          "concept": {
+            "id": "parameter.pbmin",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--pbmin"
+              ],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "pbmin",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "pbmin"
+            },
+            "presentation": {
+              "label": "PB Threshold",
+              "group": "Algorithm"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 6,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 0.2
+            }
+          }
+        },
+        {
+          "name": "field",
+          "concept": {
+            "id": "ms.selection.field",
+            "semantic_revision": 4
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--field"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "field",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "field"
+            },
+            "presentation": {
+              "label": "Field",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 7,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "spwlist",
+          "concept": {
+            "id": "widebandpbcor.spwlist",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--spwlist"
+              ],
+              "metavar": "INT"
+            },
+            "provider": {
+              "field": "spwlist",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "spwlist"
+            },
+            "presentation": {
+              "label": "SPW List",
+              "group": "Algorithm"
+            }
+          },
+          "reviewed_homonym": {
+            "review_id": "#2699",
+            "reason": "widebandpbcor spwlist is a cIntVec of spectral window IDs paired with chanlist and weightlist, distinct from conjugatevis's cVariant spwlist mapping."
+          },
+          "order": 8,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "array",
+              "value": [
+                {
+                  "kind": "integer",
+                  "value": 0
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "chanlist",
+          "concept": {
+            "id": "imaging.chanlist",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--chanlist"
+              ],
+              "metavar": "INT"
+            },
+            "provider": {
+              "field": "chanlist",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "chanlist"
+            },
+            "presentation": {
+              "label": "Channel List",
+              "group": "Algorithm"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 9,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "array",
+              "value": [
+                {
+                  "kind": "integer",
+                  "value": 0
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "weightlist",
+          "concept": {
+            "id": "imaging.weightlist",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--weightlist"
+              ],
+              "metavar": "FLOAT"
+            },
+            "provider": {
+              "field": "weightlist",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "weightlist"
+            },
+            "presentation": {
+              "label": "Weight List",
+              "group": "Algorithm"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 10,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "array",
+              "value": [
+                {
+                  "kind": "float",
+                  "value": 0.0
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "task",
+      "id": "apparentsens",
+      "contract_version": 1,
+      "display_name": "Apparent Sensitivity",
+      "category": "Imaging",
+      "summary": "Calculate apparent point-source sensitivity and its ratio relative to natural weighting.",
+      "provider_family": "imager",
+      "casa_task": "apparentsens",
+      "execution": {
+        "invocation_name": "apparentsens",
+        "fixed_args": [],
+        "managed_output": null,
+        "products": {
+          "kind": "no_products"
+        }
+      },
+      "bindings": [
+        {
+          "name": "vis",
+          "concept": {
+            "id": "data.input.vis",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": "input_dataset",
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--vis"
+              ],
+              "metavar": "PATH"
+            },
+            "provider": {
+              "field": "vis",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "vis"
+            },
+            "presentation": {
+              "label": "MeasurementSet",
+              "group": "Input"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 0,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "field",
+          "concept": {
+            "id": "ms.selection.field",
+            "semantic_revision": 3
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--field"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "field"
+            },
+            "python": {
+              "name": "field"
+            },
+            "presentation": {
+              "label": "Field",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 1,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "spw",
+          "concept": {
+            "id": "ms.selection.spw",
+            "semantic_revision": 2
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--spw"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "spw"
+            },
+            "python": {
+              "name": "spw"
+            },
+            "presentation": {
+              "label": "Spectral Window",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 2,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "intent",
+          "concept": {
+            "id": "ms.selection.intent",
+            "semantic_revision": 2
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--intent"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "intent"
+            },
+            "python": {
+              "name": "intent"
+            },
+            "presentation": {
+              "label": "Intent",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 3,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "selectdata",
+          "concept": {
+            "id": "parameter.selectdata",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--selectdata"
+              ],
+              "false_flags": [
+                "--no-selectdata"
+              ]
+            },
+            "provider": {
+              "field": "selectdata"
+            },
+            "python": {
+              "name": "selectdata"
+            },
+            "presentation": {
+              "label": "Enable Selection",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 4,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "bool",
+              "value": true
+            }
+          }
+        },
+        {
+          "name": "timerange",
+          "concept": {
+            "id": "ms.selection.timerange",
+            "semantic_revision": 3
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--timerange"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "timerange"
+            },
+            "python": {
+              "name": "timerange"
+            },
+            "presentation": {
+              "label": "Time Range",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 5,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "uvrange",
+          "concept": {
+            "id": "ms.selection.uvrange",
+            "semantic_revision": 2
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--uvrange"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "uvrange"
+            },
+            "python": {
+              "name": "uvrange"
+            },
+            "presentation": {
+              "label": "UV Range",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 6,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "antenna",
+          "concept": {
+            "id": "ms.selection.antenna",
+            "semantic_revision": 3
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--antenna"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "antenna"
+            },
+            "python": {
+              "name": "antenna"
+            },
+            "presentation": {
+              "label": "Antenna",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 7,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "scan",
+          "concept": {
+            "id": "ms.selection.scan",
+            "semantic_revision": 3
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--scan"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "scan"
+            },
+            "python": {
+              "name": "scan"
+            },
+            "presentation": {
+              "label": "Scan",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 8,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "observation",
+          "concept": {
+            "id": "ms.selection.observation",
+            "semantic_revision": 4
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--observation"
+              ],
+              "metavar": "SELECTOR"
+            },
+            "provider": {
+              "field": "observation"
+            },
+            "python": {
+              "name": "observation",
+              "type_hint": "str | int"
+            },
+            "presentation": {
+              "label": "Observation",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 9,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": ""
+            }
+          }
+        },
+        {
+          "name": "imsize",
+          "concept": {
+            "id": "image.geometry.imsize",
+            "semantic_revision": 3
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--imsize"
+              ],
+              "metavar": "PIXELS"
+            },
+            "provider": {
+              "field": "imsize",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "imsize"
+            },
+            "presentation": {
+              "label": "Image Size",
+              "group": "Stage Parameters"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 10,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "array",
+              "value": [
+                {
+                  "kind": "integer",
+                  "value": 100
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "cell",
+          "concept": {
+            "id": "image.geometry.cell",
+            "semantic_revision": 3
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--cell",
+                "--cell-arcsec"
+              ],
+              "metavar": "ANGLE"
+            },
+            "provider": {
+              "field": "cell",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "cell"
+            },
+            "presentation": {
+              "label": "Cell Size",
+              "group": "Stage Parameters"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 11,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "array",
+              "value": []
+            }
+          }
+        },
+        {
+          "name": "stokes",
+          "concept": {
+            "id": "image.selection.stokes",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--stokes",
+                "--corr"
+              ],
+              "metavar": "PLANE"
+            },
+            "provider": {
+              "field": "stokes",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "stokes"
+            },
+            "presentation": {
+              "label": "Stokes / Correlation",
+              "group": "Context",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 12,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "I"
+            }
+          }
+        },
+        {
+          "name": "specmode",
+          "concept": {
+            "id": "parameter.specmode",
+            "semantic_revision": 4
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--specmode"
+              ]
+            },
+            "provider": {
+              "field": "specmode",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "specmode"
+            },
+            "presentation": {
+              "label": "Spectral Mode",
+              "group": "Stages"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 13,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "mfs"
+            }
+          }
+        },
+        {
+          "name": "weighting",
+          "concept": {
+            "id": "parameter.weighting",
+            "semantic_revision": 2
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--weighting"
+              ]
+            },
+            "provider": {
+              "field": "weighting",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "weighting"
+            },
+            "presentation": {
+              "label": "Weighting",
+              "group": "Stages"
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 14,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "string",
+              "value": "natural"
+            }
+          }
+        },
+        {
+          "name": "robust",
+          "concept": {
+            "id": "parameter.robust",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--robust"
+              ],
+              "metavar": "VALUE"
+            },
+            "provider": {
+              "field": "robust",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "robust"
+            },
+            "presentation": {
+              "label": "Briggs Robust",
+              "group": "Stages",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 15,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "float",
+              "value": 0.5
+            }
+          }
+        },
+        {
+          "name": "npixels",
+          "concept": {
+            "id": "parameter.npixels",
+            "semantic_revision": 1
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--npixels"
+              ],
+              "metavar": "N"
+            },
+            "provider": {
+              "field": "npixels"
+            },
+            "python": {
+              "name": "npixels"
+            },
+            "presentation": {
+              "label": "Weighting Pixels",
+              "group": "Stages",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 16,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "integer",
+              "value": 0
+            }
+          }
+        },
+        {
+          "name": "uvtaper",
+          "concept": {
+            "id": "parameter.uvtaper",
+            "semantic_revision": 2
+          },
+          "required_when": {
+            "kind": "never"
+          },
+          "active_when": {
+            "kind": "always"
+          },
+          "refinements": [],
+          "context_role": null,
+          "surface_note": null,
+          "projections": {
+            "cli": {
+              "flags": [
+                "--uvtaper"
+              ],
+              "metavar": "BMAJ[,BMIN[,BPA]]"
+            },
+            "provider": {
+              "field": "uvtaper",
+              "adapter": "identity"
+            },
+            "python": {
+              "name": "uvtaper"
+            },
+            "presentation": {
+              "label": "UV Taper",
+              "group": "Stages",
+              "advanced": true
+            }
+          },
+          "reviewed_homonym": null,
+          "order": 17,
+          "default": {
+            "kind": "literal",
+            "value": {
+              "kind": "array",
+              "value": [
+                {
+                  "kind": "string",
+                  "value": ""
+                }
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }

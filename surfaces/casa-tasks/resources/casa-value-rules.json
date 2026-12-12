@@ -1,4 +1,39 @@
 {
+  "apparentsens": {
+    "stokes": {
+      "allowed": [
+        "I",
+        "IQUV",
+        "UV",
+        "RRLL",
+        "IQ",
+        "V",
+        "pseudoI",
+        "QU",
+        "YY",
+        "RR",
+        "Q",
+        "U",
+        "IV",
+        "XX",
+        "XXYY",
+        "LL"
+      ]
+    },
+    "weighting": {
+      "allowed": [
+        "briggs",
+        "natural",
+        "radial",
+        "superuniform",
+        "uniform"
+      ]
+    },
+    "robust": {
+      "min": -2.0,
+      "max": 2.0
+    }
+  },
   "applycal": {
     "applymode": {
       "allowed": [
@@ -1693,6 +1728,14 @@
         "ddid",
         "field",
         "integration"
+      ]
+    }
+  },
+  "widebandpbcor": {
+    "action": {
+      "allowed": [
+        "pbcor",
+        "calcalpha"
       ]
     }
   },

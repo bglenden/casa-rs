@@ -148,6 +148,14 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         "tsdimaging" => {
             crate::imaging::single_dish::run(task, task.native_options().unwrap().cancel.clone())
         }
+        #[cfg(feature = "imaging")]
+        "apparentsens" => {
+            crate::imaging::apparentsens::run(task, task.native_options().unwrap().cancel.clone())
+        }
+        #[cfg(feature = "imaging")]
+        "widebandpbcor" => {
+            crate::imaging::widebandpbcor::run(task, task.native_options().unwrap().cancel.clone())
+        }
         #[cfg(feature = "images")]
         "imhead" | "imstat" => crate::images::imexplore::run(task, task.default_stderr_logs()),
         #[cfg(feature = "images")]

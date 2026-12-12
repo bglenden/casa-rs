@@ -442,6 +442,10 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
         return _call_sdpolaverage(values, arguments)
     if name == "sdfixscan":
         return _call_sdfixscan(values, arguments)
+    if name == "widebandpbcor":
+        return _call_widebandpbcor(values, arguments)
+    if name == "apparentsens":
+        return _call_apparentsens(values, arguments)
     if name == "sdbaseline":
         _validate_required_path(values, "infile", arguments["infile"], search_data=True)
         choices = {
@@ -1555,6 +1559,43 @@ def _call_sdfixscan(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any
         return run("sdfixscan", **values).value
     except (TypeError, ValueError) as error:
         raise AssertionError(str(error)) from error
+
+
+def _call_widebandpbcor(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
+    _validate_required_path(values, "vis", arguments["vis"], search_data=True)
+    action = arguments["action"]
+    if action is None:
+        raise AssertionError("{'action': ['unallowed value None', 'null value not allowed']}")
+    if not isinstance(action, str):
+        raise AssertionError("{'action': ['must be of cStr type']}")
+    if action not in ("pbcor", "calcalpha"):
+        raise AssertionError(str({"action": [f"unallowed value {action}"]}))
+    try:
+        return run("widebandpbcor", **values).value
+    except TaskExecutionError as error:
+        message = error.completion.message or str(error)
+        raise RuntimeError(message) from error
+
+
+def _call_apparentsens(values: dict[str, Any], _arguments: Mapping[str, Any]) -> Any:
+    if "vis" in values:
+        raw_vis = values["vis"]
+        if isinstance(raw_vis, (str, PathLike)):
+            text = os.fspath(raw_vis)
+            if text and not _is_literal_path(text) and not os.path.exists(text):
+                values["vis"] = _resolve_relative_data_path(text)
+        elif isinstance(raw_vis, (list, tuple)) and all(
+            isinstance(item, (str, PathLike)) for item in raw_vis
+        ):
+            values["vis"] = [
+                _resolve_relative_data_path(os.fspath(item))
+                if os.fspath(item)
+                and not _is_literal_path(os.fspath(item))
+                and not os.path.exists(os.fspath(item))
+                else os.fspath(item)
+                for item in raw_vis
+            ]
+    return run("apparentsens", **values).value
 
 
 def _call_initweights(values: dict[str, Any]) -> Any:

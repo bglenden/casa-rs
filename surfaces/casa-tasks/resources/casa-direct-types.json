@@ -20,6 +20,15 @@
     "interp": "cStrVec",
     "spwmap": "cVariant"
   },
+  "apparentsens": {
+    "selectdata": "cBool",
+    "stokes": "cStr",
+    "specmode": "cVariant",
+    "weighting": "cStr",
+    "robust": "cFloat",
+    "npixels": "cInt",
+    "uvtaper": "cStrVec"
+  },
   "appendantab": {
     "outvis": "cStr",
     "overwrite": "cBool",
@@ -1680,6 +1689,18 @@
     "monolithic_processing": "cBool",
     "reportingaxes": "cStr",
     "doquantiles": "cBool"
+  },
+  "widebandpbcor": {
+    "imagename": "cStr",
+    "nterms": "cInt",
+    "threshold": "cStr",
+    "action": "cStr",
+    "reffreq": "cStr",
+    "pbmin": "cFloat",
+    "field": "cStr",
+    "spwlist": "cIntVec",
+    "chanlist": "cIntVec",
+    "weightlist": "cFloatVec"
   },
   "wvrgcal": {
     "caltable": "cPath",

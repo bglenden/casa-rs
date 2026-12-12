@@ -75,6 +75,16 @@ path = "src/bin/tsdimaging.rs"
 required-features = ["imaging"]
 
 [[bin]]
+name = "apparentsens"
+path = "src/bin/apparentsens.rs"
+required-features = ["imaging"]
+
+[[bin]]
+name = "widebandpbcor"
+path = "src/bin/widebandpbcor.rs"
+required-features = ["imaging"]
+
+[[bin]]
 name = "importvla"
 path = "src/bin/importvla.rs"
 required-features = ["vla"]

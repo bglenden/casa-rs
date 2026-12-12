@@ -1201,7 +1201,17 @@ mod tests {
             }
         }
         surfaces.sort();
-        assert_eq!(surfaces, ["simalma", "simanalyze", "tclean", "tsdimaging"]);
+        assert_eq!(
+            surfaces,
+            [
+                "apparentsens",
+                "msuvbin",
+                "simalma",
+                "simanalyze",
+                "tclean",
+                "tsdimaging"
+            ]
+        );
     }
 
     #[test]

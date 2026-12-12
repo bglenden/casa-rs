@@ -23,8 +23,10 @@
     }
   },
   "no_upstream_module": [
+    "apparentsens",
     "msuvbin",
     "simalma",
-    "uvsub"
+    "uvsub",
+    "widebandpbcor"
   ]
 }
