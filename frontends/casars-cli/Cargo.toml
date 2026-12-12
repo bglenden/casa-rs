@@ -60,6 +60,11 @@ tar = "0.4"
 tempfile = "3"
 
 [[bin]]
+name = "showtablelock"
+path = "src/bin/showtablelock.rs"
+required-features = ["logging"]
+
+[[bin]]
 name = "casars-imager"
 path = "src/bin/casars-imager.rs"
 required-features = ["imaging"]
