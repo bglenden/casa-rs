@@ -134,7 +134,7 @@ fn key(sample: &Integration) -> FeedKey {
     (sample.field, sample.antenna, sample.feed)
 }
 
-fn sin_offset((longitude, latitude): (f64, f64), (lon0, lat0): (f64, f64)) -> [f64; 2] {
+pub(super) fn sin_offset((longitude, latitude): (f64, f64), (lon0, lat0): (f64, f64)) -> [f64; 2] {
     let (sin_lat, cos_lat) = latitude.sin_cos();
     let (sin_lat0, cos_lat0) = lat0.sin_cos();
     let (sin_delta, cos_delta) = (longitude - lon0).sin_cos();

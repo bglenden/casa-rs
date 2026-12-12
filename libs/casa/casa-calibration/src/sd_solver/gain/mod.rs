@@ -2,6 +2,10 @@
 //! The double-circle single-dish gain solver.
 
 mod footprint;
+#[cfg(unix)]
+mod observation;
+#[cfg(unix)]
+pub use observation::{ObservationGainError, generate_msv4};
 mod normalization;
 mod spectral;
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,7 +100,7 @@ pub fn generate(
             GainGenerateError::Other("Error in Calibrater::solve.".into())
         })?;
     let count = samples
-        .map(|samples| write(ms, output, mode, samples, &channels))
+        .map(|samples| write(ms, output, mode, samples, &channels, None))
         .transpose()
         .map_err(|error| {
             tracing::error!(%error, "Single-dish gain solve failed");
@@ -327,6 +331,7 @@ fn write(
     mode: CalibrationOutputMode,
     samples: Vec<GainSample<'_>>,
     channels: &BTreeMap<usize, usize>,
+    input: Option<&Path>,
 ) -> Result<usize, String> {
     let count = samples.len();
     let destination = crate::output::CalibrationOutput::prepare_single_dish_solve(output, mode)
@@ -338,8 +343,8 @@ fn write(
             schema: new_calibration_table_schema(true),
             subtype: SUBTYPE,
             parameter_type: Some("Complex"),
-            measurement_set_name: ms
-                .path()
+            measurement_set_name: input
+                .or_else(|| ms.path())
                 .map_or_else(|| "none".into(), |path| path.display().to_string()),
             include_polarization_basis: true,
             time_extra_precision_column: None,

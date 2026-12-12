@@ -200,3 +200,51 @@ def test_msv4_fits_refuse_unsupported_weights_and_averaging(tmp_path, total_powe
     with pytest.raises(RuntimeError, match="unaveraged"):
         tasks.sdfit(str(store), outfile=str(report), timebin="8s")
     assert not report.exists()
+
+
+@pytest.mark.parametrize("smooth", [False, True])
+def test_msv4_doublecircle_gain(tmp_path, total_power_stores, smooth):
+    source, _ = total_power_stores
+    vis = tmp_path / "circle.ms"
+    tasks.split(vis=str(source), outputvis=str(vis), spw="0:48", datacolumn="data")
+    # Put the known power ramp in a single scan and flag one receptor.
+    table = tools.table()
+    assert table.open(str(vis), nomodify=False)
+    try:
+        n = table.nrows()
+        for name, value in (("FIELD_ID", 0), ("SCAN_NUMBER", 1), ("STATE_ID", 0)):
+            assert table.putcol(name, np.full(n, value, dtype=np.int32))
+        power = np.broadcast_to(np.linspace(1, 2, n), (2, 1, n)).astype(np.complex64)
+        assert table.putcol("DATA", power)
+        flags = table.getcol("FLAG")
+        flags[0, 0, 10] = True
+        assert table.putcol("FLAG", flags)
+        # MSv2 associates sorted pointing queries with scan row order.
+        times = np.sort(table.getcol("TIME"))
+        for key in ("TIME", "TIME_CENTROID"):
+            assert table.putcol(key, times)
+    finally:
+        table.close()
+    with opened(vis / "FIELD") as field:
+        center = field.getcell("REFERENCE_DIR", 0)
+    assert table.open(str(vis / "POINTING"), nomodify=False)
+    try:
+        beam = table.getcol("DIRECTION")
+        beam[:] = center[..., None]
+        beam[0, 0, np.isin(table.getcol("TIME"), times[:5])] += .002
+        assert table.putcol("DIRECTION", beam)
+    finally:
+        table.close()
+    store = tmp_path / "circle.ps.zarr"
+    tasks.msconvert(vis=str(vis), outputvis=str(store), outformat="msv4", withpointing=True)
+    results = []
+    for path in (vis, store):
+        cal = tmp_path / (path.name + ".cal")
+        tasks.sdgaincal(infile=str(path), outfile=str(cal), radius="15arcsec", smooth=smooth)
+        with opened(cal) as solution:
+            assert solution.nrows() == n - 6
+            results.append({key: solution.getcol(key) for key in (
+                "TIME", "CPARAM", "FLAG", "SNR", "PARAMERR", "SCAN_NUMBER",
+                "ANTENNA1", "FIELD_ID", "SPECTRAL_WINDOW_ID")})
+    for key, expected in results[0].items():
+        np.testing.assert_array_equal(results[1][key], expected, err_msg=key)
