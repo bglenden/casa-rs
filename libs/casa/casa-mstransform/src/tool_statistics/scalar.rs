@@ -5,15 +5,18 @@ use std::collections::BTreeMap;
 use casa_core::ArrayValue;
 use casa_tables::{RequiredScalarColumnValues, Table};
 
-use super::cube::{SampleAxes, read_cells, required};
+use super::cube::{SampleAxes, read_cells_layout, required};
+use super::packed::PhysicalPart;
 use super::reduction::Moments;
 use super::rows::Row;
 use super::spec::Column;
 use casa_ms::selection::ResolvedMsSelection;
 use casa_ms::{MeasurementSet, MsError, MsResult};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn reduce(
     table: &Table,
+    parts: Option<&[PhysicalPart]>,
     rows: &[Row],
     column: Column,
     mask: bool,
@@ -34,7 +37,7 @@ pub(super) fn reduce(
         }
         Column::UvDistance => {
             let physical: Vec<_> = rows.iter().map(|row| row.physical).collect();
-            uvw = read_cells(table, "UVW", &physical)?;
+            uvw = read_cells_layout(table, parts, "UVW", &physical)?;
         }
         _ => {}
     }
@@ -82,12 +85,13 @@ fn push_sample(moments: &mut Moments, value: f64, legacy: bool, dataset: usize, 
 
 pub(super) fn reduce_vector(
     ms: &MeasurementSet,
+    parts: Option<&[PhysicalPart]>,
     selection: Option<&ResolvedMsSelection>,
     rows: &[Row],
     column: &str,
 ) -> MsResult<Vec<Moments>> {
     let physical: Vec<_> = rows.iter().map(|row| row.physical).collect();
-    let cells = read_cells(ms.main_table(), column, &physical)?;
+    let cells = read_cells_layout(ms.main_table(), parts, column, &physical)?;
     let mut result = Vec::new();
     let mut grid = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {

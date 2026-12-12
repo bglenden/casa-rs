@@ -918,3 +918,463 @@ fn mean_complex_data(ms_path: &std::path::Path, col_name: &str) -> (f64, f64) {
     }
     (sum_re / count as f64, sum_im / count as f64)
 }
+
+#[test]
+fn phaseshift_ephemeris_field_ignores_updated_phase_dir() {
+    use crate::common::{TIME_BASE_SECONDS, create_msexplore_spectrum_fixture_ms};
+    use casa_core::ScalarValue;
+    use casa_ms::SubTable;
+    use casa_tables::ColumnSchema;
+    use ndarray::{ArrayD, Ix2};
+
+    let dir = tempdir().expect("tempdir");
+    // Build a 1-time MS so the ephemeris evaluation at TIME_BASE_SECONDS is exact.
+    let ephem_ms = dir.path().join("ephem_in.ms");
+    let base = create_msexplore_spectrum_fixture_ms(dir.path(), false, &[]);
+    fs::rename(&base, &ephem_ms).expect("rename base");
+
+    {
+        let mut ms = MeasurementSet::open(&ephem_ms).unwrap();
+        for row in 0..ms.row_count() {
+            ms.main_table_mut()
+                .row_accessor_mut()
+                .set_cell(
+                    row,
+                    "TIME",
+                    Value::Scalar(ScalarValue::Float64(TIME_BASE_SECONDS)),
+                )
+                .unwrap();
+            ms.main_table_mut()
+                .row_accessor_mut()
+                .set_cell(
+                    row,
+                    "TIME_CENTROID",
+                    Value::Scalar(ScalarValue::Float64(TIME_BASE_SECONDS)),
+                )
+                .unwrap();
+        }
+        let field = ms.subtable_mut(casa_ms::SubtableId::Field).unwrap();
+        field
+            .add_column(
+                ColumnSchema::scalar("EPHEMERIS_ID", casa_core::PrimitiveType::Int32),
+                Some(Value::Scalar(ScalarValue::Int32(0))),
+            )
+            .unwrap();
+        let zero_dir = Value::Array(ArrayValue::Float64(
+            ArrayD::from_shape_vec(vec![2, 1], vec![0.0_f64, 0.0_f64]).unwrap(),
+        ));
+        for col in ["PHASE_DIR", "DELAY_DIR", "REFERENCE_DIR"] {
+            field
+                .row_accessor_mut()
+                .set_cell(0, col, zero_dir.clone())
+                .unwrap();
+        }
+        field
+            .row_accessor_mut()
+            .set_cell(
+                0,
+                "TIME",
+                Value::Scalar(ScalarValue::Float64(TIME_BASE_SECONDS)),
+            )
+            .unwrap();
+        ms.save().unwrap();
+    }
+
+    let comet = [
+        [58_999.0, 10.0, -20.0, 1.0, 0.001],
+        [59_000.0, 10.1, -20.05, 1.001, 0.002],
+        [59_001.0, 10.2, -20.1, 1.002, 0.003],
+    ];
+    casa_test_support::ephemeris_table::write_field_ephemeris(&ephem_ms, 0, "COMET0", &comet);
+
+    // Build an equivalent fixed-field control MS pointing directly at the ephemeris position
+    // evaluated at TIME_BASE_SECONDS before phaseshift modifies FIELD.PHASE_DIR.
+    let body_dir_angles = {
+        let ms = MeasurementSet::open(&ephem_ms).unwrap();
+        let engine = casa_ms::derived::engine::MsCalEngine::for_calibration(&ms).unwrap();
+        let dir = engine
+            .ephemeris_phase_direction(0, TIME_BASE_SECONDS)
+            .unwrap()
+            .expect("ephemeris direction");
+        engine
+            .convert_direction(
+                TIME_BASE_SECONDS,
+                &dir,
+                casa_core::measures::direction::DirectionRef::J2000,
+            )
+            .unwrap()
+            .as_angles()
+    };
+    let control_ms = dir.path().join("control_in.ms");
+    casa_tables::publication::copy_locked_table_tree(
+        &ephem_ms.canonicalize().unwrap(),
+        &control_ms,
+    )
+    .unwrap();
+    {
+        let mut ms = MeasurementSet::open(&control_ms).unwrap();
+        let body_dir = Value::Array(ArrayValue::Float64(
+            ArrayD::from_shape_vec(vec![2, 1], vec![body_dir_angles.0, body_dir_angles.1]).unwrap(),
+        ));
+        let field = ms.subtable_mut(casa_ms::SubtableId::Field).unwrap();
+        field
+            .row_accessor_mut()
+            .set_cell(0, "EPHEMERIS_ID", Value::Scalar(ScalarValue::Int32(-1)))
+            .unwrap();
+        for col in ["PHASE_DIR", "DELAY_DIR", "REFERENCE_DIR"] {
+            field
+                .row_accessor_mut()
+                .set_cell(0, col, body_dir.clone())
+                .unwrap();
+        }
+        ms.save().unwrap();
+    }
+
+    // Shift both to a target far away from [0, 0] so adding the updated PHASE_DIR offset
+    // onto the ephemeris direction would cause a huge error.
+    let target = "J2000 06h00m00s +20d00m00s";
+    let ephem_out = dir.path().join("ephem_out.ms");
+    let control_out = dir.path().join("control_out.ms");
+    phase_shift(&PhaseShiftOptions {
+        input_ms: ephem_ms,
+        output_ms: ephem_out.clone(),
+        phase_center: PhaseCenterTarget::Single(target.to_owned()),
+        ..PhaseShiftOptions::default()
+    })
+    .expect("phaseshift ephem");
+    phase_shift(&PhaseShiftOptions {
+        input_ms: control_ms,
+        output_ms: control_out.clone(),
+        phase_center: PhaseCenterTarget::Single(target.to_owned()),
+        ..PhaseShiftOptions::default()
+    })
+    .expect("phaseshift control");
+
+    let e_ms = MeasurementSet::open(&ephem_out).unwrap();
+    let c_ms = MeasurementSet::open(&control_out).unwrap();
+
+    // Check output FIELD.PHASE_DIR updated to target.
+    let e_field = e_ms.field().unwrap();
+    let ArrayValue::Float64(e_pdir) = e_field
+        .table()
+        .column_accessor("PHASE_DIR")
+        .unwrap()
+        .array_cell(0)
+        .unwrap()
+    else {
+        panic!("PHASE_DIR");
+    };
+    let e_view = e_pdir.view().into_dimensionality::<Ix2>().unwrap();
+    assert!((e_view[[0, 0]] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    assert!((e_view[[1, 0]] - 20.0_f64.to_radians()).abs() < 1e-12);
+
+    // Check UVW and DATA match the fixed-field control MS.
+    let rows = [0usize, 1, 2, 3];
+    let e_uvw = e_ms
+        .main_table()
+        .column_accessor("UVW")
+        .unwrap()
+        .array_cells_owned(&rows)
+        .unwrap();
+    let c_uvw = c_ms
+        .main_table()
+        .column_accessor("UVW")
+        .unwrap()
+        .array_cells_owned(&rows)
+        .unwrap();
+    for (eu, cu) in e_uvw.into_iter().zip(c_uvw) {
+        let (Some(ArrayValue::Float64(ea)), Some(ArrayValue::Float64(ca))) = (eu, cu) else {
+            panic!("UVW");
+        };
+        for (ev, cv) in ea.iter().zip(ca.iter()) {
+            assert!(
+                (ev - cv).abs() < 1e-12,
+                "ephemeris UVW mismatch: {ev} vs {cv}"
+            );
+        }
+    }
+
+    let e_data = e_ms
+        .main_table()
+        .column_accessor("DATA")
+        .unwrap()
+        .array_cells_owned(&rows)
+        .unwrap();
+    let c_data = c_ms
+        .main_table()
+        .column_accessor("DATA")
+        .unwrap()
+        .array_cells_owned(&rows)
+        .unwrap();
+    for (ed, cd) in e_data.into_iter().zip(c_data) {
+        let (Some(ArrayValue::Complex32(ea)), Some(ArrayValue::Complex32(ca))) = (ed, cd) else {
+            panic!("DATA");
+        };
+        for (ev, cv) in ea.iter().zip(ca.iter()) {
+            assert!(
+                (*ev - *cv).norm() < 1e-6,
+                "ephemeris DATA mismatch: {ev} vs {cv}"
+            );
+        }
+    }
+}
+
+#[test]
+fn uvcontsub_fitorder0_exact_weighted_mean_cancellation_parity() {
+    use crate::common::{NUM_CHAN, NUM_CORR, create_msexplore_spectrum_fixture_ms};
+    use ndarray::{ArrayD, ShapeBuilder};
+
+    let dir = tempdir().expect("tempdir");
+    let input = create_msexplore_spectrum_fixture_ms(dir.path(), true, &[]);
+
+    // Construct a row with ~23x cancellation between continuum model and original visibility
+    // and heterogeneous SIGMA_SPECTRUM weights matching the papersky_standard.ms failure regime.
+    let (expected_re, expected_im) = {
+        let mut ms = MeasurementSet::open(&input).unwrap();
+        let mut sum_w = 0.0_f64;
+        let mut sum_re = 0.0_f64;
+        let mut sum_im = 0.0_f64;
+        // Build Fortran-order [corr, chan] arrays.
+        let mut data_arr =
+            ArrayD::from_elem(ndarray::IxDyn(&[NUM_CORR, NUM_CHAN]).f(), Complex32::ZERO);
+        let mut sigma_arr = ArrayD::from_elem(ndarray::IxDyn(&[NUM_CORR, NUM_CHAN]).f(), 1.0_f32);
+        for chan in 0..NUM_CHAN {
+            let v = if chan == 13 {
+                Complex32::new(0.012_666_924, -0.042_248_964)
+            } else {
+                let delta = (chan as f32 - 7.5) * 0.001_234_5;
+                Complex32::new(-0.127_1 + delta, 1.031_4 - 0.7 * delta)
+            };
+            let sigma = 0.5_f32 + (chan as f32) * 0.137;
+            let w = 1.0_f64 / (f64::from(sigma) * f64::from(sigma));
+            data_arr[[0, chan]] = v;
+            sigma_arr[[0, chan]] = sigma;
+            sum_w += w;
+            sum_re += w * f64::from(v.re);
+            sum_im += w * f64::from(v.im);
+        }
+        for corr in 1..NUM_CORR {
+            for chan in 0..NUM_CHAN {
+                data_arr[[corr, chan]] = Complex32::new(1.0, -0.5);
+                sigma_arr[[corr, chan]] = 1.0;
+            }
+        }
+        ms.main_table_mut()
+            .row_accessor_mut()
+            .set_cell(0, "DATA", Value::Array(ArrayValue::Complex32(data_arr)))
+            .unwrap();
+        ms.main_table_mut()
+            .row_accessor_mut()
+            .set_cell(
+                0,
+                "SIGMA_SPECTRUM",
+                Value::Array(ArrayValue::Float32(sigma_arr)),
+            )
+            .unwrap();
+        ms.save().unwrap();
+        (sum_re / sum_w, sum_im / sum_w)
+    };
+
+    let output = dir.path().join("uvcs_order0.ms");
+    uvcontsub(&UvContSubOptions {
+        input_ms: input.clone(),
+        output_ms: output.clone(),
+        fit_spec: FitSpec::Simple("0:0~15".to_owned()),
+        fit_order: 0,
+        write_model: true,
+        ..UvContSubOptions::default()
+    })
+    .expect("uvcontsub fitorder=0");
+
+    let orig = MeasurementSet::open(&input).unwrap();
+    let out = MeasurementSet::open(&output).unwrap();
+    let od = orig
+        .main_table()
+        .column_accessor("DATA")
+        .unwrap()
+        .array_cells_owned(&[0])
+        .unwrap();
+    let sd = out
+        .main_table()
+        .column_accessor("DATA")
+        .unwrap()
+        .array_cells_owned(&[0])
+        .unwrap();
+    let sm = out
+        .main_table()
+        .column_accessor("MODEL_DATA")
+        .unwrap()
+        .array_cells_owned(&[0])
+        .unwrap();
+    let (
+        Some(ArrayValue::Complex32(oa)),
+        Some(ArrayValue::Complex32(da)),
+        Some(ArrayValue::Complex32(ma)),
+    ) = (&od[0], &sd[0], &sm[0])
+    else {
+        panic!("Complex32");
+    };
+
+    for chan in 0..NUM_CHAN {
+        let model = ma[[0, chan]];
+        assert_eq!(model.re.to_bits(), (expected_re as f32).to_bits());
+        assert_eq!(model.im.to_bits(), (expected_im as f32).to_bits());
+        let o = oa[[0, chan]];
+        let d = da[[0, chan]];
+        let sum_re = d.re + model.re;
+        let sum_im = d.im + model.im;
+        assert!(
+            (o.re - sum_re).abs() <= 1e-8 + 1e-6 * o.re.abs(),
+            "chan {chan} re cancellation mismatch: {o} vs {d} + {model}"
+        );
+        assert!(
+            (o.im - sum_im).abs() <= 1e-8 + 1e-6 * o.im.abs(),
+            "chan {chan} im cancellation mismatch: {o} vs {d} + {model}"
+        );
+    }
+}
+
+#[test]
+fn visstat_concat_table_mms_packed_parity() {
+    use crate::common::create_msexplore_averaging_fixture_ms;
+    use casa_mstransform::{
+        MsPartitionAxis, MsTransformMultiMsOptions, MsTransformRequest, MsTransformTaskOptions,
+        TransformDataColumn, mstransform_task,
+    };
+
+    let dir = tempdir().expect("tempdir");
+    let plain_in = create_msexplore_averaging_fixture_ms(dir.path());
+    let mms_path = dir.path().join("averaging.mms");
+
+    // Partition into an MMS by scan using mstransform_task.
+    mstransform_task(
+        &MsTransformRequest {
+            input_ms: plain_in.clone(),
+            output_ms: mms_path.clone(),
+            spw: String::new(),
+            width: 1,
+            data_column: TransformDataColumn::Data,
+            selection: MsSelection::new(),
+            keep_flags: true,
+        },
+        &MsTransformTaskOptions {
+            multi_ms: Some(MsTransformMultiMsOptions {
+                create: true,
+                axis: MsPartitionAxis::Scan,
+                count: None,
+                monolithic: false,
+                scan_span: false,
+                multiple_spws: false,
+            }),
+            ..MsTransformTaskOptions::default()
+        },
+    )
+    .expect("create MMS");
+
+    // Verify MMS is actually a ConcatTable with multiple parts.
+    assert!(
+        Table::concatenated_source_paths(&mms_path)
+            .unwrap()
+            .is_some_and(|parts| parts.len() >= 2),
+        "expected multi-part ConcatTable MMS"
+    );
+
+    // Also run mstransform with keep_mms=Some(false) to get the exact same rows as a Plain MS.
+    let flat_plain = dir.path().join("flat_plain.ms");
+    mstransform_task(
+        &MsTransformRequest {
+            input_ms: mms_path.clone(),
+            output_ms: flat_plain.clone(),
+            spw: String::new(),
+            width: 1,
+            data_column: TransformDataColumn::Data,
+            selection: MsSelection::new(),
+            keep_flags: true,
+        },
+        &MsTransformTaskOptions {
+            keep_mms: Some(false),
+            ..MsTransformTaskOptions::default()
+        },
+    )
+    .expect("flatten MMS to Plain MS");
+
+    for (axis, reporting_axes, use_flags) in [
+        ("amplitude", "ddid", true),
+        ("phase", "field", false),
+        ("real", "integration", true),
+        ("imag", "ddid", true),
+        ("flag", "ddid", false),
+        ("uvrange", "ddid", true),
+    ] {
+        let opts = VisStatOptions {
+            axis: axis.to_owned(),
+            data_column: "data".to_owned(),
+            use_flags,
+            reporting_axes: reporting_axes.to_owned(),
+            do_quantiles: true,
+            ..VisStatOptions::default()
+        };
+        let mms_res = visstat(&mms_path, &opts, &NoOpModelInput).expect("visstat MMS");
+        let plain_res = visstat(&flat_plain, &opts, &NoOpModelInput).expect("visstat Plain");
+        assert_eq!(
+            mms_res, plain_res,
+            "visstat MMS vs Plain mismatch for axis={axis} reporting={reporting_axes} use_flags={use_flags}"
+        );
+    }
+}
+
+#[test]
+fn fixvis_in_place_matches_distinct_output() {
+    let dir = tempdir().expect("tempdir");
+    let orig = create_msexplore_fixture_ms(dir.path());
+    let distinct_out = dir.path().join("distinct.ms");
+
+    fix_vis(&FixVisOptions {
+        input_ms: orig.clone(),
+        output_ms: Some(distinct_out.clone()),
+        phasecenter: "J2000 00h01m00s +00d00m00s".to_owned(),
+        refcode: "J2000".to_owned(),
+        ..FixVisOptions::default()
+    })
+    .expect("fixvis distinct");
+
+    let expected_mean = mean_complex_data(&distinct_out, "DATA");
+    let expected_ms = MeasurementSet::open(&distinct_out).unwrap();
+    let expected_pdir = expected_ms
+        .field()
+        .unwrap()
+        .phase_dir(0)
+        .unwrap()
+        .to_owned();
+
+    // Test all in-place forms: None, empty PathBuf, identical path, and "./" relative alias.
+    for (idx, target_builder) in [
+        |_p: &std::path::Path| None,
+        |_p: &std::path::Path| Some(PathBuf::new()),
+        |p: &std::path::Path| Some(p.to_path_buf()),
+        |p: &std::path::Path| Some(p.parent().unwrap().join(".").join(p.file_name().unwrap())),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let copy = dir.path().join(format!("inplace_{idx}.ms"));
+        casa_tables::publication::copy_locked_table_tree(&orig.canonicalize().unwrap(), &copy)
+            .unwrap();
+        let output_ms = target_builder(&copy);
+        let returned = fix_vis(&FixVisOptions {
+            input_ms: copy.clone(),
+            output_ms,
+            phasecenter: "J2000 00h01m00s +00d00m00s".to_owned(),
+            refcode: "J2000".to_owned(),
+            ..FixVisOptions::default()
+        })
+        .expect("fixvis in-place");
+        assert!(returned.exists());
+        let got_mean = mean_complex_data(&copy, "DATA");
+        let got_ms = MeasurementSet::open(&copy).unwrap();
+        let got_pdir = got_ms.field().unwrap().phase_dir(0).unwrap().to_owned();
+        assert_eq!(got_mean.0.to_bits(), expected_mean.0.to_bits());
+        assert_eq!(got_mean.1.to_bits(), expected_mean.1.to_bits());
+        assert_eq!(got_pdir, expected_pdir);
+    }
+}

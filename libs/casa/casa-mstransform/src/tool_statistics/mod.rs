@@ -2,9 +2,10 @@
 //! Visibility statistics for the public MeasurementSet tool.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use casa_core::{RecordField, RecordValue, Value};
-use casa_tables::{Table, TablePartNames};
+use casa_tables::{Table, TableOptions, TablePartNames};
 
 use crate::{PreparedTransformInputView, TransformInputView};
 use casa_ms::selection::{ResolvedMsSelection, resolve_casa_selection_with_system_budget};
@@ -23,6 +24,7 @@ mod time_average;
 pub use task::{VisStatOptions, visstat, visstat_ms};
 
 use cube::{CubeInput, CubeReduction, SampleAxes};
+use packed::{PackedTarget, PhysicalPart};
 use record::{legacy_record, modern_record};
 use reduction::Moments;
 use rows::{Row, read_rows};
@@ -66,6 +68,15 @@ pub fn tool_statistics(
     options: &ToolStatisticsOptions,
     model_input: &dyn TransformInputView,
 ) -> MsResult<RecordValue> {
+    run_tool_statistics(ms, options, model_input, true)
+}
+
+fn run_tool_statistics(
+    ms: &MeasurementSet,
+    options: &ToolStatisticsOptions,
+    model_input: &dyn TransformInputView,
+    allow_packed: bool,
+) -> MsResult<RecordValue> {
     let selection = if options.selection.has_text_selection() {
         Some(resolve_casa_selection_with_system_budget(
             ms,
@@ -95,15 +106,14 @@ pub fn tool_statistics(
         }));
     }
     let model = prepare_model(ms, column, options, selection.as_ref(), model_input)?;
-    let packed = !options.legacy
+    let layout = resolve_table_layout(ms)?;
+    let packed = allow_packed
+        && !options.legacy
         && time_average.is_none()
         && model.is_none()
-        && matches!(column, Column::Complex(name, _) if name != "FLOAT_DATA")
-        && ms
-            .path()
-            .map(|path| Table::immediate_part_names(path, path))
-            .transpose()?
-            .is_some_and(|parts| matches!(parts, TablePartNames::Plain(_)));
+        && (matches!(column, Column::Complex(name, _) if name != "FLOAT_DATA")
+            || matches!(column, Column::Flag))
+        && layout.supports_packed();
     let mut reporting = Axis::parse_axes(&options.reporting_axes);
     if time_average.is_some() {
         TimeAverage::reporting_axes(&mut reporting, &options.time_span);
@@ -124,6 +134,7 @@ pub fn tool_statistics(
         },
         column,
         model,
+        layout,
         packed,
     };
     if options.legacy {
@@ -251,6 +262,112 @@ fn same_group(left: &Row, right: &Row, axes: &[Axis]) -> bool {
     axes.iter().all(|axis| left.compare(right, *axis).is_eq())
 }
 
+enum TableLayout {
+    Plain {
+        direct: bool,
+    },
+    Parts {
+        parts: Vec<PhysicalPart>,
+        direct: bool,
+    },
+    Other,
+}
+
+impl TableLayout {
+    fn supports_packed(&self) -> bool {
+        matches!(
+            self,
+            Self::Plain { direct: true } | Self::Parts { direct: true, .. }
+        )
+    }
+
+    fn parts(&self) -> Option<&[PhysicalPart]> {
+        match self {
+            Self::Parts { parts, .. } => Some(parts),
+            Self::Plain { .. } | Self::Other => None,
+        }
+    }
+
+    fn packed_target<'a>(&'a self, table: &'a Table) -> PackedTarget<'a> {
+        match self {
+            Self::Parts { parts, .. } => PackedTarget::Parts(parts),
+            Self::Plain { .. } | Self::Other => PackedTarget::Plain(table),
+        }
+    }
+}
+
+fn table_has_virtual_columns(table: &Table) -> bool {
+    table.schema().is_some_and(|schema| {
+        schema
+            .columns()
+            .iter()
+            .any(|col| table.is_virtual_column(col.name()))
+    })
+}
+
+fn collect_plain_parts(
+    path: &Path,
+    depth: usize,
+    out: &mut Vec<PhysicalPart>,
+    offset: &mut usize,
+) -> MsResult<bool> {
+    if depth > 16 {
+        return Ok(false);
+    }
+    match Table::immediate_part_names(path, path)? {
+        TablePartNames::Plain(plain_path) => {
+            let table = Table::open(TableOptions::new(&plain_path))?;
+            let count = table.row_count();
+            let end = offset
+                .checked_add(count)
+                .ok_or_else(|| MsError::InvalidInput("concatenated row count overflow".into()))?;
+            out.push(PhysicalPart {
+                start_row: *offset,
+                end_row: end,
+                table,
+            });
+            *offset = end;
+            Ok(true)
+        }
+        TablePartNames::Concatenation { parts, .. } => {
+            for part in parts {
+                if !collect_plain_parts(&part, depth + 1, out, offset)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        TablePartNames::Reference(_) => Ok(false),
+    }
+}
+
+fn resolve_table_layout(ms: &MeasurementSet) -> MsResult<TableLayout> {
+    let Some(path) = ms.path() else {
+        return Ok(TableLayout::Other);
+    };
+    match Table::immediate_part_names(path, path)? {
+        TablePartNames::Plain(_) => Ok(TableLayout::Plain {
+            direct: !table_has_virtual_columns(ms.main_table()),
+        }),
+        TablePartNames::Concatenation { .. } => {
+            let mut parts = Vec::new();
+            let mut offset = 0usize;
+            if collect_plain_parts(path, 0, &mut parts, &mut offset)?
+                && !parts.is_empty()
+                && offset == ms.main_table().row_count()
+            {
+                let direct = parts
+                    .iter()
+                    .all(|part| !table_has_virtual_columns(&part.table));
+                Ok(TableLayout::Parts { parts, direct })
+            } else {
+                Ok(TableLayout::Other)
+            }
+        }
+        TablePartNames::Reference(_) => Ok(TableLayout::Other),
+    }
+}
+
 struct Reduction<'a> {
     ms: &'a MeasurementSet,
     selection: Option<&'a ResolvedMsSelection>,
@@ -258,15 +375,18 @@ struct Reduction<'a> {
     cube: CubeReduction,
     column: Column,
     model: Option<Box<dyn PreparedTransformInputView + 'a>>,
+    layout: TableLayout,
     packed: bool,
 }
 
 impl Reduction<'_> {
     fn reduce(&mut self, rows: &[Row], moments: &mut Moments) -> MsResult<()> {
         let table = self.ms.main_table();
+        let parts = self.layout.parts();
         let mut dataset = 0;
         let input = CubeInput {
             table,
+            parts,
             model: self.model.as_deref(),
         };
         match self.column {
@@ -278,7 +398,7 @@ impl Reduction<'_> {
                     if self.packed
                         && let Some(buffers) = packed::reduce(
                             &self.cube,
-                            table,
+                            self.layout.packed_target(table),
                             window,
                             axes,
                             self.column,
@@ -305,6 +425,7 @@ impl Reduction<'_> {
                 {
                     scalar::reduce(
                         table,
+                        parts,
                         chunk,
                         column,
                         self.cube.use_flags,
@@ -326,6 +447,7 @@ impl Reduction<'_> {
     ) -> MsResult<f64> {
         let input = CubeInput {
             table: self.ms.main_table(),
+            parts: self.layout.parts(),
             model: self.model.as_deref(),
         };
         let mut start = None;
@@ -343,7 +465,8 @@ impl Reduction<'_> {
     fn legacy(mut self, rows: Vec<Row>, label: &str) -> MsResult<RecordValue> {
         let mut result = RecordValue::default();
         if let Column::RowVector(column) = self.column {
-            let moments = scalar::reduce_vector(self.ms, self.selection, &rows, column)?;
+            let moments =
+                scalar::reduce_vector(self.ms, self.layout.parts(), self.selection, &rows, column)?;
             for (index, moments) in moments.into_iter().enumerate() {
                 result.push(RecordField::new(
                     format!("{label}_{index}"),
@@ -373,4 +496,338 @@ fn cached_sample_axes<'a>(
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => entry.insert(SampleAxes::for_description(ms, selection, id)?),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        MsTransformRequest, MsTransformTaskOptions, TransformDataColumn, mstransform_task,
+    };
+    use casa_core::{ArrayValue, Complex32, RecordField, RecordValue, ScalarValue, Value};
+    use casa_ms::schema::main_table::OptionalMainColumn;
+    use casa_ms::schema::{self, SubtableId};
+    use casa_ms::{ColumnDef, ColumnKind, MeasurementSetBuilder};
+    use casa_tables::TableError;
+    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+    #[derive(Debug)]
+    struct NoModel;
+
+    #[derive(Debug)]
+    struct NoModelPrepared;
+
+    impl PreparedTransformInputView for NoModelPrepared {
+        fn read(
+            &self,
+            _input: &Table,
+            _rows: &[usize],
+            _columns: &[&str],
+        ) -> Result<crate::TransformInputColumns, TableError> {
+            Ok(BTreeMap::new())
+        }
+    }
+
+    impl TransformInputView for NoModel {
+        fn prepare<'a>(
+            &self,
+            _input: &'a MeasurementSet,
+            _rows: &[casa_ms::ResolvedMsSelectionRow],
+            _channels: &BTreeMap<i32, &[usize]>,
+        ) -> Result<Box<dyn PreparedTransformInputView + 'a>, TableError> {
+            Ok(Box::new(NoModelPrepared))
+        }
+
+        fn additional_bytes_per_sample(&self) -> usize {
+            0
+        }
+
+        fn provides(&self, _input: &MeasurementSet, _column: &str) -> bool {
+            false
+        }
+    }
+
+    fn populate_two_scan_subtables(ms: &mut MeasurementSet) {
+        {
+            let mut ant = ms.antenna_mut().unwrap();
+            ant.add_antenna(
+                "A0",
+                "S0",
+                "GROUND-BASED",
+                "ALT-AZ",
+                [0.0, 0.0, 0.0],
+                [0.0; 3],
+                12.0,
+            )
+            .unwrap();
+            ant.add_antenna(
+                "A1",
+                "S1",
+                "GROUND-BASED",
+                "ALT-AZ",
+                [10.0, 20.0, 30.0],
+                [0.0; 3],
+                12.0,
+            )
+            .unwrap();
+        }
+        {
+            let dir =
+                ArrayValue::Float64(ArrayD::from_shape_vec(vec![2, 1], vec![1.0, 0.5]).unwrap());
+            let mut row = Vec::new();
+            for c in schema::field::REQUIRED_COLUMNS {
+                let val = match c.name {
+                    "NAME" => Value::Scalar(ScalarValue::String("F0".into())),
+                    "CODE" => Value::Scalar(ScalarValue::String("T".into())),
+                    "PHASE_DIR" | "DELAY_DIR" | "REFERENCE_DIR" => Value::Array(dir.clone()),
+                    _ => match c.data_type {
+                        casa_core::PrimitiveType::Int32 => Value::Scalar(ScalarValue::Int32(0)),
+                        casa_core::PrimitiveType::Float64 => {
+                            Value::Scalar(ScalarValue::Float64(0.0))
+                        }
+                        casa_core::PrimitiveType::Bool => Value::Scalar(ScalarValue::Bool(false)),
+                        casa_core::PrimitiveType::String => {
+                            Value::Scalar(ScalarValue::String(String::new()))
+                        }
+                        _ => Value::Scalar(ScalarValue::Float64(0.0)),
+                    },
+                };
+                row.push(RecordField::new(c.name, val));
+            }
+            ms.subtable_mut(SubtableId::Field)
+                .unwrap()
+                .add_row(RecordValue::new(row))
+                .unwrap();
+        }
+        {
+            let ct = ArrayValue::Int32(ArrayD::from_shape_vec(vec![2], vec![5, 8]).unwrap());
+            let cp =
+                ArrayValue::Int32(ArrayD::from_shape_vec(vec![2, 2], vec![0, 0, 1, 1]).unwrap());
+            let row = RecordValue::new(vec![
+                RecordField::new("NUM_CORR", Value::Scalar(ScalarValue::Int32(2))),
+                RecordField::new("CORR_TYPE", Value::Array(ct)),
+                RecordField::new("CORR_PRODUCT", Value::Array(cp)),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]);
+            ms.subtable_mut(SubtableId::Polarization)
+                .unwrap()
+                .add_row(row)
+                .unwrap();
+        }
+        {
+            let freqs = vec![1.0e9_f64, 1.01e9, 1.02e9, 1.03e9];
+            let widths = vec![1.0e7_f64; 4];
+            let fa = |v: &[f64]| {
+                ArrayValue::Float64(ArrayD::from_shape_vec(vec![v.len()], v.to_vec()).unwrap())
+            };
+            let row = RecordValue::new(vec![
+                RecordField::new("NUM_CHAN", Value::Scalar(ScalarValue::Int32(4))),
+                RecordField::new("NAME", Value::Scalar(ScalarValue::String("SPW0".into()))),
+                RecordField::new("REF_FREQUENCY", Value::Scalar(ScalarValue::Float64(1.0e9))),
+                RecordField::new(
+                    "TOTAL_BANDWIDTH",
+                    Value::Scalar(ScalarValue::Float64(4.0e7)),
+                ),
+                RecordField::new("CHAN_FREQ", Value::Array(fa(&freqs))),
+                RecordField::new("CHAN_WIDTH", Value::Array(fa(&widths))),
+                RecordField::new("EFFECTIVE_BW", Value::Array(fa(&widths))),
+                RecordField::new("RESOLUTION", Value::Array(fa(&widths))),
+                RecordField::new("MEAS_FREQ_REF", Value::Scalar(ScalarValue::Int32(5))),
+                RecordField::new("NET_SIDEBAND", Value::Scalar(ScalarValue::Int32(1))),
+                RecordField::new("FREQ_GROUP", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new(
+                    "FREQ_GROUP_NAME",
+                    Value::Scalar(ScalarValue::String(String::new())),
+                ),
+                RecordField::new("IF_CONV_CHAIN", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]);
+            ms.subtable_mut(SubtableId::SpectralWindow)
+                .unwrap()
+                .add_row(row)
+                .unwrap();
+        }
+        {
+            let row = RecordValue::new(vec![
+                RecordField::new("SPECTRAL_WINDOW_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("POLARIZATION_ID", Value::Scalar(ScalarValue::Int32(0))),
+                RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ]);
+            ms.subtable_mut(SubtableId::DataDescription)
+                .unwrap()
+                .add_row(row)
+                .unwrap();
+        }
+    }
+
+    fn build_two_scan_ms(root: &Path) -> std::path::PathBuf {
+        let path = root.join("two_scan.ms");
+        let mut ms = MeasurementSet::create(
+            &path,
+            MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data),
+        )
+        .unwrap();
+        populate_two_scan_subtables(&mut ms);
+        let schema = ms.main_table().schema().unwrap().clone();
+        let all_cols: Vec<&ColumnDef> = schema::main_table::REQUIRED_COLUMNS
+            .iter()
+            .chain(schema::main_table::OPTIONAL_COLUMNS.iter())
+            .collect();
+        for (row_idx, (scan, time_offset)) in [(1_i32, 0.0_f64), (1, 10.0), (2, 20.0), (2, 10.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let data = ArrayValue::Complex32(
+                ArrayD::from_shape_vec(
+                    IxDyn(&[2, 4]).f(),
+                    (0..8)
+                        .map(|i| Complex32::new((row_idx * 10 + i) as f32 + 1.0, -(i as f32) * 0.5))
+                        .collect(),
+                )
+                .unwrap(),
+            );
+            let mut flags = vec![false; 8];
+            if row_idx == 1 {
+                flags[3] = true;
+            }
+            let flag_arr =
+                ArrayValue::Bool(ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), flags).unwrap());
+            let fields: Vec<RecordField> = schema
+                .columns()
+                .iter()
+                .map(|col| {
+                    let val = match col.name() {
+                        "ANTENNA1" => Value::Scalar(ScalarValue::Int32(0)),
+                        "ANTENNA2" => Value::Scalar(ScalarValue::Int32(1)),
+                        "TIME" | "TIME_CENTROID" => {
+                            Value::Scalar(ScalarValue::Float64(59_000.0 * 86_400.0 + time_offset))
+                        }
+                        "EXPOSURE" | "INTERVAL" => Value::Scalar(ScalarValue::Float64(10.0)),
+                        "SCAN_NUMBER" => Value::Scalar(ScalarValue::Int32(scan)),
+                        "UVW" => Value::Array(ArrayValue::Float64(
+                            ArrayD::from_shape_vec(vec![3], vec![10.0 + row_idx as f64, 20.0, 5.0])
+                                .unwrap(),
+                        )),
+                        "DATA" => Value::Array(data.clone()),
+                        "FLAG" => Value::Array(flag_arr.clone()),
+                        "WEIGHT" | "SIGMA" => Value::Array(ArrayValue::Float32(
+                            ArrayD::from_shape_vec(vec![2], vec![1.0, 1.0]).unwrap(),
+                        )),
+                        _ => {
+                            let def = all_cols.iter().find(|c| c.name == col.name()).unwrap();
+                            match def.column_kind {
+                                ColumnKind::Scalar => match def.data_type {
+                                    casa_core::PrimitiveType::Int32 => {
+                                        Value::Scalar(ScalarValue::Int32(0))
+                                    }
+                                    casa_core::PrimitiveType::Float64 => {
+                                        Value::Scalar(ScalarValue::Float64(0.0))
+                                    }
+                                    casa_core::PrimitiveType::Bool => {
+                                        Value::Scalar(ScalarValue::Bool(false))
+                                    }
+                                    casa_core::PrimitiveType::String => {
+                                        Value::Scalar(ScalarValue::String(String::new()))
+                                    }
+                                    _ => Value::Scalar(ScalarValue::Float64(0.0)),
+                                },
+                                ColumnKind::FixedArray { shape } => {
+                                    Value::Array(ArrayValue::Float64(
+                                        ArrayD::from_shape_vec(
+                                            shape.to_vec(),
+                                            vec![0.0; shape.iter().product()],
+                                        )
+                                        .unwrap(),
+                                    ))
+                                }
+                                ColumnKind::VariableArray { ndim } => match def.data_type {
+                                    casa_core::PrimitiveType::Bool => {
+                                        Value::Array(ArrayValue::Bool(
+                                            ArrayD::from_shape_vec(vec![1; ndim], vec![false])
+                                                .unwrap(),
+                                        ))
+                                    }
+                                    _ => Value::Array(ArrayValue::Float32(
+                                        ArrayD::from_shape_vec(vec![1; ndim], vec![0.0]).unwrap(),
+                                    )),
+                                },
+                            }
+                        }
+                    };
+                    RecordField::new(col.name(), val)
+                })
+                .collect();
+            ms.main_table_mut()
+                .add_row(RecordValue::new(fields))
+                .unwrap();
+        }
+        ms.save().unwrap();
+        path
+    }
+
+    #[test]
+    fn concat_table_packed_matches_non_packed_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = build_two_scan_ms(dir.path());
+        let mms = dir.path().join("split.mms");
+        mstransform_task(
+            &MsTransformRequest {
+                input_ms: src,
+                output_ms: mms.clone(),
+                spw: String::new(),
+                width: 1,
+                data_column: TransformDataColumn::Data,
+                selection: MsSelection::new(),
+                keep_flags: true,
+            },
+            &MsTransformTaskOptions {
+                multi_ms: Some(crate::transform::MsTransformMultiMsOptions {
+                    create: true,
+                    axis: crate::transform::MsPartitionAxis::Scan,
+                    count: None,
+                    monolithic: false,
+                    scan_span: false,
+                    multiple_spws: false,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let ms = MeasurementSet::open(&mms).unwrap();
+        assert!(matches!(
+            resolve_table_layout(&ms).unwrap(),
+            TableLayout::Parts { direct: true, .. }
+        ));
+
+        for (column, complex_value, reporting_axes, use_flags) in [
+            ("DATA", "amplitude", "ddid", true),
+            ("DATA", "phase", "field", false),
+            ("DATA", "real", "integration", true),
+            ("DATA", "imag", "ddid", true),
+            ("FLAG", "", "ddid", false),
+            ("FLAG", "", "ddid", true),
+        ] {
+            let opts = ToolStatisticsOptions {
+                column: column.into(),
+                complex_value: complex_value.into(),
+                use_flags,
+                use_weights: false,
+                selection: MsSelection::new(),
+                reporting_axes: reporting_axes.into(),
+                time_average: false,
+                time_bin: "0s".into(),
+                time_span: String::new(),
+                max_uvw_distance: 0.0,
+                quantiles: true,
+                legacy: false,
+            };
+            let packed = run_tool_statistics(&ms, &opts, &NoModel, true).unwrap();
+            let non_packed = run_tool_statistics(&ms, &opts, &NoModel, false).unwrap();
+            assert_eq!(
+                packed, non_packed,
+                "packed vs non-packed mismatch on {column}:{complex_value} ({reporting_axes}, use_flags={use_flags})"
+            );
+        }
+    }
 }

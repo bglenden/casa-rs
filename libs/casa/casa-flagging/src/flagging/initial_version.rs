@@ -138,8 +138,8 @@ fn start_snapshot(
         resources,
     )
     .map_err(|source| source.to_string())?;
-    // Keep the owned row views within one row band of the largest tile.
-    let batch_rows = plan.batch_rows().min(tile_rows);
+    // Keep the owned row views bounded while avoiding excessive tiny I/O batches.
+    let batch_rows = plan.batch_rows().min(tile_rows.max(4096));
     let writer =
         MeasurementSetWriteSession::start(output, plan).map_err(|source| source.to_string())?;
     Ok(Some((writer, batch_rows)))
@@ -248,8 +248,16 @@ fn count_shapes(
     table: &Table,
     histogram: &mut BTreeMap<(usize, usize), usize>,
 ) -> Result<(), String> {
-    for start in (0..table.row_count()).step_by(256) {
-        let rows: Vec<_> = (start..(start + 256).min(table.row_count())).collect();
+    if let Some(col) = table.schema().and_then(|s| s.column(FLAG_COLUMN))
+        && let casa_tables::ColumnType::Array(casa_tables::ArrayShapeContract::Fixed { shape }) =
+            col.column_type()
+        && let [correlations, channels] = shape.as_slice()
+    {
+        *histogram.entry((*correlations, *channels)).or_insert(0) += table.row_count();
+        return Ok(());
+    }
+    for start in (0..table.row_count()).step_by(8192) {
+        let rows: Vec<_> = (start..(start + 8192).min(table.row_count())).collect();
         let shapes = read_flag_shapes(table, &rows).map_err(|source| source.to_string())?;
         for (row, shape) in rows.into_iter().zip(shapes) {
             let Some([correlations, channels]) = shape.as_deref() else {

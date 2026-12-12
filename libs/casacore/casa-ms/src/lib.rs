@@ -99,7 +99,8 @@ pub use fixplanets::{FixplanetsError, FixplanetsReport, FixplanetsRequest, apply
 pub use grouping::{DEFAULT_SORT_COLUMNS, iter_ms, iter_ms_by};
 pub use header::{
     VISHEAD_KEYWORDS, VisHeadEntry, VisHeadKeywordSpec, VisHeadListResult, VisHeadPutValue,
-    VisHeadValue, vishead_get, vishead_keyword_spec, vishead_list, vishead_put,
+    VisHeadValue, vishead_get, vishead_get_path, vishead_keyword_spec, vishead_list,
+    vishead_list_path, vishead_put,
 };
 pub use intents::{DefintentMode, DefintentReport, DefintentRequest, apply_defintent};
 pub use listobs::{

@@ -26,6 +26,7 @@ pub(crate) mod measures;
 pub(crate) mod ms;
 pub(crate) mod msmetadata;
 pub(crate) mod mstransformer;
+pub(crate) mod msuvbinner;
 pub(crate) mod quanta;
 pub(crate) mod regionmanager;
 pub(crate) mod simulator;

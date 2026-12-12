@@ -44,3 +44,15 @@ creating `outputvis` rather than leaving a partial directory behind on
 `RuntimeError`; cleanup between failing calls keeps `shutil.rmtree` strict for
 CASA and sets `ignore_errors` when `CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.
 
+In `test_task_phaseshift.py` (`check_field_subtable`), cross-frame `PHASE_DIR`
+conversions differ from casacore by `2.27e-11` rad in `GALACTIC -> J2000`
+(casacore skips normalizing its `GALtoJ2000` matrix product before `asin`) and
+1 ULP (`1.11e-16` rad) in `ICRS -> J2000`. The `PHASE_DIR` assertions keep strict
+`assertEqual` for CASA and check `np.isclose(..., rtol=0.0, atol=1e-10)` when
+`CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.
+
+In `test_task_conjugatevis.py` (`test_overwriteTrue`), back-to-back calls under
+`casa-rs` (~315 ms) finish within the same wall-clock second and collide under
+`time.ctime()`'s 1-second resolution; the assertion keeps `time.ctime` for CASA
+and compares `(st_mtime_ns, st_ino)` from `os.stat('gaincal2-conj.ms')` when
+`CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.

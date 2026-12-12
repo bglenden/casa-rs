@@ -836,34 +836,17 @@ fn fit_single_row(
 
             for corr in 0..n_corr {
                 let mut spectrum = view.slice_mut(s![corr, ..]);
-                let mut re_samples = Vec::with_capacity(n_chan);
-                let mut im_values = Vec::with_capacity(n_chan);
-                for (chan, &include) in fit_mask.iter().enumerate() {
-                    let w = weight_at(corr, chan);
-                    if include && !flag_view[[corr, chan]] && w.is_finite() && w > 0.0 {
-                        let v = spectrum[chan];
-                        re_samples.push((window.frequencies[chan], f64::from(v.re), w));
-                        im_values.push(f64::from(v.im));
-                    }
-                }
-                let n_fit = re_samples.len();
+                let (n_fit, re_coeffs, im_coeffs) = fit_complex_spectrum(
+                    &spectrum,
+                    &fit_mask,
+                    &flag_view,
+                    &window.frequencies,
+                    corr,
+                    order,
+                    passes,
+                    &weight_at,
+                );
                 let terms = n_fit.min(order.saturating_add(1));
-                let re_coeffs = fit_polynomial_row(
-                    re_samples.iter().copied(),
-                    terms,
-                    RowWeights::Reweighted(passes),
-                )
-                .unwrap_or_default();
-                let mut im_samples = re_samples;
-                for (s, im) in im_samples.iter_mut().zip(&im_values) {
-                    s.1 = *im;
-                }
-                let im_coeffs = fit_polynomial_row(
-                    im_samples.iter().copied(),
-                    terms,
-                    RowWeights::Reweighted(passes),
-                )
-                .unwrap_or_default();
 
                 let (chi2_re, chi2_im) = if n_fit == 0 {
                     (f64::INFINITY, f64::INFINITY)
@@ -911,21 +894,17 @@ fn fit_single_row(
                 .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
             for corr in 0..n_corr {
                 let mut spectrum = view.slice_mut(s![corr, ..]);
-                let mut samples = Vec::with_capacity(n_chan);
-                for (chan, &include) in fit_mask.iter().enumerate() {
-                    let w = weight_at(corr, chan);
-                    if include && !flag_view[[corr, chan]] && w.is_finite() && w > 0.0 {
-                        samples.push((window.frequencies[chan], f64::from(spectrum[chan]), w));
-                    }
-                }
-                let n_fit = samples.len();
+                let (n_fit, coeffs) = fit_float_spectrum(
+                    &spectrum,
+                    &fit_mask,
+                    &flag_view,
+                    &window.frequencies,
+                    corr,
+                    order,
+                    passes,
+                    &weight_at,
+                );
                 let terms = n_fit.min(order.saturating_add(1));
-                let coeffs = fit_polynomial_row(
-                    samples.iter().copied(),
-                    terms,
-                    RowWeights::Reweighted(passes),
-                )
-                .unwrap_or_default();
                 let chi2_re = if n_fit == 0 {
                     f64::INFINITY
                 } else if n_fit <= terms {
@@ -958,6 +937,117 @@ fn fit_single_row(
             "uvcontsub requires Complex32 or Float32 visibilities".into(),
         )),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fit_complex_spectrum(
+    spectrum: &ndarray::ArrayViewMut1<'_, Complex32>,
+    fit_mask: &[bool],
+    flag_view: &ndarray::ArrayView2<'_, bool>,
+    frequencies: &[f64],
+    corr: usize,
+    order: usize,
+    passes: NonZeroUsize,
+    weight_at: &impl Fn(usize, usize) -> f64,
+) -> (usize, Vec<f64>, Vec<f64>) {
+    if order == 0 {
+        let mut n_fit = 0usize;
+        let mut sum_w = 0.0_f64;
+        let mut sum_re = 0.0_f64;
+        let mut sum_im = 0.0_f64;
+        for (chan, &include) in fit_mask.iter().enumerate() {
+            let w = weight_at(corr, chan);
+            if include && !flag_view[[corr, chan]] && w.is_finite() && w > 0.0 {
+                let v = spectrum[chan];
+                n_fit += 1;
+                sum_w += w;
+                sum_re += w * f64::from(v.re);
+                sum_im += w * f64::from(v.im);
+            }
+        }
+        if n_fit == 0 {
+            return (0, Vec::new(), Vec::new());
+        }
+        return (n_fit, vec![sum_re / sum_w], vec![sum_im / sum_w]);
+    }
+
+    let n_chan = fit_mask.len();
+    let mut re_samples = Vec::with_capacity(n_chan);
+    let mut im_values = Vec::with_capacity(n_chan);
+    for (chan, &include) in fit_mask.iter().enumerate() {
+        let w = weight_at(corr, chan);
+        if include && !flag_view[[corr, chan]] && w.is_finite() && w > 0.0 {
+            let v = spectrum[chan];
+            re_samples.push((frequencies[chan], f64::from(v.re), w));
+            im_values.push(f64::from(v.im));
+        }
+    }
+    let n_fit = re_samples.len();
+    let terms = n_fit.min(order.saturating_add(1));
+    let re_coeffs = fit_polynomial_row(
+        re_samples.iter().copied(),
+        terms,
+        RowWeights::Reweighted(passes),
+    )
+    .unwrap_or_default();
+    let mut im_samples = re_samples;
+    for (s, im) in im_samples.iter_mut().zip(&im_values) {
+        s.1 = *im;
+    }
+    let im_coeffs = fit_polynomial_row(
+        im_samples.iter().copied(),
+        terms,
+        RowWeights::Reweighted(passes),
+    )
+    .unwrap_or_default();
+    (n_fit, re_coeffs, im_coeffs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fit_float_spectrum(
+    spectrum: &ndarray::ArrayViewMut1<'_, f32>,
+    fit_mask: &[bool],
+    flag_view: &ndarray::ArrayView2<'_, bool>,
+    frequencies: &[f64],
+    corr: usize,
+    order: usize,
+    passes: NonZeroUsize,
+    weight_at: &impl Fn(usize, usize) -> f64,
+) -> (usize, Vec<f64>) {
+    if order == 0 {
+        let mut n_fit = 0usize;
+        let mut sum_w = 0.0_f64;
+        let mut sum_y = 0.0_f64;
+        for (chan, &include) in fit_mask.iter().enumerate() {
+            let w = weight_at(corr, chan);
+            if include && !flag_view[[corr, chan]] && w.is_finite() && w > 0.0 {
+                n_fit += 1;
+                sum_w += w;
+                sum_y += w * f64::from(spectrum[chan]);
+            }
+        }
+        if n_fit == 0 {
+            return (0, Vec::new());
+        }
+        return (n_fit, vec![sum_y / sum_w]);
+    }
+
+    let mut samples = Vec::with_capacity(fit_mask.len());
+    for (chan, &include) in fit_mask.iter().enumerate() {
+        let w = weight_at(corr, chan);
+        if include && !flag_view[[corr, chan]] && w.is_finite() && w > 0.0 {
+            samples.push((frequencies[chan], f64::from(spectrum[chan]), w));
+        }
+    }
+    let n_fit = samples.len();
+    let terms = n_fit.min(order.saturating_add(1));
+    let coeffs = fit_polynomial_row(
+        samples.iter().copied(),
+        terms,
+        RowWeights::Reweighted(passes),
+    )
+    .unwrap_or_default();
+    (n_fit, coeffs)
 }
 
 fn evaluate_f32(coeffs: &[f64], x: f64) -> f32 {

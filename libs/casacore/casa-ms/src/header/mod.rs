@@ -162,16 +162,35 @@ pub fn vishead_get(
     hdkey: &str,
     hdindex: Option<usize>,
 ) -> MsResult<VisHeadEntry> {
-    let spec = vishead_keyword_spec(hdkey).ok_or_else(|| {
-        let valid: Vec<_> = VISHEAD_KEYWORDS.iter().map(|s| s.keyword).collect();
-        MsError::InvalidInput(format!(
-            "hdkey {hdkey} is not a recognized keyword. Your options are {valid:?}"
-        ))
-    })?;
+    let spec = lookup_vishead_spec(hdkey)?;
     let table = ms
         .subtable(spec.subtable)
         .ok_or_else(|| MsError::MissingSubtable(spec.subtable.name().to_string()))?;
     read_keyword_entry(table, spec, hdindex)
+}
+
+/// Read one `vishead` keyword (or a single cell at `hdindex`) directly from
+/// `ms_path` without opening unrelated subtables.
+///
+/// # Errors
+/// Returns an error if `ms_path` is unreadable, `hdkey` is unrecognized, the
+/// subtable/column is missing, `hdindex` is out of range, or a cell cannot be
+/// decoded.
+pub fn vishead_get_path(
+    ms_path: &Path,
+    hdkey: &str,
+    hdindex: Option<usize>,
+) -> MsResult<VisHeadEntry> {
+    let spec = lookup_vishead_spec(hdkey)?;
+    let main = Table::open(TableOptions::new(ms_path))?;
+    let subtable_paths = MeasurementSet::linked_subtable_paths(&main, spec.subtable)?;
+    drop(main);
+    if subtable_paths.len() != 1 {
+        let ms = MeasurementSet::open(ms_path)?;
+        return vishead_get(&ms, hdkey, hdindex);
+    }
+    let table = Table::open(TableOptions::new(&subtable_paths[0]))?;
+    read_keyword_entry(&table, spec, hdindex)
 }
 
 /// List metadata keywords on `ms` for `vishead(mode='list')`.
@@ -182,8 +201,57 @@ pub fn vishead_get(
 /// # Errors
 /// Returns an error if an existing keyword column fails to read.
 pub fn vishead_list(ms: &MeasurementSet, listitems: &[String]) -> MsResult<VisHeadListResult> {
-    let mut result = VisHeadListResult::default();
-    let requested: Vec<String> = if listitems.is_empty() {
+    let requested = requested_listitems(listitems);
+    vishead_list_with(&requested, |id| Ok(ms.subtable(id)))
+}
+
+/// List metadata keywords directly from `ms_path` for `vishead(mode='list')`,
+/// opening only the subtables referenced by `listitems`.
+///
+/// # Errors
+/// Returns an error if `ms_path` or a referenced subtable is unreadable, or an
+/// existing keyword column fails to read.
+pub fn vishead_list_path(ms_path: &Path, listitems: &[String]) -> MsResult<VisHeadListResult> {
+    let requested = requested_listitems(listitems);
+    let mut needed_ids = Vec::new();
+    for key in &requested {
+        if let Some(spec) = vishead_keyword_spec(key)
+            && !needed_ids.contains(&spec.subtable)
+        {
+            needed_ids.push(spec.subtable);
+        }
+    }
+    let main = Table::open(TableOptions::new(ms_path))?;
+    if needed_ids.is_empty() {
+        drop(main);
+        return vishead_list_with(&requested, |_| Ok(None));
+    }
+    let linked = MeasurementSet::linked_subtables(&main, &needed_ids)?;
+    drop(main);
+    if linked.values().any(|paths| paths.len() > 1) {
+        let ms = MeasurementSet::open(ms_path)?;
+        return vishead_list(&ms, listitems);
+    }
+    let mut opened = std::collections::HashMap::with_capacity(linked.len());
+    for (id, paths) in linked {
+        if let Some(path) = paths.into_iter().next() {
+            opened.insert(id, Table::open(TableOptions::new(path))?);
+        }
+    }
+    vishead_list_with(&requested, |id| Ok(opened.get(&id)))
+}
+
+fn lookup_vishead_spec(hdkey: &str) -> MsResult<VisHeadKeywordSpec> {
+    vishead_keyword_spec(hdkey).ok_or_else(|| {
+        let valid: Vec<_> = VISHEAD_KEYWORDS.iter().map(|s| s.keyword).collect();
+        MsError::InvalidInput(format!(
+            "hdkey {hdkey} is not a recognized keyword. Your options are {valid:?}"
+        ))
+    })
+}
+
+fn requested_listitems(listitems: &[String]) -> Vec<String> {
+    if listitems.is_empty() {
         let mut all: Vec<String> = VISHEAD_KEYWORDS
             .iter()
             .map(|spec| spec.keyword.to_string())
@@ -192,14 +260,20 @@ pub fn vishead_list(ms: &MeasurementSet, listitems: &[String]) -> MsResult<VisHe
         all
     } else {
         listitems.to_vec()
-    };
+    }
+}
 
+fn vishead_list_with<'a>(
+    requested: &[String],
+    mut get_subtable: impl FnMut(SubtableId) -> MsResult<Option<&'a Table>>,
+) -> MsResult<VisHeadListResult> {
+    let mut result = VisHeadListResult::default();
     for key in requested {
-        let Some(spec) = vishead_keyword_spec(&key) else {
+        let Some(spec) = vishead_keyword_spec(key) else {
             result.warnings.push(format!("Unrecognized item: {key}"));
             continue;
         };
-        let Some(table) = ms.subtable(spec.subtable) else {
+        let Some(table) = get_subtable(spec.subtable)? else {
             result.info_lines.push(format!("{key}: <undefined>"));
             continue;
         };
@@ -212,9 +286,8 @@ pub fn vishead_list(ms: &MeasurementSet, listitems: &[String]) -> MsResult<VisHe
         }
         let entry = read_keyword_entry(table, spec, None)?;
         result.info_lines.push(format!("{key}: {}", entry.display));
-        result.entries.insert(key, entry);
+        result.entries.insert(key.clone(), entry);
     }
-
     Ok(result)
 }
 
@@ -230,15 +303,10 @@ pub fn vishead_put(
     hdindex: Option<usize>,
     hdvalue: &VisHeadPutValue,
 ) -> MsResult<()> {
-    let spec = vishead_keyword_spec(hdkey).ok_or_else(|| {
-        let valid: Vec<_> = VISHEAD_KEYWORDS.iter().map(|s| s.keyword).collect();
-        MsError::InvalidInput(format!(
-            "hdkey {hdkey} is not a recognized keyword. Your options are {valid:?}"
-        ))
-    })?;
-    let ms = MeasurementSet::open(ms_path)?;
-    let subtable_paths =
-        MeasurementSet::linked_subtable_paths_strict(ms.main_table(), spec.subtable)?;
+    let spec = lookup_vishead_spec(hdkey)?;
+    let main = Table::open(TableOptions::new(ms_path))?;
+    let subtable_paths = MeasurementSet::linked_subtable_paths_strict(&main, spec.subtable)?;
+    drop(main);
     if subtable_paths.len() != 1 {
         return Err(MsError::InvalidInput(format!(
             "vishead put requires a single plain {} subtable",
@@ -246,7 +314,6 @@ pub fn vishead_put(
         )));
     }
     let subtable_path = &subtable_paths[0];
-    drop(ms);
 
     let mut lock = TableWriteLock::acquire_to_reread(subtable_path, 0)?;
     let res = mutate_subtable_under_lock(subtable_path, spec, hdindex, hdvalue, &mut lock);
@@ -284,60 +351,121 @@ fn mutate_subtable_under_lock(
     })?;
     let row_count = table.row_count();
 
-    match (hdindex, hdvalue) {
-        (Some(row), VisHeadPutValue::Scalar(scalar)) => {
-            if row >= row_count {
-                return Err(MsError::InvalidIndex {
-                    index: row,
-                    max: row_count,
-                    context: format!("{}.{}", spec.subtable.name(), spec.column),
-                });
-            }
-            let coerced = coerce_scalar(scalar, target_type)?;
-            table
-                .cell_accessor_mut(row, spec.column)?
-                .set(Value::Scalar(coerced))?;
-        }
-        (None, VisHeadPutValue::Scalar(scalar)) => {
-            let coerced = coerce_scalar(scalar, target_type)?;
-            for row in 0..row_count {
-                table
-                    .cell_accessor_mut(row, spec.column)?
-                    .set(Value::Scalar(coerced.clone()))?;
-            }
-        }
-        (None, VisHeadPutValue::ScalarColumn(values)) => {
-            if values.len() == 1 && row_count > 1 {
-                let coerced = coerce_scalar(&values[0], target_type)?;
-                for row in 0..row_count {
-                    table
-                        .cell_accessor_mut(row, spec.column)?
-                        .set(Value::Scalar(coerced.clone()))?;
-                }
-            } else if values.len() != row_count {
-                return Err(MsError::InvalidInput(format!(
-                    "vishead put for {}.{}: expected {} values, got {}",
-                    spec.subtable.name(),
-                    spec.column,
-                    row_count,
-                    values.len()
-                )));
-            } else {
-                for (row, scalar) in values.iter().enumerate() {
-                    let coerced = coerce_scalar(scalar, target_type)?;
-                    table
-                        .cell_accessor_mut(row, spec.column)?
-                        .set(Value::Scalar(coerced))?;
-                }
-            }
-        }
-        (Some(_), VisHeadPutValue::ScalarColumn(_)) => {
-            return Err(MsError::InvalidInput(
+    if row_count == 0 {
+        return match (hdindex, hdvalue) {
+            (Some(row), VisHeadPutValue::Scalar(_)) => Err(MsError::InvalidIndex {
+                index: row,
+                max: 0,
+                context: format!("{}.{}", spec.subtable.name(), spec.column),
+            }),
+            (Some(_), VisHeadPutValue::ScalarColumn(_)) => Err(MsError::InvalidInput(
                 "vishead put with hdindex requires a scalar value".to_string(),
-            ));
-        }
+            )),
+            (None, VisHeadPutValue::Scalar(_)) => Ok(()),
+            (None, VisHeadPutValue::ScalarColumn(values)) if values.is_empty() => Ok(()),
+            (None, VisHeadPutValue::ScalarColumn(values)) => Err(MsError::InvalidInput(format!(
+                "vishead put for {}.{}: expected 0 values, got {}",
+                spec.subtable.name(),
+                spec.column,
+                values.len()
+            ))),
+        };
     }
 
+    let current = table.column_accessor(spec.column)?.scalar_cells_owned()?;
+    let (changed_rows, replacement_values): (Vec<usize>, Vec<Option<Value>>) =
+        match (hdindex, hdvalue) {
+            (Some(row), VisHeadPutValue::Scalar(scalar)) => {
+                if row >= row_count {
+                    return Err(MsError::InvalidIndex {
+                        index: row,
+                        max: row_count,
+                        context: format!("{}.{}", spec.subtable.name(), spec.column),
+                    });
+                }
+                let coerced = coerce_scalar(scalar, target_type)?;
+                if current[row].as_ref() == Some(&coerced) {
+                    return Ok(());
+                }
+                let mut full = current
+                    .into_iter()
+                    .map(|cell| cell.map(Value::Scalar))
+                    .collect::<Vec<_>>();
+                full[row] = Some(Value::Scalar(coerced));
+                (vec![row], full)
+            }
+            (None, VisHeadPutValue::Scalar(scalar)) => {
+                let coerced = coerce_scalar(scalar, target_type)?;
+                let changed: Vec<usize> = current
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row, cell)| (cell.as_ref() != Some(&coerced)).then_some(row))
+                    .collect();
+                let full = vec![Some(Value::Scalar(coerced)); row_count];
+                (changed, full)
+            }
+            (None, VisHeadPutValue::ScalarColumn(values)) => {
+                if values.len() == 1 && row_count > 1 {
+                    let coerced = coerce_scalar(&values[0], target_type)?;
+                    let changed: Vec<usize> = current
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(row, cell)| (cell.as_ref() != Some(&coerced)).then_some(row))
+                        .collect();
+                    let full = vec![Some(Value::Scalar(coerced)); row_count];
+                    (changed, full)
+                } else if values.len() != row_count {
+                    return Err(MsError::InvalidInput(format!(
+                        "vishead put for {}.{}: expected {} values, got {}",
+                        spec.subtable.name(),
+                        spec.column,
+                        row_count,
+                        values.len()
+                    )));
+                } else {
+                    let coerced_vals = values
+                        .iter()
+                        .map(|scalar| coerce_scalar(scalar, target_type))
+                        .collect::<MsResult<Vec<_>>>()?;
+                    let changed: Vec<usize> = current
+                        .iter()
+                        .zip(&coerced_vals)
+                        .enumerate()
+                        .filter_map(|(row, (old, new))| (old.as_ref() != Some(new)).then_some(row))
+                        .collect();
+                    let full = coerced_vals
+                        .into_iter()
+                        .map(|v| Some(Value::Scalar(v)))
+                        .collect();
+                    (changed, full)
+                }
+            }
+            (Some(_), VisHeadPutValue::ScalarColumn(_)) => {
+                return Err(MsError::InvalidInput(
+                    "vishead put with hdindex requires a scalar value".to_string(),
+                ));
+            }
+        };
+
+    if changed_rows.is_empty() {
+        return Ok(());
+    }
+
+    let columns = BTreeMap::from([(spec.column.to_string(), replacement_values)]);
+    if let Ok(mut edit) = table.prepare_column_replacement(&columns, None, lock) {
+        if let Err(error) = edit.publish().and_then(|()| edit.synchronize()) {
+            let _ = edit.restore();
+            return Err(error.into());
+        }
+        return Ok(());
+    }
+
+    let replacement = columns.get(spec.column).expect("replacement values");
+    for &row in &changed_rows {
+        if let Some(val) = replacement[row].clone() {
+            table.cell_accessor_mut(row, spec.column)?.set(val)?;
+        }
+    }
     lock.record_write();
     table
         .prepare_write()
@@ -388,9 +516,17 @@ fn read_keyword_entry(
             })?;
         VisHeadValue::Cell(val)
     } else if matches!(col_schema.column_type(), ColumnType::Scalar) {
+        let cells = table.column_accessor(spec.column)?.scalar_cells_owned()?;
         let mut scalars = Vec::with_capacity(row_count);
-        for row in 0..row_count {
-            scalars.push(table.cell_accessor(row, spec.column)?.scalar()?.clone());
+        for (row, cell) in cells.into_iter().enumerate() {
+            let scalar = cell.ok_or_else(|| {
+                MsError::InvalidInput(format!(
+                    "cell {}.{}[{row}] is undefined",
+                    spec.subtable.name(),
+                    spec.column
+                ))
+            })?;
+            scalars.push(scalar);
         }
         VisHeadValue::ScalarColumn(scalars)
     } else if is_variable_array_column(col_schema) {
@@ -625,13 +761,23 @@ mod tests {
 
         // Cell get
         let cell = vishead_get(&ms, "field", Some(0)).unwrap();
-        let VisHeadValue::Cell(Value::Scalar(ScalarValue::String(orig_name))) = cell.value else {
+        let VisHeadValue::Cell(Value::Scalar(ScalarValue::String(ref orig_name))) = cell.value
+        else {
             panic!("expected String cell");
         };
         assert!(!orig_name.is_empty());
 
         // Out-of-bounds index refuses cleanly
         assert!(vishead_get(&ms, "field", Some(999)).is_err());
+
+        // Path-based list and get agree with open-MS variants without opening all subtables
+        let listed_path = vishead_list_path(&ms_path, &[]).unwrap();
+        assert!(listed_path.warnings.is_empty());
+        assert_eq!(listed_path.entries.len(), listed.entries.len());
+        assert_eq!(
+            vishead_get_path(&ms_path, "field", Some(0)).unwrap().value,
+            cell.value
+        );
 
         drop(ms);
 
@@ -650,6 +796,10 @@ mod tests {
             VisHeadValue::Cell(Value::Scalar(ScalarValue::String(
                 "UPDATED_FIELD_LONGER".into()
             )))
+        );
+        assert_eq!(
+            vishead_get_path(&ms_path, "field", Some(0)).unwrap().value,
+            updated.value
         );
 
         // Refusing put on variable-length column

@@ -9,8 +9,8 @@ use std::path::Path;
 use casa_core::{ArrayValue, Complex32, RecordField, RecordValue, ScalarValue, Value};
 use casa_flagging::{
     FlagCmdAction, FlagCmdInputMode, FlagCmdListInput, FlagCmdOptions, FlagCmdOutcome,
-    FlagDataAction, FlagDataMode, FlagDataRequest, MsUvBinFlagMethod, MsUvBinFlagOptions, flag_cmd,
-    flagdata_path, msuvbinflag,
+    FlagDataAction, FlagDataMode, FlagDataRequest, FlaggingError, MsUvBinFlagMethod,
+    MsUvBinFlagOptions, flag_cmd, flagdata_path, msuvbinflag,
 };
 use casa_ms::schema::main_table::OptionalMainColumn;
 use casa_ms::selection::MsSelection;
@@ -529,4 +529,20 @@ fn flagcmd_correlation_and_omitted_mode_manual() {
             .all(|cell| !matches!(cell, ArrayValue::Bool(a) if a.iter().any(|&f| f))),
         "expected unapplied mode='antint' to leave 0 flagged samples"
     );
+}
+
+#[test]
+fn flagcmd_returns_invalid_flag_cmd_error_for_unsupported_unapply() {
+    let dir = tempdir().expect("tempdir");
+    let ms_path = create_msexplore_fixture_ms(dir.path());
+    let err = flag_cmd(&FlagCmdOptions {
+        vis: ms_path,
+        inpmode: FlagCmdInputMode::List,
+        inpfile_list: FlagCmdListInput::Items(vec!["spw='0' reason='MANUAL'".to_owned()]),
+        action: FlagCmdAction::Unapply,
+        ..FlagCmdOptions::default()
+    })
+    .expect_err("unapply in list mode must return InvalidFlagCmd");
+    assert!(matches!(err, FlaggingError::InvalidFlagCmd(_)), "{err:?}");
+    assert!(err.to_string().starts_with("Unsupported action='unapply'"));
 }

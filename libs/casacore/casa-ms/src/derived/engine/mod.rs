@@ -260,6 +260,12 @@ impl MsCalEngine {
         Ok(engine)
     }
 
+    /// Return the shared Measures provider used by this engine, if attached.
+    #[must_use]
+    pub fn measures_provider(&self) -> Option<&Arc<dyn MeasuresProvider>> {
+        self.measures.as_ref()
+    }
+
     /// Whether `field_id` follows an attached ephemeris
     /// ([`Self::with_field_ephemerides`]), readable or not.
     #[must_use]

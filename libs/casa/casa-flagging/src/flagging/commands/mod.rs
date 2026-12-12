@@ -11,8 +11,8 @@ use casa_ms::MeasurementSet;
 use super::calibration;
 use super::{
     FlagDataAction, FlagDataMode, FlagDataReport, FlaggingError, ShadowAntenna, check_cancelled,
-    display_ms_path, flagdata_ms_program, is_calibration_table, save_next_casa_flag_backup,
-    validate_calibration_flag_averaging, validate_ms_flag_averaging,
+    flagdata_ms_program, save_next_casa_flag_backup, validate_calibration_flag_averaging,
+    validate_ms_flag_averaging,
 };
 
 pub mod parser;
@@ -221,24 +221,23 @@ pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingErro
         });
     }
 
-    let ms = MeasurementSet::open(&options.vis).map_err(|source| FlaggingError::MutateFlags {
-        path: display_ms_path_or(&options.vis),
-        reason: source.to_string(),
-    })?;
-    let is_cal = is_calibration_table(&ms);
+    let main = casa_tables::Table::open(casa_tables::TableOptions::new(&options.vis)).map_err(
+        |source| FlaggingError::MutateFlags {
+            path: display_ms_path_or(&options.vis),
+            reason: source.to_string(),
+        },
+    )?;
+    let is_cal = main.info().table_type == "Calibration";
 
     if is_cal && !matches!(options.action, FlagCmdAction::Apply | FlagCmdAction::List) {
-        return Err(FlaggingError::MutateFlags {
-            path: display_ms_path(&ms),
-            reason: "Unsupported action for cal tables. Only apply and list are supported."
-                .to_owned(),
-        });
+        return Err(FlaggingError::InvalidFlagCmd(
+            "Unsupported action for cal tables. Only apply and list are supported.".to_owned(),
+        ));
     }
     if is_cal && matches!(options.inpmode, FlagCmdInputMode::Xml) {
-        return Err(FlaggingError::MutateFlags {
-            path: display_ms_path(&ms),
-            reason: "Unsupported inpmode for cal tables".to_owned(),
-        });
+        return Err(FlaggingError::InvalidFlagCmd(
+            "Unsupported inpmode for cal tables".to_owned(),
+        ));
     }
     if is_cal
         && matches!(options.inpmode, FlagCmdInputMode::Table)
@@ -247,14 +246,13 @@ pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingErro
             .as_ref()
             .is_none_or(|p| p.as_os_str().is_empty())
     {
-        return Err(FlaggingError::MutateFlags {
-            path: display_ms_path(&ms),
-            reason: "inpmode='table' needs an MS as inpfile".to_owned(),
-        });
+        return Err(FlaggingError::InvalidFlagCmd(
+            "inpmode='table' needs an MS as inpfile".to_owned(),
+        ));
     }
 
     if options.action == FlagCmdAction::Clear {
-        drop(ms);
+        drop(main);
         if options.clearall {
             table::clear_flag_cmd_table(&options.vis, &options.rowlist)?;
         } else {
@@ -267,16 +265,27 @@ pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingErro
     }
 
     if options.action == FlagCmdAction::Unapply && options.inpmode != FlagCmdInputMode::Table {
-        return Err(FlaggingError::MutateFlags {
-            path: display_ms_path(&ms),
-            reason: format!(
-                "Unsupported action='unapply' for inpmode={:?}",
-                options.inpmode
-            ),
-        });
+        return Err(FlaggingError::InvalidFlagCmd(format!(
+            "Unsupported action='unapply' for inpmode={:?}",
+            options.inpmode
+        )));
     }
 
-    let (ms_start, ms_end) = ms_time_bounds(&ms)?;
+    let saving_to_table = options.savepars
+        && options
+            .outfile
+            .as_ref()
+            .is_none_or(|p| p.as_os_str().is_empty());
+    let needs_time_bounds = options.action == FlagCmdAction::Plot
+        || (options.inpmode == FlagCmdInputMode::List
+            && (options.action == FlagCmdAction::Extract || saving_to_table));
+    let (ms_start, ms_end) = if needs_time_bounds {
+        ms_time_bounds_from_table(&main, &options.vis)?
+    } else {
+        (0.0, 0.0)
+    };
+    drop(main);
+
     let reasons = normalized_reasons(&options.reasons);
 
     let entries = match options.inpmode {
@@ -312,7 +321,7 @@ pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingErro
 
     if entries.is_empty() {
         return Err(FlaggingError::MutateFlags {
-            path: display_ms_path(&ms),
+            path: display_ms_path_or(&options.vis),
             reason: "There are no unapplied flags in the input. Set useapplied=True to also use the previously-applied flags.".to_owned(),
         });
     }
@@ -353,6 +362,12 @@ pub fn flag_cmd(options: &FlagCmdOptions) -> Result<FlagCmdOutcome, FlaggingErro
             })
         }
         FlagCmdAction::Apply | FlagCmdAction::Unapply => {
+            let ms = MeasurementSet::open(&options.vis).map_err(|source| {
+                FlaggingError::MutateFlags {
+                    path: display_ms_path_or(&options.vis),
+                    reason: source.to_string(),
+                }
+            })?;
             execute_flag_cmd_entries(ms, options, &entries, is_cal)
         }
         FlagCmdAction::Clear => unreachable!("handled above"),
@@ -528,25 +543,36 @@ fn build_plot_data(
     }
 }
 
-fn ms_time_bounds(ms: &MeasurementSet) -> Result<(f64, f64), FlaggingError> {
-    let table = ms.main_table();
+fn ms_time_bounds_from_table(
+    table: &casa_tables::Table,
+    vis: &std::path::Path,
+) -> Result<(f64, f64), FlaggingError> {
     let rows = table.row_count();
     if rows == 0 {
         return Ok((0.0, 0.0));
     }
-    let values = table
-        .column_accessor("TIME")
-        .and_then(|col| col.scalar_cells_owned())
-        .map_err(|source| FlaggingError::MutateFlags {
-            path: display_ms_path(ms),
-            reason: format!("read TIME: {source}"),
-        })?;
     let mut min_t = f64::INFINITY;
     let mut max_t = f64::NEG_INFINITY;
-    for cell in values.into_iter().flatten() {
-        if let casa_core::ScalarValue::Float64(t) = cell {
+    if let Ok(mut cols) = table.required_scalar_columns_owned(&["TIME"])
+        && let Some(casa_tables::RequiredScalarColumnValues::Float64(times)) = cols.remove("TIME")
+    {
+        for t in times {
             min_t = min_t.min(t);
             max_t = max_t.max(t);
+        }
+    } else {
+        let values = table
+            .column_accessor("TIME")
+            .and_then(|col| col.scalar_cells_owned())
+            .map_err(|source| FlaggingError::MutateFlags {
+                path: display_ms_path_or(vis),
+                reason: format!("read TIME: {source}"),
+            })?;
+        for cell in values.into_iter().flatten() {
+            if let casa_core::ScalarValue::Float64(t) = cell {
+                min_t = min_t.min(t);
+                max_t = max_t.max(t);
+            }
         }
     }
     if min_t.is_finite() && max_t.is_finite() {

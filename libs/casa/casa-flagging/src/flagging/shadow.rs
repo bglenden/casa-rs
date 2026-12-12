@@ -116,6 +116,7 @@ fn shadowed_rows(
     let mut field_start = 0.0;
     let mut center = None;
     let mut time = None;
+    let mut cached_projection: Option<(usize, u64, Vec<[f64; 3]>)> = None;
     let mut shadowed = vec![false; antennas.len()];
     for block in integration_blocks(&ordered, batch_rows) {
         // Physical I/O is bounded even when one logical integration is large.
@@ -142,12 +143,23 @@ fn shadowed_rows(
                     let rows = baselines[index..]
                         .iter()
                         .take_while(|candidate| candidate.centroid <= baseline.centroid);
+                    let centroid_bits = baseline.centroid.to_bits();
                     shadowed = shadowed_antennas(&antennas, rows, options.tolerance_m, || {
+                        if let Some((cached_field, cached_time, positions)) = &cached_projection
+                            && *cached_field == next_field
+                            && *cached_time == centroid_bits
+                        {
+                            return Ok(positions.clone());
+                        }
                         if engine.is_none() {
                             // CASA's visibility-buffer phase center also
                             // accepts legacy geocentric apparent ephemerides.
-                            engine = Some(MsCalEngine::for_calibration(ms)?);
-                            measures = Some(open_measures_runtime()?);
+                            let cal_engine = MsCalEngine::for_calibration(ms)?;
+                            measures = Some(match cal_engine.measures_provider() {
+                                Some(provider) => Arc::clone(provider),
+                                None => open_measures_runtime()?,
+                            });
+                            engine = Some(cal_engine);
                         }
                         if center.is_none() {
                             center = Some(phase_center(
@@ -158,12 +170,14 @@ fn shadowed_rows(
                             )?);
                         }
                         let direction = center.as_ref().expect("the field has a phase center");
-                        project_positions(
+                        let projected = project_positions(
                             &antennas,
                             direction,
                             baseline.centroid,
                             Arc::clone(measures.as_ref().expect("shadow measures are initialized")),
-                        )
+                        )?;
+                        cached_projection = Some((next_field, centroid_bits, projected.clone()));
+                        Ok(projected)
                     })
                     .map_err(|error| fail(error.to_string()))?;
                 }

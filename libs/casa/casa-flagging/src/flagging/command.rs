@@ -31,7 +31,7 @@ pub fn append_flag_commands(
         path: path.display().to_string(),
         reason: format!("append FLAG_CMD: {source}"),
     };
-    let mut table = open_staged_subtable_for_write(&path).map_err(fail)?;
+    let table = open_staged_subtable_for_write(&path).map_err(fail)?;
     if entries.is_empty() {
         return Ok(());
     }
@@ -54,5 +54,5 @@ pub fn append_flag_commands(
             row
         })
         .collect::<Vec<_>>();
-    table.append_records_in_place(&rows).map_err(fail)
+    table.append_records_and_close(&rows).map_err(fail)
 }

@@ -12,7 +12,7 @@ use casa_ms::observation_io::creation::Stage;
 use casa_ms::schema::main_table::OptionalMainColumn;
 use casa_ms::selection::MsSelection;
 
-use super::{FieldShiftSpec, apply_phase_shift_to_ms};
+use super::{FieldShiftSpec, PhaseShiftParams, apply_phase_shift_to_ms, apply_phase_shift_with_ms};
 use crate::transform::task_history::{TransformTaskHistory, append_task_history};
 use crate::transform::{
     MsTransformError, MsTransformReport, MsTransformRequest, MsTransformTaskOptions,
@@ -181,19 +181,42 @@ pub fn phase_shift(options: &PhaseShiftOptions) -> Result<MsTransformReport, MsT
     let result = (|| -> Result<MsTransformReport, MsTransformError> {
         let mut report = mstransform_task(&request, &task_options)?;
         if let Some(members) = multi_ms::members(stage.path())? {
+            let mut field_roots: Vec<PathBuf> = Vec::new();
+            let mut seen_field_dirs = std::collections::BTreeSet::new();
+            let mut record_field_root = |ms_root: &std::path::Path| {
+                let field_dir = ms_root.join("FIELD");
+                if field_dir.is_dir()
+                    && let Ok(canon) = fs::canonicalize(&field_dir)
+                    && seen_field_dirs.insert(canon)
+                {
+                    field_roots.push(ms_root.to_path_buf());
+                }
+            };
+            record_field_root(stage.path());
             for member in &members {
-                apply_phase_shift_to_ms(
+                record_field_root(member);
+                let ms = MeasurementSet::open(member).map_err(|source| {
+                    MsTransformError::OpenMeasurementSet {
+                        path: member.display().to_string(),
+                        source,
+                    }
+                })?;
+                apply_phase_shift_with_ms(
+                    ms,
                     member,
-                    &targets,
-                    None,
-                    &vis_cols,
-                    false,
-                    super::PhaseShiftConvention::PhaseShiftingTvi,
-                    options.cancel.as_ref(),
+                    PhaseShiftParams {
+                        field_targets: &targets,
+                        target_uvw_ref: None,
+                        target_vis_cols: &vis_cols,
+                        all_fields_selected: false,
+                        convention: super::PhaseShiftConvention::PhaseShiftingTvi,
+                        cancel: options.cancel.as_ref(),
+                        update_field: false,
+                    },
                 )?;
             }
-            if stage.path().join("FIELD").is_dir() {
-                super::update_field_subtable(stage.path(), &targets, false)?;
+            for root in &field_roots {
+                super::update_field_subtable(root, &targets, false)?;
             }
         } else {
             apply_phase_shift_to_ms(

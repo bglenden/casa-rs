@@ -12593,4 +12593,23 @@ do call), so `UVW` and visibility phases remain referenced to the input `FIELD.P
 `options.phasecenter` before binning (`W = 82.61477305`), matching running CASA
 `phaseshift` followed by `msuvbin` (`W = 82.61477305`).
 
+## `phaseshift` cross-frame `FIELD.PHASE_DIR` differs from casacore by `2.27e-11` rad (`GALACTIC -> J2000`) and 1 ULP (`ICRS -> J2000`)
 
+- Status: casacore numerical defect (`GALtoJ2000` unnormalized) and `f64` rounding (`ICRS -> J2000`); `casa-rs` retains unit-vector normalization (#850, #2699)
+- Affected code: `measures/Measures/MeasData.cc` (`GALtoJ2000`), `measures/Measures/MCDirection.cc` (`doConvert`), `casatasks/tests/tasks/test_task_phaseshift.py:161-166`
+
+As documented in [Direction latitudes come from an unnormalized vector](#direction-latitudes-come-from-an-unnormalized-vector),
+casacore's 10-digit `GALtoJ2000` matrix is orthogonal only to `~7e-11` and
+`MCDirection::doConvert` does not renormalize the resulting vector before
+`MVDirection::getLat()` takes `asin(z)`. In `test_task_phaseshift.py`
+(`test_phasecenter_dict_one_out`, `GALACTIC -> J2000`), casacore returns
+`Dec = -0.39519368861294` rad whereas unit-normalized `casa-rs` returns
+`-0.39519368863563836` rad (`2.27e-11` rad / `~4.7 µas` difference). In
+`test_phasecenter_dict_with_field_selection_overlapping` (`ICRS -> J2000`),
+`casa-rs` differs in `Dec` by 1 ULP (`0.6998770207257903` vs
+`0.6998770207257902`, `1.11e-16` rad / `~0.023 nas`). Because
+`test_task_phaseshift.py` compares `PHASE_DIR` with strict `assertEqual` (`0`
+tolerance), `casa-rs` guards those two assertions under
+`CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"` with
+`np.isclose(..., rtol=0.0, atol=1e-10)` (`< 20 µas` accuracy), keeping strict
+`assertEqual` for CASA.

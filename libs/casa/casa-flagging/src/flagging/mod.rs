@@ -499,6 +499,10 @@ pub enum FlaggingError {
         reason: String,
     },
 
+    /// Invalid `flagcmd` option combination or argument.
+    #[error("{0}")]
+    InvalidFlagCmd(String),
+
     /// The correlation selector resolved to no polarization setup for a summary.
     #[error("no flagdata summary report for the selected correlations")]
     MissingCorrelationSummary,
@@ -655,7 +659,12 @@ fn persist_changed_flags(
     let mut maximum_flag_bytes = 0usize;
     for &row in &changes.changed_row_indices {
         check_cancelled(cancellation)?;
-        maximum_flag_bytes = maximum_flag_bytes.max(clone_flag_matrix(ms, row)?.len());
+        maximum_flag_bytes = maximum_flag_bytes.max(samples::table_flag_len(
+            ms.main_table(),
+            row,
+            FLAG_COLUMN,
+            ms.path(),
+        )?);
     }
     let mut columns = vec![MeasurementSetWriteColumnPlan {
         name: FLAG_COLUMN.to_string(),

@@ -5,7 +5,7 @@ use casa_contracts::{CasaEntry, CasaKey, CasaValue, ParameterValue};
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_ms::{
     ListObsOptions, MeasurementSet, MeasurementSetSummary, VisHeadEntry, VisHeadPutValue,
-    VisHeadValue, vishead_get, vishead_list, vishead_put,
+    VisHeadValue, vishead_get_path, vishead_list_path, vishead_put,
 };
 use ndarray::{ArrayD, IxDyn};
 
@@ -30,9 +30,8 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
         .to_ascii_lowercase();
     match mode.as_str() {
         "" | "list" => {
-            let ms = MeasurementSet::open(&vis).map_err(|err| map_ms_err(err).at("vis"))?;
             let listitems = task.texts("listitems")?;
-            let listed = vishead_list(&ms, &listitems).map_err(map_ms_err)?;
+            let listed = vishead_list_path(&vis, &listitems).map_err(map_ms_err)?;
             for warning in &listed.warnings {
                 tracing::warn!("{warning}");
             }
@@ -72,10 +71,9 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
             Ok(success.with_output_line(text))
         }
         "get" => {
-            let ms = MeasurementSet::open(&vis).map_err(|err| map_ms_err(err).at("vis"))?;
             let hdkey = task.required_text("hdkey")?;
             let hdindex = parse_hdindex(task.text("hdindex")?.as_deref())?;
-            let entry = vishead_get(&ms, &hdkey, hdindex).map_err(map_ms_err)?;
+            let entry = vishead_get_path(&vis, &hdkey, hdindex).map_err(map_ms_err)?;
             let value = entry_to_casa(&entry)?;
             tracing::info!("{hdkey}: {}", entry.display);
             ms_wave2_success(

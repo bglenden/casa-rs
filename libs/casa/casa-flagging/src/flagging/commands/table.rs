@@ -6,7 +6,7 @@ use std::path::Path;
 
 use casa_core::{RecordValue, ScalarValue, Value};
 use casa_ms::{SubtableId, measurement_set_table_options, open_staged_subtable_for_write};
-use casa_tables::TableError;
+use casa_tables::{Table, TableError, TableOptions, TableWriteLock};
 
 use super::parser::parse_command_assignments;
 use super::{FlagCmdEntry, FlagCmdParam};
@@ -24,41 +24,43 @@ pub fn read_flag_cmd_table(
         path: path.display().to_string(),
         reason: format!("read FLAG_CMD: {source}"),
     };
-    let table = open_staged_subtable_for_write(&path).map_err(fail)?;
+    let table = Table::open(TableOptions::new(&path)).map_err(fail)?;
     let nrows = table.row_count();
     if nrows == 0 {
         return Ok(Vec::new());
     }
 
-    let times = read_f64_col(&table, "TIME", &path)?;
-    let intervals = read_f64_col(&table, "INTERVAL", &path)?;
-    let types = read_string_col(&table, "TYPE", &path)?;
-    let col_reasons = read_string_col(&table, "REASON", &path)?;
-    let levels = read_i32_col(&table, "LEVEL", &path)?;
-    let severities = read_i32_col(&table, "SEVERITY", &path)?;
-    let applied_col = read_bool_col(&table, "APPLIED", &path)?;
-    let commands = read_string_col(&table, "COMMAND", &path)?;
-
-    let row_indices: Vec<usize> = if tablerows.is_empty() {
-        (0..nrows).collect()
+    let selected: Option<Vec<usize>> = if tablerows.is_empty() {
+        None
     } else {
-        tablerows
-            .iter()
-            .copied()
-            .filter(|&row| row < nrows)
-            .collect()
+        let rows: Vec<usize> = tablerows.iter().copied().filter(|&r| r < nrows).collect();
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        Some(rows)
     };
+    let rows_slice = selected.as_deref();
+    let times = read_f64_col(&table, "TIME", &path, rows_slice)?;
+    let intervals = read_f64_col(&table, "INTERVAL", &path, rows_slice)?;
+    let types = read_string_col(&table, "TYPE", &path, rows_slice)?;
+    let col_reasons = read_string_col(&table, "REASON", &path, rows_slice)?;
+    let levels = read_i32_col(&table, "LEVEL", &path, rows_slice)?;
+    let severities = read_i32_col(&table, "SEVERITY", &path, rows_slice)?;
+    let applied_col = read_bool_col(&table, "APPLIED", &path, rows_slice)?;
+    let commands = read_string_col(&table, "COMMAND", &path, rows_slice)?;
 
     let mut entries = Vec::new();
-    for row in row_indices {
-        if !use_applied && applied_col[row] {
+    let count = times.len();
+    for slot in 0..count {
+        let row = rows_slice.map_or(slot, |rows| rows[slot]);
+        if !use_applied && applied_col[slot] {
             continue;
         }
-        let reason = col_reasons[row].clone();
+        let reason = col_reasons[slot].clone();
         if !reasons.is_empty() && !reasons.iter().any(|r| r == &reason) {
             continue;
         }
-        let command = commands[row].clone();
+        let command = commands[slot].clone();
         if command.trim().is_empty() {
             tracing::warn!("Ignoring empty COMMAND string at FLAG_CMD row {row}");
             continue;
@@ -80,7 +82,7 @@ pub fn read_flag_cmd_table(
             Some(FlagCmdParam::String(i)) => i.clone(),
             _ => row.to_string(),
         };
-        let cmd_type = if types[row].eq_ignore_ascii_case("UNFLAG") {
+        let cmd_type = if types[slot].eq_ignore_ascii_case("UNFLAG") {
             "UNFLAG".to_owned()
         } else {
             "FLAG".to_owned()
@@ -91,13 +93,13 @@ pub fn read_flag_cmd_table(
             mode,
             antenna,
             timerange,
-            time: times[row],
-            interval: intervals[row],
+            time: times[slot],
+            interval: intervals[slot],
             cmd_type,
             reason,
-            level: levels[row],
-            severity: severities[row],
-            applied: applied_col[row],
+            level: levels[slot],
+            severity: severities[slot],
+            applied: applied_col[slot],
             command,
             params,
         });
@@ -112,25 +114,40 @@ pub fn clear_flag_cmd_table(ms_path: &Path, rowlist: &[usize]) -> Result<(), Fla
         path: path.display().to_string(),
         reason: format!("clear FLAG_CMD: {source}"),
     };
-    let mut table = open_staged_subtable_for_write(&path).map_err(fail)?;
-    let nrows = table.row_count();
-    if nrows == 0 {
-        return Ok(());
+    {
+        let probe = Table::open(TableOptions::new(&path)).map_err(fail)?;
+        if probe.row_count() == 0 {
+            return Ok(());
+        }
     }
-    let mut indices: Vec<usize> = if rowlist.is_empty() {
-        (0..nrows).collect()
-    } else {
-        rowlist.iter().copied().filter(|&r| r < nrows).collect()
-    };
-    indices.sort_unstable();
-    indices.dedup();
-    if indices.is_empty() {
-        return Ok(());
-    }
-    table.remove_rows(&indices).map_err(fail)?;
-    table
-        .save(measurement_set_table_options(&path))
-        .map_err(fail)?;
+    let mut lock = TableWriteLock::acquire_to_reread(&path, 0).map_err(fail)?;
+    let res = (|| {
+        let mut table = lock.open_table(TableOptions::new(&path))?;
+        let nrows = table.row_count();
+        if nrows == 0 {
+            return Ok(());
+        }
+        let mut indices: Vec<usize> = if rowlist.is_empty() {
+            (0..nrows).collect()
+        } else {
+            rowlist.iter().copied().filter(|&r| r < nrows).collect()
+        };
+        indices.sort_unstable();
+        indices.dedup();
+        if indices.is_empty() {
+            return Ok(());
+        }
+        table.remove_rows(&indices)?;
+        lock.record_write();
+        table
+            .prepare_write()
+            .using_write_lock(Some(&lock))
+            .save(measurement_set_table_options(&path))?;
+        Ok(())
+    })();
+    let released = lock.release();
+    res.map_err(fail)?;
+    released.map_err(fail)?;
     Ok(())
 }
 
@@ -148,28 +165,48 @@ pub fn update_flag_cmd_applied(
         path: path.display().to_string(),
         reason: format!("update FLAG_CMD APPLIED: {source}"),
     };
-    let mut table = open_staged_subtable_for_write(&path).map_err(fail)?;
-    let nrows = table.row_count();
-    {
-        let mut writer = table
-            .row_accessor_mut()
-            .prepare(&["APPLIED"])
-            .map_err(fail)?;
-        let slot = writer.column_index("APPLIED").expect("APPLIED column");
-        for &row in rows {
-            if row < nrows {
-                writer.seek(row).map_err(fail)?;
-                writer
-                    .set_value_at(slot, Value::Scalar(ScalarValue::Bool(applied)))
-                    .map_err(fail)?;
-            }
+    let mut lock = TableWriteLock::acquire_to_reread(&path, 0).map_err(fail)?;
+    let res = (|| {
+        let mut table = lock.open_table(TableOptions::new(&path))?;
+        let nrows = table.row_count();
+        let mut valid_rows: Vec<usize> = rows.iter().copied().filter(|&row| row < nrows).collect();
+        valid_rows.sort_unstable();
+        valid_rows.dedup();
+        if valid_rows.is_empty() {
+            return Ok(());
         }
-        writer.flush().map_err(fail)?;
-    }
-    table
-        .prepare_write()
-        .save_selected_columns(&["APPLIED"])
-        .map_err(fail)?;
+        let current = table
+            .column_accessor("APPLIED")?
+            .scalar_cells_owned_for_rows(&valid_rows)?;
+        let changed_rows: Vec<usize> = valid_rows
+            .into_iter()
+            .zip(current)
+            .filter_map(|(row, value)| {
+                (!matches!(value, Some(ScalarValue::Bool(v)) if v == applied)).then_some(row)
+            })
+            .collect();
+        if changed_rows.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut writer = table.row_accessor_mut().prepare(&["APPLIED"])?;
+            let slot = writer.column_index("APPLIED").expect("APPLIED column");
+            for &row in &changed_rows {
+                writer.seek(row)?;
+                writer.set_value_at(slot, Value::Scalar(ScalarValue::Bool(applied)))?;
+            }
+            writer.flush()?;
+        }
+        lock.record_write();
+        table
+            .prepare_write()
+            .using_write_lock(Some(&lock))
+            .save_selected_rows(&["APPLIED"], &changed_rows)?;
+        Ok(())
+    })();
+    let released = lock.release();
+    res.map_err(fail)?;
+    released.map_err(fail)?;
     Ok(())
 }
 
@@ -187,7 +224,7 @@ pub fn write_flag_cmd_table(
         path: path.display().to_string(),
         reason: format!("write FLAG_CMD: {source}"),
     };
-    let mut table = open_staged_subtable_for_write(&path).map_err(fail)?;
+    let table = open_staged_subtable_for_write(&path).map_err(fail)?;
     let records: Vec<RecordValue> = entries
         .iter()
         .map(|entry| {
@@ -207,7 +244,7 @@ pub fn write_flag_cmd_table(
             row
         })
         .collect();
-    table.append_records_in_place(&records).map_err(fail)
+    table.append_records_and_close(&records).map_err(fail)
 }
 
 /// Write flag commands to a text file (respecting `overwrite`).
@@ -217,13 +254,10 @@ pub fn write_flag_cmd_file(
     overwrite: bool,
 ) -> Result<(), FlaggingError> {
     if !overwrite && path.exists() {
-        return Err(FlaggingError::MutateFlags {
-            path: path.display().to_string(),
-            reason: format!(
-                "You have set overwrite to False. Remove {} before saving the flag commands",
-                path.display()
-            ),
-        });
+        return Err(FlaggingError::InvalidFlagCmd(format!(
+            "You have set overwrite to False. Remove {} before saving the flag commands",
+            path.display()
+        )));
     }
     let mut text = String::new();
     for entry in entries {
@@ -239,18 +273,31 @@ pub fn write_flag_cmd_file(
     })
 }
 
-fn read_f64_col(
-    table: &casa_tables::Table,
+fn read_scalar_cells(
+    table: &Table,
     name: &str,
     path: &Path,
-) -> Result<Vec<f64>, FlaggingError> {
+    rows: Option<&[usize]>,
+) -> Result<Vec<Option<ScalarValue>>, FlaggingError> {
     table
         .column_accessor(name)
-        .and_then(|c| c.scalar_cells_owned())
+        .and_then(|c| match rows {
+            Some(rows) => c.scalar_cells_owned_for_rows(rows),
+            None => c.scalar_cells_owned(),
+        })
         .map_err(|source| FlaggingError::MutateFlags {
             path: path.display().to_string(),
             reason: format!("read FLAG_CMD.{name}: {source}"),
-        })?
+        })
+}
+
+fn read_f64_col(
+    table: &Table,
+    name: &str,
+    path: &Path,
+    rows: Option<&[usize]>,
+) -> Result<Vec<f64>, FlaggingError> {
+    read_scalar_cells(table, name, path, rows)?
         .into_iter()
         .map(|cell| match cell {
             Some(ScalarValue::Float64(v)) => Ok(v),
@@ -261,17 +308,12 @@ fn read_f64_col(
 }
 
 fn read_i32_col(
-    table: &casa_tables::Table,
+    table: &Table,
     name: &str,
     path: &Path,
+    rows: Option<&[usize]>,
 ) -> Result<Vec<i32>, FlaggingError> {
-    table
-        .column_accessor(name)
-        .and_then(|c| c.scalar_cells_owned())
-        .map_err(|source| FlaggingError::MutateFlags {
-            path: path.display().to_string(),
-            reason: format!("read FLAG_CMD.{name}: {source}"),
-        })?
+    read_scalar_cells(table, name, path, rows)?
         .into_iter()
         .map(|cell| match cell {
             Some(ScalarValue::Int32(v)) => Ok(v),
@@ -281,17 +323,12 @@ fn read_i32_col(
 }
 
 fn read_bool_col(
-    table: &casa_tables::Table,
+    table: &Table,
     name: &str,
     path: &Path,
+    rows: Option<&[usize]>,
 ) -> Result<Vec<bool>, FlaggingError> {
-    table
-        .column_accessor(name)
-        .and_then(|c| c.scalar_cells_owned())
-        .map_err(|source| FlaggingError::MutateFlags {
-            path: path.display().to_string(),
-            reason: format!("read FLAG_CMD.{name}: {source}"),
-        })?
+    read_scalar_cells(table, name, path, rows)?
         .into_iter()
         .map(|cell| match cell {
             Some(ScalarValue::Bool(v)) => Ok(v),
@@ -301,17 +338,12 @@ fn read_bool_col(
 }
 
 fn read_string_col(
-    table: &casa_tables::Table,
+    table: &Table,
     name: &str,
     path: &Path,
+    rows: Option<&[usize]>,
 ) -> Result<Vec<String>, FlaggingError> {
-    table
-        .column_accessor(name)
-        .and_then(|c| c.scalar_cells_owned())
-        .map_err(|source| FlaggingError::MutateFlags {
-            path: path.display().to_string(),
-            reason: format!("read FLAG_CMD.{name}: {source}"),
-        })?
+    read_scalar_cells(table, name, path, rows)?
         .into_iter()
         .map(|cell| match cell {
             Some(ScalarValue::String(v)) => Ok(v),

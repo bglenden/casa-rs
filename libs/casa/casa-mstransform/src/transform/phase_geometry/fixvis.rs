@@ -88,6 +88,23 @@ pub fn fix_vis(options: &FixVisOptions) -> Result<PathBuf, MsTransformError> {
             source,
         }
     })?;
+    let input_canonical =
+        options
+            .input_ms
+            .canonicalize()
+            .map_err(|error| MsTransformError::PrepareOutput {
+                path: options.input_ms.display().to_string(),
+                reason: error.to_string(),
+            })?;
+    let in_place = options
+        .output_ms
+        .as_ref()
+        .is_none_or(|path| path.as_os_str().is_empty())
+        || destination
+            .canonicalize()
+            .ok()
+            .is_some_and(|dest_canonical| dest_canonical == input_canonical);
+
     let field_table = input
         .field()
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
@@ -108,7 +125,9 @@ pub fn fix_vis(options: &FixVisOptions) -> Result<PathBuf, MsTransformError> {
     if selected_fields.is_empty() {
         tracing::warn!("Field selection returned zero results.");
         drop(input);
-        copy_if_different(&options.input_ms, &destination)?;
+        if !in_place {
+            copy_if_different(&input_canonical, &destination)?;
+        }
         return Ok(destination);
     }
 
@@ -133,37 +152,149 @@ pub fn fix_vis(options: &FixVisOptions) -> Result<PathBuf, MsTransformError> {
 
     let all_fields_selected = selected_fields.len() == num_fields;
     let vis_cols = resolve_fixvis_columns(&input, &options.data_column)?;
-    let phasecenter_trimmed = options.phasecenter.trim();
-    let shift_targets = if phasecenter_trimmed.is_empty() {
-        None
-    } else {
-        let mut map = BTreeMap::new();
-        for &fid in &selected_fields {
-            let old_dir = raw_field_phase_direction(&input, fid as usize)
-                .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
-            let (new_dir, new_ref) = parse_fixvis_phasecenter(
-                phasecenter_trimmed,
-                &old_dir,
-                field_frames[fid as usize],
-                is_var_ref,
-                num_fields,
-                all_fields_selected,
-            )?;
-            map.insert(
-                fid,
-                FieldShiftSpec {
-                    target_direction: new_dir,
-                    parsed_angles: None,
-                    override_ref: Some(new_ref),
-                },
+    let shift_targets = build_shift_targets(
+        &input,
+        options.phasecenter.trim(),
+        &selected_fields,
+        &field_frames,
+        is_var_ref,
+        num_fields,
+        all_fields_selected,
+    )?;
+
+    if in_place {
+        fix_vis_in_place(
+            input,
+            options,
+            &selected_fields,
+            requested_ref,
+            &vis_cols,
+            all_fields_selected,
+            shift_targets.as_ref(),
+        )?;
+        return Ok(destination);
+    }
+
+    drop(input);
+    fix_vis_staged(
+        &input_canonical,
+        &destination,
+        options,
+        selected_fields,
+        requested_ref,
+        &vis_cols,
+        all_fields_selected,
+        shift_targets.as_ref(),
+    )?;
+    Ok(destination)
+}
+
+fn build_shift_targets(
+    input: &MeasurementSet,
+    phasecenter_trimmed: &str,
+    selected_fields: &[i32],
+    field_frames: &[DirectionRef],
+    is_var_ref: bool,
+    num_fields: usize,
+    all_fields_selected: bool,
+) -> Result<Option<BTreeMap<i32, FieldShiftSpec>>, MsTransformError> {
+    if phasecenter_trimmed.is_empty() {
+        return Ok(None);
+    }
+    let two_tokens = phasecenter_trimmed.split_whitespace().count() == 2;
+    let mut map = BTreeMap::new();
+    for &fid in selected_fields {
+        let old_dir = if two_tokens {
+            raw_field_phase_direction(input, fid as usize)
+                .map_err(|e| MsTransformError::Spectrum(e.to_string()))?
+        } else {
+            MDirection::from_angles(0.0, 0.0, field_frames[fid as usize])
+        };
+        let (new_dir, new_ref) = parse_fixvis_phasecenter(
+            phasecenter_trimmed,
+            &old_dir,
+            field_frames[fid as usize],
+            is_var_ref,
+            num_fields,
+            all_fields_selected,
+        )?;
+        map.insert(
+            fid,
+            FieldShiftSpec {
+                target_direction: new_dir,
+                parsed_angles: None,
+                override_ref: Some(new_ref),
+            },
+        );
+    }
+    Ok(Some(map))
+}
+
+fn fix_vis_in_place(
+    input: MeasurementSet,
+    options: &FixVisOptions,
+    selected_fields: &[i32],
+    requested_ref: DirectionRef,
+    vis_cols: &[String],
+    all_fields_selected: bool,
+    shift_targets: Option<&BTreeMap<i32, FieldShiftSpec>>,
+) -> Result<(), MsTransformError> {
+    check_write_access(&options.input_ms).map_err(|error| MsTransformError::PrepareOutput {
+        path: options.input_ms.display().to_string(),
+        reason: error.to_string(),
+    })?;
+    if let Some(targets) = shift_targets {
+        if requested_ref != DirectionRef::J2000 {
+            tracing::warn!(
+                "When changing phase center, can only write new UVW coordinates in J2000."
             );
         }
-        Some(map)
-    };
-    drop(input);
+        super::apply_phase_shift_with_ms(
+            input,
+            &options.input_ms,
+            super::PhaseShiftParams {
+                field_targets: targets,
+                target_uvw_ref: Some(DirectionRef::J2000),
+                target_vis_cols: vis_cols,
+                all_fields_selected,
+                convention: super::PhaseShiftConvention::FixVis,
+                cancel: options.cancel.as_ref(),
+                update_field: true,
+            },
+        )?;
+    } else {
+        drop(input);
+        recalculate_ms_uvw(
+            &options.input_ms,
+            &RecalculateUvwOptions {
+                fields: Some(selected_fields.to_vec()),
+                target_ref: Some(requested_ref),
+                reuse: options.reuse,
+                update_field_directions: true,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
+    }
+    if let Some(history) = &options.history {
+        append_task_history(&options.input_ms, history)?;
+    }
+    Ok(())
+}
 
+#[allow(clippy::too_many_arguments)]
+fn fix_vis_staged(
+    input_canonical: &Path,
+    destination: &Path,
+    options: &FixVisOptions,
+    selected_fields: Vec<i32>,
+    requested_ref: DirectionRef,
+    vis_cols: &[String],
+    all_fields_selected: bool,
+    shift_targets: Option<&BTreeMap<i32, FieldShiftSpec>>,
+) -> Result<(), MsTransformError> {
     if destination.symlink_metadata().is_ok() {
-        check_replacement_target(&destination)?;
+        check_replacement_target(destination)?;
     }
     if let Some(parent) = destination
         .parent()
@@ -175,71 +306,73 @@ pub fn fix_vis(options: &FixVisOptions) -> Result<PathBuf, MsTransformError> {
         })?;
     }
 
-    let stage = Stage::reserve(&destination, "casa-rs-fixvis").map_err(|error| {
+    let stage = Stage::reserve(destination, "casa-rs-fixvis").map_err(|error| {
         MsTransformError::PrepareOutput {
             path: destination.display().to_string(),
             reason: error.to_string(),
         }
     })?;
 
-    let result =
-        (|| -> Result<(), MsTransformError> {
-            let canonical = options.input_ms.canonicalize().map_err(|error| {
-                MsTransformError::PrepareOutput {
-                    path: stage.path().display().to_string(),
-                    reason: error.to_string(),
-                }
-            })?;
-            copy_locked_table_tree(&canonical, stage.path()).map_err(|error| {
-                MsTransformError::PrepareOutput {
-                    path: stage.path().display().to_string(),
-                    reason: error.to_string(),
-                }
-            })?;
-
-            if let Some(targets) = &shift_targets {
-                if requested_ref != DirectionRef::J2000 {
-                    tracing::warn!(
-                        "When changing phase center, can only write new UVW coordinates in J2000."
-                    );
-                }
-                apply_phase_shift_to_ms(
-                    stage.path(),
-                    targets,
-                    Some(DirectionRef::J2000),
-                    &vis_cols,
-                    all_fields_selected,
-                    super::PhaseShiftConvention::FixVis,
-                    options.cancel.as_ref(),
-                )?;
-            } else {
-                recalculate_ms_uvw(
-                    stage.path(),
-                    &RecalculateUvwOptions {
-                        fields: Some(selected_fields),
-                        target_ref: Some(requested_ref),
-                        reuse: options.reuse,
-                        update_field_directions: true,
-                        ..Default::default()
-                    },
-                )
-                .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
+    let result = (|| -> Result<(), MsTransformError> {
+        copy_locked_table_tree(input_canonical, stage.path()).map_err(|error| {
+            MsTransformError::PrepareOutput {
+                path: stage.path().display().to_string(),
+                reason: error.to_string(),
             }
+        })?;
 
-            if let Some(history) = &options.history {
-                append_task_history(stage.path(), history)?;
+        if let Some(targets) = shift_targets {
+            if requested_ref != DirectionRef::J2000 {
+                tracing::warn!(
+                    "When changing phase center, can only write new UVW coordinates in J2000."
+                );
             }
-            publish_replace(&stage, &destination)?;
-            Ok(())
-        })();
+            apply_phase_shift_to_ms(
+                stage.path(),
+                targets,
+                Some(DirectionRef::J2000),
+                vis_cols,
+                all_fields_selected,
+                super::PhaseShiftConvention::FixVis,
+                options.cancel.as_ref(),
+            )?;
+        } else {
+            recalculate_ms_uvw(
+                stage.path(),
+                &RecalculateUvwOptions {
+                    fields: Some(selected_fields),
+                    target_ref: Some(requested_ref),
+                    reuse: options.reuse,
+                    update_field_directions: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
+        }
+
+        if let Some(history) = &options.history {
+            append_task_history(stage.path(), history)?;
+        }
+        publish_replace(&stage, destination)?;
+        Ok(())
+    })();
 
     stage.remove();
-    result.map(|()| destination)
+    result
 }
 
-fn copy_if_different(input_ms: &Path, destination: &Path) -> Result<(), MsTransformError> {
-    if input_ms == destination {
-        return Ok(());
+fn copy_if_different(input_canonical: &Path, destination: &Path) -> Result<(), MsTransformError> {
+    if destination.symlink_metadata().is_ok() {
+        check_replacement_target(destination)?;
+    }
+    if let Some(parent) = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent).map_err(|e| MsTransformError::PrepareOutput {
+            path: destination.display().to_string(),
+            reason: e.to_string(),
+        })?;
     }
     let stage = Stage::reserve(destination, "casa-rs-fixvis").map_err(|e| {
         MsTransformError::PrepareOutput {
@@ -248,13 +381,7 @@ fn copy_if_different(input_ms: &Path, destination: &Path) -> Result<(), MsTransf
         }
     })?;
     let res = (|| {
-        let canonical = input_ms
-            .canonicalize()
-            .map_err(|e| MsTransformError::PrepareOutput {
-                path: stage.path().display().to_string(),
-                reason: e.to_string(),
-            })?;
-        copy_locked_table_tree(&canonical, stage.path()).map_err(|e| {
+        copy_locked_table_tree(input_canonical, stage.path()).map_err(|e| {
             MsTransformError::PrepareOutput {
                 path: stage.path().display().to_string(),
                 reason: e.to_string(),
