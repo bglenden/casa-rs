@@ -290,6 +290,12 @@ pub(super) fn row_id_interval(term: &str) -> Option<(i64, i64)> {
     }
 }
 
+/// Membership in sorted, disjoint intervals from `canonical_numeric_ranges`.
+pub(super) fn ranges_contain(ranges: &[(i32, i32)], id: i32) -> bool {
+    let slot = ranges.partition_point(|&(_, end)| end < id);
+    ranges.get(slot).is_some_and(|&(start, _)| start <= id)
+}
+
 pub(super) fn canonical_numeric_ranges(mut values: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
     values.sort_unstable();
     let mut count = 0;
@@ -624,6 +630,18 @@ mod tests {
             [1, 2, 3]
         );
         assert!(parse_numeric_id_selector(" ", "legacy").unwrap().is_empty());
+    }
+
+    #[test]
+    fn numeric_membership_handles_gaps_and_large_reversed_intervals() {
+        let intervals = parse_numeric_id_ranges("2147483647~9,4,2~3,-7", "scan").unwrap();
+        for id in [-7, 2, 3, 4, 9, i32::MAX] {
+            assert!(ranges_contain(&intervals, id));
+        }
+        for id in [i32::MIN, -6, 0, 1, 5, 8] {
+            assert!(!ranges_contain(&intervals, id));
+        }
+        assert!(!ranges_contain(&[], 0));
     }
 
     #[test]

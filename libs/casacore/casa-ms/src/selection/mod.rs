@@ -175,12 +175,9 @@ pub(crate) struct CompiledMsSelection {
     casa_baseline: Option<BaselineSelection>,
     time_range: Option<(f64, f64)>,
     casa_time: Option<TimeSelection>,
-    scan_numbers: Vec<i32>,
     casa_scan_ranges: Option<Vec<(i32, i32)>>,
     state_ids: Vec<i32>,
-    observation_ids: Vec<i32>,
     casa_observation_ranges: Option<Vec<(i32, i32)>>,
-    array_ids: Vec<i32>,
     casa_array_ranges: Option<Vec<(i32, i32)>>,
     casa_feed: Option<feed_expr::FeedSelection>,
     casa_uv: Option<uv_expr::UvDistanceSelection>,
@@ -867,27 +864,9 @@ impl CompiledMsSelection {
         self
     }
 
-    /// Select rows matching the given SCAN_NUMBERs.
-    pub(crate) fn scan(mut self, numbers: &[i32]) -> Self {
-        self.scan_numbers.extend_from_slice(numbers);
-        self
-    }
-
     /// Select rows matching the given STATE_IDs.
     pub(crate) fn state(mut self, ids: &[i32]) -> Self {
         self.state_ids.extend_from_slice(ids);
-        self
-    }
-
-    /// Select rows matching the given OBSERVATION_IDs.
-    pub(crate) fn observation(mut self, ids: &[i32]) -> Self {
-        self.observation_ids.extend_from_slice(ids);
-        self
-    }
-
-    /// Select rows matching the given ARRAY_IDs.
-    pub(crate) fn array(mut self, ids: &[i32]) -> Self {
-        self.array_ids.extend_from_slice(ids);
         self
     }
 
@@ -1053,23 +1032,8 @@ impl CompiledMsSelection {
             clauses.push(format!("TIME>={start} AND TIME<={end}"));
         }
 
-        if !self.scan_numbers.is_empty() {
-            clauses.push(format!("SCAN_NUMBER IN [{}]", int_list(&self.scan_numbers)));
-        }
-
         if !self.state_ids.is_empty() {
             clauses.push(format!("STATE_ID IN [{}]", int_list(&self.state_ids)));
-        }
-
-        if !self.observation_ids.is_empty() {
-            clauses.push(format!(
-                "OBSERVATION_ID IN [{}]",
-                int_list(&self.observation_ids)
-            ));
-        }
-
-        if !self.array_ids.is_empty() {
-            clauses.push(format!("ARRAY_ID IN [{}]", int_list(&self.array_ids)));
         }
 
         for expr in &self.uv_taql_exprs {

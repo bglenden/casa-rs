@@ -12,7 +12,7 @@ use super::field_syntax::{
 };
 use super::intent::MatchMode;
 use crate::selection::antenna_expr::regex::FieldRegex;
-use crate::selection::syntax::{canonical_numeric_ranges, dedup_i32, parse_numeric_id_selector};
+use crate::selection::syntax::{canonical_numeric_ranges, dedup_i32, parse_numeric_id_ranges};
 use crate::selection::{CompiledMsSelection, UvBound, UvBoundOp, UvSelectionRange, UvUnit};
 use crate::subtables::{get_f64, has_column};
 use crate::{MeasurementSet, MsError, MsResult};
@@ -20,6 +20,22 @@ use crate::{MeasurementSet, MsError, MsResult};
 use crate::listobs::{ListObsOptions, format_float_compact};
 
 pub use super::field_syntax::field_selector_workspace_bytes;
+
+/// Preserve the standard grammar's descending ranges and empty selector
+/// semantics while sharing the CASA row predicate and range lookup.
+fn legacy_ranges(
+    text: &str,
+    label: &str,
+    column: &str,
+    predicates: &mut Vec<String>,
+) -> MsResult<Option<Vec<(i32, i32)>>> {
+    let ranges = parse_numeric_id_ranges(text, label)?;
+    if ranges.is_empty() {
+        return Ok(None);
+    }
+    predicates.push(super::row_grammar::row_ids_predicate(column, &ranges));
+    Ok(Some(ranges))
+}
 
 pub(crate) fn selection_from_options(
     ms: &MeasurementSet,
@@ -46,11 +62,16 @@ pub(crate) fn selection_from_options(
             selection = selection.spw_selector(spw)?;
         }
         if !flagdata && let Some(scan) = options.scan.as_deref() {
-            selection = selection.scan(&parse_numeric_id_selector(scan, "scan")?);
+            selection.casa_scan_ranges =
+                legacy_ranges(scan, "scan", "SCAN_NUMBER", &mut selection.casa_taql_exprs)?;
         }
         if !flagdata && let Some(observation) = options.observation.as_deref() {
-            selection =
-                selection.observation(&parse_numeric_id_selector(observation, "observation")?);
+            selection.casa_observation_ranges = legacy_ranges(
+                observation,
+                "observation",
+                "OBSERVATION_ID",
+                &mut selection.casa_taql_exprs,
+            )?;
         }
         if !flagdata && let Some(antenna) = options.antenna.as_deref() {
             selection = apply_antenna_selector(ms, selection, antenna)?;
@@ -59,7 +80,8 @@ pub(crate) fn selection_from_options(
     if grammar == RowGrammar::Transform || flagdata {
         selection = super::row_grammar::apply_array_feed_uv(ms, selection, options, flagdata)?;
     } else if let Some(array) = options.array.as_deref() {
-        selection = selection.array(&parse_numeric_id_selector(array, "array")?);
+        selection.casa_array_ranges =
+            legacy_ranges(array, "array", "ARRAY_ID", &mut selection.casa_taql_exprs)?;
     }
     if grammar == RowGrammar::Casa {
         super::row_grammar::apply_feed(ms, &mut selection, options.feed.as_deref())?;

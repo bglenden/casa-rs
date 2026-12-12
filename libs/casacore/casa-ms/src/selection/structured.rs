@@ -25,10 +25,7 @@ pub(super) fn apply_structured_selection(
     let data_desc_ids: HashSet<i32> = sel.data_desc_ids.iter().copied().collect();
     let antenna_ids: HashSet<i32> = sel.antenna_ids.iter().copied().collect();
     let baselines: HashSet<(i32, i32)> = sel.baselines.iter().copied().collect();
-    let scan_numbers: HashSet<i32> = sel.scan_numbers.iter().copied().collect();
     let state_ids: HashSet<i32> = sel.state_ids.iter().copied().collect();
-    let observation_ids: HashSet<i32> = sel.observation_ids.iter().copied().collect();
-    let array_ids: HashSet<i32> = sel.array_ids.iter().copied().collect();
     let uv_lambda_by_ddid = if sel
         .uv_ranges
         .iter()
@@ -62,10 +59,10 @@ pub(super) fn apply_structured_selection(
         antenna1: needs_antennas,
         antenna2: needs_antennas,
         time: sel.time_range.is_some() || sel.casa_time.is_some(),
-        scan: !scan_numbers.is_empty() || sel.casa_scan_ranges.is_some(),
+        scan: sel.casa_scan_ranges.is_some(),
         state: !state_ids.is_empty(),
-        observation: !observation_ids.is_empty() || sel.casa_observation_ranges.is_some(),
-        array: !array_ids.is_empty() || sel.casa_array_ranges.is_some(),
+        observation: sel.casa_observation_ranges.is_some(),
+        array: sel.casa_array_ranges.is_some(),
         feed: sel.casa_feed.is_some(),
         uvw: !sel.uv_ranges.is_empty() || sel.casa_uv.is_some(),
     };
@@ -100,10 +97,7 @@ pub(super) fn apply_structured_selection(
                 &data_desc_ids,
                 &antenna_ids,
                 &baselines,
-                &scan_numbers,
                 &state_ids,
-                &observation_ids,
-                &array_ids,
                 &uv_lambda_by_ddid,
             ) {
                 rows.push(row);
@@ -158,10 +152,7 @@ pub(super) fn structured_row_matches(
     data_desc_ids: &HashSet<i32>,
     antenna_ids: &HashSet<i32>,
     baselines: &HashSet<(i32, i32)>,
-    scan_numbers: &HashSet<i32>,
     state_ids: &HashSet<i32>,
-    observation_ids: &HashSet<i32>,
-    array_ids: &HashSet<i32>,
     uv_lambda_by_ddid: &BTreeMap<i32, f64>,
 ) -> bool {
     if columns
@@ -233,31 +224,25 @@ pub(super) fn structured_row_matches(
     columns
         .scan
         .as_ref()
-        .is_none_or(|column| row_id_matches(column[slot], scan_numbers, &sel.casa_scan_ranges))
+        .is_none_or(|column| row_id_matches(column[slot], &sel.casa_scan_ranges))
         && columns
             .state
             .as_ref()
             .is_none_or(|column| state_ids.contains(&column[slot]))
-        && columns.observation.as_ref().is_none_or(|column| {
-            row_id_matches(column[slot], observation_ids, &sel.casa_observation_ranges)
-        })
+        && columns
+            .observation
+            .as_ref()
+            .is_none_or(|column| row_id_matches(column[slot], &sel.casa_observation_ranges))
         && columns
             .array
             .as_ref()
-            .is_none_or(|column| row_id_matches(column[slot], array_ids, &sel.casa_array_ranges))
+            .is_none_or(|column| row_id_matches(column[slot], &sel.casa_array_ranges))
 }
 
-pub(super) fn row_id_matches(
-    id: i32,
-    ids: &HashSet<i32>,
-    ranges: &Option<Vec<(i32, i32)>>,
-) -> bool {
-    (ids.is_empty() || ids.contains(&id))
-        && ranges.as_ref().is_none_or(|ranges| {
-            ranges
-                .iter()
-                .any(|&(start, end)| (start..=end).contains(&id))
-        })
+fn row_id_matches(id: i32, ranges: &Option<Vec<(i32, i32)>>) -> bool {
+    ranges
+        .as_ref()
+        .is_none_or(|ranges| syntax::ranges_contain(ranges, id))
 }
 
 pub(super) fn uv_range_matches(
@@ -485,8 +470,7 @@ pub(super) fn resolve_spw_to_ddid(
     let mut ddids = Vec::new();
     for row in 0..dd.row_count() {
         let id = dd.spectral_window_id(row)?;
-        let slot = intervals.partition_point(|&(_, end)| end < id);
-        if intervals.get(slot).is_some_and(|&(start, _)| start <= id) {
+        if syntax::ranges_contain(&intervals, id) {
             ddids.push(row as i32);
             if retain_channels {
                 matched.insert(id);
