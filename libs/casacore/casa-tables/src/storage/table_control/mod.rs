@@ -560,10 +560,6 @@ impl TableDatContents {
     /// Each virtual column binding gets a separate DM entry (seq_nr 1, 2, ...).
     /// Virtual engine keywords are injected into the column descriptors.
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "predates the function-length limit; #705"
-    )]
     pub(crate) fn from_snapshot_with_virtual(
         schema: &TableSchema,
         keywords: &RecordValue,
@@ -577,26 +573,20 @@ impl TableDatContents {
         first_virtual_seq: u32,
     ) -> Result<Self, StorageError> {
         use super::virtual_engine::VirtualColumnBinding;
-        use casa_core::{RecordField, ScalarValue, Value};
 
-        // Build set of virtual column names for quick lookup.
-        let virtual_col_names: std::collections::HashSet<&str> = virtual_bindings
-            .iter()
-            .map(VirtualColumnBinding::column_name)
-            .collect();
-
-        // Group virtual bindings by DM type + group name for DM entry creation.
-        // Each unique engine type gets one DM entry.
+        struct VirtualManager<'a> {
+            seq: u32,
+            type_name: String,
+            group: &'a str,
+            column: Option<usize>,
+        }
         let mut dm_entries = vec![DataManagerEntry {
             type_name: dm_type_name.to_string(),
             seq_nr: 0,
             data: dm_data.to_vec(),
         }];
 
-        // Map from column name to (dm_seq_nr, engine_type, engine_group).
-        let mut col_dm_map: std::collections::HashMap<String, (u32, String, String)> =
-            std::collections::HashMap::new();
-
+        let mut managers = std::collections::HashMap::with_capacity(virtual_bindings.len());
         let mut next_seq_nr = first_virtual_seq;
         for binding in virtual_bindings {
             use VirtualColumnBinding::*;
@@ -643,265 +633,62 @@ impl TableDatContents {
                 seq_nr,
                 data: Vec::new(),
             });
-            col_dm_map.insert(name.to_owned(), (seq_nr, type_name, group.to_owned()));
-        }
 
+            managers.insert(
+                name,
+                VirtualManager {
+                    seq: seq_nr,
+                    type_name,
+                    group,
+                    column: None,
+                },
+            );
+        }
         let columns: Vec<ColumnDescContents> = schema
             .columns()
             .iter()
-            .map(|col| {
+            .enumerate()
+            .map(|(index, col)| {
                 let mut desc = ColumnDescContents::from_column_schema(col);
                 if let Some(kw) = column_keywords.get(col.name()) {
                     desc.keywords = kw.clone();
                 }
-                // Set DM type/group for virtual columns.
-                if let Some((_seq, dm_type, dm_group)) = col_dm_map.get(col.name()) {
-                    desc.data_manager_type = dm_type.clone();
-                    desc.data_manager_group = dm_group.clone();
+
+                if let Some(manager) = managers.get_mut(col.name()) {
+                    manager.column = Some(index);
+                    desc.data_manager_type = std::mem::take(&mut manager.type_name);
+                    desc.data_manager_group = manager.group.to_owned();
                 }
                 desc
             })
             .collect();
 
         let mut table_desc = TableDescContents::from_schema_header(schema, keywords, columns);
-        let columns = &mut table_desc.columns;
-        // Inject engine-specific table and column keywords.
+
+        // Preserve binding order for table keywords, including indexed forwards.
         for binding in virtual_bindings {
-            match binding {
-                VirtualColumnBinding::Persisted { .. } => {}
-                VirtualColumnBinding::MappedVisibility {
-                    virtual_col,
-                    stored_col,
-                } => {
-                    if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *virtual_col) {
-                        desc.keywords.upsert(
-                            super::virtual_mapped_array::BACKING_COLUMN,
-                            Value::Scalar(ScalarValue::String(stored_col.clone())),
-                        );
-                    }
-                }
-                VirtualColumnBinding::Forward {
-                    col_name,
-                    ref_table,
-                } => {
-                    if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *col_name) {
-                        let rel_path = crate::table_path::strip_directory(ref_table, table_path);
-                        desc.keywords.push(RecordField::new(
-                            "_ForwardColumn_TableName".to_string(),
-                            Value::Scalar(ScalarValue::String(rel_path)),
-                        ));
-                    }
-                }
-                VirtualColumnBinding::ScaledArray {
-                    virtual_col,
-                    stored_col,
-                    scale,
-                    offset,
-                } => {
-                    if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *virtual_col) {
-                        desc.keywords.push(RecordField::new(
-                            "_BaseMappedArrayEngine_Name".to_string(),
-                            Value::Scalar(ScalarValue::String(stored_col.clone())),
-                        ));
-                        // C++ always writes ScaleName/OffsetName (empty when
-                        // fixed), FixedScale/FixedOffset, and Scale/Offset.
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledArrayEngine_ScaleName".to_string(),
-                            Value::Scalar(ScalarValue::String(String::new())),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledArrayEngine_OffsetName".to_string(),
-                            Value::Scalar(ScalarValue::String(String::new())),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledArrayEngine_FixedScale".to_string(),
-                            Value::Scalar(ScalarValue::Bool(true)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledArrayEngine_Scale".to_string(),
-                            Value::Scalar(ScalarValue::Float64(*scale)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledArrayEngine_FixedOffset".to_string(),
-                            Value::Scalar(ScalarValue::Bool(true)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledArrayEngine_Offset".to_string(),
-                            Value::Scalar(ScalarValue::Float64(*offset)),
-                        ));
-                    }
-                }
-                VirtualColumnBinding::ScaledComplexData {
-                    virtual_col,
-                    stored_col,
-                    scale,
-                    offset,
-                } => {
-                    if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *virtual_col) {
-                        desc.keywords.push(RecordField::new(
-                            "_BaseMappedArrayEngine_Name".to_string(),
-                            Value::Scalar(ScalarValue::String(stored_col.clone())),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledComplexData_ScaleName".to_string(),
-                            Value::Scalar(ScalarValue::String(String::new())),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledComplexData_OffsetName".to_string(),
-                            Value::Scalar(ScalarValue::String(String::new())),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledComplexData_FixedScale".to_string(),
-                            Value::Scalar(ScalarValue::Bool(true)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledComplexData_Scale".to_string(),
-                            Value::Scalar(ScalarValue::Complex64(*scale)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledComplexData_FixedOffset".to_string(),
-                            Value::Scalar(ScalarValue::Bool(true)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_ScaledComplexData_Offset".to_string(),
-                            Value::Scalar(ScalarValue::Complex64(*offset)),
-                        ));
-                    }
-                }
-                VirtualColumnBinding::BitFlags {
-                    virtual_col,
-                    stored_col,
-                    read_mask,
-                    write_mask,
-                } => {
-                    if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *virtual_col) {
-                        desc.keywords.push(RecordField::new(
-                            "_BaseMappedArrayEngine_Name".to_string(),
-                            Value::Scalar(ScalarValue::String(stored_col.clone())),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_BitFlagsEngine_ReadMask".to_string(),
-                            Value::Scalar(ScalarValue::UInt32(*read_mask)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_BitFlagsEngine_WriteMask".to_string(),
-                            Value::Scalar(ScalarValue::UInt32(*write_mask)),
-                        ));
-                    }
-                }
-                VirtualColumnBinding::CompressFloat {
-                    virtual_col,
-                    stored_col,
-                    scale,
-                    offset,
-                } => {
-                    if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *virtual_col) {
-                        desc.keywords.push(RecordField::new(
-                            "_BaseMappedArrayEngine_StoredColumnName".to_string(),
-                            Value::Scalar(ScalarValue::String(stored_col.clone())),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_CompressFloat_Scale".to_string(),
-                            Value::Scalar(ScalarValue::Float32(*scale)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_CompressFloat_Offset".to_string(),
-                            Value::Scalar(ScalarValue::Float32(*offset)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_CompressFloat_Fixed".to_string(),
-                            Value::Scalar(ScalarValue::Bool(true)),
-                        ));
-                    }
-                }
-                VirtualColumnBinding::CompressComplex {
-                    virtual_col,
-                    stored_col,
-                    scale,
-                    offset,
-                    single_dish,
-                } => {
-                    if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *virtual_col) {
-                        desc.keywords.push(RecordField::new(
-                            "_BaseMappedArrayEngine_StoredColumnName".to_string(),
-                            Value::Scalar(ScalarValue::String(stored_col.clone())),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_CompressComplex_Scale".to_string(),
-                            Value::Scalar(ScalarValue::Float32(*scale)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_CompressComplex_Offset".to_string(),
-                            Value::Scalar(ScalarValue::Float32(*offset)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_CompressComplex_Fixed".to_string(),
-                            Value::Scalar(ScalarValue::Bool(true)),
-                        ));
-                        desc.keywords.push(RecordField::new(
-                            "_CompressComplex_Type".to_string(),
-                            Value::Scalar(ScalarValue::String(
-                                if *single_dish {
-                                    "CompressComplexSD"
-                                } else {
-                                    "CompressComplex"
-                                }
-                                .to_string(),
-                            )),
-                        ));
-                    }
-                }
-                VirtualColumnBinding::ForwardIndexedRow {
-                    col_name,
-                    ref_table,
-                    row_column,
-                } => {
-                    if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *col_name) {
-                        let rel_path = crate::table_path::strip_directory(ref_table, table_path);
-                        desc.keywords.push(RecordField::new(
-                            "_ForwardColumn_TableName_Row".to_string(),
-                            Value::Scalar(ScalarValue::String(rel_path)),
-                        ));
-                        let (seq, _, _) = &col_dm_map[col_name];
-                        table_desc.table_keywords.upsert(
-                            format!("_ForwardColumn_RowName_{seq}"),
-                            Value::Scalar(ScalarValue::String(row_column.clone())),
-                        );
-                    }
-                }
-                VirtualColumnBinding::TaQLColumn {
-                    col_name,
-                    expression,
-                } => {
-                    if let Some(desc) = columns.iter_mut().find(|c| c.col_name == *col_name) {
-                        desc.keywords.upsert(
-                            super::virtual_taql_column::EXPR_KEYWORD,
-                            Value::Scalar(ScalarValue::String(expression.clone())),
-                        );
-                    }
-                }
+            let manager = &managers[binding.column_name()];
+            if let Some(index) = manager.column {
+                inject_virtual_keywords(
+                    binding,
+                    manager.seq,
+                    &mut table_desc.columns[index],
+                    &mut table_desc.table_keywords,
+                    table_path,
+                );
             }
         }
-
-        let plain_columns: Vec<PlainColumnEntry> = columns
+        let plain_columns = table_desc
+            .columns
             .iter()
-            .map(|c| {
-                let dm_seq_nr = if virtual_col_names.contains(c.col_name.as_str()) {
-                    col_dm_map
-                        .get(&c.col_name)
-                        .map(|(seq, _, _)| *seq)
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                PlainColumnEntry {
-                    original_name: c.col_name.clone(),
-                    dm_seq_nr,
-                    is_array: c.is_array,
-                }
+            .map(|c| PlainColumnEntry {
+                original_name: c.col_name.clone(),
+                dm_seq_nr: managers
+                    .get(c.col_name.as_str())
+                    .map_or(0, |manager| manager.seq),
+                is_array: c.is_array,
             })
             .collect();
-
         let seq_count = next_seq_nr;
 
         Ok(TableDatContents {
@@ -920,6 +707,159 @@ impl TableDatContents {
             standard: Default::default(),
             incremental: Default::default(),
         })
+    }
+}
+
+fn inject_virtual_keywords(
+    binding: &super::virtual_engine::VirtualColumnBinding,
+    seq: u32,
+    desc: &mut ColumnDescContents,
+    table_keywords: &mut RecordValue,
+    table_path: &std::path::Path,
+) {
+    use super::virtual_engine::VirtualColumnBinding;
+    use casa_core::{RecordField, ScalarValue, Value};
+    let mut push = |name: &str, value: ScalarValue| {
+        desc.keywords
+            .push(RecordField::new(name, Value::Scalar(value)))
+    };
+    match binding {
+        VirtualColumnBinding::Persisted { .. } => {}
+        VirtualColumnBinding::MappedVisibility { stored_col, .. } => {
+            desc.keywords.upsert(
+                super::virtual_mapped_array::BACKING_COLUMN,
+                Value::Scalar(ScalarValue::String(stored_col.clone())),
+            );
+        }
+        VirtualColumnBinding::Forward { ref_table, .. } => {
+            let rel_path = crate::table_path::strip_directory(ref_table, table_path);
+            push("_ForwardColumn_TableName", ScalarValue::String(rel_path));
+        }
+        VirtualColumnBinding::ScaledArray {
+            stored_col,
+            scale,
+            offset,
+            ..
+        } => {
+            push(
+                "_BaseMappedArrayEngine_Name",
+                ScalarValue::String(stored_col.clone()),
+            );
+            // C++ always writes ScaleName/OffsetName (empty when
+            // fixed), FixedScale/FixedOffset, and Scale/Offset.
+            push(
+                "_ScaledArrayEngine_ScaleName",
+                ScalarValue::String(String::new()),
+            );
+            push(
+                "_ScaledArrayEngine_OffsetName",
+                ScalarValue::String(String::new()),
+            );
+            push("_ScaledArrayEngine_FixedScale", ScalarValue::Bool(true));
+            push("_ScaledArrayEngine_Scale", ScalarValue::Float64(*scale));
+            push("_ScaledArrayEngine_FixedOffset", ScalarValue::Bool(true));
+            push("_ScaledArrayEngine_Offset", ScalarValue::Float64(*offset));
+        }
+        VirtualColumnBinding::ScaledComplexData {
+            stored_col,
+            scale,
+            offset,
+            ..
+        } => {
+            push(
+                "_BaseMappedArrayEngine_Name",
+                ScalarValue::String(stored_col.clone()),
+            );
+            push(
+                "_ScaledComplexData_ScaleName",
+                ScalarValue::String(String::new()),
+            );
+            push(
+                "_ScaledComplexData_OffsetName",
+                ScalarValue::String(String::new()),
+            );
+            push("_ScaledComplexData_FixedScale", ScalarValue::Bool(true));
+            push("_ScaledComplexData_Scale", ScalarValue::Complex64(*scale));
+            push("_ScaledComplexData_FixedOffset", ScalarValue::Bool(true));
+            push("_ScaledComplexData_Offset", ScalarValue::Complex64(*offset));
+        }
+        VirtualColumnBinding::BitFlags {
+            stored_col,
+            read_mask,
+            write_mask,
+            ..
+        } => {
+            push(
+                "_BaseMappedArrayEngine_Name",
+                ScalarValue::String(stored_col.clone()),
+            );
+            push("_BitFlagsEngine_ReadMask", ScalarValue::UInt32(*read_mask));
+            push(
+                "_BitFlagsEngine_WriteMask",
+                ScalarValue::UInt32(*write_mask),
+            );
+        }
+        VirtualColumnBinding::CompressFloat {
+            stored_col,
+            scale,
+            offset,
+            ..
+        } => {
+            push(
+                "_BaseMappedArrayEngine_StoredColumnName",
+                ScalarValue::String(stored_col.clone()),
+            );
+            push("_CompressFloat_Scale", ScalarValue::Float32(*scale));
+            push("_CompressFloat_Offset", ScalarValue::Float32(*offset));
+            push("_CompressFloat_Fixed", ScalarValue::Bool(true));
+        }
+        VirtualColumnBinding::CompressComplex {
+            stored_col,
+            scale,
+            offset,
+            single_dish,
+            ..
+        } => {
+            push(
+                "_BaseMappedArrayEngine_StoredColumnName",
+                ScalarValue::String(stored_col.clone()),
+            );
+            push("_CompressComplex_Scale", ScalarValue::Float32(*scale));
+            push("_CompressComplex_Offset", ScalarValue::Float32(*offset));
+            push("_CompressComplex_Fixed", ScalarValue::Bool(true));
+            desc.keywords.push(RecordField::new(
+                "_CompressComplex_Type".to_string(),
+                Value::Scalar(ScalarValue::String(
+                    if *single_dish {
+                        "CompressComplexSD"
+                    } else {
+                        "CompressComplex"
+                    }
+                    .to_string(),
+                )),
+            ));
+        }
+        VirtualColumnBinding::ForwardIndexedRow {
+            ref_table,
+            row_column,
+            ..
+        } => {
+            let rel_path = crate::table_path::strip_directory(ref_table, table_path);
+            push(
+                "_ForwardColumn_TableName_Row",
+                ScalarValue::String(rel_path),
+            );
+            table_keywords.upsert(
+                format!("_ForwardColumn_RowName_{seq}"),
+                Value::Scalar(ScalarValue::String(row_column.clone())),
+            );
+        }
+        VirtualColumnBinding::TaQLColumn { expression, .. } => {
+            desc.keywords.upsert(
+                super::virtual_taql_column::EXPR_KEYWORD,
+                Value::Scalar(ScalarValue::String(expression.clone())),
+            );
+        }
     }
 }
 
