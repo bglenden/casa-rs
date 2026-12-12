@@ -17,10 +17,6 @@ use casa_ms::{OptionalMainColumn, VisibilityDataColumn};
 use ndarray::ArrayD;
 use num_complex::Complex32;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 fn main() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ms_path = dir.path().join("demo.ms");
@@ -31,6 +27,20 @@ fn main() {
     let builder = MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data);
     let mut ms = MeasurementSet::create(&ms_path, builder).expect("create MS");
 
+    let num_chan: usize = 16;
+
+    add_antennas_and_fields(&mut ms);
+    add_spectral_setup(&mut ms, num_chan);
+    add_observation(&mut ms);
+    add_visibilities(&mut ms, num_chan);
+    // ---- Save ----
+    ms.save().expect("save MS");
+    println!("\nSaved to: {}\n", ms_path.display());
+
+    validate_and_print(&ms);
+}
+
+fn add_antennas_and_fields(ms: &mut MeasurementSet) {
     // ---- Populate ANTENNA subtable (3 antennas, VLA-like) ----
     let vla_positions: [(f64, f64, f64); 3] = [
         (-1601185.4, -5041977.5, 3554875.9),
@@ -82,7 +92,9 @@ fn main() {
         }
     }
     println!("Added 2 fields: 3C286 (calibrator), CygA (target)");
+}
 
+fn add_spectral_setup(ms: &mut MeasurementSet, num_chan: usize) {
     // ---- Populate POLARIZATION subtable (2 setups) ----
     {
         let pol_table = ms
@@ -125,7 +137,6 @@ fn main() {
     println!("Added 2 polarization setups: RR/RL/LR/LL and RR/LL");
 
     // ---- Populate SPECTRAL_WINDOW subtable (1 SPW, 16 channels) ----
-    let num_chan: usize = 16;
     let ref_freq: f64 = 1.4e9; // L-band
     let chan_width: f64 = 1.0e6; // 1 MHz channels
     {
@@ -198,7 +209,9 @@ fn main() {
         dd_table.add_row(row).expect("add dd");
     }
     println!("Added 1 data description (SPW 0, Pol 0)");
+}
 
+fn add_observation(ms: &mut MeasurementSet) {
     // ---- Populate OBSERVATION subtable ----
     {
         let obs_table = ms
@@ -237,7 +250,9 @@ fn main() {
         obs_table.add_row(row).expect("add obs");
     }
     println!("Added 1 observation row (VLA)");
+}
 
+fn add_visibilities(ms: &mut MeasurementSet, num_chan: usize) {
     // ---- Add main-table rows with visibility data ----
     let num_corr: usize = 4;
     let time_mjd_sec = 59000.5 * 86400.0; // MJD 59000.5 = noon UT
@@ -261,7 +276,7 @@ fn main() {
             );
 
             add_main_row(
-                &mut ms,
+                ms,
                 &[
                     ("ANTENNA1", Value::Scalar(ScalarValue::Int32(ant1))),
                     ("ANTENNA2", Value::Scalar(ScalarValue::Int32(ant2))),
@@ -283,11 +298,9 @@ fn main() {
         baselines.len(),
         num_times
     );
+}
 
-    // ---- Save ----
-    ms.save().expect("save MS");
-    println!("\nSaved to: {}\n", ms_path.display());
-
+fn validate_and_print(ms: &MeasurementSet) {
     // ---- Validate ----
     let issues = ms.validate().expect("validate");
     if issues.is_empty() {

@@ -197,10 +197,6 @@ pub fn create_two_polarization_fixture_ms(
 
 /// Create an on-disk MS fixture with multiple scans, fields, baselines, and
 /// spectral windows so averaging controls can be exercised deterministically.
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 pub fn create_msexplore_averaging_fixture_ms(root: &Path) -> PathBuf {
     let ms_path = root.join("msexplore_averaging_fixture.ms");
     let mut ms = MeasurementSet::create(
@@ -209,164 +205,9 @@ pub fn create_msexplore_averaging_fixture_ms(root: &Path) -> PathBuf {
     )
     .expect("create MS");
 
-    {
-        let mut ant = ms.antenna_mut().expect("antenna");
-        ant.add_antenna(
-            "ANT0",
-            "STA0",
-            "GROUND-BASED",
-            "ALT-AZ",
-            [0.0, 10.0, 20.0],
-            [0.0; 3],
-            12.0,
-        )
-        .unwrap();
-        ant.add_antenna(
-            "ANT1",
-            "STA1",
-            "GROUND-BASED",
-            "ALT-AZ",
-            [100.0, 110.0, 120.0],
-            [0.0; 3],
-            13.0,
-        )
-        .unwrap();
-        ant.add_antenna(
-            "ANT2",
-            "STA2",
-            "GROUND-BASED",
-            "ALT-AZ",
-            [200.0, 210.0, 220.0],
-            [0.0; 3],
-            14.0,
-        )
-        .unwrap();
-    }
-
-    {
-        let field_table = ms.subtable_mut(SubtableId::Field).expect("field");
-        for (field_id, (name, ra, dec)) in
-            [("FIELD0", 1.0_f64, 0.5_f64), ("FIELD1", 1.2_f64, 0.6_f64)]
-                .into_iter()
-                .enumerate()
-        {
-            let direction =
-                ArrayValue::Float64(ArrayD::from_shape_vec(vec![2, 1], vec![ra, dec]).unwrap());
-            let row = make_subtable_row(
-                schema::field::REQUIRED_COLUMNS,
-                &[
-                    ("NAME", Value::Scalar(ScalarValue::String(name.to_string()))),
-                    ("CODE", Value::Scalar(ScalarValue::String("T".to_string()))),
-                    ("NUM_POLY", Value::Scalar(ScalarValue::Int32(0))),
-                    ("DELAY_DIR", Value::Array(direction.clone())),
-                    ("PHASE_DIR", Value::Array(direction.clone())),
-                    ("REFERENCE_DIR", Value::Array(direction)),
-                    (
-                        "SOURCE_ID",
-                        Value::Scalar(ScalarValue::Int32(field_id as i32)),
-                    ),
-                    (
-                        "TIME",
-                        Value::Scalar(ScalarValue::Float64(TIME_BASE_SECONDS)),
-                    ),
-                    ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
-                ],
-            );
-            field_table.add_row(row).unwrap();
-        }
-    }
-
-    {
-        let pol_table = ms.subtable_mut(SubtableId::Polarization).expect("pol");
-        let corr_type =
-            ArrayValue::Int32(ArrayD::from_shape_vec(vec![4], vec![5, 6, 7, 8]).unwrap());
-        let corr_product = ArrayValue::Int32(
-            ArrayD::from_shape_vec(vec![2, 4], vec![0, 0, 1, 1, 0, 1, 0, 1]).unwrap(),
-        );
-        let row = make_subtable_row(
-            schema::polarization::REQUIRED_COLUMNS,
-            &[
-                (
-                    "NUM_CORR",
-                    Value::Scalar(ScalarValue::Int32(NUM_CORR as i32)),
-                ),
-                ("CORR_TYPE", Value::Array(corr_type)),
-                ("CORR_PRODUCT", Value::Array(corr_product)),
-                ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
-            ],
-        );
-        pol_table.add_row(row).unwrap();
-    }
-
-    {
-        let spw_table = ms.subtable_mut(SubtableId::SpectralWindow).expect("spw");
-        let f64_arr = |v: &[f64]| {
-            ArrayValue::Float64(ArrayD::from_shape_vec(vec![v.len()], v.to_vec()).unwrap())
-        };
-        for (spw_id, base_frequency_hz) in [1.0e9_f64, 1.1e9_f64].into_iter().enumerate() {
-            let freqs: Vec<f64> = (0..NUM_CHAN)
-                .map(|i| base_frequency_hz + i as f64 * 1.0e6)
-                .collect();
-            let widths = vec![1.0e6; NUM_CHAN];
-            let row = make_subtable_row(
-                schema::spectral_window::REQUIRED_COLUMNS,
-                &[
-                    (
-                        "NUM_CHAN",
-                        Value::Scalar(ScalarValue::Int32(NUM_CHAN as i32)),
-                    ),
-                    (
-                        "NAME",
-                        Value::Scalar(ScalarValue::String(format!("SPW{spw_id}"))),
-                    ),
-                    (
-                        "REF_FREQUENCY",
-                        Value::Scalar(ScalarValue::Float64(base_frequency_hz)),
-                    ),
-                    (
-                        "TOTAL_BANDWIDTH",
-                        Value::Scalar(ScalarValue::Float64(NUM_CHAN as f64 * 1.0e6)),
-                    ),
-                    ("CHAN_FREQ", Value::Array(f64_arr(&freqs))),
-                    ("CHAN_WIDTH", Value::Array(f64_arr(&widths))),
-                    ("EFFECTIVE_BW", Value::Array(f64_arr(&widths))),
-                    ("RESOLUTION", Value::Array(f64_arr(&widths))),
-                    ("MEAS_FREQ_REF", Value::Scalar(ScalarValue::Int32(5))),
-                    ("NET_SIDEBAND", Value::Scalar(ScalarValue::Int32(1))),
-                    (
-                        "FREQ_GROUP",
-                        Value::Scalar(ScalarValue::Int32(spw_id as i32)),
-                    ),
-                    (
-                        "FREQ_GROUP_NAME",
-                        Value::Scalar(ScalarValue::String(String::new())),
-                    ),
-                    ("IF_CONV_CHAIN", Value::Scalar(ScalarValue::Int32(0))),
-                    ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
-                ],
-            );
-            spw_table.add_row(row).unwrap();
-        }
-    }
-
-    {
-        let dd_table = ms.subtable_mut(SubtableId::DataDescription).expect("dd");
-        for spw_id in 0..2_i32 {
-            let row = make_subtable_row(
-                schema::data_description::REQUIRED_COLUMNS,
-                &[
-                    (
-                        "SPECTRAL_WINDOW_ID",
-                        Value::Scalar(ScalarValue::Int32(spw_id)),
-                    ),
-                    ("POLARIZATION_ID", Value::Scalar(ScalarValue::Int32(0))),
-                    ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
-                ],
-            );
-            dd_table.add_row(row).unwrap();
-        }
-    }
-
+    add_averaging_antennas_and_fields(&mut ms);
+    add_circular_polarization(&mut ms);
+    add_averaging_windows(&mut ms);
     let rows = [
         (0_i32, 1_i32, 0_i32, 0_i32, 10_i32, 0_i32, 0.0_f64),
         (0, 1, 0, 0, 10, 0, 30.0),
@@ -582,12 +423,169 @@ pub fn create_msexplore_spectrum_fixture_ms(
     ms_path
 }
 
+fn add_averaging_antennas_and_fields(ms: &mut MeasurementSet) {
+    {
+        let mut ant = ms.antenna_mut().expect("antenna");
+        ant.add_antenna(
+            "ANT0",
+            "STA0",
+            "GROUND-BASED",
+            "ALT-AZ",
+            [0.0, 10.0, 20.0],
+            [0.0; 3],
+            12.0,
+        )
+        .unwrap();
+        ant.add_antenna(
+            "ANT1",
+            "STA1",
+            "GROUND-BASED",
+            "ALT-AZ",
+            [100.0, 110.0, 120.0],
+            [0.0; 3],
+            13.0,
+        )
+        .unwrap();
+        ant.add_antenna(
+            "ANT2",
+            "STA2",
+            "GROUND-BASED",
+            "ALT-AZ",
+            [200.0, 210.0, 220.0],
+            [0.0; 3],
+            14.0,
+        )
+        .unwrap();
+    }
+
+    {
+        let field_table = ms.subtable_mut(SubtableId::Field).expect("field");
+        for (field_id, (name, ra, dec)) in
+            [("FIELD0", 1.0_f64, 0.5_f64), ("FIELD1", 1.2_f64, 0.6_f64)]
+                .into_iter()
+                .enumerate()
+        {
+            let direction =
+                ArrayValue::Float64(ArrayD::from_shape_vec(vec![2, 1], vec![ra, dec]).unwrap());
+            let row = make_subtable_row(
+                schema::field::REQUIRED_COLUMNS,
+                &[
+                    ("NAME", Value::Scalar(ScalarValue::String(name.to_string()))),
+                    ("CODE", Value::Scalar(ScalarValue::String("T".to_string()))),
+                    ("NUM_POLY", Value::Scalar(ScalarValue::Int32(0))),
+                    ("DELAY_DIR", Value::Array(direction.clone())),
+                    ("PHASE_DIR", Value::Array(direction.clone())),
+                    ("REFERENCE_DIR", Value::Array(direction)),
+                    (
+                        "SOURCE_ID",
+                        Value::Scalar(ScalarValue::Int32(field_id as i32)),
+                    ),
+                    (
+                        "TIME",
+                        Value::Scalar(ScalarValue::Float64(TIME_BASE_SECONDS)),
+                    ),
+                    ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+                ],
+            );
+            field_table.add_row(row).unwrap();
+        }
+    }
+}
+
+fn add_circular_polarization(ms: &mut MeasurementSet) {
+    let pol_table = ms.subtable_mut(SubtableId::Polarization).expect("pol");
+    let corr_type = ArrayValue::Int32(ArrayD::from_shape_vec(vec![4], vec![5, 6, 7, 8]).unwrap());
+    let corr_product = ArrayValue::Int32(
+        ArrayD::from_shape_vec(vec![2, 4], vec![0, 0, 1, 1, 0, 1, 0, 1]).unwrap(),
+    );
+    let row = make_subtable_row(
+        schema::polarization::REQUIRED_COLUMNS,
+        &[
+            (
+                "NUM_CORR",
+                Value::Scalar(ScalarValue::Int32(NUM_CORR as i32)),
+            ),
+            ("CORR_TYPE", Value::Array(corr_type)),
+            ("CORR_PRODUCT", Value::Array(corr_product)),
+            ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+        ],
+    );
+    pol_table.add_row(row).unwrap();
+}
+
+fn add_averaging_windows(ms: &mut MeasurementSet) {
+    {
+        let spw_table = ms.subtable_mut(SubtableId::SpectralWindow).expect("spw");
+        let f64_arr = |v: &[f64]| {
+            ArrayValue::Float64(ArrayD::from_shape_vec(vec![v.len()], v.to_vec()).unwrap())
+        };
+        for (spw_id, base_frequency_hz) in [1.0e9_f64, 1.1e9_f64].into_iter().enumerate() {
+            let freqs: Vec<f64> = (0..NUM_CHAN)
+                .map(|i| base_frequency_hz + i as f64 * 1.0e6)
+                .collect();
+            let widths = vec![1.0e6; NUM_CHAN];
+            let row = make_subtable_row(
+                schema::spectral_window::REQUIRED_COLUMNS,
+                &[
+                    (
+                        "NUM_CHAN",
+                        Value::Scalar(ScalarValue::Int32(NUM_CHAN as i32)),
+                    ),
+                    (
+                        "NAME",
+                        Value::Scalar(ScalarValue::String(format!("SPW{spw_id}"))),
+                    ),
+                    (
+                        "REF_FREQUENCY",
+                        Value::Scalar(ScalarValue::Float64(base_frequency_hz)),
+                    ),
+                    (
+                        "TOTAL_BANDWIDTH",
+                        Value::Scalar(ScalarValue::Float64(NUM_CHAN as f64 * 1.0e6)),
+                    ),
+                    ("CHAN_FREQ", Value::Array(f64_arr(&freqs))),
+                    ("CHAN_WIDTH", Value::Array(f64_arr(&widths))),
+                    ("EFFECTIVE_BW", Value::Array(f64_arr(&widths))),
+                    ("RESOLUTION", Value::Array(f64_arr(&widths))),
+                    ("MEAS_FREQ_REF", Value::Scalar(ScalarValue::Int32(5))),
+                    ("NET_SIDEBAND", Value::Scalar(ScalarValue::Int32(1))),
+                    (
+                        "FREQ_GROUP",
+                        Value::Scalar(ScalarValue::Int32(spw_id as i32)),
+                    ),
+                    (
+                        "FREQ_GROUP_NAME",
+                        Value::Scalar(ScalarValue::String(String::new())),
+                    ),
+                    ("IF_CONV_CHAIN", Value::Scalar(ScalarValue::Int32(0))),
+                    ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+                ],
+            );
+            spw_table.add_row(row).unwrap();
+        }
+    }
+
+    {
+        let dd_table = ms.subtable_mut(SubtableId::DataDescription).expect("dd");
+        for spw_id in 0..2_i32 {
+            let row = make_subtable_row(
+                schema::data_description::REQUIRED_COLUMNS,
+                &[
+                    (
+                        "SPECTRAL_WINDOW_ID",
+                        Value::Scalar(ScalarValue::Int32(spw_id)),
+                    ),
+                    ("POLARIZATION_ID", Value::Scalar(ScalarValue::Int32(0))),
+                    ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+                ],
+            );
+            dd_table.add_row(row).unwrap();
+        }
+    }
+}
+
 /// Create an on-disk MS fixture with realistic antenna positions and a field
 /// direction suitable for derived observational-geometry axes.
-#[expect(
-    clippy::too_many_lines,
-    reason = "predates the function-length limit; #705"
-)]
 pub fn create_msexplore_geometry_fixture_ms(root: &Path) -> PathBuf {
     let ms_path = root.join("msexplore_geometry_fixture.ms");
     let mut ms = MeasurementSet::create(
@@ -596,6 +594,88 @@ pub fn create_msexplore_geometry_fixture_ms(root: &Path) -> PathBuf {
     )
     .expect("create MS");
 
+    add_observing_geometry(&mut ms);
+    add_circular_polarization(&mut ms);
+    add_geometry_window(&mut ms);
+    for row in 0..4usize {
+        add_main_row(
+            &mut ms,
+            &[
+                ("ANTENNA1", Value::Scalar(ScalarValue::Int32(0))),
+                ("ANTENNA2", Value::Scalar(ScalarValue::Int32(1))),
+                ("FIELD_ID", Value::Scalar(ScalarValue::Int32(0))),
+                ("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(0))),
+                ("OBSERVATION_ID", Value::Scalar(ScalarValue::Int32(0))),
+                (
+                    "TIME",
+                    Value::Scalar(ScalarValue::Float64(
+                        TIME_BASE_SECONDS + row as f64 * 3600.0,
+                    )),
+                ),
+                (
+                    "TIME_CENTROID",
+                    Value::Scalar(ScalarValue::Float64(
+                        TIME_BASE_SECONDS + row as f64 * 3600.0,
+                    )),
+                ),
+                ("EXPOSURE", Value::Scalar(ScalarValue::Float64(10.0))),
+                ("INTERVAL", Value::Scalar(ScalarValue::Float64(10.0))),
+                (
+                    "SCAN_NUMBER",
+                    Value::Scalar(ScalarValue::Int32(row as i32 + 1)),
+                ),
+                (
+                    "UVW",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(vec![3], vec![30.0 + row as f64, 40.0, 0.0])
+                            .unwrap(),
+                    )),
+                ),
+                ("DATA", Value::Array(make_vis_data(row))),
+                (
+                    "WEIGHT",
+                    Value::Array(ArrayValue::Float32(
+                        ArrayD::from_shape_vec(
+                            vec![NUM_CORR],
+                            (0..NUM_CORR)
+                                .map(|corr| ((row + 1) * 100 + corr) as f32)
+                                .collect(),
+                        )
+                        .unwrap(),
+                    )),
+                ),
+                (
+                    "SIGMA",
+                    Value::Array(ArrayValue::Float32(
+                        ArrayD::from_shape_vec(
+                            vec![NUM_CORR],
+                            (0..NUM_CORR)
+                                .map(|corr| ((row + 1) as f32) + corr as f32 / 10.0)
+                                .collect(),
+                        )
+                        .unwrap(),
+                    )),
+                ),
+                (
+                    "FLAG",
+                    Value::Array(ArrayValue::Bool(
+                        ArrayD::from_shape_vec(
+                            IxDyn(&[NUM_CORR, NUM_CHAN]).f(),
+                            vec![false; NUM_CORR * NUM_CHAN],
+                        )
+                        .unwrap(),
+                    )),
+                ),
+                ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ],
+        );
+    }
+
+    ms.save().expect("save MS");
+    ms_path
+}
+
+fn add_observing_geometry(ms: &mut MeasurementSet) {
     {
         let mut ant = ms.antenna_mut().expect("antenna");
         ant.add_antenna(
@@ -701,29 +781,9 @@ pub fn create_msexplore_geometry_fixture_ms(root: &Path) -> PathBuf {
         );
         observation_table.add_row(row).unwrap();
     }
+}
 
-    {
-        let pol_table = ms.subtable_mut(SubtableId::Polarization).expect("pol");
-        let corr_type =
-            ArrayValue::Int32(ArrayD::from_shape_vec(vec![4], vec![5, 6, 7, 8]).unwrap());
-        let corr_product = ArrayValue::Int32(
-            ArrayD::from_shape_vec(vec![2, 4], vec![0, 0, 1, 1, 0, 1, 0, 1]).unwrap(),
-        );
-        let row = make_subtable_row(
-            schema::polarization::REQUIRED_COLUMNS,
-            &[
-                (
-                    "NUM_CORR",
-                    Value::Scalar(ScalarValue::Int32(NUM_CORR as i32)),
-                ),
-                ("CORR_TYPE", Value::Array(corr_type)),
-                ("CORR_PRODUCT", Value::Array(corr_product)),
-                ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
-            ],
-        );
-        pol_table.add_row(row).unwrap();
-    }
-
+fn add_geometry_window(ms: &mut MeasurementSet) {
     {
         let spw_table = ms.subtable_mut(SubtableId::SpectralWindow).expect("spw");
         let freqs: Vec<f64> = (0..NUM_CHAN).map(|i| 1.0e9 + i as f64 * 1.0e6).collect();
@@ -777,85 +837,7 @@ pub fn create_msexplore_geometry_fixture_ms(root: &Path) -> PathBuf {
         );
         dd_table.add_row(row).unwrap();
     }
-
-    for row in 0..4usize {
-        add_main_row(
-            &mut ms,
-            &[
-                ("ANTENNA1", Value::Scalar(ScalarValue::Int32(0))),
-                ("ANTENNA2", Value::Scalar(ScalarValue::Int32(1))),
-                ("FIELD_ID", Value::Scalar(ScalarValue::Int32(0))),
-                ("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(0))),
-                ("OBSERVATION_ID", Value::Scalar(ScalarValue::Int32(0))),
-                (
-                    "TIME",
-                    Value::Scalar(ScalarValue::Float64(
-                        TIME_BASE_SECONDS + row as f64 * 3600.0,
-                    )),
-                ),
-                (
-                    "TIME_CENTROID",
-                    Value::Scalar(ScalarValue::Float64(
-                        TIME_BASE_SECONDS + row as f64 * 3600.0,
-                    )),
-                ),
-                ("EXPOSURE", Value::Scalar(ScalarValue::Float64(10.0))),
-                ("INTERVAL", Value::Scalar(ScalarValue::Float64(10.0))),
-                (
-                    "SCAN_NUMBER",
-                    Value::Scalar(ScalarValue::Int32(row as i32 + 1)),
-                ),
-                (
-                    "UVW",
-                    Value::Array(ArrayValue::Float64(
-                        ArrayD::from_shape_vec(vec![3], vec![30.0 + row as f64, 40.0, 0.0])
-                            .unwrap(),
-                    )),
-                ),
-                ("DATA", Value::Array(make_vis_data(row))),
-                (
-                    "WEIGHT",
-                    Value::Array(ArrayValue::Float32(
-                        ArrayD::from_shape_vec(
-                            vec![NUM_CORR],
-                            (0..NUM_CORR)
-                                .map(|corr| ((row + 1) * 100 + corr) as f32)
-                                .collect(),
-                        )
-                        .unwrap(),
-                    )),
-                ),
-                (
-                    "SIGMA",
-                    Value::Array(ArrayValue::Float32(
-                        ArrayD::from_shape_vec(
-                            vec![NUM_CORR],
-                            (0..NUM_CORR)
-                                .map(|corr| ((row + 1) as f32) + corr as f32 / 10.0)
-                                .collect(),
-                        )
-                        .unwrap(),
-                    )),
-                ),
-                (
-                    "FLAG",
-                    Value::Array(ArrayValue::Bool(
-                        ArrayD::from_shape_vec(
-                            IxDyn(&[NUM_CORR, NUM_CHAN]).f(),
-                            vec![false; NUM_CORR * NUM_CHAN],
-                        )
-                        .unwrap(),
-                    )),
-                ),
-                ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
-            ],
-        );
-    }
-
-    ms.save().expect("save MS");
-    ms_path
 }
-
 /// Create a Complex32 visibility array with shape `[num_corr, num_chan]`
 /// and deterministic values based on the row index.
 pub fn make_vis_data(row: usize) -> ArrayValue {
