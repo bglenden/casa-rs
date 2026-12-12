@@ -447,3 +447,23 @@ def test_required_path_valid_does_not_dispatch_invalid_union_types(monkeypatch):
         "{'cell': ['must be of cIntVec type', 'must be of cStr type', 'must be of cFloat type', "
         "'must be of cStrVec type', 'must be of cInt type', 'must be of cFloatVec type']}"
     )
+
+
+@pytest.mark.parametrize("fields", ["single-field", "all-fields"])
+def test_frozen_vlass_profiles_reach_tclean_unchanged(fields, monkeypatch, tmp_path):
+    """Use the canonical sparse inputs without opening a large MeasurementSet."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10, supplied by pytest
+        import tomli as tomllib
+
+    path = REPO_ROOT / "resources/test-profiles" / f"vlass-{fields}-awproject.toml"
+    profile = tomllib.loads(path.read_text(encoding="utf-8"))
+    values = profile["parameters"]
+    monkeypatch.chdir(tmp_path)
+    for vis in values["vis"]:
+        (tmp_path / vis).mkdir()
+    captured = _capture_runs(monkeypatch)
+    tasks.tclean(**values)
+    assert captured["task"] == profile["casars"]["surface"]
+    assert captured["overrides"] == values

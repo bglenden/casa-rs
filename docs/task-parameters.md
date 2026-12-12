@@ -65,6 +65,26 @@ Relative dataset and product paths resolve against the explicit workspace or
 the process current directory. They do not resolve relative to the profile file
 merely because the file lives elsewhere.
 
+## Checking the VLASS imaging profiles
+
+The two sparse profiles in `resources/test-profiles/` select one field
+(`vlass-single-field-awproject.toml`) or all 63 fields
+(`vlass-all-fields-awproject.toml`). Both request AWProject, POINTING,
+spectral windows 2 through 17, two Taylor terms and a common restoring
+beam. The default backend is `auto`. Inspect either profile without
+starting an imaging run from the repository root.
+
+```sh
+casars-imager --params resources/test-profiles/vlass-single-field-awproject.toml --show
+```
+
+In Python, load the same file with
+`profile = casars.parameters.load("resources/test-profiles/vlass-single-field-awproject.toml")`.
+Inspect `profile["field"]` and `profile["cfcache"]` before running
+`casars.tasks.tclean(**profile)` in the workspace containing the input
+MeasurementSet and the matching CASA cache. Both profiles name the cache
+explicitly. Backend selection leaves that path unchanged.
+
 ## Native EVLA AW convolution functions
 
 With `gridder = "awproject"`, `aw_cf_source = "casa-import"` is the default and
