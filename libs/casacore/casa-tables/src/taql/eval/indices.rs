@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Resolve a slice once per dimension, independently of the number of cells.
-use super::{Expr, IndexElement, IndexStyle, Literal, TaqlError, UnaryOp};
+use super::{EvalContext, IndexElement, IndexStyle, TaqlError, eval_expr};
 
 pub(super) struct Axis {
     first: usize,
@@ -97,9 +97,10 @@ fn slice(
 pub(super) fn plan(
     shape: &[usize],
     indices: &[IndexElement],
-    style: IndexStyle,
-    mut integer: impl FnMut(&Expr) -> Result<i64, TaqlError>,
+    ctx: &EvalContext<'_>,
 ) -> Result<(Vec<Axis>, Vec<usize>), TaqlError> {
+    let style = ctx.style;
+    let integer = |expr| eval_expr(expr, ctx)?.to_int();
     if indices.len() > shape.len() {
         return Err(invalid(format!(
             "#indices mismatches array dimensionality ({} for {}-dimensional array)",
@@ -133,9 +134,9 @@ pub(super) fn plan(
                 continue;
             }
             Some(IndexElement::Slice { start, end, step }) => slice(
-                start.as_ref().map(&mut integer).transpose()?,
-                end.as_ref().map(&mut integer).transpose()?,
-                step.as_ref().map(&mut integer).transpose()?.unwrap_or(1),
+                start.as_ref().map(integer).transpose()?,
+                end.as_ref().map(integer).transpose()?,
+                step.as_ref().map(integer).transpose()?.unwrap_or(1),
                 len,
                 style,
             )?,
@@ -151,23 +152,12 @@ pub(super) fn plan(
     Ok((axes, output))
 }
 
-pub(crate) fn literal_slice_shape(
+pub(crate) fn slice_shape(
     shape: &[usize],
     indices: &[IndexElement],
-    style: IndexStyle,
+    ctx: &EvalContext<'_>,
 ) -> Option<Vec<usize>> {
-    let (_, output) = plan(shape, indices, style, |expr| match expr {
-        Expr::Literal(Literal::Int(n)) => Ok(*n),
-        Expr::Unary {
-            op: UnaryOp::Negate,
-            operand,
-        } if let Expr::Literal(Literal::Int(n)) = operand.as_ref() => {
-            n.checked_neg().ok_or_else(|| invalid("index overflow"))
-        }
-        _ => Err(invalid("nonliteral index")),
-    })
-    .ok()?;
-    Some(output)
+    plan(shape, indices, ctx).ok().map(|(_, output)| output)
 }
 
 #[cfg(test)]

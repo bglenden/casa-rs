@@ -6,7 +6,7 @@ use super::{
     CompositeStorage, RetainedTableReadMetadata, StorageError, column_manager_type,
     is_virtual_engine, virtual_taql_column,
 };
-use crate::taql::ast::{Expr, IndexStyle, Literal};
+use crate::taql::ast::{Expr, IndexElement, IndexStyle, Literal};
 use crate::taql::eval::{EvalContext, ExprValue, eval_expr};
 use casa_core::{PrimitiveType, RecordValue, Value};
 use std::path::Path;
@@ -100,8 +100,27 @@ impl ShapeReader<'_> {
                 let Array(mut shapes) = self.infer(array, style)? else {
                     return Err(unavailable());
                 };
-                for shape in shapes.iter_mut().flatten() {
-                    *shape = crate::taql::eval::literal_slice_shape(shape, indices, style)
+                let bounds = indices
+                    .iter()
+                    .flat_map(|index| match index {
+                        IndexElement::Single(expr) => [Some(expr), None, None],
+                        IndexElement::Slice { start, end, step } => {
+                            [start.as_ref(), end.as_ref(), step.as_ref()]
+                        }
+                    })
+                    .flatten()
+                    .collect();
+                let records = scalar_records(bounds, path, &metadata.table_dat, rows)?;
+                let empty = RecordValue::default();
+                for (slot, (&row_index, shape)) in rows.iter().zip(&mut shapes).enumerate() {
+                    let Some(shape) = shape else { continue };
+                    let ctx = EvalContext {
+                        row: records.get(slot).unwrap_or(&empty),
+                        row_index,
+                        style,
+                        measures: None,
+                    };
+                    *shape = crate::taql::eval::slice_shape(shape, indices, &ctx)
                         .filter(|dims| !dims.is_empty())
                         .ok_or_else(unavailable)?;
                 }
@@ -155,17 +174,15 @@ impl ShapeReader<'_> {
     }
 }
 
-/// Evaluate only scalar arithmetic, sharing TaQL's row numbering, type
-/// conversions and evaluation rules. Never follow virtual dependencies.
-fn integer_rows(
-    expr: &Expr,
-    style: IndexStyle,
+/// Load only stored scalar operands, once per column for all bounds. Literal
+/// and row-number expressions need no per-row records.
+fn scalar_records(
+    mut pending: Vec<&Expr>,
     path: &Path,
     table: &super::TableDatContents,
     rows: &[usize],
-) -> Result<Vec<i64>, StorageError> {
-    let mut records = vec![RecordValue::new(vec![]); rows.len()];
-    let mut pending = vec![expr];
+) -> Result<Vec<RecordValue>, StorageError> {
+    let mut records = Vec::<RecordValue>::new();
     while let Some(node) = pending.pop() {
         match node {
             Expr::Literal(Literal::Int(_)) => {}
@@ -198,6 +215,7 @@ fn integer_rows(
                 let values = CompositeStorage
                     .selected_stored_scalars(path, table, name, rows, true)?
                     .ok_or_else(unavailable)?;
+                records.resize_with(rows.len(), RecordValue::default);
                 for (record, value) in records.iter_mut().zip(values) {
                     record.upsert(name, Value::Scalar(value.ok_or_else(unavailable)?));
                 }
@@ -205,11 +223,25 @@ fn integer_rows(
             _ => return Err(unavailable()),
         }
     }
+    Ok(records)
+}
+
+/// Evaluate only scalar arithmetic, sharing TaQL's row numbering, type
+/// conversions and evaluation rules. Never follow virtual dependencies.
+fn integer_rows(
+    expr: &Expr,
+    style: IndexStyle,
+    path: &Path,
+    table: &super::TableDatContents,
+    rows: &[usize],
+) -> Result<Vec<i64>, StorageError> {
+    let records = scalar_records(vec![expr], path, table, rows)?;
+    let empty = RecordValue::default();
     rows.iter()
-        .zip(records)
-        .map(|(&row_index, row)| {
+        .enumerate()
+        .map(|(slot, &row_index)| {
             let ctx = EvalContext {
-                row: &row,
+                row: records.get(slot).unwrap_or(&empty),
                 row_index,
                 style,
                 measures: None,

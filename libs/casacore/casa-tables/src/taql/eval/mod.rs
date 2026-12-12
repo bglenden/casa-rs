@@ -23,7 +23,7 @@ use num_complex::Complex64;
 #[path = "../eval_arrays.rs"]
 mod arrays;
 mod indices;
-pub(crate) use indices::literal_slice_shape;
+pub(crate) use indices::slice_shape;
 
 use super::ast::{self, *};
 use super::error::TaqlError;
@@ -1217,9 +1217,7 @@ pub(super) fn eval_array_index(
 ) -> Result<ExprValue, TaqlError> {
     let ndim = arr.shape.len();
 
-    let (axes, result_shape) = indices::plan(&arr.shape, indices, ctx.style, |expr| {
-        eval_expr(expr, ctx)?.to_int()
-    })?;
+    let (axes, result_shape) = indices::plan(&arr.shape, indices, ctx)?;
     if axes.iter().any(|axis| axis.len == 0) {
         return Ok(ExprValue::Array(ArrayValue {
             shape: result_shape,
