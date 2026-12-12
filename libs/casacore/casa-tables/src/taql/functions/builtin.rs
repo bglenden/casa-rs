@@ -12,6 +12,9 @@ pub(super) fn call_builtin(
     args: &[ExprValue],
     ctx: &EvalContext<'_>,
 ) -> Result<ExprValue, TaqlError> {
+    if let Some(test) = FloatTest::parse(lower) {
+        return test.evaluate(name, args);
+    }
     if let Some(reduction) = reductions::Reduction::parse(lower) {
         return reduction.evaluate(name, args, ctx.style);
     }
@@ -280,22 +283,6 @@ pub(super) fn call_builtin(
         }
 
         // ── Boolean/null ───────────────────────────────────────────
-        "isnan" => {
-            check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Float(v) => Ok(ExprValue::Bool(v.is_nan())),
-                ExprValue::Null => Ok(ExprValue::Null),
-                _ => Ok(ExprValue::Bool(false)),
-            }
-        }
-        "isinf" => {
-            check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Float(v) => Ok(ExprValue::Bool(v.is_infinite())),
-                ExprValue::Null => Ok(ExprValue::Null),
-                _ => Ok(ExprValue::Bool(false)),
-            }
-        }
         "iif" => {
             check_arity(name, args, 3)?;
             array::conditional(&args[0], &args[1], &args[2])
@@ -454,14 +441,6 @@ pub(super) fn call_builtin(
         }
 
         // ── Boolean/null: isfinite, isnull, isdefined ─────────────
-        "isfinite" => {
-            check_arity(name, args, 1)?;
-            match &args[0] {
-                ExprValue::Float(v) => Ok(ExprValue::Bool(v.is_finite())),
-                ExprValue::Null => Ok(ExprValue::Bool(false)),
-                _ => Ok(ExprValue::Bool(true)),
-            }
-        }
         "isnull" => {
             check_arity(name, args, 1)?;
             Ok(ExprValue::Bool(args[0].is_null()))

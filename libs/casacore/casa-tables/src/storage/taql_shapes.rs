@@ -8,6 +8,7 @@ use super::{
 };
 use crate::taql::ast::{BinaryOp, Expr, IndexElement, IndexStyle, Literal};
 use crate::taql::eval::{EvalContext, ExprValue, eval_expr};
+use crate::taql::functions::FloatTest;
 use crate::taql::functions::array::{axis_extent, element_count};
 use casa_core::{PrimitiveType, RecordValue, Value};
 use std::path::Path;
@@ -119,7 +120,12 @@ enum Threshold {
     Real(f64),
 }
 
-impl Comparison {
+enum MaskPredicate {
+    Comparison(Comparison),
+    Classify(FloatTest),
+}
+
+impl MaskPredicate {
     fn operand<'a>(
         expr: &'a Expr,
         reader: &ShapeReader<'_, '_>,
@@ -136,6 +142,13 @@ impl Comparison {
         };
         let (column, comparison) = match expr {
             Expr::ColumnRef(reference) => (reference, None),
+            Expr::FunctionCall { name, args } if !crate::taql::functions::has_udf(name) => {
+                let [Expr::ColumnRef(c)] = args.as_slice() else {
+                    return Err(unavailable());
+                };
+                let test = FloatTest::parse(&name.to_ascii_lowercase()).ok_or_else(unavailable)?;
+                (c, Some(Self::Classify(test)))
+            }
             Expr::Binary { left, op, right } if matches!(op, Eq | Ne | Lt | Le | Gt | Ge) => {
                 let (column, scalar, reversed) = match (left.as_ref(), right.as_ref()) {
                     (Expr::ColumnRef(c), v) if array(&c.column) => (c, v, false),
@@ -160,11 +173,11 @@ impl Comparison {
                 .ok_or_else(unavailable)?;
                 (
                     column,
-                    Some(Self {
+                    Some(Self::Comparison(Comparison {
                         op: *op,
                         value,
                         reversed,
-                    }),
+                    })),
                 )
             }
             _ => return Err(unavailable()),
@@ -175,6 +188,26 @@ impl Comparison {
         Ok((&column.column, comparison))
     }
 
+    fn count(&self, array: &casa_core::ArrayValue) -> Result<usize, StorageError> {
+        use casa_core::ArrayValue as A;
+        let test = match self {
+            Self::Comparison(cmp) => return cmp.count(array),
+            Self::Classify(test) => test,
+        };
+        Ok(match array {
+            A::Float32(a) => a.iter().filter(|&&v| test.real(v.into())).count(),
+            A::Float64(a) => a.iter().filter(|&&v| test.real(v)).count(),
+            A::Complex32(a) => a
+                .iter()
+                .filter(|v| test.complex(v.re.into(), v.im.into()))
+                .count(),
+            A::Complex64(a) => a.iter().filter(|v| test.complex(v.re, v.im)).count(),
+            _ => return Err(unavailable()),
+        })
+    }
+}
+
+impl Comparison {
     fn count(&self, array: &casa_core::ArrayValue) -> Result<usize, StorageError> {
         use casa_core::ArrayValue as A;
         use std::cmp::Ordering;
@@ -354,6 +387,9 @@ impl ShapeReader<'_, '_> {
             }
             Expr::FunctionCall { name, args } if args.len() == 1 => {
                 let function = name.to_ascii_lowercase();
+                if FloatTest::parse(&function).is_some() {
+                    return self.infer(&args[0], style);
+                }
                 if matches!(
                     function.as_str(),
                     "sin"
@@ -596,7 +632,7 @@ impl ShapeReader<'_, '_> {
         {
             return Ok(*counts);
         }
-        let (logical, comparison) = Comparison::operand(expr, self, style)?;
+        let (logical, predicate) = MaskPredicate::operand(expr, self, style)?;
         let table = &self.metadata.table_dat;
         let columns = &table.table_desc.columns;
         let desc = columns
@@ -604,19 +640,41 @@ impl ShapeReader<'_, '_> {
             .find(|d| d.col_name == logical && d.is_array)
             .ok_or_else(unavailable)?;
         let kind = desc.require_primitive_type()?;
-        let (name, width, mask) = if comparison.is_some() {
-            if !matches!(
+        // Integer values are always finite. Their count needs only a
+        // header, even for an arbitrarily wide cell.
+        if let Some(MaskPredicate::Classify(test)) = &predicate
+            && matches!(
                 kind,
-                PrimitiveType::Float32
-                    | PrimitiveType::Float64
-                    | PrimitiveType::Int16
+                PrimitiveType::Int16
                     | PrimitiveType::Int32
                     | PrimitiveType::Int64
                     | PrimitiveType::UInt8
                     | PrimitiveType::UInt16
                     | PrimitiveType::UInt32
-            ) {
-                return Err(unavailable());
+            )
+        {
+            let shape = CompositeStorage
+                .stored_operand_shapes(self.path, self.metadata, logical, self.rows)?
+                .pop()
+                .flatten()
+                .ok_or_else(unavailable)?;
+            let total = element_count(&shape).map_err(StorageError::FormatMismatch)?;
+            let yes = if matches!(test, FloatTest::Finite) {
+                total
+            } else {
+                0
+            };
+            return Ok((yes, total));
+        }
+        let (name, width, mask) = if let Some(test) = &predicate {
+            match kind {
+                PrimitiveType::Bool | PrimitiveType::String => return Err(unavailable()),
+                PrimitiveType::Complex32 | PrimitiveType::Complex64
+                    if matches!(test, MaskPredicate::Comparison(_)) =>
+                {
+                    return Err(unavailable());
+                }
+                _ => {}
             }
             (
                 logical,
@@ -636,7 +694,7 @@ impl ShapeReader<'_, '_> {
         let Some(cell) = self.admitted_cell(name, width)? else {
             return Ok((0, 0));
         };
-        let yes = match (comparison, mask, &cell) {
+        let yes = match (predicate, mask, &cell) {
             (Some(test), _, array) => test.count(array)?,
             (_, Some(mask), array) => super::virtual_bitflags::count_set(array, mask)?,
             (_, None, casa_core::ArrayValue::Bool(values)) => values.iter().filter(|&&v| v).count(),

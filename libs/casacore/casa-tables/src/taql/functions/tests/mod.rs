@@ -1403,3 +1403,39 @@ fn partial_reduction_axes_preserve_rank_precision_and_masks() {
     assert_eq!(sums(empty.clone(), 1), Array(array(&[0], &[])));
     assert!(call_err("sums", &[empty, Int(2)]).is_err());
 }
+
+#[test]
+fn floating_predicates_keep_axes_masks_and_casacore_complex_semantics() {
+    use crate::taql::eval::ArrayValue;
+    use ExprValue::{Complex, Float, MaskedArray};
+    let nan = f64::NAN;
+    let inf = f64::INFINITY;
+    let input = ArrayValue {
+        shape: vec![2, 2],
+        data: vec![Float(0.), Float(nan), Float(inf), Float(-inf)],
+    };
+    let mask = vec![false, true, false, false];
+    for (name, answers) in [
+        ("isfinite", [true, false, false, false]),
+        ("isinf", [false, false, true, true]),
+        ("isnan", [false, true, false, false]),
+    ] {
+        let value = call(
+            name,
+            vec![MaskedArray(Box::new(input.clone()), mask.clone())],
+        );
+        let (array, flags) = value.array_with_mask().unwrap();
+        assert_eq!(array.shape, [2, 2]);
+        assert_eq!(array.data, answers.map(ExprValue::Bool));
+        assert_eq!(flags.unwrap(), mask);
+    }
+    for (re, im, finite) in [(1., inf, true), (nan, 1., true), (nan, inf, false)] {
+        assert_eq!(
+            call(
+                "isfinite",
+                vec![Complex(num_complex::Complex64::new(re, im))]
+            ),
+            ExprValue::Bool(finite)
+        );
+    }
+}

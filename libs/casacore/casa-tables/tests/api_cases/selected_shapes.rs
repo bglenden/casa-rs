@@ -105,6 +105,8 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
     );
     source.bind_taql_column("BYTE_CUT", "CUT + 256").unwrap();
     for (name, expr) in [
+        ("nan_count", "array(1.,2,ntrue(isnan(DATA)))"),
+        ("finite_values", "flatten(marray(DATA, !isfinite(DATA)))"),
         ("above_byte", "array(1.,2,ntrue(DATA > BYTE_CUT))"),
         ("above_cut", "array(1.,2,ntrue(DATA > CUT))"),
         ("below_cut", "flatten(marray(DATA, CUT + 1 > DATA))"),
@@ -161,6 +163,8 @@ fn numeric_mask_counts_use_one_admitted_cell_per_predicate() {
             .unwrap();
         let table = Table::open(TableOptions::new(path)).unwrap();
         for (name, answers) in [
+            ("nan_count", [false, false, false, false, true]),
+            ("finite_values", [true, true, true, false, true]),
             ("above_byte", [false, false, true, false, false]),
             ("above_cut", [false, true, true, false, false]),
             ("below_cut", [false, true, true, false, true]),
@@ -217,6 +221,18 @@ fn integer_mask_counts_keep_adjacent_values_above_f64_precision() {
             "array(1.,ntrue(DATA > 9007199254740992),nfalse(DATA > 9007199254740992))",
         )
         .unwrap();
+    source
+        .add_column(
+            ColumnSchema::array_variable("finite", PrimitiveType::Float32, Some(2)),
+            None,
+        )
+        .unwrap();
+    source
+        .bind_taql_column(
+            "finite",
+            "array(1.,ntrue(isfinite(DATA)),nfalse(isinf(DATA)))",
+        )
+        .unwrap();
     let values = ndarray::arr1(&[1_i64 << 53, (1_i64 << 53) + 1]).into_dyn();
     source
         .add_row(RecordValue::new(vec![RecordField::new(
@@ -226,6 +242,12 @@ fn integer_mask_counts_keep_adjacent_values_above_f64_precision() {
         .unwrap();
     source.save(TableOptions::new(&path)).unwrap();
     let table = Table::open(TableOptions::new(path)).unwrap();
+    let finite = table.column_accessor("finite").unwrap();
+    assert_eq!(
+        finite.probe_taql_array_content(0, &mut Err).unwrap(),
+        Some(true)
+    );
+    assert_eq!(finite.array_cell(0).unwrap().shape(), [2, 2]);
     let mixed = table.column_accessor("mixed").unwrap();
     assert_eq!(
         mixed

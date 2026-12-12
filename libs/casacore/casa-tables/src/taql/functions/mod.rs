@@ -186,6 +186,51 @@ fn check_arity(name: &str, args: &[ExprValue], expected: usize) -> Result<(), Ta
     }
 }
 
+/// Numeric classifications shared by TaQL evaluation and selected mask counts.
+#[derive(Clone, Copy)]
+pub(crate) enum FloatTest {
+    Nan,
+    Infinite,
+    Finite,
+}
+
+impl FloatTest {
+    pub(crate) fn parse(lower: &str) -> Option<Self> {
+        match lower {
+            "isnan" => Some(Self::Nan),
+            "isinf" => Some(Self::Infinite),
+            "isfinite" => Some(Self::Finite),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn real(self, v: f64) -> bool {
+        match self {
+            Self::Nan => v.is_nan(),
+            Self::Infinite => v.is_infinite(),
+            Self::Finite => v.is_finite(),
+        }
+    }
+
+    pub(crate) fn complex(self, re: f64, im: f64) -> bool {
+        // casacore BasicSL/Complex.cc uses OR even for isFinite.
+        self.real(re) || self.real(im)
+    }
+
+    fn evaluate(self, name: &str, args: &[ExprValue]) -> Result<ExprValue, TaqlError> {
+        if matches!(self, Self::Finite) && matches!(args, [ExprValue::Null]) {
+            return Ok(ExprValue::Bool(false));
+        }
+        map_unary(name, args, |v| {
+            Ok(ExprValue::Bool(match v {
+                ExprValue::Float(x) => self.real(*x),
+                ExprValue::Complex(c) => self.complex(c.re, c.im),
+                _ => matches!(self, Self::Finite),
+            }))
+        })
+    }
+}
+
 fn map_unary(
     name: &str,
     args: &[ExprValue],
