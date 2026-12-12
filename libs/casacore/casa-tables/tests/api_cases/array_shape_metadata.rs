@@ -1294,3 +1294,56 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
         }
     }
 }
+
+#[test]
+fn default_manager_preserves_virtual_array_bindings() {
+    for manager in [
+        DataManagerKind::StandardStMan,
+        DataManagerKind::StManAipsIO,
+        DataManagerKind::IncrementalStMan,
+        DataManagerKind::TiledShapeStMan,
+        DataManagerKind::TiledCellStMan,
+        DataManagerKind::TiledColumnStMan,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("virtual");
+        let mut source = table(
+            &[Some(vec![2, 3]), Some(vec![2, 3])],
+            manager == DataManagerKind::TiledColumnStMan,
+        );
+        let input =
+            ArrayD::from_shape_vec(IxDyn(&[2, 3]).f(), vec![1., 2., 3., 4., 5., 6.]).unwrap();
+        source
+            .row_accessor_mut()
+            .set_cell(1, "DATA", Value::Array(ArrayValue::Float32(input.clone())))
+            .unwrap();
+        source
+            .add_column(
+                ColumnSchema::array_variable("derived", PrimitiveType::Float32, Some(2)),
+                None,
+            )
+            .unwrap();
+        source
+            .bind_taql_column("derived", "transpose(DATA)")
+            .unwrap();
+        source
+            .save(TableOptions::new(&path).with_data_manager(manager))
+            .unwrap();
+        let reopened = Table::open(TableOptions::new(&path)).unwrap();
+        assert_eq!(
+            reopened.array_shape(1, "derived").unwrap(),
+            Some(vec![3, 2]),
+            "{manager:?}"
+        );
+        let cells = reopened
+            .column_accessor("derived")
+            .unwrap()
+            .array_cells_owned_uncached(&[1])
+            .unwrap();
+        let Some(ArrayValue::Float32(values)) = &cells[0] else {
+            panic!("{manager:?} lost derived array")
+        };
+        assert_eq!(values.shape(), [3, 2]);
+        assert_eq!(values, &input.reversed_axes(), "{manager:?}");
+    }
+}

@@ -4,10 +4,6 @@ use super::*;
 
 impl CompositeStorage {
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "predates the function-length limit; #705"
-    )]
     pub(crate) fn save_borrowed(
         &self,
         control: StagedTableDat<'_>,
@@ -28,57 +24,70 @@ impl CompositeStorage {
     ) -> Result<(), StorageError> {
         use crate::table::DataManagerKind;
 
+        // The single tiled writer assumes every column belongs to the
+        // hypercube. The grouped writer keeps virtual engines separate.
+        if !virtual_bindings.is_empty() && is_tiled_dm(dm_kind) {
+            return self.save_with_bindings_borrowed(
+                control,
+                rows,
+                undefined_cells,
+                keywords,
+                private_keywords,
+                column_keywords,
+                schema,
+                table_info,
+                virtual_columns,
+                virtual_bindings,
+                dm_kind,
+                dm_group_name,
+                big_endian,
+                tile_shape,
+                &HashMap::new(),
+            );
+        }
         let table_path = control.table_path();
 
         let schema = schema.ok_or_else(|| {
             StorageError::FormatMismatch("cannot save without schema".to_string())
         })?;
 
-        let filtered_rows_storage;
-        let filtered_rows: &[RecordValue] = if undefined_cells.iter().any(|set| !set.is_empty()) {
-            filtered_rows_storage = filter_rows_for_save(rows, undefined_cells);
-            &filtered_rows_storage
-        } else {
-            rows
-        };
-        let nrrow = filtered_rows.len() as u64;
+        let nrrow = rows.len() as u64;
         let data_path = table_path.join(format!("{}0", TABLE_DATA_FILE_PREFIX));
         let has_virtual = !virtual_bindings.is_empty();
-
-        let stored_rows: Vec<RecordValue>;
-        let rows_for_data = if has_virtual {
-            stored_rows = rows
-                .iter()
-                .zip(undefined_cells)
-                .map(|(row, undef)| {
-                    let stored_fields: Vec<_> = row
-                        .fields()
-                        .iter()
-                        .filter(|f| !virtual_columns.contains(&f.name) && !undef.contains(&f.name))
-                        .cloned()
-                        .collect();
-                    RecordValue::new(stored_fields)
-                })
-                .collect();
-            &stored_rows
-        } else {
-            filtered_rows
-        };
-
-        let dm_type_name;
-        let dm_data;
         match dm_kind {
-            DataManagerKind::StManAipsIO => {
-                dm_type_name = "StManAipsIO".to_string();
-                dm_data = Vec::new();
+            DataManagerKind::StManAipsIO
+            | DataManagerKind::StandardStMan
+            | DataManagerKind::IncrementalStMan => {
+                // A newly bound virtual column usually has no values in
+                // the records. Borrow these rows when no fields need removal.
+                let needs_filter = undefined_cells.iter().any(|set| !set.is_empty())
+                    || (has_virtual
+                        && rows.iter().any(|row| {
+                            row.fields()
+                                .iter()
+                                .any(|f| virtual_columns.contains(&f.name))
+                        }));
+                let filtered_rows = needs_filter.then(|| {
+                    filter_rows_for_save(
+                        rows,
+                        undefined_cells,
+                        has_virtual.then_some(virtual_columns),
+                    )
+                });
+                let rows_for_data = filtered_rows.as_deref().unwrap_or(rows);
+                let kind = match dm_kind {
+                    DataManagerKind::StManAipsIO => "StManAipsIO",
+                    DataManagerKind::StandardStMan => "StandardStMan",
+                    _ => "IncrementalStMan",
+                };
                 let mut table_dat = if has_virtual {
                     TableDatContents::from_snapshot_with_virtual(
                         schema,
                         keywords,
                         column_keywords,
                         nrrow,
-                        &dm_type_name,
-                        &dm_data,
+                        kind,
+                        &[],
                         big_endian,
                         virtual_bindings,
                         control.keyword_table_path(),
@@ -90,150 +99,56 @@ impl CompositeStorage {
                         keywords,
                         column_keywords,
                         nrrow,
-                        &dm_type_name,
-                        &dm_data,
+                        kind,
+                        &[],
                         big_endian,
                     )
                 };
+                // Both constructors put the physical manager first. Fill its
+                // payload after the write instead of rebuilding the descriptor.
+                let group_name = dm_group_name.unwrap_or(kind);
+                let stored;
+                let columns = if has_virtual {
+                    stored = table_dat
+                        .table_desc
+                        .columns
+                        .iter()
+                        .filter(|col| !virtual_columns.contains(&col.col_name))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    stored.as_slice()
+                } else {
+                    &table_dat.table_desc.columns
+                };
+                let data = match dm_kind {
+                    DataManagerKind::StManAipsIO => {
+                        write_stman_file(
+                            &data_path,
+                            0,
+                            columns,
+                            rows_for_data,
+                            ByteOrder::BigEndian,
+                        )?;
+                        Vec::new()
+                    }
+                    DataManagerKind::StandardStMan => {
+                        let existing_name = control.existing_ssm_name(0, group_name);
+                        write_ssm_file_with_options(
+                            &data_path,
+                            columns,
+                            rows_for_data,
+                            big_endian,
+                            casacore_default_ssm,
+                            existing_name.as_deref().unwrap_or(group_name),
+                        )?
+                    }
+                    _ => write_ism_file(&data_path, columns, rows_for_data, big_endian)?,
+                };
+                table_dat.column_set.data_managers[0].data = data;
                 apply_physical_dm_descriptor_group(
                     &mut table_dat,
-                    &dm_type_name,
-                    dm_group_name.unwrap_or(&dm_type_name),
-                    virtual_columns,
-                );
-                table_dat.table_desc.private_keywords =
-                    super::hypercolumn::private_keywords_for_save(
-                        private_keywords,
-                        &table_dat.table_desc.columns,
-                        &[],
-                    );
-                control.publish(&table_dat)?;
-                let stored_col_descs: Vec<_> = table_dat
-                    .table_desc
-                    .columns
-                    .iter()
-                    .filter(|c| !virtual_columns.contains(&c.col_name))
-                    .cloned()
-                    .collect();
-                write_stman_file(
-                    &data_path,
-                    0,
-                    &stored_col_descs,
-                    rows_for_data,
-                    ByteOrder::BigEndian,
-                )?;
-            }
-            DataManagerKind::StandardStMan => {
-                dm_type_name = "StandardStMan".to_string();
-                let table_dat_tmp = if has_virtual {
-                    TableDatContents::from_snapshot_with_virtual(
-                        schema,
-                        keywords,
-                        column_keywords,
-                        nrrow,
-                        "StandardStMan",
-                        &[],
-                        big_endian,
-                        virtual_bindings,
-                        control.keyword_table_path(),
-                        1,
-                    )
-                } else {
-                    TableDatContents::from_snapshot(
-                        schema,
-                        keywords,
-                        column_keywords,
-                        nrrow,
-                        "StandardStMan",
-                        &[],
-                        big_endian,
-                    )
-                };
-                let stored_col_descs: Vec<_> = table_dat_tmp
-                    .table_desc
-                    .columns
-                    .iter()
-                    .filter(|c| !virtual_columns.contains(&c.col_name))
-                    .cloned()
-                    .collect();
-                let group_name = dm_group_name.unwrap_or(&dm_type_name);
-                let existing_name = control.existing_ssm_name(0, group_name);
-                dm_data = write_ssm_file_with_options(
-                    &data_path,
-                    &stored_col_descs,
-                    rows_for_data,
-                    big_endian,
-                    casacore_default_ssm,
-                    existing_name.as_deref().unwrap_or(group_name),
-                )?;
-                let mut table_dat = if has_virtual {
-                    TableDatContents::from_snapshot_with_virtual(
-                        schema,
-                        keywords,
-                        column_keywords,
-                        nrrow,
-                        &dm_type_name,
-                        &dm_data,
-                        big_endian,
-                        virtual_bindings,
-                        control.keyword_table_path(),
-                        1,
-                    )
-                } else {
-                    TableDatContents::from_snapshot(
-                        schema,
-                        keywords,
-                        column_keywords,
-                        nrrow,
-                        &dm_type_name,
-                        &dm_data,
-                        big_endian,
-                    )
-                };
-                apply_physical_dm_descriptor_group(
-                    &mut table_dat,
-                    &dm_type_name,
+                    kind,
                     group_name,
-                    virtual_columns,
-                );
-                table_dat.table_desc.private_keywords =
-                    super::hypercolumn::private_keywords_for_save(
-                        private_keywords,
-                        &table_dat.table_desc.columns,
-                        &[],
-                    );
-                control.publish(&table_dat)?;
-            }
-            DataManagerKind::IncrementalStMan => {
-                dm_type_name = "IncrementalStMan".to_string();
-                let table_dat_tmp = TableDatContents::from_snapshot(
-                    schema,
-                    keywords,
-                    column_keywords,
-                    nrrow,
-                    "IncrementalStMan",
-                    &[],
-                    big_endian,
-                );
-                dm_data = write_ism_file(
-                    &data_path,
-                    &table_dat_tmp.table_desc.columns,
-                    rows,
-                    big_endian,
-                )?;
-                let mut table_dat = TableDatContents::from_snapshot(
-                    schema,
-                    keywords,
-                    column_keywords,
-                    nrrow,
-                    &dm_type_name,
-                    &dm_data,
-                    big_endian,
-                );
-                apply_physical_dm_descriptor_group(
-                    &mut table_dat,
-                    &dm_type_name,
-                    dm_group_name.unwrap_or(&dm_type_name),
                     virtual_columns,
                 );
                 table_dat.table_desc.private_keywords =
@@ -248,7 +163,7 @@ impl CompositeStorage {
             | DataManagerKind::TiledShapeStMan
             | DataManagerKind::TiledCellStMan
             | DataManagerKind::TiledDataStMan => {
-                dm_type_name = match dm_kind {
+                let dm_type_name = match dm_kind {
                     DataManagerKind::TiledColumnStMan => "TiledColumnStMan",
                     DataManagerKind::TiledShapeStMan => "TiledShapeStMan",
                     DataManagerKind::TiledCellStMan => "TiledCellStMan",
@@ -405,7 +320,7 @@ impl CompositeStorage {
             .zip(undefined_cells)
             .any(|(row, undefined)| undefined.iter().any(|column| row.get(column).is_some()));
         let filtered_rows_storage =
-            rows_need_filter.then(|| filter_rows_for_save(rows, undefined_cells));
+            rows_need_filter.then(|| filter_rows_for_save(rows, undefined_cells, None));
         let filtered_rows: &[RecordValue] = filtered_rows_storage.as_deref().unwrap_or(rows);
         // These positions are hints. The indexed writers verify each field
         // name and look it up when later rows have a different layout.

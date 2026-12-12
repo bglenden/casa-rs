@@ -422,6 +422,7 @@ pub(crate) struct RequiredScalarColumnSnapshot {
 fn filter_rows_for_save(
     rows: &[RecordValue],
     undefined_cells: &[HashSet<String>],
+    virtual_columns: Option<&HashSet<String>>,
 ) -> Vec<RecordValue> {
     rows.iter()
         .enumerate()
@@ -430,7 +431,10 @@ fn filter_rows_for_save(
             let fields: Vec<_> = row
                 .fields()
                 .iter()
-                .filter(|f| undef.is_none_or(|u| !u.contains(&f.name)))
+                .filter(|f| {
+                    undef.is_none_or(|u| !u.contains(&f.name))
+                        && virtual_columns.is_none_or(|columns| !columns.contains(&f.name))
+                })
                 .cloned()
                 .collect();
             RecordValue::new(fields)
