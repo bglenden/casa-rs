@@ -168,3 +168,22 @@ fn diagonal_3x3() {
         _ => panic!("expected Array"),
     }
 }
+
+#[test]
+fn unary_math_keeps_array_axes_masks_and_empty_cells() {
+    let data = make_2d_array_f(2, 2, vec![1., 4., 9., 16.]);
+    let mask = vec![false, true, true, false];
+    let masked = ExprValue::from_array_with_mask(
+        data.array_with_mask().unwrap().0.clone(),
+        Some(mask.clone()),
+    );
+    let result = call("sqrt", vec![masked]);
+    let (array, flags) = result.array_with_mask().unwrap();
+    assert_eq!(array.shape, [2, 2]);
+    assert_eq!(flags, Some(mask.as_slice()));
+    assert_eq!(array.data[3], ExprValue::Float(4.));
+    let logs = call("log10", vec![make_2d_array_f(1, 2, vec![1., 100.])]);
+    assert_eq!(logs, make_2d_array_f(1, 2, vec![0., 2.]));
+    let empty = make_2d_array_f(2, 0, vec![]);
+    assert_eq!(call("exp", vec![empty.clone()]), empty);
+}

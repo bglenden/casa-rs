@@ -50,19 +50,10 @@ pub(super) fn call_builtin(
         "exp" => unary_float(name, args, f64::exp),
         "log" | "ln" => unary_float(name, args, f64::ln),
         "log10" => unary_float(name, args, f64::log10),
-        "sqrt" => {
-            check_arity(name, args, 1)?;
-            if args[0].is_null() {
-                return Ok(ExprValue::Null);
-            }
-            match &args[0] {
-                ExprValue::Complex(c) => Ok(ExprValue::Complex(c.sqrt())),
-                _ => {
-                    let v = args[0].to_float()?;
-                    Ok(ExprValue::Float(v.sqrt()))
-                }
-            }
-        }
+        "sqrt" => map_unary(name, args, |value| match value {
+            ExprValue::Complex(c) => Ok(ExprValue::Complex(c.sqrt())),
+            _ => Ok(ExprValue::Float(value.to_float()?.sqrt())),
+        }),
         "pow" => {
             check_arity(name, args, 2)?;
             if args[0].is_null() || args[1].is_null() {

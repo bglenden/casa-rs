@@ -163,7 +163,7 @@ pub(super) fn validate_function_call(name: &str, arguments: usize) -> Result<(),
     }
 }
 
-pub(super) fn has_udf(name: &str) -> bool {
+pub(crate) fn has_udf(name: &str) -> bool {
     with_registry(|registry| registry.contains_key(&name.to_ascii_lowercase()))
 }
 
@@ -231,12 +231,9 @@ fn angle(value: &ExprValue) -> Result<f64, TaqlError> {
 
 /// Evaluate a unary function that operates on f64.
 fn unary_float(name: &str, args: &[ExprValue], f: fn(f64) -> f64) -> Result<ExprValue, TaqlError> {
-    check_arity(name, args, 1)?;
-    if args[0].is_null() {
-        return Ok(ExprValue::Null);
-    }
-    let v = args[0].to_float()?;
-    Ok(ExprValue::Float(f(v)))
+    map_unary(name, args, |value| {
+        Ok(ExprValue::Float(f(value.to_float()?)))
+    })
 }
 
 /// Format radians as `HH:MM:SS.sss` (hours/minutes/seconds).

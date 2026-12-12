@@ -75,6 +75,9 @@ impl ShapeReader<'_> {
 
         match expr {
             Expr::Literal(_) => Ok(Scalar),
+            Expr::FunctionCall { name, .. } if crate::taql::functions::has_udf(name) => {
+                Err(unavailable())
+            }
             Expr::FunctionCall { name, args }
                 if args.is_empty()
                     && (name.eq_ignore_ascii_case("rownr")
@@ -166,6 +169,33 @@ impl ShapeReader<'_> {
             }
             Expr::FunctionCall { name, args } if args.len() == 1 => {
                 let function = name.to_ascii_lowercase();
+                if matches!(
+                    function.as_str(),
+                    "sin"
+                        | "cos"
+                        | "tan"
+                        | "asin"
+                        | "acos"
+                        | "atan"
+                        | "sinh"
+                        | "cosh"
+                        | "tanh"
+                        | "exp"
+                        | "log"
+                        | "ln"
+                        | "log10"
+                        | "sqrt"
+                        | "abs"
+                        | "floor"
+                        | "ceil"
+                        | "round"
+                        | "real"
+                        | "float"
+                        | "double"
+                        | "imag"
+                ) {
+                    return self.infer(&args[0], style);
+                }
                 if !matches!(
                     function.as_str(),
                     "shape"
