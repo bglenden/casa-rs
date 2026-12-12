@@ -356,7 +356,7 @@ fn with_calibration_layout<T>(
         &OpenOptions::default(),
         described,
         true,
-        &mut grant,
+        Some(&mut grant),
     )?;
     let held = observation
         .retained_bytes()
