@@ -23,15 +23,11 @@ static F64_PLANS: LazyLock<Mutex<PlanCache<f64>>> =
 static F32_THREADS: OnceLock<c_int> = OnceLock::new();
 static F64_THREADS: OnceLock<c_int> = OnceLock::new();
 
-// Temporary product/analysis callers drop their Fft2 after each plane. Retain
-// a small bounded set of measured plans rather than replanning every channel.
-const CACHED_PLAN_PAIRS_PER_PRECISION: usize = 8;
-
-/// The base C heap charge for a cached, single-threaded plan pair (twiddles
-/// and buffers). Linux FFTW keeps over 1 MiB for a measured prime 8191²
-/// real pair (#782); the macOS tests stay below 1 MiB.
+/// Base C heap charge for a cached single-threaded plan pair. Linux CI
+/// measured 2,179,088 bytes for a cold 8191² real pair (#782). Reserve
+/// 2.5 MiB for planner variability within the existing 32 MiB cache.
 pub const PLAN_PAIR_BYTES: usize = if cfg!(target_os = "linux") {
-    2 << 20
+    5 << 19
 } else {
     1 << 20
 };
@@ -41,7 +37,11 @@ pub const PLAN_PAIR_BYTES: usize = if cfg!(target_os = "linux") {
 /// that half are built for one execution only. Idle transforms do not pin
 /// evicted entries. This excludes active calls (including FFTW execution
 /// scratch of up to 256 KiB per buffered node) and explicitly owned plans.
-pub const PLAN_CACHE_BYTES: usize = 2 * CACHED_PLAN_PAIRS_PER_PRECISION * PLAN_PAIR_BYTES;
+pub const PLAN_CACHE_BYTES: usize = if cfg!(target_os = "linux") {
+    32 << 20
+} else {
+    16 << 20
+};
 
 /// The admitted C heap for one FFTW plan pair on `threads` threads,
 /// which a transform that owns its plans charges
@@ -52,7 +52,12 @@ pub const PLAN_CACHE_BYTES: usize = 2 * CACHED_PLAN_PAIRS_PER_PRECISION * PLAN_P
 /// law `an_owned_threaded_plan_pair_keeps_at_most_its_bytes`).
 #[must_use]
 pub const fn plan_pair_bytes(threads: usize) -> usize {
-    threads.saturating_add(1).saturating_mul(1 << 20)
+    let bytes = threads.saturating_add(1).saturating_mul(1 << 20);
+    if bytes < PLAN_PAIR_BYTES {
+        PLAN_PAIR_BYTES
+    } else {
+        bytes
+    }
 }
 
 // Linux FFTW 3.3.10 used up to 131 bytes per point in a sweep of
