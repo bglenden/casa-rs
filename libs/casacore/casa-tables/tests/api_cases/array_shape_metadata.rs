@@ -679,6 +679,10 @@ fn large_aipsio_files_keep_shape_headers_and_active_64_bit_offsets_readable() {
                 |cell| matches!(cell,Some(ArrayValue::Float32(a)) if a.iter().all(|&v| v==7.0))
             )
         );
+        let selected = column.array_cells_owned_uncached(&[1, 0, 1]).unwrap();
+        for (cell, row) in selected.iter().zip([1, 0, 1]) {
+            assert_eq!(cell.as_ref().map(|v| v.shape().to_vec()), shapes[row]);
+        }
         // The ordinary reader already accepts this format before the new
         // shape API: this check distinguishes a regression from new scope.
         for (row, expected) in shapes.iter().enumerate() {
