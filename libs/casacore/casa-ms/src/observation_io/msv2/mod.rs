@@ -1378,8 +1378,13 @@ fn has_content(
         // Computed arrays and forwarding layouts without bounded shape
         // metadata retain the existing value check.
         Err(casa_tables::TableError::ArrayShapeUnavailable { .. }) => {
-            if let Some(content) = cells.probe_taql_array_content(row, grant)? {
-                return Ok(content);
+            match cells.probe_taql_array_content(row, grant) {
+                Ok(Some(content)) => return Ok(content),
+                Ok(None) => {}
+                Err(casa_tables::ArrayProbeError::Refused(error)) => return Err(error),
+                // As for a failed header read, leave the error for the
+                // spectral read. A larger retry cannot repair storage.
+                Err(casa_tables::ArrayProbeError::Read(_)) => return Ok(true),
             }
             let Ok(values) = cells.array_cells_owned_uncached(&[row]) else {
                 return Ok(true);

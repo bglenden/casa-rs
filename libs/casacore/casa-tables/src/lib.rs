@@ -312,14 +312,14 @@ pub mod streamed_tiled {
     };
 }
 pub use table::{
-    ColumnAddition, ColumnBinding, ColumnCellIter, ColumnCellRef, ColumnChunkIter, ColumnOverride,
-    ColumnOverrides, CompressedComplexArray, DataManagerKind, EncodedArrayAppend, EndianFormat,
-    GeneratedArrayColumn, GeneratedArrayValueRun, GeneratedScalarColumn, GeneratedScalarValueRun,
-    IncrementalCorruption, IncrementalLayoutCheck, ManagerAddition, PlainReferenceRead,
-    PreparedRowAppender, PreparedTableEdit, PreparedTableRow, PreparedTableRowMut, QueryResult,
-    RecordAppendOptions, RecordColumnCell, RecordColumnIter, RequiredScalarColumnDestination,
-    RequiredScalarColumnValues, RequiredScalarColumnValuesMut, RowRange,
-    STREAMING_SCALAR_COLUMN_BUFFER_BYTES, SelectedArray1DCells, SelectedArray1DCellsMut,
+    ArrayProbeError, ColumnAddition, ColumnBinding, ColumnCellIter, ColumnCellRef, ColumnChunkIter,
+    ColumnOverride, ColumnOverrides, CompressedComplexArray, DataManagerKind, EncodedArrayAppend,
+    EndianFormat, GeneratedArrayColumn, GeneratedArrayValueRun, GeneratedScalarColumn,
+    GeneratedScalarValueRun, IncrementalCorruption, IncrementalLayoutCheck, ManagerAddition,
+    PlainReferenceRead, PreparedRowAppender, PreparedTableEdit, PreparedTableRow,
+    PreparedTableRowMut, QueryResult, RecordAppendOptions, RecordColumnCell, RecordColumnIter,
+    RequiredScalarColumnDestination, RequiredScalarColumnValues, RequiredScalarColumnValuesMut,
+    RowRange, STREAMING_SCALAR_COLUMN_BUFFER_BYTES, SelectedArray1DCells, SelectedArray1DCellsMut,
     SelectedArray1DShape, SelectedArray2D, SelectedArray2DCells, SelectedArray2DCellsMut,
     SelectedArray2DShape, SelectedReadFootprint, Slicer, SortOrder, StoredTableDescription,
     StreamedScalarColumn, StreamedScalarType, StreamedScalarValues, StreamingScalarColumnWriter,

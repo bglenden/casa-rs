@@ -830,6 +830,16 @@ pub enum TableError {
     },
 }
 
+/// Failure of an admitted array content probe.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum ArrayProbeError<E> {
+    /// The caller declined the requested workspace.
+    Refused(E),
+    /// The selected cell or its metadata could not be read.
+    Read(TableError),
+}
+
 impl From<crate::storage::StorageError> for TableError {
     fn from(value: crate::storage::StorageError) -> Self {
         Self::Storage(value.to_string())

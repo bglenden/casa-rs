@@ -183,7 +183,9 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
         let table = Table::open(TableOptions::new(&path)).unwrap();
         let column = table.column_accessor("WEIGHT_SPECTRUM").unwrap();
         let (denied, before) = peak_of(|| column.probe_taql_array_content(1, &mut Err));
-        let required = denied.unwrap_err();
+        let Err(casa_tables::ArrayProbeError::Refused(required)) = denied else {
+            panic!("expected a refused mask probe, got {denied:?}")
+        };
         assert!(
             before < width as u64,
             "{manager:?} staged {before} bytes before admission"
@@ -197,7 +199,7 @@ fn spectral_mask_probe_fits_its_grant(root: &Path) {
             })
         });
         assert_eq!(requests, 1);
-        assert_eq!(accepted, Ok(Some(true)));
+        assert_eq!(accepted.unwrap(), Some(true));
         eprintln!(
             "{manager:?} mask probe: before admission {before}, peak {peak}, grant {required}"
         );

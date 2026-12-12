@@ -48,16 +48,17 @@ pub(crate) fn probe_content(
     column: &str,
     row: usize,
     grant: &mut dyn FnMut(usize) -> bool,
-) -> Option<bool> {
+) -> Result<Option<bool>, StorageError> {
     let table = &metadata.table_dat;
     if column_manager_type(table, column) != Some("VirtualTaQLColumn") {
-        return None;
+        return Ok(None);
     }
     let desc = table
         .table_desc
         .columns
         .iter()
-        .find(|d| d.col_name == column && d.is_array)?;
+        .find(|d| d.col_name == column && d.is_array)
+        .ok_or_else(unavailable)?;
     let mut reader = ShapeReader {
         path,
         metadata,
@@ -66,8 +67,13 @@ pub(crate) fn probe_content(
         counts: Default::default(),
         cache: Default::default(),
     };
-    let shape = reader.column(desc).ok()?.pop()?;
-    Some(shape.is_some_and(|dims| !dims.is_empty() && !dims.contains(&0)))
+    match reader.column(desc) {
+        Ok(mut shapes) => Ok(shapes
+            .pop()
+            .map(|shape| shape.is_some_and(|dims| !dims.is_empty() && !dims.contains(&0)))),
+        Err(StorageError::ArrayShapeUnavailable(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 struct ShapeReader<'a, 'g> {
@@ -443,7 +449,9 @@ impl ShapeReader<'_, '_> {
             return Err(unavailable());
         };
         if bits.shape() != shape {
-            return Err(unavailable());
+            return Err(StorageError::FormatMismatch(format!(
+                "Boolean column '{name}' changed shape while reading row {row}"
+            )));
         }
         let counts = (bits.iter().filter(|&&v| v).count(), total);
         self.counts.insert(name.to_owned(), counts);

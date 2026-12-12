@@ -112,18 +112,20 @@ impl TableColumn<'_> {
     /// Returns `None` when this bounded path cannot resolve the expression.
     ///
     /// # Errors
-    /// Returns the caller's admission error before reading the cell.
+    /// Distinguishes a refused admission from a failed read. Neither should
+    /// be retried by materializing the whole table.
     #[doc(hidden)]
     pub fn probe_taql_array_content<E>(
         &self,
         row: usize,
         grant: &mut dyn FnMut(usize) -> Result<(), E>,
-    ) -> Result<Option<bool>, E> {
-        let Some((path, metadata)) = self
-            .table
-            .path()
-            .zip(self.table.inner.retained_read_metadata().ok().flatten())
-        else {
+    ) -> Result<Option<bool>, ArrayProbeError<E>> {
+        let Some((path, metadata)) = self.table.path().zip(
+            self.table
+                .inner
+                .retained_read_metadata()
+                .map_err(ArrayProbeError::Read)?,
+        ) else {
             return Ok(None);
         };
         if row >= self.table.row_count() || !self.table.inner.can_probe_persisted_expression() {
@@ -141,8 +143,8 @@ impl TableColumn<'_> {
             },
         );
         match refusal {
-            Some(error) => Err(error),
-            None => Ok(content),
+            Some(error) => Err(ArrayProbeError::Refused(error)),
+            None => content.map_err(|error| ArrayProbeError::Read(error.into())),
         }
     }
 

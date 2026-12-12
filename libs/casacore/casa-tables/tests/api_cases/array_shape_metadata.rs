@@ -1321,7 +1321,11 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
         ] {
             let cells = table.column_accessor(name).unwrap();
             assert!(cells.array_cell_has_content_uncached(1).is_err());
-            let denied = cells.probe_taql_array_content(1, &mut Err).unwrap_err();
+            let Err(casa_tables::ArrayProbeError::Refused(denied)) =
+                cells.probe_taql_array_content(1, &mut Err)
+            else {
+                panic!("expected a refused mask probe")
+            };
             assert!(denied >= 2 * 4096, "{manager:?}");
             for (row, expected) in answers.into_iter().enumerate() {
                 let mut requests = vec![];
@@ -1337,6 +1341,22 @@ fn mask_reductions_admit_only_selected_boolean_cells() {
                     assert_eq!(requests, [denied]);
                 }
             }
+        }
+        if manager == DataManagerKind::TiledShapeStMan {
+            drop(table);
+            for entry in std::fs::read_dir(&path).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_name().to_string_lossy().contains("_TSM") {
+                    std::fs::remove_file(entry.path()).unwrap();
+                }
+            }
+            let table = Table::open(TableOptions::new(&path)).unwrap();
+            let cells = table.column_accessor("weights").unwrap();
+            let result = cells.probe_taql_array_content(1, &mut |_| Ok::<_, ()>(()));
+            assert!(
+                matches!(result, Err(casa_tables::ArrayProbeError::Read(_))),
+                "{result:?}"
+            );
         }
     }
 }
