@@ -65,9 +65,11 @@ def assert_fringe_table(caltable, reference, case):
 @pytest.mark.parametrize("case", [
     "fft", "global", "zero-rates", "phase-only", "noncontiguous", "low-snr",
     "reference-switch", "stokes", "parallel", "multiband-True", "multiband-False",
-    "dispersion",
+    "dispersion", "msv4-fft", "msv4-global", "msv4-low-snr", "msv4-reference-switch",
 ])
 def test_fringefit_and_application_match_casa(tmp_path, fringe_reference, case):
+    msv4 = case.startswith("msv4-")
+    case = case.removeprefix("msv4-")
     with np.load(fringe_reference / f"{case}.npz") as reference:
         options = json.loads(str(reference["options"]))
         vis = tmp_path / "input.ms"
@@ -75,7 +77,21 @@ def test_fringefit_and_application_match_casa(tmp_path, fringe_reference, case):
         caltable = tmp_path / "solved.cal"
         defaults = dict(field="FLUX", refant="A0", solint="inf", minsnr=2.,
                         delaywindow=[-250., 250.], ratewindow=[-2e-12, 2e-12])
-        tasks.fringefit(str(vis), str(caltable), **(defaults | options["solve"]))
+        solve_input = vis
+        if msv4:
+            # The model here is unity. Exercise the equivalent unmodeled input
+            # and apply its table to the original science data.
+            with opened(vis) as source:
+                np.testing.assert_array_equal(source.getcol("MODEL_DATA"), 1.)
+            observed = tmp_path / "observed.ms"
+            tasks.split(vis=str(vis), outputvis=str(observed), datacolumn="data")
+            solve_input = tmp_path / "observed.ps.zarr"
+            tasks.msconvert(vis=str(observed), outputvis=str(solve_input), outformat="msv4",
+                            withpointing=False)
+            defaults.update(field="0", refant="0")
+            if case == "reference-switch":
+                options["solve"]["refant"] = "0,1"
+        tasks.fringefit(str(solve_input), str(caltable), **(defaults | options["solve"]))
         params = assert_fringe_table(caltable, reference, case)
 
         if case == "global":
