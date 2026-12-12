@@ -14,7 +14,7 @@ use crate::managed_model::ManagedModelFactory;
 use crate::managed_normal::ManagedNormalFactory;
 
 /// Planes of one channel-local run kept in a bounded cache and paged to
-/// disk: two model generations, the invariants (the PSF, and a mosaic's
+/// disk: one model generation (two when replaced), the invariants (the PSF, and a mosaic's
 /// weight image beside it) and two residual epochs of every image domain,
 /// each domain at its own size.
 pub struct CubeState {
@@ -30,6 +30,8 @@ struct Footprint {
     minimum: usize,
     /// Cache bytes of every block of every array.
     payload: usize,
+    /// Payload of one model backing (values and support).
+    model_payload: usize,
     /// Bytes the cache needs beyond its payload.
     overhead: usize,
     /// File bytes of every array once every block is paged out.
@@ -50,6 +52,7 @@ fn footprint(
     let mut active = 0;
     let mut creation = 0;
     let mut payload = 0;
+    let mut model_payload = 0;
     let mut disk = 0;
     for &[width, height] in domains {
         let value = ManagedPlaneArray::<f32>::footprint(directory, height, width, planes)?;
@@ -73,6 +76,7 @@ fn footprint(
                 .max(invariant.creation_bytes)
                 .max(support.creation_bytes),
         );
+        model_payload += planes * (value.block_bytes + support.block_bytes);
         payload += planes * (4 * value.block_bytes + 2 * support.block_bytes)
             + invariant_planes * invariant.block_bytes;
         disk += 4 * value.storage_bytes + invariant.storage_bytes + 2 * support.storage_bytes;
@@ -82,6 +86,7 @@ fn footprint(
     Ok(Footprint {
         minimum: overhead + active.max(creation),
         payload,
+        model_payload,
         overhead,
         disk,
     })
@@ -92,17 +97,27 @@ impl CubeState {
     /// `[width, height]` in `domains` cannot proceed, and above which every
     /// plane stays resident, for `workers` concurrent plane accesses.
     /// `dense_sensitivity` keeps each plane's weight image beside its PSF.
+    /// A regular refresh applies updates to the same model. Only a run
+    /// that replaces its model needs payload for a second set of values
+    /// and support. Keep both residual epochs, the pinned-access minimum,
+    /// construction and registry headroom, and the disk check unchanged.
     pub fn cache_limits(
         directory: &Path,
         domains: &[[usize; 2]],
         planes: usize,
         dense_sensitivity: bool,
         workers: usize,
+        replaces_model: bool,
     ) -> io::Result<(usize, usize)> {
         let footprint = footprint(directory, domains, planes, dense_sensitivity, workers)?;
+        let payload = if replaces_model {
+            footprint.payload
+        } else {
+            footprint.payload - footprint.model_payload
+        };
         Ok((
             footprint.minimum,
-            (footprint.overhead + footprint.payload).max(footprint.minimum),
+            (footprint.overhead + payload).max(footprint.minimum),
         ))
     }
 
@@ -214,5 +229,33 @@ mod tests {
         assert!(dense.disk > scalar.disk);
         assert!(dense.overhead >= scalar.overhead);
         assert!(dense.minimum >= scalar.minimum);
+    }
+
+    #[test]
+    fn in_place_updates_exclude_exactly_one_model_from_full_residency() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let domains = [[128, 64], [64, 48]];
+        let planes = 32;
+        let model: usize = domains
+            .iter()
+            .map(|&[width, height]| {
+                let values =
+                    ManagedPlaneArray::<f32>::footprint(path, height, width, planes).unwrap();
+                let support =
+                    ManagedPlaneArray::<bool>::footprint(path, height, width, planes).unwrap();
+                planes * (values.block_bytes + support.block_bytes)
+            })
+            .sum();
+        for dense in [false, true] {
+            let limits = |replace| {
+                CubeState::cache_limits(path, &domains, planes, dense, 4, replace).unwrap()
+            };
+            let (minimum, full) = limits(false);
+            let (original_minimum, original_full) = limits(true);
+            assert_eq!(minimum, original_minimum);
+            assert_eq!(original_full - full, model);
+            assert!(full >= minimum);
+        }
     }
 }

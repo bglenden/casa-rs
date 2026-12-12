@@ -64,7 +64,7 @@ pub fn run_task_in_process(
         workspace,
         options,
     );
-    task_reply(surface, outcome)
+    task_reply(surface, outcome, super::Report::into_json)
 }
 
 fn run(

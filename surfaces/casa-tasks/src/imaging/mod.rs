@@ -292,7 +292,7 @@ pub fn run_task_with_options(
     );
     let value = tclean_record(&request, &result.run, &values, &held);
     history::write_tclean_history(&request.imagename, task);
-    Ok(TaskSuccess::new(value, &result)?.with_text(text))
+    Ok(TaskSuccess::imaging(value, result)?.with_text(text))
 }
 
 pub(super) fn build_run_context(
