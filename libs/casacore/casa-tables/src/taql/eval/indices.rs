@@ -94,13 +94,34 @@ fn slice(
     })
 }
 
+/// Resolve one subscript with the same base and negative indexing for
+/// numerical cells and shape vectors.
+pub(crate) fn single_index(idx: i64, len: i64, style: IndexStyle) -> Result<usize, TaqlError> {
+    let first = relative(idx, len, style);
+    if !(0..len).contains(&first) {
+        return Err(invalid(format!(
+            "array index {idx} out of bounds (length {len})"
+        )));
+    }
+    Ok(first as usize)
+}
+
 pub(super) fn plan(
     shape: &[usize],
     indices: &[IndexElement],
     ctx: &EvalContext<'_>,
 ) -> Result<(Vec<Axis>, Vec<usize>), TaqlError> {
-    let style = ctx.style;
-    let integer = |expr| eval_expr(expr, ctx)?.to_int();
+    plan_with(shape, indices, ctx.style, |expr| {
+        eval_expr(expr, ctx)?.to_int()
+    })
+}
+
+fn plan_with(
+    shape: &[usize],
+    indices: &[IndexElement],
+    style: IndexStyle,
+    integer: impl Fn(&crate::taql::ast::Expr) -> Result<i64, TaqlError> + Copy,
+) -> Result<(Vec<Axis>, Vec<usize>), TaqlError> {
     if indices.len() > shape.len() {
         return Err(invalid(format!(
             "#indices mismatches array dimensionality ({} for {}-dimensional array)",
@@ -119,15 +140,8 @@ pub(super) fn plan(
         };
         let axis = match indices.get(pos) {
             Some(IndexElement::Single(expr)) => {
-                let idx = integer(expr)?;
-                let first = relative(idx, len, style);
-                if !(0..len).contains(&first) {
-                    return Err(invalid(format!(
-                        "array index {idx} out of bounds (length {len})"
-                    )));
-                }
                 axes.push(Axis {
-                    first: first as usize,
+                    first: single_index(integer(expr)?, len, style)?,
                     step: 1,
                     len: 1,
                 });
@@ -156,8 +170,14 @@ pub(crate) fn slice_shape(
     shape: &[usize],
     indices: &[IndexElement],
     ctx: &EvalContext<'_>,
+    bound: impl Fn(&crate::taql::ast::Expr) -> Option<i64> + Copy,
 ) -> Option<Vec<usize>> {
-    plan(shape, indices, ctx).ok().map(|(_, output)| output)
+    plan_with(shape, indices, ctx.style, |expr| match bound(expr) {
+        Some(value) => Ok(value),
+        None => eval_expr(expr, ctx)?.to_int(),
+    })
+    .ok()
+    .map(|(_, output)| output)
 }
 
 #[cfg(test)]

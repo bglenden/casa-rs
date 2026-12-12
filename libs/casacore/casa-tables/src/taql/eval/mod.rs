@@ -23,7 +23,7 @@ use num_complex::Complex64;
 #[path = "../eval_arrays.rs"]
 mod arrays;
 mod indices;
-pub(crate) use indices::slice_shape;
+pub(crate) use indices::{single_index, slice_shape};
 
 use super::ast::{self, *};
 use super::error::TaqlError;

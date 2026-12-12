@@ -165,34 +165,7 @@ impl ShapeReader<'_, '_> {
             }
             Expr::Unary { operand, .. } => self.infer(operand, style),
             Expr::ArrayIndex { array, indices } => {
-                let Array(mut shapes) = self.infer(array, style)? else {
-                    return Err(unavailable());
-                };
-                let bounds = indices
-                    .iter()
-                    .flat_map(|index| match index {
-                        IndexElement::Single(expr) => [Some(expr), None, None],
-                        IndexElement::Slice { start, end, step } => {
-                            [start.as_ref(), end.as_ref(), step.as_ref()]
-                        }
-                    })
-                    .flatten()
-                    .collect();
-                let records = scalar_records(bounds, path, &metadata.table_dat, rows)?;
-                let empty = RecordValue::default();
-                for (slot, (&row_index, shape)) in rows.iter().zip(&mut shapes).enumerate() {
-                    let Some(shape) = shape else { continue };
-                    let ctx = EvalContext {
-                        row: records.get(slot).unwrap_or(&empty),
-                        row_index,
-                        style,
-                        measures: None,
-                    };
-                    *shape = crate::taql::eval::slice_shape(shape, indices, &ctx)
-                        .filter(|dims| !dims.is_empty())
-                        .ok_or_else(unavailable)?;
-                }
-                Ok(Array(shapes))
+                self.sliced_shapes(array, indices, style).map(Array)
             }
             // TaQL broadcasts scalars. Two arrays must conform at each row.
             Expr::Binary { left, right, .. } => {
@@ -320,6 +293,61 @@ impl ShapeReader<'_, '_> {
             }
             _ => Err(unavailable()),
         }
+    }
+
+    fn sliced_shapes(
+        &mut self,
+        array: &Expr,
+        indices: &[IndexElement],
+        style: IndexStyle,
+    ) -> Result<Shapes, StorageError> {
+        use ResultShape::Array;
+        let (path, metadata, rows) = (self.path, self.metadata, self.rows);
+        let Array(mut shapes) = self.infer(array, style)? else {
+            return Err(unavailable());
+        };
+        let bounds = indices
+            .iter()
+            .flat_map(|index| match index {
+                IndexElement::Single(expr) => [Some(expr), None, None],
+                IndexElement::Slice { start, end, step } => {
+                    [start.as_ref(), end.as_ref(), step.as_ref()]
+                }
+            })
+            .flatten();
+        // Keep scalar dependencies in one batch. Resolve array
+        // inspections once per bound, using only the operand shapes.
+        let mut scalar = Vec::new();
+        let mut computed = Vec::new();
+        for bound in bounds {
+            if matches!(bound, Expr::ArrayIndex { .. })
+                || matches!(bound, Expr::FunctionCall { args, .. } if !args.is_empty())
+            {
+                computed.push((bound, self.axis_values(bound, style)?));
+            } else {
+                scalar.push(bound);
+            }
+        }
+        let records = scalar_records(scalar, path, &metadata.table_dat, rows)?;
+        let empty = RecordValue::default();
+        for (slot, (&row_index, shape)) in rows.iter().zip(&mut shapes).enumerate() {
+            let Some(shape) = shape else { continue };
+            let ctx = EvalContext {
+                row: records.get(slot).unwrap_or(&empty),
+                row_index,
+                style,
+                measures: None,
+            };
+            *shape = crate::taql::eval::slice_shape(shape, indices, &ctx, |expr| {
+                computed
+                    .iter()
+                    .find(|(bound, _)| std::ptr::eq(*bound, expr))
+                    .map(|(_, values)| values[slot])
+            })
+            .filter(|dims| !dims.is_empty())
+            .ok_or_else(unavailable)?;
+        }
+        Ok(shapes)
     }
 
     /// Reordering elements preserves the number selected by flatten().
@@ -564,6 +592,29 @@ impl ShapeReader<'_, '_> {
     }
 
     fn axis_values(&mut self, axis: &Expr, style: IndexStyle) -> Result<Vec<i64>, StorageError> {
+        if let Expr::ArrayIndex { array, indices } = axis
+            && let Expr::FunctionCall { name, args } = array.as_ref()
+            && name.eq_ignore_ascii_case("shape")
+            && args.len() == 1
+            && !crate::taql::functions::has_udf(name)
+            && let [IndexElement::Single(index)] = indices.as_slice()
+        {
+            let ResultShape::Array(shapes) = self.infer(&args[0], style)? else {
+                return Err(unavailable());
+            };
+            let positions =
+                integer_rows(index, style, self.path, &self.metadata.table_dat, self.rows)?;
+            return shapes
+                .into_iter()
+                .zip(positions)
+                .map(|(dims, index)| {
+                    let dims = dims.ok_or_else(unavailable)?;
+                    let pos = crate::taql::eval::single_index(index, dims.len() as i64, style)
+                        .map_err(|_| unavailable())?;
+                    i64::try_from(dims[pos]).map_err(|_| unavailable())
+                })
+                .collect();
+        }
         if let Expr::FunctionCall { name, args } = axis
             && args.len() == 1
             && matches!(
