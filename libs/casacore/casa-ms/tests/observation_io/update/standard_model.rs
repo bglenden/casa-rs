@@ -130,6 +130,11 @@ fn incremental_data_seeds_corrected_values_alongside_a_new_model() {
     check_corrected_seed(DataManagerKind::IncrementalStMan);
 }
 
+#[test]
+fn aipsio_data_seeds_corrected_values_alongside_a_new_model() {
+    check_corrected_seed(DataManagerKind::StManAipsIO);
+}
+
 fn check_corrected_seed(manager: DataManagerKind) {
     let root = tempfile::tempdir().expect("root");
     let path = fixture(root.path(), "ms_trial.ms");

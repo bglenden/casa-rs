@@ -37,13 +37,12 @@ pub(super) struct StandardScratch<'a> {
 
 /// The initial model depends only on the correlations and channel count.
 /// Corrected visibilities also need a bounded reader for the DATA manager.
-fn supports_seed(table: &Table, model: bool) -> bool {
+fn supports_seed(table: &Table) -> bool {
     table.data_manager_info().iter().any(|manager| {
-        (matches!(
+        matches!(
             manager.dm_type.as_str(),
-            "StandardStMan" | "IncrementalStMan"
-        ) || (model && manager.dm_type == "StManAipsIO"))
-            && manager.columns.iter().any(|name| name == "DATA")
+            "StandardStMan" | "IncrementalStMan" | "StManAipsIO"
+        ) && manager.columns.iter().any(|name| name == "DATA")
     })
 }
 
@@ -60,9 +59,7 @@ impl<'a> StandardScratch<'a> {
             (true, "CORRECTED_DATA") => "CORRECTED_DATA",
             _ => return Ok(None),
         };
-        if !supports_seed(table, column == "MODEL_DATA")
-            || !table.can_add_tiled_shape_column(column).map_err(storage)?
-        {
+        if !supports_seed(table) || !table.can_add_tiled_shape_column(column).map_err(storage)? {
             return Ok(None);
         }
         if column == "CORRECTED_DATA"
@@ -197,7 +194,7 @@ impl<'a> StandardScratch<'a> {
         table: &Table,
         observation: &Msv2Observation,
     ) -> Result<usize, ObservationError> {
-        if !supports_seed(table, true) {
+        if !supports_seed(table) {
             return Ok(0);
         }
         let entries = &observation.catalogue().partitions;
