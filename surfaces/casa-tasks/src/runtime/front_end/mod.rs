@@ -1329,7 +1329,8 @@ fn combined_json_type_refusals<'a>(
             messages.push((name.as_str(), message));
         }
     }
-    let parameter = messages.first()?.0.to_owned();
+    // The diagnostic dictionary is sorted even when JSON preserves insertion order.
+    let parameter = messages.iter().map(|(name, _)| *name).min()?.to_owned();
     let message = if messages.len() == 1 {
         messages.pop()?.1
     } else {
