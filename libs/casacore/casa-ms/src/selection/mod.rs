@@ -22,7 +22,7 @@
 
 use crate::error::{MsError, MsResult};
 use crate::ms::MeasurementSet;
-use crate::selection::syntax::{ChannelSelection, parse_spw_selector};
+use crate::selection::syntax::ChannelSelection;
 #[cfg(test)]
 use casa_core::ArrayValue;
 use casa_core::cancellation::Cancellation;
@@ -165,7 +165,7 @@ impl Default for MsSelection {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CompiledMsSelection {
     pub(crate) field_ids: Option<Vec<i32>>,
-    pub(crate) spw_ids: Vec<i32>,
+    spw_ranges: Vec<syntax::SpwRange>,
     spw_channel_selections: BTreeMap<i32, ChannelSelection>,
     spw_data_desc_ids: Option<Vec<i32>>,
     data_desc_ids: Vec<i32>,
@@ -672,16 +672,9 @@ impl MsSelection {
             clauses.push(format!("FIELD_ID IN [{field}]"));
         }
         if let Some(spw) = &self.spw
-            && let Ok(selectors) = parse_spw_selector(spw)
+            && let Ok(clauses_spw) = syntax::parse_spw_ranges(spw)
         {
-            clauses.push(format!(
-                "DATA_DESC_ID IN [{}]",
-                selectors
-                    .iter()
-                    .map(|selector| selector.spw_id.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ));
+            clauses.push(syntax::window_predicate(&clauses_spw));
         }
         if let Some(scan) = &self.scan {
             clauses.push(format!("SCAN_NUMBER IN [{scan}]"));
@@ -837,11 +830,16 @@ impl CompiledMsSelection {
     /// Select rows matching a CASA spectral-window selector and retain any
     /// channel ranges for consumers that operate inside row array cells.
     pub(crate) fn spw_selector(mut self, selector: &str) -> MsResult<Self> {
-        let clauses = parse_spw_selector(selector)?;
-        self.spw_ids
-            .extend(clauses.iter().map(|clause| clause.spw_id));
-        self.spw_channel_selections = syntax::SpwSelector::channel_restrictions(clauses);
+        self.spw_ranges.extend(syntax::parse_spw_ranges(selector)?);
         Ok(self)
+    }
+
+    /// Explicit ID output for clearModel, independent of DATA_DESCRIPTION.
+    pub(crate) fn requested_windows(&self) -> Vec<i32> {
+        syntax::window_intervals(&self.spw_ranges)
+            .into_iter()
+            .flat_map(|(lo, hi)| lo..=hi)
+            .collect()
     }
 
     /// Select rows matching the given DATA_DESC_IDs directly.
@@ -951,11 +949,12 @@ impl CompiledMsSelection {
 
         // Resolve SPW IDs to DATA_DESC_IDs
         let resolve_spw_started_at = Instant::now();
-        if !self.spw_ids.is_empty() {
+        if !self.spw_ranges.is_empty() {
             // Keep the window predicate separate from explicit DATA_DESC_IDs:
             // the two filters intersect, and an empty match must remain FALSE.
-            self.spw_data_desc_ids = Some(resolve_spw_to_ddid(ms, &self.spw_ids)?);
-            self.spw_ids.clear();
+            let ids = resolve_spw_to_ddid(ms, &self.spw_ranges, &mut self.spw_channel_selections)?;
+            self.spw_data_desc_ids = Some(ids);
+            self.spw_ranges.clear();
         }
         let resolve_spw_ns = resolve_spw_started_at.elapsed().as_nanos() as u64;
 
@@ -1017,9 +1016,8 @@ impl CompiledMsSelection {
             });
         }
 
-        if !self.spw_ids.is_empty() {
-            // Direct DATA_DESC_ID filter (simple case)
-            clauses.push(format!("DATA_DESC_ID IN [{}]", int_list(&self.spw_ids)));
+        if !self.spw_ranges.is_empty() {
+            clauses.push(syntax::window_predicate(&self.spw_ranges));
         }
 
         if let Some(ids) = &self.spw_data_desc_ids {

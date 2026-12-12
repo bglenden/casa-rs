@@ -473,14 +473,39 @@ pub(super) fn resolve_antenna_names(ms: &MeasurementSet, names: &[String]) -> Ms
 }
 
 /// Resolve spectral window IDs to DATA_DESC_IDs using the DATA_DESCRIPTION subtable.
-pub(super) fn resolve_spw_to_ddid(ms: &MeasurementSet, spw_ids: &[i32]) -> MsResult<Vec<i32>> {
+pub(super) fn resolve_spw_to_ddid(
+    ms: &MeasurementSet,
+    clauses: &[syntax::SpwRange],
+    channels: &mut BTreeMap<i32, ChannelSelection>,
+) -> MsResult<Vec<i32>> {
     let dd = ms.data_description()?;
+    let intervals = syntax::window_intervals(clauses);
+    let retain_channels = clauses.iter().any(|clause| clause.channels.is_some());
+    let mut matched = std::collections::BTreeSet::new();
     let mut ddids = Vec::new();
     for row in 0..dd.row_count() {
-        let spw_id = dd.spectral_window_id(row)?;
-        if spw_ids.contains(&spw_id) {
+        let id = dd.spectral_window_id(row)?;
+        let slot = intervals.partition_point(|&(_, end)| end < id);
+        if intervals.get(slot).is_some_and(|&(start, _)| start <= id) {
             ddids.push(row as i32);
+            if retain_channels {
+                matched.insert(id);
+            }
         }
+    }
+    if retain_channels {
+        // Keep clause order and whole-window dominance. Multiple DD rows
+        // for the same SPW must not duplicate its channel segments.
+        let mut selectors = Vec::new();
+        for clause in clauses {
+            selectors.extend(matched.range(clause.windows.clone()).map(|&spw_id| {
+                syntax::SpwSelector {
+                    spw_id,
+                    channels: clause.channels.clone(),
+                }
+            }));
+        }
+        *channels = syntax::SpwSelector::channel_restrictions(selectors);
     }
     Ok(ddids)
 }

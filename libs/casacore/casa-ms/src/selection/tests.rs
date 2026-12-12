@@ -489,6 +489,26 @@ fn apply_spw_selection_without_matching_ddid_returns_no_rows() {
     assert!(missing.selected_rows.is_empty());
     assert_eq!(missing.taql_predicate, "SELECT * WHERE FALSE");
 
+    let broad = MsSelection::new()
+        .spw_selector("0~2147483647:2~3,0:1")
+        .unwrap();
+    assert_eq!(
+        broad.to_taql(),
+        "SELECT * WHERE ((DATA_DESC_ID >= 0 AND DATA_DESC_ID <= 2147483647) OR DATA_DESC_ID IN [0])"
+    );
+    let resolved = ms
+        .resolve_selection(&broad, default_selection_budget().unwrap())
+        .unwrap();
+    assert_eq!(
+        resolved.taql_predicate,
+        "SELECT * WHERE DATA_DESC_ID IN [0]"
+    );
+    assert_eq!(resolved.channel_selections.len(), 1);
+    assert_eq!(
+        resolved.channel_selections[&0].indices(4).unwrap(),
+        [2, 3, 1]
+    );
+
     let disjoint = MsSelection::new().spw(&[0]).data_description(&[7]);
     let resolved = ms
         .resolve_selection(&disjoint, default_selection_budget().unwrap())

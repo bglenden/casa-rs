@@ -327,6 +327,7 @@ pub fn parse_spw_selector(value: &str) -> MsResult<Vec<SpwSelector>> {
 }
 
 /// Keep each window interval compact until the consumer knows its catalogue.
+#[derive(Debug, Clone)]
 pub(crate) struct SpwRange {
     pub(crate) windows: std::ops::RangeInclusive<i32>,
     pub(crate) channels: Option<ChannelSelection>,
@@ -335,6 +336,40 @@ pub(crate) struct SpwRange {
 impl SpwRange {
     pub(crate) fn first_invalid_window(&self, count: usize) -> Option<i32> {
         first_invalid_id(*self.windows.start(), *self.windows.end(), count)
+    }
+}
+
+pub(super) fn window_intervals(clauses: &[SpwRange]) -> Vec<(i32, i32)> {
+    canonical_numeric_ranges(
+        clauses
+            .iter()
+            .map(|clause| (*clause.windows.start(), *clause.windows.end()))
+            .collect(),
+    )
+}
+
+/// An unresolved request can only use the numeric window IDs as a proxy
+/// for DDIDs. Keep ranges compact even when no catalogue is available.
+pub(super) fn window_predicate(clauses: &[SpwRange]) -> String {
+    let mut singles = Vec::new();
+    let mut terms = Vec::new();
+    for clause in clauses {
+        let (first, last) = (clause.windows.start(), clause.windows.end());
+        if first == last {
+            singles.push(first.to_string());
+        } else {
+            terms.push(format!(
+                "(DATA_DESC_ID >= {first} AND DATA_DESC_ID <= {last})"
+            ));
+        }
+    }
+    if !singles.is_empty() {
+        terms.push(format!("DATA_DESC_ID IN [{}]", singles.join(",")));
+    }
+    if terms.len() == 1 {
+        terms.pop().unwrap()
+    } else {
+        format!("({})", terms.join(" OR "))
     }
 }
 
