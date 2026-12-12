@@ -110,6 +110,11 @@ fn metadata_shapes_preserve_rows_duplicates_and_undefined_cells() {
         assert!(column.array_shapes_uncached(&[4]).is_err());
         for (row, shape) in shapes.iter().enumerate() {
             assert_eq!(
+                column.array_cell_is_defined_uncached(row).unwrap(),
+                shape.is_some(),
+                "{manager:?} row {row}"
+            );
+            assert_eq!(
                 column.array_cell_has_content_uncached(row).unwrap(),
                 shape.is_some(),
                 "{manager:?} row {row}"
@@ -202,6 +207,7 @@ fn array_content_uses_the_backing_shape_for_scaled_float_columns() {
             [Some(vec![3, 2]), Some(vec![0, 2]), Some(vec![3, 2])]
         );
         let column = reopened.column_accessor("DATA").unwrap();
+        assert!(column.array_cell_is_defined_uncached(0).unwrap());
         assert!(!column.array_cell_has_content_uncached(0).unwrap());
         assert!(column.array_cell_has_content_uncached(1).unwrap());
     }

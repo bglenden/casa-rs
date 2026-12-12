@@ -84,17 +84,7 @@ impl TableColumn<'_> {
     /// The metadata-only probe uses the backing column for compressed
     /// arrays and requires a supported lazy, disk-backed manager.
     pub fn array_cell_is_defined_uncached(&self, row_index: usize) -> Result<bool, TableError> {
-        if row_index >= self.table.row_count() {
-            return Err(TableError::RowOutOfBounds {
-                row_index,
-                row_count: self.table.row_count(),
-            });
-        }
-        // BaseMappedArrayEngine delegates definedness to its backing cell.
-        // An empty but defined array still has a shape.
-        if self.table.is_mapped_visibility(&self.column) {
-            return Ok(self.array_shapes_uncached(&[row_index])?[0].is_some());
-        }
+        self.table.require_row(row_index)?;
         self.table
             .inner
             .array_cell_is_defined_uncached(row_index, &self.shape_column()?)

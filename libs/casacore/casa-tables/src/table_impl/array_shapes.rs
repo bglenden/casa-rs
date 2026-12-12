@@ -147,7 +147,7 @@ impl TableImpl {
         let source = self.metadata_source(column)?;
         let metadata = source.read_metadata()?;
         CompositeStorage
-            .plain_array_cell_is_defined_uncached(&metadata.table_dat, &metadata.tiled, column, row)
+            .plain_array_cell_is_defined_uncached(&source.path, metadata, column, row)
             .map_err(|error| {
                 TableError::Storage(format!(
                     "failed to inspect {column} cell {row} in table {}: {error}",

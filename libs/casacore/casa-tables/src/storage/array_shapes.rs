@@ -630,27 +630,23 @@ impl CompositeStorage {
 
     pub(crate) fn plain_array_cell_is_defined_uncached(
         &self,
-        table: &TableDatContents,
-        metadata: &TiledReadMetadata,
+        path: &Path,
+        metadata: &RetainedTableReadMetadata,
         column: &str,
         row: usize,
     ) -> Result<bool, StorageError> {
-        let binding = Binding::of(table, column)?;
-        if binding.manager.type_name == asdm_stman::TYPE {
-            let column = table.asdm_column(binding.columns[binding.column])?;
-            return Ok(table
-                .asdm
-                .get(binding.manager.seq_nr)?
-                .shapes(column, &[row])?[0]
-                .is_some());
+        let binding = Binding::shape_source(&metadata.table_dat, column)?;
+        if binding.manager.type_name == "TiledShapeStMan" {
+            return metadata.tiled.shape_cell_is_defined(
+                binding.manager.seq_nr,
+                binding.column,
+                row,
+            );
         }
-        if binding.manager.type_name != "TiledShapeStMan" {
-            return Err(StorageError::FormatMismatch(format!(
-                "metadata-only array-cell definedness for column '{column}' requires TiledShapeStMan, found {}",
-                binding.manager.type_name
-            )));
-        }
-        metadata.shape_cell_is_defined(binding.manager.seq_nr, binding.column, row)
+        // BaseMappedArrayEngine delegates definedness to the stored cell.
+        // An empty array has a shape and is still defined.
+        let shapes = self.bound_array_shapes(path, metadata, binding, &[row])?;
+        Ok(shapes.first().is_some_and(Option::is_some))
     }
 }
 
