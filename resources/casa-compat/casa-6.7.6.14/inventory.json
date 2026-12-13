@@ -129,6 +129,7 @@
     "regionmanager",
     "simulator",
     "singledishms",
+    "synthesismaskhandler",
     "table",
     "tablerow",
     "vpmanager",
@@ -170,7 +171,6 @@
     "synthesisdeconvolver",
     "synthesisimager",
     "synthesisimstore",
-    "synthesismaskhandler",
     "synthesisnormalizer",
     "synthesisutils",
     "vlafiller"

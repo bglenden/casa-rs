@@ -995,6 +995,7 @@ dependencies = [
  "casa-flagging",
  "casa-imageanalysis",
  "casa-images",
+ "casa-imaging",
  "casa-measures",
  "casa-ms",
  "casa-mstransform",

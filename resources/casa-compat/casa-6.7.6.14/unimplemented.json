@@ -81,8 +81,8 @@
     },
     "sdintimaging": {
       "category": "planned_1_1",
-      "reason": "Joint single-dish and interferometric deconvolution queued for Wave 3 of the 1.1 release.",
-      "issues": [2699]
+      "reason": "Joint single-dish and interferometric deconvolution planned for 1.1.",
+      "issues": [2699, 2750]
     },
     "sdsidebandsplit": {
       "category": "niche_legacy_plumbing",
@@ -120,8 +120,8 @@
     },
     "iterbotsink": {
       "category": "planned_1_1",
-      "reason": "Modular imaging iteration-control sink queued alongside the synthesis toolkit in Wave 3 of the 1.1 release.",
-      "issues": [2699]
+      "reason": "Modular imaging iteration-control sink planned for 1.1.",
+      "issues": [2699, 2757]
     },
     "logsink": {
       "category": "niche_legacy_plumbing",
@@ -149,33 +149,28 @@
     },
     "synthesisdeconvolver": {
       "category": "planned_1_1",
-      "reason": "Modular minor-cycle deconvolution tool queued in Wave 3 of the 1.1 release.",
-      "issues": [2699]
+      "reason": "Modular minor-cycle deconvolution tool planned for 1.1.",
+      "issues": [2699, 2755]
     },
     "synthesisimager": {
       "category": "planned_1_1",
-      "reason": "Modular major-cycle gridding/imaging tool queued in Wave 3 of the 1.1 release.",
-      "issues": [2699]
+      "reason": "Modular major-cycle gridding/imaging tool planned for 1.1.",
+      "issues": [2699, 2751]
     },
     "synthesisimstore": {
       "category": "planned_1_1",
-      "reason": "Modular synthesis image-store container handle queued in Wave 3 of the 1.1 release.",
-      "issues": [2699]
-    },
-    "synthesismaskhandler": {
-      "category": "planned_1_1",
-      "reason": "Modular synthesis clean-mask handling tool queued in Wave 3 of the 1.1 release.",
-      "issues": [2699]
+      "reason": "Modular synthesis image-store container handle planned for 1.1.",
+      "issues": [2699, 2753]
     },
     "synthesisnormalizer": {
       "category": "planned_1_1",
-      "reason": "Modular PSF/residual normalization tool queued in Wave 3 of the 1.1 release.",
-      "issues": [2699]
+      "reason": "Modular PSF/residual normalization tool planned for 1.1.",
+      "issues": [2699, 2756]
     },
     "synthesisutils": {
       "category": "planned_1_1",
-      "reason": "Modular synthesis coordinate/weight helper tool queued in Wave 3 of the 1.1 release.",
-      "issues": [2699]
+      "reason": "Modular synthesis coordinate/weight helper tool planned for 1.1.",
+      "issues": [2699, 2752]
     },
     "vlafiller": {
       "category": "niche_legacy_plumbing",

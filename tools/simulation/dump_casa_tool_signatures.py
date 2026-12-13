@@ -50,6 +50,7 @@ TOOLS = (
     "linearmosaic",
     "vpmanager",
     "mstransformer",
+    "synthesismaskhandler",
 )
 
 

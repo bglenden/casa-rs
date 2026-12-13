@@ -12730,3 +12730,17 @@ In CASA 6.7.6.14's `widebandpbcor`:
    `_linfit` (`hess / normval`) and raises `ValueError: array must not contain
    infs or NaNs`; `casa-rs` validates `weightlist` upfront and refuses zero-sum
    or negative weights cleanly at `weightlist`.
+
+## Zero-size synthesis mask pruning (#2754)
+
+On CASA 6.7.6.14 for macOS arm64, call
+`synthesismaskhandler().pruneregions("m", 0.0, [False, True, False], "out")`
+on an 8 × 6 × 1 × 3 float mask. CASA logs empty region counts and the
+process exits before returning a record. In `SDMaskHandler::YAPruneRegions`
+the zero-size path copies the image and returns before resizing either
+count vector. The tool wrapper indexes both vectors for each channel.
+
+casa-rs preserves the copy, including flagged planes, and returns empty
+`N_reg` and `N_reg_pruned` arrays with `prunesize=0.0`. The test
+`test_zero_size_copies_all_planes` covers this path without invoking the
+unsafe CASA call in the test process.

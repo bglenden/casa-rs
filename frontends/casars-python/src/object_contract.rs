@@ -297,7 +297,10 @@ mod tests {
                 "regionmanager",
                 "imagemetadata",
                 "imagepol",
-                "linearmosaic"
+                "linearmosaic",
+                "vpmanager",
+                "mstransformer",
+                "synthesismaskhandler"
             ]
         );
         let annotated = bundle.annotations["python"]["objects"]

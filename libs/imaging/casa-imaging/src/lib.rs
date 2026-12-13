@@ -26,6 +26,7 @@ mod deconvolve;
 mod imaging;
 #[cfg(test)]
 mod mask_image_law;
+pub mod mask_pruning;
 mod mvc;
 #[cfg(test)]
 mod mvc_compile_law;
