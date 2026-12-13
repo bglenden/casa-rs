@@ -12736,7 +12736,9 @@ In CASA 6.7.6.14's `widebandpbcor`:
 On CASA 6.7.6.14 for macOS arm64, call
 `synthesismaskhandler().pruneregions("m", 0.0, [False, True, False], "out")`
 on an 8 × 6 × 1 × 3 float mask. CASA logs empty region counts and the
-process exits before returning a record. In `SDMaskHandler::YAPruneRegions`
+process receives SIGSEGV (exit 139). The macOS faulting frame is
+`casac::synthesismaskhandler::pruneregions` at offset 1412. With a threshold
+of 2 the same input returns normally. In `SDMaskHandler::YAPruneRegions`
 the zero-size path copies the image and returns before resizing either
 count vector. The tool wrapper indexes both vectors for each channel.
 
