@@ -298,15 +298,20 @@ impl MvcModelChannel<'_> {
         let mean_max = self.mean_pb.iter().copied().fold(0.0_f32, f32::max);
         let offset = (self.channel_hz - self.reference_hz) / self.reference_hz;
         for (index, value) in output.iter_mut().enumerate() {
-            let model =
-                (f64::from(self.terms[0][index]) + offset * f64::from(self.terms[1][index])) as f32;
+            let model = crate::synthesis_store::add_term(
+                self.terms[0][index],
+                self.terms[1][index],
+                offset,
+            );
             *value = if channel_max <= 0.0 || mean_max <= 0.0 {
                 model
             } else if self.channel_pb[index] > self.cutoff {
                 match self.normalization {
-                    ProductNormalization::UnitResponse => {
-                        model * self.channel_pb[index] / self.mean_pb[index]
-                    }
+                    ProductNormalization::UnitResponse => crate::synthesis_store::apply_beam(
+                        model,
+                        self.channel_pb[index],
+                        self.mean_pb[index],
+                    ),
                     // CASA's applyFreqDepPB puts the channel PB into the
                     // apparent cube model. CubeMajorCycleAlgorithm divides
                     // by that PB before degridding flat-noise data.

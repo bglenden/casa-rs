@@ -97,15 +97,19 @@ impl PySynthesisUtils {
         }
         Ok(Some(d))
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, cubename='', mtname='', pblimit=0.2)")]
+    #[pyo3(signature=(cubename="",mtname="",pblimit=0.2))]
     fn apply_freq_dep_pb(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.apply_freq_dep_pb is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        cubename: &str,
+        mtname: &str,
+        pblimit: f64,
+    ) -> PyResult<bool> {
+        let (cube, mt) = (Path::new(cubename), Path::new(mtname));
+
+        py.detach(|| casa_imaging::synthesis_store::adjust_beam(cube, mt, pblimit as f32, true))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(true)
     }
     #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, gridpars={})")]
     fn checkgridparams(
@@ -147,15 +151,35 @@ impl PySynthesisUtils {
             "synthesisutils.contdatapartition is not implemented (#2752)",
         ))
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, cubename='', mtname='', nterms=2, reffreq='', imtype=0, pblimit=0.2)")]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(cubename="",mtname="",nterms=2,reffreq="",imtype=0,pblimit=0.2))]
     fn cube_to_taylor_sum(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.cube_to_taylor_sum is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        cubename: &str,
+        mtname: &str,
+        nterms: i32,
+        reffreq: &str,
+        imtype: i32,
+        pblimit: f64,
+    ) -> PyResult<bool> {
+        let (cube, mt) = (Path::new(cubename), Path::new(mtname));
+        let reference = crate::convert::quantity_value(
+            &crate::convert::Variant::Text(reffreq.to_string()),
+            "Hz",
+        )?;
+        py.detach(|| {
+            casa_imaging::synthesis_store::reduce(
+                cube,
+                mt,
+                nterms,
+                reference,
+                imtype,
+                pblimit as f32,
+            )
+        })
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(true)
     }
     #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, selpars={}, incsys={}, npart=1, nchannel=1)")]
     fn cubedataimagepartition(
@@ -187,25 +211,37 @@ impl PySynthesisUtils {
             "synthesisutils.cubeimagepartition is not implemented (#2752)",
         ))
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, cubename='', mtname='', pblimit=0.2)")]
+    #[pyo3(signature=(cubename="",mtname="",pblimit=0.2))]
     fn remove_freq_dep_pb(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.remove_freq_dep_pb is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        cubename: &str,
+        mtname: &str,
+        pblimit: f64,
+    ) -> PyResult<bool> {
+        let (cube, mt) = (Path::new(cubename), Path::new(mtname));
+
+        py.detach(|| casa_imaging::synthesis_store::adjust_beam(cube, mt, pblimit as f32, false))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(true)
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, cubename='', mtname='', nterms=2, reffreq='')")]
+    #[pyo3(signature=(cubename="",mtname="",nterms=2,reffreq=""))]
     fn taylor_coeffs_to_cube(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.taylor_coeffs_to_cube is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        cubename: &str,
+        mtname: &str,
+        nterms: i32,
+        reffreq: &str,
+    ) -> PyResult<bool> {
+        let (cube, mt) = (Path::new(cubename), Path::new(mtname));
+        let reference = crate::convert::quantity_value(
+            &crate::convert::Variant::Text(reffreq.to_string()),
+            "Hz",
+        )?;
+        py.detach(|| casa_imaging::synthesis_store::expand(cube, mt, nterms, reference))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(true)
     }
     #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, impars={})")]
     fn updateimpars(

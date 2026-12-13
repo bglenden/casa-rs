@@ -47,6 +47,7 @@ mod source_law;
 mod start_model_law;
 #[cfg(test)]
 mod store_law;
+pub mod synthesis_store;
 mod tclean;
 mod virtual_model;
 mod widebandpbcor;

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Refit the restoring beam of a saved synthesis PSF.
 
-use crate::{compile::domains::direction_model_spec, restart::product_path};
+use crate::{compile::domains::direction_model_spec, synthesis_store::open_product};
 use casa_coordinates::CoordinateType;
 use casa_core::quanta::Quantity;
-use casa_images::{AnyPagedImage, ImageError, StoredGaussianBeam};
+use casa_images::{ImageError, StoredGaussianBeam};
 use casa_imaging_products::fit_restoring_beam;
 use std::path::Path;
 
@@ -15,13 +15,7 @@ pub fn refit_psf(prefix: &Path, terms: i32, cutoff: f32) -> Result<bool, ImageEr
     if !(cutoff > 0. && cutoff < 1.) {
         return Ok(false);
     }
-    let path = product_path(prefix, if terms > 1 { "psf.tt0" } else { "psf" });
-    let AnyPagedImage::Float32(mut image) = AnyPagedImage::open_with_lock(path, 1)? else {
-        return Err(ImageError::InvalidMetadata("Expected a Float PSF".into()));
-    };
-    if !image.lock(casa_images::LockType::Write, 1)? {
-        return Err(ImageError::Io("PSF is locked for editing".into()));
-    }
+    let mut image = open_product(prefix, if terms > 1 { "psf.tt0" } else { "psf" }, true)?;
     let &[nx, ny, 1, 1] = image.shape() else {
         return Err(ImageError::InvalidMetadata(
             "Only continuum PSF fits are supported (#2752)".into(),

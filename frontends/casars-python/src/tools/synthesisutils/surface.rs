@@ -31,7 +31,7 @@ const METHODS: &[Method] = &[
                 param("pblimit", K::Float, D::Float(0.2)),
             ],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     method(
@@ -74,7 +74,7 @@ const METHODS: &[Method] = &[
                 param("pblimit", K::Float, D::Float(0.2)),
             ],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     method(
@@ -142,7 +142,7 @@ const METHODS: &[Method] = &[
                 param("pblimit", K::Float, D::Float(0.2)),
             ],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     Method {
@@ -156,7 +156,7 @@ const METHODS: &[Method] = &[
                 param("reffreq", K::Text, D::Text("")),
             ],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     method(

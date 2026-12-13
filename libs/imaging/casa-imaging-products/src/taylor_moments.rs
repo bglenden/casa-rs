@@ -176,15 +176,21 @@ impl<'a> TaylorMomentAccumulator<'a> {
         });
         for (index, value) in psf.chain(self.residual.iter_mut()).enumerate() {
             let beam = self.mean_pb[index % cells];
-            *value = if beam > self.cutoff {
-                *value / self.weight / beam
-            } else {
-                0.0
-            };
+            *value = normalize_moment(*value, self.weight, beam, self.cutoff);
             if !value.is_finite() {
                 return Err(ProductsError::InvalidTaylorMomentReduction);
             }
         }
         Ok(())
+    }
+}
+
+/// Normalize one PB-weighted Taylor moment, blanking at the common beam cutoff.
+#[must_use]
+pub fn normalize_moment(value: f32, weight: f32, beam: f32, cutoff: f32) -> f32 {
+    if beam > cutoff {
+        value / weight / beam
+    } else {
+        0.0
     }
 }

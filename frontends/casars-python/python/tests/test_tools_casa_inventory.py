@@ -112,7 +112,8 @@ IMPLEMENTED["iterbotsink"].remove("pauseforinteraction")
 IMPLEMENTED["synthesisutils"] = {"getOptimumSize", "done"}
 PARTIAL = {
     "iterbotsink": {"pauseforinteraction"},
-    "synthesisutils": {"fitPsfBeam", "advisechansel"},
+    "synthesisutils": {"fitPsfBeam", "advisechansel",
+                       "apply_freq_dep_pb", "remove_freq_dep_pb", "cube_to_taylor_sum", "taylor_coeffs_to_cube"},
     "calibrater": {"setmodel", "setsolve", "posangcal", "setapply", "setcallib", "returndict",
                    "correct", "corrupt", "activityrec", "solve"},
 }

@@ -647,6 +647,16 @@ impl<'a, 'inputs> MemberWindows<'a, 'inputs> {
     }
 }
 
+/// Rescale a residual pixel from the channel beam to the common beam.
+#[must_use]
+pub fn adjust_residual_pixel(value: f32, common: f32, channel: f32, cutoff: f32) -> f32 {
+    if channel > cutoff {
+        common * value / channel
+    } else {
+        0.
+    }
+}
+
 /// CASA leaves an entire cube residual plane untouched when its published PB
 /// is blank. Otherwise its common/channel PB ratio applies only above the
 /// channel PB cutoff (`SynthesisUtilMethods::removeFreqDepPB`).
@@ -658,11 +668,7 @@ pub(crate) fn adjust_cube_residual(
 ) -> Result<(), ProductsError> {
     if channel_pb.iter().any(|&value| value > cutoff) {
         for ((value, &common), &channel) in values.iter_mut().zip(mean_pb).zip(channel_pb) {
-            *value = if channel > cutoff {
-                common * *value / channel
-            } else {
-                0.0
-            };
+            *value = adjust_residual_pixel(*value, common, channel, cutoff);
             if !value.is_finite() {
                 return Err(ProductsError::GeneratedNonfinite);
             }
