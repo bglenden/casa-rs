@@ -40,7 +40,9 @@ runs use `specmode="mfs"`, `deconvolver="mtmfs"`, two Taylor terms and
 an explicit positive channel count. They write under `.joint.multiterm`.
 The Taylor reduction sums the apparent channel images directly.
 
-Single-dish and joint data, legacy VLA mosaic gridding, the full set of
+Legacy VLA mosaic cubes use the shared common-beam gridder. The beam
+comes from the reference frequency of spectral window 0.
+Single-dish and joint data, the full set of
 intermediate products and summary parity remain open under
 [#2750](https://github.com/bglenden/casa-rs/issues/2750).
 

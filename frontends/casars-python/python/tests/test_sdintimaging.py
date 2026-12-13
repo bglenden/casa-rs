@@ -78,8 +78,10 @@ def test_standard_taylor_planes(tmp_path, monkeypatch):
         )
 
 
-@pytest.mark.parametrize("nmajor", [-1, 1])
-def test_standard_cube(tmp_path, monkeypatch, nmajor):
+@pytest.mark.parametrize(
+    "gridder,nmajor", [("standard", -1), ("standard", 1), ("mosaic", -1)]
+)
+def test_int_cube(tmp_path, monkeypatch, gridder, nmajor):
     root = os.getenv("CASA_RS_TESTDATA_ROOT")
     if not root:
         pytest.skip("set CASA_RS_TESTDATA_ROOT for the refim_point fixture")
@@ -99,7 +101,7 @@ def test_standard_cube(tmp_path, monkeypatch, nmajor):
         "niter": 15 if nmajor == -1 else 100,
         "nmajor": nmajor,
         "cycleniter": 5,
-        "gridder": "standard",
+        "gridder": gridder,
         "mosweight": False,
         "deconvolver": "multiscale",
         "scales": [0],

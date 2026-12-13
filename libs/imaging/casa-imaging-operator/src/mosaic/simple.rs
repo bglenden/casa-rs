@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Simulator SimplePBConvFunc: one common telescope beam, fine FFT sampling,
+//! SimplePBConvFunc: one common telescope beam, fine FFT sampling,
 //! last-frequency scaling and integral normalization over the cropped plane.
 use super::{
     MosaicPb, MosaicRules, MosaicWindow, cells::FrequencyCells, frequency_cell_bytes,
@@ -24,7 +24,11 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(geometry: &GridGeometry, windows: &[MosaicWindow]) -> Result<Self, OperatorError> {
+    fn new(
+        geometry: &GridGeometry,
+        windows: &[MosaicWindow],
+        rules: MosaicRules,
+    ) -> Result<Self, OperatorError> {
         let image = geometry.image();
         let [nx, ny] = image.shape;
         let largest = nx.max(ny);
@@ -42,7 +46,7 @@ impl Layout {
         let windows = windows
             .iter()
             .map(|window| {
-                let window = FrequencyCells::new(MosaicRules::Simulator, window, cells)?;
+                let window = FrequencyCells::new(rules, window, cells)?;
                 cells += window.frequencies_hz.len();
                 Ok(window)
             })
@@ -90,7 +94,23 @@ impl MosaicPb {
         geometry: &GridGeometry,
         windows: &[MosaicWindow],
     ) -> Result<u64, OperatorError> {
-        let layout = Layout::new(geometry, windows)?;
+        Self::simple_bytes(geometry, windows, MosaicRules::Simulator)
+    }
+
+    /// Screen admission for the imager's common-beam frequency cells.
+    pub fn simple_imaging_bytes(
+        geometry: &GridGeometry,
+        windows: &[MosaicWindow],
+    ) -> Result<u64, OperatorError> {
+        Self::simple_bytes(geometry, windows, MosaicRules::Tclean)
+    }
+
+    fn simple_bytes(
+        geometry: &GridGeometry,
+        windows: &[MosaicWindow],
+        rules: MosaicRules,
+    ) -> Result<u64, OperatorError> {
+        let layout = Layout::new(geometry, windows, rules)?;
         let pixels = layout.side * layout.side;
         Ok((pixels * size_of::<Complex32>()
             + (layout.cells + 2) * 2 * layout.crop * layout.crop * size_of::<Complex32>()
@@ -132,10 +152,45 @@ impl MosaicPb {
         windows: &[MosaicWindow],
         offset_deg: [f64; 2],
     ) -> Result<SimpleMosaicScreens, OperatorError> {
-        Self::simple_sampled_screens(
+        Self::simple_radial(
             geometry,
             polarization,
+            pattern,
             windows,
+            offset_deg,
+            MosaicRules::Simulator,
+        )
+    }
+
+    /// TransformMachines2 common-beam screens with imaging frequency selection.
+    pub fn simple_imaging_screens(
+        geometry: &GridGeometry,
+        polarization: &PolarizationRouting,
+        beam: PrimaryBeam,
+        windows: &[MosaicWindow],
+    ) -> Result<SimpleMosaicScreens, OperatorError> {
+        Self::simple_radial(
+            geometry,
+            polarization,
+            &beam.pattern(),
+            windows,
+            [0.; 2],
+            MosaicRules::Tclean,
+        )
+    }
+
+    fn simple_radial(
+        geometry: &GridGeometry,
+        polarization: &PolarizationRouting,
+        pattern: &casa_numerics::BeamPattern,
+        windows: &[MosaicWindow],
+        offset_deg: [f64; 2],
+        rules: MosaicRules,
+    ) -> Result<SimpleMosaicScreens, OperatorError> {
+        Self::simple_planes(
+            geometry,
+            polarization,
+            Layout::new(geometry, windows, rules)?,
             |plane, side, increments, last, _window, weight| {
                 let at = pattern.at_frequency(last);
                 let centre = side / 2;
@@ -171,6 +226,20 @@ impl MosaicPb {
         geometry: &GridGeometry,
         polarization: &PolarizationRouting,
         windows: &[MosaicWindow],
+        fill: impl FnMut(&mut [Complex32], usize, [f64; 2], f64, u32, bool) -> Result<(), OperatorError>,
+    ) -> Result<SimpleMosaicScreens, OperatorError> {
+        Self::simple_planes(
+            geometry,
+            polarization,
+            Layout::new(geometry, windows, MosaicRules::Simulator)?,
+            fill,
+        )
+    }
+
+    fn simple_planes(
+        geometry: &GridGeometry,
+        polarization: &PolarizationRouting,
+        layout: Layout,
         mut fill: impl FnMut(
             &mut [Complex32],
             usize,
@@ -180,7 +249,6 @@ impl MosaicPb {
             bool,
         ) -> Result<(), OperatorError>,
     ) -> Result<SimpleMosaicScreens, OperatorError> {
-        let layout = Layout::new(geometry, windows)?;
         let mut fft = PlaneFft::<f32>::new([layout.side; 2], false)?;
         let mut plane = vec![Complex32::default(); layout.side * layout.side];
         let mut planes = Vec::with_capacity(layout.windows.len());

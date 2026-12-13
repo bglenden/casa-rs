@@ -307,6 +307,11 @@ pub enum InstrumentModel {
     /// version 1: the mosaic gridder's `HetArrayConvFunc` of
     /// `PBMathInterface::COMMONPB`.
     CasaEvlaCommonInterferometricResponseV1,
+    /// Legacy VLA SimplePBConvFunc, selected from the first SPW reference.
+    CasaVlaCommon {
+        /// Use the unblocked NVSS aperture outside the named VLA bands.
+        nvss: bool,
+    },
     /// CASA-compatible paired voltage response of Airy dishes, one class
     /// per dish diameter, for a telescope CASA has no default voltage
     /// pattern for, version 1: the mosaic gridder's `HetArrayConvFunc` of

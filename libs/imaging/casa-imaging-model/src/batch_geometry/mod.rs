@@ -485,6 +485,9 @@ impl GeometryPlan {
             Some(InstrumentModel::CasaAca7mInterferometricDirectPbV1) => {
                 Responses::Uniform(AntennaResponseClass::CasaAca7m)
             }
+            Some(InstrumentModel::CasaVlaCommon { .. }) => {
+                Responses::Uniform(AntennaResponseClass::CasaVla)
+            }
             Some(InstrumentModel::CasaEvlaCommonInterferometricResponseV1) => {
                 Responses::Uniform(AntennaResponseClass::CasaEvla)
             }

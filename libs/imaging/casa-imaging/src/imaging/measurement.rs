@@ -338,6 +338,7 @@ fn kernel_set_kind(problem: &CompiledProblem) -> KernelSetKind {
         Some(
             InstrumentModel::CasaAlmaAcaHeterogeneousInterferometricResponseV1
                 | InstrumentModel::CasaEvlaCommonInterferometricResponseV1
+                | InstrumentModel::CasaVlaCommon { .. }
                 | InstrumentModel::CasaAiryHeterogeneousInterferometricResponseV1
         )
     ) {
@@ -581,60 +582,9 @@ fn kernel_set(
             (Box::new(set), kernels)
         }
         KernelSetKind::Mosaic => {
-            if keys.dish_classes.is_empty() {
-                return Err(ImagingError::Unsupported {
-                    reason: "the mosaic set needs the dishes of its instrument model",
-                });
-            }
-            let dishes = keys
-                .dish_classes
-                .iter()
-                .map(|class| match class {
-                    AntennaResponseClass::CasaAlma12m => AiryDish::casa_alma(12.0, geometry).into(),
-                    AntennaResponseClass::CasaAca7m => AiryDish::casa_alma(7.0, geometry).into(),
-                    AntennaResponseClass::CasaEvla => {
-                        keys.mosaic_voltage_pattern.unwrap_or(PrimaryBeam::Evla)
-                    }
-                    AntennaResponseClass::CasaAiry {
-                        dish_diameter_m_bits,
-                    } => AiryDish::casa_airy(f64::from_bits(*dish_diameter_m_bits)).into(),
-                })
-                .collect::<Vec<_>>();
-            let frequency_hz = reference_frequency_hz(problem)?;
-            let rest = problem.geometry().spectral().output_frame() == FrequencyFrame::Rest;
-            let rest_resampler = rest
-                .then(|| {
-                    resampler(
-                        problem,
-                        &problem.geometry().domains()[0],
-                        basis(problem)?,
-                        1.0,
-                    )
-                })
-                .transpose()?;
-            let windows = mosaic_windows(problem, keys, rest_resampler.as_ref())?;
-            let rules = if mosaic_conjugate_beams(problem) {
-                MosaicRules::TcleanConjugateBeams
-            } else {
-                MosaicRules::Tclean
-            };
-            let screening = admission.admit(
-                "mosaic screens",
-                MosaicPb::screens_bytes(rules, geometry, frequency_hz, &dishes, &windows)?,
-            )?;
-            let screens = MosaicPb::screens(
-                rules,
-                geometry,
-                polarization,
-                frequency_hz,
-                &dishes,
-                &windows,
-            )?;
-            let mut kernels = admission.admit(PHASE, screens.kernel_bytes())?;
-            let set = screens.finish()?;
-            drop(screening);
-            kernels.retain(set.resident_bytes());
-            (Box::new(set), Kernels::Admitted { _charge: kernels })
+            let (set, kernels) =
+                mosaic_kernel_set(problem, geometry, polarization, keys, admission)?;
+            (Box::new(set), kernels)
         }
         KernelSetKind::Awp2 => {
             let deployment = awp2.ok_or(ImagingError::Unsupported {
@@ -703,6 +653,89 @@ fn kernel_set(
             (Box::new(catalog), kernels)
         }
     })
+}
+
+/// Common and heterogeneous mosaics both release their screen scratch
+/// after packing. Retain only the dense cells, mapping and image correction
+/// counted by MosaicPb::resident_bytes for the lifetime of this set.
+fn mosaic_kernel_set(
+    problem: &CompiledProblem,
+    geometry: &GridGeometry,
+    polarization: &PolarizationRouting,
+    keys: &StoreKeys,
+    admission: KernelAdmission<'_>,
+) -> Result<(MosaicPb, Kernels), ImagingError> {
+    if keys.dish_classes.is_empty() {
+        return Err(ImagingError::Unsupported {
+            reason: "the mosaic set needs the dishes of its instrument model",
+        });
+    }
+    let dishes = keys
+        .dish_classes
+        .iter()
+        .map(|class| match class {
+            AntennaResponseClass::CasaAlma12m => AiryDish::casa_alma(12.0, geometry).into(),
+            AntennaResponseClass::CasaAca7m => AiryDish::casa_alma(7.0, geometry).into(),
+            AntennaResponseClass::CasaVla => match problem.science().instrument_model() {
+                Some(InstrumentModel::CasaVlaCommon { nvss: true }) => PrimaryBeam::VLA_NVSS,
+                _ => PrimaryBeam::VLA,
+            },
+            AntennaResponseClass::CasaEvla => {
+                keys.mosaic_voltage_pattern.unwrap_or(PrimaryBeam::Evla)
+            }
+            AntennaResponseClass::CasaAiry {
+                dish_diameter_m_bits,
+            } => AiryDish::casa_airy(f64::from_bits(*dish_diameter_m_bits)).into(),
+        })
+        .collect::<Vec<_>>();
+    let frequency_hz = reference_frequency_hz(problem)?;
+    let rest = problem.geometry().spectral().output_frame() == FrequencyFrame::Rest;
+    let rest_resampler = rest
+        .then(|| {
+            resampler(
+                problem,
+                &problem.geometry().domains()[0],
+                basis(problem)?,
+                1.0,
+            )
+        })
+        .transpose()?;
+    let windows = mosaic_windows(problem, keys, rest_resampler.as_ref())?;
+    if keys.dish_classes.as_slice() == [AntennaResponseClass::CasaVla] {
+        let screening = admission.admit(
+            "common mosaic screens",
+            MosaicPb::simple_imaging_bytes(geometry, &windows)?,
+        )?;
+        let screens =
+            MosaicPb::simple_imaging_screens(geometry, polarization, dishes[0], &windows)?;
+        let mut kernels = admission.admit("convolution functions", screens.kernel_bytes())?;
+        let set = screens.finish()?;
+        drop(screening);
+        kernels.retain(set.resident_bytes());
+        return Ok((set, Kernels::Admitted { _charge: kernels }));
+    }
+    let rules = if mosaic_conjugate_beams(problem) {
+        MosaicRules::TcleanConjugateBeams
+    } else {
+        MosaicRules::Tclean
+    };
+    let screening = admission.admit(
+        "mosaic screens",
+        MosaicPb::screens_bytes(rules, geometry, frequency_hz, &dishes, &windows)?,
+    )?;
+    let screens = MosaicPb::screens(
+        rules,
+        geometry,
+        polarization,
+        frequency_hz,
+        &dishes,
+        &windows,
+    )?;
+    let mut kernels = admission.admit("convolution functions", screens.kernel_bytes())?;
+    let set = screens.finish()?;
+    drop(screening);
+    kernels.retain(set.resident_bytes());
+    Ok((set, Kernels::Admitted { _charge: kernels }))
 }
 
 /// The selected spectral windows of every store under their keys
