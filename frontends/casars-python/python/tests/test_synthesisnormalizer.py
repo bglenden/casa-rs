@@ -295,3 +295,71 @@ def test_psf_without_gather(tmp_path):
     assert sn.dividepsfbyweight()
     sn.done()
     np.testing.assert_array_equal(read(tools, prefix + ".psf")[0], 0)
+
+
+def test_partition_equals_whole_store(tmp_path):
+    """Split the same raw normal equations 1:2 and compare after gathering."""
+    casa = pytest.importorskip("casatools")
+    whole = write_store(casa, tmp_path / "whole", True, 3)
+    joined = write_store(casa, tmp_path / "joined", True, 0)
+    parts = [write_store(casa, tmp_path / str(i), True, i) for i in (1, 2)]
+    for prefix, shards in [(whole, []), (joined, parts)]:
+        tool = tools.synthesisnormalizer()
+        try:
+            args = {"imagename": prefix, "pblimit": 0.25}
+            if shards:
+                args["partimagenames"] = shards
+            tool.setupnormalizer(args)
+            tool.gatherpsfweight()
+            tool.gatherresidual()
+            tool.dividepsfbyweight()
+            tool.divideresidualbyweight()
+            tool.normalizeprimarybeam()
+            tool.unlockimages()
+        finally:
+            tool.done()
+    for suffix in (".sumwt", ".weight", ".psf", ".residual", ".pb"):
+        expected, valid = read(casa, whole + suffix)
+        pixels, mask = read(casa, joined + suffix)
+        np.testing.assert_array_equal(mask, valid, err_msg=suffix)
+        np.testing.assert_allclose(pixels, expected, rtol=2e-6, atol=1e-7, err_msg=suffix)
+
+
+def test_store_transfer_preserves_metadata(tmp_path):
+    casa = pytest.importorskip("casatools")
+    prefix = write_store(casa, tmp_path / "products", False)
+
+    def snapshot():
+        image = casa.image()
+        image.open(prefix + ".residual")
+        coords = image.coordsys()
+        try:
+            return (
+                image.getchunk(),
+                image.getchunk(getmask=True),
+                coords.referencepixel()["numeric"],
+                coords.referencevalue()["numeric"],
+                coords.increment()["numeric"],
+                image.brightnessunit(),
+                image.miscinfo(),
+            )
+        finally:
+            coords.done()
+            image.done()
+
+    before = snapshot()
+    source = tools.synthesisnormalizer()
+    source.setupnormalizer({"imagename": prefix})
+    handle = source.getimstore()
+    source.done()
+    target = tools.synthesisnormalizer()
+    assert target.setimstore(handle)
+    handle.done()
+    target.divideresidualbyweight()
+    target.unlockimages()
+    target.done()
+    after = snapshot()
+    np.testing.assert_array_equal(after[0], before[0] / 4)
+    for original, reopened in zip(before[1:5], after[1:5], strict=True):
+        np.testing.assert_array_equal(original, reopened)
+    assert before[5:] == after[5:]
