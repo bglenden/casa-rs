@@ -112,3 +112,41 @@ input images so that the comparison isolates PB correction.
     --casatestdata "$CASA_RS_TESTDATA_ROOT" --fixture refim_oneshiftpoint.mosaic.ms \
     --out target/upstream-widebandpbcor --implementation both
 ```
+
+### R1.1 evidence index
+
+The [initial implementation PR](https://github.com/bglenden/casa-rs/pull/2731)
+records the tested revisions, counts and three-trial timings below. For
+later changes see [the release tracker](https://github.com/bglenden/casa-rs/issues/2699)
+and the synthesis table above. Signature inventory alone does not establish
+behavioral parity.
+
+| PR evidence | Items |
+| --- | --- |
+| Wave 1, [image suites](../upstream-image-tests/) | makemask, imfit, imcontsub, imcollapse, imsmooth, imval, imrebin, imreframe, imhistory, specflux, specfit, specsmooth, spxfit, rmfit, imdev, imbaseline |
+| Wave 1, [image tool suites](../upstream-image-tool-tests/) | regionmanager, imagemetadata, imagepol, linearmosaic |
+| Wave 2, [MS cases](../upstream-ms-tests/) | asdmsummary, conjugatevis, cvel2, defintent, fixplanets, fixvis, flagcmd, importfitsidi, importuvfits, listfits, listhistory, listsdm, listvis, msuvbinflag, phaseshift, plotants, uvcontsub, vishead, visstat, msuvbinner |
+| Wave 2, paired MS checks | [msuvbin](../../../tools/casa-compat/msuvbin_oracle.py), [mstransformer](../../../tools/casa-compat/mstransformer_oracle.py) |
+| Wave 2, standalone tool | [vpmanager](casa-6.7.6.14/test_tool_vpmanager.py) |
+| Wave 3a, [single dish](../upstream-calibration-tests/) | [sdtimeaverage, sdpolaverage and sdfixscan](../../../frontends/casars-python/python/tests/test_sdaverage_fixscan.py) |
+| Wave 3b, imaging | [apparentsens and widebandpbcor](../../../tools/casa-compat/sensitivity_pb_oracle.py) |
+
+The paired scripts run both implementations in the same Python environment.
+Set `CASA_RS_TESTDATA_ROOT` to the parent of `unittest/vishead/ngc5921.ms`
+and `unittest/msuvbinner/refim_point.ms`. Use the following from the
+repository root with the native package on the Python path.
+
+```sh
+for suite in msuvbin mstransformer sensitivity_pb; do
+    "$CASA_RS_CASA_PYTHON" "tools/casa-compat/${suite}_oracle.py" || exit 1
+done
+```
+
+The [parity record](https://github.com/bglenden/casa-rs/issues/2759)
+distinguishes the two unconditional msuvbinflag skips from executed tests.
+The exact-frequency synthesisutils assertion and the msuvbinner fixed mean
+remain visible upstream failures. The owner accepted those precision
+differences on 2026-12-13, subject to passing independent
+[frequency](../../../frontends/casars-python/python/tests/test_synthesisutils.py)
+and [weighted mean](../../../frontends/casars-python/python/tests/test_msuvbinner.py)
+checks. See [the measured differences](../../../docs/CASA%20%28C%2B%2B%29%20bugs.md).
