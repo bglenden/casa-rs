@@ -286,3 +286,12 @@ def test_inconsistent_store(tmp_path):
         sn.divideresidualbyweight()
     sn.done()
     np.testing.assert_array_equal(read(tools, prefix + ".residual")[0], 1)
+
+
+def test_psf_without_gather(tmp_path):
+    prefix = write_store(tools, tmp_path / "products", True, 0)
+    sn = tools.synthesisnormalizer()
+    sn.setupnormalizer({"imagename": prefix})
+    assert sn.dividepsfbyweight()
+    sn.done()
+    np.testing.assert_array_equal(read(tools, prefix + ".psf")[0], 0)

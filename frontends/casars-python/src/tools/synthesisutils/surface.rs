@@ -38,19 +38,19 @@ const METHODS: &[Method] = &[
         "checkgridparams",
         &[param("gridpars", K::Record, D::EmptyRecord)],
         R::Record,
-        S::NotYetImplemented,
+        S::Partial,
     ),
     method(
         "checkimageparams",
         &[param("impars", K::Record, D::EmptyRecord)],
         R::Record,
-        S::NotYetImplemented,
+        S::Partial,
     ),
     method(
         "checkselectionparams",
         &[param("selpars", K::Record, D::EmptyRecord)],
         R::Record,
-        S::NotYetImplemented,
+        S::Partial,
     ),
     method(
         "contdatapartition",
@@ -163,7 +163,7 @@ const METHODS: &[Method] = &[
         "updateimpars",
         &[param("impars", K::Record, D::EmptyRecord)],
         R::Record,
-        S::NotYetImplemented,
+        S::Partial,
     ),
 ];
 

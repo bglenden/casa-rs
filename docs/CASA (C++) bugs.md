@@ -12855,3 +12855,37 @@ out in `getimstore` and `setimstore`. It returns a fresh handle and
 reports success even for an empty input. casa-rs preserves those return
 types and additionally shares the configured product paths through a
 live handle. Consumers retain their own reference after producer cleanup.
+
+## Uninitialized modular imaging state (#2752, #2756)
+
+Two isolated calls on macOS with CASA 6.7.6.14 exited with SIGSEGV
+(status 139). Both crash reports show an invalid access at address zero.
+
+* `synthesisutils().updateimpars({"csys": {}, "imsize": [12, 12], "nchan": 7})`
+  fails in `SynthesisParamsImage::updateParams`. The wrapper constructs
+  a new parameter object and calls this method without loading the record
+  into it. The presence of `csys` triggers reads of the object's empty
+  `imshape` vector. The code also reads the polarization dimension for
+  the channel count. casa-rs requires an explicit positive four-axis
+  `imshape` here and uses axes 0, 1 and 3 for size and channels. The
+  no-coordinate path returns the input record as in CASA.
+* On the 16 by 16 blank PSF fixture in `test_synthesisnormalizer.py`,
+  `setupnormalizer({"imagename": prefix})` followed immediately by
+  `dividepsfbyweight()` fails in `SynthesisNormalizer::dividePSFByWeight`.
+  Its first lock dereferences `itsImages` before initialization.
+  Inserting `gatherpsfweight()` initializes it through
+  `gatherImages` and `setupImagesOnDisk` and the same PSF then succeeds.
+  casa-rs opens and validates the named products for each call.
+
+## Synthesis image parameter checks lose a string reference frequency (#2752)
+
+On CASA 6.7.6.14, call `synthesisutils.checkimageparams` with
+`imagename="x"` and `reffreq="1.5GHz"` in the input dictionary.
+The returned `reffreq` is empty. An invalid unit string raises an error
+and the equivalent record `{"value": 1.5, "unit": "GHz"}` survives
+unchanged. In `SynthesisParamsImage::fromRecord`, the string goes into
+the quantity `refFreq`. In `toRecord`, the string branch instead reads
+the separate `reffreq` member. This loses the chosen reference when the
+caller reuses a verified record. casa-rs validates and retains the supplied
+string. See `test_reference_frequency_survives` in
+`test_synthesis_params.py`.

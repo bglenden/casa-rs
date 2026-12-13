@@ -247,7 +247,11 @@ pub fn position_from_record(rec: &RecordValue) -> Result<MPosition, MeasureError
     let m1 = extract_sub_record(rec, "m1")?;
     let lat = angular_quantity(m1)?;
     let m2 = extract_sub_record(rec, "m2")?;
-    let radius = extract_quantity_value(m2)?;
+    let radius = scalar_quantity(m2)?
+        .get_value_in(&crate::quanta::Unit::new("m").expect("m"))
+        .map_err(|error| MeasureError::InvalidRecord {
+            reason: error.to_string(),
+        })?;
 
     match refer {
         PositionRef::ITRF => {
@@ -553,6 +557,15 @@ mod tests {
         let restored = epoch_from_record(&razed).unwrap();
         assert!(restored.is_razing());
         assert!(restored.offset().is_some());
+    }
+
+    #[test]
+    fn position_record_normalizes_height_units() {
+        let mut rec = position_to_record(&MPosition::new_wgs84(0.1, 0.3, 0.));
+        rec.upsert("m2", super::quantity_record(2., "km").into());
+        assert_eq!(position_from_record(&rec).unwrap().values()[2], 2000.);
+        rec.upsert("m2", super::quantity_record(2., "s").into());
+        assert!(position_from_record(&rec).is_err());
     }
 
     #[test]

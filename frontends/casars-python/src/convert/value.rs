@@ -126,6 +126,25 @@ impl CasaValue {
         )
     }
 
+    /// A tool parameter record that must preserve integer arrays on round trips.
+    pub(crate) fn parameter_record(record: &RecordValue) -> Self {
+        Self::record(record.fields().iter().map(|field| {
+            let value = match &field.value {
+                Value::Array(ArrayValue::Int32(a)) => Self::Ints {
+                    shape: a.shape().to_vec(),
+                    values: a.t().iter().copied().map(i64::from).collect(),
+                },
+                Value::Array(ArrayValue::Int64(a)) => Self::Ints {
+                    shape: a.shape().to_vec(),
+                    values: a.t().iter().copied().collect(),
+                },
+                Value::Record(child) => Self::parameter_record(child),
+                other => Self::from_value(other),
+            };
+            (field.name.clone(), value)
+        }))
+    }
+
     /// A casacore value; see [`Self::from_record`].
     pub(crate) fn from_value(value: &Value) -> Self {
         match value {

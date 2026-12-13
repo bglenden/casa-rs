@@ -9,6 +9,34 @@ use pyo3::{
 };
 use std::path::Path;
 
+fn warn_latitude(py: Python<'_>, record: Option<&Bound<'_, PyDict>>, key: &str) -> PyResult<()> {
+    if let Some(record) = record
+        && let Some(value) = record.get_item(key)?
+        && let Ok(s) = value.extract::<String>()
+        && let Some(lat) = s.split_whitespace().last()
+        && lat.contains(':')
+    {
+        let msg=std::ffi::CString::new(format!("{key} declination/latitude {lat:?} is interpreted as hours by CASA (15 degrees per hour). For degrees use {:?} or explicit d/m/s units.",lat.replace(':',"."))).expect("debug-escaped strings");
+        PyErr::warn(
+            py,
+            py.get_type::<pyo3::exceptions::PyUserWarning>().as_any(),
+            &msg,
+            1,
+        )?;
+    }
+    Ok(())
+}
+
+fn parameters(
+    py: Python<'_>,
+    record: Option<&Bound<'_, PyDict>>,
+    f: fn(casa_core::RecordValue) -> Result<casa_core::RecordValue, String>,
+) -> PyResult<Py<PyAny>> {
+    let input = crate::tools::table::casa_record(py, record)?;
+    let output = py.detach(|| f(input)).map_err(PyRuntimeError::new_err)?;
+    crate::convert::value::CasaValue::parameter_record(&output).into_python(py)
+}
+
 #[pyclass(name = "synthesisutils", module = "casars.tools", frozen)]
 pub(crate) struct PySynthesisUtils;
 
@@ -111,35 +139,31 @@ impl PySynthesisUtils {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(true)
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, gridpars={})")]
+    #[pyo3(signature=(gridpars=None),text_signature="($self, gridpars={})")]
     fn checkgridparams(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.checkgridparams is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        gridpars: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        warn_latitude(py, gridpars, "trackdir")?;
+        parameters(py, gridpars, casa_imaging::synthesis_params::grid)
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, impars={})")]
+    #[pyo3(signature=(impars=None),text_signature="($self, impars={})")]
     fn checkimageparams(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.checkimageparams is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        impars: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        warn_latitude(py, impars, "phasecenter")?;
+        parameters(py, impars, casa_imaging::synthesis_params::image)
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, selpars={})")]
+    #[pyo3(signature=(selpars=None),text_signature="($self, selpars={})")]
     fn checkselectionparams(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.checkselectionparams is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        selpars: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        parameters(py, selpars, casa_imaging::synthesis_params::selection)
     }
     #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, selpars={}, npart=1)")]
     fn contdatapartition(
@@ -243,14 +267,12 @@ impl PySynthesisUtils {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(true)
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, impars={})")]
+    #[pyo3(signature=(impars=None),text_signature="($self, impars={})")]
     fn updateimpars(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.updateimpars is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        impars: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        parameters(py, impars, casa_imaging::synthesis_params::update)
     }
 }
