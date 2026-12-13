@@ -1,7 +1,7 @@
 # W49A visibility plots
 
 Truth class: current descriptive
-Last reality check: 2026-12-04
+Last reality check: 2026-12-13
 Verification: just docs-check
 
 CASA 6.7.6.14 with casaplotms 2.9.1 and the native Python PlotMS task
@@ -33,6 +33,17 @@ concatenation and later imaging are tracked under #177.
 [Open issue #177](https://github.com/bglenden/casa-rs/issues/177)
 
 ![Paired CASA and casa-rs UV coverage for the four configurations and their CASA combination](w49a-plotms/coverage.png)
+
+The independent Figure 5 replay below uses each engine's own public
+`concat` result from the common reweighted inputs. Run `plotms` with
+`xaxis="Uwave"`, `yaxis="Vwave"`, `spw="*:32"` and `showgui=False`.
+Both tables have identical UVW, flags and spectral-window frequencies.
+This panel checks rendering. The [combined CLEAN comparison](w49a.md#concatenation-checks)
+still exceeds the image tolerance.
+
+| CASA 6.7.6.14 | casa-rs |
+| --- | --- |
+| ![CASA combined coverage](w49a-plotms/casa-uvcov.png) | ![Native combined coverage](w49a-plotms/native-uvcov.png) |
 
 ## Visibility weights
 
