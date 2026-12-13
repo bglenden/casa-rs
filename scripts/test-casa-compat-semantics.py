@@ -10,8 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 import casa_compat_semantics as semantics
 
@@ -275,7 +275,7 @@ class UnimplementedInventoryTests(unittest.TestCase):
         self.assertIn("tablerow", tools)
 
     def test_missing_extra_overlap_or_bad_category_fails_validation(self):
-        unimplemented_tasks, tools, unimplemented_tools = INVENTORY.load_inventory_lists()
+        unimplemented_tasks, _tools, unimplemented_tools = INVENTORY.load_inventory_lists()
         base_reasons = INVENTORY.load_unimplemented_reasons(unimplemented_tasks, unimplemented_tools)
         base_index = json.loads(
             (ROOT / "resources/casa-compat/casa-6.7.6.14/inventory.json").read_text(encoding="utf-8")
