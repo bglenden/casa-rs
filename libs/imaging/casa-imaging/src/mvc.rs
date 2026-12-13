@@ -33,6 +33,7 @@ pub(crate) struct TaylorAssemblyInputs<'a> {
 pub(crate) struct TaylorCompletion {
     pub(crate) scientific: MajorCycleCompletion,
     pub(crate) primary_beam: Vec<f32>,
+    pub(crate) mosaic_beam: Option<Vec<f32>>,
 }
 
 /// Complete one Taylor normal state from the cube. Admission covers the
@@ -108,7 +109,8 @@ pub(crate) fn assemble_taylor_with_model(
             .max(saved.taylor_pb.reading_bytes())
             .max(saved.taylor.reading_bytes(1))
     });
-    let memory = taylor_demand(shape, samples)?
+    let wideband = controls.common_beam_taylor_sum();
+    let memory = taylor_demand(shape, samples, wideband)?
         .checked_add(saved_workspace)
         .ok_or(ProductsError::ResourceDemandOverflow(
             "saved MVC Taylor conversion",
@@ -140,6 +142,9 @@ pub(crate) fn assemble_taylor_with_model(
         cube_inputs = cube_inputs.with_primary_beam_centres(centres);
     }
     let plan = PlannedContinuumGeneration::new(&cube_inputs, &controls)?;
+    let mosaic_beam = wideband
+        .then(|| wideband_beam(&cube_inputs, cells))
+        .transpose()?;
     if let Some(saved) = saved {
         mean = saved.taylor_pb.read_values(0, 0)?;
         if read_saved_residual {
@@ -202,18 +207,55 @@ pub(crate) fn assemble_taylor_with_model(
         value: TaylorCompletion {
             scientific,
             primary_beam: mean,
+            mosaic_beam,
         },
         reservation,
     })
 }
 
+// The model uses the mean of channel beams. The published MFS beam and
+// its support instead come from the sum of the uncut normal sensitivities.
+fn wideband_beam(
+    inputs: &ContinuumProductInputs<'_>,
+    cells: usize,
+) -> Result<Vec<f32>, ProductsError> {
+    let state = inputs.normal_state();
+    let mut total = vec![0.0; cells];
+    let mut weight = 0.0;
+    for channel in 0..state.channel_count() {
+        let plane = state.read_plane(0, channel, 0)?;
+        if plane.sum_weight() == 0.0 {
+            continue;
+        }
+        weight += plane.sum_weight();
+        let sensitivity = plane.read_sensitivity()?;
+        for (sum, value) in total.iter_mut().zip(sensitivity.iter()) {
+            *sum += *value;
+        }
+    }
+    let Some(beam) = casa_imaging_products::MosaicSensitivity::try_new(&total)? else {
+        return Ok(vec![0.0; cells]);
+    };
+    let beam = beam.with_normal_sum_weight(weight)?;
+    let policy = inputs.problem().products().validity().primary_beam();
+    (0..cells)
+        .map(|index| beam.weighted_primary_beam_at(index, policy))
+        .collect()
+}
+
 /// A conservative bound for a two-term one-Stokes conversion's live heap.
-fn taylor_demand(shape: [usize; 2], model_samples: usize) -> Result<u64, NativeError> {
+fn taylor_demand(
+    shape: [usize; 2],
+    model_samples: usize,
+    wideband: bool,
+) -> Result<u64, NativeError> {
     let overflow = || ProductsError::ResourceDemandOverflow("MVC Taylor conversion");
     let cells = u64::try_from(shape[0].checked_mul(shape[1]).ok_or_else(overflow)?)
         .map_err(|_| overflow())?;
     let bytes = |per_cell: u64| cells.checked_mul(per_cell).ok_or_else(overflow);
-    let output = bytes(6 * size_of::<f32>() as u64)?;
+    // One extra retained Float PB in SDINT mosaics. The temporary Double
+    // sum reuses the three Float channel scratch planes after reduction.
+    let output = bytes((6 + u64::from(wideband)) * size_of::<f32>() as u64)?;
     let cube_window = normal_state_window_residency_bytes(shape, 1, 1).map_err(other)?;
     let reduction = output
         .checked_add(bytes(3 * size_of::<f32>() as u64)?)

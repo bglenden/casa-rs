@@ -1040,6 +1040,7 @@ fn publish_mvc_products(
             crate::mvc::TaylorCompletion {
                 scientific: taylor_science,
                 primary_beam,
+                mosaic_beam,
             },
         reservation: taylor_reservation,
     } = taylor;
@@ -1095,7 +1096,10 @@ fn publish_mvc_products(
             saved_psf_beams: saved.and_then(|saved| saved.taylor.psf_beams()),
             outlier_psf_beams: Vec::new(),
             vla_selection_hz: None,
-            primary_beam: Some(ProductPrimaryBeam::MvcTaylor(&primary_beam, saved)),
+            primary_beam: Some(ProductPrimaryBeam::MvcTaylor(
+                mosaic_beam.as_deref().unwrap_or(&primary_beam),
+                saved,
+            )),
         },
         runtime,
         &mut taylor_publication,

@@ -14,7 +14,8 @@ def test_missing_visibility():
         tasks.sdintimaging()
 
 
-def test_standard_taylor_planes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("gridder", ["standard", "mosaic"])
+def test_taylor_planes(tmp_path, monkeypatch, gridder):
     root = os.getenv("CASA_RS_TESTDATA_ROOT")
     if not root:
         pytest.skip("set CASA_RS_TESTDATA_ROOT for the refim_point fixture")
@@ -35,7 +36,7 @@ def test_standard_taylor_planes(tmp_path, monkeypatch):
         "specmode": "mfs",
         "niter": 10,
         "cycleniter": 5,
-        "gridder": "standard",
+        "gridder": gridder,
         "deconvolver": "mtmfs",
         "scales": [0],
         "dishdia": 100.0,

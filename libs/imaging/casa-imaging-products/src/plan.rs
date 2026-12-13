@@ -98,6 +98,12 @@ impl ContinuumProductControls {
         self
     }
 
+    /// Whether the Taylor products need a separate wideband mosaic beam.
+    #[must_use]
+    pub fn common_beam_taylor_sum(&self) -> bool {
+        self.taylor_reduction == TaylorReduction::CommonBeam
+    }
+
     /// Whether the Taylor model and cube share the same apparent sky.
     #[must_use]
     pub fn direct_taylor_sum(&self) -> bool {
