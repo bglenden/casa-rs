@@ -29,7 +29,7 @@ from _casa_tools import (
 ISSUES = {"image": 1027, "coordsys": 1027, "table": 1028, "msmetadata": 1029, "ms": 1030,
           "calibrater": 1528, "calanalysis": 1529, "agentflagger": 1527, "wvr": 1531, "singledishms": 1532, "atmosphere": 1533,
           "regionmanager": 2699, "imagemetadata": 2699, "imagepol": 2699, "linearmosaic": 2699,
-          "vpmanager": 2699, "mstransformer": 2699, "synthesismaskhandler": 2754, "iterbotsink": 2757}
+          "vpmanager": 2699, "mstransformer": 2699, "synthesismaskhandler": 2754, "iterbotsink": 2757, "synthesisutils": 2752}
 
 #: The methods each tool implements.
 IMPLEMENTED: dict[str, set[str]] = {tool: set() for tool in ISSUES}
@@ -42,6 +42,7 @@ for _wave1_tool in (
     "mstransformer",
     "synthesismaskhandler",
     "iterbotsink",
+    "synthesisutils",
 ):
     IMPLEMENTED[_wave1_tool] = set(casa_signatures(_wave1_tool)["methods"])
 IMPLEMENTED["calanalysis"] = {
@@ -108,8 +109,10 @@ IMPLEMENTED["calibrater"] = {
     "linpolcor", "parsecallibfile", "validatecallib", "setcorrdepflags", "fluxscale", "specifycal", "state",
 }
 IMPLEMENTED["iterbotsink"].remove("pauseforinteraction")
+IMPLEMENTED["synthesisutils"] = {"getOptimumSize", "done"}
 PARTIAL = {
     "iterbotsink": {"pauseforinteraction"},
+    "synthesisutils": {"fitPsfBeam", "advisechansel"},
     "calibrater": {"setmodel", "setsolve", "posangcal", "setapply", "setcallib", "returndict",
                    "correct", "corrupt", "activityrec", "solve"},
 }

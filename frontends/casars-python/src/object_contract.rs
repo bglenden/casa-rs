@@ -301,7 +301,8 @@ mod tests {
                 "vpmanager",
                 "mstransformer",
                 "synthesismaskhandler",
-                "iterbotsink"
+                "iterbotsink",
+                "synthesisutils"
             ]
         );
         let annotated = bundle.annotations["python"]["objects"]

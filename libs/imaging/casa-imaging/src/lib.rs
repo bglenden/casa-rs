@@ -33,6 +33,7 @@ mod mvc_compile_law;
 #[cfg(test)]
 mod mvc_view_law;
 mod native;
+pub mod psf_fit;
 mod request;
 mod restart;
 #[cfg(test)]
@@ -62,6 +63,7 @@ pub use casa_imaging_deconvolution::iteration;
 pub use casa_imaging_deconvolution::{CleanStop, ResidualStatistics};
 pub use casa_imaging_model::{
     HogbomIterationAccounting, PolarizationCoordinate, ProductNormalization, RestoringBeamPolicy,
+    optimum_image_size,
 };
 pub use casa_imaging_operator::GridPrecision;
 pub use casa_imaging_runtime::PlaneCycleRow;

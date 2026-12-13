@@ -131,6 +131,7 @@
     "simulator",
     "singledishms",
     "synthesismaskhandler",
+    "synthesisutils",
     "table",
     "tablerow",
     "vpmanager",
@@ -172,7 +173,6 @@
     "synthesisimager",
     "synthesisimstore",
     "synthesisnormalizer",
-    "synthesisutils",
     "vlafiller"
   ]
 }

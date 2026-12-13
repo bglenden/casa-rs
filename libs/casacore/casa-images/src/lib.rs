@@ -99,6 +99,8 @@ pub use beam::{
 pub use casa_lattices::{
     ScratchSpace, StatisticsAlgorithmKind, TempStoragePlan, TempStoragePolicy,
 };
+/// Lock mode used by PagedImage::lock and PagedImage::has_lock.
+pub use casa_tables::LockType;
 pub use concat_file::{ConcatManifest, is_image_concat};
 pub use concatenate::{ConcatInput, ConcatenationPlan, copy_concatenated_input};
 pub use error::ImageError;

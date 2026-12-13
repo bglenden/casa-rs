@@ -51,6 +51,7 @@
 pub mod asdm_import;
 mod asdm_table;
 mod builder;
+pub mod channel_advice;
 mod column_def;
 pub mod columns;
 pub mod derived;

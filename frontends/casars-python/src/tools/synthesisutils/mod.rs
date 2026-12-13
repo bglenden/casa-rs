@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! CASA synthesis utilities over the native imaging libraries.
+pub(crate) mod surface;
+
+use pyo3::{
+    exceptions::{PyNotImplementedError, PyRuntimeError},
+    prelude::*,
+    types::{PyDict, PyTuple},
+};
+use std::path::Path;
+
+#[pyclass(name = "synthesisutils", module = "casars.tools", frozen)]
+pub(crate) struct PySynthesisUtils;
+
+#[pymethods]
+impl PySynthesisUtils {
+    #[new]
+    fn new() -> Self {
+        Self
+    }
+    fn done(&self) -> bool {
+        false
+    }
+
+    #[pyo3(name="getOptimumSize",signature=(size=100))]
+    fn optimum_size(&self, size: u32) -> usize {
+        casa_imaging::optimum_image_size(size as usize)
+    }
+
+    #[pyo3(name="fitPsfBeam",signature=(imagename="",nterms=1,psfcutoff=0.35),text_signature="($self, imagename='', nterms=1, psfcutoff=0.35)")]
+    fn fit_psf_beam(
+        &self,
+        py: Python<'_>,
+        imagename: &str,
+        nterms: i32,
+        psfcutoff: f32,
+    ) -> PyResult<bool> {
+        py.detach(|| casa_imaging::psf_fit::refit_psf(Path::new(imagename), nterms, psfcutoff))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(freqstart=None,freqend=None,freqstep=None,freqframe="LSRK",ephemtable="",msname="",fieldid=0,getfreqrange=false,spwselection=""),text_signature="($self, freqstart=[], freqend=[], freqstep=[], freqframe='LSRK', ephemtable='', msname='', fieldid=0, getfreqrange=False, spwselection='')")]
+    fn advisechansel<'py>(
+        &self,
+        py: Python<'py>,
+        freqstart: Option<crate::convert::Variant>,
+        freqend: Option<crate::convert::Variant>,
+        freqstep: Option<crate::convert::Variant>,
+        freqframe: &str,
+        ephemtable: &str,
+        msname: &str,
+        fieldid: usize,
+        getfreqrange: bool,
+        spwselection: &str,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        use casa_ms::channel_advice::{Advice, Request, advise};
+        use numpy::IntoPyArray;
+        if msname.is_empty() {
+            return Ok(None);
+        }
+        let hz = |v: Option<crate::convert::Variant>| -> PyResult<f64> {
+            match v {
+                None => Ok(0.),
+                Some(value) => Ok(crate::convert::quantity_value(&value, "Hz")?),
+            }
+        };
+        let request = if getfreqrange {
+            Request::Frequencies(spwselection)
+        } else {
+            Request::Channels([hz(freqstart)?, hz(freqend)?], hz(freqstep)?)
+        };
+        let result = py
+            .detach(|| advise(Path::new(msname), fieldid, freqframe, ephemtable, request))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let d = PyDict::new(py);
+        match result {
+            Advice::Frequencies(edges) => {
+                for (key, value) in ["freqstart", "freqend"].into_iter().zip(edges) {
+                    let q = PyDict::new(py);
+                    q.set_item("unit", "Hz")?;
+                    q.set_item("value", value)?;
+                    d.set_item(key, q)?;
+                }
+            }
+            Advice::Channels(ranges) => {
+                for (i, key) in ["spw", "start", "nchan"].into_iter().enumerate() {
+                    d.set_item(
+                        key,
+                        ranges
+                            .iter()
+                            .map(|row| row[i])
+                            .collect::<Vec<_>>()
+                            .into_pyarray(py),
+                    )?;
+                }
+            }
+        }
+        Ok(Some(d))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, cubename='', mtname='', pblimit=0.2)")]
+    fn apply_freq_dep_pb(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.apply_freq_dep_pb is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, gridpars={})")]
+    fn checkgridparams(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.checkgridparams is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, impars={})")]
+    fn checkimageparams(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.checkimageparams is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, selpars={})")]
+    fn checkselectionparams(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.checkselectionparams is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, selpars={}, npart=1)")]
+    fn contdatapartition(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.contdatapartition is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, cubename='', mtname='', nterms=2, reffreq='', imtype=0, pblimit=0.2)")]
+    fn cube_to_taylor_sum(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.cube_to_taylor_sum is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, selpars={}, incsys={}, npart=1, nchannel=1)")]
+    fn cubedataimagepartition(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.cubedataimagepartition is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, selpars={}, npart=1, fstart=[], fend=[], frame='LSRK')")]
+    fn cubedatapartition(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.cubedatapartition is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, impars={}, npart=1)")]
+    fn cubeimagepartition(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.cubeimagepartition is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, cubename='', mtname='', pblimit=0.2)")]
+    fn remove_freq_dep_pb(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.remove_freq_dep_pb is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, cubename='', mtname='', nterms=2, reffreq='')")]
+    fn taylor_coeffs_to_cube(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.taylor_coeffs_to_cube is not implemented (#2752)",
+        ))
+    }
+    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, impars={})")]
+    fn updateimpars(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(
+            "synthesisutils.updateimpars is not implemented (#2752)",
+        ))
+    }
+}

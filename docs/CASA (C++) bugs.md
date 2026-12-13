@@ -12802,3 +12802,34 @@ In `grpcInteractiveClean.cc`, `closePanel` calls the shared state's
 cycle count to the interactive counter. The next setup only assigns
 `FullSummary` if supplied. casa-rs starts each run with fresh counters and
 the seven-row default so results are independent of earlier jobs.
+
+## SOURCE channel advice depends on the first epoch converted (#2752)
+
+In CASA 6.7.6.14, run the vendored `test_tool_synthesisutils.py` on
+`unittest/synthesisutils/alma_ephemobj_icrs.ms`. For `fieldid=1`,
+`spwselection='2:251~652'`, `getfreqrange=True` and `freqframe='SOURCE'`,
+the attached Uranus table and an external copy agree with each other.
+
+| Frequency in Hz | Stored test reference | CASA on macOS arm64 | casa-rs |
+|---|---:|---:|---:|
+| Lower | 220295510184.3427 | 220295510184.34296 | 220295510184.34268 |
+| Upper | 220344661518.86124 | 220344661518.86148 | 220344661518.8612 |
+
+The assertion on line 478 requires exact equality. The native result is
+one binary64 step from the stored reference at each edge. The difference
+from live CASA is below 3 billionths of the 122070.3125 Hz channel width.
+
+To isolate the shift, take the two uncorrected edges from CHAN_FREQ and
+CHAN_WIDTH, interpolate RadVel at UT1, subtract the TOPO-to-GEO velocity
+of a stationary observer, and apply the relativistic Doppler factor.
+Use each integration's field direction as in MSUtil::getFreqRangeAndRefFreqShift.
+The lower edge comes from field 1 at UTC MJD 57363.00239777777 and the
+upper from field 0 at 57363.00202. In a fresh CASA process, converting
+the lower-edge epoch first gives UT1 MJD 57363.00239919695 and reproduces
+the native lower edge. First converting UTC MJD 57362.99424944445 instead
+gives 57363.00239919711 and reproduces CASA's suite result. This is the
+effect of reusing UT1−UTC across nearby epochs, also described in
+`casa_core::measures::frequency`. The historical run's cache state is
+unknown. Keep the per-epoch correction and the original test. A separate
+paired test checks both endpoints for the attached table, external table
+and named planet.

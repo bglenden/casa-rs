@@ -48,6 +48,7 @@ TOOLS = (
     "imagemetadata",
     "imagepol",
     "iterbotsink",
+    "synthesisutils",
     "linearmosaic",
     "vpmanager",
     "mstransformer",

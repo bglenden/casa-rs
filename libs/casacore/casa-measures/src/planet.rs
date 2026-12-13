@@ -37,6 +37,31 @@ impl PlanetaryEphemeris {
         })
     }
 
+    /// Instantaneous geocentric line-of-sight velocity in metres per second.
+    /// Like MSUtil's source-frame Doppler correction this evaluates both
+    /// bodies at the observation epoch, without a light-time correction.
+    pub fn radial_velocity_ms(&self, frame: &MeasFrame) -> Result<f64, MeasuresDataError> {
+        let time = frame
+            .epoch()
+            .ok_or_else(|| invalid("planetary velocity needs an epoch"))?
+            .convert_to(EpochRef::TDB, frame)
+            .map_err(scientific_error)?
+            .value()
+            .as_mjd();
+        let table = &self.ephemeris;
+        let mut relative = table.state(self.body, time)?;
+        if self.body != 9 {
+            let emb = table.state(2, time)?;
+            let moon = table.state(9, time)?;
+            for i in 0..2 {
+                for j in 0..3 {
+                    relative[i][j] -= emb[i][j] - moon[i][j] / table.earth_moon_ratio;
+                }
+            }
+        }
+        Ok(dot(relative[0], relative[1]) / norm(relative[0]) * table.au_km * 1000. / 86400.)
+    }
+
     /// Evaluate the light-time and parallax corrected direction at the
     /// epoch and observatory in the frame.
     pub fn direction(&self, frame: &MeasFrame) -> Result<MDirection, MeasuresDataError> {
@@ -203,6 +228,20 @@ impl PlanetaryTable {
 
     /// Evaluate a DE200 Chebyshev series. Table positions are in km.
     fn position(&self, body: usize, time: f64) -> Result<[f64; 3], MeasuresDataError> {
+        Ok(self.interpolate::<1>(body, time)?[0])
+    }
+
+    fn state(&self, body: usize, time: f64) -> Result<[[f64; 3]; 2], MeasuresDataError> {
+        self.interpolate::<2>(body, time)
+    }
+
+    // The first derivative of each Chebyshev polynomial follows by
+    // differentiating the same recurrence. Position-only calls skip it.
+    fn interpolate<const N: usize>(
+        &self,
+        body: usize,
+        time: f64,
+    ) -> Result<[[f64; 3]; N], MeasuresDataError> {
         let block = (time - self.first_mjd) / self.step_days;
         if !(block >= 1. && block < self.table.row_count() as f64 + 1.) {
             return Err(invalid(format!(
@@ -230,12 +269,28 @@ impl PlanetaryTable {
         for n in 2..order {
             chebyshev[n] = 2. * x * chebyshev[n - 1] - chebyshev[n - 2];
         }
-        Ok(std::array::from_fn(|axis| {
-            (0..order)
-                .rev()
-                .map(|n| chebyshev[n] * values[axis * order + n])
-                .sum::<f64>()
-                / self.au_km
+        let mut derivative = [0.; 18];
+        if N > 1 {
+            derivative[1] = 1.;
+            for n in 2..order {
+                derivative[n] =
+                    2. * chebyshev[n - 1] + 2. * x * derivative[n - 1] - derivative[n - 2];
+            }
+        }
+        Ok(std::array::from_fn(|part| {
+            let (basis, scale) = if part == 0 {
+                (&chebyshev, 1.)
+            } else {
+                (&derivative, 2. * subdivisions as f64 / self.step_days)
+            };
+            std::array::from_fn(|axis| {
+                (0..order)
+                    .rev()
+                    .map(|n| basis[n] * values[axis * order + n])
+                    .sum::<f64>()
+                    * scale
+                    / self.au_km
+            })
         }))
     }
 }

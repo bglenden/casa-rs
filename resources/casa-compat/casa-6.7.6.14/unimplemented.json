@@ -162,11 +162,6 @@
       "reason": "Modular PSF/residual normalization tool planned for 1.1.",
       "issues": [2699, 2756]
     },
-    "synthesisutils": {
-      "category": "planned_1_1",
-      "reason": "Modular synthesis coordinate/weight helper tool planned for 1.1.",
-      "issues": [2699, 2752]
-    },
     "vlafiller": {
       "category": "niche_legacy_plumbing",
       "reason": "Low-level C++ filler for historical VLA export tapes; high-level native task `importvla` is implemented directly in Rust."
