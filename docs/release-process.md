@@ -1,7 +1,7 @@
 # Release process
 
 Truth class: normative
-Last reality check: 2026-12-12
+Last reality check: 2026-12-13
 Verification: just docs-check
 
 ## Define the release scope and milestone
@@ -86,6 +86,29 @@ candidate is ready to qualify. Once `main` moves on to the next release,
 select the fixes and preparation that belong on the release branch.
 Each tag continues to point to the commit published for that version.
 
+## Review fixes on later branches
+
+Before preparing each RC, final release, or patch, compare the starting
+commit with the latest remote tips of `main` and any branches targeting
+later releases. Repeat this review even when advancing from one RC to
+the next or promoting an accepted RC to final.
+
+1. Review commits, PRs, and linked issues for important fixes missing
+   from the candidate. Prioritize incorrect scientific results, data loss
+   or corruption, crashes, security issues, and installation or compatibility
+   regressions. Check whether the affected code ships in this series and
+   whether an equivalent fix is already present under a different commit.
+2. Present the relevant fixes to the repository owner together. For each,
+   link the PR or commit, explain the impact of deferring it, identify
+   dependencies and backport risks, and recommend inclusion or deferral.
+   Ask which fixes to include and wait for an explicit decision before
+   importing them or proceeding with an unresolved choice.
+3. Record the candidate and branch revisions reviewed and the owner's
+   decisions in the release PR or milestone. If no important fixes apply,
+   record that finding and continue. Bring approved fixes and their
+   regression tests into the preparation PR and qualify the resulting
+   candidate.
+
 ## Rehearse and qualify the candidate
 
 Use this sequence for an RC, final release, or patch. Keep the commit
@@ -94,7 +117,8 @@ untagged throughout rehearsal, including in the local checkout.
 See [Install](install.md) for checkout builds and published wheels. Run
 `scripts/release.sh --help` for the release script's gates and options.
 
-1. Select the `main` revision that supplies the release work. If the
+1. Start with the [review of fixes on later branches](#review-fixes-on-later-branches).
+   Select the `main` revision that supplies the release work. If the
    candidate uses a separate branch, bring in the applicable changes
    together. When the candidate is meant to contain all the selected
    `main` work, compare the complete trees and check that any differences
@@ -204,7 +228,11 @@ workflows when qualifying a final release or patch.
    when setting up the publisher. When adopting immutable GitHub releases,
    qualify the draft workflow that attaches all assets before publication.
    See [GitHub's immutable release guidance](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
-4. Record the exact candidate commit, planned tag, workflow runs,
+4. Refresh the [review of fixes on later branches](#review-fixes-on-later-branches)
+   for changes since the recorded revisions, including any new branches.
+   Resolve new choices with the owner before requesting tag approval.
+   If the candidate changes, repeat the affected qualification steps.
+5. Record the exact candidate commit, planned tag, workflow runs,
    platform and Python versions, results, and finished notes in the release
    PR or milestone. Obtain owner approval for that commit before creating
    the tag.
@@ -247,11 +275,13 @@ published checks in the release PR or milestone.
 
 ## Promote the RC to final
 
-Start from the accepted RC on the same release branch. Incorporate
-feedback, update the version to the final number, and repeat the untagged
+Start from the accepted RC on the same release branch. Review
+[fixes on later branches](#review-fixes-on-later-branches) before promotion.
+Incorporate feedback, update the version to the final number, and repeat the untagged
 qualification and approvals before tagging. If executable behavior or
-packaging changes during RC acceptance, rehearse and publish the next RC
-before promoting. Close the milestone once its required issues and final
+packaging changes during RC acceptance, including through an approved
+backport, rehearse and publish the next RC before promoting.
+Close the milestone once its required issues and final
 release verification are complete.
 
 ## Respond to a broken public release
