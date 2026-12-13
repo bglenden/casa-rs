@@ -928,7 +928,8 @@ fn phaseshift_ephemeris_field_ignores_updated_phase_dir() {
     use ndarray::{ArrayD, Ix2};
 
     let dir = tempdir().expect("tempdir");
-    // Build a 1-time MS so the ephemeris evaluation at TIME_BASE_SECONDS is exact.
+    // Keep the fixture's distinct timestamps in a single iterator chunk.
+    // All rows must sample the first epoch even across writer batches.
     let ephem_ms = dir.path().join("ephem_in.ms");
     let base = create_msexplore_spectrum_fixture_ms(dir.path(), false, &[]);
     fs::rename(&base, &ephem_ms).expect("rename base");
@@ -938,19 +939,7 @@ fn phaseshift_ephemeris_field_ignores_updated_phase_dir() {
         for row in 0..ms.row_count() {
             ms.main_table_mut()
                 .row_accessor_mut()
-                .set_cell(
-                    row,
-                    "TIME",
-                    Value::Scalar(ScalarValue::Float64(TIME_BASE_SECONDS)),
-                )
-                .unwrap();
-            ms.main_table_mut()
-                .row_accessor_mut()
-                .set_cell(
-                    row,
-                    "TIME_CENTROID",
-                    Value::Scalar(ScalarValue::Float64(TIME_BASE_SECONDS)),
-                )
+                .set_cell(row, "SCAN_NUMBER", Value::Scalar(ScalarValue::Int32(1)))
                 .unwrap();
         }
         let field = ms.subtable_mut(casa_ms::SubtableId::Field).unwrap();
@@ -996,14 +985,11 @@ fn phaseshift_ephemeris_field_ignores_updated_phase_dir() {
             .ephemeris_phase_direction(0, TIME_BASE_SECONDS)
             .unwrap()
             .expect("ephemeris direction");
-        engine
-            .convert_direction(
-                TIME_BASE_SECONDS,
-                &dir,
-                casa_core::measures::direction::DirectionRef::J2000,
-            )
-            .unwrap()
-            .as_angles()
+        assert_eq!(
+            dir.refer(),
+            casa_core::measures::direction::DirectionRef::ICRS
+        );
+        dir.as_angles()
     };
     let control_ms = dir.path().join("control_in.ms");
     casa_tables::publication::copy_locked_table_tree(
@@ -1017,6 +1003,15 @@ fn phaseshift_ephemeris_field_ignores_updated_phase_dir() {
             ArrayD::from_shape_vec(vec![2, 1], vec![body_dir_angles.0, body_dir_angles.1]).unwrap(),
         ));
         let field = ms.subtable_mut(casa_ms::SubtableId::Field).unwrap();
+        // TVI rotates in the input phase center's frame. A J2000 control
+        // would rotate a different pair of tangent-plane axes.
+        let mut keywords = field.column_keywords("PHASE_DIR").unwrap().clone();
+        let Some(Value::Record(mut info)) = keywords.get("MEASINFO").cloned() else {
+            panic!("missing PHASE_DIR measure reference");
+        };
+        info.upsert("Ref", Value::Scalar(ScalarValue::String("ICRS".into())));
+        keywords.upsert("MEASINFO", Value::Record(info));
+        field.set_column_keywords("PHASE_DIR", keywords);
         field
             .row_accessor_mut()
             .set_cell(0, "EPHEMERIS_ID", Value::Scalar(ScalarValue::Int32(-1)))

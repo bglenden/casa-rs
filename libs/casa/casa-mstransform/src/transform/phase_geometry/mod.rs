@@ -171,6 +171,22 @@ pub(super) fn apply_phase_shift_with_ms(
             .filter(|&row| params.field_targets.contains_key(&row_fields[row]))
             .collect();
         if !target_rows.is_empty() {
+            let phase_times = if params.convention == PhaseShiftConvention::PhaseShiftingTvi
+                && target_rows.iter().any(|&row| {
+                    usize::try_from(row_fields[row]).is_ok_and(|id| {
+                        engine.field_moves(id) || polynomials.get(id).is_some_and(Option::is_some)
+                    })
+                }) {
+                Some(phase_epochs(
+                    main,
+                    ms_path,
+                    &row_fields,
+                    &row_times,
+                    &row_ddids,
+                )?)
+            } else {
+                None
+            };
             shifted_count = target_rows.len();
             let present_vis_cols: Vec<String> = params
                 .target_vis_cols
@@ -210,11 +226,12 @@ pub(super) fn apply_phase_shift_with_ms(
                 MeasurementSetWritePlan::selected_row_mutation(target_rows, col_plans, resources)
                     .map_err(|e| write_err(ms_path, e))?;
 
-            let mut rot_cache: Option<(u64, i32, MDirection, MDirection, UvwRotation)> = None;
+            let mut rot_cache: Option<ShiftRotation> = None;
             let row_ctx = ShiftBatchContext {
                 ms_path,
                 row_fields: &row_fields,
                 row_times: &row_times,
+                phase_times: phase_times.as_deref().unwrap_or(&row_times),
                 row_ddids: &row_ddids,
                 ddid_to_spw: &ddid_to_spw,
                 spw_freqs: &spw_freqs,
@@ -260,10 +277,17 @@ pub(super) fn apply_phase_shift_with_ms(
     Ok(shifted_count)
 }
 
+struct ShiftRotation {
+    key: (u64, u64, i32),
+    old_dir: MDirection,
+    rot: UvwRotation,
+}
+
 struct ShiftBatchContext<'a> {
     ms_path: &'a Path,
     row_fields: &'a [i32],
     row_times: &'a [f64],
+    phase_times: &'a [f64],
     row_ddids: &'a [i32],
     ddid_to_spw: &'a BTreeMap<i32, i32>,
     spw_freqs: &'a BTreeMap<i32, Vec<f64>>,
@@ -281,7 +305,7 @@ fn mutate_shift_batches(
     ms: &mut MeasurementSet,
     ctx: &ShiftBatchContext<'_>,
     destinations: &[VisibilityWriteDestination<'_>],
-    rot_cache: &mut Option<(u64, i32, MDirection, MDirection, UvwRotation)>,
+    rot_cache: &mut Option<ShiftRotation>,
     cancel: Option<&Cancellation>,
 ) -> Result<(), MsError> {
     loop {
@@ -308,18 +332,16 @@ fn mutate_shift_batches(
             let spw_id = ctx.ddid_to_spw.get(&ddid).copied().unwrap_or(ddid);
             let freqs = ctx.spw_freqs.get(&spw_id).map(Vec::as_slice).unwrap_or(&[]);
 
-            let time_bits = time_s.to_bits();
-            let need_rot = !matches!(
-                rot_cache,
-                Some((cached_t, cached_f, ..)) if *cached_t == time_bits && *cached_f == field_id
-            );
-            if need_rot {
+            let phase_time = ctx.phase_times[row];
+            let key = (time_s.to_bits(), phase_time.to_bits(), field_id);
+            if rot_cache.as_ref().is_none_or(|cached| cached.key != key) {
                 let fid_usize = usize::try_from(field_id)
                     .map_err(|_| MsError::InvalidInput(format!("negative FIELD_ID {field_id}")))?;
                 let old_dir = if let Some(Some(poly)) = ctx.polynomials.get(fid_usize) {
-                    poly.at_seconds(time_s).direction
-                } else if let Some(ephem) =
-                    ctx.engine.ephemeris_phase_direction(fid_usize, time_s)?
+                    poly.at_seconds(phase_time).direction
+                } else if let Some(ephem) = ctx
+                    .engine
+                    .ephemeris_phase_direction(fid_usize, phase_time)?
                 {
                     ephem
                 } else {
@@ -329,19 +351,27 @@ fn mutate_shift_batches(
                         .ok_or_else(|| MsError::InvalidInput(format!("missing FIELD {field_id}")))?
                 };
                 let new_dir = &ctx.field_targets[&field_id].target_direction;
-                let old_in_uvw = ctx
-                    .engine
-                    .convert_direction(time_s, &old_dir, ctx.uvw_ref)?;
-                let new_in_uvw = ctx.engine.convert_direction(time_s, new_dir, ctx.uvw_ref)?;
                 let rot = match ctx.convention {
                     PhaseShiftConvention::PhaseShiftingTvi => {
-                        UvwRotation::new(&old_in_uvw, &new_in_uvw)
+                        // PhaseShiftingTVI::findConvertedPhaseCenter converts
+                        // the requested direction into the input FIELD frame.
+                        let target =
+                            ctx.engine
+                                .convert_direction(time_s, new_dir, old_dir.refer())?;
+                        UvwRotation::new(&old_dir, &target)
                     }
-                    PhaseShiftConvention::FixVis => UvwRotation::new(&new_in_uvw, &old_in_uvw),
+                    PhaseShiftConvention::FixVis => {
+                        let old = ctx
+                            .engine
+                            .convert_direction(time_s, &old_dir, ctx.uvw_ref)?;
+                        let new = ctx.engine.convert_direction(time_s, new_dir, ctx.uvw_ref)?;
+                        UvwRotation::new(&new, &old)
+                    }
                 };
-                *rot_cache = Some((time_bits, field_id, old_dir, new_dir.clone(), rot));
+                *rot_cache = Some(ShiftRotation { key, old_dir, rot });
             }
-            let (_, _, old_dir, _, rot) = rot_cache.as_ref().expect("populated rotation");
+            let ShiftRotation { old_dir, rot, .. } =
+                rot_cache.as_ref().expect("populated rotation");
 
             let old_uvw = extract_uvw(&uvw_cells[slot])?;
             let (new_uvw, factor_scale) = match ctx.convention {
@@ -855,6 +885,55 @@ fn read_i32_col(table: &Table, name: &str, path: &Path) -> Result<Vec<i32>, MsTr
         .collect()
 }
 
+fn phase_epochs(
+    table: &Table,
+    path: &Path,
+    fields: &[i32],
+    times: &[f64],
+    ddids: &[i32],
+) -> Result<Vec<f64>, MsTransformError> {
+    let mut columns = table
+        .required_scalar_columns_owned(&["OBSERVATION_ID", "ARRAY_ID", "SCAN_NUMBER", "STATE_ID"])
+        .map_err(|source| MsTransformError::MutateMeasurementSet {
+            path: path.display().to_string(),
+            source: Box::new(source),
+        })?;
+    let mut take = |name: &str| match columns.remove(name) {
+        Some(RequiredScalarColumnValues::Int32(values)) => Ok(values),
+        _ => Err(MsTransformError::Spectrum(format!(
+            "MAIN.{name} must be Int32"
+        ))),
+    };
+    let observations = take("OBSERVATION_ID")?;
+    let arrays = take("ARRAY_ID")?;
+    let scans = take("SCAN_NUMBER")?;
+    let states = take("STATE_ID")?;
+    Ok(first_chunk_epochs(times, |i| {
+        [
+            observations[i],
+            arrays[i],
+            scans[i],
+            states[i],
+            fields[i],
+            ddids[i],
+        ]
+    }))
+}
+
+// MSIter::phaseCenter samples FIELD at the earliest TIME of the sorted
+// iterator chunk. The MAIN storage order and mutation batches need not
+// agree with MSTransformManager's observation/array/scan/state/field/DDID sort.
+fn first_chunk_epochs(times: &[f64], key: impl Fn(usize) -> [i32; 6]) -> Vec<f64> {
+    let mut first = BTreeMap::<_, f64>::new();
+    for (i, &epoch) in times.iter().enumerate() {
+        first
+            .entry(key(i))
+            .and_modify(|v| *v = v.min(epoch))
+            .or_insert(epoch);
+    }
+    (0..times.len()).map(|i| first[&key(i)]).collect()
+}
+
 struct ShiftRowKeys {
     fields: Vec<i32>,
     times: Vec<f64>,
@@ -931,4 +1010,18 @@ fn write_err(path: &Path, error: impl std::fmt::Display) -> MsTransformError {
 
 fn as_ms_err(error: impl std::fmt::Display) -> MsError {
     MsError::InvalidInput(error.to_string())
+}
+
+#[test]
+fn phase_epoch_is_the_first_time_of_each_selected_iterator_chunk() {
+    // Interleaved, unsorted physical rows, with a separate barrier on each axis.
+    let mut keys = [[0; 6]; 9];
+    for axis in 0..6 {
+        keys[axis + 1][axis] = 1;
+    }
+    let times = [8., 1., 2., 3., 4., 5., 6., 7., 9.];
+    assert_eq!(
+        first_chunk_epochs(&times, |i| keys[i]),
+        [7., 1., 2., 3., 4., 5., 6., 7., 7.]
+    );
 }
