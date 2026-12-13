@@ -120,3 +120,58 @@ def test_msuvbinner_bins_measurement_set_and_accepts_measure_dict(tmp_path: Path
     assert binner_dict.setoutputms(str(out_dict)) is True
     assert binner_dict.filloutputms() is True
     assert binner_dict.done() is True
+
+
+def test_channel_19_matches_independent_weighted_means(tmp_path: Path) -> None:
+    """Check every populated cell of the upstream fixture without f32 summation drift."""
+    import math
+    import os
+
+    import numpy as np
+    import pytest
+
+    root = os.environ.get("CASA_RS_TESTDATA_ROOT")
+    if not root:
+        pytest.skip("set CASA_RS_TESTDATA_ROOT for the upstream msuvbinner fixture")
+    source = Path(root) / "unittest/msuvbinner/refim_point.ms"
+    out = tmp_path / "uv.ms"
+    tool = msuvbinner.msuvbinner(
+        phasecenter="J2000 19:59:28.5 40d44m01.5", nx=100, ny=100, ncorr=1,
+        nchan=20, cellx="8arcsec", celly="8arcsec", fstart="975MHz", fstep="50MHz",
+    )
+    assert tool.selectdata(msname=str(source), field="0")
+    assert tool.setoutputms(str(out))
+    assert tool.filloutputms()
+    tool.done()
+
+    tb = table()
+    tb.open(str(source))
+    try:
+        uv = tb.getcol("UVW")[:2].T
+        samples = tb.getcol("DATA")[:, 19].T
+        valid = ~tb.getcol("FLAG")[:, 19].T & ~tb.getcol("FLAG_ROW")[:, None]
+        assert np.all(tb.getcol("WEIGHT") == 1)
+        assert np.all(tb.getcol("FIELD_ID") == 0)
+        assert np.all(samples.imag == 0)
+    finally:
+        tb.done()
+
+    # This fixture has aligned channels and unit weights in both correlations.
+    # The reference pixel is (50, 50) at 1.5 GHz. Sum each bin independently.
+    u, v = np.rint(uv.T * math.radians(8 / 3600) * 100 * 1.5e9 / 299792458).astype(int) + 50
+    inside = (u >= 0) & (u < 100) & (v >= 0) & (v < 100)
+    valid &= inside[:, None]
+    rows = np.broadcast_to((100 * v + u)[:, None], valid.shape)[valid]
+    values = samples.real[valid]
+    order = rows.argsort(kind="stable")
+    indices, starts = np.unique(rows[order], return_index=True)
+    groups = np.split(values[order], starts[1:])
+    expected = np.array([math.fsum(group) / len(group) for group in groups], dtype=np.float32)
+    tb.open(str(out))
+    try:
+        actual = tb.getcol("DATA")[0, 19]
+    finally:
+        tb.done()
+    assert max(map(len, groups)) >= 4984
+    assert actual.real.max() <= values.max()
+    np.testing.assert_allclose(actual[indices], expected, rtol=1e-7, atol=0)

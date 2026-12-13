@@ -12744,3 +12744,19 @@ casa-rs preserves the copy, including flagged planes, and returns empty
 `N_reg` and `N_reg_pruned` arrays with `prunesize=0.0`. The test
 `test_zero_size_copies_all_planes` covers this path without invoking the
 unsafe CASA call in the test process.
+
+## Single-precision drift in msuvbinner channel 19 (#2759)
+
+Run CASA 6.7.6.14's `test_tool_msuvbinner.py::msuvbinnerTest::test_fill_1ms`
+on `unittest/msuvbinner/refim_point.ms`. Line 54 expects a peak of 0.769271
+to five decimal places. The highest input in channel 19 is 0.7692404389381409.
+All weights are one, so no mean can exceed that input.
+
+For the 4,984 samples in the bin that produces CASA's peak, sequential
+float32 summation gives 0.7692717909812927 after division. Python's
+`math.fsum` gives 0.7692399630098817. The maximum of the independently
+computed bin means is 0.7692400813102722, matching casa-rs. Keep the
+double-precision accumulation and the upstream assertion unchanged. Report
+the failure separately and run `test_channel_19_matches_independent_weighted_means`
+in the Python package with `CASA_RS_TESTDATA_ROOT` set to check every populated
+bin in that channel.
