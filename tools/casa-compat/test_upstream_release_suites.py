@@ -13,6 +13,7 @@ REPO_ROOT = COMPAT_TOOLS_DIR.parents[1]
 if str(COMPAT_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(COMPAT_TOOLS_DIR))
 
+import dump_casa_task_inventory as installed_inventory  # noqa: E402
 import run_upstream_release_suites as release_runner  # noqa: E402
 import upstream_casa_suite  # noqa: E402
 
@@ -227,6 +228,7 @@ def test_public_counts_and_omissions_match_the_pinned_inventory() -> None:
     assert "msuvbinner" not in inv["tools"] + inv["unimplemented_tools"]
     assert {"calibrate", "msconvert", "msexplore"}.isdisjoint(inv["tasks"])
     assert "plotms" in inv["tasks"]
+    assert sorted(name for name, _ in installed_inventory.TASKS) == sorted(inv["tasks"])
     counts = (len(inv["tasks"]) - 1, len(inv["tools"]))
     assert (counts[0] + len(omitted["tasks"]), counts[1] + len(omitted["tools"])) == (127, 39)
     for path in ("README.md", "frontends/casars-python/README.md"):

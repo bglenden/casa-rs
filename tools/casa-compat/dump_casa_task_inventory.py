@@ -132,6 +132,7 @@ TASKS: tuple[tuple[str, str], ...] = (
     ("sdbaseline", "casatasks"),
     ("sdfit", "casatasks"),
     ("sdfixscan", "casatasks"),
+    ("sdintimaging", "casatasks"),
     ("sdpolaverage", "casatasks"),
     ("sdtimeaverage", "casatasks"),
     ("setjy", "casatasks"),
