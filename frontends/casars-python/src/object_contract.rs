@@ -302,7 +302,9 @@ mod tests {
                 "mstransformer",
                 "synthesismaskhandler",
                 "iterbotsink",
-                "synthesisutils"
+                "synthesisutils",
+                "synthesisimstore",
+                "synthesisnormalizer"
             ]
         );
         let annotated = bundle.annotations["python"]["objects"]

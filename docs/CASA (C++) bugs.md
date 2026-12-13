@@ -12833,3 +12833,25 @@ effect of reusing UT1−UTC across nearby epochs, also described in
 unknown. Keep the per-epoch correction and the original test. A separate
 paired test checks both endpoints for the attached table, external table
 and named planet.
+
+## Repeated synthesis PSF gathers accumulate stale weights (#2756)
+
+CASA 6.7.6.14, two continuum partitions, `useweightimage=true`, peak
+weights 1 and 2 at the same pixel. With an existing full weight of 1,
+two calls to `gatherpsfweight()` give 4 and 7. Reopening the normalizer
+and repeating gives 10 and 13. Starting at 5 gives 8, 11, 14 and 17.
+PSF and sum of weights remain at 12 throughout.
+
+`SIImageStore::resetImages` clears the weight only if the lazy
+`itsWeight` pointer is already populated. The on-disk image survives
+the reset and `addImages` then opens it and adds the parts. This can
+change the normalized sky simply by repeating a gather. casa-rs sums
+from zero on every call, reading each part's own weight flag.
+`test_synthesisnormalizer.py` compares a blank destination with CASA
+and independently checks replacement of a nonzero destination.
+
+The CASA Python wrapper also leaves both store transfer calls commented
+out in `getimstore` and `setimstore`. It returns a fresh handle and
+reports success even for an empty input. casa-rs preserves those return
+types and additionally shares the configured product paths through a
+live handle. Consumers retain their own reference after producer cleanup.

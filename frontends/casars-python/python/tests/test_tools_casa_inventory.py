@@ -29,7 +29,7 @@ from _casa_tools import (
 ISSUES = {"image": 1027, "coordsys": 1027, "table": 1028, "msmetadata": 1029, "ms": 1030,
           "calibrater": 1528, "calanalysis": 1529, "agentflagger": 1527, "wvr": 1531, "singledishms": 1532, "atmosphere": 1533,
           "regionmanager": 2699, "imagemetadata": 2699, "imagepol": 2699, "linearmosaic": 2699,
-          "vpmanager": 2699, "mstransformer": 2699, "synthesismaskhandler": 2754, "iterbotsink": 2757, "synthesisutils": 2752}
+          "vpmanager": 2699, "mstransformer": 2699, "synthesismaskhandler": 2754, "iterbotsink": 2757, "synthesisutils": 2752, "synthesisimstore": 2753, "synthesisnormalizer": 2756}
 
 #: The methods each tool implements.
 IMPLEMENTED: dict[str, set[str]] = {tool: set() for tool in ISSUES}
@@ -43,6 +43,8 @@ for _wave1_tool in (
     "synthesismaskhandler",
     "iterbotsink",
     "synthesisutils",
+    "synthesisimstore",
+    "synthesisnormalizer",
 ):
     IMPLEMENTED[_wave1_tool] = set(casa_signatures(_wave1_tool)["methods"])
 IMPLEMENTED["calanalysis"] = {
@@ -110,7 +112,9 @@ IMPLEMENTED["calibrater"] = {
 }
 IMPLEMENTED["iterbotsink"].remove("pauseforinteraction")
 IMPLEMENTED["synthesisutils"] = {"getOptimumSize", "done"}
+IMPLEMENTED["synthesisnormalizer"] = {"done", "getimstore", "setimstore", "unlockimages"}
 PARTIAL = {
+    "synthesisnormalizer": set(casa_signatures("synthesisnormalizer")["methods"]) - IMPLEMENTED["synthesisnormalizer"],
     "iterbotsink": {"pauseforinteraction"},
     "synthesisutils": {"fitPsfBeam", "advisechansel",
                        "apply_freq_dep_pb", "remove_freq_dep_pb", "cube_to_taylor_sum", "taylor_coeffs_to_cube"},

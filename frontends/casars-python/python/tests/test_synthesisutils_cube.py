@@ -122,3 +122,46 @@ def test_masked_channel_is_skipped(tmp_path):
     expected = run(casa, tmp_path / "reference")
     actual = run(tools, tmp_path / "native")
     np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("shift", ["psf", "sumwt"])
+def test_store_spectral_grid(tmp_path, shift):
+    casa = pytest.importorskip("casatools")
+    results = []
+    for index, api in enumerate((casa, tools)):
+        root = tmp_path / str(index)
+        args = store(casa, root)
+        image = casa.image()
+        image.open(str(root / f"cube.{shift}"))
+        coords = image.coordsys()
+        values = coords.referencevalue()["numeric"]
+        values[-1] += 1e8
+        coords.setreferencevalue(values)
+        image.setcoordsys(coords.torecord())
+        coords.done()
+        image.done()
+        su = api.synthesisutils()
+        opts = {**args, "nterms": 2, "reffreq": "1.4GHz"}
+        if shift == "sumwt":
+            with pytest.raises(RuntimeError):
+                su.taylor_coeffs_to_cube(**opts)
+            assert su.cube_to_taylor_sum(**opts, imtype=3)
+            result = "wide.sumwt.tt1"
+        else:
+            assert su.cube_to_taylor_sum(**opts, imtype=2)
+            assert su.cube_to_taylor_sum(**opts, imtype=0)
+            result = "wide.psf.tt1"
+        su.done()
+        results.append(pixels(casa, root / result)[0])
+    np.testing.assert_allclose(*results, rtol=2e-6)
+
+
+def test_inconsistent_psf_channels(tmp_path):
+    casa = pytest.importorskip("casatools")
+    root = tmp_path / "test"
+    args = store(casa, root)
+    image = casa.image()
+    image.fromarray(outfile=str(root / "cube.psf"), pixels=np.ones((8, 8, 1, 2), dtype="f"), overwrite=True)
+    image.done()
+    with pytest.raises(RuntimeError, match="PSF cube shape"):
+        tools.synthesisutils().cube_to_taylor_sum(**args, nterms=2, reffreq="1.4GHz", imtype=3)

@@ -12,7 +12,7 @@ use ndarray::ArrayD;
 use std::path::Path;
 
 type Image = PagedImage<f32>;
-fn invalid(reason: impl ToString) -> ImageError {
+pub(crate) fn invalid(reason: impl ToString) -> ImageError {
     ImageError::InvalidMetadata(reason.to_string())
 }
 
@@ -33,7 +33,7 @@ pub(crate) fn open_product(base: &Path, member: &str, write: bool) -> Result<Ima
     Ok(image)
 }
 
-fn dimensions(image: &Image) -> Result<[usize; 3], ImageError> {
+pub(crate) fn dimensions(image: &Image) -> Result<[usize; 3], ImageError> {
     let &[nx, ny, 1, nchan] = image.shape() else {
         return Err(invalid("Expected a single-polarization cube (#2752)"));
     };
@@ -53,19 +53,19 @@ fn dimensions(image: &Image) -> Result<[usize; 3], ImageError> {
     Ok([nx, ny, nchan])
 }
 
-fn check(image: &Image, expected: [usize; 3]) -> Result<(), ImageError> {
+pub(crate) fn check(image: &Image, expected: [usize; 3]) -> Result<(), ImageError> {
     if dimensions(image)? != expected {
         return Err(invalid("Cube and Taylor image dimensions disagree"));
     }
     Ok(())
 }
 
-fn plane(image: &Image, chan: usize) -> Result<ArrayD<f32>, ImageError> {
+pub(crate) fn plane(image: &Image, chan: usize) -> Result<ArrayD<f32>, ImageError> {
     let [nx, ny, _] = dimensions(image)?;
     image.get_slice(&[0, 0, 0, chan], &[nx, ny, 1, 1])
 }
 
-fn valid_pixels(
+pub(crate) fn valid_pixels(
     image: &Image,
     chan: usize,
     values: &ArrayD<f32>,
@@ -79,6 +79,17 @@ fn valid_pixels(
         });
     }
     Ok(selected)
+}
+
+// A sum-of-weights image has only one spatial pixel, but it carries
+// the store's sky coordinates. A PSF can have its own phase center.
+pub(crate) fn check_coordinates(a: &Image, b: &Image) -> Result<(), ImageError> {
+    if a.coordinates().to_record() != b.coordinates().to_record() {
+        return Err(invalid(
+            "Synthesis product coordinate systems disagree (#2752, #2756)",
+        ));
+    }
+    Ok(())
 }
 
 fn offsets(image: &Image, reference: f64) -> Result<Vec<f64>, ImageError> {
@@ -137,7 +148,16 @@ pub fn expand(cube: &Path, mt: &Path, count: i32, reference: f64) -> Result<(), 
         .map(|img| plane(img, 0))
         .collect::<Result<Vec<_>, _>>()?;
     let mut out = coeffs[0].clone();
-    let frequencies = offsets(&model, reference)?;
+    let frequencies = if product_path(cube, "sumwt").exists() {
+        let weights = open_product(cube, "sumwt", false)?;
+        check_coordinates(&weights, &model)?;
+        if dimensions(&weights)?[2] != dimensions(&model)?[2] {
+            return Err(invalid("Weight channel count mismatch"));
+        }
+        offsets(&weights, reference)?
+    } else {
+        offsets(&model, reference)?
+    };
     for write in [false, true] {
         for (channel, &x) in frequencies.iter().enumerate() {
             out.assign(&coeffs[0]);
@@ -165,6 +185,10 @@ pub fn adjust_beam(cube: &Path, mt: &Path, limit: f32, apply: bool) -> Result<()
     let mean = open_product(mt, "pb.tt0", false)?;
     let [nx, ny, n] = dimensions(&data)?;
     check(&pb, [nx, ny, n])?;
+    check_coordinates(&data, &pb)?;
+    if product_path(cube, "sumwt").exists() {
+        check_coordinates(&data, &open_product(cube, "sumwt", false)?)?;
+    }
     check(&mean, [nx, ny, 1])?;
     let mean_pixels = plane(&mean, 0)?;
     if apply
@@ -233,16 +257,12 @@ pub fn reduce(
     if !limit.is_finite() {
         return Err(invalid("Nonfinite beam limit"));
     }
-    let freq = if kind == 0 {
-        offsets(&input, reference)?
-    } else {
-        let grid = open_product(cube, "psf", false)?;
-        let grid_shape = dimensions(&grid)?;
-        if grid_shape[2] != n || (kind != 3 && grid_shape != [nx, ny, n]) {
+    if kind != 0 && product_path(cube, "psf").exists() {
+        let shape = dimensions(&open_product(cube, "psf", false)?)?;
+        if shape[2] != n || (kind != 3 && shape != [nx, ny, n]) {
             return Err(invalid("PSF cube shape mismatch"));
         }
-        offsets(&grid, reference)?
-    };
+    }
     let weight_image = if kind == 3 {
         None
     } else {
@@ -252,6 +272,10 @@ pub fn reduce(
     if dimensions(weights)?[2] != n {
         return Err(invalid("Weight channel count mismatch"));
     }
+    if matches!(kind, 1 | 2) {
+        check_coordinates(weights, &input)?;
+    }
+    let freq = offsets(weights, reference)?;
     let mut total = 0.;
     let mut w = vec![];
     for c in 0..n {
@@ -265,6 +289,7 @@ pub fn reduce(
     let beams = if kind < 2 {
         let pb = open_product(cube, "pb", false)?;
         check(&pb, [nx, ny, n])?;
+        check_coordinates(weights, &pb)?;
         let common = open_product(mt, "pb.tt0", false)?;
         check(&common, [nx, ny, 1])?;
         let mean = plane(&common, 0)?;
@@ -305,7 +330,7 @@ pub fn reduce(
     Ok(())
 }
 
-fn finite(data: &ArrayD<f32>) -> Result<(), ImageError> {
+pub(crate) fn finite(data: &ArrayD<f32>) -> Result<(), ImageError> {
     if data.iter().any(|x| !x.is_finite()) {
         return Err(invalid("Nonfinite synthesis image result"));
     }

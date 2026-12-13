@@ -18,7 +18,7 @@ finally:
     tb.close()
 ```
 
-The Python package exposes 106 of 127 `casatasks` and 26 of 39 top-level
+The Python package exposes 106 of 127 `casatasks` and 28 of 39 top-level
 `casatools` classes from CASA 6.7.6.14. It also provides `plotms` from
 `casaplotms`, the local tasks `calibrate`, `msconvert` and `msexplore`, and
 the `casars.tools.msuvbinner` submodule. See the compatibility reference

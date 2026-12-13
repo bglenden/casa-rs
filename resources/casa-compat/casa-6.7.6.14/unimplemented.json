@@ -152,16 +152,6 @@
       "reason": "Modular major-cycle gridding/imaging tool planned for 1.1.",
       "issues": [2699, 2751]
     },
-    "synthesisimstore": {
-      "category": "planned_1_1",
-      "reason": "Modular synthesis image-store container handle planned for 1.1.",
-      "issues": [2699, 2753]
-    },
-    "synthesisnormalizer": {
-      "category": "planned_1_1",
-      "reason": "Modular PSF/residual normalization tool planned for 1.1.",
-      "issues": [2699, 2756]
-    },
     "vlafiller": {
       "category": "niche_legacy_plumbing",
       "reason": "Low-level C++ filler for historical VLA export tapes; high-level native task `importvla` is implemented directly in Rust."

@@ -33,6 +33,7 @@ mod mvc_compile_law;
 #[cfg(test)]
 mod mvc_view_law;
 mod native;
+pub mod normalizer;
 pub mod psf_fit;
 mod request;
 mod restart;

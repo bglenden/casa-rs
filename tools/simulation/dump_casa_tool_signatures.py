@@ -49,6 +49,8 @@ TOOLS = (
     "imagepol",
     "iterbotsink",
     "synthesisutils",
+    "synthesisimstore",
+    "synthesisnormalizer",
     "linearmosaic",
     "vpmanager",
     "mstransformer",

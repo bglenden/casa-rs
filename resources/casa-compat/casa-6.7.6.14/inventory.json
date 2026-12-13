@@ -130,7 +130,9 @@
     "regionmanager",
     "simulator",
     "singledishms",
+    "synthesisimstore",
     "synthesismaskhandler",
+    "synthesisnormalizer",
     "synthesisutils",
     "table",
     "tablerow",
@@ -171,8 +173,6 @@
     "spectralline",
     "synthesisdeconvolver",
     "synthesisimager",
-    "synthesisimstore",
-    "synthesisnormalizer",
     "vlafiller"
   ]
 }
