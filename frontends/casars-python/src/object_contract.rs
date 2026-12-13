@@ -304,7 +304,8 @@ mod tests {
                 "iterbotsink",
                 "synthesisutils",
                 "synthesisimstore",
-                "synthesisnormalizer"
+                "synthesisnormalizer",
+                "synthesisdeconvolver"
             ]
         );
         let annotated = bundle.annotations["python"]["objects"]

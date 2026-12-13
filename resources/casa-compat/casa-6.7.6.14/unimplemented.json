@@ -142,11 +142,6 @@
       "category": "niche_legacy_plumbing",
       "reason": "Low-level C++ backend for local Splatalogue spectral-line table queries (paired with `slsearch` / `splattotable`)."
     },
-    "synthesisdeconvolver": {
-      "category": "planned_1_1",
-      "reason": "Modular minor-cycle deconvolution tool planned for 1.1.",
-      "issues": [2699, 2755]
-    },
     "synthesisimager": {
       "category": "planned_1_1",
       "reason": "Modular major-cycle gridding/imaging tool planned for 1.1.",

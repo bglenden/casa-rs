@@ -18,7 +18,7 @@ finally:
     tb.close()
 ```
 
-The Python package exposes 106 of 127 `casatasks` and 28 of 39 top-level
+The Python package exposes 106 of 127 `casatasks` and 29 of 39 top-level
 `casatools` classes from CASA 6.7.6.14. It also provides `plotms` from
 `casaplotms`, the local tasks `calibrate`, `msconvert` and `msexplore`, and
 the `casars.tools.msuvbinner` submodule. See the compatibility reference
@@ -62,3 +62,14 @@ The partitioner rejects ambiguous or missing grids, extrapolation beyond
 tabulated frequencies, and requests for more parts than channels.
 These choices avoid CASA 6.7.6.14's hardcoded start frequencies and
 dropped remainder channels.
+
+### Modular continuum deconvolution
+
+`synthesisdeconvolver` supports saved, even-sized, single-polarization
+continuum stores with binary masks and Högbom or Clark CLEAN. Call `setupdeconvolution`,
+then `initminorcycle` and `setupmask`. Call `initminorcycle` before
+each `executeminorcycle` to refresh the statistics and reset the cycle
+summary. Without a saved or initialized mask, no components are cleaned.
+`restore` and `pbcor` publish images at the store prefix. Multi-term
+solves, automatic masking and interactive viewer control remain open
+under [#2755](https://github.com/bglenden/casa-rs/issues/2755).

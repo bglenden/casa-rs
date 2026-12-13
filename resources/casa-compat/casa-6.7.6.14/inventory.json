@@ -130,6 +130,7 @@
     "regionmanager",
     "simulator",
     "singledishms",
+    "synthesisdeconvolver",
     "synthesisimstore",
     "synthesismaskhandler",
     "synthesisnormalizer",
@@ -171,7 +172,6 @@
     "sdm",
     "sidebandseparator",
     "spectralline",
-    "synthesisdeconvolver",
     "synthesisimager",
     "vlafiller"
   ]

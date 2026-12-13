@@ -17,8 +17,11 @@ pub(crate) fn invalid(reason: impl ToString) -> ImageError {
 }
 
 pub(crate) fn open_product(base: &Path, member: &str, write: bool) -> Result<Image, ImageError> {
-    let path = product_path(base, member);
-    let AnyPagedImage::Float32(mut image) = AnyPagedImage::open_with_lock(&path, 1)? else {
+    open_path(&product_path(base, member), write)
+}
+
+fn open_path(path: &Path, write: bool) -> Result<Image, ImageError> {
+    let AnyPagedImage::Float32(mut image) = AnyPagedImage::open_with_lock(path, 1)? else {
         return Err(invalid(format!(
             "Expected a Float image in {}",
             path.display()
@@ -335,4 +338,68 @@ pub(crate) fn finite(data: &ArrayD<f32>) -> Result<(), ImageError> {
         return Err(invalid("Nonfinite synthesis image result"));
     }
     Ok(())
+}
+
+/// Fill a new product before publishing it, or lock and update an existing
+/// product only after checking that its grid still matches the source.
+pub(crate) fn write_product(
+    base: &Path,
+    name: &str,
+    source: &Image,
+    pixels: &ArrayD<f32>,
+    units: &str,
+    beam: Option<&casa_images::StoredGaussianBeam>,
+    mask: Option<&ArrayD<bool>>,
+) -> Result<(), ImageError> {
+    finite(pixels)?;
+    let output = product_path(base, name);
+    let fill = |mut dest: Image| -> Result<(), ImageError> {
+        check(&dest, dimensions(source)?)?;
+        check_coordinates(&dest, source)?;
+        if let Some(b) = beam {
+            dest.image_info()?;
+            if b.is_null() {
+                return Err(invalid("Null restoring beam"));
+            }
+            casa_images::GaussianBeam::from_record(&b.to_record())?;
+        }
+        let current = dest.default_mask_name();
+        if name == "image" && product_path(base, "pb").exists() {
+            if let Some(m) = mask {
+                dest.update_generated_mask(m)?;
+            } else if current.as_deref() == Some("mask0") {
+                dest.unset_default_mask()?;
+            }
+        } else if name == "image.pbcor"
+            && current.is_none()
+            && let Some(m) = mask
+        {
+            dest.update_generated_mask(m)?;
+        }
+        if !units.is_empty() {
+            dest.set_units(units)?;
+        }
+        if let Some(b) = beam {
+            dest.set_stored_restoring_beam(b)?;
+        }
+        dest.put_slice(pixels, &[0; 4])?;
+        dest.save()
+    };
+    if output.exists() {
+        return fill(open_product(base, name, true)?);
+    }
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staging = tempfile::Builder::new()
+        .prefix(".synthesis-")
+        .tempdir_in(parent)
+        .map_err(invalid)?;
+    let path = staging.path().join("image");
+    PagedImage::<f32>::create(source.shape().to_vec(), source.coordinates().clone(), &path)?;
+    fill(open_path(&path, true)?)?;
+    casa_images::ImageReplacementLock::default()
+        .publish_directory(&path, &output)
+        .map_err(invalid)
 }

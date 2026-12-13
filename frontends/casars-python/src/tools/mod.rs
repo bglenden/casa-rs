@@ -34,6 +34,7 @@ pub(crate) mod simulator;
 pub(crate) mod simutil;
 pub(crate) mod singledishms;
 pub(crate) mod surface;
+pub(crate) mod synthesisdeconvolver;
 pub(crate) mod synthesisimstore;
 pub(crate) mod synthesismaskhandler;
 pub(crate) mod synthesisnormalizer;
@@ -52,7 +53,7 @@ use pyo3::prelude::*;
 /// bundle builds every tool entry from this one list
 /// (`crate::object_contract`). `casars.simutil` is not a CASA tool and is
 /// not listed.
-pub(crate) const TOOLS: [&surface::ToolSurface; 27] = [
+pub(crate) const TOOLS: [&surface::ToolSurface; 28] = [
     &simulator::surface::SURFACE,
     &measures::surface::SURFACE,
     &quanta::surface::SURFACE,
@@ -80,6 +81,7 @@ pub(crate) const TOOLS: [&surface::ToolSurface; 27] = [
     &synthesisutils::surface::SURFACE,
     &synthesisimstore::surface::SURFACE,
     &synthesisnormalizer::surface::SURFACE,
+    &synthesisdeconvolver::surface::SURFACE,
 ];
 
 /// A Python logging level for a CASA log message.

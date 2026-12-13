@@ -44,7 +44,7 @@ might be of interest if:
    release (currently 6.7.6.14) and measure representative end-to-end
    workloads.
 
-   The Python package exposes 106 of 127 `casatasks` and 28 of 39 top-level
+   The Python package exposes 106 of 127 `casatasks` and 29 of 39 top-level
    `casatools` classes from CASA 6.7.6.14. It also provides `plotms` from
    `casaplotms`, the local tasks `calibrate`, `msconvert` and `msexplore`, and
    the `casars.tools.msuvbinner` submodule. If you need another task or tool,

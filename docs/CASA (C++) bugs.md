@@ -12919,3 +12919,40 @@ Three reproductions with CASA 6.7.6.14 are covered in
   uses `-1` for empty intersections and treats an unspecified SPW as all
   windows. Input channels straddling an interval boundary can contribute
   to both adjacent image partitions.
+
+## Modular restoration depends on coordinate units and signed flux (#2755)
+
+In CASA 6.7.6.14, use a 16 × 16 image with one arcminute cells, a
+circular three arcminute restoring beam, PSF exp(−r²/5) in pixel units
+and a unit component at (5, 8). Subtract the residual after restore.
+
+* With direction axes expressed in radians the neighbor at (5, 9) is
+  0.73486722. Expressing the same grid in arcminutes gives zero. The
+  reported maximum PSF sidelobe changes from 0.15769669 to 0.81873077.
+  In StokesImageUtil.cc, Convolve converts the beam to radians while
+  MakeGaussianPSF reads the coordinate increments in their stored units.
+  casa-rs converts both to radians for restoration and uses first-axis
+  pixels for solver beam widths. Both grids give 0.73486727 at the
+  neighbor, consistent with exp(−4 ln(2)/9), and a sidelobe of 0.15769669.
+* On the radian grid add a −1 component at (11, 8). Both restored
+  components disappear. SIImageStore::isModelEmpty tests whether the
+  absolute net flux is below 1e−8. This discards spatial information.
+  casa-rs convolves both components, giving +0.99998474 and −0.99998474
+  at their centers after subtracting the residual, including the small
+  contribution from the other component.
+
+See test_physical_beam in test_synthesisdeconvolver.py for the independent
+full-plane Gaussian comparison.
+
+## Missing nsigma can change the initial CLEAN mask (#2755)
+
+The 16 × 16 Clark case in test_synthesisdeconvolver.py with no existing
+mask and no nsigma field intermittently returned a mask sum of 0 instead
+of 256 with CASA 6.7.6.14. The failed run logged Chauvenet noise
+estimation followed by initialization from an existing empty mask.
+SynthesisParamsDeconv declares a Float nsigma without an initializer.
+Its setDefaults omits it, and fromRecord assigns it only if present.
+SynthesisDeconvolver copies that value and calls calcRobustRMS when
+positive. This path can create the empty mask before setupMask runs.
+casa-rs defaults to zero. The paired test specifies zero explicitly so
+both implementations start without noise estimation.

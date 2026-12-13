@@ -19,24 +19,24 @@ fn quantity(q: &Quantity) -> String {
     )
 }
 
-struct Input<'a>(&'a Record);
+pub(crate) struct Input<'a>(pub(crate) &'a Record);
 
 impl Input<'_> {
-    fn text(&self, key: &str, default: &str) -> Result<String, String> {
+    pub(crate) fn text(&self, key: &str, default: &str) -> Result<String, String> {
         match self.0.get(key) {
             Some(V::Scalar(S::String(s))) if !s.is_empty() => Ok(s.clone()),
             None | Some(V::Scalar(S::String(_))) => Ok(default.into()),
             _ => Err(format!("{key} must be a string")),
         }
     }
-    fn flag(&self, key: &str, default: bool) -> Result<bool, String> {
+    pub(crate) fn flag(&self, key: &str, default: bool) -> Result<bool, String> {
         match self.0.get(key) {
             Some(V::Scalar(S::Bool(b))) => Ok(*b),
             None => Ok(default),
             _ => Err(format!("{key} must be a bool")),
         }
     }
-    fn integer(&self, key: &str, default: i32) -> Result<i32, String> {
+    pub(crate) fn integer(&self, key: &str, default: i32) -> Result<i32, String> {
         match self.0.get(key) {
             Some(V::Scalar(S::Int32(i))) => Ok(*i),
             Some(V::Scalar(S::Int64(i))) => {
@@ -46,7 +46,7 @@ impl Input<'_> {
             _ => Err(format!("{key} must be an integer")),
         }
     }
-    fn float(&self, key: &str, default: f32) -> Result<f32, String> {
+    pub(crate) fn float(&self, key: &str, default: f32) -> Result<f32, String> {
         match self.0.get(key) {
             Some(V::Scalar(S::Float32(x))) => Ok(*x),
             Some(V::Scalar(S::Float64(x))) => Ok(*x as f32),
