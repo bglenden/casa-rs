@@ -58,6 +58,7 @@ pub use apparentsens::{
     ApparentSensError, ApparentSensOutcome, ApparentSensRequest, apparent_sensitivity,
     apparent_sensitivity_with_context, default_apparentsens_parameters,
 };
+pub use casa_imaging_deconvolution::iteration;
 pub use casa_imaging_deconvolution::{CleanStop, ResidualStatistics};
 pub use casa_imaging_model::{
     HogbomIterationAccounting, PolarizationCoordinate, ProductNormalization, RestoringBeamPolicy,

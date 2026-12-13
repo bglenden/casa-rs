@@ -47,6 +47,7 @@ TOOLS = (
     "regionmanager",
     "imagemetadata",
     "imagepol",
+    "iterbotsink",
     "linearmosaic",
     "vpmanager",
     "mstransformer",

@@ -118,11 +118,6 @@
       "category": "niche_legacy_plumbing",
       "reason": "Legacy C++ analytic 1D/2D function-evaluation wrapper; standard Python workflows use NumPy/SciPy directly."
     },
-    "iterbotsink": {
-      "category": "planned_1_1",
-      "reason": "Modular imaging iteration-control sink planned for 1.1.",
-      "issues": [2699, 2757]
-    },
     "logsink": {
       "category": "niche_legacy_plumbing",
       "reason": "CASA C++ logging daemon wrapper; casa-rs uses standard Rust/Python diagnostics."

@@ -36,6 +36,7 @@ mod clark;
 mod controller;
 mod driver;
 mod hogbom;
+pub mod iteration;
 mod major_cycle;
 mod mask;
 mod mem;

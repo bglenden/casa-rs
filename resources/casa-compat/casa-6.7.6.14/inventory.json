@@ -120,6 +120,7 @@
     "imagemetadata",
     "imagepol",
     "imager",
+    "iterbotsink",
     "linearmosaic",
     "measures",
     "ms",
@@ -161,7 +162,6 @@
   "unimplemented_tools": [
     "atcafiller",
     "functional",
-    "iterbotsink",
     "logsink",
     "miriadfiller",
     "sakura",

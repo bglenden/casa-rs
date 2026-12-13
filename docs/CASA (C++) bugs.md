@@ -12786,3 +12786,19 @@ to the referenced one made both observations agree in CASA. This depends
 on the fixture layout. With materialized copies, casa-rs updates the sub-MSs
 and synchronizes the root copy, giving 36 at both paths and the ephemeris at
 both paths in the respective cases. All 17 unmodified tests pass in casa-rs.
+
+## iterbotsink carries state across independent CLEAN runs (#2757)
+
+In CASA 6.7.6.14, merge an execution record with `iterdone=4` and
+`maxcycleiterdone=4`, then call `done()` before `endmajorcycle()`. Both
+`getiterationdetails()` and the next `setupiteration()` report four cycle
+iterations despite zero total iterations. A run with `fullsummary=True`
+also leaves the next run with 17 summary rows when the option is omitted.
+A fresh process gives seven rows.
+
+In `grpcInteractiveClean.cc`, `closePanel` calls the shared state's
+`reset`, which clears the total and interactive counters but omits
+`MaxCycleIterDone` and `FullSummary`. The details record adds the stale
+cycle count to the interactive counter. The next setup only assigns
+`FullSummary` if supplied. casa-rs starts each run with fresh counters and
+the seven-row default so results are independent of earlier jobs.
