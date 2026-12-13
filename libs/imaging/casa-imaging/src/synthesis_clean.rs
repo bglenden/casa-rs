@@ -2,7 +2,9 @@
 //! Modular minor cycles for saved, single-polarization continuum products.
 //! State between calls holds paths and scalar controls only. A cycle retains
 //! a constant number of planes plus the shared solver's scratch and delta.
-//! Restoration adds a single kernel, result plane and real FFT workspace.
+//! Two-term restoration retains three PSFs, two models, two raw and two
+//! principal residuals, two images, alpha and error, one support and FFT scratch.
+//! All are O(nx * ny) for a single Stokes I plane.
 
 use crate::{
     compile::domains::direction_model_spec,
@@ -27,6 +29,7 @@ type Image = PagedImage<f32>;
 pub struct Clean {
     prefix: PathBuf,
     clark: bool,
+    taylor: bool,
     id: i32,
     full: bool,
     pbmask: Option<f32>,
@@ -84,14 +87,31 @@ struct Plane {
 }
 
 impl Clean {
-    /// Parse single-term CLEAN controls. Reject options requiring other algorithms.
+    /// Parse modular CLEAN controls. Reject options requiring other algorithms.
     pub fn new(record: Record) -> Result<Self, String> {
         let p = Input(&record);
         let name = p.text("imagename", "")?;
         if name.is_empty() {
             return Err("Please supply an image name".into());
         }
-        let clark = match p.text("deconvolver", "hogbom")?.as_str() {
+        let algorithm = p.text("deconvolver", "hogbom")?;
+        let taylor = algorithm == "mtmfs";
+        if taylor {
+            let point = match record.get("scales") {
+                None => true,
+                Some(V::Array(ArrayValue::Int32(v))) => v.is_empty() || v.iter().copied().eq([0]),
+                Some(V::Array(ArrayValue::Int64(v))) => v.is_empty() || v.iter().copied().eq([0]),
+                Some(V::Array(ArrayValue::Float64(v))) => {
+                    v.is_empty() || v.iter().copied().eq([0.0])
+                }
+                _ => false,
+            };
+            if p.integer("nterms", 2)? != 2 || !point {
+                return Err("MT-MFS requires two terms and scales=[0] (#2755)".into());
+            }
+        }
+        let clark = match algorithm.as_str() {
+            "mtmfs" => false,
             "hogbom" => false,
             "clark" | "clarkstokes" => true,
             other => return Err(format!("Unsupported deconvolver {other} (#2755)")),
@@ -121,6 +141,7 @@ impl Clean {
         Ok(Self {
             prefix: name.into(),
             clark,
+            taylor,
             id: p.integer("id", 0)?,
             full: p.flag("fullsummary", false)?,
             pbmask,
@@ -131,10 +152,15 @@ impl Clean {
         })
     }
 
-    /// CASA's four (Högbom) or six (Clark) Float plane estimate in KiB.
+    /// CASA's plane and Hessian scratch estimate in KiB.
     pub fn estimate(&self, shape: &[usize]) -> usize {
         let dims = self.size.as_ref().map_or(shape, |v| v.as_slice());
         if let [x, y, ..] = dims {
+            if self.taylor && *x > 0 && *y > 0 {
+                // SDAlgorithmMSMFS::estimateRAM, two terms on one scale.
+                let support = (100.0 / *x as f32 * (100.0 / *y as f32 * 4.0)) as usize;
+                return x.saturating_mul(*y).saturating_mul(27 + support) / 256;
+            }
             x.saturating_mul(*y)
                 .saturating_mul(if self.clark { 6 } else { 4 })
                 / 256
@@ -143,12 +169,22 @@ impl Clean {
         }
     }
 
+    fn first<'a>(&self, kind: &'a str) -> &'a str {
+        match (self.taylor, kind) {
+            (true, "psf") => "psf.tt0",
+            (true, "residual") => "residual.tt0",
+            (true, "model") => "model.tt0",
+            (true, "pb") => "pb.tt0",
+            _ => kind,
+        }
+    }
+
     fn rows(&self) -> usize {
         if self.full { 17 } else { 7 }
     }
 
     fn load(&self, write: bool) -> Result<Plane, ImageError> {
-        let image = open_product(&self.prefix, "residual", write)?;
+        let image = open_product(&self.prefix, self.first("residual"), write)?;
         let [nx, ny, n] = dimensions(&image)?;
         if n != 1 || nx % 2 != 0 || ny % 2 != 0 {
             return Err(invalid("Expected even continuum images (#2755)"));
@@ -175,7 +211,7 @@ impl Clean {
         } else {
             (Support::full(shape), -1.)
         };
-        let psf_image = open_product(&self.prefix, "psf", false)?;
+        let psf_image = open_product(&self.prefix, self.first("psf"), false)?;
         check(&psf_image, [nx, ny, 1])?;
         check_coordinates(&psf_image, &image)?;
         let psf = values(&psf_image)?;
@@ -256,10 +292,10 @@ impl Clean {
         if self.loaded {
             return Ok(false);
         }
-        let source = open_product(&self.prefix, "residual", false)?;
+        let source = open_product(&self.prefix, self.first("residual"), false)?;
         check(&source, [nx, ny, 1])?;
         let pixels = if let Some(limit) = self.pbmask {
-            let pb = self.member("pb", &source, false)?;
+            let pb = self.member(self.first("pb"), &source, false)?;
             let response = plane(&pb, 0)?;
             finite(&response)?;
             Some(response.mapv(|v| if v > limit { 1. } else { 0. }))
@@ -293,58 +329,53 @@ impl Clean {
             },
             ..stats
         };
+        let mut psfs = vec![data.psf];
+        let mut residuals = vec![data.residual];
+        let mut second = None;
+        if self.taylor {
+            for name in ["psf.tt1", "psf.tt2"] {
+                psfs.push(values(&self.member(name, &data.image, false)?)?);
+            }
+            let r = self.member("residual.tt1", &data.image, true)?;
+            residuals.push(values(&r)?);
+            second = Some(r);
+        }
         let view = MinorCycleView {
             shape,
-            residual: std::slice::from_ref(&data.residual),
-            psf: std::slice::from_ref(&data.psf),
+            residual: &residuals,
+            psf: &psfs,
             support: &data.support,
             summary: &data.summary,
         };
-        let solve = if self.clark {
+        let solve = if self.taylor {
+            run_plane(
+                &casa_imaging_deconvolution::Taylor::new(2, vec![0.], 0.6),
+                &view,
+                &controls,
+                &stats,
+                0,
+            )
+        } else if self.clark {
             run_plane(&Clark::default(), &view, &controls, &stats, 0)
         } else {
             run_plane(&Hogbom::new(true), &view, &controls, &stats, 0)
         }
         .map_err(invalid)?;
-        let mut model = if product_path(&self.prefix, "model").exists() {
-            Some(self.member("model", &data.image, true)?)
-        } else {
-            None
-        };
-        let mut pixels = if let Some(m) = &model {
-            plane(m, 0)?
-        } else {
-            ArrayD::zeros(ndarray::IxDyn(data.image.shape()))
-        };
-        let initial = pixels.sum();
-        let mut end = plane(&data.image, 0)?;
-        if let Some(residual) = solve.end_residual.first() {
-            for (v, x) in end.iter_mut().zip(residual) {
-                *v = *x as f32;
-            }
+        let mut first = self.updated_term(self.first("model"), &data.image, &solve, 0)?;
+        let higher = second
+            .as_ref()
+            .map(|r| self.updated_term("model.tt1", r, &solve, 1))
+            .transpose()?;
+        first.save(&self.prefix, self.first("model"), &mut data.image)?;
+        if let (Some(mut image), Some(mut term)) = (second, higher) {
+            term.save(&self.prefix, "model.tt1", &mut image)?;
         }
-        for (index, flux) in solve.delta.term(0) {
-            pixels[[index / shape.ny, index % shape.ny, 0, 0]] += flux as f32;
-        }
-        finite(&pixels)?;
-        finite(&end)?;
-        if let Some(m) = model.as_mut() {
-            m.set_units("Jy/pixel")?;
-            m.put_slice(&pixels, &[0; 4])?;
-            m.save()?;
-        } else {
-            write_product(
-                &self.prefix,
-                "model",
-                &data.image,
-                &pixels,
-                "Jy/pixel",
-                None,
-                None,
-            )?;
-        }
-        data.image.put_slice(&end, &[0; 4])?;
-        data.image.save()?;
+        let Update {
+            pixels,
+            end,
+            initial,
+            ..
+        } = first;
         self.ready = false;
         let mut out = Record::default();
         for key in ["iterdone", "maxcycleiterdone"] {
@@ -352,8 +383,7 @@ impl Clean {
         }
         out.upsert("updatedmodelflag", S::Bool(solve.iterations > 0).into());
         out.upsert("peakresidual", real(solve.peak));
-        let start_unmasked =
-            casa_imaging_deconvolution::peak_magnitude(&data.residual, &data.valid);
+        let start_unmasked = casa_imaging_deconvolution::peak_magnitude(&residuals[0], &data.valid);
         out.upsert("peakresidualnomask", real(start_unmasked));
         let mut col = vec![
             solve.iterations as f64,
@@ -389,7 +419,7 @@ impl Clean {
 
     /// Inspect a stored beam without fitting or updating the PSF.
     pub fn check_beam(&self) -> Result<(), ImageError> {
-        let psf = open_product(&self.prefix, "psf", false)?;
+        let psf = open_product(&self.prefix, self.first("psf"), false)?;
         if dimensions(&psf)?[2] != 1 {
             return Err(invalid("Continuum PSF required (#2755)"));
         }
@@ -401,22 +431,25 @@ impl Clean {
 
     /// Convolve the model with the PSF beam and add the residual.
     pub fn restore(&self) -> Result<(), ImageError> {
-        let src = open_product(&self.prefix, "residual", false)?;
+        let src = open_product(&self.prefix, self.first("residual"), false)?;
         let [nx, ny, n] = dimensions(&src)?;
         if n != 1 || nx % 2 != 0 || ny % 2 != 0 {
             return Err(invalid("Expected even continuum images (#2755)"));
         }
+        if self.taylor {
+            return self.restore_pair(&src, [nx, ny]);
+        }
         let mut pixels = plane(&src, 0)?;
         finite(&pixels)?;
-        let model = if product_path(&self.prefix, "model").exists() {
-            let m = self.member("model", &src, false)?;
+        let model = if product_path(&self.prefix, self.first("model")).exists() {
+            let m = self.member(self.first("model"), &src, false)?;
             let data = plane(&m, 0)?;
             finite(&data)?;
             Some(data.iter().copied().collect::<Vec<_>>())
         } else {
             None
         };
-        let mut psf = open_product(&self.prefix, "psf", true)?;
+        let mut psf = open_product(&self.prefix, self.first("psf"), true)?;
         check(&psf, [nx, ny, 1])?;
         check_coordinates(&psf, &src)?;
         if psf.stored_restoring_beam()?.is_none() {
@@ -456,17 +489,26 @@ impl Clean {
 
     /// Correct the restored image on positive PB support.
     pub fn pbcor(&self) -> Result<(), ImageError> {
-        if !["image", "pb"]
+        if self.taylor {
+            self.correct("image.tt0", "image.tt0.pbcor")?;
+            self.correct("image.tt1", "image.tt1.pbcor")
+        } else {
+            self.correct("image", "image.pbcor")
+        }
+    }
+
+    fn correct(&self, input: &str, output: &str) -> Result<(), ImageError> {
+        if ![input, self.first("pb")]
             .iter()
             .all(|s| product_path(&self.prefix, s).exists())
         {
             return Ok(());
         }
-        let src = open_product(&self.prefix, "image", false)?;
+        let src = open_product(&self.prefix, input, false)?;
         if dimensions(&src)?[2] != 1 {
             return Err(invalid("Continuum image required (#2755)"));
         }
-        let pb = self.member("pb", &src, false)?;
+        let pb = self.member(self.first("pb"), &src, false)?;
         let mut data = plane(&src, 0)?;
         let response = plane(&pb, 0)?;
         finite(&response)?;
@@ -476,7 +518,7 @@ impl Clean {
         });
         write_product(
             &self.prefix,
-            "image.pbcor",
+            output,
             &src,
             &data,
             "Jy/beam",
@@ -525,4 +567,108 @@ fn controls(record: &Record) -> Result<CycleControls, String> {
         threshold_reached: p.flag("thresholdreached", false)?,
         nsigma: 0.,
     })
+}
+
+struct Update {
+    model: Option<Image>,
+    initial: f32,
+    pixels: ArrayD<f32>,
+    end: ArrayD<f32>,
+}
+
+impl Update {
+    fn save(
+        &mut self,
+        base: &std::path::Path,
+        name: &str,
+        residual: &mut Image,
+    ) -> Result<(), ImageError> {
+        if let Some(model) = self.model.as_mut() {
+            model.set_units("Jy/pixel")?;
+            model.put_slice(&self.pixels, &[0; 4])?;
+            model.save()?;
+        } else {
+            write_product(base, name, residual, &self.pixels, "Jy/pixel", None, None)?;
+        }
+        residual.put_slice(&self.end, &[0; 4])?;
+        residual.save()
+    }
+}
+
+impl Clean {
+    fn updated_term(
+        &self,
+        name: &str,
+        image: &Image,
+        solve: &casa_imaging_deconvolution::PlaneOutcome,
+        term: usize,
+    ) -> Result<Update, ImageError> {
+        let model = if product_path(&self.prefix, name).exists() {
+            Some(self.member(name, image, true)?)
+        } else {
+            None
+        };
+        let mut pixels = match &model {
+            Some(m) => plane(m, 0)?,
+            None => ArrayD::zeros(ndarray::IxDyn(image.shape())),
+        };
+        let initial = pixels.sum();
+        let mut end = plane(image, 0)?;
+        if let Some(residual) = solve.end_residual.get(term) {
+            for (v, x) in end.iter_mut().zip(residual) {
+                *v = *x as f32;
+            }
+        }
+        let ny = image.shape()[1];
+        for (index, flux) in solve.delta.term(term) {
+            pixels[[index / ny, index % ny, 0, 0]] += flux as f32;
+        }
+        finite(&pixels)?;
+        finite(&end)?;
+        Ok(Update {
+            model,
+            pixels,
+            end,
+            initial,
+        })
+    }
+
+    fn restore_pair(&self, src: &Image, shape: [usize; 2]) -> Result<(), ImageError> {
+        let psf = self.member("psf.tt0", src, false)?;
+        let saved = psf
+            .stored_restoring_beam()?
+            .ok_or_else(|| invalid("MT-MFS requires a fitted PSF beam (#2755)"))?;
+        let load = |names: &[&str]| -> Result<Vec<Vec<f32>>, ImageError> {
+            names
+                .iter()
+                .map(|name| {
+                    let img = self.member(name, src, false)?;
+                    let data = plane(&img, 0)?;
+                    finite(&data)?;
+                    Ok(data.iter().copied().collect())
+                })
+                .collect()
+        };
+        let restored = casa_imaging_products::restore_taylor_pair(
+            &load(&["psf.tt0", "psf.tt1", "psf.tt2"])?,
+            &load(&["residual.tt0", "residual.tt1"])?,
+            &load(&["model.tt0", "model.tt1"])?,
+            shape,
+            cell(src)?.map(f64::abs),
+            beam(&saved)?,
+        )
+        .map_err(invalid)?;
+        let dims = ndarray::IxDyn(src.shape());
+        let support = ArrayD::from_shape_vec(dims.clone(), restored.valid).map_err(invalid)?;
+        let mask = generated_mask(src)?;
+        let write = |name: &str, v, unit: &str, m: Option<&ArrayD<bool>>| {
+            let pixels = ArrayD::from_shape_vec(dims.clone(), v).map_err(invalid)?;
+            write_product(&self.prefix, name, src, &pixels, unit, Some(&saved), m)
+        };
+        for (i, image) in restored.images.into_iter().enumerate() {
+            write(&format!("image.tt{i}"), image, "Jy/beam", mask.as_ref())?;
+        }
+        write("alpha", restored.alpha, "", Some(&support))?;
+        write("alpha.error", restored.error, "", Some(&support))
+    }
 }

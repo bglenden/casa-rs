@@ -1,5 +1,8 @@
 """Modular minor-cycle and restoration comparisons on saved image stores."""
 
+import shutil
+from pathlib import Path
+
 import numpy as np
 import pytest
 from casars import tools
@@ -43,7 +46,20 @@ def store(casa, root, case):
 
 
 def cycle(api, casa, root, case):
-    p = store(casa, root, case)
+    taylor = case == "mtmfs"
+    p = store(casa, root, "extended" if taylor else case)
+    if taylor:
+        for name in ["psf", "sumwt", "residual", "model", "pb"]:
+            src = Path(p + "." + name)
+            src = src.rename(str(src) + ".tt0")
+            moments = {"psf": [0.05, 0.2], "sumwt": [0.05, 0.2], "residual": [0.12]}
+            for term, factor in enumerate(moments.get(name, [0.0]), start=1):
+                dest = f"{p}.{name}.tt{term}"
+                shutil.copytree(src, dest)
+                im = casa.image()
+                im.open(dest)
+                im.putchunk(im.getchunk() * factor)
+                im.done()
     dc = api.synthesisdeconvolver()
     try:
         setup = {
@@ -52,6 +68,8 @@ def cycle(api, casa, root, case):
             "fullsummary": case != "compact",
             "nsigma": 0.0,
         }
+        if taylor:
+            setup.update(deconvolver="mtmfs", nterms=2, scales=[0])
         assert dc.setupdeconvolution(setup) is False
         yield "memory", dc.estimatememory([16, 16, 1, 1])
         yield "initial", dc.initminorcycle()
@@ -74,14 +92,38 @@ def cycle(api, casa, root, case):
         assert dc.pbcor() is False
     finally:
         dc.done()
-    for kind in ["model", "residual", "mask", "image", "image.pbcor"]:
+    kinds = ["model", "residual", "mask", "image", "image.pbcor"]
+    if taylor:
+        kinds = ["mask", "alpha", "alpha.error"]
+        for i in range(2):
+            kinds.extend(
+                [
+                    f"model.tt{i}",
+                    f"residual.tt{i}",
+                    f"image.tt{i}",
+                    f"image.tt{i}.pbcor",
+                ]
+            )
+    for kind in kinds:
         pixels, mask = read(casa, p + "." + kind)
         yield kind, pixels
         yield kind + " mask", mask
+        if kind.startswith("image"):
+            im = casa.image()
+            im.open(p + "." + kind)
+            beam = im.restoringbeam()
+            im.done()
+            qa = casa.quanta()
+            yield kind + " beam", [
+                qa.convert(beam[axis], "arcsec")["value"]
+                for axis in ["major", "minor", "positionangle"]
+            ]
+            qa.done()
 
 
 @pytest.mark.parametrize(
-    "case", ["compact", "extended", "empty", "threshold", "zero", "clark", "weak"]
+    "case",
+    ["compact", "extended", "empty", "threshold", "zero", "clark", "weak", "mtmfs"],
 )
 def test_cycle(tmp_path, case):
     casa = pytest.importorskip("casatools")
@@ -97,6 +139,21 @@ def test_cycle(tmp_path, case):
                 )
         else:
             np.testing.assert_allclose(b, a, rtol=2e-5, atol=1.0e-6, err_msg=key)
+
+
+def test_missing_second_residual_preserves_first(tmp_path):
+    casa = pytest.importorskip("casatools")
+    root = tmp_path / "missing"
+    run = cycle(tools, casa, root, "mtmfs")
+    for expected in ["memory", "initial", "masked"]:
+        assert next(run)[0] == expected
+    paths = [str(root / name) for name in ("im.model.tt0", "im.residual.tt0")]
+    original = [read(casa, name)[0] for name in paths]
+    (root / "im.residual.tt1").rename(root / "hidden")
+    with pytest.raises(RuntimeError):
+        next(run)
+    for name, pixels in zip(paths, original, strict=True):
+        np.testing.assert_array_equal(read(casa, name)[0], pixels)
 
 
 def test_invalid_order():

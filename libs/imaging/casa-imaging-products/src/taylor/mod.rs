@@ -1045,6 +1045,64 @@ fn model_term(
     Ok(plane)
 }
 
+/// Two restored Taylor coefficients and the derived spectral index planes.
+pub struct RestoredTaylorPair {
+    /// Intensity and first moment in x-major order.
+    pub images: Vec<Vec<f32>>,
+    /// Spectral index on the positive-intensity support.
+    pub alpha: Vec<f32>,
+    /// Propagated residual uncertainty.
+    pub error: Vec<f32>,
+    /// Shared alpha and error support.
+    pub valid: Vec<bool>,
+}
+
+/// Restore normalized saved two-term CLEAN planes without modifying their residuals.
+/// The three PSF moments and two model and residual terms use x-major order.
+///
+/// # Errors
+/// Returns an error for incomplete planes or a singular normal block.
+pub fn restore_taylor_pair(
+    psf: &[Vec<f32>],
+    residual: &[Vec<f32>],
+    model: &[Vec<f32>],
+    shape: [usize; 2],
+    cell: [f64; 2],
+    beam: RestoringBeam,
+) -> Result<RestoredTaylorPair, ProductsError> {
+    let cells = shape[0]
+        .checked_mul(shape[1])
+        .ok_or(ProductsError::UnsupportedProblem)?;
+    if cells == 0
+        || psf.len() != 3
+        || residual.len() != 2
+        || model.len() != 2
+        || psf
+            .iter()
+            .chain(residual)
+            .chain(model)
+            .any(|v| v.len() != cells)
+    {
+        return Err(ProductsError::UnsupportedProblem);
+    }
+    let (_, principal) = principal_residuals(psf, residual, None)?;
+    let images = restored_terms(model, &principal, (beam, beam), shape, cell, 1, &mut None)?;
+    let (alpha, error, valid) = taylor_alpha_products(
+        &principal[0],
+        &principal[1],
+        &images[0],
+        &images[1],
+        0.1,
+        None,
+    );
+    Ok(RestoredTaylorPair {
+        images,
+        alpha,
+        error,
+        valid,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use casa_imaging_model::ProductNormalization;

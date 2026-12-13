@@ -364,13 +364,15 @@ pub(crate) fn write_product(
             casa_images::GaussianBeam::from_record(&b.to_record())?;
         }
         let current = dest.default_mask_name();
-        if name == "image" && product_path(base, "pb").exists() {
+        if (name == "image" && product_path(base, "pb").exists())
+            || matches!(name, "alpha" | "alpha.error" | "image.tt0" | "image.tt1")
+        {
             if let Some(m) = mask {
                 dest.update_generated_mask(m)?;
             } else if current.as_deref() == Some("mask0") {
                 dest.unset_default_mask()?;
             }
-        } else if name == "image.pbcor"
+        } else if name.ends_with(".pbcor")
             && current.is_none()
             && let Some(m) = mask
         {

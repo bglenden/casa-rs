@@ -82,13 +82,18 @@ dropped remainder channels.
 ### Modular continuum deconvolution
 
 `synthesisdeconvolver` supports saved, even-sized, single-polarization
-continuum stores with binary masks and Högbom or Clark CLEAN. Call `setupdeconvolution`,
+continuum stores with binary masks and Högbom, Clark or two-term MT-MFS
+CLEAN. Call `setupdeconvolution`,
 then `initminorcycle` and `setupmask`. Call `initminorcycle` before
 each `executeminorcycle` to refresh the statistics and reset the cycle
 summary. Without a saved or initialized mask, no components are cleaned.
-`restore` and `pbcor` publish images at the store prefix. Multi-term
-solves, automatic masking and interactive viewer control remain open
-under [#2755](https://github.com/bglenden/casa-rs/issues/2755).
+`restore` and `pbcor` publish images at the store prefix. For MT-MFS,
+set `deconvolver="mtmfs", nterms=2, scales=[0]`. Supply three normalized
+PSF moments, a fitted beam on `.psf.tt0` and both residual terms.
+Restoration writes both Taylor images, `.alpha` and `.alpha.error`.
+PB correction divides both images by `.pb.tt0`. Additional scales and
+terms, automatic masking and the interactive viewer are unsupported.
+See [#2755](https://github.com/bglenden/casa-rs/issues/2755).
 
 ### Modular imaging
 
