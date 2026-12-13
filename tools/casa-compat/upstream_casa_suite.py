@@ -354,10 +354,17 @@ def _fixture_groups(fixture_group):
 
 
 def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures,
-              *, eager_asdm_fixtures=False, no_casa=False):
+              *, eager_asdm_fixtures=False, no_casa=False, widebandpbcor=False):
     if no_casa and implementation == "casa":
         raise ValueError("--no-casa cannot be combined with implementation='casa'")
     script_kind, name, task, tool, fixture_group = resolve_suite_target(suite)
+    if widebandpbcor:
+        if name != "tclean" or only:
+            raise ValueError("widebandpbcor requires the two shared tclean cases")
+        # CASA prepares the multi-term images in both runs. Substitute only
+        # the task under test, keeping every upstream check unchanged.
+        task = name = "widebandpbcor"
+        only = "test_mosaic_mtmfs and (test_mtmfs_standard_onefield or test_mtmfs_standard_twofield)"
     groups = _fixture_groups(fixture_group)
     if casatestdata is None and (groups or name in REFERENCE_DATA_SUITES):
         raise ValueError(f"{name} requires --casatestdata")
@@ -440,6 +447,8 @@ def main(family, description):
             suites_dir = alt
     suites = {path.stem.split("_", 2)[2]: path
               for path in sorted(suites_dir.glob("test_*.py"))}
+    if family == "plot-imaging":
+        suites["widebandpbcor"] = suites["tclean"]
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("task", choices=suites)
     parser.add_argument("--casatestdata", type=Path, required=True)
@@ -455,6 +464,8 @@ def main(family, description):
         parser.add_argument("--eager-asdm-fixtures", action="store_true",
                             help="materialize visibility columns in CASA-built ASDM fixtures")
     args = parser.parse_args()
+    if args.task == "widebandpbcor" and (args.only or args.no_casa):
+        parser.error("widebandpbcor uses both shared cases and CASA for tclean")
     if args.no_casa and args.implementation != "casa-rs":
         parser.error("--no-casa requires --implementation casa-rs")
     data = args.casatestdata.resolve()
@@ -477,7 +488,7 @@ def main(family, description):
         results = [run_suite(suites[args.task], data, mode, output, args.only,
                              trial + 1 if args.trials else None, args.fixture,
                              eager_asdm_fixtures=getattr(args, "eager_asdm_fixtures", False),
-                             no_casa=args.no_casa)
+                             no_casa=args.no_casa, widebandpbcor=args.task == "widebandpbcor")
                    for mode in order]
         success &= not any(results)
         if not success:

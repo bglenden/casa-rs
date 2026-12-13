@@ -60,7 +60,7 @@ def discover_suites(scope: dict | None = None, *, unfiltered: bool = False) -> l
                 )
             )
     # Imaging also contains dedicated tclean and PlotMS harnesses. Only
-    # register standalone suites here. Pending APIs can be run explicitly.
+    # register standalone suites here.
     imaging = COMPAT_RESOURCES / "upstream-plot-imaging-tests" / f"casa-{version}"
     for name in cfg.get("imaging_suites", []):
         (path,) = imaging.glob(f"test_*_{name}.py")
@@ -216,9 +216,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     scope = load_scope(args.scope_file)
-    pending = scope.get("pending_imaging_suites", [])
-    requested = [name for name in pending if args.list or name in (args.suites or [])]
-    scope["imaging_suites"] = [*scope.get("imaging_suites", []), *requested]
     all_suites = discover_suites(scope, unfiltered=args.unfiltered)
     try:
         selected = select_suites(
@@ -235,8 +232,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{family} ({len(specs)}):")
             for spec in specs:
                 filt = f"  [-k {spec.only_filter!r}]" if spec.only_filter else ""
-                if spec.name in pending:
-                    filt += "  [pending, select with --suite]"
                 print(f"  {spec.name} ({spec.script_kind}){filt}")
         print(f"Total: {len(selected)} suites")
         return 0

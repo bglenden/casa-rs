@@ -80,7 +80,7 @@ Use `unittest/vishead/ngc5921.ms` for the modular workflow,
 `unittest/tclean/refim_point.ms` for the two SDINT comparison cases.
 The full SDINT suite also needs `unittest/sdintimaging/`.
 
-The two pending suites require explicit selection. From the repository
+Both standalone suites run by default in release qualification. For focused checks from the repository
 root, run each with the pinned CASA interpreter and the native package on
 its import path.
 
@@ -98,4 +98,17 @@ SHA-256 checksums of the staged copies after whitespace normalization follow.
 beea344a522b82a5a215921308565382819d1ac654d579b4c6e1c1e4368eb2ed  casa-6.7.6.14/test_task_sdintimaging.py
 f3d5904205799c59a90147583feee3e9bb410bf02c45fc2553248567881ae67f  casa-6.7.6.14/test_tool_synthesisutils.py
 b4038922095dbfef8843afe5b24547a87e46420e6dafcf030d4cbb7eaee76d46  casa-6.7.6.14/test_tool_vpmanager.py
+```
+
+### Shared widebandpbcor cases
+
+The `test_mosaic_mtmfs` class in the pinned `test_task_tclean.py`
+calls `widebandpbcor` twice in each of `test_mtmfs_standard_onefield`
+and `test_mtmfs_standard_twofield`. Both runs use CASA to generate the
+input images so that the comparison isolates PB correction.
+
+```sh
+"$CASA_RS_CASA_PYTHON" tools/casa-compat/upstream_plot_imaging_suite.py widebandpbcor \
+    --casatestdata "$CASA_RS_TESTDATA_ROOT" --fixture refim_oneshiftpoint.mosaic.ms \
+    --out target/upstream-widebandpbcor --implementation both
 ```

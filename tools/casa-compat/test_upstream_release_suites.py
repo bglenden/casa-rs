@@ -63,7 +63,7 @@ def test_scope_and_fixture_maps_reference_known_suites() -> None:
     assert set(scope["suite_filters"]) <= names
     assert set(upstream_casa_suite.IMAGE_TOOL_FIXTURES) <= names
     assert set(upstream_casa_suite.CALIBRATION_FIXTURE_GROUPS) <= names
-    assert set(upstream_casa_suite.REFERENCE_DATA_SUITES) <= names | set(scope["pending_imaging_suites"])
+    assert set(upstream_casa_suite.REFERENCE_DATA_SUITES) <= names
     plot_imaging_dir = (
         REPO_ROOT
         / "resources/casa-compat/upstream-plot-imaging-tests"
@@ -175,9 +175,8 @@ def test_standalone_imaging_suites(capsys) -> None:
     names = {spec.name for spec in release_runner.discover_suites()}
     assert "vpmanager" in names
     assert "tclean" not in names
-    scope = release_runner.load_scope()
-    for name in scope["pending_imaging_suites"]:
-        assert name not in names
+    for name in ("sdintimaging", "synthesisutils"):
+        assert name in names
         assert release_runner.main(["--list", "--suite", name]) == 0
         assert f"{name} (" in capsys.readouterr().out
 
@@ -212,3 +211,25 @@ def test_readmes_match_pinned_casa_counts() -> None:
         text = " ".join((REPO_ROOT / path).read_text().split())
         assert f"{len(tasks)} of 127 `casatasks` and {len(tools)} of 39" in text
         assert "casars.tools.msuvbinner" in text
+
+
+def test_public_counts_and_omissions_match_the_pinned_inventory() -> None:
+    root = REPO_ROOT / "resources/casa-compat/casa-6.7.6.14"
+    inv = json.loads((root / "inventory.json").read_text())
+    omitted = json.loads((root / "unimplemented.json").read_text())
+    for kind in ("tasks", "tools"):
+        names = inv[kind] + inv["unimplemented_" + kind]
+        assert len(names) == len(set(names))
+        assert set(inv["unimplemented_" + kind]) == set(omitted[kind])
+        for reason in omitted[kind].values():
+            assert reason["category"] in omitted["categories"]
+            assert reason["reason"].strip()
+    assert "msuvbinner" not in inv["tools"] + inv["unimplemented_tools"]
+    assert {"calibrate", "msconvert", "msexplore"}.isdisjoint(inv["tasks"])
+    assert "plotms" in inv["tasks"]
+    counts = (len(inv["tasks"]) - 1, len(inv["tools"]))
+    assert (counts[0] + len(omitted["tasks"]), counts[1] + len(omitted["tools"])) == (127, 39)
+    for path in ("README.md", "frontends/casars-python/README.md"):
+        text = " ".join((REPO_ROOT / path).read_text().split())
+        assert f"{counts[0]} of 127 `casatasks` and {counts[1]} of 39 top-level" in text
+        assert "`casars.tools.msuvbinner` submodule" in text

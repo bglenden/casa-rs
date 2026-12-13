@@ -12978,3 +12978,20 @@ releases only the current reference. The lifetime test in
 `test_synthesisimager.py` uses the normalizer after releasing both the
 producer and its handle. For live CASA comparisons open the normalizer
 by prefix and avoid the unsafe handle.
+
+## Two skipped msuvbinflag tests cannot reach the task (#2759)
+
+CASA 6.7.6.14 unconditionally skips `test_regionalMean_method` and
+`test_gradient_method` in `casatasks/tests/tasks/test_task_msuvbinflag.py`.
+The fixture is `measurementset/evla/evla_15A-397_spw1_7_scan_4_6.ms`.
+For diagnosis only, run each class's `setUp()` in a fresh directory and
+invoke `inspect.unwrap(getattr(type(case), name))(case)`, followed by
+`tearDown()`. Both implementations stop at the first `flagdata` call
+because the fixture defines `gridms` and never defines `ms`.
+
+As a control, assigning `case.ms = case.gridms` gives 355,624 flagged
+samples before flagging in both CASA and casa-rs. The tests expect 16,671
+and 14,324 respectively. Neither reaches the requested operation.
+The two methods are absent from the pinned public task choices. Keep
+the original skips visible and count only the two radial methods as
+executed task checks. This is a test defect, with no science-code change.
