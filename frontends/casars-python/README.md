@@ -18,6 +18,12 @@ finally:
     tb.close()
 ```
 
+The Python package exposes 106 of 127 `casatasks` and 23 of 39 top-level
+`casatools` classes from CASA 6.7.6.14. It also provides `plotms` from
+`casaplotms`, the local tasks `calibrate`, `msconvert` and `msexplore`, and
+the `casars.tools.msuvbinner` submodule. See the compatibility reference
+for supported modes and measured behavior.
+
 Tasks run in the Python process. Run `casars-update-measures` to download or
 refresh CASA measures data (unless `~/.casa/data` is already populated), and
 install the `plot` extra for Matplotlib rendering.

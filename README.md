@@ -42,13 +42,12 @@ might be of interest if:
 1. **CASA Python task and tool compatibility with good performance.** Match
    the signatures and scientific behavior of the most recent public CASA
    release (currently 6.7.6.14) and measure representative end-to-end
-   workloads. Currently `casa-rs` implements the core synthesis, calibration,
-   imaging, flagging, simulation, single-dish, MeasurementSet, and
-   image-analysis tasks (101 of CASA's 127 `casatasks`, plus `plotms` and
-   `casa-rs`-only `calibrate`, `msconvert`, and `msexplore`) and 23
-   `casatools` classes, while deprecated, Multi-MS/MPI, shell-lock, and niche
-   or unneeded tasks and tools remain unimplemented; we are open to adding
-   anything missing — please
+   workloads.
+
+   The Python package exposes 106 of 127 `casatasks` and 23 of 39 top-level
+   `casatools` classes from CASA 6.7.6.14. It also provides `plotms` from
+   `casaplotms`, the local tasks `calibrate`, `msconvert` and `msexplore`, and
+   the `casars.tools.msuvbinner` submodule. If you need another task or tool,
    [open an issue](https://github.com/bglenden/casa-rs/issues) if you need one
    (see also [#2699](https://github.com/bglenden/casa-rs/issues/2699)). The
    [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)

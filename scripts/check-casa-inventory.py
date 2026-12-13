@@ -519,6 +519,11 @@ def render(
         "signature fixture yet show `—` for method count; see "
         "[Unimplemented CASA tools](#unimplemented-casa-tools) for omitted tools.",
         "",
+        "CASA exports `msuvbinner` as a submodule. Use "
+        "`from casars.tools.msuvbinner import msuvbinner` to import the class. "
+        "The top-level class count excludes submodules. See "
+        "[#2759](https://github.com/bglenden/casa-rs/issues/2759) for parity results.",
+        "",
         "| Class | Python | CASA methods | Reviewed | " + " | ".join(statuses) + " |",
         "|---|---|---:|---|" + "---:|" * len(statuses),
         *tool_rows,

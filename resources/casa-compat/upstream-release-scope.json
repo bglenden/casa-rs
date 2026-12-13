@@ -7,6 +7,8 @@
     "image-tool",
     "ms"
   ],
+  "imaging_suites": ["vpmanager"],
+  "pending_imaging_suites": ["sdintimaging", "synthesisutils"],
   "suite_filters": {
     "agentflagger": "test_tsys or test_bpass",
     "image_statistics": "not test_CAS_11460"

@@ -42,6 +42,7 @@ REFERENCE_DATA_SUITES = {
     "msuvbinflag",
     "phaseshift",
     "predictcomp",
+    "sdintimaging",
     "sdatmcor",
     "simanalyze",
 }

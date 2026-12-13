@@ -63,7 +63,7 @@ def test_scope_and_fixture_maps_reference_known_suites() -> None:
     assert set(scope["suite_filters"]) <= names
     assert set(upstream_casa_suite.IMAGE_TOOL_FIXTURES) <= names
     assert set(upstream_casa_suite.CALIBRATION_FIXTURE_GROUPS) <= names
-    assert set(upstream_casa_suite.REFERENCE_DATA_SUITES) <= names
+    assert set(upstream_casa_suite.REFERENCE_DATA_SUITES) <= names | set(scope["pending_imaging_suites"])
     plot_imaging_dir = (
         REPO_ROOT
         / "resources/casa-compat/upstream-plot-imaging-tests"
@@ -169,3 +169,46 @@ def test_no_casa_shims_work_without_installed_casa(tmp_path: Path, monkeypatch) 
                 sys.modules.pop(k, None)
             else:
                 sys.modules[k] = v
+
+
+def test_standalone_imaging_suites(capsys) -> None:
+    names = {spec.name for spec in release_runner.discover_suites()}
+    assert "vpmanager" in names
+    assert "tclean" not in names
+    scope = release_runner.load_scope()
+    for name in scope["pending_imaging_suites"]:
+        assert name not in names
+        assert release_runner.main(["--list", "--suite", name]) == 0
+        assert f"{name} (" in capsys.readouterr().out
+
+
+def test_missing_stale_empty_and_all_skipped_results_fail(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "quanta-casa-rs.xml"
+    args = ["--implementation", "casa-rs", "--suite", "quanta", "--out", str(tmp_path)]
+    monkeypatch.delenv("CASA_RS_TESTDATA_ROOT", raising=False)
+    path.write_text('<testsuite tests="1"/>')
+
+    def run(*args, **kwargs):
+        if result:
+            path.write_text(result)
+        return 0
+
+    monkeypatch.setattr(upstream_casa_suite, "run_suite", run)
+    for result in ("", '<testsuite tests="0"/>', '<testsuite tests="2" skipped="2"/>'):
+        assert release_runner.main(args) == 1
+    result = '<testsuite tests="1"/>'
+    assert release_runner.main(args) == 0
+
+
+def test_readmes_match_pinned_casa_counts() -> None:
+    inventory = json.loads(
+        (REPO_ROOT / "resources/casa-compat/casa-6.7.6.14/inventory.json").read_text()
+    )
+    tasks = set(inventory["tasks"]) - {"plotms"}
+    tools = set(inventory["tools"])
+    assert len(tasks) + len(inventory["unimplemented_tasks"]) == 127
+    assert len(tools) + len(inventory["unimplemented_tools"]) == 39
+    for path in ("README.md", "frontends/casars-python/README.md"):
+        text = " ".join((REPO_ROOT / path).read_text().split())
+        assert f"{len(tasks)} of 127 `casatasks` and {len(tools)} of 39" in text
+        assert "casars.tools.msuvbinner" in text

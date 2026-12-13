@@ -59,6 +59,13 @@ def discover_suites(scope: dict | None = None, *, unfiltered: bool = False) -> l
                     only_filter=filters.get(name),
                 )
             )
+    # Imaging also contains dedicated tclean and PlotMS harnesses. Only
+    # register standalone suites here. Pending APIs can be run explicitly.
+    imaging = COMPAT_RESOURCES / "upstream-plot-imaging-tests" / f"casa-{version}"
+    for name in cfg.get("imaging_suites", []):
+        (path,) = imaging.glob(f"test_*_{name}.py")
+        kind, _, target, _, _ = upstream_casa_suite.resolve_suite_target(path)
+        discovered.append(SuiteSpec("imaging", name, kind, target, path, filters.get(name)))
     return discovered
 
 
@@ -209,6 +216,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     scope = load_scope(args.scope_file)
+    pending = scope.get("pending_imaging_suites", [])
+    requested = [name for name in pending if args.list or name in (args.suites or [])]
+    scope["imaging_suites"] = [*scope.get("imaging_suites", []), *requested]
     all_suites = discover_suites(scope, unfiltered=args.unfiltered)
     try:
         selected = select_suites(
@@ -225,6 +235,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{family} ({len(specs)}):")
             for spec in specs:
                 filt = f"  [-k {spec.only_filter!r}]" if spec.only_filter else ""
+                if spec.name in pending:
+                    filt += "  [pending, select with --suite]"
                 print(f"  {spec.name} ({spec.script_kind}){filt}")
         print(f"Total: {len(selected)} suites")
         return 0
@@ -250,6 +262,8 @@ def main(argv: list[str] | None = None) -> int:
     any_failed = False
     for spec in selected:
         for mode in implementations:
+            xml_path = out_dir / f"{spec.name}-{mode}.xml"
+            xml_path.unlink(missing_ok=True)
             rc = upstream_casa_suite.run_suite(
                 spec.path,
                 casatestdata,
@@ -260,8 +274,13 @@ def main(argv: list[str] | None = None) -> int:
                 [],
                 no_casa=args.no_casa,
             )
-            xml_stats = parse_junit_xml(out_dir / f"{spec.name}-{mode}.xml")
-            passed = rc == 0 and xml_stats["failures"] == 0 and xml_stats["errors"] == 0
+            xml_stats = parse_junit_xml(xml_path)
+            passed = (
+                rc == 0
+                and xml_stats["tests"] > xml_stats["skipped"]
+                and xml_stats["failures"] == 0
+                and xml_stats["errors"] == 0
+            )
             results.append(
                 {
                     "family": spec.family,
