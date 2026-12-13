@@ -66,8 +66,8 @@ pub(super) fn build_generic_visibility_scatter(
     let channel_derived = calibration.is_some_and(|input| {
         input.rows.is_none() && plotms_columns::uses_channel_derived(spec, input.x_data_column)
     });
-    let needs_visibility_grid = spec.x_axis.is_visibility_math()
-        || spec.y_axes.iter().copied().any(MsAxis::is_visibility_math);
+    let plot_axes = || std::iter::once(spec.x_axis).chain(spec.y_axes.iter().copied());
+    let needs_visibility_grid = plot_axes().any(MsAxis::is_visibility_math);
     let channel_only_visibility = needs_visibility_grid
         && calibration.is_some_and(|input| input.rows.is_none())
         && spec.averaging.avgchannel.is_some_and(|width| width > 1)
@@ -104,6 +104,7 @@ pub(super) fn build_generic_visibility_scatter(
         || calibration.is_some()
             && (ordered_feed_selection
                 || use_ordinate_masks
+                || uv_weight
                 || spec.x_axis.is_interval_or_wavelength()
                 || spec.y_axes.contains(&MsAxis::UvDistance)
                 || spec
@@ -134,38 +135,26 @@ pub(super) fn build_generic_visibility_scatter(
     }
 
     let needs_spectral_coordinates = (phase_shift.is_some() && spec.transforms.freqframe.is_some())
-        || spec.x_axis.uses_spectral_coordinates()
-        || spec
-            .y_axes
-            .iter()
-            .copied()
-            .any(MsAxis::uses_spectral_coordinates);
+        || plot_axes().any(MsAxis::uses_spectral_coordinates);
     let needs_flag_grid = needs_visibility_grid
         || uv_weight
         || metadata_pair.is_some()
-        || matches!(spec.x_axis, MsAxis::Flag)
-        || spec.y_axes.iter().copied().any(|axis| {
+        || spec.x_axis == MsAxis::Flag
+        || spec.y_axes.iter().any(|axis| {
             matches!(
                 axis,
                 MsAxis::Flag | MsAxis::WeightSpectrum | MsAxis::SigmaSpectrum
             )
         });
-    let uses_weight = |axis| {
+    let needs_weight_values = plot_axes().any(|axis| {
         matches!(
             axis,
             MsAxis::Weight | MsAxis::WeightSpectrum | MsAxis::WeightedAmplitude
         )
-    };
-    let needs_weight_values =
-        uses_weight(spec.x_axis) || spec.y_axes.iter().copied().any(uses_weight);
-    let needs_sigma_values = matches!(spec.x_axis, MsAxis::Sigma | MsAxis::SigmaSpectrum)
-        || spec
-            .y_axes
-            .iter()
-            .copied()
-            .any(|axis| matches!(axis, MsAxis::Sigma | MsAxis::SigmaSpectrum));
-    let needs_uvw_values =
-        spec.x_axis.uses_uvw() || spec.y_axes.iter().copied().any(MsAxis::uses_uvw);
+    });
+    let needs_sigma_values =
+        plot_axes().any(|axis| matches!(axis, MsAxis::Sigma | MsAxis::SigmaSpectrum));
+    let needs_uvw_values = plot_axes().any(MsAxis::uses_uvw);
     let requested_freqframe = parse_frequency_frame(spec.transforms.freqframe.as_deref())?;
     let field = ms.field().map_err(|error| error.to_string())?;
     let spectral_window = ms.spectral_window().map_err(|error| error.to_string())?;
@@ -430,7 +419,12 @@ pub(super) fn build_generic_visibility_scatter(
         .flatten()
         .chain((0..ordinary_rows).map(|row_slot| (row_slot, None)));
     let mut phase_reference_time = 0.0;
+    let project_row_weight = use_iterator_order && spec.row_weight_by_distance();
+    let mut buffer_start = 0;
     for (visit_index, (row_slot, antenna_visit)) in visits.enumerate() {
+        if buffer_starts.get(row_slot) == Some(&true) {
+            buffer_start = row_slot;
+        }
         // The visibility iterator uses the first selected epoch of a chunk
         // for a polynomial FIELD direction throughout that chunk.
         if phase_reference_rows.get(row_slot) == row_numbers.get(row_slot) {
@@ -933,6 +927,9 @@ pub(super) fn build_generic_visibility_scatter(
                     } else {
                         (row_slot, *corr_index, bin)
                     };
+                    let projected = project_row_weight
+                        .then(|| point_bin.row_coordinate(row_slot - buffer_start));
+                    let point_bin = projected.as_ref().unwrap_or(point_bin);
                     let Some(y_value) = axis_value(*y_index + 1, *y_axis)? else {
                         continue;
                     };

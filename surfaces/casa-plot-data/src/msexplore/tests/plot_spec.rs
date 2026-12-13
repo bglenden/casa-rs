@@ -965,3 +965,29 @@ fn plot_pages_validate_layout_and_export_consistency() {
             .contains("share the same x/y axis configuration")
     );
 }
+
+#[test]
+fn uv_distance_weight_collapses_channels_but_retains_the_flag_selection() {
+    let mut spec = MsPlotSpec::from_preset(MsPlotPreset::WeightVsTime);
+    spec.x_axis = MsAxis::UvDistance;
+    let range = |start, stop, step| ChannelRange {
+        spw_id: 0,
+        start,
+        stop,
+        step,
+    };
+    let selection = [range(1, 4, 2), range(6, 7, 1)];
+    let bins = plot_selected_channel_bins(8, &spec, &selection).unwrap();
+    assert_eq!(bins.len(), 1);
+    assert_eq!(bins[0].channels().collect::<Vec<_>>(), [1, 3, 6, 7]);
+    assert_eq!(bins[0].row_coordinate(6).start, 6);
+    let bins = plot_selected_channel_bins(8, &spec, &selection[..1]).unwrap();
+    assert_eq!(bins[0].row_coordinate(3).start, 3);
+    spec.x_axis = MsAxis::UvWave;
+    assert_eq!(
+        plot_selected_channel_bins(8, &spec, &selection)
+            .unwrap()
+            .len(),
+        4
+    );
+}

@@ -1,7 +1,7 @@
 # M100 visibility weights
 
 Truth class: current descriptive
-Last reality check: 2026-12-05
+Last reality check: 2026-12-13
 Verification: just docs-check
 
 The M100 checks use the ALMA Data Weights and Combination guide at
@@ -109,3 +109,120 @@ On the scaled output, CASA 6.7.6.14 reopened six 12 m and eight 7 m raw
 tables through the [ASDM provenance record](w49a.md#raw-asdm-tables).
 All files except table locks matched the input bytes. The 12 m observation
 0 maps to output 0. The 7 m observations 0 and 2 map to 3 and 5.
+
+## Guide output inventory
+
+The links in the first column open the original figures from
+[revision 42056](https://casaguides.nrao.edu/index.php?oldid=42056).
+The full-resolution examples start from different files than the
+introductory CO-only example. Keep their spectral-window numbers separate.
+
+| Guide output | Selection and interpretation | Replay status |
+| --- | --- | --- |
+| [Combined CO weights](https://casaguides.nrao.edu/images/1/19/Combine_CO_WT_6.1.png) and [velocity spectrum](https://casaguides.nrao.edu/images/3/3a/M100_combine_vel_6.1.png) | Three CO windows, channel 200 for weights, LSRK at 115.271201800 GHz for velocity | Historical CO-only inputs required. The associated individual plots and combined amplitude versus baseline also use those inputs. |
+| [Figure 1](https://casaguides.nrao.edu/images/c/c0/12m_WT_4.2.1.png) and [Figure 2](https://casaguides.nrao.edu/images/c/c1/7m_WT_4.2.1.png) | Windows 0–2, channel 200, each array and a two-colour overlay | Historical CASA 4.2.1 reduction. The delivered archive weights cannot establish its starting calibration. |
+| [Figure 3](https://casaguides.nrao.edu/images/7/71/Intcombo_0.193_WT.png) | Scaled concat, windows 0–2 and 4–6, channel 200 | Use both delivered inputs and scale the 7 m weights by 0.193. |
+| [Figure 4a](https://casaguides.nrao.edu/images/2/2c/12m_amp_ch_Spw0.png) and [Figure 4b](https://casaguides.nrao.edu/images/2/24/7m_amp_ch.png) | Amplitude by channel, per window, averaged across scans | Paired panels on the scan selections below check the line-free channel choices. |
+| [Figure 5a](https://casaguides.nrao.edu/images/8/86/12m_calwtF_WT.png) and [Figure 5b](https://casaguides.nrao.edu/images/0/08/7m_calwtF_WT.png) | Weights after amplitude calibration with `calwt=False` | Requires the pre-application calibration state. Already calibrated data do not reconstruct this illustration. |
+| [Figure 6](https://casaguides.nrao.edu/images/f/f3/M100_statwt.png) | Reweighted concat, windows 0, 7 and 9 | The channel-200 control samples the guide selection. The original caption records the old factor-of-two difference. |
+
+The guide also requests `listobs` for the two inputs and both combined
+outputs. Compare the structured observation and scan summaries independently
+of path formatting and textual precision.
+
+### Combined visibility weights
+
+Run `concat` on the two extracted MS directories, in 12 m then 7 m
+order, with `visweightscale=[1.,0.193]`. The CASA run used the path
+tokenization workaround for spaces in the working directory. For Figure 3
+use the full archives. For the Figure 6 control use the independently
+reweighted 2,310-row selection above, unit scales and a single channel
+per window. Both Python implementations use the same plotting calls.
+
+```python
+plotms(vis=scaled, xaxis="uvdist", yaxis="wt", spw="0~2:200,4~6:200",
+       coloraxis="spw", showgui=False, plotrange=[0.,250.,0.,2.5],
+       width=900, height=600, dpi=100, plotfile="scaled.png")
+plotms(vis=reweighted, xaxis="uvdist", yaxis="wt", spw="0:200,7:200,9:200",
+       coloraxis="spw", showgui=False, plotfile="unit.png")
+```
+
+| Original guide | CASA 6.7.6.14 | casa-rs |
+| --- | --- | --- |
+| [Figure 3](https://casaguides.nrao.edu/images/7/71/Intcombo_0.193_WT.png) | ![CASA scaled weights](artifacts/m100-scaled-casa.png) | ![Native scaled weights](artifacts/m100-scaled-native.png) |
+| [Figure 6](https://casaguides.nrao.edu/images/f/f3/M100_statwt.png), control | ![CASA statwt control](artifacts/m100-unit-casa.png) | ![Native statwt control](artifacts/m100-unit-native.png) |
+
+The renderers use different palettes. Compare TXT exports by counting
+each triple of window, UV distance in metres and weight at CASA's six
+significant digits, retaining duplicates. All 491,674 scaled points and
+all 1,074 reweighted control points match. On the smaller scaled control,
+the previous native export included 480 flagged points. Excluding
+fully flagged bins as for UV distance in wavelengths gives the same
+2,508 points as CASA. Both axes now support direct PNG export.
+
+With `verbose=True`, the structured `listobs` results agreed recursively
+on the original 12 m, original 7 m and combined scaled MS (273,441,
+177,120 and 450,561 records). Compare dictionary keys and array shapes
+exactly, text exactly and numerical fields with absolute tolerance 1e-6.
+
+### Full archive comparison
+
+Use independent writable copies of the extracted MS directories for
+each engine's `statwt` run, retaining every field and scan. Apply the
+same window and fit selections as in the controls, then pass both MSs
+to `concat` without scaling. The scaled route uses the unmodified inputs.
+The structured reweighted `listobs` result also matched (450,561
+records and 122 top-level entries).
+
+The two combined MSs on each route have 449,706 rows at different
+physical positions. CASA preserves input order. The shared writer
+visits partitions in turn. For this guide the owner accepted comparison
+by the unique key `(TIME, FIELD_ID, DATA_DESC_ID, ANTENNA1, ANTENNA2)`.
+Check key uniqueness on each side before pairing rows. Consumers that
+address rows by number must account for this difference.
+[Physical row order follow-up #2766](https://github.com/bglenden/casa-rs/issues/2766)
+
+For the scaled run, all 3,545,326,080 DATA values and as many channel
+flags agreed exactly. Of 901,122 SIGMA entries, 69,122 differed with
+normalized RMS 3.745e-8. WEIGHT matched exactly. On both routes, the
+keys, scan, observation, state, processor and array IDs, UVW, time
+centroids, intervals, exposures and row flags matched exactly. All
+901,122 WEIGHT and SIGMA values on the reweighted route also matched,
+as did every DATA and FLAG value on that route.
+
+The public API and stored formats are unchanged by the PlotMS fix.
+The full inputs stay outside routine test gates. For the small
+synthetic comparison run `tools/casa-compat/plotms_ms_coordinate_pairs_oracle.py`
+with CASA Python, the native package on its import path, `--only uv`
+and `--work` set to a new directory.
+
+### Locating the line channels
+
+On the original field and scan controls, run the guide's amplitude
+selection with `xaxis="channel"`, `yaxis="amp"`, `avgtime="1e8"`,
+`avgscan=True`, `iteraxis="spw"`, `exprange="all"` and `showgui=False`.
+Both engines generated all four 12 m and six 7 m PNGs. Compare their
+corresponding TXT exports in file order. Each exported field except
+amplitude agreed exactly. The 12 m and 7 m files contained 572,832
+and 210,168 points with amplitude normalized RMS 5.19e-7 and 5.66e-7.
+These are scan controls, so the displayed amplitude ranges need not
+reproduce the historical full-data figures.
+
+| Guide and selected window | CASA 6.7.6.14 | casa-rs |
+| --- | --- | --- |
+| [Figure 4a](https://casaguides.nrao.edu/images/2/2c/12m_amp_ch_Spw0.png), 12 m window 0 | ![CASA 12 m amplitudes](artifacts/m100-12m-amp-casa.png) | ![Native 12 m amplitudes](artifacts/m100-12m-amp-native.png) |
+| [Figure 4b](https://casaguides.nrao.edu/images/2/24/7m_amp_ch.png), 7 m window 3 | ![CASA 7 m amplitudes](artifacts/m100-7m-amp-casa.png) | ![Native 7 m amplitudes](artifacts/m100-7m-amp-native.png) |
+
+### Delivered weights before concatenation
+
+Run `plotms` on each complete archive with `spw="0~2:200"`,
+`xaxis="uvdist"`, `yaxis="wt"`, `coloraxis="spw"` and no averaging.
+At the TXT export precision all 414,120 points in the 12 m plot and
+77,554 in the 7 m plot match, including multiplicities. These panels
+compare the delivered weights on identical inputs. The guide labels
+its example as a CASA 4.2.1 reduction.
+
+| Original guide | CASA 6.7.6.14 | casa-rs |
+| --- | --- | --- |
+| [Figure 1](https://casaguides.nrao.edu/images/c/c0/12m_WT_4.2.1.png) | ![CASA 12 m weights](artifacts/m100-12m-wt-casa.png) | ![Native 12 m weights](artifacts/m100-12m-wt-native.png) |
+| [Figure 2](https://casaguides.nrao.edu/images/c/c1/7m_WT_4.2.1.png) | ![CASA 7 m weights](artifacts/m100-7m-wt-casa.png) | ![Native 7 m weights](artifacts/m100-7m-wt-native.png) |
