@@ -66,7 +66,7 @@ build and CASA for the reference measurements.
 
 | Item | Evidence under the Python test directory | Scope or outstanding limitation |
 | --- | --- | --- |
-| #2750 sdintimaging | [test_sdintimaging.py](../../../frontends/casars-python/python/tests/test_sdintimaging.py) | Interferometer-only standard MFS and cube, including full planes, masks, channel beams and major-cycle limits. The upstream legacy VLA mosaic cube comparison passes. Single-dish combination remains open. |
+| #2750 sdintimaging | [test_sdintimaging.py](../../../frontends/casars-python/python/tests/test_sdintimaging.py) | Interferometer-only standard and mosaic cubes and Taylor planes. The joint standard cube regression compares the full PSF, residual, model, restored image, primary beam, masks, coordinates, channel beams and iteration summary with CASA. The remaining joint and single-dish matrix is tracked in #2750. |
 | #2751 synthesisimager | [test_synthesisimager.py](../../../frontends/casars-python/python/tests/test_synthesisimager.py) | Standard Stokes I continuum and cube. Cross-read density grids, selected prediction and unchanged unselected cells. See the [standard grid edge exception](../../../docs/CASA%20%28C%2B%2B%29%20bugs.md#standard-gridft-loses-boundary-taps-in-the-psf-2751). |
 | #2752 synthesisutils | [selection](../../../frontends/casars-python/python/tests/test_synthesisutils.py), [cube conversion](../../../frontends/casars-python/python/tests/test_synthesisutils_cube.py), [parameters](../../../frontends/casars-python/python/tests/test_synthesis_params.py), [partitions](../../../frontends/casars-python/python/tests/test_synthesis_partitions.py) | Includes grid completeness and measured frequency differences. The upstream exact frequency assertion remains open. |
 | #2753 synthesisimstore and #2756 synthesisnormalizer | [test_synthesisnormalizer.py](../../../frontends/casars-python/python/tests/test_synthesisnormalizer.py) | Handle lifetime, partition gathering and single-term continuum normalization. |
@@ -77,7 +77,7 @@ build and CASA for the reference measurements.
 
 Use `unittest/vishead/ngc5921.ms` for the modular workflow,
 `unittest/synthesisutils/` for frequency selection and
-`unittest/tclean/refim_point.ms` for the two SDINT comparison cases.
+`unittest/tclean/refim_point.ms` for the small SDINT comparisons.
 The full SDINT suite also needs `unittest/sdintimaging/`.
 
 Both standalone suites run by default in release qualification. For focused checks from the repository

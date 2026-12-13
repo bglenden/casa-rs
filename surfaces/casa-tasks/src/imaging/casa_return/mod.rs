@@ -159,7 +159,22 @@ pub fn tclean_record(
     // CASA keeps the iteration controls as `float` (single precision).
     let single = |value: f64| f64::from(value as f32);
     let iterations = int(run.minor_iterations);
-    let (stopcode, description) = stop(run, dirty);
+    // sdintimaging snapshots the deconvolver summary before the next
+    // hasConverged() call sets its terminal code. SD-only cycles do not
+    // run the visibility imager again (task_sdintimaging.py, major loop).
+    let sdint = values.get("usedata").and_then(Value::as_str);
+    let (stopcode, description) = if sdint.is_some() {
+        (0, None)
+    } else {
+        stop(run, dirty)
+    };
+    let major_count = if sdint == Some("sd") {
+        usize::from(request.calcres)
+    } else if dirty {
+        1
+    } else {
+        run.major_cycles
+    };
     let major = major_summary(dirty, request.calcres, cycles);
     let threshold = if dirty {
         given_threshold(values)
@@ -193,7 +208,7 @@ pub fn tclean_record(
         ("niter", int(request.niter)),
         // CASA's dirty summary counts one major cycle; a clean run counts those
         // it ran, none for a residual it read (`calcres=False`).
-        ("nmajordone", int(if dirty { 1 } else { run.major_cycles })),
+        ("nmajordone", int(major_count)),
         (
             "nsigma",
             CasaValue::float(if dirty { 0.0 } else { request.nsigma }),

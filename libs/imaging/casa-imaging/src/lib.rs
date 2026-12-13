@@ -24,6 +24,7 @@ mod compile;
 mod counting_heap;
 mod deconvolve;
 mod imaging;
+mod joint;
 #[cfg(test)]
 mod mask_image_law;
 pub mod mask_pruning;
@@ -611,6 +612,7 @@ fn compile_run_with_input(
         .deploy(backend)
         .map_err(ApplicationDispatchError::Preparation)?;
     let input = NativeInput {
+        single_dish: request.single_dish.clone(),
         mvc_taylor: prepared.mvc_taylor,
         psf_view,
         observation: prepared.observation,

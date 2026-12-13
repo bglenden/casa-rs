@@ -79,7 +79,10 @@ pub(crate) fn assemble_taylor_with_model(
     let domains = taylor_problem.geometry().domains();
     if domains.len() != 1
         || domains[0].shape().pixels() != shape
-        || taylor_problem.reconstruction().basis() != (ReconstructionBasis::Taylor { terms: 2 })
+        || !matches!(
+            taylor_problem.reconstruction().basis(),
+            ReconstructionBasis::Taylor { terms: 1 | 2 }
+        )
         || taylor_problem
             .reconstruction()
             .polarization()
@@ -88,7 +91,10 @@ pub(crate) fn assemble_taylor_with_model(
             != 1
     {
         return Err(NativeError::Other(
-            std::io::Error::other("MVC needs matching single-Stokes two-term views").into(),
+            std::io::Error::other(
+                "MVC needs matching single-Stokes views with one or two Taylor terms",
+            )
+            .into(),
         ));
     }
     let cells = shape[0]
@@ -177,7 +183,7 @@ pub(crate) fn assemble_taylor_with_model(
     if cancel.is_cancelled() {
         return Err(Cancelled.into());
     }
-    let images = if sumwt[0] == 0.0
+    let mut images = if sumwt[0] == 0.0
         && taylor_problem.products().restoring_beam()
             == casa_imaging_model::RestoringBeamPolicy::None
     {
@@ -185,6 +191,16 @@ pub(crate) fn assemble_taylor_with_model(
     } else {
         encode_mvc_taylor_planes(shape, psf, residual, sumwt)?
     };
+    // A one-term synthesis consumes just the zeroth moment. The same
+    // bounded accumulator and normalization apply to both families.
+    if taylor_problem.reconstruction().basis() == (ReconstructionBasis::Taylor { terms: 1 }) {
+        images.residual.truncate(cells);
+        if let Some(psf) = &mut images.psf {
+            psf.truncate(cells);
+        }
+        images.sum_weights.truncate(1);
+        images.published_sum_weights.truncate(1);
+    }
     // Taylor product publication reads a whole coefficient plane at once.
     // Initialization itself remains chunked to at most 1 << 16 samples.
     let model = if let Some(model) = model {
@@ -431,7 +447,10 @@ pub(crate) fn project_mvc_model(
         || taylor_model.shape() != taylor_problem.model_lifecycle().target()
         || taylor_problem.geometry().domains().len() != 1
         || taylor_problem.geometry().domains()[0].shape().pixels() != shape
-        || taylor_problem.reconstruction().basis() != (ReconstructionBasis::Taylor { terms: 2 })
+        || !matches!(
+            taylor_problem.reconstruction().basis(),
+            ReconstructionBasis::Taylor { terms: 1 | 2 }
+        )
         || taylor_model.shape().polarizations() != 1
         || mean_pb.len() != cells
     {
@@ -470,7 +489,13 @@ pub(crate) fn project_mvc_model(
         }
         Ok(values)
     };
-    let terms = [read_term(0)?, read_term(1)?];
+    let slope =
+        if taylor_problem.reconstruction().basis() == (ReconstructionBasis::Taylor { terms: 1 }) {
+            vec![0.0; cells]
+        } else {
+            read_term(1)?
+        };
+    let terms = [read_term(0)?, slope];
     let mut cube_inputs = ContinuumProductInputs::from_major_cycle(cube_problem, cube);
     if let Some(centres) = centres {
         cube_inputs = cube_inputs.with_primary_beam_centres(centres);

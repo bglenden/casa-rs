@@ -69,6 +69,8 @@ pub struct ImagingRequest {
     /// SDINT constructs Taylor normals on the requested spectral grid.
     #[serde(skip)]
     pub(crate) explicit_mvc_grid: bool,
+    #[serde(skip)]
+    pub(crate) single_dish: Option<crate::joint::Inputs>,
     /// One immutable snapshot from synthesisimager.setweightdensity.
     #[serde(skip)]
     pub(crate) saved_density: Option<std::sync::Arc<crate::synthesis_imager::SavedDensity>>,
@@ -654,6 +656,10 @@ impl ImagingRequest {
     /// Resolve paths inside a tclean outlier file against the task workspace.
     #[must_use]
     pub fn with_task_workspace(mut self, workspace: &std::path::Path) -> Self {
+        if let Some(sd) = &mut self.single_dish {
+            sd.image = workspace.join(&sd.image);
+            sd.psf = sd.psf.as_ref().map(|path| workspace.join(path));
+        }
         self.task_workspace = Some(workspace.to_owned());
         self
     }

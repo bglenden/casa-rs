@@ -19,7 +19,7 @@ impl ImagingRequest {
                 ));
             }
         }
-        if params["usedata"] != "int" {
+        if !matches!(params["usedata"].as_str(), Some("int" | "sd" | "sdint")) {
             return Err(TcleanRefusal::not_yet("usedata", &params["usedata"], 2750));
         }
         for key in ["usedata", "sdpsf", "sdimage", "sdgain", "dishdia"] {
@@ -53,6 +53,32 @@ impl ImagingRequest {
         }
         let mut request =
             Self::from_imager_values(&defaults::merge_tclean_defaults(&params), multiterm)?;
+        if values["usedata"] != "int" {
+            let path = |key: &str| {
+                values
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.is_empty())
+                    .map(std::path::PathBuf::from)
+            };
+            let number = |key: &str| {
+                values
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .filter(|n| *n > 0.0)
+                    .map(|n| n as f32)
+                    .ok_or_else(|| TcleanRefusal::new(key, format!("positive {key} required")))
+            };
+            request.single_dish = Some(crate::joint::Inputs {
+                image: path("sdimage").ok_or_else(|| {
+                    TcleanRefusal::new("sdimage", "missing single-dish image".to_string())
+                })?,
+                psf: path("sdpsf"),
+                joint: values["usedata"] == "sdint",
+                gain: number("sdgain")?,
+                diameter: number("dishdia")?,
+            });
+        }
         request.imagename.as_mut_os_string().push(if multiterm {
             ".joint.multiterm"
         } else {
@@ -85,15 +111,18 @@ mod tests {
     }
 
     #[test]
-    fn sdint_refuses_missing_inputs_and_unimplemented_combinations() {
+    fn sdint_requires_an_image_for_both_single_dish_modes() {
         assert!(ImagingRequest::from_sdintimaging(&Map::new()).is_err());
         for mode in ["sd", "sdint"] {
-            let params = resolved(json!({"usedata":mode})).unwrap();
+            let params = resolved(
+                json!({"usedata":mode,"specmode":"cube","nchan":3,"deconvolver":"multiscale"}),
+            )
+            .unwrap();
             assert_eq!(
                 ImagingRequest::from_sdintimaging(&params)
                     .unwrap_err()
                     .parameter,
-                "usedata"
+                "sdimage"
             );
         }
     }

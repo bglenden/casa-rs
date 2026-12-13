@@ -115,6 +115,51 @@ def test_int_cube(tmp_path, monkeypatch, gridder, nmajor):
     for key in ["iterdone", "nmajordone"]:
         assert results[0][key] == results[1][key] == results[2][key]
 
+    _compare_cubes(tools, ["native.joint.cube", "clean"])
+
+
+def test_joint_cube_response(tmp_path, monkeypatch):
+    """A feathered PSF must retain its measured peak in multiscale CLEAN."""
+    root = os.getenv("CASA_RS_TESTDATA_ROOT")
+    if not root:
+        pytest.skip("set CASA_RS_TESTDATA_ROOT for the SDINT fixtures")
+    casa = pytest.importorskip("casatasks")
+    tools = pytest.importorskip("casatools")
+    monkeypatch.chdir(tmp_path)
+    directory = Path(root) / "unittest/sdintimaging"
+    shutil.copytree(directory / "papersky_standard.ms", "input.ms")
+    results = [
+        api.sdintimaging(
+            usedata="sdint",
+            sdimage=str(directory / "papersky_standard.sdimage"),
+            sdpsf=str(directory / "papersky_standard.sdpsf"),
+            vis="input.ms",
+            imagename=name,
+            imsize=800,
+            cell="9.0arcsec",
+            phasecenter="J2000 19:59:28.500 +40.44.01.50",
+            specmode="cube",
+            gridder="standard",
+            nchan=3,
+            reffreq="1.5GHz",
+            pblimit=-0.1,
+            interpolation="nearest",
+            deconvolver="multiscale",
+            scales=[0, 12, 20, 40, 60, 80, 100],
+            niter=100,
+            cycleniter=50,
+            mask=str(directory / "papersky_standard.true.im.masklist"),
+            pbmask=0.0,
+            dishdia=100.0,
+        )
+        for api, name in [(casa, "oracle"), (tasks, "native")]
+    ]
+    for key in ("iterdone", "nmajordone", "stopcode"):
+        assert results[0][key] == results[1][key], key
+    _compare_cubes(tools, ["native.joint.cube"])
+
+
+def _compare_cubes(tools, prefixes):
     def read(name):
         image = tools.image()
         image.open(name)
@@ -135,7 +180,7 @@ def test_int_cube(tmp_path, monkeypatch, gridder, nmajor):
 
     for member in ("psf", "residual", "model", "image", "pb"):
         expected, mask, ref, step, beams = read("oracle.joint.cube." + member)
-        for prefix in ["native.joint.cube", "clean"]:
+        for prefix in prefixes:
             pixels, valid, value, increment, actual = read(prefix + "." + member)
             np.testing.assert_allclose(value, ref, rtol=1e-8)
             np.testing.assert_allclose(increment, step, rtol=1e-8)

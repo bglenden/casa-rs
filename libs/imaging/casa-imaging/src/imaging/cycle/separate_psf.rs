@@ -73,6 +73,7 @@ pub(crate) fn form(
     let teams = OnceCell::new();
     let mut run = Run::open(
         ImagingInputs {
+            single_dish: None,
             problem,
             mvc: None,
             psf_cutoff: casa_imaging_deconvolution::DEFAULT_PSF_FIT_CUTOFF,

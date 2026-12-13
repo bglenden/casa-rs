@@ -48,6 +48,7 @@ pub(crate) struct OpenedObservation {
 
 /// What the native run needs besides the compiled problem and its runtime.
 pub(crate) struct NativeInput {
+    pub(crate) single_dish: Option<crate::joint::Inputs>,
     /// Prepared MVC Taylor view for this cube run, when requested.
     pub(crate) mvc_taylor: Option<crate::compile::TaylorView>,
     pub(crate) psf_view: Option<CompiledProblem>,
@@ -144,6 +145,7 @@ impl From<std::io::Error> for NativeError {
 /// A native run ready to start: its admitted source and what its passes,
 /// cycles and products need. Its setup chooses and forms its worker teams.
 pub(crate) struct NativeRun {
+    single_dish: Option<Box<crate::joint::Cube>>,
     mvc_taylor: Option<crate::compile::CompiledTaylorView>,
     psf_view: Option<psf::PsfRoute>,
     runtime: ApplicationRuntime,
@@ -378,7 +380,23 @@ pub(crate) fn prepare(
         .zip(measures)
         .map(|(view, measures)| psf::PsfRoute::new(view, measures, (problem, &route), &runtime))
         .transpose()?;
+    let single_dish = input
+        .single_dish
+        .map(|input| {
+            crate::joint::Cube::prepare(
+                input,
+                problem,
+                publication.writer.main_coordinates(),
+                &runtime,
+            )
+        })
+        .transpose()
+        .map_err(NativeError::Other)?;
+    if single_dish.is_some() {
+        publication.controls = publication.controls.with_reused_single_psf();
+    }
     Ok(NativeRun {
+        single_dish,
         mvc_taylor,
         psf_view,
         runtime,
@@ -472,6 +490,7 @@ pub(crate) fn run(
     summary: &mut RunSummary,
 ) -> Result<impl FnOnce(RunSummary) -> ImagingOutcome + use<>, NativeError> {
     let NativeRun {
+        single_dish,
         mvc_taylor,
         psf_view,
         runtime,
@@ -533,6 +552,7 @@ pub(crate) fn run(
     let saved_fields = saved_field_mask_bytes(existing.as_ref(), &outlier_psfs);
     let outcome = imaging::run(
         imaging::ImagingInputs {
+            single_dish,
             problem,
             mvc: mvc_taylor.as_ref().and_then(|view| {
                 (view

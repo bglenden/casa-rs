@@ -465,6 +465,7 @@ pub fn run_minor_cycle(
     } = prepared;
     let normal = completion.normal_state();
     let inputs = Inputs {
+        image_psf: cache.reuses_single_psf,
         normal,
         base: completion.final_model(),
         masks: &masks,
@@ -803,6 +804,7 @@ fn read_psf(
 /// What every plane of one minor cycle is read from.
 #[derive(Clone, Copy)]
 struct Inputs<'a> {
+    image_psf: bool,
     normal: &'a FinalNormalState,
     base: &'a ModelGeneration,
     masks: &'a ImageDomainReconstructionMasks,
@@ -1248,7 +1250,7 @@ fn solve(
     (solver_cache, fft_threads): (&mut Option<CachedSolver>, usize),
 ) -> Result<Solved, MinorCycleRunError> {
     let setup = inputs.setup;
-    let plane = match retained {
+    let mut plane = match retained {
         Some(kept) if kept.key == key => PlaneData {
             shape: kept.support.shape(),
             residual: kept.residual,
@@ -1260,6 +1262,17 @@ fn solve(
         },
         _ => load(inputs, key)?.expect("prepared planes have valid data"),
     };
+    // MatrixCleaner divides by each scale's PSF response. A supplied
+    // image PSF (including a feathered PSF) need not peak at unity.
+    // Keep statistics and beam fits on the normalized view above.
+    if inputs.image_psf
+        && !inputs.taylor
+        && matches!(setup.algorithm, ReconstructionAlgorithm::Multiscale { .. })
+    {
+        for value in &mut plane.psf[0] {
+            *value *= plane.psf_peak;
+        }
+    }
     let view = MinorCycleView {
         shape: plane.shape,
         residual: &plane.residual,

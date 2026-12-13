@@ -60,6 +60,7 @@ pub(crate) use continuation::Forms;
 
 /// What one native imaging run needs besides the compiled problem.
 pub(crate) struct ImagingInputs<'a> {
+    pub(crate) single_dish: Option<Box<crate::joint::Cube>>,
     pub(crate) density: Option<&'a crate::synthesis_imager::SavedDensity>,
     pub(crate) problem: &'a CompiledProblem,
     pub(crate) mvc: Option<MvcCycleSpec<'a>>,
@@ -157,6 +158,7 @@ pub(crate) struct ImagingOutcome {
 
 /// Fixed parts of one run shared by every pass.
 struct Run<'a> {
+    single_dish: Option<Box<crate::joint::Cube>>,
     problem: &'a CompiledProblem,
     /// One operator per chart, the pass domains.
     domains: Vec<DomainOperator>,
@@ -711,6 +713,7 @@ impl<'a> Run<'a> {
             stitch,
             charts,
             source,
+            single_dish: inputs.single_dish,
             separate_psf: inputs.separate_psf,
             weighting,
             cube_weights,
@@ -1260,6 +1263,9 @@ impl<'a> Run<'a> {
                                 !self.outlier_products.is_empty(),
                             )
                             .map_err(|error| PassError::Images(Box::new(error)))?;
+                        }
+                        if let Some(sd) = &mut self.single_dish {
+                            sd.combine(&mut images, model).map_err(PassError::Images)?;
                         }
                         let appended = compute_team
                             .install(|| match gridded_sum {

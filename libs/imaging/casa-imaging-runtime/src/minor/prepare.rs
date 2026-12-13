@@ -83,6 +83,7 @@ pub fn prepare_minor_cycle_with_residual_masks(
     )?
     .into_parts();
     let inputs = Inputs {
+        image_psf: cache.reuses_single_psf,
         normal,
         base,
         masks: &masks,

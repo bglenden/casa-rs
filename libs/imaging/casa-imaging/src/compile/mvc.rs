@@ -184,7 +184,7 @@ pub(super) fn prepare_taylor(inputs: TaylorInputs<'_>) -> Result<TaylorView, sup
         has_primary_beam,
     } = inputs;
     // This initial MVC implementation owns exactly one fixed-centre image
-    // domain and one Stokes-I, two-term problem. In
+    // domain and one Stokes-I problem of at most two terms. In
     // particular, an outlier file or facets would make the small metadata
     // envelope below scale with data it does not yet account for.
     check_view_scope(parent, surveyed.stores.len(), centre.ephemeris.is_some())?;
@@ -278,7 +278,7 @@ pub(super) fn prepare_taylor(inputs: TaylorInputs<'_>) -> Result<TaylorView, sup
     })
 }
 
-/// MVC forms a fresh cube and its two-term Taylor products. Cleaning uses
+/// MVC forms a fresh cube and its two-term Taylor products. Ordinary MVC cleaning uses
 /// nsigma=0 and spatial-only user regions. A standard-gridder continuation
 /// reads both model families or projects explicit Taylor start models using
 /// the saved primary beams (#1069).
@@ -301,7 +301,7 @@ pub(super) fn check_execution_scope(
     if request.vis.len() != 1
         || !(1..=field_limit).contains(&selected_fields)
         || (request.niter != 0
-            && (request.nsigma != 0.0
+            && ((request.nsigma != 0.0 && !request.explicit_mvc_grid)
                 || request.mask_box.iter().any(|region| region.range.is_some())))
         || (!request.calcpsf && (!restarts_standard_clean(request) || request.has_start_model()))
         || (!request.calcres && request.calcpsf)
@@ -312,7 +312,7 @@ pub(super) fn check_execution_scope(
         || request.fitspw.is_some()
         || request.usemask != crate::UseMask::User
         || !request.mask_images.is_empty()
-        || (request.pbmask != 0.0 && request.mask_polygon.is_none())
+        || (request.pbmask != 0.0 && request.mask_polygon.is_none() && !request.explicit_mvc_grid)
         || request.outframe != FrequencyRef::LSRK
         || !matches!(
             request.restoringbeam,
@@ -534,8 +534,9 @@ fn check_view_scope(
             }) | crate::Gridder::Awp2 { .. }
         ))
         || parent.stokes != [casa_imaging_model::PolarizationCoordinate::StokesI]
-        || parent.nterms != 2
-        || (parent.weighting != crate::Weighting::Natural
+        || !(parent.nterms == 2 || (parent.explicit_mvc_grid && parent.nterms == 1))
+        || (!parent.explicit_mvc_grid
+            && parent.weighting != crate::Weighting::Natural
             && !matches!(parent.gridder, crate::Gridder::Awp2 { computepastep, .. }
                 if computepastep < 180.0 && parent.weighting == crate::Weighting::Uniform))
     {
