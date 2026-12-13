@@ -328,12 +328,14 @@ class UnimplementedInventoryTests(unittest.TestCase):
         )
         self.assertIn("## Unimplemented CASA tasks", report)
         self.assertIn("## Unimplemented CASA tools", report)
-        self.assertIn("https://github.com/bglenden/casa-rs/issues/2699", report)
+        self.assertIn("https://github.com/bglenden/casa-rs/issues/2759", report)
         tools_section = report.split("## Tools\n", 1)[1].split("## Unimplemented CASA tools\n", 1)[0]
         unimpl_tools_section = report.split("## Unimplemented CASA tools\n", 1)[1]
         self.assertIn("| tablerow | `casars.tools` | — | no |", tools_section)
-        self.assertNotIn("| synthesisimager |", tools_section)
-        self.assertIn("| `synthesisimager` | Planned for 1.1 |", unimpl_tools_section)
+        self.assertIn("| synthesisimager | `casars.tools` | 31 |", tools_section)
+        self.assertNotIn("| `synthesisimager` |", unimpl_tools_section)
+        self.assertNotIn("| atcafiller |", tools_section)
+        self.assertIn("| `atcafiller` | Niche, legacy, or internal plumbing |", unimpl_tools_section)
 
 
 if __name__ == "__main__":
