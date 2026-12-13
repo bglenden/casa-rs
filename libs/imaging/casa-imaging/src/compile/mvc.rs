@@ -279,7 +279,7 @@ pub(super) fn prepare_taylor(inputs: TaylorInputs<'_>) -> Result<TaylorView, sup
 }
 
 /// MVC forms a fresh cube and its two-term Taylor products. Cleaning uses
-/// nsigma=0 and spatial-only user boxes. A standard-gridder continuation
+/// nsigma=0 and spatial-only user regions. A standard-gridder continuation
 /// reads both model families or projects explicit Taylor start models using
 /// the saved primary beams (#1069).
 pub(super) fn check_execution_scope(
@@ -288,7 +288,9 @@ pub(super) fn check_execution_scope(
 ) -> Result<(), super::PrepareError> {
     use casa_core::measures::frequency::FrequencyRef;
     use casa_imaging_model::RestoringBeamPolicy;
-    let field_limit = if matches!(
+    let field_limit = if matches!(request.gridder, crate::Gridder::Mosaic { .. }) {
+        usize::MAX
+    } else if matches!(
         request.gridder,
         crate::Gridder::Awp2 { computepastep, .. } if computepastep < 180.0
     ) {
@@ -310,8 +312,7 @@ pub(super) fn check_execution_scope(
         || request.fitspw.is_some()
         || request.usemask != crate::UseMask::User
         || !request.mask_images.is_empty()
-        || request.mask_polygon.is_some()
-        || request.pbmask != 0.0
+        || (request.pbmask != 0.0 && request.mask_polygon.is_none())
         || request.outframe != FrequencyRef::LSRK
         || !matches!(
             request.restoringbeam,
@@ -656,6 +657,9 @@ mod tests {
         let mut other = parent.clone();
         other.pbmask = 0.1;
         assert!(check_execution_scope(&other, 1).is_err());
+        other.mask_polygon =
+            request(json!({"mask": "ellipse[[1rad,0rad],[2arcmin,1arcmin],0deg]"})).mask_polygon;
+        assert!(check_execution_scope(&other, 1).is_ok());
         let mut other = parent.clone();
         other.outframe = FrequencyRef::BARY;
         assert!(check_execution_scope(&other, 1).is_err());

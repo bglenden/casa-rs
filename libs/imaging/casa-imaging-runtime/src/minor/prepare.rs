@@ -16,12 +16,22 @@ pub fn prepare_minor_cycle(
     cache: &mut PsfCache,
     team: &WorkerTeam,
 ) -> Result<PreparedMinorCycle, MinorCycleRunError> {
-    prepare_minor_cycle_with_residual_masks(completion, mask_plans, setup, cache, team, Vec::new())
+    prepare_minor_cycle_with_residual_masks(
+        completion,
+        mask_plans,
+        setup,
+        cache,
+        team,
+        Vec::new(),
+        None,
+    )
 }
 
 /// Prepare a minor cycle with the existing residual masks in domain order.
 /// CASA uses it for the controller's peak, while the CLEAN mask continues
-/// to define the support of the component solver.
+/// to define the support of the component solver. A Taylor reduction can
+/// supply its already computed primary-domain mean beam in x-major order
+/// for the static mask cut. Its storage remains owned by the reduction.
 ///
 /// # Errors
 ///
@@ -38,6 +48,7 @@ pub fn prepare_minor_cycle_with_residual_masks(
     cache: &mut PsfCache,
     team: &WorkerTeam,
     residual_masks: Vec<Option<Support>>,
+    taylor_mask_beam: Option<&[f32]>,
 ) -> Result<PreparedMinorCycle, MinorCycleRunError> {
     let normal = completion.normal_state();
     check_residual_masks(normal, &residual_masks);
@@ -68,6 +79,7 @@ pub fn prepare_minor_cycle_with_residual_masks(
         team,
         &measurements,
         share_beam,
+        taylor_mask_beam,
     )?
     .into_parts();
     let inputs = Inputs {
@@ -253,10 +265,17 @@ fn materialize_masks(
     team: &WorkerTeam,
     measurements: &std::sync::Mutex<Vec<Option<Measured>>>,
     share_beam: bool,
+    taylor_mask_beam: Option<&[f32]>,
 ) -> Result<casa_imaging_deconvolution::ImageDomainMaskMaterialization, MinorCycleRunError> {
     // A mask cut to the primary beam reads each plane's `.pb`.
     let roles = base.shape().domain_roles();
     let beam = |key: MaskPlaneKey, level: f32| {
+        if taylor
+            && key.domain == 0
+            && let Some(pb) = taylor_mask_beam
+        {
+            return Ok(Some(pb.iter().map(|&value| value > level).collect()));
+        }
         pixels::plane_beam(
             normal,
             setup,

@@ -51,12 +51,20 @@ pub(crate) enum SavedPbcorMask {
     PrimaryBeam,
 }
 
+/// PB convention used between the cube and its Taylor representation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaylorReduction {
+    Mvc,
+    Direct,
+    CommonBeam,
+}
+
 /// Explicit continuum production controls.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContinuumProductControls {
     psf_cutoff: f32,
     raw_major: bool,
-    direct_taylor_sum: bool,
+    taylor_reduction: TaylorReduction,
     reuses_single_psf: bool,
     preserves_saved_psfs: bool,
     refits_saved_psf_beams: bool,
@@ -78,14 +86,22 @@ impl ContinuumProductControls {
     /// Sum the apparent channel skies directly, as in standard-grid SDINT.
     #[must_use]
     pub fn with_direct_taylor_sum(mut self) -> Self {
-        self.direct_taylor_sum = true;
+        self.taylor_reduction = TaylorReduction::Direct;
+        self
+    }
+
+    /// Sum PSFs and common-beam residuals with channel weights only.
+    /// The mosaic model still uses the frequency-dependent beam for prediction.
+    #[must_use]
+    pub fn with_common_beam_taylor_sum(mut self) -> Self {
+        self.taylor_reduction = TaylorReduction::CommonBeam;
         self
     }
 
     /// Whether the Taylor model and cube share the same apparent sky.
     #[must_use]
     pub fn direct_taylor_sum(&self) -> bool {
-        self.direct_taylor_sum
+        self.taylor_reduction == TaylorReduction::Direct
     }
 
     /// Emit the gridded single-term PSF and residual before SI normalization.
@@ -279,7 +295,7 @@ impl Default for ContinuumProductControls {
         Self {
             psf_cutoff: DEFAULT_PSF_CUTOFF,
             raw_major: false,
-            direct_taylor_sum: false,
+            taylor_reduction: TaylorReduction::Mvc,
             reuses_single_psf: false,
             preserves_saved_psfs: false,
             refits_saved_psf_beams: false,
@@ -325,7 +341,7 @@ fn ensure_producible(role: ProductRole) -> Result<(), ProductsError> {
 pub struct PlannedContinuumGeneration {
     pub(crate) psf_cutoff: f32,
     pub(crate) raw_major: bool,
-    pub(crate) direct_taylor_sum: bool,
+    pub(crate) taylor_reduction: TaylorReduction,
     pub(crate) reuses_single_psf: bool,
     pub(crate) primary_beam_model: Option<AnalyticPrimaryBeamModel>,
     pub(crate) uses_weight_image: bool,
@@ -456,7 +472,7 @@ impl PlannedContinuumGeneration {
         Ok(Self {
             psf_cutoff: controls.psf_cutoff(),
             raw_major: controls.raw_major,
-            direct_taylor_sum: controls.direct_taylor_sum,
+            taylor_reduction: controls.taylor_reduction,
             reuses_single_psf: controls.reuses_single_psf
                 && !matches!(
                     problem.reconstruction().basis(),

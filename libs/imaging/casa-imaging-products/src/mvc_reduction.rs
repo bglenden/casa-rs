@@ -2,6 +2,7 @@
 
 //! Stream a cube's published normals into CASA's two-term Taylor images.
 
+use crate::plan::TaylorReduction;
 use crate::{
     ContinuumProductInputs, PlannedContinuumGeneration, ProductsError, TaylorMomentAccumulator,
     TaylorPrimaryBeamAccumulator, mvc_cube::read_mvc_channel, read_mvc_cube_primary_beam,
@@ -44,7 +45,7 @@ pub fn reduce_mvc_cube(
     }
     // A direct sum has unit response at every pixel. No channel beam
     // needs to be read for this first pass.
-    let common = if planned.direct_taylor_sum {
+    let common = if planned.taylor_reduction == TaylorReduction::Direct {
         mean_pb.fill(1.0);
         &*mean_pb
     } else {
@@ -92,7 +93,7 @@ fn reduce_mvc_cube_moments(
     psf_and_sumwt: Option<(&mut [f32], &mut [f32; 3])>,
 ) -> Result<(), ProductsError> {
     let channels = inputs.normal_state().channel_count();
-    let corrected = if planned.direct_taylor_sum {
+    let corrected = if planned.taylor_reduction == TaylorReduction::Direct {
         inputs.clone()
     } else {
         inputs.clone().with_cube_taylor_primary_beam(mean_pb)?
@@ -111,7 +112,10 @@ fn reduce_mvc_cube_moments(
         reference_hz,
         cutoff,
     )?;
-    moments.direct_sum = planned.direct_taylor_sum;
+    // SDINT_helper.cube_to_taylor_sum uses only the channel sum weights.
+    // For a mosaic, read_mvc_channel has already transferred the residual
+    // to the common beam. Applying the MVC beam ratio again would undo it.
+    moments.reduction = planned.taylor_reduction;
     for channel in 0..channels {
         let plane = read_mvc_channel(planned, &corrected, channel, read_psf)?;
         moments.add(

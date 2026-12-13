@@ -97,6 +97,7 @@ pub(super) fn run(
                     &mut cache,
                     run.teams.compute(),
                     saved_masks,
+                    mvc.as_ref().map(MvcState::mask_beam),
                 )?;
                 let kept = preparing.split(prepared.retained_bytes());
                 Ok::<_, ImagingError>((prepared, kept, saved_mask_charge))

@@ -46,6 +46,10 @@ impl<'a> MvcState<'a> {
         ))
     }
 
+    pub(super) fn mask_beam(&self) -> &[f32] {
+        &self.mean_pb
+    }
+
     pub(super) fn saved_taylor(&self) -> Option<&ExistingProducts> {
         self.spec
             .start

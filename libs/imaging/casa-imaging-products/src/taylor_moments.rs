@@ -2,7 +2,7 @@
 
 //! Bounded CASA MVC cube-to-Taylor PSF and residual sums.
 
-use crate::ProductsError;
+use crate::{ProductsError, plan::TaylorReduction};
 
 /// Accumulate the two-term MVC Taylor PSF, residual and sum-weight moments.
 ///
@@ -22,7 +22,7 @@ pub struct TaylorMomentAccumulator<'a> {
     cutoff: f32,
     weight: f32,
     failed: bool,
-    pub(crate) direct_sum: bool,
+    pub(crate) reduction: TaylorReduction,
 }
 
 impl<'a> TaylorMomentAccumulator<'a> {
@@ -80,7 +80,7 @@ impl<'a> TaylorMomentAccumulator<'a> {
             cutoff,
             weight: 0.0,
             failed: false,
-            direct_sum: false,
+            reduction: TaylorReduction::Mvc,
         })
     }
 
@@ -119,16 +119,28 @@ impl<'a> TaylorMomentAccumulator<'a> {
             return Err(ProductsError::InvalidTaylorMomentReduction);
         }
         for pixel in 0..cells {
-            let channel_pb = if self.direct_sum { 1.0 } else { pb[pixel] };
+            let channel_pb = if self.reduction != TaylorReduction::Mvc {
+                1.0
+            } else {
+                pb[pixel]
+            };
             if !channel_pb.is_finite()
                 || channel_pb < 0.0
-                || (!self.direct_sum && channel_pb > 0.0 && channel_pb <= self.cutoff)
+                || (self.reduction == TaylorReduction::Mvc
+                    && channel_pb > 0.0
+                    && channel_pb <= self.cutoff)
                 || !residual[pixel].is_finite()
             {
                 self.failed = true;
                 return Err(ProductsError::InvalidTaylorMomentReduction);
             }
-            let residual_pb = channel_pb * residual[pixel];
+            let residual_pb = if self.reduction == TaylorReduction::CommonBeam
+                && self.mean_pb[pixel] < self.cutoff
+            {
+                0.0
+            } else {
+                channel_pb * residual[pixel]
+            };
             for (term, &factor) in factors[..2].iter().enumerate() {
                 let residual = &mut self.residual[term * cells + pixel];
                 *residual += factor * residual_pb;
@@ -146,7 +158,11 @@ impl<'a> TaylorMomentAccumulator<'a> {
                     return Err(ProductsError::InvalidTaylorMomentReduction);
                 }
                 for (pixel, (&channel_psf, &channel_pb)) in psf.iter().zip(pb).enumerate() {
-                    let channel_pb = if self.direct_sum { 1.0 } else { channel_pb };
+                    let channel_pb = if self.reduction != TaylorReduction::Mvc {
+                        1.0
+                    } else {
+                        channel_pb
+                    };
                     let psf = &mut psf_moments[term * cells + pixel];
                     *psf += factor * (channel_pb * channel_psf);
                     if !psf.is_finite() {
@@ -179,7 +195,7 @@ impl<'a> TaylorMomentAccumulator<'a> {
         });
         for (index, value) in psf.chain(self.residual.iter_mut()).enumerate() {
             let beam = self.mean_pb[index % cells];
-            *value = if self.direct_sum {
+            *value = if self.reduction != TaylorReduction::Mvc {
                 *value / self.weight
             } else {
                 normalize_moment(*value, self.weight, beam, self.cutoff)
@@ -199,5 +215,36 @@ pub fn normalize_moment(value: f32, weight: f32, beam: f32, cutoff: f32) -> f32 
         value / weight / beam
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn common_beam_residuals_are_weighted_once_and_psfs_are_not_cut() {
+        let mut psf = [0.0; 6];
+        let mut residual = [0.0; 4];
+        let mut weights = [0.0; 3];
+        let mut moments = TaylorMomentAccumulator::new(
+            &[0.625, 0.05],
+            &mut psf,
+            &mut residual,
+            &mut weights,
+            2.0,
+            0.1,
+        )
+        .unwrap();
+        moments.reduction = TaylorReduction::CommonBeam;
+        moments
+            .add(&[1.0, 0.5], &[4.0, 1.0], &[0.25, 0.0], 1.0, 1.0)
+            .unwrap();
+        moments
+            .add(&[1.0, 0.25], &[2.0, 1.0], &[0.75, 0.0], 3.0, 3.0)
+            .unwrap();
+        moments.finish().unwrap();
+        assert_eq!(psf, [1.0, 0.3125, 0.25, 0.03125, 0.25, 0.078125]);
+        assert_eq!(residual, [2.5, 0.0, 0.25, 0.0]);
     }
 }

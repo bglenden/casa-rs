@@ -1260,8 +1260,12 @@ fn deployment(
             psfcutoff: request.psfcutoff,
         }
     })?;
-    if request.explicit_mvc_grid && matches!(request.gridder, crate::Gridder::Standard { .. }) {
-        controls = controls.with_direct_taylor_sum();
+    if request.explicit_mvc_grid {
+        controls = match request.gridder {
+            crate::Gridder::Standard { .. } => controls.with_direct_taylor_sum(),
+            crate::Gridder::Mosaic { .. } => controls.with_common_beam_taylor_sum(),
+            _ => controls,
+        };
     }
     if let Some(model) = primary_beam {
         controls = controls.with_primary_beam_model(model);
