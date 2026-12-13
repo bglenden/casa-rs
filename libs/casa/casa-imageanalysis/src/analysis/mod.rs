@@ -29,7 +29,7 @@ mod expression_workspace;
 mod extrema;
 pub use expression_workspace::with_image_expression_workspace;
 mod feather;
-pub use feather::{feather, feather_with_cancellation};
+pub use feather::{FeatherOptions, feather, feather_plane, feather_with_cancellation};
 mod image_output;
 mod imhead_fits;
 mod imhead_masks;

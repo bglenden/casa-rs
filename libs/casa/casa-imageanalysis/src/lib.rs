@@ -29,18 +29,18 @@ pub mod spatial;
 pub mod spectral;
 pub mod tool;
 pub use analysis::{
-    ExportFitsRequest, FeatherRequest, FeatherSummary, FitsExportSummary, FitsImportSummary,
-    ImageHeaderSummary, ImageMathSummary, ImageRegridSummary, ImageStatisticsSummary,
-    ImageSubimageSummary, ImheadValue, ImmathRequest, ImmomentsRequest, ImpbcorRequest,
-    ImportFitsRequest, ImportFitsValue, ImpvRequest, ImregridRequest, ImstatOutcome,
-    ImstatPlanesSummary, ImstatRequest, ImsubimageRequest, MomentAxis, MomentImageSummary,
-    MomentMapSummary, PbcorBeam, PbcorRegion, PbcorSummary, PvAmount, PvImageSummary, PvPosition,
-    export_fits, exportfits, feather, feather_with_cancellation, imhead, imhead_add_delete,
-    imhead_extrema, imhead_put, immath, immath_with_cancellation, immoments,
-    immoments_with_cancellation, impbcor, impbcor_with_cancellation, import_fits, importfits, impv,
-    impv_with_cancellation, imregrid, imregrid_with_cancellation, imstat, imstat_with_cancellation,
-    imsubimage, imsubimage_with_cancellation, parse_image_channel_selection,
-    parse_imstat_algorithm,
+    ExportFitsRequest, FeatherOptions, FeatherRequest, FeatherSummary, FitsExportSummary,
+    FitsImportSummary, ImageHeaderSummary, ImageMathSummary, ImageRegridSummary,
+    ImageStatisticsSummary, ImageSubimageSummary, ImheadValue, ImmathRequest, ImmomentsRequest,
+    ImpbcorRequest, ImportFitsRequest, ImportFitsValue, ImpvRequest, ImregridRequest,
+    ImstatOutcome, ImstatPlanesSummary, ImstatRequest, ImsubimageRequest, MomentAxis,
+    MomentImageSummary, MomentMapSummary, PbcorBeam, PbcorRegion, PbcorSummary, PvAmount,
+    PvImageSummary, PvPosition, export_fits, exportfits, feather, feather_plane,
+    feather_with_cancellation, imhead, imhead_add_delete, imhead_extrema, imhead_put, immath,
+    immath_with_cancellation, immoments, immoments_with_cancellation, impbcor,
+    impbcor_with_cancellation, import_fits, importfits, impv, impv_with_cancellation, imregrid,
+    imregrid_with_cancellation, imstat, imstat_with_cancellation, imsubimage,
+    imsubimage_with_cancellation, parse_image_channel_selection, parse_imstat_algorithm,
 };
 pub use analysis::{ImregridOutcome, ImregridTemplate};
 pub use component_list_image::ComponentListImage;
