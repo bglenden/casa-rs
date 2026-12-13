@@ -39,6 +39,7 @@ pub mod losses;
 mod memory;
 mod msv2_append;
 mod msv2_ancillary;
+mod msv2_asdm;
 mod msv2_ephemeris;
 mod msv2_feed;
 mod msv2_identity;

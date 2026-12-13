@@ -13103,3 +13103,10 @@ For these tables the native comparison uses each original input as the
 reference, with antenna and spectral-window IDs translated to output rows.
 The output retains the original negative wildcard ID for weather records.
 An ID with no valid mapping must prevent publication.
+
+Raw ASDM tables require separate handling. Each W49A input contains
+16 ASDM_RECEIVER rows. CASA retains only B's 16. The MSv2 writer keeps
+all four tables intact because equal ASDM tags can identify different
+entities in separate observations. The [W49A replay](tutorial-parity/w49a.md#raw-asdm-tables)
+describes how to locate each copy. A unified tag and reference mapping
+is tracked in [#2765](https://github.com/bglenden/casa-rs/issues/2765).

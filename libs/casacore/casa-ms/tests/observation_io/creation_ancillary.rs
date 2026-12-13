@@ -107,3 +107,92 @@ fn rejects_unmapped_ids_and_conflicting_metadata_without_publication() {
         assert!(!root.path().join("out.ms").exists());
     }
 }
+
+fn raw_antenna(ms: &mut MeasurementSet, name: &str) {
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("antennaId", PrimitiveType::String),
+        ColumnSchema::scalar("name", PrimitiveType::String),
+    ])
+    .unwrap();
+    let mut table = Table::with_schema(schema);
+    table
+        .add_row(RecordValue::new(vec![
+            RecordField::new("antennaId", text("Antenna_0")),
+            RecordField::new("name", text(name)),
+        ]))
+        .unwrap();
+    table
+        .save(TableOptions::new(ms.path().unwrap().join("ASDM_ANTENNA")))
+        .unwrap();
+    ms.main_table_mut()
+        .keywords_mut()
+        .upsert("ASDM_ANTENNA", Value::table_ref("././ASDM_ANTENNA"));
+}
+
+fn record<'a>(parent: &'a RecordValue, name: &str) -> &'a RecordValue {
+    let Some(Value::Record(child)) = parent.get(name) else {
+        panic!("missing {name}")
+    };
+    child
+}
+
+#[test]
+fn raw_asdm_tags_are_local_and_provenance_survives_relocation() {
+    let root = tempfile::tempdir().unwrap();
+    let inputs = root.path().join("inputs");
+    let first = edited(&inputs, "one", 60..120, |ms| raw_antenna(ms, "DV01"));
+    let second = edited(&inputs, "two", 0..60, |ms| raw_antenna(ms, "DV07"));
+    let out = root.path().join("out.ms");
+    let plan = plan_of(&[&first, &second], Destination::New(out.clone())).unwrap();
+    assert!(!plan.losses().iter().any(|v| v.to_string().contains("ASDM")));
+    plan.write().unwrap();
+    std::fs::rename(inputs, root.path().join("hidden")).unwrap();
+    let moved = root.path().join("moved.ms");
+    std::fs::rename(out, &moved).unwrap();
+    let ms = MeasurementSet::open(&moved).unwrap();
+    let main = ms.main_table().keywords();
+    let provenance = record(main, "CASA_RS_ASDM_PROVENANCE");
+    for (key, output, name) in [
+        ("INPUT_1", "ASDM_ANTENNA", "DV01"),
+        ("INPUT_2", "CASA_RS_INPUT_2_ASDM_ANTENNA", "DV07"),
+    ] {
+        let entry = record(provenance, key);
+        assert_eq!(entry.get("MS"), Some(&text("ms_trial.ms")));
+        assert_eq!(
+            record(entry, "TABLES").get("ASDM_ANTENNA"),
+            Some(&text(output))
+        );
+        assert_eq!(
+            record(entry, "OBSERVATIONS").get("OBSERVATION_0"),
+            Some(&int(0))
+        );
+        let link = main.get(output).unwrap().as_table_ref().unwrap();
+        assert_eq!(link, format!("././{output}"));
+        let table =
+            Table::open(TableOptions::new(casa_tables::add_directory(link, &moved))).unwrap();
+        let row = table.row_accessor().row(0).unwrap();
+        assert_eq!(row.get("antennaId"), Some(&text("Antenna_0")));
+        assert_eq!(row.get("name"), Some(&text(name)));
+    }
+}
+
+#[test]
+fn raw_asdm_foreign_link_cannot_publish_a_partial_ms() {
+    let root = tempfile::tempdir().unwrap();
+    let first = edited(root.path(), "one", 60..120, |ms| raw_antenna(ms, "DV01"));
+    let second = edited(root.path(), "two", 0..60, |ms| {
+        ms.main_table_mut()
+            .keywords_mut()
+            .upsert("ASDM_ANTENNA", Value::table_ref("././FIELD"));
+    });
+    let out = root.path().join("out.ms");
+    let plan = plan_of(&[&first, &second], Destination::New(out.clone())).unwrap();
+    assert!(
+        plan.write()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("non-local ASDM")
+    );
+    assert!(!out.exists());
+}

@@ -67,6 +67,7 @@ pub(super) fn plan(
         bytes = bytes.saturating_add(BATCH * 8192);
     }
     ledger.admit("MSv2 ancillary subtable rows", bytes)?;
+    super::msv2_asdm::plan(inputs, losses)?;
     losses.retain(|loss| match loss {
         Loss::Table(name) => {
             !EXTRA.contains(&name.as_str()) && !STANDARD.iter().any(|id| id.name() == name)
@@ -121,6 +122,7 @@ pub(super) fn write(
     if !applicable(inputs) {
         return Ok(());
     }
+    super::msv2_asdm::write(ms, stage, inputs, combined)?;
     let mut seen = std::collections::BTreeSet::new();
     let mut mappings = Vec::new();
     for (input, map) in inputs.iter().zip(&combined.rows) {

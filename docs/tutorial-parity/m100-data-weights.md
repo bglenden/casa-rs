@@ -96,3 +96,16 @@ are 1,828 and 36. CASA keeps only the 12 m table. The writer retains
 1,864 rows and remaps the 7 m antenna and spectral-window IDs. The
 public task's metadata checks and the combined plots still need
 qualification under [#168](https://github.com/bglenden/casa-rs/issues/168).
+
+### Public Rust concat with ASDM preservation
+
+Both full-resolution controls above also passed through the public Rust
+concat entry point. The same 344 SIGMA differences remained on the scaled
+run. All compared MAIN columns matched exactly on the reweighted run.
+The task reported its existing HISTORY, OBSERVATION SCHEDULE and
+SCHEDULE_TYPE omissions.
+
+On the scaled output, CASA 6.7.6.14 reopened six 12 m and eight 7 m raw
+tables through the [ASDM provenance record](w49a.md#raw-asdm-tables).
+All files except table locks matched the input bytes. The 12 m observation
+0 maps to output 0. The 7 m observations 0 and 2 map to 3 and 5.
