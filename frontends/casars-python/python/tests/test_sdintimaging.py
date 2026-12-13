@@ -76,3 +76,80 @@ def test_standard_taylor_planes(tmp_path, monkeypatch):
         assert np.linalg.norm(pixels - expected) <= 0.001 * np.linalg.norm(expected), (
             product
         )
+
+
+@pytest.mark.parametrize("nmajor", [-1, 1])
+def test_standard_cube(tmp_path, monkeypatch, nmajor):
+    root = os.getenv("CASA_RS_TESTDATA_ROOT")
+    if not root:
+        pytest.skip("set CASA_RS_TESTDATA_ROOT for the refim_point fixture")
+    casa = pytest.importorskip("casatasks")
+    tools = pytest.importorskip("casatools")
+    monkeypatch.chdir(tmp_path)
+    shutil.copytree(Path(root) / "unittest/tclean/refim_point.ms", "input.ms")
+    options = {
+        "vis": "input.ms",
+        "imsize": 200,
+        "cell": "10arcsec",
+        "nchan": 3,
+        "spw": "0:0~2",
+        "pblimit": 0.1,
+        "interpolation": "nearest",
+        "specmode": "cube",
+        "niter": 15 if nmajor == -1 else 100,
+        "nmajor": nmajor,
+        "cycleniter": 5,
+        "gridder": "standard",
+        "mosweight": False,
+        "deconvolver": "multiscale",
+        "scales": [0],
+    }
+    results = [
+        api.sdintimaging(imagename=name, usedata="int", dishdia=100.0, **options)
+        for api, name in [(casa, "oracle"), (tasks, "native")]
+    ]
+    results.append(tasks.tclean(imagename="clean", **options))
+    for key in ["iterdone", "nmajordone"]:
+        assert results[0][key] == results[1][key] == results[2][key]
+
+    def read(name):
+        image = tools.image()
+        image.open(name)
+        try:
+            coords = image.coordsys()
+            try:
+                return (
+                    image.getchunk(),
+                    image.getchunk(getmask=True),
+                    coords.referencevalue()["numeric"],
+                    coords.increment()["numeric"],
+                    image.restoringbeam() if name.endswith(".image") else {},
+                )
+            finally:
+                coords.done()
+        finally:
+            image.done()
+
+    for member in ("psf", "residual", "model", "image", "pb"):
+        expected, mask, ref, step, beams = read("oracle.joint.cube." + member)
+        for prefix in ["native.joint.cube", "clean"]:
+            pixels, valid, value, increment, actual = read(prefix + "." + member)
+            np.testing.assert_allclose(value, ref, rtol=1e-8)
+            np.testing.assert_allclose(increment, step, rtol=1e-8)
+            np.testing.assert_array_equal(valid, mask, err_msg=member)
+            error = np.linalg.norm(pixels - expected)
+            assert error <= 0.001 * np.linalg.norm(expected), (
+                member,
+                prefix,
+                error,
+                np.linalg.norm(expected),
+            )
+            if beams:
+                for channel in range(3):
+                    for axis in ("major", "minor", "positionangle"):
+                        beam = beams["beams"][f"*{channel}"]["*0"][axis]
+                        target = actual["beams"][f"*{channel}"]["*0"][axis]
+                        assert beam["unit"] == target["unit"]
+                        assert target["value"] == pytest.approx(
+                            beam["value"], rel=0.001
+                        )
