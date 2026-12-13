@@ -32,7 +32,7 @@ pub fn resolve_wvr_selectors(
     request: &mut WvrRequest,
     selectors: &WvrSelectors,
 ) -> Result<(), WvrError> {
-    let ms = MeasurementSet::open(&request.measurement_set)?;
+    let ms = super::metadata(&request.measurement_set)?;
     let antenna_table = ms.antenna()?;
     let names = (0..antenna_table.row_count())
         .map(|index| antenna_table.name(index))
@@ -65,6 +65,11 @@ pub fn resolve_wvr_selectors(
         || !selectors.tied_sources.is_empty()
         || !selectors.statistic_sources.is_empty()
     {
+        if casa_ms::observation_io::is_msv4_store(&request.measurement_set) {
+            return Err(WvrError::Invalid(
+                "MSv4 WVR source selectors require a SOURCE table (#2599)".into(),
+            ));
+        }
         resolve_sources(&ms, request, selectors)?;
     }
     if selectors.statistic_sources.is_empty()

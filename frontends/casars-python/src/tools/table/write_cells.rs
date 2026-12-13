@@ -7,7 +7,7 @@
 //! A value is coerced to the column's declared type ([`super::cell_value`]),
 //! checked against the column's shape, set in memory, and the cells written
 //! in place in the column's storage manager with
-//! `TableWritePlan::save_selected_rows`; no other cell and no other storage
+//! `TablePatch::save_selected_rows`; no other cell and no other storage
 //! manager is touched. The lock handling is [`State::write_with`]'s.
 
 use casa_core::{Complex32, Complex64, PrimitiveType, Value};
@@ -363,7 +363,8 @@ impl State {
                 && selection.2 == 1
                 && shape[2] == selected.len()
                 && let (Some(first), Some(last)) = (selected.first(), selected.last())
-                && table.prepare_write().try_save_packed_complex_rows(
+                && let Ok(mut patch) = table.prepare_patch()
+                && patch.try_save_packed_complex_rows(
                     &column,
                     *first..*last + 1,
                     [shape[0], shape[1]],

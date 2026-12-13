@@ -178,9 +178,11 @@ fn smooth_packed(
         .map(|(name, values)| (*name, values))
         .chain([(inputs.flag, &flags), (weight, &weights)])
         .collect::<Vec<_>>();
-    Ok(table
-        .prepare_write()
-        .try_save_packed_array_rows_holding(first..last + 1, &columns, lock)?)
+    Ok(table.prepare_patch()?.try_save_packed_array_rows_holding(
+        first..last + 1,
+        &columns,
+        lock,
+    )?)
 }
 
 fn smooth_batch(

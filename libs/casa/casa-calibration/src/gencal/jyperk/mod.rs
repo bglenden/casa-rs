@@ -27,6 +27,11 @@ pub use service::{Endpoint, ServiceOptions};
 #[derive(Debug, Error)]
 /// Failure acquiring or writing amplitude factors for the Jy-per-kelvin calibration type.
 pub enum JyperkError {
+    /// The requested source depends on service metadata absent from MSv4.
+    #[error(
+        "MSv4 Jy/K calibration requires a local factor infile with no service lookups. Use MSv2 for the ALMA service (#2599)"
+    )]
+    UnsupportedService,
     #[error("There is no Jy/K db-derived factor file: {0}")]
     /// The requested local factor file does not exist.
     MissingFile(PathBuf),
@@ -130,7 +135,26 @@ pub fn calibrate(
     backup_hosts: Option<&[String]>,
     mode: CalibrationOutputMode,
 ) -> Result<GencalReport, JyperkError> {
-    let ms = open_measurement_set(&request.measurement_set)?;
+    let source = &request.measurement_set;
+    let ms = if casa_ms::observation_io::is_msv4_store(source) {
+        if path.is_none()
+            || backup_hosts.is_some_and(|hosts| {
+                !hosts.is_empty()
+                    || options
+                        .primary_url
+                        .as_ref()
+                        .is_some_and(|url| !url.trim().is_empty())
+            })
+        {
+            return Err(JyperkError::UnsupportedService);
+        }
+        super::calibration_subtables(source).map_err(|error| GencalError::Observation {
+            path: source.display().to_string(),
+            source: Box::new(error),
+        })?
+    } else {
+        open_measurement_set(source)?
+    };
     let file_factors = |path| {
         refuse_prior_input_overlap(request, path)?;
         let name = request.measurement_set.file_name().unwrap_or_default();

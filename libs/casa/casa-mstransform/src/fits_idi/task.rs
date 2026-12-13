@@ -223,7 +223,7 @@ fn collapse_observation_ids(ms_path: &Path) -> MsResult<()> {
                 }
                 writer.flush()?;
             }
-            main.prepare_write()
+            main.prepare_patch()?
                 .save_selected_columns(&["OBSERVATION_ID"])?;
         }
     }
@@ -274,7 +274,7 @@ fn reindex_scans(ms_path: &Path, gap_seconds: f64) -> MsResult<()> {
         }
         writer.flush()?;
     }
-    main.prepare_write()
+    main.prepare_patch()?
         .save_selected_columns(&["SCAN_NUMBER"])?;
     Ok(())
 }
@@ -295,7 +295,7 @@ fn set_spectral_frame(ms_path: &Path, meas_freq_ref: i32) -> MsResult<()> {
             }
             writer.flush()?;
         }
-        spw.prepare_write()
+        spw.prepare_patch()?
             .save_selected_columns(&["MEAS_FREQ_REF"])?;
     }
     Ok(())

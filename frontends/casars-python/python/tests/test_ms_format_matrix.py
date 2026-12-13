@@ -435,20 +435,25 @@ def test_ms_tool_msv4_selection_getdata_and_refusals(tmp_path):
         assert ms4.done()
 
 
+def _unsupported_imager_ft(store):
+    imager = tools.imager()
+    assert imager.open(str(store))
+    try:
+        imager.ft(model=["image.im"])
+    finally:
+        imager.close()
+
+
 def test_msv2_only_tasks_and_tools_refuse_msv4_cleanly(tmp_path):
     _, msv4 = _paired_paths(tmp_path)
     out = str(tmp_path / "out.tbl")
-    antab = tmp_path / "antab.txt"
-    antab.write_text("GAIN\n")
 
     task_calls = [
-        ("blcal", "vis", lambda: tasks.blcal(vis=str(msv4), caltable=out)),
+        ("blcal", "vis", lambda: tasks.blcal(vis=str(msv4), caltable=out, parang=True)),
         ("calibrate_export_corrected_data", "vis", lambda: tasks.calibrate(mode="export_corrected_data", vis=str(msv4), outputvis=out)),
         ("fringefit", "vis", lambda: tasks.fringefit(vis=str(msv4), caltable=out)),
         ("pccor", "vis", lambda: tasks.pccor(vis=str(msv4), pccor_caltable=out)),
-        ("appendantab", "vis", lambda: tasks.appendantab(vis=str(msv4), outvis=out, antab=str(antab))),
         ("getjyperkalma", "vis", lambda: tasks.getjyperkalma(vis=str(msv4), caltable=out)),
-        ("plotweather", "vis", lambda: tasks.plotweather(vis=str(msv4), plotName=str(tmp_path / "pw.png"))),
         ("wvrgcal", "vis", lambda: tasks.wvrgcal(vis=str(msv4), caltable=out)),
         ("polcal", "vis", lambda: tasks.polcal(vis=str(msv4), caltable=out)),
         ("sdcal", "infile", lambda: tasks.sdcal(infile=str(msv4), outfile=out)),
@@ -459,7 +464,7 @@ def test_msv2_only_tasks_and_tools_refuse_msv4_cleanly(tmp_path):
         ("sdatmcor", "infile", lambda: tasks.sdatmcor(infile=str(msv4), outfile=out)),
     ]
     for name, expected_param, call in task_calls:
-        if name in {"pccor", "appendantab", "sdfit"}:
+        if name in {"pccor", "sdfit"}:
             with pytest.raises(AssertionError) as failure:
                 call()
             assert f"parameter '{expected_param}'" in str(failure.value), name
@@ -474,7 +479,7 @@ def test_msv2_only_tasks_and_tools_refuse_msv4_cleanly(tmp_path):
     tool_calls = [
         ("agentflagger", lambda: tools.agentflagger().open(str(msv4))),
         ("calibrater", lambda: tools.calibrater().open(str(msv4))),
-        ("imager", lambda: tools.imager().open(str(msv4))),
+        ("imager", lambda: _unsupported_imager_ft(msv4)),
         ("singledishms", lambda: tools.singledishms().open(str(msv4))),
         ("wvr", lambda: tools.wvr().gcal(vis=str(msv4), output=out)),
     ]

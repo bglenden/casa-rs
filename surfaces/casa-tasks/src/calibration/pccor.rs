@@ -16,13 +16,13 @@ struct Summary {
 
 pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
     let vis = task.input_path("vis")?;
-    if casa_ms::observation_io::is_msv4_store(&vis) {
+    let fringe = task.required_text("ff_table")?;
+    if casa_ms::observation_io::is_msv4_store(&vis) && fringe == "none" {
         return Err(crate::calibration::cli::refuse_msv4(
             "vis",
-            "pccor requires an MSv2 MeasurementSet with a PHASE_CAL subtable (#1055)",
+            "MSv4 pccor requires phase_calibration_xds and an explicit ff_table. Use MSv2 for automatic fringe fitting (#2599)",
         ));
     }
-    let fringe = task.required_text("ff_table")?;
     let request = PccorRequest {
         vis,
         output: task.path("pccor_caltable")?,

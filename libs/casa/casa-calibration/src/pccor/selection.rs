@@ -27,6 +27,14 @@ pub(super) struct Scan {
 
 impl Selection {
     pub(super) fn read(ms: &MeasurementSet, request: &PccorRequest) -> Result<Self, PccorError> {
+        Self::from_scans(ms, request, read_scans(ms)?)
+    }
+
+    pub(super) fn from_scans(
+        ms: &MeasurementSet,
+        request: &PccorRequest,
+        (scans, final_time): (Vec<Scan>, f64),
+    ) -> Result<Self, PccorError> {
         let antenna = ms.antenna()?;
         let antenna_names = (0..antenna.row_count())
             .map(|row| antenna.name(row))
@@ -44,7 +52,6 @@ impl Selection {
             ));
         }
         let windows = select_windows(&request.spw, ms.spectral_window()?.row_count() as i32)?;
-        let (scans, final_time) = read_scans(ms)?;
         let interval = solution_interval(request, &scans, final_time)?;
         Ok(Self {
             antenna_names,

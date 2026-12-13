@@ -279,6 +279,14 @@ fn write_plan_validates_scope_and_can_retry_after_io_failure() {
 
     {
         let mut plan = table.prepare_write();
+        assert!(plan.save(TableOptions::new(blocker.join("table"))).is_err());
+        plan.save(TableOptions::new(&valid))
+            .expect("retry same plan");
+    }
+
+    let mut reopened = Table::open(TableOptions::new(&valid)).expect("open retried save");
+    {
+        let mut plan = reopened.prepare_patch().unwrap();
         assert!(matches!(
             plan.save_selected_rows(&["id", "id"], &[0]),
             Err(TableError::Storage(_))
@@ -287,12 +295,7 @@ fn write_plan_validates_scope_and_can_retry_after_io_failure() {
             plan.save_selected_rows(&["id"], &[1]),
             Err(TableError::RowOutOfBounds { .. })
         ));
-        assert!(plan.save(TableOptions::new(blocker.join("table"))).is_err());
-        plan.save(TableOptions::new(&valid))
-            .expect("retry same plan");
     }
-
-    let reopened = Table::open(TableOptions::new(&valid)).expect("open retried save");
     assert_eq!(
         table_scalar(&reopened, 0, "id").expect("saved id"),
         &ScalarValue::Int32(7)

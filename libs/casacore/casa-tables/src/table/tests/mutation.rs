@@ -713,7 +713,8 @@ fn add_variable_shape_tiled_column_in_place_persists_defined_rows_only() {
             .unwrap();
     }
     table
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .add_tiled_shape_column("vis", &[1, 2], Some(&[2, 2, 8]))
         .expect("save added tiled column");
     table.discard_persisted_cell_updates(&["vis"], &[1, 2]);
@@ -890,7 +891,8 @@ fn clone_tiled_array_column_in_place_preserves_source_values_and_allows_sparse_p
         )
         .expect("add corrected column");
     reopened
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .add_tiled_column_clone("DATA", "CORRECTED_DATA", "TiledCorrected")
         .expect("clone DATA to CORRECTED_DATA");
     let control_reads = crate::storage::table_control::CONTROL_FILE_READS.get();
@@ -1324,7 +1326,8 @@ fn save_selected_rows_preserves_record_columns() {
         .expect("set direction");
     lock.record_write();
     reopened
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .using_write_lock(Some(&lock))
         .save_selected_rows(&["DIRECTION"], &[0])
         .expect("partial save with record column");

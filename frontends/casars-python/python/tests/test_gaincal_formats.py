@@ -426,3 +426,36 @@ def test_gaincal_handles_flagged_spw_flagged_ddid_multi_ddid_and_disjoint_select
             refant="0", smodel=[1.0, 0.0, 0.0, 0.0],
         )
     assert not Path("flagged-spw.cal").exists()
+
+
+def test_calibrater_point_source_solves_paired_stores(tmp_path, monkeypatch):
+    results = []
+    for store in ("ms_trial.ms", "ms_trial.ps.zarr"):
+        prepare_store(tmp_path, monkeypatch, store)
+        cal = tools.calibrater()
+        output = store + ".cal"
+        assert cal.open(store, addcorr=False, addmodel=False)
+        try:
+            if store.endswith(".zarr"):
+                with pytest.raises(NotImplementedError, match="MSv4"):
+                    cal.setsolve(type="K", table=output)
+                assert not Path(output).exists()
+            assert cal.selectvis(field="0", spw="0", scan="1")
+            assert cal.setptmodel([1., 0., 0., 0.])
+            assert cal.setsolve(type="G", t="60s", table=output, refant="0",
+                                refantmode="strict", apmode="AP", minsnr=3.)
+            assert cal.solve()
+        finally:
+            cal.close()
+        table = tools.table()
+        assert table.open(output)
+        try:
+            assert table.nrows() == 10
+            results.append({name: table.getcol(name) for name in
+                            ("TIME", "ANTENNA1", "SPECTRAL_WINDOW_ID", "FLAG", "CPARAM")})
+        finally:
+            table.close()
+    assert not results[0]["FLAG"].any()
+    for name in ("TIME", "ANTENNA1", "SPECTRAL_WINDOW_ID", "FLAG"):
+        np.testing.assert_array_equal(results[0][name], results[1][name])
+    np.testing.assert_allclose(results[0]["CPARAM"], results[1]["CPARAM"], rtol=1e-4, atol=1e-6)

@@ -114,7 +114,8 @@ fn packed_row_edit_preserves_the_archive_and_refuses_mixed_manager_updates() {
         .set_cell(0, "PACKED", Value::Scalar(ScalarValue::Int32(6)))
         .unwrap();
     table
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["PACKED"], &[0])
         .unwrap();
     let saved = Table::open(TableOptions::new(path)).unwrap();
@@ -145,8 +146,8 @@ fn packed_row_edit_preserves_the_archive_and_refuses_mixed_manager_updates() {
         .unwrap();
     assert!(
         table
-            .prepare_write()
-            .save_selected_rows(&["PACKED", "LOOSE"], &[0])
+            .prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&["PACKED", "LOOSE"], &[0]))
             .is_err()
     );
     assert!(table.flush().is_err());
@@ -220,8 +221,8 @@ fn sparse_standard_save_refuses_multifile_container() {
         )
         .unwrap();
     let err = reopened
-        .prepare_write()
-        .save_selected_rows_without_standard_rewrite(&["SAMPLES"], &[0])
+        .prepare_patch()
+        .and_then(|mut patch| patch.save_selected_rows_without_standard_rewrite(&["SAMPLES"], &[0]))
         .unwrap_err();
     assert!(
         err.to_string().contains("MultiFile"),

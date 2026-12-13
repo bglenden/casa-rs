@@ -30,7 +30,7 @@ pub(crate) fn run(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure>
     if casa_ms::observation_io::is_msv4_store(input) {
         return Err(crate::calibration::cli::refuse_msv4(
             "infile",
-            "sdatmcor requires an MSv2 MeasurementSet (#1055)",
+            "sdatmcor requires MSv2 with ASDM_CALATMOSPHERE and ASDM_CALWVR telemetry unavailable in MSv4 (#2600)",
         ));
     }
     let atmosphere = task.integer("atmtype")?;

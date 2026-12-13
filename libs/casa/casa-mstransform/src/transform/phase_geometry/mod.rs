@@ -651,7 +651,8 @@ fn write_field_update(
             .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
     }
     field_table
-        .prepare_write()
+        .prepare_patch()
+        .map_err(|e| MsTransformError::Spectrum(e.to_string()))?
         .save_selected_columns(&["PHASE_DIR"])
         .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
 
@@ -675,7 +676,8 @@ fn write_field_update(
             .flush()
             .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
         field_table
-            .prepare_write()
+            .prepare_patch()
+            .map_err(|e| MsTransformError::Spectrum(e.to_string()))?
             .save_selected_columns(&["PhaseDir_Ref"])
             .map_err(|e| MsTransformError::Spectrum(e.to_string()))?;
     } else if let Some(new_ref) = plan.fixed_new_ref

@@ -176,7 +176,8 @@ fn a_partial_save_keeps_the_unwritten_managers_cached_tiles() {
         .set_cell(0, "MODEL_DATA", cell(4.0))
         .unwrap();
     table
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["MODEL_DATA"], &[0])
         .unwrap();
     #[cfg(unix)]
@@ -216,7 +217,8 @@ fn a_partial_save_keeps_the_unwritten_managers_cached_tiles() {
         .set_cell(0, "SCAN", Value::Scalar(ScalarValue::Int32(7)))
         .unwrap();
     table
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_columns(&["SCAN"])
         .unwrap();
     let cache = SHARED_TILE_CACHE.lock().unwrap();

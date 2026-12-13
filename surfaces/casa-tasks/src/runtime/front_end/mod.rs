@@ -34,8 +34,11 @@ mod help;
 mod inspect;
 mod options;
 mod outcome;
+mod report;
 mod required_paths;
 mod values;
+
+use report::{Report, task_reply};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -48,7 +51,7 @@ pub use native::{NativeTaskOptions, TaskCancellation, TaskLogLineSink, run_task_
 use casa_contracts::{
     CasaValue, EXIT_EXECUTION_FAILED, EXIT_SUCCEEDED, EXIT_VALIDATION_FAILED, ParameterValue,
     ProviderProtocolDescriptor, SurfaceContractBundle, TaskFailureKind, TaskFrontEndSchemas,
-    TaskProviderContract, TaskReply, TaskRunRequest,
+    TaskProviderContract, TaskReply, TaskReplyWith, TaskRunRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -76,7 +79,7 @@ pub type EnterWorkspace = fn(PathBuf) -> std::io::Result<()>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskSuccess {
     value: CasaValue,
-    result: Value,
+    result: Report,
     text: Option<String>,
     notes: Vec<String>,
     output_lines: Vec<String>,
@@ -86,6 +89,19 @@ impl TaskSuccess {
     /// A success returning CASA's `value` ([`CasaValue::None`] where CASA
     /// returns `None`) and the provider's full `result`.
     pub fn new(value: CasaValue, result: &impl Serialize) -> Result<Self, TaskFailure> {
+        Self::from_report(value, Report::Json(to_json(result)?))
+    }
+
+    /// Keep one Arc per cycle, even when several cycles share a mask.
+    #[cfg(feature = "imaging")]
+    pub(crate) fn imaging(
+        value: CasaValue,
+        result: crate::imaging::ImagerRunTaskResult,
+    ) -> Result<Self, TaskFailure> {
+        Self::from_report(value, Report::Imaging(Box::new(result)))
+    }
+
+    fn from_report(value: CasaValue, result: Report) -> Result<Self, TaskFailure> {
         if !value.is_consistent() {
             return Err(TaskFailure::execution(
                 "the task's return value holds an array whose data does not fill its shape",
@@ -93,7 +109,7 @@ impl TaskSuccess {
         }
         Ok(Self {
             value,
-            result: to_json(result)?,
+            result,
             text: None,
             notes: Vec::new(),
             output_lines: Vec::new(),
@@ -657,7 +673,10 @@ where
                 }
             },
             Action::ProtocolInfo => pretty(&self.protocol),
-            Action::JsonRun(source) => self.run_json(bundle, &source, default_stderr_logs),
+            Action::JsonRun(source) => {
+                let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                self.run_json(bundle, &source, default_stderr_logs, workspace)
+            }
             Action::Template => match render_documented_template(bundle) {
                 Ok(text) => FrontEndOutput::print(text),
                 Err(error) => FrontEndOutput::refused(format_profile_error(error)),
@@ -812,9 +831,10 @@ where
         default: &SurfaceContractBundle,
         source: &str,
         default_stderr_logs: bool,
+        workspace: PathBuf,
     ) -> FrontEndOutput {
         let mut lines = Vec::new();
-        let reply = self.json_reply(default, source, default_stderr_logs, &mut lines);
+        let reply = self.json_reply(default, source, default_stderr_logs, workspace, &mut lines);
         let mut output = reply_output(&reply);
         output.stderr.extend(lines);
         output
@@ -825,10 +845,11 @@ where
         default: &SurfaceContractBundle,
         source: &str,
         default_stderr_logs: bool,
+        workspace: PathBuf,
         output_lines: &mut Vec<String>,
-    ) -> TaskReply {
+    ) -> TaskReplyWith<Report> {
         let refuse =
-            |surface: &str, message: String, parameter: Option<String>| TaskReply::Failed {
+            |surface: &str, message: String, parameter: Option<String>| TaskReplyWith::Failed {
                 surface: surface.to_string(),
                 kind: TaskFailureKind::Validation,
                 message,
@@ -985,7 +1006,6 @@ where
             overrides.values.insert(name.clone(), value);
         }
         drop(text);
-        let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let session = match open_named_session(OpenSessionRequest {
             bundle: bundle.clone(),
             workspace: workspace.clone(),
@@ -1012,39 +1032,13 @@ where
             default_stderr_logs,
             native: None,
         };
-        let (reply, lines) = task_reply(&request.surface, self.execute(&invocation));
+        let (reply, lines) = task_reply(&request.surface, self.execute(&invocation), Ok);
         output_lines.extend(lines);
         reply
     }
 
     fn execute(&self, invocation: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         observe_task(invocation, &self.execute)
-    }
-}
-
-pub(crate) fn task_reply(
-    surface: &str,
-    outcome: Result<TaskSuccess, TaskFailure>,
-) -> (TaskReply, Vec<String>) {
-    let surface = surface.to_owned();
-    match outcome {
-        Ok(success) => (
-            TaskReply::Succeeded {
-                surface,
-                value: success.value,
-                result: success.result,
-            },
-            success.output_lines,
-        ),
-        Err(failure) => (
-            TaskReply::Failed {
-                surface,
-                kind: failure.kind,
-                message: failure.message,
-                parameter: failure.parameter,
-            },
-            Vec::new(),
-        ),
     }
 }
 
@@ -1448,7 +1442,7 @@ fn command_line_message(failure: &TaskFailure) -> String {
     }
 }
 
-fn reply_output(reply: &TaskReply) -> FrontEndOutput {
+fn reply_output(reply: &TaskReplyWith<impl Serialize>) -> FrontEndOutput {
     match serde_json::to_string(reply) {
         Ok(text) => FrontEndOutput {
             stdout: text + "\n",

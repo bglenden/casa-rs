@@ -44,6 +44,17 @@ pub(super) enum GainError {
 
 impl Metadata {
     pub(super) fn new(ms: &MeasurementSet) -> Result<Self, String> {
+        let final_row = ms
+            .main_table()
+            .row_count()
+            .checked_sub(1)
+            .ok_or("MeasurementSet contains no visibility rows")?;
+        let times = [0, final_row].map(|row| crate::solve::get_f64(ms.main_table(), row, "TIME"));
+        let [first, last] = times;
+        Self::with_times(ms, [first.map_err(message)?, last.map_err(message)?])
+    }
+
+    pub(super) fn with_times(ms: &MeasurementSet, times: [f64; 2]) -> Result<Self, String> {
         let ant = ms.antenna().map_err(message)?;
         let names = (0..ant.row_count())
             .map(|row| ant.station(row))
@@ -59,13 +70,6 @@ impl Metadata {
             .map(|row| dd.spectral_window_id(row))
             .collect::<Result<Vec<_>, _>>()
             .map_err(message)?;
-        let final_row = ms
-            .main_table()
-            .row_count()
-            .checked_sub(1)
-            .ok_or("MeasurementSet contains no visibility rows")?;
-        let times = [0, final_row].map(|row| crate::solve::get_f64(ms.main_table(), row, "TIME"));
-        let [first, last] = times;
         let observation = ms
             .subtable(SubtableId::Observation)
             .ok_or("missing OBSERVATION")?;
@@ -92,7 +96,7 @@ impl Metadata {
             names,
             spw_ids,
             frequencies,
-            times: [first.map_err(message)?, last.map_err(message)?],
+            times,
             gain_time,
             gain_interval,
         })

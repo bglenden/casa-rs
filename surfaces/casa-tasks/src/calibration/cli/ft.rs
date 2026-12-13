@@ -13,7 +13,7 @@ use casa_ms::{
 };
 
 use casa_calibration::ft::image::{ImageModel, TaylorTerm, prepare_image, reference_frequency};
-use casa_calibration::ft::observation::write_model_scratch_msv4;
+use casa_calibration::ft::observation::write_component_scratch_msv4;
 use casa_calibration::ft::virtual_publication::VirtualFtPublication;
 use casa_calibration::ft::{model_entry, write_model_scratch};
 
@@ -355,38 +355,10 @@ fn run_msv4(
     if !request.images_are_tables(task) {
         return Ok(());
     }
-    write_model_scratch_msv4(
-        path,
-        selection,
-        "MSv4 ft only supports field, scan, and whole-window spw selection",
-        request.incremental,
-        true,
-        |subtables, selected| {
-            if request.component.is_empty() || request.incremental {
-                return Ok(Vec::new());
-            }
-            let list = ComponentList::read_table(task.workspace().join(&request.component))
-                .map_err(|error| casa_observation::ObservationError::InvalidRequest {
-                    reason: error.to_string(),
-                })?;
-            let container = list.to_record().map_err(|error| {
-                casa_observation::ObservationError::InvalidRequest {
-                    reason: error.to_string(),
-                }
-            })?;
-            let entry = model_entry(
-                subtables,
-                selected,
-                VirtualModelKind::ComponentList,
-                container,
-            )
-            .map_err(|error| casa_observation::ObservationError::InvalidRequest {
-                reason: error.to_string(),
-            })?;
-            Ok(vec![entry])
-        },
-    )
-    .map_err(|error| super::observation_task_failure(&error, Some(path), "vis"))
+    let component =
+        (!request.component.is_empty()).then(|| task.workspace().join(&request.component));
+    write_component_scratch_msv4(path, selection, component.as_deref(), request.incremental)
+        .map_err(|error| super::observation_task_failure(&error, Some(path), "vis"))
 }
 
 fn selection(task: &TaskInvocation<'_>) -> Result<MsSelection, TaskFailure> {

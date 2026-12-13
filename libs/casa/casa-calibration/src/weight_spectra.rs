@@ -147,7 +147,7 @@ impl NewSpectra {
                 None,
             )?;
             lock.record_write();
-            main.prepare_write()
+            main.prepare_patch()?
                 .using_write_lock(Some(lock))
                 .add_streamed_tiled_shape_column(name, spectrum)?;
         }

@@ -168,7 +168,8 @@ fn a_casacore_tiled_data_table_reads_and_patches_rows_in_place() {
         row.flush().expect("flush rows");
         drop(row);
         table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["data"], &PATCHED_ROWS)
             .expect("patch TiledDataStMan rows in place");
         drop(table);
@@ -287,7 +288,8 @@ fn patching_one_data_column_leaves_the_others_untouched() {
         row.flush().expect("flush rows");
         drop(row);
         table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["a"], &PATCHED_ROWS)
             .expect("patch a in place");
         drop(table);

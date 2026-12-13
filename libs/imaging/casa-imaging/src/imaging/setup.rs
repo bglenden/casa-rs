@@ -165,6 +165,8 @@ pub(super) struct SetupDemand<'r> {
     /// weights and seeds a refresh of its residual (`cycle::seeding`): the
     /// initial pass then has no model, and the refresh pass seeds.
     pub(super) reseeds: bool,
+    /// Reseeding and MVC projection can allocate another cube model.
+    pub(super) replaces_cube_model: bool,
     /// The modes and model of the pass that writes visibilities, and what
     /// the write holds; it holds every plane.
     pub(super) write: Option<(ModeSet, bool, u64)>,
@@ -366,7 +368,7 @@ impl SetupDemand<'_> {
             cube_cache_bytes(
                 self.problem,
                 self.spill_directory,
-                (cores.workers, self.weight_image),
+                (cores.workers, self.weight_image, self.replaces_cube_model),
                 self.free.saturating_sub(kernels + weights),
             )? as u64
         } else {
@@ -788,7 +790,7 @@ fn bandwidth_taper(problem: &CompiledProblem) -> Result<BandwidthTaper, ImagingE
 fn cube_cache_bytes(
     problem: &CompiledProblem,
     directory: &Path,
-    (workers, weight_image): (usize, bool),
+    (workers, weight_image, replaces_model): (usize, bool, bool),
     free: u64,
 ) -> Result<usize, ImagingError> {
     let target = problem.model_lifecycle().target();
@@ -798,8 +800,14 @@ fn cube_cache_bytes(
         .map(|domain| domain.pixels())
         .collect::<Vec<_>>();
     let planes = target.coefficients() * target.polarizations();
-    let (minimum, full) =
-        CubeState::cache_limits(directory, &domains, planes, weight_image, workers)?;
+    let (minimum, full) = CubeState::cache_limits(
+        directory,
+        &domains,
+        planes,
+        weight_image,
+        workers,
+        replaces_model,
+    )?;
     let quarter = usize::try_from(free / 4).unwrap_or(usize::MAX);
     Ok(full.min(minimum.max(quarter)))
 }
@@ -813,7 +821,7 @@ fn cube_cache_bytes(
 pub(super) fn cube_state(
     problem: &CompiledProblem,
     directory: &Path,
-    (workers, weight_image): (usize, bool),
+    (workers, weight_image, replaces_model): (usize, bool, bool),
     raised: u64,
     host: &HostResources,
     policy: &ResourcePolicy,
@@ -821,7 +829,7 @@ pub(super) fn cube_state(
     let cache = cube_cache_bytes(
         problem,
         directory,
-        (workers, weight_image),
+        (workers, weight_image, replaces_model),
         free_memory(host, policy).saturating_add(raised),
     )?;
     let reservation = casa_imaging_runtime::OwnerBytes {

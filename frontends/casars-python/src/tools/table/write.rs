@@ -312,8 +312,8 @@ pub(super) fn write_root(
                 let col_refs: Vec<&str> = columns.iter().map(String::as_str).collect();
                 let partial = root
                     .table
-                    .prepare_write()
-                    .save_selected_rows(&col_refs, &rows);
+                    .prepare_patch()
+                    .and_then(|mut patch| patch.save_selected_rows(&col_refs, &rows));
                 match partial {
                     // StManAipsIO keeps its table in one file and writes it
                     // in full, as casacore does. A table that is one such

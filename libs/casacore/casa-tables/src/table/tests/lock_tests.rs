@@ -129,14 +129,15 @@ fn write_plan_partial_save_obeys_user_locking() {
     let mut table = Table::open_with_lock(opts, lock_opts).unwrap();
 
     let error = table
-        .prepare_write()
-        .save_selected_rows(&["id"], &[0])
+        .prepare_patch()
+        .and_then(|mut patch| patch.save_selected_rows(&["id"], &[0]))
         .unwrap_err();
     assert!(matches!(error, TableError::LockFailed { .. }));
 
     assert!(table.lock(LockType::Write, 1).unwrap());
     table
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["id"], &[0])
         .unwrap();
     table.unlock().unwrap();
@@ -338,7 +339,8 @@ fn published_writes_describe_the_persisted_layout() {
         .unwrap();
     lock.record_write();
     plain
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .add_tiled_shape_column("extra", &[], None)
         .unwrap();
     lock.release().unwrap();
@@ -453,7 +455,8 @@ fn a_persisted_write_is_published_once_even_after_a_resync() {
         &|table| {
             set_id(table, 4);
             table
-                .prepare_write()
+                .prepare_patch()
+                .expect("row-stable patch")
                 .save_selected_rows(&["id"], &[0])
                 .unwrap();
             table.resync().unwrap();
@@ -772,14 +775,17 @@ fn a_guarded_metadata_save_updates_its_writer_and_leaves_peers_stale() {
 
     set_id(&mut stale, 2);
     assert!(matches!(
-        stale.prepare_write().save_selected_rows(&["id"], &[0]),
+        stale
+            .prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&["id"], &[0])),
         Err(TableError::LockFailed { .. })
     ));
     assert!(stale.has_lock(LockType::Read));
 
     set_id(&mut writer, 3);
     writer
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["id"], &[0])
         .unwrap();
     let disk = Table::open(opts).unwrap();
@@ -804,7 +810,8 @@ fn a_default_scoped_save_refuses_to_use_a_replaced_lock_file() {
     set_id(&mut old, 7);
 
     assert!(matches!(
-        old.prepare_write().save_selected_rows(&["id"], &[0]),
+        old.prepare_patch()
+            .and_then(|mut patch| patch.save_selected_rows(&["id"], &[0])),
         Err(TableError::LockFailed { .. })
     ));
     let disk = guard.open_table(opts).unwrap();
@@ -865,7 +872,8 @@ fn a_partial_manager_rewrite_publishes_only_selected_cells() {
         .unwrap();
     set_id(&mut writer, 5);
     writer
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["name"], &[0])
         .unwrap();
 

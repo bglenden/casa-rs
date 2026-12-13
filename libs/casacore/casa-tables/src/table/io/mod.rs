@@ -5,6 +5,7 @@ use crate::storage::table_control::StagedTableDat;
 use casa_core::{ArrayValue, ScalarValue};
 
 mod full_save;
+mod group_write;
 mod persist_rows;
 mod tiled_clone;
 
@@ -12,7 +13,7 @@ type SparseArrayColumns<'a> = Vec<Option<Vec<(usize, Option<&'a ArrayValue>)>>>;
 type SparseScalarRowValues = Vec<(usize, Option<ScalarValue>)>;
 type SparseScalarColumns = Vec<Option<SparseScalarRowValues>>;
 
-impl TableWritePlan<'_> {
+impl TablePatch<'_> {
     /// Persist the data-manager groups containing `columns`.
     pub fn save_selected_columns(&mut self, columns: &[&str]) -> Result<(), TableError> {
         self.validate_selection(columns, &[])?;
@@ -1301,14 +1302,16 @@ type SparseCurrentColumnValues<'a> =
 fn collect_sparse_column_values_from_current_cells<'a>(
     table: &Table,
     row_indices: &[usize],
-    col_descs: &[crate::storage::table_control::ColumnDescContents],
-    changed_columns: &[&'a str],
+    col_descs: &'a [crate::storage::table_control::ColumnDescContents],
+    changed_columns: &std::collections::HashSet<&str>,
 ) -> Result<SparseCurrentColumnValues<'a>, TableError> {
-    let mut patches = std::collections::HashMap::with_capacity(changed_columns.len());
-    for &column in changed_columns {
-        let Some(col_desc) = col_descs.iter().find(|desc| desc.col_name == column) else {
+    let mut patches =
+        std::collections::HashMap::with_capacity(changed_columns.len().min(col_descs.len()));
+    for col_desc in col_descs {
+        let column = col_desc.col_name.as_str();
+        if !changed_columns.contains(column) {
             continue;
-        };
+        }
         let mut values = Vec::with_capacity(row_indices.len());
         for &row_index in row_indices {
             values.push((

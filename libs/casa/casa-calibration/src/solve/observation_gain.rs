@@ -582,6 +582,7 @@ impl<Error: From<GainSolveError>, Finish: FnMut(SolveAccumulator) -> Result<(), 
         let control = self.control;
         let require_finite_weights = self.require_finite_weights;
         let autocorrelations_only = self.autocorrelations_only;
+        let all_baselines = self.options.input_rows == super::grouping::SolveInputRows::Baselines;
         for start in fragment.samples.clone().step_by(per_time.max(1)) {
             let mut usable = batch
                 .baselines
@@ -595,7 +596,7 @@ impl<Error: From<GainSolveError>, Finish: FnMut(SolveAccumulator) -> Result<(), 
                     {
                         return Some(Err(error));
                     }
-                    if autocorrelations_only != baseline.is_auto() {
+                    if !all_baselines && autocorrelations_only != baseline.is_auto() {
                         return None;
                     }
                     let weights = weights.slice_move(s![sample, .., ..]).reversed_axes();

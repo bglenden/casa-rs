@@ -36,6 +36,7 @@ pub(super) fn write_partition(
     keep_flags: bool,
     hanning: bool,
     collapse_scalar_weights: bool,
+    smoothing: &mut Option<super::super::convolution::SpectrumOperator<'_>>,
     creator: &str,
     creation_date: &str,
     (batch_bytes, memory_bytes): (usize, usize),
@@ -146,6 +147,7 @@ pub(super) fn write_partition(
             RowFlags::new(keep_flags, frame_change),
             hanning,
             collapse_scalar_weights,
+            smoothing,
             kept_times,
             read_batch_bytes,
             chunk_times,
@@ -188,6 +190,7 @@ fn stream_direct_batches(
     row_flags: RowFlags,
     hanning: bool,
     collapse_scalar_weights: bool,
+    smoothing: &mut Option<super::super::convolution::SpectrumOperator<'_>>,
     kept_times: &[bool],
     batch_bytes: usize,
     chunk_times: usize,
@@ -295,6 +298,39 @@ fn stream_direct_batches(
                             regridding: plan.regrid.is_some(),
                         };
                         let (vals_row, flags_row, wts_row) = process_sample_spectrum(&ctx);
+                        let (vals_row, flags_row, wts_row) = if let Some(kernel) =
+                            smoothing.as_mut()
+                        {
+                            super::super::convolution::process_single_dish(
+                                kernel,
+                                || {
+                                    let catalogue = obs.catalogue();
+                                    let part = catalogue.partition(plan.input_pid);
+                                    let scan =
+                                        catalogue.scans[in_scans[it].0 as usize].number.ok_or(
+                                            "MSv4 spectral fits require numeric scans (#2600)",
+                                        )?;
+                                    // Use the same feed convention as the MSv2 row writer.
+                                    let feed = part.feeds.unwrap_or([0, 0])[0];
+                                    Ok(super::super::SpectrumRow {
+                                        row: (in_time_cursor - b0.times()) * in_b + is,
+                                        selection_row: written_samples + os,
+                                        window: plan.spw_id,
+                                        parallel_hands: None,
+                                        scan,
+                                        antenna: part.baselines[ib].antenna1.0 as i32,
+                                        feed: feed as i32,
+                                        time: b0.time.seconds_since(it, MjdHighPrec::new(0.0, 0.0)),
+                                        interval: interval_s[os],
+                                    })
+                                },
+                                vals_row,
+                                flags_row,
+                                wts_row,
+                            )?
+                        } else {
+                            (vals_row, flags_row, wts_row)
+                        };
                         let (vals_row, flags_row, wts_row) =
                             match &projection {
                                 Some(grid) => grid.spectrum(vals_row, flags_row, wts_row).map_err(

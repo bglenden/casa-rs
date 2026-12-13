@@ -20,6 +20,8 @@ pub(super) mod flag_versions;
 mod held;
 mod metadata;
 mod opening;
+mod phase_calibration;
+pub use phase_calibration::PhaseCalibration;
 mod pointing;
 mod read;
 mod read_store;
@@ -36,6 +38,8 @@ pub use cursor::Msv4Cursor;
 pub(crate) use pointing::POINTING_FRAMES;
 pub use read::Msv4Observation;
 pub(super) use read::antenna_catalogue;
+#[cfg(unix)]
+pub use write::{AntennaGainCurve, SystemTemperatures};
 pub use write::{check_fields, kept_samples, unix_times};
 
 // A parsed group document and a serialized copy can be live together.

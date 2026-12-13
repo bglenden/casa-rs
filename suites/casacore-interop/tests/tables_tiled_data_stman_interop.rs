@@ -120,7 +120,8 @@ fn patch_and_verify(path: &Path) {
     row.flush().expect("flush patched rows");
     drop(row);
     table
-        .prepare_write()
+        .prepare_patch()
+        .expect("row-stable patch")
         .save_selected_rows(&["data"], &PATCHED_ROWS)
         .expect("casa-rs patches the TiledDataStMan rows in place");
     drop(table);
@@ -231,7 +232,8 @@ fn rc_casacore_reads_one_data_column_casa_rs_patched_and_the_others_unchanged() 
         row.flush().expect("flush rows");
         drop(row);
         table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["a"], &PATCHED_ROWS)
             .expect("casa-rs patches a in place");
         drop(table);

@@ -4,6 +4,10 @@
 mod correlations;
 mod fit;
 mod multiband;
+#[cfg(unix)]
+mod observation;
+#[cfg(unix)]
+pub(crate) use observation::solve_msv4;
 mod reference;
 mod search;
 
@@ -79,6 +83,34 @@ struct GroupFit<'a> {
     control: SolveControl<'a>,
 }
 
+fn group_options(
+    request: &GainSolveRequest,
+    tool: Option<&ToolOptions<'_>>,
+    preapplied: bool,
+) -> SolveGroupOptions {
+    SolveGroupOptions {
+        input_rows: tool.map_or(SolveInputRows::Fringe, |tool| SolveInputRows::FringeTool {
+            legacy: tool.legacy_iterator,
+        }),
+        gain_type: GainType::K,
+        model_source: request.model_source,
+        point_stokes: if request.model_source == GainSolveModelSource::PointSource {
+            request.smodel
+        } else {
+            [1., 0., 0., 0.]
+        },
+        rotate_model: request.parang,
+        solve_interval: request.solve_interval,
+        combine: request.combine,
+        preaverage_max_span: Some(0.),
+        correlation_dependent_flags: request.correlation_dependent_flags || preapplied,
+        robust_seed: false,
+        legacy_g_receptors: false,
+        channelized: true,
+        polynomial_bandpass: false,
+    }
+}
+
 pub(crate) fn solve(
     ms: &MeasurementSet,
     request: &GainSolveRequest,
@@ -109,30 +141,7 @@ pub(crate) fn solve(
         &context.rows,
         context.preapplied_rows.as_ref(),
         &BTreeMap::new(),
-        SolveGroupOptions {
-            input_rows: tool.as_ref().map_or(SolveInputRows::Fringe, |tool| {
-                SolveInputRows::FringeTool {
-                    legacy: tool.legacy_iterator,
-                }
-            }),
-            gain_type: GainType::K,
-            model_source: request.model_source,
-            point_stokes: if request.model_source == GainSolveModelSource::PointSource {
-                request.smodel
-            } else {
-                [1., 0., 0., 0.]
-            },
-            rotate_model: request.parang,
-            solve_interval: request.solve_interval,
-            combine: request.combine,
-            preaverage_max_span: Some(0.),
-            correlation_dependent_flags: request.correlation_dependent_flags
-                || context.preapplied_rows.is_some(),
-            robust_seed: false,
-            legacy_g_receptors: false,
-            channelized: true,
-            polynomial_bandpass: false,
-        },
+        group_options(request, tool.as_ref(), context.preapplied_rows.is_some()),
         control,
     )?;
     let windows = windows(ms, &context.rows, control)?;
@@ -281,29 +290,43 @@ fn windows(
             .chan_freq(row.data_spw_id as usize)
             .map_err(error)?;
         let channels = selected_channels(row.channel_selection.as_ref(), hz.len())?;
-        let selected_hz = channels
-            .iter()
-            .map(|&channel| hz[channel])
-            .collect::<Vec<_>>();
-        let edges = frequency_edges(&selected_hz);
-        let last = selected_hz
-            .len()
-            .checked_sub(1)
-            .ok_or_else(|| error("empty spectral window"))?;
-        let spacing = if last > 0 {
-            (selected_hz[last] - selected_hz[0]) / last as f64
-        } else {
-            0.
-        };
-        entry.insert(Window {
-            spw: row.data_spw_id,
-            selected_hz,
-            spacing_hz: spacing,
-            edges_hz: edges.map(|hz| hz as f32),
-            single_hand: correlation_types_for_ddid(ms, row.data_desc_id)?.len() == 1,
-        });
+        entry.insert(window(
+            row.data_spw_id,
+            &hz,
+            &channels,
+            correlation_types_for_ddid(ms, row.data_desc_id)?.len() == 1,
+        )?);
     }
     Ok(windows)
+}
+
+fn window(
+    spw: i32,
+    hz: &[f64],
+    channels: &[usize],
+    single_hand: bool,
+) -> Result<Window, GainSolveError> {
+    let selected_hz = channels
+        .iter()
+        .map(|&channel| hz[channel])
+        .collect::<Vec<_>>();
+    let edges = frequency_edges(&selected_hz);
+    let last = selected_hz
+        .len()
+        .checked_sub(1)
+        .ok_or_else(|| error("empty spectral window"))?;
+    let spacing = if last > 0 {
+        (selected_hz[last] - selected_hz[0]) / last as f64
+    } else {
+        0.
+    };
+    Ok(Window {
+        spw,
+        selected_hz,
+        spacing_hz: spacing,
+        edges_hz: edges.map(|hz| hz as f32),
+        single_hand,
+    })
 }
 
 fn frequency_edges(hz: &[f64]) -> [f64; 2] {

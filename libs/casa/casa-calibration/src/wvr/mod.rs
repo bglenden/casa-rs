@@ -4,6 +4,8 @@
 mod data;
 mod dispersion;
 mod model;
+#[cfg(unix)]
+mod observation;
 mod paths;
 mod retrieval;
 mod selectors;
@@ -197,7 +199,7 @@ fn execute(
             request.output_table.display()
         )));
     }
-    let ms = MeasurementSet::open(&request.measurement_set)?;
+    let ms = metadata(&request.measurement_set)?;
     let offsets = request
         .temperature_offsets
         .as_ref()
@@ -210,7 +212,13 @@ fn execute(
         .transpose()?;
     let products = std::iter::once(request.output_table.as_path()).chain(logfile);
     for product in products {
-        protect_inputs(&ms, product, offsets.as_ref(), dispersion_path.as_deref())?;
+        protect_inputs(
+            &ms,
+            &request.measurement_set,
+            product,
+            offsets.as_ref(),
+            dispersion_path.as_deref(),
+        )?;
     }
     let windows = phase_windows(&ms, request, dispersion_path.as_deref())?;
     let fitted = match fit_observations(&ms, request, offsets.as_ref(), None) {
@@ -326,15 +334,23 @@ pub fn execute_wvr_with_log(request: &WvrRequest, logfile: &Path) -> Result<WvrR
     outcome
 }
 
+fn metadata(path: &Path) -> Result<MeasurementSet, WvrError> {
+    #[cfg(unix)]
+    if casa_ms::observation_io::is_msv4_store(path) {
+        return casa_ms::observation_io::calibration_subtables(path)
+            .map_err(|error| WvrError::Invalid(error.to_string()));
+    }
+    Ok(MeasurementSet::open(path)?)
+}
+
 fn protect_inputs(
     ms: &MeasurementSet,
+    input: &Path,
     product: &Path,
     offsets: Option<&Table>,
     dispersion: Option<&Path>,
 ) -> Result<(), WvrError> {
-    let mut inputs = ms
-        .path()
-        .into_iter()
+    let mut inputs = std::iter::once(input)
         .chain(dispersion)
         .map(Path::to_path_buf)
         .collect::<Vec<_>>();
@@ -363,6 +379,13 @@ fn protect_inputs(
     Ok(())
 }
 
+fn sky_mode(mode: &str) -> bool {
+    !mode.contains("CALIBRATE_ATMOSPHERE")
+        && ["ON_SOURCE", "REFERENCE", "SIGNAL"]
+            .iter()
+            .any(|intent| mode.contains(intent))
+}
+
 fn sky_states(ms: &MeasurementSet) -> Result<Vec<i32>, WvrError> {
     let states = ms
         .subtable(SubtableId::State)
@@ -376,11 +399,7 @@ fn sky_states(ms: &MeasurementSet) -> Result<Vec<i32>, WvrError> {
         let ScalarValue::String(mode) = cell else {
             continue;
         };
-        if !mode.contains("CALIBRATE_ATMOSPHERE")
-            && ["ON_SOURCE", "REFERENCE", "SIGNAL"]
-                .iter()
-                .any(|intent| mode.contains(intent))
-        {
+        if sky_mode(mode) {
             ids.push(row as i32);
         }
     }
@@ -517,11 +536,26 @@ fn fit_observations(
     offsets: Option<&Table>,
     failed_reference: Option<usize>,
 ) -> Result<FittedObservations, WvrError> {
-    let mut data = RadiometerSeries::read(ms, &request.radiometer_windows, offsets)?;
+    #[cfg(unix)]
+    let msv4 = casa_ms::observation_io::is_msv4_store(&request.measurement_set);
+    #[cfg(not(unix))]
+    let msv4 = false;
+    let mut data = if msv4 {
+        #[cfg(unix)]
+        {
+            observation::read(request)?
+        }
+        #[cfg(not(unix))]
+        unreachable!()
+    } else {
+        RadiometerSeries::read(ms, &request.radiometer_windows, offsets)?
+    };
     series::smooth(&mut data.integrations, request.smoothing_samples);
-    let sky = sky_states(ms)?;
-    data.integrations
-        .retain(|point| sky.contains(&point.state_id));
+    if !msv4 {
+        let sky = sky_states(ms)?;
+        data.integrations
+            .retain(|point| sky.contains(&point.state_id));
+    }
     if data.integrations.len() < 2 {
         return Err(WvrError::NoSolution(
             "Fewer than two radiometer integrations point at the sky".into(),

@@ -37,7 +37,7 @@ pub struct SingleDishAtmosphere<'a> {
 impl SingleDishSession {
     /// Correct the selected calibrated spectra and publish a MeasurementSet.
     pub fn atmcor(&self, request: SingleDishAtmosphere<'_>) -> Result<MsTransformReport, String> {
-        let path = self.name()?;
+        let path = self.msv2_input()?;
         let ms = MeasurementSet::open(path).map_err(error_text)?;
         let rows = MainRows::read(&ms)?;
         self.atmcor_prepared(&ms, rows, request)
@@ -59,7 +59,7 @@ impl SingleDishSession {
         rows: MainRows,
         request: SingleDishAtmosphere<'_>,
     ) -> Result<MsTransformReport, String> {
-        let path = self.name()?;
+        let path = self.msv2_input()?;
         let column = data_column(request.datacolumn)?;
         let scratch = request
             .outfile

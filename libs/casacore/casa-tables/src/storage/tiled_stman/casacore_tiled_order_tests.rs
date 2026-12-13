@@ -208,7 +208,8 @@ fn patching_mixed_size_columns_leaves_the_others_untouched() {
         row.flush().expect("flush rows");
         drop(row);
         table
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["data", "flag"], &PATCHED_ROWS)
             .expect("patch rows in place");
         drop(table);

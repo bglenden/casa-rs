@@ -94,9 +94,17 @@ pub(super) fn install_seeded_tiled_model(
     };
 
     table
-        .prepare_write()
-        .using_write_lock(Some(lock))
-        .add_tiled_column_clone_complex32_filled("DATA", "MODEL_DATA", "TiledMODEL_DATA", fill)
+        .prepare_patch()
+        .and_then(|patch| {
+            patch
+                .using_write_lock(Some(lock))
+                .add_tiled_column_clone_complex32_filled(
+                    "DATA",
+                    "MODEL_DATA",
+                    "TiledMODEL_DATA",
+                    fill,
+                )
+        })
         .map_err(storage)?;
     lock.record_write();
     Ok(rows)
@@ -126,9 +134,12 @@ pub(super) fn try_patch_tiled_visibilities(
         written: *written,
     };
     let applied = table
-        .prepare_write()
-        .using_write_lock(Some(lock))
-        .patch_tiled_complex32_window(column, &patch)
+        .prepare_patch()
+        .and_then(|handle| {
+            handle
+                .using_write_lock(Some(lock))
+                .patch_tiled_complex32_window(column, &patch)
+        })
         .map_err(storage)?;
     if applied {
         lock.record_write();

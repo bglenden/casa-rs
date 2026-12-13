@@ -312,10 +312,46 @@ pub(crate) fn solve_calibration_with_activity(
                 )
                 .into());
             }
+            #[cfg(unix)]
+            if let CalibrationSolveRequest::Baseline {
+                gain,
+                frequency_dependent,
+                frequency_interval: None,
+            } = &request
+                && activity.is_none()
+                && !options.legacy_iterator
+                && !options.invalid_mode
+                && casa_ms::observation_io::is_msv4_store(&path)
+            {
+                return Ok(CalibrationSolveResult::Gain(
+                    crate::solve::baseline::solve_msv4(
+                        &path,
+                        gain,
+                        *frequency_dependent,
+                        mode,
+                        options.control,
+                    )?,
+                ));
+            }
+            #[cfg(unix)]
+            if let CalibrationSolveRequest::Fringe { gain, controls } = &request
+                && activity.is_none()
+                && !options.legacy_iterator
+                && !options.invalid_mode
+                && casa_ms::observation_io::is_msv4_store(&path)
+            {
+                return Ok(CalibrationSolveResult::Gain(fringe::solve_msv4(
+                    &path,
+                    gain,
+                    *controls,
+                    mode,
+                    options.control,
+                )?));
+            }
             if casa_ms::observation_io::is_msv4_store(&path) {
                 return Err(GainSolveError::from(
                     casa_observation::ObservationError::Unsupported {
-                        what: "blcal and fringefit calibration require an MSv2 MeasurementSet (#1055)",
+                        what: "frequency-binned blcal and legacy fringefit require an MSv2 MeasurementSet (#2599)",
                     },
                 )
                 .into());

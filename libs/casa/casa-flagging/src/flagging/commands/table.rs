@@ -199,7 +199,7 @@ pub fn update_flag_cmd_applied(
         }
         lock.record_write();
         table
-            .prepare_write()
+            .prepare_patch()?
             .using_write_lock(Some(&lock))
             .save_selected_rows(&["APPLIED"], &changed_rows)?;
         Ok(())

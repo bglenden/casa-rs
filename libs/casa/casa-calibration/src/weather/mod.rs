@@ -61,21 +61,28 @@ pub fn estimate_weather(
     seasonal_weight: f64,
     do_plot: bool,
 ) -> Result<WeatherEstimate, String> {
-    // CASA reads these literal table directories. An unreadable optional
-    // WEATHER table is a seasonal fallback, even if it cannot be opened as
-    // part of a complete native MeasurementSet.
-    let rows = weather_rows(path)?;
-    let windows = Table::open(TableOptions::new(path.join("SPECTRAL_WINDOW"))).map_err(display)?;
-    let windows_ghz = numbers(&windows, "REF_FREQUENCY")?
-        .into_iter()
-        .map(|hz| hz * 1e-9)
-        .collect::<Vec<_>>();
-    let first_time = match &rows {
-        Some(rows) => rows.seconds[0],
-        None => {
-            let main = Table::open(TableOptions::new(path)).map_err(display)?;
-            first_visibility_time(&main)?
-        }
+    let (rows, windows_ghz, first_time) = if casa_ms::observation_io::is_msv4_store(path) {
+        let (windows, earliest) = seasonal_inputs(path)?;
+        (None, windows, earliest)
+    } else {
+        // CASA reads these literal table directories. An unreadable optional
+        // WEATHER table is a seasonal fallback, even if it cannot be opened as
+        // part of a complete native MeasurementSet.
+        let rows = weather_rows(path)?;
+        let windows =
+            Table::open(TableOptions::new(path.join("SPECTRAL_WINDOW"))).map_err(display)?;
+        let windows_ghz = numbers(&windows, "REF_FREQUENCY")?
+            .into_iter()
+            .map(|hz| hz * 1e-9)
+            .collect::<Vec<_>>();
+        let first_time = match &rows {
+            Some(rows) => rows.seconds[0],
+            None => {
+                let main = Table::open(TableOptions::new(path)).map_err(display)?;
+                first_visibility_time(&main)?
+            }
+        };
+        (rows, windows_ghz, first_time)
     };
     let seasonal = seasonal_water(first_time)?;
     let (station, weighted) = match &rows {
@@ -120,6 +127,34 @@ pub fn estimate_weather(
         windows_ghz,
         plot_data,
     })
+}
+
+// CASA turns off plotting and uses the earliest visibility time if
+// there is no WEATHER table. Do not replace station data with this model.
+fn seasonal_inputs(path: &Path) -> Result<(Vec<f64>, f64), String> {
+    use casa_ms::observation_io::{Msv4Observation, OpenOptions};
+    let input = Msv4Observation::open_with(path, &OpenOptions::default()).map_err(display)?;
+    let catalogue = input.catalogue();
+    let datasets = catalogue.partition_ids();
+    for root in std::iter::once(path.to_owned())
+        .chain(datasets.iter().map(|&id| path.join(input.dataset_name(id))))
+    {
+        for name in ["weather_xds", "WEATHER"] {
+            if root.join(name).try_exists().map_err(display)? {
+                return Err(
+                    "MSv4 plotweather with station weather data requires MSv2 (#2599)".into(),
+                );
+            }
+        }
+    }
+    let first = input
+        .earliest_time_mjd_s()
+        .ok_or("MSv4 store has no visibility times")?;
+    let windows = catalogue.windows.iter().enumerate().map(|(index, window)| {
+        window.reference_frequency.as_ref().map(|frequency| frequency.hz() * 1e-9)
+            .ok_or_else(|| format!("MSv4 spectral window {index} has no reference frequency for plotweather (#2599)"))
+    }).collect::<Result<Vec<_>, _>>()?;
+    Ok((windows, first))
 }
 
 fn weather_rows(path: &Path) -> Result<Option<WeatherRows>, String> {

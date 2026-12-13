@@ -70,7 +70,7 @@ impl ParallacticAngleState {
             .map(|(mount, receptor)| mount + receptor)
     }
 
-    fn feed_angle_components(
+    pub(crate) fn feed_angle_components(
         &self,
         time_seconds: f64,
         field_id: i32,

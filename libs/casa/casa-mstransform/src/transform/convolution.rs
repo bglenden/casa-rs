@@ -87,7 +87,6 @@ pub(super) fn statistics(
     let mut sigma_spectrum = Array2::zeros((correlations, channels));
     let mut weight = Array1::zeros(correlations);
     let mut sigma = Array1::zeros(correlations);
-    let half = kernel.len() / 2;
     for (correlation, mask) in flags.axis_iter(Axis(0)).enumerate() {
         let incoming = input.index_axis(Axis(0), correlation);
         let values = incoming
@@ -103,32 +102,8 @@ pub(super) fn statistics(
         let mut valid = 0;
         let mut weight_sum = 0.;
         let mut sigma_sum = 0.;
-        for (channel, &original) in values.iter().enumerate() {
-            let interior = half <= channel && channel < channels.saturating_sub(half);
-            let (weighted, flag) = if interior {
-                let from = channel - half;
-                let mut inverse = 0.;
-                let mut flagged = false;
-                for (offset, &coefficient) in kernel.iter().enumerate() {
-                    let value = values[from + offset];
-                    if value > f32::MIN_POSITIVE {
-                        inverse += coefficient * coefficient / value;
-                        flagged |= mask[from + offset];
-                    } else {
-                        flagged = true;
-                    }
-                }
-                (
-                    if inverse > f32::MIN_POSITIVE {
-                        inverse.recip()
-                    } else {
-                        inverse
-                    },
-                    flagged,
-                )
-            } else {
-                (original, true)
-            };
+        for channel in 0..values.len() {
+            let (weighted, flag) = channel_weight(channel, &values, &mask, kernel);
             let deviation = sigma_from_weight(weighted);
             weight_spectrum[[correlation, channel]] = weighted;
             sigma_spectrum[[correlation, channel]] = deviation;
@@ -186,15 +161,36 @@ pub fn transform_baseline_spectra(
     reindex: bool,
     baseline: &mut dyn SpectrumBaseline,
 ) -> Result<MsTransformReport, MsTransformError> {
+    spectral_product(
+        request,
+        options,
+        SpectralOperation {
+            kernel: SpectrumOperator::Baseline(baseline),
+            reindex,
+        },
+    )
+}
+
+fn spectral_product(
+    request: &MsTransformRequest,
+    options: &MsTransformTaskOptions,
+    operation: SpectralOperation<'_>,
+) -> Result<MsTransformReport, MsTransformError> {
+    #[cfg(all(unix, feature = "msv4"))]
+    if casa_ms::observation_io::is_msv4_store(&request.input_ms) {
+        return super::observation::single_dish(
+            request,
+            options,
+            operation.reindex,
+            operation.kernel,
+        );
+    }
     super::transform_product(
         request,
         RowGrammar::Transform,
         options,
         None,
-        Some(SpectralOperation {
-            kernel: SpectrumOperator::Baseline(baseline),
-            reindex,
-        }),
+        Some(operation),
     )
 }
 
@@ -240,13 +236,7 @@ fn stage_spectra(
         .map_err(|error| path_error(error.to_string()))?;
     let mut physical = request.clone();
     physical.output_ms = stage.path().to_path_buf();
-    let product = super::transform_product(
-        &physical,
-        RowGrammar::Transform,
-        options,
-        None,
-        Some(operation),
-    );
+    let product = spectral_product(&physical, options, operation);
     let commit = product.and_then(|mut report| {
         if let Some(replacement) = replacement {
             replacement
@@ -266,4 +256,95 @@ fn stage_spectra(
         stage.remove();
     }
     commit
+}
+
+fn channel_weight(
+    channel: usize,
+    values: &[f32],
+    mask: &ndarray::ArrayViewD<'_, bool>,
+    kernel: &[f32],
+) -> (f32, bool) {
+    let channels = values.len();
+    let original = values[channel];
+    let half = kernel.len() / 2;
+    let interior = half <= channel && channel < channels.saturating_sub(half);
+    if interior {
+        let from = channel - half;
+        let mut inverse = 0.;
+        let mut flagged = false;
+        for (offset, &coefficient) in kernel.iter().enumerate() {
+            let value = values[from + offset];
+            if value > f32::MIN_POSITIVE {
+                inverse += coefficient * coefficient / value;
+                flagged |= mask[from + offset];
+            } else {
+                flagged = true;
+            }
+        }
+        (
+            if inverse > f32::MIN_POSITIVE {
+                inverse.recip()
+            } else {
+                inverse
+            },
+            flagged,
+        )
+    } else {
+        (original, true)
+    }
+}
+
+#[cfg(all(unix, feature = "msv4"))]
+type SingleDishSpectrumArrays = (Array2<casa_core::Complex32>, Array2<bool>, Array2<f32>);
+
+#[cfg(all(unix, feature = "msv4"))]
+pub(super) fn process_single_dish(
+    operation: &mut SpectrumOperator<'_>,
+    row: impl FnOnce() -> Result<super::SpectrumRow, String>,
+    values: Array2<casa_core::Complex32>,
+    flags: Array2<bool>,
+    mut weights: Array2<f32>,
+) -> Result<SingleDishSpectrumArrays, casa_observation::ObservationError> {
+    let mut data = ArrayValue::Complex32(values.into_dyn());
+    let mut flags = flags.into_dyn();
+    let invalid = |reason| casa_observation::ObservationError::InvalidRequest { reason };
+    match operation {
+        SpectrumOperator::Convolution(kernel) => {
+            kernel.apply(&mut data, &flags).map_err(invalid)?;
+            for (mut row, mask) in weights.rows_mut().into_iter().zip(flags.axis_iter(Axis(0))) {
+                let original = row.to_vec();
+                for (index, value) in row.iter_mut().enumerate() {
+                    *value = channel_weight(index, &original, &mask, kernel.weight_kernel()).0;
+                }
+            }
+        }
+        SpectrumOperator::Baseline(worker) => {
+            worker
+                .process(
+                    &row().map_err(invalid)?,
+                    &mut data,
+                    &mut flags,
+                    super::SpectrumWeights {
+                        scalar: None,
+                        spectrum: None,
+                    },
+                )
+                .map_err(invalid)?;
+        }
+    }
+    let ArrayValue::Complex32(data) = data else {
+        return Err(invalid(
+            "single-dish processing changed the visibility type".into(),
+        ));
+    };
+    let data = data
+        .into_dimensionality::<ndarray::Ix2>()
+        .map_err(|error| casa_observation::ObservationError::InvalidRequest {
+            reason: error.to_string(),
+        })?;
+    Ok((
+        data,
+        flags.into_dimensionality().expect("rank-two input"),
+        weights,
+    ))
 }

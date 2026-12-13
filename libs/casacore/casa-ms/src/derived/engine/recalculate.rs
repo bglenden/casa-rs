@@ -395,7 +395,7 @@ fn update_field_direction_frame(
         }
         lock.record_write();
         field_table
-            .prepare_write()
+            .prepare_patch()?
             .using_write_lock(Some(&lock))
             .save_selected_rows(&cols, &modified_rows)?;
     }

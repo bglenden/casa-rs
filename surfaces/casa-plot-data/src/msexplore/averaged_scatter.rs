@@ -202,6 +202,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
     let spectral_window = ms.spectral_window().map_err(|error| error.to_string())?;
     let polarization = ms.polarization().map_err(|error| error.to_string())?;
     let data_description = ms.data_description().map_err(|error| error.to_string())?;
+    let mut descriptions = scatter_metadata::Descriptions::default();
     let spans_scan_or_field = spec.averaging.avgscan || spec.averaging.avgfield;
     let averaged_antenna_color = plotms_averaged_colors::axis(spec).filter(|_| time_antenna);
     let input_color = if averaged_antenna_color.is_some() {
@@ -302,62 +303,23 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
         && spec.averaging.avgtime.is_some()
         && (spec.averaging.avgfield || spec.averaging.avgscan || spec.averaging.avgspw);
 
-    let mut time_scope_origins = std::collections::BTreeMap::<TimeAverageScopeKey, f64>::new();
-    let mut shared_time_scope_bounds =
-        std::collections::BTreeMap::<SharedTimeAverageScopeKey, (f64, f64)>::new();
-    if spec.averaging.avgtime.is_some() && time_bins.is_none() && !scalar_intervals {
-        for (row_slot, _row) in row_numbers.iter().copied().enumerate() {
-            let flag_row_value = selected_flag_rows[row_slot];
-            if flag_row_value && !include_row_flagged_points {
-                continue;
-            }
-            let ddid = selected_data_desc_ids[row_slot];
-            if ddid < 0 || (ddid as usize) >= data_description.row_count() {
-                continue;
-            }
-            let ddid = ddid as usize;
-            let spw_id = data_description
-                .spectral_window_id(ddid)
-                .map_err(|error| error.to_string())?;
-            let field_id_value = selected_field_ids[row_slot];
-            let scan_number_value = selected_scan_numbers[row_slot];
-            let antenna1_value = selected_antenna1[row_slot];
-            let antenna2_value = selected_antenna2[row_slot];
-            let row_time_value = selected_times[row_slot];
-            if use_shared_time_scope_midpoint {
-                let shared_scope = build_shared_time_average_scope_key(
-                    field_id_value,
-                    scan_number_value,
-                    spw_id,
-                    spec,
-                );
-                shared_time_scope_bounds
-                    .entry(shared_scope)
-                    .and_modify(|(min_time, max_time)| {
-                        *min_time = min_time.min(row_time_value);
-                        *max_time = max_time.max(row_time_value);
-                    })
-                    .or_insert((row_time_value, row_time_value));
-            }
-            for baseline_token in averaging_baseline_tokens(antenna1_value, antenna2_value, spec) {
-                let scope = build_time_average_scope_key(
-                    field_id_value,
-                    scan_number_value,
-                    spw_id,
-                    baseline_token,
-                    spec,
-                );
-                time_scope_origins
-                    .entry(scope)
-                    .and_modify(|origin| {
-                        if row_time_value < *origin {
-                            *origin = row_time_value;
-                        }
-                    })
-                    .or_insert(row_time_value);
-            }
-        }
+    let scopes = scatter_metadata::TimeRows {
+        flag_rows: &selected_flag_rows,
+        data_desc_ids: &selected_data_desc_ids,
+        field_ids: &selected_field_ids,
+        scan_numbers: &selected_scan_numbers,
+        antenna1: &selected_antenna1,
+        antenna2: &selected_antenna2,
+        times: &selected_times,
+        include_flagged: include_row_flagged_points,
+        shared: use_shared_time_scope_midpoint,
     }
+    .scopes(
+        spec,
+        &data_description,
+        &mut descriptions,
+        spec.averaging.avgtime.is_some() && time_bins.is_none() && !scalar_intervals,
+    )?;
 
     let mut selected_channel_bins = HashMap::new();
     let mut uv_selections = HashMap::new();
@@ -419,9 +381,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
             continue;
         }
         let ddid = ddid as usize;
-        let spw_id = data_description
-            .spectral_window_id(ddid)
-            .map_err(|error| error.to_string())?;
+        let spw_id = descriptions.window(&data_description, ddid)?;
         let field_id_value = selected_field_ids[row_slot];
         let scan_number_value = selected_scan_numbers[row_slot];
         let row_time_value = selected_times[row_slot];
@@ -464,16 +424,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
         if skip_flagged_row && !antenna_channels {
             continue;
         }
-        let pol_id = data_description
-            .polarization_id(ddid)
-            .map_err(|error| error.to_string())?;
-        let corr_types = if pol_id >= 0 && (pol_id as usize) < polarization.row_count() {
-            polarization
-                .corr_type(pol_id as usize)
-                .map_err(|error| error.to_string())?
-        } else {
-            Vec::new()
-        };
+        let corr_types = descriptions.correlations(&data_description, &polarization, ddid)?;
 
         let flags = match selected_flags.get(row_slot)? {
             ArrayValue::Bool(values) => {
@@ -597,7 +548,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
             .and_then(|kinds| weight_grid(kinds.row_weight));
 
         let selected_correlations =
-            select_correlation_slots(corr_count, &corr_types, requested_corr_codes.as_deref());
+            select_correlation_slots(corr_count, corr_types, requested_corr_codes.as_deref());
         if selected_correlations.is_empty() {
             continue;
         }
@@ -828,7 +779,8 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                 spw_id,
                 spec,
             );
-            shared_time_scope_bounds
+            scopes
+                .bounds
                 .get(&shared_scope)
                 .map(|(min_time, max_time)| min_time + (max_time - min_time) / 2.0)
         } else {
@@ -877,10 +829,13 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
             spw_id
         };
         let baseline_tokens = if time_antenna {
-            vec![AveragingBaselineToken::Baseline(
-                antenna1_value,
-                antenna2_value,
-            )]
+            [
+                Some(AveragingBaselineToken::Baseline(
+                    antenna1_value,
+                    antenna2_value,
+                )),
+                None,
+            ]
         } else {
             averaging_baseline_tokens(antenna1_value, antenna2_value, spec)
         };
@@ -906,7 +861,6 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                 });
                 plotms_columns::baseline_weight(weight)
             });
-        let mut row_panels = std::collections::BTreeSet::<String>::new();
         let visible_correlations = if collapsed_uv {
             &selected_correlations[..1]
         } else {
@@ -930,6 +884,19 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                 representative_scan,
                 Some((corr_label, code)),
             );
+            // Entirely skipped correlations must not create a panel. The
+            // first retained bin opens it for both endpoints and all channels.
+            let mut current_panel = std::cell::LazyCell::new(|| {
+                panels.entry(panel_key.clone()).or_insert_with(|| {
+                    panel_order.push(panel_key);
+                    AveragedPanelAccumulator {
+                        label: panel_label,
+                        iteration_rank,
+                        ..Default::default()
+                    }
+                })
+            });
+            let mut panel_used = false;
             let row_weight = weight_values[*corr_index];
             let row_sigma = sigma_values[*corr_index];
             let mut flag_samples = Vec::<bool>::new();
@@ -937,7 +904,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
             let mut sigma_spectrum_samples = Vec::<f64>::new();
             let scalar_weight = shared_baseline_weight
                 .unwrap_or_else(|| time_weight_kinds.map_or(row_weight, |_| 1.0));
-            for (endpoint, baseline_token) in baseline_tokens.iter().enumerate() {
+            for (endpoint, baseline_token) in baseline_tokens.iter().flatten().enumerate() {
                 // For a per-antenna average the second end contributes a
                 // conjugate, including when both ends are the same antenna.
                 let conjugate = matches!(baseline_token, AveragingBaselineToken::Antenna(_))
@@ -990,14 +957,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                     {
                         continue;
                     }
-                    let panel = panels.entry(panel_key.clone()).or_insert_with(|| {
-                        panel_order.push(panel_key.clone());
-                        AveragedPanelAccumulator {
-                            label: panel_label.clone(),
-                            iteration_rank,
-                            ..Default::default()
-                        }
-                    });
+                    let panel = std::cell::LazyCell::force_mut(&mut current_panel);
                     if channel_masked {
                         // Keep the panel when the channel transform
                         // masks every bin in the selection.
@@ -1132,9 +1092,8 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                             pair_selected_channels: spw_average,
                         },
                         spec,
-                        &time_scope_origins,
+                        &scopes.origins,
                     );
-                    let mut panel_used = false;
                     for (y_index, y_axis) in spec.y_axes.iter().copied().enumerate() {
                         let (series_key, series_label, color_group) = visibility_columns
                             .series_identity(spec, y_index, &group_key, &group_label);
@@ -1399,18 +1358,14 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                             panel_used = true;
                         }
                     }
-                    if panel_used {
-                        row_panels.insert(panel_key.clone());
-                    }
                 }
             }
-        }
-
-        for panel_key in row_panels {
-            if let Some(panel) = panels.get_mut(&panel_key) {
-                panel.contributing_rows.insert(row);
+            if panel_used {
+                std::cell::LazyCell::force_mut(&mut current_panel)
+                    .contributing_rows
+                    .insert(row);
+                contributing_rows.insert(row);
             }
-            contributing_rows.insert(row);
         }
     }
 

@@ -347,7 +347,7 @@ fn assign_fields(
     if !selected.is_empty() {
         let rows: Vec<_> = selected.iter().copied().collect();
         table
-            .prepare_write()
+            .prepare_patch()?
             .save_selected_rows(&["TIME", ID_COLUMN], &rows)?;
     }
     lock.release()?;

@@ -34,10 +34,13 @@ def opened(path):
         assert table.close()
 
 
-def assert_fit_report(actual, reference):
+def assert_fit_report(actual, reference, *, ordered=True):
     left = reference.read_text().splitlines()
     right = actual.read_text().splitlines()
     assert right[0] == left[0]
+    if not ordered:
+        left[1:] = sorted(left[1:])
+        right[1:] = sorted(right[1:])
     for want, got in zip(left[1:], right[1:], strict=True):
         a, b = want.split("\t"), got.split("\t")
         assert a[:8] == b[:8]
@@ -92,3 +95,156 @@ def test_sdsmooth_spectra_and_flags_match_casa(tmp_path, reference_root, kernel)
             # An interior sample is the four-point mean, with flagged channels contributing zero.
             np.testing.assert_allclose(smoothed[:, 50], np.where(flags, 0., raw)[:, 48:52].mean(1),
                                        rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize("kernel", ["boxcar", "gaussian"])
+def test_msv4_smoothing_matches_casa(tmp_path, reference_root, kernel):
+    # The independent CASA fixture contains two cross-correlations. Only
+    # the 240 autocorrelations are part of the single-dish product.
+    source = tmp_path / "autos.ms"
+    tasks.split(vis=str(reference_root / "smooth-input.ms"), outputvis=str(source),
+                antenna="0&&&", datacolumn="all")
+    if kernel == "gaussian":
+        # MSv4 stores a single channel weight. For observed DATA supply
+        # CASA's inverse sigma squared instead of the corrected weight.
+        table = tools.table()
+        assert table.open(str(source), nomodify=False)
+        try:
+            sigma = table.getcol("SIGMA_SPECTRUM")
+            assert table.putcol("WEIGHT_SPECTRUM", 1. / np.square(sigma))
+        finally:
+            table.close()
+    store = tmp_path / "autos.ps.zarr"
+    tasks.msconvert(vis=str(source), outputvis=str(store), outformat="msv4", withpointing=False)
+    product = tmp_path / "smooth.ps.zarr"
+    with np.load(reference_root / f"{kernel}.npz") as expected:
+        options = json.loads(str(expected["options"]))
+        if kernel == "boxcar":
+            tasks.sdsmooth(str(store), outfile=str(product), **options)
+        else:
+            sd = tools.singledishms()
+            assert sd.open(str(store))
+            try:
+                assert sd.smooth(type=kernel, width=options["kwidth"], outfile=str(product))
+            finally:
+                sd.close()
+        ms = tools.ms()
+        assert ms.open(str(product))
+        try:
+            actual = ms.getdata(["data", "flag", "time"])
+            order = np.argsort(actual["time"])
+            ref = np.argsort(expected["TIME"])
+            np.testing.assert_allclose(actual["time"][order], expected["TIME"][ref], rtol=0, atol=1e-6)
+            np.testing.assert_array_equal(actual["flag"][..., order], expected["FLAG"][..., ref])
+            np.testing.assert_allclose(actual["data"][..., order], expected["DATA"][..., ref],
+                                       rtol=2e-6, atol=1e-5)
+            for channel in (0, 2, 50, 95):
+                assert ms.selectchannel(nchan=1, start=channel, width=1, inc=1)
+                weight = ms.getdata(["weight"])["weight"]
+                np.testing.assert_allclose(weight[:, order], expected["WEIGHT_SPECTRUM"][:, channel, :][:, ref],
+                                           rtol=2e-6, atol=1e-5)
+        finally:
+            ms.close()
+
+
+@pytest.fixture(scope="module")
+def total_power_stores(reference_root, tmp_path_factory):
+    root = tmp_path_factory.mktemp("total-power")
+    source = root / "autos.ms"
+    store = root / "autos.ps.zarr"
+    tasks.split(vis=str(reference_root / "smooth-input.ms"), outputvis=str(source),
+                antenna="0&&&", datacolumn="all")
+    tasks.msconvert(vis=str(source), outputvis=str(store), outformat="msv4", withpointing=False)
+    return source, store
+
+
+@pytest.mark.parametrize("case", ["separate", "joint", "lorentzian"])
+def test_msv4_sdfit_matches_casa(tmp_path, reference_root, total_power_stores, case):
+    _, store = total_power_stores
+    reference = json.loads((reference_root / f"{case}.json").read_text())
+    report = tmp_path / "fits.txt"
+    actual = tasks.sdfit(str(store), outfile=str(report), **reference["options"])
+    assert actual["nfit"] == reference["result"]["nfit"]
+    # The processing set visits integrations in time order.
+    assert_fit_report(report, reference_root / f"{case}.txt", ordered=False)
+
+
+def test_msv4_baseline_subtracts_masked_polynomial(tmp_path, total_power_stores):
+    products = []
+    for source, filename in zip(total_power_stores, ("out.ms", "out.ps.zarr"), strict=True):
+        output = tmp_path / filename
+        tasks.sdbaseline(str(source), outfile=str(output), datacolumn="data", blformat=[""],
+                         blfunc="poly", order=2, spw="0:0~10;84~95")
+        ms = tools.ms()
+        assert ms.open(str(output))
+        try:
+            values = ms.getdata(["time", "flag", "data"])
+            order = np.argsort(values["time"])
+            products.append({k: v[..., order] for k, v in values.items()})
+        finally:
+            ms.close()
+    expected, actual = products
+    np.testing.assert_allclose(actual["time"], expected["time"], rtol=0, atol=1e-6)
+    np.testing.assert_array_equal(actual["flag"], expected["flag"])
+    np.testing.assert_allclose(actual["data"], expected["data"], rtol=2e-6, atol=1e-5)
+
+
+def test_msv4_fits_refuse_unsupported_weights_and_averaging(tmp_path, total_power_stores):
+    _, store = total_power_stores
+    output = tmp_path / "out.ps.zarr"
+    with pytest.raises(RuntimeError, match="updateweight"):
+        tasks.sdbaseline(str(store), outfile=str(output), datacolumn="data", blformat=[""],
+                         updateweight=True)
+    assert not output.exists()
+    report = tmp_path / "fit.txt"
+    with pytest.raises(RuntimeError, match="unaveraged"):
+        tasks.sdfit(str(store), outfile=str(report), timebin="8s")
+    assert not report.exists()
+
+
+@pytest.mark.parametrize("smooth", [False, True])
+def test_msv4_doublecircle_gain(tmp_path, total_power_stores, smooth):
+    source, _ = total_power_stores
+    vis = tmp_path / "circle.ms"
+    tasks.split(vis=str(source), outputvis=str(vis), spw="0:48", datacolumn="data")
+    # Put the known power ramp in a single scan and flag one receptor.
+    table = tools.table()
+    assert table.open(str(vis), nomodify=False)
+    try:
+        n = table.nrows()
+        for name, value in (("FIELD_ID", 0), ("SCAN_NUMBER", 1), ("STATE_ID", 0)):
+            assert table.putcol(name, np.full(n, value, dtype=np.int32))
+        power = np.broadcast_to(np.linspace(1, 2, n), (2, 1, n)).astype(np.complex64)
+        assert table.putcol("DATA", power)
+        flags = table.getcol("FLAG")
+        flags[0, 0, 10] = True
+        assert table.putcol("FLAG", flags)
+        # MSv2 associates sorted pointing queries with scan row order.
+        times = np.sort(table.getcol("TIME"))
+        for key in ("TIME", "TIME_CENTROID"):
+            assert table.putcol(key, times)
+    finally:
+        table.close()
+    with opened(vis / "FIELD") as field:
+        center = field.getcell("REFERENCE_DIR", 0)
+    assert table.open(str(vis / "POINTING"), nomodify=False)
+    try:
+        beam = table.getcol("DIRECTION")
+        beam[:] = center[..., None]
+        beam[0, 0, np.isin(table.getcol("TIME"), times[:5])] += .002
+        assert table.putcol("DIRECTION", beam)
+    finally:
+        table.close()
+    store = tmp_path / "circle.ps.zarr"
+    tasks.msconvert(vis=str(vis), outputvis=str(store), outformat="msv4", withpointing=True)
+    results = []
+    for path in (vis, store):
+        cal = tmp_path / (path.name + ".cal")
+        tasks.sdgaincal(infile=str(path), outfile=str(cal), radius="15arcsec", smooth=smooth)
+        with opened(cal) as solution:
+            assert solution.nrows() == n - 6
+            results.append({key: solution.getcol(key) for key in (
+                "TIME", "CPARAM", "FLAG", "SNR", "PARAMERR", "SCAN_NUMBER",
+                "ANTENNA1", "FIELD_ID", "SPECTRAL_WINDOW_ID")})
+    for key, expected in results[0].items():
+        np.testing.assert_array_equal(results[1][key], expected, err_msg=key)

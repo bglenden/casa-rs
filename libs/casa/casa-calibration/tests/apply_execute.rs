@@ -743,7 +743,8 @@ fn execute_apply_calflag_does_not_rewrite_unchanged_flags_or_flag_row() {
             .and_then(|mut column| column.set(0, Value::Scalar(ScalarValue::Bool(false))))
             .expect("seed unflagged row flag");
         ms.main_table_mut()
-            .prepare_write()
+            .prepare_patch()
+            .expect("row-stable patch")
             .save_selected_rows(&["FLAG", "FLAG_ROW"], &[0])
             .expect("save seeded flags");
     }

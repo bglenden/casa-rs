@@ -132,7 +132,8 @@ def test_uvsub_initializes_a_fresh_msv4_corrected_group(tmp_path, monkeypatch, g
     assert not (part / "VISIBILITY_MODEL").exists()
 
 
-def test_ft_creates_a_fresh_msv4_model_group(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_ft_creates_a_fresh_msv4_model_group(tmp_path, monkeypatch, legacy):
     prepare_store(tmp_path, monkeypatch, "ms_trial.ms")
     prepare_store(tmp_path, monkeypatch, "ms_trial.ps.zarr")
     assert not (_partition_dir("ms_trial.ps.zarr") / "VISIBILITY_MODEL").exists()
@@ -149,7 +150,16 @@ def test_ft_creates_a_fresh_msv4_model_group(tmp_path, monkeypatch):
     assert point.rename("point.cl")
     assert point.close()
     for store in ("ms_trial.ms", "ms_trial.ps.zarr"):
-        tasks.ft(vis=store, field="0", complist="point.cl", usescratch=True)
+        if legacy:
+            imager = tools.imager()
+            assert imager.open(store, usescratch=True)
+            try:
+                assert imager.selectvis(field="0")
+                assert imager.ft(complist="point.cl")
+            finally:
+                imager.close()
+        else:
+            tasks.ft(vis=store, field="0", complist="point.cl", usescratch=True)
 
     assert (_partition_dir("ms_trial.ps.zarr") / "VISIBILITY_MODEL").is_dir()
     tasks.msconvert(vis="ms_trial.ps.zarr", outputvis="first_ft.ms", outformat="msv2")
@@ -437,19 +447,18 @@ def test_msv4_calibration_typed_refusals(tmp_path, monkeypatch):
         (lambda: tasks.pccor(vis="ms_trial.ps.zarr", pccor_caltable="pccor.cal"), "MSv2"),
         (
             lambda: tasks.appendantab(vis="ms_trial.ps.zarr", outvis="out.ms", antab="dummy.antab"),
-            "MSv2",
+            "one gain per station",
         ),
         (lambda: tasks.polcal(vis="ms_trial.ps.zarr", caltable="pol.cal"), "MSv2"),
-        (lambda: tasks.blcal(vis="ms_trial.ps.zarr", caltable="bl.cal"), "MSv2"),
+        (lambda: tasks.blcal(vis="ms_trial.ps.zarr", caltable="bl.cal", parang=True), "MSv4"),
         (lambda: tasks.fringefit(vis="ms_trial.ps.zarr", caltable="ff.cal"), "MSv2"),
         (
             lambda: tasks.getjyperkalma(vis="ms_trial.ps.zarr", caltable="jy.cal", endpoint="asdm"),
             "MSv2",
         ),
-        (lambda: tasks.plotweather(vis="ms_trial.ps.zarr"), "MSv2"),
         (lambda: tasks.sdcal(infile="ms_trial.ps.zarr", calmode="ps", outfile="sd.cal"), "MSv2"),
         (lambda: tasks.sdgaincal(infile="ms_trial.ps.zarr", outfile="sdg.cal"), "MSv2"),
-        (lambda: tasks.sdatmcor(infile="ms_trial.ps.zarr", outfile="sdatm.ms"), "MSv2"),
+        (lambda: tasks.sdatmcor(infile="ms_trial.ps.zarr", outfile="sdatm.ms"), "ASDM_CALATMOSPHERE.*ASDM_CALWVR"),
         (lambda: tasks.sdbaseline(infile="ms_trial.ps.zarr", outfile="sdbl.ms"), "MSv2"),
         (lambda: tasks.sdfit(infile="ms_trial.ps.zarr", outfile="sdfit.txt"), "MSv2"),
         (lambda: tasks.sdsmooth(infile="ms_trial.ps.zarr", outfile="sdsmooth.ms"), "MSv2"),
@@ -458,3 +467,92 @@ def test_msv4_calibration_typed_refusals(tmp_path, monkeypatch):
             call()
 
     assert snapshot_tree("ms_trial.ps.zarr") == before
+
+
+@pytest.mark.parametrize("freqdep,solint", [(False, "inf"), (True, "60s")])
+def test_blcal_paired_stores(tmp_path, monkeypatch, freqdep, solint):
+    tables = []
+    for store in ("ms_trial.ms", "ms_trial.ps.zarr"):
+        prepare_store(tmp_path, monkeypatch, store)
+        output = store + ".blcal"
+        tasks.blcal(vis=store, caltable=output, freqdep=freqdep, solint=solint)
+        table = tools.table()
+        assert table.open(output)
+        try:
+            assert table.nrows() > 0
+            cols = {name: table.getcol(name) for name in (
+                "TIME", "ANTENNA1", "ANTENNA2", "FIELD_ID", "SPECTRAL_WINDOW_ID",
+                "SCAN_NUMBER", "FLAG", "CPARAM", "PARAMERR", "SNR")}
+            assert not any(table.iscelldefined("WEIGHT", r) for r in range(table.nrows()))
+        finally:
+            table.close()
+        assert table.open(output + "/SPECTRAL_WINDOW")
+        try:
+            cols["CHAN_FREQ"] = table.getcell("CHAN_FREQ", 0)
+        finally:
+            table.close()
+        tables.append(cols)
+    assert not tables[0]["FLAG"].all()
+    for key, expected in tables[0].items():
+        if key in ("CPARAM", "WEIGHT", "SNR"):
+            np.testing.assert_allclose(tables[1][key], expected, rtol=1e-5, atol=1e-6, err_msg=key)
+        else:
+            np.testing.assert_array_equal(tables[1][key], expected, err_msg=key)
+
+
+def test_plotweather_seasonal_model_uses_persisted_windows(tmp_path, monkeypatch):
+    native, store = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    expected = tasks.plotweather(vis=native, doPlot=False)
+    assert len(expected) == 2
+    actual = tasks.plotweather(vis=store, plotName="seasonal.png")
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=0)
+    assert not Path("seasonal.png").exists()
+
+    # Never silently treat a station dataset as missing.
+    station = _partition_dir(store) / "weather_xds"
+    station.mkdir()
+    with pytest.raises(tasks.TaskParameterError, match="station weather") as failure:
+        tasks.plotweather(vis=store, doPlot=False)
+    assert failure.value.completion.parameter == "vis"
+
+
+def test_local_jyperk_factors_match_persisted_antennas_and_windows(tmp_path, monkeypatch):
+    monkeypatch.delenv("JYPERKDB_URL", raising=False)
+    native, store = prepare_multi_spw_stores(tmp_path, monkeypatch)
+    table = tools.table()
+    assert table.open(f"{native}/ANTENNA")
+    try:
+        antenna = table.getcell("NAME", 0)
+    finally:
+        table.close()
+    factors = Path("jy.csv")
+    factors.write_text(
+        "MS,Antenna,Spw,Polarization,Factor\n"
+        f"unrelated.ms,{antenna},0,I,16\n"
+        + "".join(f"{Path(vis).name},{antenna},0,I,4\n{Path(vis).name},{antenna},1,I,9\n"
+                  for vis in (native, store))
+    )
+
+    def gains(vis, output, **kwargs):
+        function = tasks.gencal if kwargs else tasks.getjyperkalma
+        function(vis=vis, caltable=output, infile=str(factors), **kwargs)
+        assert table.open(output)
+        try:
+            return {key: table.getcol(key) for key in
+                    ("ANTENNA1", "SPECTRAL_WINDOW_ID", "CPARAM", "FLAG", "TIME")}
+        finally:
+            table.close()
+
+    expected = gains(native, "native.cal")
+    for window, gain in enumerate((0.5, 1 / 3)):
+        rows = (expected["ANTENNA1"] == 0) & (expected["SPECTRAL_WINDOW_ID"] == window)
+        assert rows.any()
+        np.testing.assert_allclose(expected["CPARAM"][..., rows], gain, rtol=1e-6)
+    for actual in (gains(store, "v4.cal"), gains(store, "gencal.cal", caltype="jyperk")):
+        for key, value in expected.items():
+            np.testing.assert_array_equal(actual[key], value, err_msg=key)
+
+    with pytest.raises(tasks.TaskParameterError, match="service"):
+        tasks.getjyperkalma(vis=store, caltable="remote.cal", infile=str(factors),
+                            backup_hosts=["https://example.invalid"])
+    assert not Path("remote.cal").exists()

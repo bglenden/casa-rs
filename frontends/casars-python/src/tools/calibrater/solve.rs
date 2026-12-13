@@ -315,6 +315,50 @@ fn configure_generic_spline(
         .map_err(|_| setup_error())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn parse_fringe_controls(
+    family: &str,
+    zerorates: Option<&Bound<'_, PyAny>>,
+    globalsolve: Option<&Bound<'_, PyAny>>,
+    niter: Option<&Bound<'_, PyAny>>,
+    corrcomb: Option<&Bound<'_, PyAny>>,
+    delaywindow: Option<&Bound<'_, PyAny>>,
+    ratewindow: Option<&Bound<'_, PyAny>>,
+    paramactive: Option<&Bound<'_, PyAny>>,
+    concatspws: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<(FringeControls, bool)>> {
+    if !matches!(family, "FRINGE" | "FRINGE JONES" | "GLOBALFRINGE") {
+        return Ok(None);
+    }
+    let active = paramactive
+        .map(|value| value.extract::<Vec<bool>>())
+        .transpose()?
+        .unwrap_or_default();
+    let [active_phase, delay, rate, dispersion] =
+        std::array::from_fn(|index| active.get(index).copied().unwrap_or(false));
+    let correlation = setsolve_text(corrcomb, "corrcomb", "none")?;
+    let correlation_combination = if correlation.contains("stokes") {
+        FringeCorrelation::Stokes
+    } else if correlation.contains("parallel") {
+        FringeCorrelation::Parallel
+    } else {
+        FringeCorrelation::Separate
+    };
+    Ok(Some((
+        FringeControls {
+            delay_window: fringe_window(delaywindow)?,
+            rate_window: fringe_window(ratewindow)?,
+            global_solve: setsolve_bool(globalsolve, 25, true)?,
+            iterations: usize::try_from(setsolve_long(niter, 26, 100)?).unwrap_or(usize::MAX),
+            active_parameters: [delay, rate, dispersion],
+            zero_rates: setsolve_bool(zerorates, 24, false)?,
+            correlation_combination,
+            concatenate_windows: setsolve_bool(concatspws, 31, true)?,
+        },
+        active_phase,
+    )))
+}
+
 #[pymethods]
 #[allow(clippy::too_many_arguments, unused_variables)]
 impl super::PyCalibrater {
@@ -370,7 +414,7 @@ impl super::PyCalibrater {
         let combine = setsolve_text(combine, "combine", "")?;
         let fill_gaps = setsolve_integer(fillgaps, 16, 0)?;
         let solve_mode = setsolve_text(solmode, "solmode", "")?.to_ascii_uppercase();
-        if !self.with_lifecycle(py, |state| Ok(state.dataset_path().is_some()))? {
+        if !self.with_observation(py, |state| Ok(state.dataset_path().is_some()))? {
             emit(
                 py,
                 super::LOGGER,
@@ -403,41 +447,29 @@ impl super::PyCalibrater {
         );
         let accor = matches!(family.as_str(), "ACCOR" | "ACCOR JONES");
         let additive_order = additive_fit_order(&family, fitorder)?;
-        let fringe = if matches!(family.as_str(), "FRINGE" | "FRINGE JONES" | "GLOBALFRINGE") {
-            let active = paramactive
-                .map(|value| value.extract::<Vec<bool>>())
-                .transpose()?
-                .unwrap_or_default();
-            let [active_phase, delay, rate, dispersion] =
-                std::array::from_fn(|index| active.get(index).copied().unwrap_or(false));
-            let correlation = setsolve_text(corrcomb, "corrcomb", "none")?;
-            let correlation_combination = if correlation.contains("stokes") {
-                FringeCorrelation::Stokes
-            } else if correlation.contains("parallel") {
-                FringeCorrelation::Parallel
-            } else {
-                FringeCorrelation::Separate
-            };
-            Some((
-                FringeControls {
-                    delay_window: fringe_window(delaywindow)?,
-                    rate_window: fringe_window(ratewindow)?,
-                    global_solve: setsolve_bool(globalsolve, 25, true)?,
-                    iterations: usize::try_from(setsolve_long(niter, 26, 100)?)
-                        .unwrap_or(usize::MAX),
-                    active_parameters: [delay, rate, dispersion],
-                    zero_rates: setsolve_bool(zerorates, 24, false)?,
-                    correlation_combination,
-                    concatenate_windows: setsolve_bool(concatspws, 31, true)?,
-                },
-                active_phase,
-            ))
-        } else {
-            None
-        };
+        let fringe = parse_fringe_controls(
+            &family,
+            zerorates,
+            globalsolve,
+            niter,
+            corrcomb,
+            delaywindow,
+            ratewindow,
+            paramactive,
+            concatspws,
+        )?;
         let table = PathBuf::from(table.unwrap_or(""));
         warn_phaseonly(py, phase_only)?;
-        self.with_lifecycle(py, move |state| {
+        self.with_observation(py, move |state| {
+            if state
+                .dataset_path()
+                .is_some_and(casa_ms::observation_io::is_msv4_store)
+                && !matches!(family.as_str(), "G" | "G JONES")
+            {
+                return Err(pyo3::exceptions::PyNotImplementedError::new_err(
+                    "MSv4 calibrater supports point-source G solves (#2597)",
+                ));
+            }
             if accor || fringe.is_some() || polarization || gather_only.is_some() {
                 state
                     .resolve_primary_tool_refant(reference.clone())
@@ -561,7 +593,7 @@ impl super::PyCalibrater {
     fn setcorrdepflags(&self, py: Python<'_>, corrdepflags: &Bound<'_, PyAny>) -> PyResult<bool> {
         use crate::tools::{LogLine, emit};
         let value = strict_bool(corrdepflags, "setcorrdepflags", 2)?;
-        self.with_lifecycle(py, |state| {
+        self.with_observation(py, |state| {
             state.set_correlation_dependent_flags(value);
             Ok(())
         })?;
@@ -586,17 +618,20 @@ impl super::PyCalibrater {
         let trace_path = std::env::var_os("CASA_RS_GAIN_TRACE")
             .filter(|value| !value.is_empty())
             .map(std::path::PathBuf::from);
-        let result = self.with_lifecycle(py, move |state| {
+        let result = self.with_observation(py, move |state| {
             if state.dataset_path().is_none() {
                 return Ok(None);
             }
+            let observation = state.dataset_path().is_some_and(casa_ms::observation_io::is_msv4_store);
             state
                 .solve_tool(casa_calibration::solve::SolveExecutionOptions {
                     cancellation: None,
                     max_workers,
                     trace_path: trace_path.as_deref(),
                 })
-                .map_err(|_| PyRuntimeError::new_err("Error in Calibrater::solve."))?;
+                .map_err(|error| if observation {
+                    PyRuntimeError::new_err(format!("MSv4 calibrater requires a point-source G solve with setptmodel (#2597): {error}"))
+                } else { PyRuntimeError::new_err("Error in Calibrater::solve.") })?;
             Ok(Some(true))
         })?;
         if let Some(solved) = result {

@@ -21,7 +21,7 @@ pub(crate) fn run_observation_transform(
     preflight_c6(request, options)?;
     #[cfg(all(unix, feature = "msv4"))]
     {
-        process::execute(request, options)
+        process::execute(request, options, None)
     }
     #[cfg(not(all(unix, feature = "msv4")))]
     {
@@ -155,4 +155,36 @@ pub(super) fn c6_refusal(parameter: &'static str, reason: impl Into<String>) -> 
         parameter,
         reason: reason.into(),
     }
+}
+
+#[cfg(all(unix, feature = "msv4"))]
+pub(super) fn single_dish(
+    request: &MsTransformRequest,
+    options: &MsTransformTaskOptions,
+    reindex: bool,
+    kernel: super::convolution::SpectrumOperator<'_>,
+) -> Result<MsTransformReport, MsTransformError> {
+    if !reindex
+        || options.time_averaging.is_some()
+        || options.single_dish_polarization.is_some()
+        || options.hanning
+        || options.regrid.is_some()
+        || options.continuum.is_some()
+        || request.width != 1
+        || !matches!(
+            request.data_column,
+            TransformDataColumn::Data | TransformDataColumn::CorrectedData
+        )
+    {
+        return Err(c6_refusal(
+            "infile",
+            "MSv4 spectral processing requires reindex=True and unaveraged DATA or CORRECTED_DATA (#2600)",
+        ));
+    }
+    let options = MsTransformTaskOptions {
+        output_format: TransformOutputFormat::Msv4,
+        ..options.clone()
+    };
+    preflight_c6(request, &options)?;
+    process::execute(request, &options, Some(kernel))
 }

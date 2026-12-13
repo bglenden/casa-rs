@@ -624,7 +624,7 @@ impl Msv2PackedPatch {
     ) -> Result<bool, TableError> {
         self.ms
             .main_table_mut()
-            .prepare_write()
+            .prepare_patch()?
             .using_write_lock(Some(&self.lock))
             .patch_tiled_complex32_window(column, patch)
     }

@@ -370,7 +370,7 @@ impl StatWtMs {
             drop(writer);
             lock.record_write();
             table
-                .prepare_write()
+                .prepare_patch()?
                 .using_write_lock(Some(lock))
                 .save_selected_rows(columns, &rows)?;
             table.discard_persisted_cell_updates(columns, &rows);

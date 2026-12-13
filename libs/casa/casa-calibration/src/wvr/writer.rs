@@ -55,6 +55,7 @@ pub(super) fn publish(
     let output = &request.output_table;
     let ms_name = ms
         .path()
+        .or(Some(request.measurement_set.as_path()))
         .and_then(Path::file_name)
         .map(|part| part.to_string_lossy())
         .unwrap_or_else(|| "<in-memory>".into());

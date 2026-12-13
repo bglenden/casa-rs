@@ -324,7 +324,8 @@ pub use table::{
     SelectedArray2DShape, SelectedReadFootprint, Slicer, SortOrder, StoredTableDescription,
     StreamedScalarColumn, StreamedScalarType, StreamedScalarValues, StreamingScalarColumnWriter,
     Table, TableCell, TableCellMut, TableColumn, TableColumnMut, TableError, TableKind,
-    TableOptions, TablePartNames, TableRow, TableRowMut, TableWritePlan, table_cache_name,
+    TableOptions, TablePartNames, TablePatch, TableRow, TableRowMut, TableWritePlan,
+    table_cache_name,
 };
 pub use table_path::{add_directory, lexical_absolute, strip_directory};
 

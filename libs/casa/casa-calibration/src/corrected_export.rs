@@ -444,8 +444,10 @@ fn clone_corrected_tiles(
         table.set_column_keywords(&temporary, keywords);
     }
     table
-        .prepare_write()
-        .add_tiled_column_clone("CORRECTED_DATA", &temporary, &format!("Tiled{temporary}"))
+        .prepare_patch()
+        .and_then(|mut patch| {
+            patch.add_tiled_column_clone("CORRECTED_DATA", &temporary, &format!("Tiled{temporary}"))
+        })
         .map_err(fail)?;
     table.remove_columns_in_place(&["DATA"]).map_err(fail)?;
     table
