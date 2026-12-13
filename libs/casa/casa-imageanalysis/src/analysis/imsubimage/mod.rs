@@ -51,6 +51,7 @@ mod read_section;
 pub(in crate::analysis) mod read_window;
 mod rebin;
 pub(super) mod region;
+pub use region::union_crtf_ellipse;
 mod region_write;
 pub use region_write::{put_image_region, validate_put_region_shapes};
 mod replace_masked;

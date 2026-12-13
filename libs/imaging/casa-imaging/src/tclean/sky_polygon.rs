@@ -7,12 +7,18 @@ use serde::{Deserialize, Serialize};
 
 use super::TcleanRefusal;
 
-/// An unqualified CRTF sky region encoded as angular polygon vertices in radians.
+/// Sky mask geometry, projected once the output direction grid is known.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub(crate) struct MaskPolygon {
-    pub(crate) vertices: Arc<[[f64; 2]]>,
-    /// Explicit J2000 overrides the output direction coordinate's frame.
-    pub(crate) j2000: bool,
+#[serde(untagged)]
+pub(crate) enum MaskPolygon {
+    Polygon {
+        vertices: Arc<[[f64; 2]]>,
+        j2000: bool,
+    },
+    Ellipses {
+        geometries: Arc<[String]>,
+        j2000: bool,
+    },
 }
 
 pub(super) fn parse_sky_region(text: &str) -> Result<Option<MaskPolygon>, TcleanRefusal> {
@@ -21,6 +27,35 @@ pub(super) fn parse_sky_region(text: &str) -> Result<Option<MaskPolygon>, Tclean
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .peekable();
+    if lines.peek().is_some_and(|line| line.starts_with("ellipse")) {
+        let mut frame = None;
+        let mut geometries = Vec::new();
+        let refuse = || {
+            TcleanRefusal::not_yet(
+                "mask",
+                "ellipse lists require a common image frame or coord=J2000",
+                2750,
+            )
+        };
+        for line in lines {
+            let end = line.rfind(']').ok_or_else(refuse)? + 1;
+            let (geometry, attributes) = line.split_at(end);
+            let j2000 = j2000_frame(attributes);
+            if !geometry.starts_with("ellipse")
+                || (!attributes.trim().is_empty() && !j2000)
+                || frame
+                    .replace(j2000)
+                    .is_some_and(|previous| previous != j2000)
+            {
+                return Err(refuse());
+            }
+            geometries.push(geometry.to_owned());
+        }
+        return Ok(Some(MaskPolygon::Ellipses {
+            geometries: geometries.into(),
+            j2000: frame.unwrap_or(false),
+        }));
+    }
     // A pixel rectangle keeps the existing CRTF pixel-box path.
     let Some(shape) = lines.clone().find_map(|line| {
         if line.starts_with("poly") {
@@ -109,7 +144,7 @@ pub(super) fn parse_sky_region(text: &str) -> Result<Option<MaskPolygon>, Tclean
     } else if vertices.len() < 3 {
         return Err(refuse());
     }
-    Ok(Some(MaskPolygon {
+    Ok(Some(MaskPolygon::Polygon {
         vertices: vertices.into(),
         j2000,
     }))
@@ -130,14 +165,17 @@ mod tests {
         let polygon = parse_sky_region("box [[128deg,-22deg],[124deg,-19deg]]")
             .unwrap()
             .unwrap();
+        let MaskPolygon::Polygon { vertices, .. } = polygon else {
+            panic!()
+        };
         let expected = [
             [128.0_f64, -22.0],
             [124.0, -22.0],
             [124.0, -19.0],
             [128.0, -19.0],
         ];
-        assert_eq!(polygon.vertices.len(), expected.len());
-        for (index, (actual, desired)) in polygon.vertices.iter().zip(expected).enumerate() {
+        assert_eq!(vertices.len(), expected.len());
+        for (index, (actual, desired)) in vertices.iter().zip(expected).enumerate() {
             let desired = desired.map(f64::to_radians);
             assert!(
                 (actual[0] - desired[0]).abs() < 1e-15,
@@ -160,13 +198,16 @@ mod tests {
         let polygon = parse_sky_region("poly [[10d00m00s,20deg],[00h40m00s,21deg],[11deg,20deg]]")
             .unwrap()
             .unwrap();
-        for vertex in &polygon.vertices[..2] {
+        let MaskPolygon::Polygon { vertices, .. } = polygon else {
+            panic!()
+        };
+        for vertex in &vertices[..2] {
             assert!(
                 (vertex[0] - 10.0_f64.to_radians()).abs() < 1.0e-15,
                 "longitude {} rad",
                 vertex[0]
             );
         }
-        assert_eq!(polygon.vertices.len(), 3);
+        assert_eq!(vertices.len(), 3);
     }
 }

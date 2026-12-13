@@ -38,7 +38,6 @@ mod importfits;
 pub(crate) mod imregrid;
 pub(crate) mod imsubimage;
 mod selected_image;
-pub use imsubimage::ImageRegionSection;
 pub use imsubimage::{
     ChannelLineFit, ChannelLineShape, ImageProfileFit, ImageProfileFitResult, ProfileDivisor,
     ProfileEstimates, ProfileFitOptions, ProfileLineReport, ProfileOutputNames, ProfilePeaks,
@@ -71,6 +70,7 @@ pub use imsubimage::{ImageMaxFit, MaxFitOptions, fit_image_maximum};
 pub use imsubimage::{
     ImageReadProfile, ProfileFrequencyFrame, ReadProfileOptions, read_image_profile,
 };
+pub use imsubimage::{ImageRegionSection, union_crtf_ellipse};
 pub use imsubimage::{ImageSepConvolution, SepConvolutionOptions};
 pub use imsubimage::{ImageTwoPoint, StructurePixel, TwoPointOptions};
 mod imhead_value;

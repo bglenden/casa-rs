@@ -22,6 +22,8 @@ use casa_images::{ImageError, ImageInterface, ImagePixel};
 use super::SubimageRegion;
 
 mod channels;
+mod ellipse_mask;
+pub use ellipse_mask::union_crtf_ellipse;
 mod insert_region;
 pub(super) mod saved;
 mod sections;

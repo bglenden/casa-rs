@@ -704,7 +704,10 @@ fn signed_integer_pixel_boxes_preserve_bounds_and_normalize_reversed_endpoints()
     let sky = request(json!({"mask": "box[[1deg,2deg],[3deg,4deg]]"}));
     assert!(sky.mask_box.is_empty());
     assert_eq!(
-        sky.mask_polygon.expect("sky box geometry").vertices.len(),
+        match sky.mask_polygon.expect("sky box geometry") {
+            crate::tclean::MaskPolygon::Polygon { vertices, .. } => vertices.len(),
+            _ => panic!(),
+        },
         4
     );
     let error = refusal(json!({"mask": ["one.mask", "two.mask"]}));
