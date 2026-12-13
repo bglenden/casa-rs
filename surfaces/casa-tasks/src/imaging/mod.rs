@@ -15,6 +15,7 @@ pub mod apparentsens;
 mod casa_return;
 mod deconvolve;
 mod history;
+mod sdint;
 pub mod single_dish;
 mod task_contract;
 pub mod widebandpbcor;
@@ -269,6 +270,18 @@ pub fn run_task_with_options(
 ) -> Result<TaskSuccess, TaskFailure> {
     if task.surface() == "deconvolve" {
         return deconvolve::run_task_with_options(task, options);
+    }
+    if task.surface() == "sdintimaging"
+        && let Some(reason) = sdint::input_warning(task)
+    {
+        return Ok(TaskSuccess::new(
+            casa_contracts::CasaValue::None,
+            &serde_json::json!({
+                "run": {"gridded_samples": 0, "major_cycles": 0, "minor_iterations": 0, "warnings": [reason]},
+                "artifacts": []
+            }),
+        )?
+        .with_text(format!("sdintimaging: {reason}\n")));
     }
     let (parameters, request) = task_request_with_surface(task, options.evla_surface.as_ref())?;
     // The record echoes some of tclean's values: a dirty run's threshold as

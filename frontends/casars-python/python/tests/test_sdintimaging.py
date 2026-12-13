@@ -155,3 +155,28 @@ def test_int_cube(tmp_path, monkeypatch, gridder, nmajor):
                         assert target["value"] == pytest.approx(
                             beam["value"], rel=0.001
                         )
+
+
+def test_invalid_single_dish_inputs(tmp_path, monkeypatch):
+    root = os.getenv("CASA_RS_TESTDATA_ROOT")
+    if not root:
+        pytest.skip("set CASA_RS_TESTDATA_ROOT for the SDINT fixtures")
+    casa = pytest.importorskip("casatasks")
+    monkeypatch.chdir(tmp_path)
+    directory = Path(root) / "unittest/sdintimaging"
+    options = {
+        "vis": str(directory / "papersky_standard.ms"),
+        "sdimage": str(directory / "papersky_standard.sdimage"),
+        "dishdia": 100.0,
+        "imagename": "invalid",
+    }
+    for changes in (
+        {"sdimage": "missing.image"},
+        {"sdpsf": "missing.psf"},
+        {"stokes": "IQUV"},
+        {"sdgain": 0.0},
+        {"dishdia": 0.0},
+    ):
+        for api in (casa, tasks):
+            assert api.sdintimaging(**(options | changes)) is None
+            assert not list(tmp_path.glob("invalid*"))
