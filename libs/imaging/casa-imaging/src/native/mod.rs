@@ -955,8 +955,15 @@ fn publish_products(
     if let Some(alpha) = source.mem_alpha {
         publication.writer.set_mem_alpha(alpha)?;
     }
-    let (products, held) =
-        stage_products(problem, source, runtime, &publication, team, lanes, false)?;
+    let (products, held) = stage_products(
+        problem,
+        source,
+        runtime,
+        &mut publication,
+        team,
+        lanes,
+        false,
+    )?;
     if runtime.cancel.is_cancelled() {
         // The staged members are removed when the writer drops.
         return Err(Cancelled.into());
@@ -1009,7 +1016,7 @@ struct MvcProducts {
 fn publish_mvc_products(
     source: MvcProductSource<'_>,
     runtime: &ApplicationRuntime,
-    publication: ApplicationPublication,
+    mut publication: ApplicationPublication,
     team: &WorkerTeam,
     published: &mut Vec<String>,
     lanes: &mut (usize, Option<String>),
@@ -1045,7 +1052,7 @@ fn publish_mvc_products(
         vla_selection_hz,
         primary_beam: _,
     } = cube;
-    let taylor_publication = ApplicationPublication {
+    let mut taylor_publication = ApplicationPublication {
         controls: saved_residual_mask_bytes.map_or(publication.controls, |bytes| {
             publication.controls.preserving_weighted_residuals(bytes)
         }),
@@ -1072,7 +1079,7 @@ fn publish_mvc_products(
             )),
         },
         runtime,
-        &publication,
+        &mut publication,
         team,
         lanes,
         !cube_model_created,
@@ -1090,7 +1097,7 @@ fn publish_mvc_products(
             primary_beam: Some(ProductPrimaryBeam::MvcTaylor(&primary_beam, saved)),
         },
         runtime,
-        &taylor_publication,
+        &mut taylor_publication,
         team,
         lanes,
         false,
@@ -1143,7 +1150,7 @@ fn stage_products(
     problem: &CompiledProblem,
     source: ProductSource<'_>,
     runtime: &ApplicationRuntime,
-    publication: &ApplicationPublication,
+    publication: &mut ApplicationPublication,
     team: &WorkerTeam,
     lanes: &mut (usize, Option<String>),
     omit_uncreated_mvc_cube_model: bool,
@@ -1165,15 +1172,16 @@ fn stage_products(
         let saved = match beam {
             ProductPrimaryBeam::MvcCube(beam, saved, preserve_residual) => {
                 preserve_cube_residual = preserve_residual;
-                if !preserve_residual {
+                if !preserve_residual && !controls.direct_taylor_sum() {
                     inputs = inputs.with_cube_taylor_primary_beam(beam)?;
                 }
                 saved.map(|beam| (beam, false))
             }
             ProductPrimaryBeam::MvcTaylor(beam, saved) => {
-                inputs = inputs
-                    .with_taylor_primary_beam(beam)?
-                    .with_taylor_residual_sum_weight(1.0)?;
+                if !controls.direct_taylor_sum() {
+                    inputs = inputs.with_taylor_primary_beam(beam)?;
+                }
+                inputs = inputs.with_taylor_residual_sum_weight(1.0)?;
                 saved.map(|saved| (&saved.taylor_pb, saved.taylor.has_higher_primary_beam()))
             }
             ProductPrimaryBeam::SavedMosaic(beam) => {
@@ -1287,6 +1295,9 @@ fn stage_products(
             ..Default::default()
         },
     )?;
+    publication
+        .writer
+        .set_product_memory(demand.peak_residency_bytes(), free);
     let generation =
         produce_continuum_members(&planned, &inputs, window, team, &publication.writer)?;
     Ok((

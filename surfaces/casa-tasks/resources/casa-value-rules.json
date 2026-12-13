@@ -1207,6 +1207,86 @@
       ]
     }
   },
+  "sdintimaging": {
+    "stokes": {
+      "allowed": [
+        "I",
+        "IQUV",
+        "UV",
+        "RRLL",
+        "IQ",
+        "V",
+        "pseudoI",
+        "QU",
+        "YY",
+        "RR",
+        "Q",
+        "U",
+        "IV",
+        "XX",
+        "XXYY",
+        "LL"
+      ]
+    },
+    "interpolation": {
+      "allowed": [
+        "nearest",
+        "linear",
+        "cubic"
+      ]
+    },
+    "gridder": {
+      "allowed": [
+        "widefield",
+        "wproject",
+        "imagemosaic",
+        "standard",
+        "awproject",
+        "wprojectft",
+        "mosaicft",
+        "ft",
+        "ftmosaic",
+        "mosaic",
+        "awprojectft",
+        "gridft"
+      ]
+    },
+    "deconvolver": {
+      "allowed": [
+        "clarkstokes_exp",
+        "mtmfs",
+        "mem",
+        "clarkstokes",
+        "hogbom",
+        "clark_exp",
+        "clark",
+        "asp",
+        "multiscale"
+      ]
+    },
+    "weighting": {
+      "allowed": [
+        "briggsabs",
+        "briggs",
+        "briggsbwtaper",
+        "natural",
+        "radial",
+        "superuniform",
+        "uniform"
+      ]
+    },
+    "robust": {
+      "min": -2.0,
+      "max": 2.0
+    },
+    "usemask": {
+      "allowed": [
+        "user",
+        "pb",
+        "auto-multithresh"
+      ]
+    }
+  },
   "sdpolaverage": {
     "polaverage": {
       "allowed": [

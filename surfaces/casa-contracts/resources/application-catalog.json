@@ -1216,6 +1216,18 @@
         "measurement_set"
       ],
       "include_in_suite": true
+    },
+    {
+      "id": "sdintimaging",
+      "launch": {
+        "executable": "casars-imager",
+        "cargo_package": "casars-cli"
+      },
+      "dataset_kinds": [
+        "measurement_set",
+        "image"
+      ],
+      "include_in_suite": true
     }
   ]
 }

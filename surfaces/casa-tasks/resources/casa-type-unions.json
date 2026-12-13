@@ -768,6 +768,85 @@
       "cStrVec"
     ]
   },
+  "sdintimaging": {
+    "sdpsf": [
+      "cStr",
+      "cFloat"
+    ],
+    "field": [
+      "cStr",
+      "cStrVec"
+    ],
+    "spw": [
+      "cStr",
+      "cStrVec"
+    ],
+    "timerange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "uvrange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "antenna": [
+      "cStr",
+      "cStrVec"
+    ],
+    "scan": [
+      "cStr",
+      "cStrVec"
+    ],
+    "observation": [
+      "cStr",
+      "cInt"
+    ],
+    "intent": [
+      "cStr",
+      "cStrVec"
+    ],
+    "imagename": [
+      "cInt",
+      "cStr",
+      "cStrVec"
+    ],
+    "imsize": [
+      "cInt",
+      "cIntVec"
+    ],
+    "cell": [
+      "cIntVec",
+      "cStr",
+      "cFloat",
+      "cStrVec",
+      "cInt",
+      "cFloatVec"
+    ],
+    "phasecenter": [
+      "cInt",
+      "cStr"
+    ],
+    "psfphasecenter": [
+      "cInt",
+      "cStr"
+    ],
+    "pointingoffsetsigdev": [
+      "cIntVec",
+      "cFloatVec"
+    ],
+    "scales": [
+      "cIntVec",
+      "cFloatVec"
+    ],
+    "restoringbeam": [
+      "cStr",
+      "cStrVec"
+    ],
+    "mask": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
   "setjy": {
     "timerange": [
       "cStr",

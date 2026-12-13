@@ -238,7 +238,7 @@ class _NullPath(AssertionError):
 def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
     if name in ("applycal", "clearcal", "delmod", "ft", "initweights", "statwt", "uvmodelfit", "uvsub"):
         _validate_required_path(values, "vis", arguments["vis"])
-    if name == "tclean":
+    if name in ("tclean", "sdintimaging"):
         _validate_path_vector(values, "vis", arguments["vis"], scalar_alternative=True)
     elif name in ("concat", "importvla", "tsdimaging"):
         parameter = {"concat": "vis", "importvla": "archivefiles", "tsdimaging": "infiles"}[name]

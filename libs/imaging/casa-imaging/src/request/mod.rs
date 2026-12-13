@@ -66,6 +66,9 @@ pub struct ImagingRequest {
     /// Ask CASA's MVC bandwidth rule to resolve the output cube depth.
     #[serde(skip)]
     pub(crate) mvc_auto_channels: bool,
+    /// SDINT constructs Taylor normals on the requested spectral grid.
+    #[serde(skip)]
+    pub(crate) explicit_mvc_grid: bool,
     /// The MeasurementSets of tclean's `vis`, in the order it names them,
     /// each with the selection tclean applies to it: its own selectors, or
     /// the one each selector gives every MeasurementSet. Compile images them

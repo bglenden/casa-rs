@@ -42,17 +42,25 @@ pub fn reduce_mvc_cube(
     {
         return Err(ProductsError::InvalidTaylorMomentReduction);
     }
-    let channels = inputs.normal_state().channel_count();
-    let mut beams = TaylorPrimaryBeamAccumulator::new(mean_pb)?;
-    for channel in 0..channels {
-        let beam = read_mvc_cube_primary_beam(planned, inputs, channel)?;
-        beams.add(&beam.pixels, beam.sum_weight)?;
-    }
+    // A direct sum has unit response at every pixel. No channel beam
+    // needs to be read for this first pass.
+    let common = if planned.direct_taylor_sum {
+        mean_pb.fill(1.0);
+        &*mean_pb
+    } else {
+        let channels = inputs.normal_state().channel_count();
+        let mut beams = TaylorPrimaryBeamAccumulator::new(mean_pb)?;
+        for channel in 0..channels {
+            let beam = read_mvc_cube_primary_beam(planned, inputs, channel)?;
+            beams.add(&beam.pixels, beam.sum_weight)?;
+        }
+        beams.finish()?
+    };
     reduce_mvc_cube_moments(
         planned,
         inputs,
         reference_hz,
-        beams.finish()?,
+        common,
         residual,
         Some((psf, sumwt)),
     )
@@ -84,7 +92,11 @@ fn reduce_mvc_cube_moments(
     psf_and_sumwt: Option<(&mut [f32], &mut [f32; 3])>,
 ) -> Result<(), ProductsError> {
     let channels = inputs.normal_state().channel_count();
-    let corrected = inputs.clone().with_cube_taylor_primary_beam(mean_pb)?;
+    let corrected = if planned.direct_taylor_sum {
+        inputs.clone()
+    } else {
+        inputs.clone().with_cube_taylor_primary_beam(mean_pb)?
+    };
     let cutoff = inputs
         .problem()
         .products()
@@ -99,6 +111,7 @@ fn reduce_mvc_cube_moments(
         reference_hz,
         cutoff,
     )?;
+    moments.direct_sum = planned.direct_taylor_sum;
     for channel in 0..channels {
         let plane = read_mvc_channel(planned, &corrected, channel, read_psf)?;
         moments.add(

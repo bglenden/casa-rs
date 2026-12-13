@@ -891,6 +891,7 @@ mod tests {
                             surface.id(),
                             "tclean"
                                 | "deconvolve"
+                                | "sdintimaging"
                                 | "simobserve"
                                 | "simanalyze"
                                 | "simalma"

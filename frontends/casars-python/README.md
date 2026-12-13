@@ -18,7 +18,7 @@ finally:
     tb.close()
 ```
 
-The Python package exposes 106 of 127 `casatasks` and 30 of 39 top-level
+The Python package exposes 107 of 127 `casatasks` and 30 of 39 top-level
 `casatools` classes from CASA 6.7.6.14. It also provides `plotms` from
 `casaplotms`, the local tasks `calibrate`, `msconvert` and `msexplore`, and
 the `casars.tools.msuvbinner` submodule. See the compatibility reference
@@ -31,6 +31,22 @@ install the `plot` extra for Matplotlib rendering.
 - [Install a Python wheel](https://bglenden.github.io/casa-rs/install/)
 - [CASA task and tool compatibility](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 - [Python API](https://bglenden.github.io/casa-rs/python/api/)
+
+### Interferometer-only SDINT
+
+The initial `sdintimaging(usedata="int")` implementation uses the shared
+imager. Cube runs write under `.joint.cube`. Standard-grid multi-term
+runs use `specmode="mfs"`, `deconvolver="mtmfs"`, two Taylor terms and
+an explicit positive channel count. They write under `.joint.multiterm`.
+The Taylor reduction sums the apparent channel images directly.
+
+Single-dish and joint data, legacy VLA mosaic gridding, the full set of
+intermediate products and summary parity remain open under
+[#2750](https://github.com/bglenden/casa-rs/issues/2750).
+
+Image metadata records the planned peak product memory (`memreq`) and
+available product budget (`memavail`) in GiB. The writer retains two
+numbers per product plan. No extra image planes are retained.
 
 ### Declination in synthesis parameters
 

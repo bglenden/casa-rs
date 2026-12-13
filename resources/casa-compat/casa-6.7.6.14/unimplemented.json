@@ -79,11 +79,6 @@
       "category": "shell_lock_utilities",
       "reason": "CASA shell helper for deleting table directories while invalidating casacore's global table cache; use standard filesystem removal (`shutil.rmtree` / `rm -rf`)."
     },
-    "sdintimaging": {
-      "category": "planned_1_1",
-      "reason": "Joint single-dish and interferometric deconvolution planned for 1.1.",
-      "issues": [2699, 2750]
-    },
     "sdsidebandsplit": {
       "category": "niche_legacy_plumbing",
       "reason": "Niche double-sideband Fourier sideband-deconvolution task for legacy DSB single-dish observations."

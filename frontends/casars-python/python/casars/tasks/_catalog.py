@@ -6433,6 +6433,281 @@ def apparentsens(
     """
     return _call_casa(apparentsens, locals())
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens')
+def sdintimaging(
+    usedata: Literal['int', 'sd', 'sdint'] = 'sdint',
+    sdimage: str = '',
+    sdpsf: ParameterData = '',
+    sdgain: float = 1.0,
+    dishdia: float = 0.0,
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    selectdata: bool = True,
+    field: str | list[str] | tuple[str, ...] = '',
+    spw: str | list[str] | tuple[str, ...] = '',
+    timerange: str | list[str] | tuple[str, ...] = '',
+    uvrange: str | list[str] | tuple[str, ...] = '',
+    antenna: str | list[str] | tuple[str, ...] = '',
+    scan: str | list[str] | tuple[str, ...] = '',
+    observation: str = '',
+    intent: str | list[str] | tuple[str, ...] = '',
+    datacolumn: str = 'corrected',
+    imagename: StrPath = '',
+    imsize: int | list[int] | tuple[int, ...] = [],
+    cell: str | list[str] | tuple[str, ...] = [],
+    phasecenter: str = '',
+    stokes: str = 'I',
+    projection: str = 'SIN',
+    startmodel: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    specmode: Literal['cont', 'cube', 'cubedata', 'cubesource', 'mfs', 'mvc'] = 'mfs',
+    reffreq: str = '',
+    nchan: int = -1,
+    start: str = '',
+    width: str = '',
+    outframe: str = 'LSRK',
+    veltype: str = 'radio',
+    restfreq: str | list[str] | tuple[str, ...] = [],
+    interpolation: Literal['cubic', 'linear', 'nearest'] = 'linear',
+    perchanweightdensity: bool = True,
+    gridder: Literal['awp2', 'awphpg', 'awproject', 'awprojectft', 'ft', 'ftmosaic', 'gridft', 'imagemosaic', 'mosaic', 'mosaicft', 'standard', 'widefield', 'wproject', 'wprojectft'] = 'standard',
+    facets: int = 1,
+    psfphasecenter: str = '',
+    wprojplanes: int = 1,
+    vptable: str = '',
+    mosweight: bool = True,
+    aterm: bool = True,
+    psterm: bool = False,
+    wbawp: bool = True,
+    cfcache: StrPath = '',
+    usepointing: bool = False,
+    computepastep: float = 360.0,
+    rotatepastep: float = 360.0,
+    pointingoffsetsigdev: float | list[float] | tuple[float, ...] = [],
+    pblimit: float = 0.2,
+    deconvolver: Literal['asp', 'clark', 'clark_exp', 'clarkstokes', 'clarkstokes_exp', 'hogbom', 'mem', 'mtmfs', 'multiscale'] = 'hogbom',
+    scales: float | list[float] | tuple[float, ...] = [],
+    nterms: int = 2,
+    smallscalebias: float = 0.0,
+    restoration: bool = True,
+    restoringbeam: str | list[str] | tuple[str, ...] = [],
+    pbcor: bool = False,
+    weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = 'natural',
+    robust: float = 0.5,
+    noise: str = '1.0Jy',
+    npixels: int = 0,
+    uvtaper: str | list[str] | tuple[str, ...] = [''],
+    niter: int = 0,
+    gain: float = 0.1,
+    threshold: str | float = 0.0,
+    nsigma: float = 0.0,
+    cycleniter: int = -1,
+    cyclefactor: float = 1.0,
+    minpsffraction: float = 0.05,
+    maxpsffraction: float = 0.8,
+    interactive: bool = False,
+    fullsummary: bool = False,
+    nmajor: int = -1,
+    usemask: Literal['auto-multithresh', 'pb', 'user'] = 'user',
+    mask: str | list[str] | tuple[str, ...] = '',
+    pbmask: float = 0.0,
+    sidelobethreshold: float = 3.0,
+    noisethreshold: float = 5.0,
+    lownoisethreshold: float = 1.5,
+    negativethreshold: float = 0.0,
+    smoothfactor: float = 1.0,
+    minbeamfrac: float = 0.3,
+    cutthreshold: float = 0.01,
+    growiterations: int = 75,
+    dogrowprune: bool = True,
+    minpercentchange: float = -1.0,
+    verbose: bool = False,
+    fastnoise: bool = True,
+    restart: bool = True,
+    calcres: bool = True,
+    calcpsf: bool = True,
+) -> Any:
+    """Image interferometer data on the joint cube or multi-term grid. Single-dish combination is tracked in #2750.
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens']
+    CASA's ``sdintimaging``: its parameters, defaults and return value.
+    Only CASA's defaults are accepted for ``interactive`` where CASA reads
+    them (see #980).
+    Only CASA's defaults are accepted for ``computepastep``,
+    ``rotatepastep`` where CASA reads them (see #1070).
+
+    Parameters:
+        usedata: Choose interferometer, single-dish or joint imaging.
+            Example value: 'sdint'
+        sdimage: Single-dish input image cube.
+            Example value: ''
+        sdpsf: Single-dish point spread function.
+            Example value: ''
+        sdgain: Relative weight of the single-dish contribution.
+            Example value: 1.0
+        dishdia: Effective single-dish diameter in metres.
+            Example value: 0.0
+        vis: Input MeasurementSet path or paths.
+            Example value: input.ms
+        selectdata: Whether detailed data-selection controls are enabled.
+            Example value: true
+        field: CASA field selector, one per MeasurementSet or one for all
+            Example value: 0
+        spw: Comma-separated SPECTRAL_WINDOW_ID integers, one per MeasurementSet or one for all
+            Example value: 0,2
+        timerange: CASA time selection, exact text, one per MeasurementSet or one for all
+            Example value: 09:00:00~09:30:00
+        uvrange: UV range selector, one per MeasurementSet or one for all
+        antenna: CASA antenna (baseline) selection, exact text, one per MeasurementSet or one for all
+            Example value: ea05
+        scan: Syntax-preserving numeric scan selection, one per MeasurementSet or one for all
+            Example value: 1
+        observation: Observation selection applied to every MeasurementSet
+            Example value: 1
+        intent: Intent selector, one per MeasurementSet or one for all
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        imagename: Output CASA image prefix
+            Example value: result.image
+        imsize: CASA tsdimaging's imsize.
+        cell: Image cell size
+            Example value: '1arcsec'
+        phasecenter: Image centre: a direction, 'TRACKFIELD', an ephemeris, or a field id; empty for the first selected field.
+            Example value: 'J2000 19h59m28.5s +40d44m01.5s'
+        stokes: Stokes selector.
+            Example value: I
+        projection: Spherical projection of the image's direction axes.
+            Example value: 'SIN'
+        startmodel: CASA image in Jy/pixel that the model starts from, or one per Taylor term
+            Example value: deep.model
+        specmode: MFS continuum imaging; cube with CASA Doppler/frame handling; cubedata in the native data frame; or cubesource tracked in the source rest frame
+            Example value: mfs
+        reffreq: Reference frequency.
+        nchan: Number of channels of the regridded spectral axis; -1 for all.
+            Example value: -1
+        start: First channel of a cube: a channel number, a frequency or a velocity; empty for the first selected channel.
+            Example value: '1.4GHz'
+        width: Cube-axis width as channels, frequency, or velocity
+            Example value: 1
+        outframe: Spectral frame of a cube's output axis
+            Example value: LSRK
+        veltype: Velocity convention of a cube's velocity start and axis
+            Example value: RADIO
+        restfreq: Rest frequencies of a cube's velocity axis; empty for the source's.
+            Example value: ['1.420405752GHz']
+        interpolation: Spectral interpolation mode for cube gridding
+            Example value: linear
+        perchanweightdensity: Use per-output-channel density estimates for cube weighting; CASA defaults this on for specmode=cube and off for cubedata
+            Example value: cube:true,cubedata:false
+        gridder: CASA tclean gridder family
+            Example value: standard
+        facets: Number of wide-field image facets
+            Example value: 1
+        psfphasecenter: Phase centre the mosaic PSF is made at; empty for phasecenter.
+            Example value: ''
+        wprojplanes: Explicit wproject plane budget
+        vptable: Voltage-pattern table of the primary beams; empty for the built-in models.
+            Example value: ''
+        mosweight: Weigh the visibility density of each mosaic field on its own.
+            Example value: true
+        aterm: Include the antenna aperture illumination in the AW-projection kernels.
+            Example value: true
+        psterm: Include the prolate-spheroidal anti-aliasing function in the AW-projection kernels.
+            Example value: false
+        wbawp: Use frequency-dependent A-terms in wideband AW projection.
+            Example value: true
+        cfcache: Read-only CASA AW convolution-function cache input
+            Example value: /data/cf-cache
+        usepointing: Use POINTING-table directions instead of FIELD phase centers
+            Example value: false
+        computepastep: Parallactic-angle step, in degrees, between computed A-terms.
+            Example value: 360.0
+        rotatepastep: Parallactic-angle step, in degrees, between rotated A-terms.
+            Example value: 360.0
+        pointingoffsetsigdev: Comma-separated AW pointing grouping/refresh thresholds; non-pairs use CASA 600,600
+            Example value: 0
+        pblimit: Primary-beam cutoff of .pb's support and pixel mask and of the mosaic flat-noise normalization; negative leaves uncorrected products unmasked
+            Example value: 0.2
+        deconvolver: Minor-cycle algorithm used for deconvolution
+            Example value: hogbom
+        scales: Multiscale component sizes in pixels
+        nterms: Number of Taylor terms.
+            Example value: 1
+        smallscalebias: CASA multiscale bias in [-1, 1]
+            Example value: 0.0
+        restoration: Restore the model with the clean beam and write the restored image.
+            Example value: true
+        restoringbeam: Restoring beam: empty for each plane's fitted beam, 'common' for one beam over all planes, or a beam's axes and angle
+            Example value: []
+        pbcor: Write mosaic primary-beam-corrected image products
+            Example value: false
+        weighting: Visibility weighting policy
+            Example value: natural
+        robust: Briggs robust parameter when weighting=briggs or briggsbwtaper
+            Example value: 0.5
+        noise: Noise per visibility of weighting='briggsabs'.
+            Example value: '1.0Jy'
+        npixels: Size, in pixels, of the uv cell of super-uniform and Briggs weighting; 0 for the default.
+            Example value: 0
+        uvtaper: Gaussian taper of the imaging weights: [bmaj], [bmaj, bmin] or [bmaj, bmin, bpa]; [''] is none.
+            Example value: ['10arcsec']
+        niter: Minor-cycle iteration budget; ignored when Dirty Only is enabled
+            Example value: 0
+        gain: Minor-cycle loop gain
+            Example value: 0.1
+        threshold: Absolute CLEAN threshold in Jy/beam; ignored when Dirty Only is enabled
+            Example value: 0.0Jy
+        nsigma: Robust-RMS stopping multiplier
+            Example value: 0.0
+        cycleniter: Most minor-cycle iterations, per plane, before a major cycle; -1 for niter.
+            Example value: -1
+        cyclefactor: Scale factor used for cycle-threshold derivation
+            Example value: 1.0
+        minpsffraction: Lower clamp for the PSF-fraction controller term
+            Example value: 0.05
+        maxpsffraction: Upper clamp for the PSF-fraction controller term
+            Example value: 0.8
+        interactive: Interactive clean.
+            Example value: false
+        fullsummary: Return each minor cycle's full detail in the summary record.
+            Example value: false
+        nmajor: Major-cycle limit; -1 keeps CASA's unlimited default
+            Example value: -1
+        usemask: Clean-mask generation mode
+            Example value: user
+        mask: Clean mask of usemask='user': a mask image, CRTF regions, or a list of them; empty to clean everywhere.
+            Example value: 'box[[100pix,100pix],[150pix,150pix]]'
+        pbmask: Primary-beam level of usemask='pb', and the bound of auto-multithresh's mask.
+            Example value: 0.0
+        sidelobethreshold: Auto-multithresh sidelobe threshold factor
+            Example value: 3.0
+        noisethreshold: Auto-multithresh noise threshold factor
+            Example value: 5.0
+        lownoisethreshold: Auto-multithresh mask-growth threshold factor
+            Example value: 1.5
+        negativethreshold: Auto-multithresh negative-feature threshold factor
+            Example value: 0.0
+        smoothfactor: Smoothing of auto-multithresh's mask, in beams.
+            Example value: 1.0
+        minbeamfrac: Auto-multithresh pruning region size as a beam fraction
+            Example value: 0.3
+        cutthreshold: Fraction of the smoothed mask's peak auto-multithresh keeps.
+            Example value: 0.01
+        growiterations: Auto-multithresh constrained mask-growth iterations
+            Example value: 75
+        dogrowprune: Prune auto-multithresh's grown mask.
+            Example value: true
+        minpercentchange: Mask change, in percent, below which auto-multithresh stops updating a channel; -1 for never.
+            Example value: -1.0
+        verbose: Verbose logging.
+            Example value: false
+        fastnoise: Estimate auto-multithresh's noise from the whole residual, unmasked.
+            Example value: true
+        restart: Continue from the products of an earlier run with the same imagename.
+            Example value: true
+        calcres: Compute the initial residual image.
+            Example value: true
+        calcpsf: Compute the PSF image.
+            Example value: true
+    """
+    return _call_casa(sdintimaging, locals())
+
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens', 'sdintimaging')
+
+__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens', 'sdintimaging']

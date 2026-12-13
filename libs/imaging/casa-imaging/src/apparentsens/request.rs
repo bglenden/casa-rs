@@ -372,6 +372,7 @@ impl ApparentSensRequest {
             mask_polygon: None,
             mvc_output_channels: None,
             mvc_auto_channels: false,
+            explicit_mvc_grid: false,
             vis: self.vis.clone(),
             imagename: PathBuf::from("__apparentsens__"),
             imsize: self.imsize,

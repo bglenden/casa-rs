@@ -22,6 +22,7 @@ pub struct TaylorMomentAccumulator<'a> {
     cutoff: f32,
     weight: f32,
     failed: bool,
+    pub(crate) direct_sum: bool,
 }
 
 impl<'a> TaylorMomentAccumulator<'a> {
@@ -79,6 +80,7 @@ impl<'a> TaylorMomentAccumulator<'a> {
             cutoff,
             weight: 0.0,
             failed: false,
+            direct_sum: false,
         })
     }
 
@@ -117,10 +119,10 @@ impl<'a> TaylorMomentAccumulator<'a> {
             return Err(ProductsError::InvalidTaylorMomentReduction);
         }
         for pixel in 0..cells {
-            let channel_pb = pb[pixel];
+            let channel_pb = if self.direct_sum { 1.0 } else { pb[pixel] };
             if !channel_pb.is_finite()
                 || channel_pb < 0.0
-                || (channel_pb > 0.0 && channel_pb <= self.cutoff)
+                || (!self.direct_sum && channel_pb > 0.0 && channel_pb <= self.cutoff)
                 || !residual[pixel].is_finite()
             {
                 self.failed = true;
@@ -144,6 +146,7 @@ impl<'a> TaylorMomentAccumulator<'a> {
                     return Err(ProductsError::InvalidTaylorMomentReduction);
                 }
                 for (pixel, (&channel_psf, &channel_pb)) in psf.iter().zip(pb).enumerate() {
+                    let channel_pb = if self.direct_sum { 1.0 } else { channel_pb };
                     let psf = &mut psf_moments[term * cells + pixel];
                     *psf += factor * (channel_pb * channel_psf);
                     if !psf.is_finite() {
@@ -176,7 +179,11 @@ impl<'a> TaylorMomentAccumulator<'a> {
         });
         for (index, value) in psf.chain(self.residual.iter_mut()).enumerate() {
             let beam = self.mean_pb[index % cells];
-            *value = normalize_moment(*value, self.weight, beam, self.cutoff);
+            *value = if self.direct_sum {
+                *value / self.weight
+            } else {
+                normalize_moment(*value, self.weight, beam, self.cutoff)
+            };
             if !value.is_finite() {
                 return Err(ProductsError::InvalidTaylorMomentReduction);
             }

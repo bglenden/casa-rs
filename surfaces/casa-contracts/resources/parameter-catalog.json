@@ -26437,6 +26437,121 @@
         ]
       },
       "persistence_class": "profile"
+    },
+    {
+      "id": "sdintimaging.usedata",
+      "semantic_revision": 1,
+      "casa_name": "usedata",
+      "value_domain": {
+        "kind": "choice",
+        "values": [
+          "int",
+          "sd",
+          "sdint"
+        ]
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Choose interferometer, single-dish or joint imaging.",
+        "details": null,
+        "examples": [
+          "'sdint'"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdintimaging.sdimage",
+      "semantic_revision": 1,
+      "casa_name": "sdimage",
+      "value_domain": {
+        "kind": "string"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Single-dish input image cube.",
+        "details": null,
+        "examples": [
+          "''"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdintimaging.sdpsf",
+      "semantic_revision": 1,
+      "casa_name": "sdpsf",
+      "value_domain": {
+        "kind": "variant"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Single-dish point spread function.",
+        "details": null,
+        "examples": [
+          "''"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdintimaging.sdgain",
+      "semantic_revision": 1,
+      "casa_name": "sdgain",
+      "value_domain": {
+        "kind": "float"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Relative weight of the single-dish contribution.",
+        "details": null,
+        "examples": [
+          "1.0"
+        ]
+      },
+      "persistence_class": "profile"
+    },
+    {
+      "id": "sdintimaging.dishdia",
+      "semantic_revision": 1,
+      "casa_name": "dishdia",
+      "value_domain": {
+        "kind": "float"
+      },
+      "normalization": {
+        "kind": "identity"
+      },
+      "base_constraints": [],
+      "unit_dimension": null,
+      "semantic_role": "algorithm",
+      "documentation": {
+        "summary": "Effective single-dish diameter in metres.",
+        "details": null,
+        "examples": [
+          "0.0"
+        ]
+      },
+      "persistence_class": "profile"
     }
   ]
 }

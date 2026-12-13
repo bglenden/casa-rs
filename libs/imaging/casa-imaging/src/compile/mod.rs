@@ -1259,6 +1259,9 @@ fn deployment(
             psfcutoff: request.psfcutoff,
         }
     })?;
+    if request.explicit_mvc_grid && matches!(request.gridder, crate::Gridder::Standard { .. }) {
+        controls = controls.with_direct_taylor_sum();
+    }
     if let Some(model) = primary_beam {
         controls = controls.with_primary_beam_model(model);
     }

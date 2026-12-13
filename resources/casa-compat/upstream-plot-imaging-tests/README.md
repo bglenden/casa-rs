@@ -55,3 +55,47 @@ descriptor file `AntennaResponsesDesc.tabdsc` in the working directory
 during `test12`-`test14`, whereas `casa-rs` resolves `AntennaResponses`
 records and writes `<imdir>/AntennaResponses` without writing scratch
 directories or files to the working directory.
+
+## R1.1 synthesis coverage
+
+The inventory counts exposed names. The table records the narrower scope
+exercised by [paired tests](../../../frontends/casars-python/python/tests/)
+against CASA 6.7.6.14. Run them with `CASA_RS_TESTDATA_ROOT` pointing to
+the directory containing `unittest/`. They require an importable casa-rs
+build and CASA for the reference measurements.
+
+| Item | Evidence under the Python test directory | Scope or outstanding limitation |
+| --- | --- | --- |
+| #2750 sdintimaging | [test_sdintimaging.py](../../../frontends/casars-python/python/tests/test_sdintimaging.py) | Interferometer-only standard MFS, seven image planes and spectral coordinates. Legacy VLA mosaic and single-dish combination remain open. |
+| #2751 synthesisimager | [test_synthesisimager.py](../../../frontends/casars-python/python/tests/test_synthesisimager.py) | Standard Stokes I continuum and cube. Selected continuum prediction and unchanged unselected cells. |
+| #2752 synthesisutils | [selection](../../../frontends/casars-python/python/tests/test_synthesisutils.py), [cube conversion](../../../frontends/casars-python/python/tests/test_synthesisutils_cube.py), [parameters](../../../frontends/casars-python/python/tests/test_synthesis_params.py), [partitions](../../../frontends/casars-python/python/tests/test_synthesis_partitions.py) | Includes grid completeness and measured frequency differences. The upstream exact frequency assertion remains open. |
+| #2753 synthesisimstore and #2756 synthesisnormalizer | [test_synthesisnormalizer.py](../../../frontends/casars-python/python/tests/test_synthesisnormalizer.py) | Handle lifetime, partition gathering and single-term continuum normalization. |
+| #2754 synthesismaskhandler | [test_synthesismaskhandler.py](../../../frontends/casars-python/python/tests/test_synthesismaskhandler.py) | Single-polarization mask pruning and returned counts and persisted pixels. |
+| #2755 synthesisdeconvolver | [test_synthesisdeconvolver.py](../../../frontends/casars-python/python/tests/test_synthesisdeconvolver.py) | Högbom and Clark minor cycles, restoration and PB correction on saved continuum images. |
+| #2757 iterbotsink | [test_iterbotsink.py](../../../frontends/casars-python/python/tests/test_iterbotsink.py) | Cycle limits, stopping decisions and reset. Interactive viewer control remains open. |
+| #2758 combined workflow | [test_synthesis_cycle.py](../../../frontends/casars-python/python/tests/test_synthesis_cycle.py) and [example](../../../frontends/casars-python/examples/synthesis_cycle.py) | Two stop conditions, prediction, further major cycle, restored products, lock release and repeat execution. |
+
+Use `unittest/vishead/ngc5921.ms` for the modular workflow,
+`unittest/synthesisutils/` for frequency selection and
+`unittest/tclean/refim_point.ms` for the two SDINT comparison cases.
+The full SDINT suite also needs `unittest/sdintimaging/`.
+
+The two pending suites require explicit selection. From the repository
+root, run each with the pinned CASA interpreter and the native package on
+its import path.
+
+```sh
+for suite in synthesisutils sdintimaging; do
+    "$CASA_RS_CASA_PYTHON" tools/casa-compat/run_upstream_release_suites.py \
+        --suite "$suite" --implementation both --unfiltered \
+        --casatestdata "$CASA_RS_TESTDATA_ROOT" --out "target/upstream-$suite"
+done
+```
+
+SHA-256 checksums of the staged copies after whitespace normalization follow.
+
+```text
+beea344a522b82a5a215921308565382819d1ac654d579b4c6e1c1e4368eb2ed  casa-6.7.6.14/test_task_sdintimaging.py
+f3d5904205799c59a90147583feee3e9bb410bf02c45fc2553248567881ae67f  casa-6.7.6.14/test_tool_synthesisutils.py
+b4038922095dbfef8843afe5b24547a87e46420e6dafcf030d4cbb7eaee76d46  casa-6.7.6.14/test_tool_vpmanager.py
+```

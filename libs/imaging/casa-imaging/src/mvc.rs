@@ -442,29 +442,40 @@ pub(crate) fn project_mvc_model(
         }
         let channel = index / cells;
         if loaded_channel != Some(channel) {
-            let channel_pb = match saved_pb {
-                Some(image) => image
-                    .get_slice(&[0, 0, 0, channel], &[shape[0], shape[1], 1, 1])
-                    .map_err(other)?
-                    .into_iter()
-                    .collect(),
-                None => read_mvc_cube_primary_beam(&planned, &cube_inputs, channel)?.pixels,
-            };
             let frequency = cube_problem
                 .geometry()
                 .spectral()
                 .channel_centre_hz(channel)
                 .ok_or_else(invalid)?;
-            MvcModelChannel {
-                terms: [&terms[0], &terms[1]],
-                channel_pb: &channel_pb,
-                mean_pb,
-                channel_hz: frequency,
-                reference_hz: expansion_reference_hz,
-                cutoff: cube_problem.products().validity().primary_beam().cutoff(),
-                normalization: cube_problem.products().normalization(),
+            if controls.direct_taylor_sum() {
+                let offset = (frequency - expansion_reference_hz) / expansion_reference_hz;
+                for (index, value) in output.iter_mut().enumerate() {
+                    *value =
+                        crate::synthesis_store::add_term(terms[0][index], terms[1][index], offset);
+                    if !value.is_finite() {
+                        return Err(invalid());
+                    }
+                }
+            } else {
+                let channel_pb = match saved_pb {
+                    Some(image) => image
+                        .get_slice(&[0, 0, 0, channel], &[shape[0], shape[1], 1, 1])
+                        .map_err(other)?
+                        .into_iter()
+                        .collect(),
+                    None => read_mvc_cube_primary_beam(&planned, &cube_inputs, channel)?.pixels,
+                };
+                MvcModelChannel {
+                    terms: [&terms[0], &terms[1]],
+                    channel_pb: &channel_pb,
+                    mean_pb,
+                    channel_hz: frequency,
+                    reference_hz: expansion_reference_hz,
+                    cutoff: cube_problem.products().validity().primary_beam().cutoff(),
+                    normalization: cube_problem.products().normalization(),
+                }
+                .evaluate(&mut output)?;
             }
-            .evaluate(&mut output)?;
             loaded_channel = Some(channel);
         }
         let pixel = index % cells;

@@ -54,6 +54,7 @@ pub struct CasaImageWriter {
     alternate_coordinates: Option<Vec<(ImageDomainRole, CoordinateSystem)>>,
     main_psf_coordinates: Option<Arc<CoordinateSystem>>,
     mem_alpha: Option<f32>,
+    product_memory_gib: Option<[f32; 2]>,
     staged: Arc<Mutex<Vec<StagedImage>>>,
 }
 
@@ -164,6 +165,7 @@ impl CasaImageWriter {
             alternate_coordinates: None,
             main_psf_coordinates: None,
             mem_alpha: None,
+            product_memory_gib: None,
             staged: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -198,8 +200,16 @@ impl CasaImageWriter {
             alternate_coordinates: Some(coordinates),
             main_psf_coordinates: self.main_psf_coordinates.clone(),
             mem_alpha: self.mem_alpha,
+            product_memory_gib: self.product_memory_gib,
             staged: Arc::clone(&self.staged),
         }
+    }
+
+    /// Record the admitted product phase's peak demand and available budget
+    /// in bytes. CASA image miscinfo expresses both values in GiB.
+    pub fn set_product_memory(&mut self, required: u64, available: u64) {
+        self.product_memory_gib =
+            Some([required, available].map(|bytes| bytes as f32 / (1u64 << 30) as f32));
     }
 
     /// Use the separately gridded main PSF's coordinates for its image.
@@ -678,8 +688,7 @@ impl CasaImageWriter {
                 object_name: output.object_name.clone(),
             })
             .map_err(image_error)?;
-        // `SynthesisImager::createIMStore`'s, but its `memreq` and `memavail`,
-        // which describe CASA's run: one process, one chunk.
+        // SynthesisImager::createIMStore metadata for this run.
         let mut miscinfo = vec![
             RecordField::new(
                 "casars_imager_role",
@@ -693,6 +702,14 @@ impl CasaImageWriter {
             RecordField::new("mpiprocs", Value::Scalar(ScalarValue::Int32(1))),
             RecordField::new("chnchnks", Value::Scalar(ScalarValue::Int32(1))),
         ];
+        if let Some([required, available]) = self.product_memory_gib {
+            for (name, value) in [("memreq", required), ("memavail", available)] {
+                miscinfo.push(RecordField::new(
+                    name,
+                    Value::Scalar(ScalarValue::Float32(value)),
+                ));
+            }
+        }
         if matches!(member.role(), ProductRole::Model(_))
             && let Some(alpha) = self.mem_alpha
         {

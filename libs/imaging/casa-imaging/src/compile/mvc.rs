@@ -38,11 +38,13 @@ pub(crate) fn cube_request(
     cube.deconvolver = Deconvolver::Hogbom;
     cube.nterms = 1;
     cube.niter = 0;
-    cube.start = Some(format!("{lower}Hz"));
-    cube.width = Some(format!("{}Hz", (upper - lower) / channels as f64));
-    cube.interpolation = CubeInterpolation::Nearest;
-    // CASA's MVC cube uses usecubebriggs=False and reuses the continuum density.
-    cube.perchanweightdensity = false;
+    if !request.explicit_mvc_grid {
+        cube.start = Some(format!("{lower}Hz"));
+        cube.width = Some(format!("{}Hz", (upper - lower) / channels as f64));
+        cube.interpolation = CubeInterpolation::Nearest;
+        // CASA's MVC cube uses usecubebriggs=False and reuses the continuum density.
+        cube.perchanweightdensity = false;
+    }
     cube.restoration = false;
     cube.startmodel.clear();
     cube.continued_model = false;
@@ -202,16 +204,23 @@ pub(super) fn prepare_taylor(inputs: TaylorInputs<'_>) -> Result<TaylorView, sup
         Some(band),
         frame,
         None,
-        None,
+        if parent.explicit_mvc_grid {
+            parent.reffreq
+        } else {
+            None
+        },
     )?;
     // CASA's `PyMtmfsViaCubeSynthesisImager::copy_image` gives the Taylor
     // plane the cube's end-channel midpoint, full width and rest label.
     let cube = surveyed.spectral;
-    let first_hz = cube.image.reference_frequency_hz;
-    let last_hz = first_hz + (cube.output_channels - 1) as f64 * cube.image.increment_hz;
-    spectral.image.reference_frequency_hz = (first_hz + last_hz) / 2.0;
-    spectral.image.increment_hz = cube.output_channels as f64 * cube.image.increment_hz;
-    spectral.image.rest_frequency_hz = cube.image.rest_frequency_hz;
+    // SDINT initializes its Taylor products with an ordinary MFS run.
+    if !parent.explicit_mvc_grid {
+        let first_hz = cube.image.reference_frequency_hz;
+        let last_hz = first_hz + (cube.output_channels - 1) as f64 * cube.image.increment_hz;
+        spectral.image.reference_frequency_hz = (first_hz + last_hz) / 2.0;
+        spectral.image.increment_hz = cube.output_channels as f64 * cube.image.increment_hz;
+        spectral.image.rest_frequency_hz = cube.image.rest_frequency_hz;
+    }
     let taylor_surveyed = super::Surveyed {
         stores: surveyed.stores,
         reference: surveyed.reference,
