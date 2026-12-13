@@ -11,6 +11,58 @@ use super::{
 };
 
 impl SpectralCoordinate {
+    /// Check that a channel interval can be represented by its two end
+    /// frequencies without extrapolating beyond a spectral lookup table.
+    ///
+    /// # Errors
+    /// Returns an error for missing samples, nonmonotone grids, or a
+    /// frequency step too small to distinguish adjacent channel centres.
+    pub fn validate_channel_interval(
+        &self,
+        first: usize,
+        last: usize,
+    ) -> Result<(), CoordinateError> {
+        let invalid = |reason: &str| CoordinateError::InvalidRecord(reason.to_owned());
+        if first > last {
+            return Err(invalid("Reversed pixel interval"));
+        }
+        if let SpectralMapping::Tabular {
+            pixel_values,
+            world_values,
+            ..
+        } = &self.mapping
+        {
+            let monotone = |v: &[f64]| {
+                !v.is_empty()
+                    && v.iter().all(|x| x.is_finite())
+                    && (v.windows(2).all(|p| p[0] < p[1]) || v.windows(2).all(|p| p[0] > p[1]))
+            };
+            if !monotone(pixel_values)
+                || !monotone(world_values)
+                || pixel_values.len() != world_values.len()
+            {
+                return Err(invalid("Expected strictly monotone spectral samples"));
+            }
+            let a = pixel_values[0];
+            let b = pixel_values[pixel_values.len() - 1];
+            if a.min(b) > first as f64 || a.max(b) < last as f64 {
+                return Err(invalid("Channel interval exceeds spectral lookup table"));
+            }
+        }
+        let a = self.world_frequency_hz(first as f64)?;
+        let b = self.world_frequency_hz(last as f64)?;
+        if !a.is_finite()
+            || !b.is_finite()
+            || (first != last
+                && (a == b
+                    || a == self.world_frequency_hz(first as f64 + 1.)?
+                    || b == self.world_frequency_hz(last as f64 - 1.)?))
+        {
+            return Err(invalid("Invalid spectral channel spacing"));
+        }
+        Ok(())
+    }
+
     /// Resample a nonlinear spectral axis for a coordinate subimage.
     ///
     /// Origins and source channel indices use casacore's single-precision

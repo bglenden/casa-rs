@@ -117,6 +117,7 @@ PARTIAL = {
     "synthesisnormalizer": set(casa_signatures("synthesisnormalizer")["methods"]) - IMPLEMENTED["synthesisnormalizer"],
     "iterbotsink": {"pauseforinteraction"},
     "synthesisutils": {"fitPsfBeam", "advisechansel", "checkselectionparams", "checkgridparams", "checkimageparams", "updateimpars",
+                       "contdatapartition", "cubedatapartition", "cubedataimagepartition", "cubeimagepartition",
                        "apply_freq_dep_pb", "remove_freq_dep_pb", "cube_to_taylor_sum", "taylor_coeffs_to_cube"},
     "calibrater": {"setmodel", "setsolve", "posangcal", "setapply", "setcallib", "returndict",
                    "correct", "corrupt", "activityrec", "solve"},

@@ -59,7 +59,7 @@ const METHODS: &[Method] = &[
             param("npart", K::Int, D::Int(1)),
         ],
         R::Record,
-        S::NotYetImplemented,
+        S::Partial,
     ),
     Method {
         mutating: true,
@@ -86,7 +86,7 @@ const METHODS: &[Method] = &[
             param("nchannel", K::Int, D::Int(1)),
         ],
         R::Record,
-        S::NotYetImplemented,
+        S::Partial,
     ),
     method(
         "cubedatapartition",
@@ -98,7 +98,7 @@ const METHODS: &[Method] = &[
             param("frame", K::Text, D::Text("LSRK")),
         ],
         R::Record,
-        S::NotYetImplemented,
+        S::Partial,
     ),
     method(
         "cubeimagepartition",
@@ -107,7 +107,7 @@ const METHODS: &[Method] = &[
             param("npart", K::Int, D::Int(1)),
         ],
         R::Record,
-        S::NotYetImplemented,
+        S::Partial,
     ),
     Method {
         mutating: true,

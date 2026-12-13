@@ -12889,3 +12889,33 @@ the separate `reffreq` member. This loses the chosen reference when the
 caller reuses a verified record. casa-rs validates and retains the supplied
 string. See `test_reference_frequency_survives` in
 `test_synthesis_params.py`.
+
+## Synthesis partitions can omit rows or assign unrelated frequencies (#2752)
+
+Three reproductions with CASA 6.7.6.14 are covered in
+`test_synthesis_partitions.py`.
+
+* For `cubeimagepartition`, a field named `x` with seven channels and
+  `freqstart="10GHz"` split three ways yields two channels per part
+  starting at 1.0, 1.2 and 1.2 GHz. `SynthesisUtilMethods::cubeImagePartition`
+  calls this special-case code for two datasets. It uses integer division
+  and chooses between literal frequencies by casting the part index to
+  Bool. casa-rs requires a grid, shifts the origin of each part, and
+  distributes remainders as in CASA's `cubeDataImagePartition`. Seven
+  channels split three ways therefore give 3, 2 and 2.
+* Select field 1 of `unittest/vishead/ngc5921.ms` and request three
+  continuum partitions. CASA's `continuumDataPartition` gets the selected
+  row numbers, then replaces them with offsets in the selection. Applied
+  sequentially after selecting the field, the ranges return 1765, 1765
+  and 1762 rows. Applied simultaneously with the field as returned in
+  each dictionary, `ms.msselect` returns 0, 0 and 783 rows. The first
+  matching physical row is 4510 (one-based). casa-rs bounds each range
+  by the selected physical rows and retains any original TaQL predicate.
+* On the same MS, select field 0 and `0:2~4`, and split 1412.65 to
+  1414.2 MHz (LSRK) three ways. `mergeSpwSel` clamps the two ends
+  independently, yielding `0:2~4`, `0:21~4`, `0:42~4`. It also drops
+  channel strides. An empty SPW expression from `checkselectionparams`
+  gives no channels even where `*` matches. casa-rs retains strides,
+  uses `-1` for empty intersections and treats an unspecified SPW as all
+  windows. Input channels straddling an interval boundary can contribute
+  to both adjacent image partitions.

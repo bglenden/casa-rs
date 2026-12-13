@@ -2,11 +2,8 @@
 //! CASA synthesis utilities over the native imaging libraries.
 pub(crate) mod surface;
 
-use pyo3::{
-    exceptions::{PyNotImplementedError, PyRuntimeError},
-    prelude::*,
-    types::{PyDict, PyTuple},
-};
+use casa_imaging::synthesis_params::partition;
+use pyo3::{exceptions::PyRuntimeError, prelude::*, types::PyDict};
 use std::path::Path;
 
 fn warn_latitude(py: Python<'_>, record: Option<&Bound<'_, PyDict>>, key: &str) -> PyResult<()> {
@@ -30,7 +27,7 @@ fn warn_latitude(py: Python<'_>, record: Option<&Bound<'_, PyDict>>, key: &str) 
 fn parameters(
     py: Python<'_>,
     record: Option<&Bound<'_, PyDict>>,
-    f: fn(casa_core::RecordValue) -> Result<casa_core::RecordValue, String>,
+    f: impl FnOnce(casa_core::RecordValue) -> Result<casa_core::RecordValue, String> + Send,
 ) -> PyResult<Py<PyAny>> {
     let input = crate::tools::table::casa_record(py, record)?;
     let output = py.detach(|| f(input)).map_err(PyRuntimeError::new_err)?;
@@ -165,15 +162,14 @@ impl PySynthesisUtils {
     ) -> PyResult<Py<PyAny>> {
         parameters(py, selpars, casa_imaging::synthesis_params::selection)
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, selpars={}, npart=1)")]
+    #[pyo3(signature=(selpars=None,npart=1),text_signature="($self, selpars={}, npart=1)")]
     fn contdatapartition(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.contdatapartition is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        selpars: Option<&Bound<'_, PyDict>>,
+        npart: i32,
+    ) -> PyResult<Py<PyAny>> {
+        parameters(py, selpars, move |input| partition::continuum(input, npart))
     }
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(cubename="",mtname="",nterms=2,reffreq="",imtype=0,pblimit=0.2))]
@@ -205,35 +201,53 @@ impl PySynthesisUtils {
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(true)
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, selpars={}, incsys={}, npart=1, nchannel=1)")]
+    #[pyo3(signature=(selpars=None,incsys=None,npart=1,nchannel=1),text_signature="($self, selpars={}, incsys={}, npart=1, nchannel=1)")]
     fn cubedataimagepartition(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.cubedataimagepartition is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        selpars: Option<&Bound<'_, PyDict>>,
+        incsys: Option<&Bound<'_, PyDict>>,
+        npart: i32,
+        nchannel: i32,
+    ) -> PyResult<Py<PyAny>> {
+        let grid = crate::tools::table::casa_record(py, incsys)?;
+        if grid.fields().is_empty() {
+            return Ok(py.None());
+        }
+        parameters(py, selpars, move |input| {
+            partition::cube_data_image(input, grid, npart, nchannel)
+        })
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, selpars={}, npart=1, fstart=[], fend=[], frame='LSRK')")]
+    #[pyo3(signature=(selpars=None,npart=1,fstart=None,fend=None,frame="LSRK"),text_signature="($self, selpars={}, npart=1, fstart=[], fend=[], frame='LSRK')")]
     fn cubedatapartition(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.cubedatapartition is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        selpars: Option<&Bound<'_, PyDict>>,
+        npart: i32,
+        fstart: Option<crate::convert::Variant>,
+        fend: Option<crate::convert::Variant>,
+        frame: &str,
+    ) -> PyResult<Py<PyAny>> {
+        let hz = |v: Option<crate::convert::Variant>, default: f64| -> PyResult<f64> {
+            match v {
+                Some(q) if !q.is_empty_sequence() => Ok(crate::convert::quantity_value(&q, "Hz")?),
+                _ => Ok(default),
+            }
+        };
+        let band = [hz(fstart, 1e9)?, hz(fend, 1.5e9)?];
+
+        parameters(py, selpars, move |input| {
+            partition::cube_data(input, npart, band, frame)
+        })
     }
-    #[pyo3(signature=(*_args,**_kwargs),text_signature="($self, impars={}, npart=1)")]
+    #[pyo3(signature=(impars=None,npart=1),text_signature="($self, impars={}, npart=1)")]
     fn cubeimagepartition(
         &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(
-            "synthesisutils.cubeimagepartition is not implemented (#2752)",
-        ))
+        py: Python<'_>,
+        impars: Option<&Bound<'_, PyDict>>,
+        npart: i32,
+    ) -> PyResult<Py<PyAny>> {
+        parameters(py, impars, move |input| partition::images(input, npart))
     }
     #[pyo3(signature=(cubename="",mtname="",pblimit=0.2))]
     fn remove_freq_dep_pb(

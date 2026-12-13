@@ -40,3 +40,25 @@ In `synthesisutils.checkimageparams` and `checkgridparams`, a colon
 in either angle means hours. A declination of `+01:00:00` therefore
 places the center at **+15°**. Both tools warn when the latitude uses
 colons. Explicit degree units also work across task-specific parsers.
+
+### Partitioning a spectral cube
+
+Pass a dictionary of numbered image fields to
+`synthesisutils.cubeimagepartition`. Supply a single spectral grid per
+field, either a CASA coordinate record in `csys` or explicit frequency
+quantities for `start` and `width` (also accepted as `freqstart` and
+`freqstep`). For example, this produces three images with 3, 2 and
+2 channels in descending frequency order.
+
+```python
+from casars.tools import synthesisutils
+
+fields = {"0": {"imagename": "cube", "nchan": 7,
+                "start": "1.42GHz", "width": "-1MHz"}}
+parts = synthesisutils().cubeimagepartition(fields, npart=3)
+```
+
+The partitioner rejects ambiguous or missing grids, extrapolation beyond
+tabulated frequencies, and requests for more parts than channels.
+These choices avoid CASA 6.7.6.14's hardcoded start frequencies and
+dropped remainder channels.

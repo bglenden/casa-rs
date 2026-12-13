@@ -8,6 +8,7 @@ use casa_core::quanta::{MvAngle, Quantity};
 use casa_core::{ArrayValue as A, RecordValue as Record, ScalarValue as S, Value as V};
 use std::path::Path;
 mod image;
+pub mod partition;
 pub use image::image;
 
 fn quantity(q: &Quantity) -> String {
@@ -287,6 +288,18 @@ pub fn update(mut record: Record) -> Result<Record, String> {
     if record.get("csys").is_none() {
         return Ok(record);
     }
+    let shape = imshape(&record)?;
+    if record.get("direction0").is_some() || record.get("spectral2").is_some() {
+        return Err("Top-level coordinate overrides require #2752".into());
+    }
+    record.upsert("imsize", A::from_i32_vec(shape[..2].to_vec()).into());
+    if record.get("nchan").is_some() {
+        record.upsert("nchan", S::Int32(shape[3]).into());
+    }
+    Ok(record)
+}
+
+fn imshape(record: &Record) -> Result<Vec<i32>, String> {
     let shape = match record.get("imshape") {
         Some(V::Array(A::Int32(a))) if a.ndim() == 1 => a.iter().copied().collect::<Vec<_>>(),
         Some(V::Array(A::Int64(a))) if a.ndim() == 1 => {
@@ -297,12 +310,5 @@ pub fn update(mut record: Record) -> Result<Record, String> {
     if shape.len() != 4 || shape.iter().any(|&i| i <= 0) {
         return Err("Expected four positive imshape dimensions with csys (#2752)".into());
     }
-    if record.get("direction0").is_some() || record.get("spectral2").is_some() {
-        return Err("Top-level coordinate overrides require #2752".into());
-    }
-    record.upsert("imsize", A::from_i32_vec(shape[..2].to_vec()).into());
-    if record.get("nchan").is_some() {
-        record.upsert("nchan", S::Int32(shape[3]).into());
-    }
-    Ok(record)
+    Ok(shape)
 }

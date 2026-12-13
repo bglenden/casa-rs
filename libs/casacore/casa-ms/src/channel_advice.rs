@@ -299,24 +299,49 @@ pub fn advise(
             }
             Ok(Advice::Frequencies(band))
         }
-        Request::Channels(mut edges, width) => {
-            edges.sort_by(f64::total_cmp);
-            let [lo, hi] = obs.observed_band(&ms, edges)?;
-            let mut ranges = vec![];
-            for id in 0..windows.row_count() {
-                let centres = windows.chan_freq(id)?;
-                let widths = windows.chan_width(id)?;
-                if let Some((start, end)) = overlap(
-                    &centres,
-                    &widths,
-                    lo - width.abs() * 0.5,
-                    hi + width.abs() * 0.5,
-                )? {
-                    ranges.push([id as i64, start as i64, (end - start + 1) as i64]);
-                }
+        Request::Channels(edges, width) => Ok(Advice::Channels(obs.channels(&ms, edges, width)?)),
+    }
+}
+
+/// Return window, first channel and count for each requested frequency
+/// interval in Hz. Read observing epochs once for all partitions.
+pub fn channel_intervals(
+    ms: &MeasurementSet,
+    field: usize,
+    frame: &str,
+    bands: &[[f64; 2]],
+) -> MsResult<Vec<Vec<[i64; 3]>>> {
+    let obs = Observation::read(ms, Source::new(ms, field, frame, "", true)?, field)?;
+    bands
+        .iter()
+        .map(|&edges| obs.channels(ms, edges, 0.))
+        .collect()
+}
+
+impl Observation {
+    fn channels(
+        &self,
+        ms: &MeasurementSet,
+        mut edges: [f64; 2],
+        width: f64,
+    ) -> MsResult<Vec<[i64; 3]>> {
+        let windows = ms.spectral_window()?;
+        edges.sort_by(f64::total_cmp);
+        let [lo, hi] = self.observed_band(ms, edges)?;
+        let mut ranges = vec![];
+        for id in 0..windows.row_count() {
+            let centres = windows.chan_freq(id)?;
+            let widths = windows.chan_width(id)?;
+            if let Some((start, end)) = overlap(
+                &centres,
+                &widths,
+                lo - width.abs() * 0.5,
+                hi + width.abs() * 0.5,
+            )? {
+                ranges.push([id as i64, start as i64, (end - start + 1) as i64]);
             }
-            Ok(Advice::Channels(ranges))
         }
+        Ok(ranges)
     }
 }
 
