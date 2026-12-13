@@ -584,6 +584,49 @@ pub enum WeightingGeneration {
 }
 
 impl WeightingGeneration {
+    /// Restore one global CASA density plane in x-fastest order and the
+    /// exact saved denominator coefficients, including uniform (1, 0).
+    ///
+    /// # Errors
+    /// Refuses mismatched dimensions, nonfinite or negative weights and
+    /// invalid coefficients.
+    pub fn from_saved_density(
+        shape: DensityGridShape,
+        pixels: &[f32],
+        f2: f64,
+        d2: f64,
+    ) -> Result<Self, OperatorError> {
+        if shape.total_planes() != 1
+            || pixels.len() != shape.cells()
+            || pixels.iter().any(|v| !v.is_finite() || *v < 0.0)
+            || !f2.is_finite()
+            || !d2.is_finite()
+            || f2 < 0.0
+            || d2 < 0.0
+            || (f2 == 0.0 && d2 == 0.0)
+        {
+            return Err(OperatorError::Weighting {
+                reason: "invalid saved density plane",
+            });
+        }
+        let mut grid = DensityGrid::new(shape);
+        for (dest, src) in grid.cells.iter_mut().zip(pixels) {
+            *dest = f64::from(*src);
+        }
+        grid.sum_weights[0] = grid.cells.iter().sum();
+        Ok(Self::Density {
+            grid,
+            robust: Some(RobustFactors {
+                robust: 0.0,
+                f2: vec![f2],
+                d2,
+                cube_zero_sum: false,
+            }),
+            bandwidth: None,
+            taper: None,
+        })
+    }
+
     /// Uniform, Briggs or Briggs bandwidth-taper weighting over `grid`.
     pub fn density(
         grid: DensityGrid,

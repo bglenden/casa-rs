@@ -7,7 +7,7 @@ use crate::tools::surface::{
 const METHODS: &[Method] = &[
     Method {
         mutating: true,
-        ..method("apparentsens", &[], R::Record, S::NotYetImplemented)
+        ..method("apparentsens", &[], R::Record, S::Partial)
     },
     Method {
         mutating: true,
@@ -91,7 +91,7 @@ const METHODS: &[Method] = &[
     },
     Method {
         mutating: true,
-        ..method("getweightdensity", &[], R::Text, S::NotYetImplemented)
+        ..method("getweightdensity", &[], R::Text, S::Partial)
     },
     Method {
         mutating: true,
@@ -245,7 +245,7 @@ const METHODS: &[Method] = &[
             "setweightdensity",
             &[param("type", K::Text, D::Text(""))],
             R::Bool,
-            S::NotYetImplemented,
+            S::Partial,
         )
     },
     Method {

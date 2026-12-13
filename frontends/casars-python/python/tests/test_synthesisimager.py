@@ -60,6 +60,8 @@ def run(api, reader, vis, root, mode, weighting):
         assert (
             Path(si.getImageName(0, "PSF")).resolve() == Path(prefix + ".psf").resolve()
         )
+        if api is tools:
+            si.getimstore().done()
         assert not Path(prefix + ".residual").exists()
         assert si.makepb() is False
         if mode == "model":
@@ -124,6 +126,9 @@ def test_call_order():
     assert not si.hpg_enabled()
     for method in (
         si.getcsys,
+        si.apparentsens,
+        si.getweightdensity,
+        si.setweightdensity,
         si.makepsf,
         si.defineimage,
         si.getimstore,
@@ -181,7 +186,7 @@ def test_saved_grid_and_store_lifetime(tmp_path, ms_fixture):
     assert read(casa, prefix + ".psf")[0].max() == pytest.approx(1.0)
 
 
-def predict(api, casa, root, source, last):
+def predict(api, casa, root, source, last, cube):
     root.mkdir()
     vis = str(shutil.copytree(source, root / "tiny.ms"))
     prefix = str(root / "predict")
@@ -216,11 +221,13 @@ def predict(api, casa, root, source, last):
                 "cell": ["10arcsec"] * 2,
                 "phasecenter": "",
                 "stokes": "I",
-                "specmode": "mfs",
-                "nchan": 1,
+                "specmode": "cube" if cube else "mfs",
+                "nchan": 4 if cube else 1,
             },
             {"gridder": "standard", "imagename": prefix},
         )
+        if cube:
+            si.normalizerinfo({"imagename": prefix, "pblimit": -0.2})
         si.setweighting()
         si.makepsf()
         si.unlockimages()
@@ -228,8 +235,8 @@ def predict(api, casa, root, source, last):
         ia.open(prefix + ".psf")
         cs = ia.coordsys()
         ia.done()
-        pixels = np.zeros((32, 32, 1, 1), dtype=np.float32)
-        pixels[15, 17] = 0.25
+        pixels = np.zeros((32, 32, 1, 4 if cube else 1), dtype=np.float32)
+        pixels[15, 17] = [0.25, 0.5, 0.75, 1.0] if cube else 0.25
         ia.fromarray(outfile=prefix + ".model", pixels=pixels, csys=cs.torecord())
         ia.setbrightnessunit("Jy/pixel")
         ia.done()
@@ -258,11 +265,12 @@ def predict(api, casa, root, source, last):
     return data, selected, seed
 
 
+@pytest.mark.parametrize("cube", [False, True], ids=["continuum", "cube"])
 @pytest.mark.parametrize("last", [False, True])
-def test_prediction(tmp_path, ms_fixture, last):
+def test_prediction(tmp_path, ms_fixture, last, cube):
     casa = pytest.importorskip("casatools")
-    a, sel, seed = predict(casa, casa, tmp_path / "casa", ms_fixture, last)
-    b, _, _ = predict(tools, casa, tmp_path / "native", ms_fixture, last)
+    a, sel, seed = predict(casa, casa, tmp_path / "casa", ms_fixture, last, cube)
+    b, _, _ = predict(tools, casa, tmp_path / "native", ms_fixture, last, cube)
     np.testing.assert_array_equal(b[~sel], seed[~sel])
     assert np.linalg.norm(a[sel] - b[sel]) / np.linalg.norm(a[sel]) < 0.001
 
@@ -308,3 +316,117 @@ def test_product_conflicts(tmp_path, ms_fixture):
     with pytest.raises(RuntimeError, match="Broken"):
         si.executemajorcycle()
     si.done()
+
+
+@pytest.mark.parametrize(
+    "mode,cell,cube",
+    [
+        ("uniform", 10, False),
+        ("uniform", 120, False),
+        ("briggs", 120, False),
+        ("uniform", 10, True),
+        ("briggs", 10, True),
+    ],
+)
+def test_density_exchange(tmp_path, ms_fixture, mode, cell, cube):
+    casa = pytest.importorskip("casatools")
+    vis = str(shutil.copytree(ms_fixture, tmp_path / "tiny.ms"))
+
+    def prepare(api, name):
+        si = api.synthesisimager()
+        prefix = str(tmp_path / name)
+        si.selectdata(
+            {
+                "msname": vis,
+                "field": "0",
+                "spw": "0:3~6",
+                "datacolumn": "data",
+                "readonly": True,
+            }
+        )
+        si.defineimage(
+            {
+                "imagename": prefix,
+                "imsize": [32, 32],
+                "cell": [f"{cell}arcsec"] * 2,
+                "phasecenter": "",
+                "specmode": "cube" if cube else "mfs",
+                "nchan": 4 if cube else 1,
+            },
+            {"imagename": prefix, "gridder": "standard"},
+        )
+        if cube:
+            si.normalizerinfo({"imagename": prefix, "pblimit": -0.2})
+        si.setweighting(type="natural")
+        assert si.getweightdensity() == ""
+        si.setweighting(type=mode)
+        return si
+
+    def density(api, name):
+        si = prepare(api, name)
+        try:
+            filename = si.getweightdensity()
+            assert filename == str(tmp_path / (name + ".gridwt"))
+            if api is tools:
+                assert si.getweightdensity() == filename
+            si.makepsf()
+            si.unlockimages()
+        finally:
+            si.done()
+        image = casa.image()
+        image.open(filename)
+        try:
+            return filename, image.getchunk(), image.miscinfo()
+        finally:
+            image.done()
+
+    if not cube:
+        results = []
+        for api, name in [(casa, "sensitivity_ref"), (tools, "sensitivity_native")]:
+            si = prepare(api, name)
+            try:
+                results.append(si.apparentsens())
+                assert (tmp_path / (name + ".psf")).is_dir()
+            finally:
+                si.done()
+        for key in ("effSens", "relToNat"):
+            assert results[1][key] == pytest.approx(results[0][key], rel=1e-5)
+    reference, expected, meta = density(casa, "ref")
+    actual, pixels, info = density(tools, "native")
+    np.testing.assert_allclose(pixels, expected, rtol=1e-5)
+    for key in ["f2", "d2", "numfield", "multimapsize", "val0"]:
+        np.testing.assert_allclose(info[key], meta[key], rtol=1e-5)
+    assert info["key0"] == meta["key0"]
+    for api, name, source in [
+        (casa, "from_native", actual),
+        (tools, "from_casa", reference),
+    ]:
+        si = prepare(api, name)
+        try:
+            si.setweighting(type="natural")
+            if api is tools:
+                with pytest.raises(RuntimeError):
+                    si.setweightdensity(str(tmp_path / "ref.psf"))
+                assert si.getweightdensity() == ""
+            assert si.setweightdensity(source) is False
+            si.makepsf()
+            si.unlockimages()
+        finally:
+            si.done()
+    for suffix in (".sumwt", ".psf"):
+        a = read(casa, str(tmp_path / ("from_native" + suffix)))[0]
+        b = read(casa, str(tmp_path / ("from_casa" + suffix)))[0]
+        np.testing.assert_array_equal(
+            a, read(casa, str(tmp_path / ("ref" + suffix)))[0]
+        )
+        direct = read(casa, str(tmp_path / ("native" + suffix)))[0]
+        if mode == "briggs":
+            # The persisted Float coefficient rounds the native f64 denominator.
+            limit = 2e-6 if cube else 1e-6
+            assert np.linalg.norm(b - direct) < limit * np.linalg.norm(direct)
+        else:
+            np.testing.assert_array_equal(b, direct)
+        # CASA drops the final grid row and column. See CASA (C++) bugs.md #2751.
+        edge = mode == "uniform" and cell == 120 and suffix == ".psf"
+        limit = 0.00113 if edge else 0.001
+        assert np.linalg.norm(a - b) < limit * np.linalg.norm(a), suffix

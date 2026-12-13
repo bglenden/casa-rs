@@ -149,16 +149,11 @@ impl PySynthesisImager {
         .map_err(PyRuntimeError::new_err)?;
         Ok(false)
     }
-    #[pyo3(name="apparentsens", signature=(*args,**kwargs),text_signature="($self)")]
-    fn apparentsens(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.apparentsens is not supported (#2751)",
-        ))
+    fn apparentsens(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let result = py
+            .detach(|| self.0.apparent_sensitivity())
+            .map_err(PyRuntimeError::new_err)?;
+        CasaValue::parameter_record(&result).into_python(py)
     }
     #[pyo3(name="drygridding", signature=(*args,**kwargs),text_signature="($self, cflist=[''])")]
     fn drygridding(
@@ -193,16 +188,9 @@ impl PySynthesisImager {
             "synthesisimager.fillcfcache is not supported (#2751)",
         ))
     }
-    #[pyo3(name="getweightdensity", signature=(*args,**kwargs),text_signature="($self)")]
-    fn getweightdensity(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.getweightdensity is not supported (#2751)",
-        ))
+    fn getweightdensity(&self, py: Python<'_>) -> PyResult<String> {
+        py.detach(|| self.0.get_density())
+            .map_err(PyRuntimeError::new_err)
     }
     #[pyo3(name="inithpg", signature=(*args,**kwargs),text_signature="($self)")]
     fn inithpg(
@@ -319,16 +307,11 @@ impl PySynthesisImager {
             "synthesisimager.setimage is not supported (#2751)",
         ))
     }
-    #[pyo3(name="setweightdensity", signature=(*args,**kwargs),text_signature="($self, type='')")]
-    fn setweightdensity(
-        &self,
-        args: &Bound<'_, PyTuple>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        let _ = (args, kwargs);
-        Err(PyNotImplementedError::new_err(
-            "synthesisimager.setweightdensity is not supported (#2751)",
-        ))
+    #[pyo3(signature=(r#type=""))]
+    fn setweightdensity(&mut self, py: Python<'_>, r#type: &str) -> PyResult<bool> {
+        py.detach(|| self.0.set_density(r#type))
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(false)
     }
     #[pyo3(name="tuneselectdata", signature=(*args,**kwargs),text_signature="($self)")]
     fn tuneselectdata(

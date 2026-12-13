@@ -8,7 +8,7 @@
 //! `superuniform`, `radial`, or `briggs`), without writing image products.
 
 mod request;
-mod run;
+pub(crate) mod run;
 #[cfg(test)]
 mod tests;
 

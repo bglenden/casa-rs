@@ -20,7 +20,7 @@ pub(crate) fn open_product(base: &Path, member: &str, write: bool) -> Result<Ima
     open_path(&product_path(base, member), write)
 }
 
-fn open_path(path: &Path, write: bool) -> Result<Image, ImageError> {
+pub(crate) fn open_path(path: &Path, write: bool) -> Result<Image, ImageError> {
     let AnyPagedImage::Float32(mut image) = AnyPagedImage::open_with_lock(path, 1)? else {
         return Err(invalid(format!(
             "Expected a Float image in {}",

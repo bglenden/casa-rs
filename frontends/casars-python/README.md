@@ -101,12 +101,21 @@ during the major pass. Each operation runs the shared imaging application
 in a private temporary directory and publishes only the requested products.
 This recomputes the gridding pass for separate PSF, PB and residual calls.
 
-For continuum prediction, select a writable copy with
+For continuum imaging, `apparentsens()` makes the PSF and returns the
+effective and relative sensitivity. Uniform and Briggs weighting can
+exchange a single untapered `.gridwt` image with CASA. Use
+`getweightdensity()` to write it and `setweightdensity(path)` to load
+a snapshot on a matching grid. Calling `setweighting()` clears that
+snapshot. Natural weighting returns an empty density path.
+
+For continuum or cube prediction, select a writable copy with
 `readonly=False, usescratch=True` and provide a matching, unmasked
 `.model`. Both `predictmodel()` and a final major cycle can update the
-selected `MODEL_DATA` cells. Virtual models, writable cube prediction,
-weight-density exchange, MPI, HPG and additional gridders remain tracked
-in [#2751](https://github.com/bglenden/casa-rs/issues/2751).
+selected `MODEL_DATA` cells. Cubes share a single density plane across
+channels. Per-channel density, virtual models, cube sensitivity and
+additional gridders are outside the supported profile. On this local
+backend `hpg_enabled()` returns false. The method inventory lists
+`inithpg`, `initmpi` and `releasempi` as unsupported. See [#2751](https://github.com/bglenden/casa-rs/issues/2751).
 
 [Run a modular CLEAN cycle](examples/synthesis_cycle.py) with the
 `unittest/vishead/ngc5921.ms` CASA test fixture. The example creates a

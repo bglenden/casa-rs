@@ -140,6 +140,28 @@ pub fn apparent_sensitivity_with_context(
         return Err(ApparentSensError::Cancelled);
     }
     let imaging = request.to_imaging_request()?;
+    sensitivity(&imaging, context)
+}
+
+pub(crate) fn sensitivity(
+    imaging: &crate::ImagingRequest,
+    context: &RunContext,
+) -> Result<ApparentSensOutcome, ApparentSensError> {
+    with_weights(imaging, context, |source, team, npol, generation| {
+        measure(source, team, npol, generation, context)
+    })
+}
+
+pub(crate) fn with_weights<T>(
+    imaging: &crate::ImagingRequest,
+    context: &RunContext,
+    consume: impl FnOnce(
+        &mut dyn BoundedSource,
+        &casa_imaging_runtime::pass::WorkerTeam,
+        usize,
+        &casa_imaging_operator::WeightingGeneration,
+    ) -> Result<T, ApparentSensError>,
+) -> Result<T, ApparentSensError> {
     charge_process_caches(&context.host, &context.policy)?;
     let _measures = casa_imaging_runtime::admit(
         &context.host,
@@ -150,7 +172,7 @@ pub fn apparent_sensitivity_with_context(
         },
     )?;
 
-    let prepared = crate::compile::prepare(&imaging, context)?;
+    let prepared = crate::compile::prepare(imaging, context)?;
     let observation = compile_observation(prepared.snapshot).map_err(PrepareError::from)?;
     drop(prepared.survey);
     let problem = compile(ProblemInput::new(
@@ -161,6 +183,7 @@ pub fn apparent_sensitivity_with_context(
     ))?;
 
     let runtime = ApplicationRuntime {
+        density: None,
         host: context.host,
         resource_policy: context.policy,
         backend: BackendChoice::Cpu,
@@ -210,8 +233,18 @@ pub fn apparent_sensitivity_with_context(
             &runtime.spill_directory,
             u64::MAX,
         ),
+        imaging.saved_density.as_deref(),
     )?;
+    consume(&mut source, team, npol, &weighting_gen.0)
+}
 
+fn measure(
+    source: &mut dyn BoundedSource,
+    team: &casa_imaging_runtime::pass::WorkerTeam,
+    npol: usize,
+    weighting_gen: &casa_imaging_operator::WeightingGeneration,
+    context: &RunContext,
+) -> Result<ApparentSensOutcome, ApparentSensError> {
     source
         .begin(PlaneRange::new(0, 1), false, SampleContent::FlagsAndWeights)
         .map_err(PassError::Source)?;
@@ -257,9 +290,7 @@ pub fn apparent_sensitivity_with_context(
                     gradient: [0.0, 0.0],
                 };
                 let density_uv = DensityUv::casa(uvw_m, freq_hz);
-                let w_img = weighting_gen
-                    .0
-                    .imaging_weight(&placement, density_uv, w_unpol);
+                let w_img = weighting_gen.imaging_weight(&placement, density_uv, w_unpol);
                 if !w_img.is_finite() || w_img <= 0.0 {
                     continue;
                 }

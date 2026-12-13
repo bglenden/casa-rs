@@ -1108,6 +1108,7 @@ impl Deployment {
                 })?;
         Ok(ApplicationNative {
             runtime: ApplicationRuntime {
+                density: None,
                 host,
                 resource_policy,
                 backend,

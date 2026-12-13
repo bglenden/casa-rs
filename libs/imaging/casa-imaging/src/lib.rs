@@ -129,6 +129,7 @@ pub struct RunContext {
 /// The host, policy, backend and cancellation of one native run.
 #[derive(Clone, Debug)]
 pub(crate) struct ApplicationRuntime {
+    pub(crate) density: Option<std::sync::Arc<synthesis_imager::SavedDensity>>,
     pub(crate) host: HostResources,
     pub(crate) resource_policy: ResourcePolicy,
     pub(crate) backend: BackendChoice,
@@ -506,6 +507,7 @@ fn prepare_and_run(
                 }
                 None => compile_run(request, context, &resolved),
             }?;
+            deployed.runtime.density = request.saved_density.clone();
             if raw_major {
                 deployed.publication.controls = deployed.publication.controls.raw_major_cycle();
             }

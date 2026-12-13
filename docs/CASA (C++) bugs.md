@@ -12995,3 +12995,30 @@ and 14,324 respectively. Neither reaches the requested operation.
 The two methods are absent from the pinned public task choices. Keep
 the original skips visible and count only the two radial methods as
 executed task checks. This is a test defect, with no science-code change.
+
+## Standard GridFT loses boundary taps in the PSF (#2751)
+
+Run `test_synthesisimager.py::test_density_exchange` with CASA 6.7.6.14,
+`unittest/vishead/ngc5921.ms`, field 0, SPW 0 channels 3–6, uniform
+weighting, 32 × 32 Stokes I pixels at 120 arcsec. CASA gives a sum of
+weights of 133.74397278 and casa-rs gives 133.74790955. The raw PSFs
+differ by 0.00112475 normalized RMS. Reading the other implementation's
+density grid reproduces each implementation's direct PSF exactly.
+
+In the inspected CASA 6.7.5.18 source, `TransformMachines2/GridFT.cc`
+uses `FTMachine::findGridSector`. Its final sector ends one cell before
+the end of the one-based grid. The Fortran `sectggridd` in `fgridft.f`
+clips taps to those sectors and accumulates only the retained taps in
+the weight. Even a fully fitting kernel can lose taps in the final row
+or column. Experimentally applying that crop and weight adjustment in
+the Rust CPU gridder reduced the PSF difference to 7.44e-7. At 10 arcsec
+both builds gave 1.71e-6.
+
+Keep all valid taps for the standard gridder to preserve the full
+support used during prediction. The approved exception bounds only
+the 120 arcsec uniform PSF in this fixture at 0.00113. The sum of
+weights and other PSFs retain the 0.001 limit. Uniform exchange requires exact agreement in both directions.
+For Briggs the native calculation uses a double-precision factor.
+Reading the CASA Float factor changes its PSF by 4.20e-7 normalized
+RMS for continuum and 1.27e-6 for the 10 arcsec four-channel cube,
+bounded at 1e-6 and 2e-6 respectively.

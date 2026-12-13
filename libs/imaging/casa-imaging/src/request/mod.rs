@@ -69,6 +69,9 @@ pub struct ImagingRequest {
     /// SDINT constructs Taylor normals on the requested spectral grid.
     #[serde(skip)]
     pub(crate) explicit_mvc_grid: bool,
+    /// One immutable snapshot from synthesisimager.setweightdensity.
+    #[serde(skip)]
+    pub(crate) saved_density: Option<std::sync::Arc<crate::synthesis_imager::SavedDensity>>,
     /// The MeasurementSets of tclean's `vis`, in the order it names them,
     /// each with the selection tclean applies to it: its own selectors, or
     /// the one each selector gives every MeasurementSet. Compile images them

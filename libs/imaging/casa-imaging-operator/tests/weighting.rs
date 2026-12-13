@@ -593,3 +593,21 @@ fn radial_weights_scale_the_input_weight_by_casas_uv_distance() {
     let weight = tapered.imaging_weight(&placement(50.0, 100.0), unit, 1.0);
     assert!((weight - 125.0).abs() < 1e-4, "{weight}");
 }
+
+#[test]
+fn saved_density_uses_u_fastest_and_both_coefficients() {
+    let mut pixels = [0.0; 64];
+    pixels[5 * 8 + 6] = 4.0;
+    let restore = |values: &[f32], f2, d2| {
+        WeightingGeneration::from_saved_density(shape(DensityCellRule::Standard), values, f2, d2)
+    };
+    let generation = restore(&pixels, 0.5, 1.0).unwrap();
+    assert_eq!(weight(&generation, -250.0, 125.0, 6.0), 2.0);
+    assert!(restore(&pixels[..63], 1.0, 0.0).is_err());
+    assert!(restore(&pixels, 0.0, 0.0).is_err());
+    assert!(restore(&pixels, f64::NAN, 1.0).is_err());
+    for bad in [-1.0, f32::INFINITY] {
+        pixels[0] = bad;
+        assert!(restore(&pixels, 1.0, 0.0).is_err());
+    }
+}

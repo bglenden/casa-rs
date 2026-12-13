@@ -60,6 +60,7 @@ pub(crate) use continuation::Forms;
 
 /// What one native imaging run needs besides the compiled problem.
 pub(crate) struct ImagingInputs<'a> {
+    pub(crate) density: Option<&'a crate::synthesis_imager::SavedDensity>,
     pub(crate) problem: &'a CompiledProblem,
     pub(crate) mvc: Option<MvcCycleSpec<'a>>,
     pub(crate) psf_cutoff: f32,
@@ -677,6 +678,7 @@ impl<'a> Run<'a> {
             streaming,
             &cancel,
             (&host, &policy, inputs.spill_directory, plan_free),
+            inputs.density,
         )?;
         tracing::info!(
             "imaging weights: {} workers, {:.2} s",

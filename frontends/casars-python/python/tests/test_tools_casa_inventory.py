@@ -13,17 +13,15 @@ from __future__ import annotations
 
 import inspect
 
-import pytest
-
 import casars
-from casars import tools
-
+import pytest
 from _casa_tools import (
     assert_bundle_describes,
     assert_casa_signatures,
     assert_live_signatures,
     casa_signatures,
 )
+from casars import tools
 
 #: Each tool, and the issue its refused methods name.
 ISSUES = {"image": 1027, "coordsys": 1027, "table": 1028, "msmetadata": 1029, "ms": 1030,
@@ -118,7 +116,7 @@ IMPLEMENTED["synthesisnormalizer"] = {"done", "getimstore", "setimstore", "unloc
 IMPLEMENTED["synthesisdeconvolver"] = {"done"}
 IMPLEMENTED["synthesisimager"] = {"done", "hpg_enabled"}
 PARTIAL = {
-    "synthesisimager": {"selectdata", "defineimage", "getcsys", "updatenchan", "getimstore", "unlockimages", "getImageName", "setweighting", "normalizerinfo", "predictmodel", "makepsf", "makepb", "executemajorcycle"},
+    "synthesisimager": {"selectdata", "defineimage", "getcsys", "updatenchan", "getimstore", "unlockimages", "getImageName", "apparentsens", "getweightdensity", "setweightdensity", "setweighting", "normalizerinfo", "predictmodel", "makepsf", "makepb", "executemajorcycle"},
     "synthesisdeconvolver": set(casa_signatures("synthesisdeconvolver")["methods"]) - {"done","interactivegui"},
     "synthesisnormalizer": set(casa_signatures("synthesisnormalizer")["methods"]) - IMPLEMENTED["synthesisnormalizer"],
     "iterbotsink": {"pauseforinteraction"},

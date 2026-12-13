@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Modular imaging over the same compiler and executor as tclean.
-//! Between calls retain only selection and grid metadata. Major passes
+//! Between calls an imported density retains one Arc of 4*nx*ny bytes
+//! plus two scalars. The ordinary admitted density pass owns the f64 grid. Major passes
 //! use the normal admission policy. Publication streams one Float plane at
 //! a time from the temporary family, plus input and output tile caches.
 //! Replacing a masked cube also reads one Boolean cube to update mask0.
@@ -27,6 +28,7 @@ pub struct Imager {
     selection: Option<Options>,
     field: Option<Field>,
     model_column: bool,
+    field_id: i32,
 }
 
 struct Field {
@@ -37,6 +39,7 @@ struct Field {
     shape: [usize; 3],
     cube: bool,
     normalized: bool,
+    density: Option<Arc<SavedDensity>>,
 }
 
 /// Members of a standard-grid major pass.
@@ -115,6 +118,7 @@ impl Imager {
         }
         options.insert("vis".into(), json!(std::path::absolute(path).map_err(err)?));
         self.model_column = writable;
+        self.field_id = first.field_id as i32;
         self.selection = Some(options);
         Ok(())
     }
@@ -220,6 +224,7 @@ impl Imager {
             shape,
             cube,
             normalized: false,
+            density: None,
         });
         Ok(())
     }
@@ -273,6 +278,7 @@ impl Imager {
         }
         let field = self.field.as_mut().ok_or("Call defineimage first")?;
         field.options.insert("weighting".into(), json!(mode));
+        field.density = None;
         field.options.insert("robust".into(), json!(robust));
         Ok(())
     }
@@ -355,14 +361,9 @@ impl Imager {
             Product::Predict => &[],
             Product::Pb => &["pb"],
         };
-        if self.model_column
-            && field.cube
-            && matches!(product, Product::LastResidual | Product::Predict)
-        {
-            return Err("Cube MODEL_DATA writeback requires #2751".into());
-        }
         let targets = field.lock_targets(members)?;
-        let (req, context) = request(&options)?;
+        let (mut req, context) = request(&options)?;
+        req.saved_density = field.density.clone();
         crate::execute_with_input(&req, context, None, !field.cube).map_err(err)?;
         field.publish(&tmp, targets)
     }
@@ -411,6 +412,8 @@ impl Field {
     fn expected(&self, member: &str) -> [usize; 3] {
         if member == "sumwt" {
             [1, 1, self.shape[2]]
+        } else if member == "gridwt" {
+            [self.shape[0], self.shape[1], 1]
         } else {
             self.shape
         }
@@ -452,7 +455,7 @@ impl Field {
                 } else {
                     dest.unset_default_mask().map_err(err)?;
                 }
-                for c in 0..self.shape[2] {
+                for c in 0..self.expected(member)[2] {
                     dest.put_slice(&plane(&staged, c).map_err(err)?, &[0, 0, 0, c])
                         .map_err(err)?;
                 }
@@ -469,5 +472,164 @@ impl Field {
             }
         }
         Ok(())
+    }
+}
+
+/// One global VisImagingWeight plane, with u contiguous.
+#[derive(Debug, PartialEq)]
+pub(crate) struct SavedDensity {
+    pub(crate) pixels: Vec<f32>,
+    pub(crate) f2: f64,
+    pub(crate) d2: f64,
+}
+
+impl Imager {
+    /// CASA's standard-grid apparent sensitivity, measured using the selected weights.
+    pub fn apparent_sensitivity(&self) -> Result<Record, String> {
+        let field = self.field()?;
+        if field.cube {
+            return Err("Cube sensitivity requires #2751".into());
+        }
+        let (mut req, ctx) = request(&field.options)?;
+        req.saved_density = field.density.clone();
+        self.form(Product::Psf)?;
+        let result = crate::apparentsens::run::sensitivity(&req, &ctx).map_err(err)?;
+        let mut out = Record::default();
+        out.upsert("effSens", S::Float64(result.eff_sens).into());
+        out.upsert("relToNat", S::Float64(result.rel_to_nat).into());
+        Ok(out)
+    }
+
+    /// Write the global density and its denominator coefficients to a CASA gridwt image.
+    pub fn get_density(&self) -> Result<String, String> {
+        use casa_imaging_operator::WeightingGeneration;
+        let field = self.field()?;
+        if field.options["weighting"] == "natural" {
+            return Ok(String::new());
+        }
+        let targets = field.lock_targets(&["gridwt"])?;
+        let prefix = &field.store.prefix;
+        let dir = tempfile::Builder::new()
+            .prefix(".gridwt-")
+            .tempdir_in(prefix.parent().ok_or("Missing parent")?)
+            .map_err(err)?;
+        let tmp = dir.path().join("density");
+        let (mut req, ctx) = request(&field.options)?;
+        req.saved_density = field.density.clone();
+        crate::apparentsens::run::with_weights(&req, &ctx, |_, _, _, generation| {
+            use crate::apparentsens::ApparentSensError::Native;
+            let WeightingGeneration::Density { grid, robust, .. } = generation else {
+                return Err(Native("Missing density".into()));
+            };
+            let (f2, d2) = robust
+                .as_ref()
+                .map_or((1.0, 0.0), |r| (r.factor(0), r.offset()));
+            field
+                .write_density(&tmp, self.field_id, grid.cells(), f2, d2)
+                .map_err(Native)
+        })
+        .map_err(err)?;
+        field.publish(&tmp, targets)?;
+        Ok(product_path(prefix, "gridwt")
+            .to_string_lossy()
+            .into_owned())
+    }
+
+    /// Snapshot a single-field gridwt. Subsequent edits to the image do not affect this imager.
+    pub fn set_density(&mut self, path: &str) -> Result<(), String> {
+        let field = self.field.as_mut().ok_or("Call defineimage first")?;
+        let path = if path.is_empty() {
+            product_path(&field.store.prefix, "gridwt")
+        } else {
+            path.into()
+        };
+        let image = crate::synthesis_store::open_path(&path, false).map_err(err)?;
+        if dimensions(&image).map_err(err)? != field.expected("gridwt")
+            || image.default_mask_name().is_some()
+        {
+            return Err("Expected an unmasked density on the image grid (#2751)".into());
+        }
+        crate::restart::check_coordinates(image.coordinates(), &field.coordinates)?;
+        let info = image.misc_info();
+        if !matches!(
+            info.get("numfield"),
+            Some(V::Scalar(S::Int32(1) | S::UInt32(1)))
+        ) || info.get("dofilter").is_some()
+            || !matches!(
+                info.get("multimapsize"),
+                Some(V::Scalar(S::Int32(1) | S::UInt32(1)))
+            )
+            || !matches!(
+                info.get("val0"),
+                Some(V::Scalar(S::Int32(0) | S::UInt32(0)))
+            )
+            || info.get("key0") != Some(&V::Scalar(S::String(format!("0_{}", self.field_id))))
+        {
+            return Err("Expected one matching global field and no taper (#2751)".into());
+        }
+        let coefficient = |name: &str| match info.get(name) {
+            Some(V::Array(A::Float32(a))) if a.len() == 1 => {
+                Ok(f64::from(*a.iter().next().unwrap()))
+            }
+            _ => Err(format!("Missing density coefficient {name}")),
+        };
+        let (f2, d2) = (coefficient("f2")?, coefficient("d2")?);
+        let data = plane(&image, 0).map_err(err)?;
+        finite(&data).map_err(err)?;
+        if !f2.is_finite()
+            || !d2.is_finite()
+            || f2 < 0.0
+            || d2 < 0.0
+            || (d2 == 0.0 && f2 == 0.0)
+            || data.iter().any(|x| *x < 0.0)
+        {
+            return Err("Invalid density values".into());
+        }
+        let pixels = data.reversed_axes().iter().copied().collect();
+        field.density = Some(Arc::new(SavedDensity { pixels, f2, d2 }));
+        field.options.insert("weighting".into(), json!("uniform"));
+        Ok(())
+    }
+}
+
+impl Field {
+    fn write_density(
+        &self,
+        tmp: &Path,
+        id: i32,
+        cells: &[f64],
+        f2: f64,
+        d2: f64,
+    ) -> Result<(), String> {
+        let [nx, ny, _] = self.shape;
+        if cells.len() != nx * ny {
+            return Err("Unexpected density dimensions (#2751)".into());
+        }
+        let mut data = casa_core::ArrayD::<f32>::zeros(vec![nx, ny, 1, 1]);
+        for (value, cell) in data.view_mut().reversed_axes().iter_mut().zip(cells) {
+            *value = *cell as f32;
+        }
+        finite(&data).map_err(err)?;
+        let mut image = casa_images::PagedImage::<f32>::create(
+            data.shape().to_vec(),
+            self.coordinates.clone(),
+            product_path(tmp, "gridwt"),
+        )
+        .map_err(err)?;
+        let mut info = Record::default();
+        for (key, v) in [("f2", f2), ("d2", d2)] {
+            info.upsert(
+                key,
+                A::Float32(casa_core::ArrayD::from_elem(vec![1], v as f32)).into(),
+            );
+        }
+        info.upsert("key0", S::String(format!("0_{id}")).into());
+        info.upsert("multimapsize", S::UInt32(1).into());
+        for (key, value) in [("numfield", 1), ("val0", 0)] {
+            info.upsert(key, S::Int32(value).into());
+        }
+        image.set_misc_info(info).map_err(err)?;
+        image.put_slice(&data, &[0; 4]).map_err(err)?;
+        image.save().map_err(err)
     }
 }
