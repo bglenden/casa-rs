@@ -568,23 +568,29 @@ impl<'a, 'inputs> MemberWindows<'a, 'inputs> {
         let beam_index =
             (self.domain_ordinal * self.inputs.normal_state().channel_count() + channel) * planes
                 + polarization;
-        let mut values = produce_plane_member(
-            &PlaneMemberRequest {
-                member: self.member,
-                inputs: self.inputs,
-                plane: &plane,
-                domain_ordinal: self.domain_ordinal,
-                polarization,
-                reuses_single_psf: self.planned.reuses_single_psf,
-                saved_weighted_residual: self.planned.saved_weighted_residual,
-                saved_cube_model_plane: saved_model,
-                fitted_beam: self.fitted_beams.get(beam_index).copied().flatten(),
-                restoring_beam: self.restoring_beams.get(beam_index).copied().flatten(),
-                primary_beam_model: self.planned.primary_beam_model,
-                fft_threads: self.fft_threads,
-            },
-            restore_fft,
-        )?;
+        let mut values = match (&self.member.role, self.planned.raw_major) {
+            (ProductRole::Psf(ProductTerm::Single), true) => psf_real_plane(&plane)?,
+            (ProductRole::Residual(ProductTerm::Single), true) => {
+                crate::plane::residual_real_plane(&plane)?
+            }
+            _ => produce_plane_member(
+                &PlaneMemberRequest {
+                    member: self.member,
+                    inputs: self.inputs,
+                    plane: &plane,
+                    domain_ordinal: self.domain_ordinal,
+                    polarization,
+                    reuses_single_psf: self.planned.reuses_single_psf,
+                    saved_weighted_residual: self.planned.saved_weighted_residual,
+                    saved_cube_model_plane: saved_model,
+                    fitted_beam: self.fitted_beams.get(beam_index).copied().flatten(),
+                    restoring_beam: self.restoring_beams.get(beam_index).copied().flatten(),
+                    primary_beam_model: self.planned.primary_beam_model,
+                    fft_threads: self.fft_threads,
+                },
+                restore_fft,
+            )?,
+        };
         if matches!(self.member.role, ProductRole::Residual(ProductTerm::Single))
             && let Some(mean_pb) = self.inputs.cube_taylor_primary_beam()
         {
@@ -613,7 +619,7 @@ impl<'a, 'inputs> MemberWindows<'a, 'inputs> {
                 (self.member.axes().domain(), polarization),
             )
         };
-        if self.member.validity != ProductValidityRule::All {
+        if !self.planned.raw_major && self.member.validity != ProductValidityRule::All {
             zero_invalid_plane_values(&mut values, &validity(self.member.validity)?);
         }
         let support = match (saved_mask, self.member.storage.pixel_mask()) {

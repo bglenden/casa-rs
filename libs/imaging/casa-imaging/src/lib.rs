@@ -49,6 +49,7 @@ mod start_model_law;
 #[cfg(test)]
 mod store_law;
 pub mod synthesis_clean;
+pub mod synthesis_imager;
 pub mod synthesis_params;
 pub mod synthesis_store;
 mod tclean;
@@ -401,7 +402,7 @@ pub fn execute(
     request: &ImagingRequest,
     context: RunContext,
 ) -> Result<ImagingOutcome, ApplicationDispatchError> {
-    execute_with_input(request, context, None)
+    execute_with_input(request, context, None, false)
 }
 
 /// Execute a single-MS v4 request after binding the compiler's actual
@@ -420,13 +421,14 @@ pub fn execute_with_expected_msv4(
             reason: "a bound MSv4 input requires one processing set",
         }));
     }
-    execute_with_input(request, context, Some(expected))
+    execute_with_input(request, context, Some(expected), false)
 }
 
 fn execute_with_input(
     request: &ImagingRequest,
     context: RunContext,
     expected: Option<&std::fs::File>,
+    raw_major: bool,
 ) -> Result<ImagingOutcome, ApplicationDispatchError> {
     // The device is resolved once the problem is compiled; until then the
     // summary names the one asked for, and for `auto` the CPU.
@@ -442,7 +444,7 @@ fn execute_with_input(
         context.policy.memory(&context.host),
         asked,
     );
-    let result = prepare_and_run(request, &context, &mut summary, expected);
+    let result = prepare_and_run(request, &context, &mut summary, expected, raw_major);
     let Some(target) = &context.summary else {
         return result.map(|outcome| outcome(summary));
     };
@@ -486,6 +488,7 @@ fn prepare_and_run(
     context: &RunContext,
     summary: &mut RunSummary,
     expected: Option<&std::fs::File>,
+    raw_major: bool,
 ) -> Result<impl FnOnce(RunSummary) -> ImagingOutcome + use<>, ApplicationDispatchError> {
     // The device the request resolves to, recorded in the summary even when
     // the rest of preparation then fails.
@@ -497,12 +500,15 @@ fn prepare_and_run(
         request.diagnostics,
         summary,
         || {
-            let (problem, input, deployed, resident) = match expected {
+            let (problem, input, mut deployed, resident) = match expected {
                 Some(directory) => {
                     compile_run_with_input(request, context, &resolved, Some(directory))
                 }
                 None => compile_run(request, context, &resolved),
             }?;
+            if raw_major {
+                deployed.publication.controls = deployed.publication.controls.raw_major_cycle();
+            }
             let run = native::prepare(&problem, input, deployed)?;
             Ok::<_, ApplicationDispatchError>((problem, run, resident))
         },

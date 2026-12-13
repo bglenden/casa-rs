@@ -1,0 +1,310 @@
+"""Paired raw major-cycle products, before synthesisnormalizer."""
+
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+import test_synthesis_partitions
+from casars import tools
+from test_synthesisnormalizer import read
+
+ms_fixture = test_synthesis_partitions.ms
+
+
+def run(api, reader, vis, root, mode, weighting):
+    root.mkdir()
+    prefix = str(root / "im")
+    si = api.synthesisimager()
+    count = 4 if mode == "cube" else 1
+    cell = "120arcsec" if mode == "wide" else "10arcsec"
+    try:
+        assert (
+            si.selectdata(
+                {
+                    "msname": vis,
+                    "field": "0",
+                    "spw": "0:3~6",
+                    "datacolumn": "data",
+                    "readonly": True,
+                }
+            )
+            is False
+        )
+        assert (
+            si.defineimage(
+                {
+                    "imagename": prefix,
+                    "imsize": [32, 32],
+                    "cell": [cell, cell],
+                    "phasecenter": "",
+                    "stokes": "I",
+                    "specmode": "cube" if mode == "cube" else "mfs",
+                    "nchan": count,
+                },
+                {"gridder": "standard", "imagename": prefix},
+            )
+            is False
+        )
+        cs = si.getcsys()["coordsys"]
+        for key in ["crpix", "cdelt", "crval"]:
+            yield key, cs["direction0"][key]
+        for key in ["crpix", "cdelt", "crval"]:
+            yield "frequency " + key, cs["spectral2"]["wcs"][key]
+        if mode == "cube":
+            assert si.normalizerinfo({"imagename": prefix, "pblimit": -0.2})
+        assert si.updatenchan() == count
+        assert si.setweighting(type=weighting) is False
+        assert not list(root.glob("im.*"))
+        assert si.makepsf() is False
+        assert (
+            Path(si.getImageName(0, "PSF")).resolve() == Path(prefix + ".psf").resolve()
+        )
+        assert not Path(prefix + ".residual").exists()
+        assert si.makepb() is False
+        if mode == "model":
+            assert si.unlockimages()
+            ia = reader.image()
+            ia.open(prefix + ".psf")
+            cs = ia.coordsys()
+            ia.done()
+            a = np.zeros((32, 32, 1, 1), dtype=np.float32)
+            a[15, 17] = 0.25
+            ia.fromarray(outfile=prefix + ".model", pixels=a, csys=cs.torecord())
+            ia.setbrightnessunit("Jy/pixel")
+            cs.done()
+            ia.done()
+        assert si.executemajorcycle({"lastcycle": False}) is False
+        assert si.unlockimages()
+    finally:
+        si.done()
+    for member in ["sumwt", "psf", "pb", "residual"]:
+        data, mask = read(reader, prefix + "." + member)
+        yield member, data
+        yield member + " validity", mask
+
+
+@pytest.mark.parametrize(
+    ("mode", "weighting"),
+    [
+        ("mfs", "natural"),
+        ("cube", "natural"),
+        ("mfs", "briggs"),
+        ("wide", "natural"),
+        ("model", "natural"),
+        ("cube", "briggs"),
+    ],
+)
+def test_major(tmp_path, ms_fixture, mode, weighting):
+    casa = pytest.importorskip("casatools")
+    vis = str(shutil.copytree(ms_fixture, tmp_path / "tiny.ms"))
+    reference = run(casa, casa, vis, tmp_path / "casa", mode, weighting)
+    actual = run(tools, casa, vis, tmp_path / "native", mode, weighting)
+    for (key, a), (other, b) in zip(reference, actual, strict=True):
+        assert key == other
+        if key.endswith(" validity"):
+            np.testing.assert_array_equal(a, b, err_msg=key)
+        elif key in ["sumwt", "psf", "pb", "residual"]:
+            assert a.shape == b.shape
+            error = np.linalg.norm(a - b) / np.linalg.norm(a)
+            assert error < 0.001, (
+                key,
+                error,
+                np.min(a),
+                np.max(a),
+                np.min(b),
+                np.max(b),
+            )
+        else:
+            np.testing.assert_allclose(b, a, rtol=1e-9, atol=1e-11, err_msg=key)
+
+
+def test_call_order():
+    si = tools.synthesisimager()
+    assert not si.hpg_enabled()
+    for method in (
+        si.getcsys,
+        si.makepsf,
+        si.defineimage,
+        si.getimstore,
+        si.unlockimages,
+    ):
+        with pytest.raises(RuntimeError):
+            method()
+    assert si.done() is False
+    assert si.done() is False
+
+
+def test_saved_grid_and_store_lifetime(tmp_path, ms_fixture):
+    casa = pytest.importorskip("casatools")
+    vis = str(shutil.copytree(ms_fixture, tmp_path / "tiny.ms"))
+    prefix = str(tmp_path / "store")
+    si = tools.synthesisimager()
+    si.selectdata({"msname": vis, "field": "0", "spw": "0:3~6", "datacolumn": "data"})
+    field = {"imagename": prefix, "imsize": [32, 32], "cell": ["10arcsec"] * 2}
+    grid = {"gridder": "standard", "imagename": prefix}
+    with pytest.raises(RuntimeError, match="phasecenter"):
+        si.defineimage(field, grid)
+    si.defineimage({**field, "phasecenter": ""}, grid)
+    si.setweighting()
+    si.makepsf()
+    handle = si.getimstore()
+    with pytest.raises(RuntimeError):
+        si.getimstore(1)
+    with pytest.raises(TypeError):
+        si.executemajorcycle({"lastcycle": "false"})
+    # Equal dimensions, but shifted by a pixel. Never regrid a saved member.
+    ia = casa.image()
+    ia.open(prefix + ".psf")
+    cs = ia.coordsys()
+    ia.done()
+    crpix = cs.referencepixel()["numeric"]
+    crpix[0] += 1
+    cs.setreferencepixel(crpix)
+    ia.fromarray(
+        outfile=prefix + ".model",
+        pixels=np.ones((32, 32, 1, 1), dtype=np.float32),
+        csys=cs.torecord(),
+    )
+    cs.done()
+    ia.done()
+    with pytest.raises(RuntimeError, match="coordinate system mismatch"):
+        si.executemajorcycle()
+    assert not Path(prefix + ".residual").exists()
+    si.done()
+    sn = tools.synthesisnormalizer()
+    assert sn.setimstore(handle)
+    handle.done()
+    assert sn.gatherpsfweight()
+    assert sn.dividepsfbyweight()
+    sn.done()
+    assert read(casa, prefix + ".psf")[0].max() == pytest.approx(1.0)
+
+
+def predict(api, casa, root, source, last):
+    root.mkdir()
+    vis = str(shutil.copytree(source, root / "tiny.ms"))
+    prefix = str(root / "predict")
+    tb = casa.table()
+    tb.open(vis, nomodify=False)
+    if "MODEL_DATA" not in tb.colnames():
+        desc = tb.getcoldesc("DATA")
+        desc["dataManagerGroup"] = "testmodel"
+        desc["dataManagerType"] = "StandardStMan"
+        tb.addcols({"MODEL_DATA": desc})
+    seed = np.full_like(tb.getcol("DATA"), 0.45 + 0.23j)
+    tb.putcol("MODEL_DATA", seed)
+    seed = tb.getcol("MODEL_DATA")
+    fields = tb.getcol("FIELD_ID")
+    tb.close()
+    si = api.synthesisimager()
+    try:
+        si.selectdata(
+            {
+                "msname": vis,
+                "field": "0",
+                "spw": "0:3~6",
+                "datacolumn": "data",
+                "readonly": False,
+                "usescratch": True,
+            }
+        )
+        si.defineimage(
+            {
+                "imagename": prefix,
+                "imsize": [32, 32],
+                "cell": ["10arcsec"] * 2,
+                "phasecenter": "",
+                "stokes": "I",
+                "specmode": "mfs",
+                "nchan": 1,
+            },
+            {"gridder": "standard", "imagename": prefix},
+        )
+        si.setweighting()
+        si.makepsf()
+        si.unlockimages()
+        ia = casa.image()
+        ia.open(prefix + ".psf")
+        cs = ia.coordsys()
+        ia.done()
+        pixels = np.zeros((32, 32, 1, 1), dtype=np.float32)
+        pixels[15, 17] = 0.25
+        ia.fromarray(outfile=prefix + ".model", pixels=pixels, csys=cs.torecord())
+        ia.setbrightnessunit("Jy/pixel")
+        ia.done()
+        cs.done()
+        if last and api is tools:
+            link = Path(prefix + ".residual")
+            link.symlink_to(root / "missing")
+            with pytest.raises(RuntimeError, match="linked product"):
+                si.executemajorcycle({"lastcycle": True})
+            tb.open(vis)
+            np.testing.assert_array_equal(tb.getcol("MODEL_DATA"), seed)
+            tb.close()
+            link.unlink()
+        if last:
+            assert si.executemajorcycle({"lastcycle": True}) is False
+        else:
+            assert si.predictmodel() is False
+            assert not Path(prefix + ".residual").exists()
+    finally:
+        si.done()
+    tb.open(vis)
+    data = tb.getcol("MODEL_DATA")
+    tb.done()
+    selected = np.zeros_like(data, dtype=bool)
+    selected[:, 3:7, fields == 0] = True
+    return data, selected, seed
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_prediction(tmp_path, ms_fixture, last):
+    casa = pytest.importorskip("casatools")
+    a, sel, seed = predict(casa, casa, tmp_path / "casa", ms_fixture, last)
+    b, _, _ = predict(tools, casa, tmp_path / "native", ms_fixture, last)
+    np.testing.assert_array_equal(b[~sel], seed[~sel])
+    assert np.linalg.norm(a[sel] - b[sel]) / np.linalg.norm(a[sel]) < 0.001
+
+
+def test_product_conflicts(tmp_path, ms_fixture):
+    casa = pytest.importorskip("casatools")
+    vis = str(shutil.copytree(ms_fixture, tmp_path / "tiny.ms"))
+    prefix = str(tmp_path / "cube")
+    si = tools.synthesisimager()
+    with pytest.raises(RuntimeError, match="2751"):
+        si.selectdata({"msname": vis, "field": "0,1"})
+    si.selectdata({"msname": vis, "field": "0", "spw": "0:3~6", "datacolumn": "data"})
+    si.defineimage(
+        {
+            "imagename": prefix,
+            "phasecenter": "",
+            "specmode": "cube",
+            "nchan": 4,
+            "imsize": [32, 32],
+            "cell": ["10arcsec"] * 2,
+        },
+        {"imagename": prefix, "gridder": "standard"},
+    )
+    si.normalizerinfo({"imagename": prefix, "pblimit": 0.2})
+    si.setweighting()
+    si.makepsf()
+    ia = casa.image()
+    for member in ["psf", "sumwt"]:
+        ia.open(prefix + "." + member)
+        ia.putchunk(np.full_like(ia.getchunk(), 42))
+        ia.done()
+    # A mask path can exist without being registered with the image.
+    ia.open(prefix + ".pb")
+    if "mask0" in ia.maskhandler("get"):
+        ia.maskhandler("delete", ["mask0"])
+    ia.done()
+    Path(prefix + ".pb/mask0").mkdir(exist_ok=True)
+    with pytest.raises(RuntimeError, match="mask"):
+        si.makepsf()
+    for member in ["psf", "sumwt"]:
+        assert (read(casa, prefix + "." + member)[0] == 42).all()
+    Path(prefix + ".model").symlink_to(tmp_path / "absent")
+    with pytest.raises(RuntimeError, match="Broken"):
+        si.executemajorcycle()
+    si.done()

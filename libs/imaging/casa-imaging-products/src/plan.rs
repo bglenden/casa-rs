@@ -55,6 +55,7 @@ pub(crate) enum SavedPbcorMask {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContinuumProductControls {
     psf_cutoff: f32,
+    raw_major: bool,
     reuses_single_psf: bool,
     preserves_saved_psfs: bool,
     refits_saved_psf_beams: bool,
@@ -73,6 +74,14 @@ pub struct ContinuumProductControls {
 }
 
 impl ContinuumProductControls {
+    /// Emit the gridded single-term PSF and residual before SI normalization.
+    /// Used for the intermediate standard-grid store consumed by synthesisnormalizer.
+    #[must_use]
+    pub fn raw_major_cycle(mut self) -> Self {
+        self.raw_major = true;
+        self
+    }
+
     /// Construct validated controls.
     ///
     /// # Errors
@@ -255,6 +264,7 @@ impl Default for ContinuumProductControls {
     fn default() -> Self {
         Self {
             psf_cutoff: DEFAULT_PSF_CUTOFF,
+            raw_major: false,
             reuses_single_psf: false,
             preserves_saved_psfs: false,
             refits_saved_psf_beams: false,
@@ -299,6 +309,7 @@ fn ensure_producible(role: ProductRole) -> Result<(), ProductsError> {
 #[derive(Debug)]
 pub struct PlannedContinuumGeneration {
     pub(crate) psf_cutoff: f32,
+    pub(crate) raw_major: bool,
     pub(crate) reuses_single_psf: bool,
     pub(crate) primary_beam_model: Option<AnalyticPrimaryBeamModel>,
     pub(crate) uses_weight_image: bool,
@@ -428,6 +439,7 @@ impl PlannedContinuumGeneration {
         }
         Ok(Self {
             psf_cutoff: controls.psf_cutoff(),
+            raw_major: controls.raw_major,
             reuses_single_psf: controls.reuses_single_psf
                 && !matches!(
                     problem.reconstruction().basis(),

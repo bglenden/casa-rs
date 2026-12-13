@@ -191,7 +191,7 @@ fn ms_inputs(
     })
 }
 
-fn selection(p: Input<'_>, continuum: bool) -> Result<casa_ms::MsSelection, String> {
+pub(crate) fn selection(p: Input<'_>, continuum: bool) -> Result<casa_ms::MsSelection, String> {
     let get = |key| {
         p.text(key, "")
             .map(|s| (!s.is_empty() && s != "*").then_some(s))

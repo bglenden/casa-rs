@@ -12956,3 +12956,25 @@ SynthesisDeconvolver copies that value and calls calcRobustRMS when
 positive. This path can create the empty mask before setupMask runs.
 casa-rs defaults to zero. The paired test specifies zero explicitly so
 both implementations start without noise estimation.
+
+## Releasing a synthesisimager store handle aborts CASA (#2751, #2753)
+
+With CASA 6.7.6.14 on macOS, select field 0 and channels 3–6 of
+`unittest/vishead/ngc5921.ms`, define a 32 × 32 Stokes I continuum
+image with 10 arcsecond cells and natural weighting, then call
+`makepsf`, `unlockimages` and `handle = si.getimstore()`. Set up a
+normalizer at the same prefix. Its `setimstore(handle)` returns True.
+Calling `handle.done()` while the producer is alive aborts the process
+with SIGABRT (134). The macOS crash report shows the allocator's
+“pointer being freed was not allocated” diagnostic immediately above
+`casac::synthesisimstore::done()`.
+
+The wrapper in `synthesisimager_cmpt.cc` passes the address of the
+managed image store into a new wrapper. The pointer constructor in
+`synthesisimstore_cmpt.cc` sets `containsimage=true`, and `done()`
+then calls delete on this borrowed pointer. The normalizer's transfer
+code is commented out. casa-rs shares the store through an Arc and
+releases only the current reference. The lifetime test in
+`test_synthesisimager.py` uses the normalizer after releasing both the
+producer and its handle. For live CASA comparisons open the normalizer
+by prefix and avoid the unsafe handle.

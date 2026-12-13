@@ -1076,6 +1076,9 @@ pub(crate) fn override_automatic_cell_cache_floor(bytes: usize) -> AutomaticCell
 }
 
 impl Deployment {
+    pub(crate) fn main_coordinates(&self) -> &casa_coordinates::CoordinateSystem {
+        self.publication.writer.main_coordinates()
+    }
     /// Create every domain's output directory, settle the spill directory
     /// beside the main image, bring a native AW cache to the request's
     /// policy and grid on `backend`, the device the request resolved to on

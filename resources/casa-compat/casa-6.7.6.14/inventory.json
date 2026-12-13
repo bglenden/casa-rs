@@ -131,6 +131,7 @@
     "simulator",
     "singledishms",
     "synthesisdeconvolver",
+    "synthesisimager",
     "synthesisimstore",
     "synthesismaskhandler",
     "synthesisnormalizer",
@@ -172,7 +173,6 @@
     "sdm",
     "sidebandseparator",
     "spectralline",
-    "synthesisimager",
     "vlafiller"
   ]
 }

@@ -142,11 +142,6 @@
       "category": "niche_legacy_plumbing",
       "reason": "Low-level C++ backend for local Splatalogue spectral-line table queries (paired with `slsearch` / `splattotable`)."
     },
-    "synthesisimager": {
-      "category": "planned_1_1",
-      "reason": "Modular major-cycle gridding/imaging tool planned for 1.1.",
-      "issues": [2699, 2751]
-    },
     "vlafiller": {
       "category": "niche_legacy_plumbing",
       "reason": "Low-level C++ filler for historical VLA export tapes; high-level native task `importvla` is implemented directly in Rust."

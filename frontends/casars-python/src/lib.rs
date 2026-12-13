@@ -97,6 +97,7 @@ fn _core(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<tools::synthesisimstore::PySynthesisImStore>()?;
     module.add_class::<tools::synthesisnormalizer::PySynthesisNormalizer>()?;
     module.add_class::<tools::synthesisdeconvolver::PySynthesisDeconvolver>()?;
+    module.add_class::<tools::synthesisimager::PySynthesisImager>()?;
     module.add_class::<tools::mstransformer::PyMsTransformer>()?;
     module.add_class::<tools::msuvbinner::PyMsUvbinner>()?;
     module.add_function(wrap_pyfunction!(linearmosaic, module)?)?;

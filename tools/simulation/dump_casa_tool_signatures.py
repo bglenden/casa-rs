@@ -52,6 +52,7 @@ TOOLS = (
     "synthesisimstore",
     "synthesisnormalizer",
     "synthesisdeconvolver",
+    "synthesisimager",
     "linearmosaic",
     "vpmanager",
     "mstransformer",

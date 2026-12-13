@@ -18,7 +18,7 @@ finally:
     tb.close()
 ```
 
-The Python package exposes 106 of 127 `casatasks` and 29 of 39 top-level
+The Python package exposes 106 of 127 `casatasks` and 30 of 39 top-level
 `casatools` classes from CASA 6.7.6.14. It also provides `plotms` from
 `casaplotms`, the local tasks `calibrate`, `msconvert` and `msexplore`, and
 the `casars.tools.msuvbinner` submodule. See the compatibility reference
@@ -73,3 +73,21 @@ summary. Without a saved or initialized mask, no components are cleaned.
 `restore` and `pbcor` publish images at the store prefix. Multi-term
 solves, automatic masking and interactive viewer control remain open
 under [#2755](https://github.com/bglenden/casa-rs/issues/2755).
+
+### Modular imaging
+
+`synthesisimager` currently accepts a single selected MS field with a
+standard Stokes I grid, natural, uniform or Briggs weighting, and an
+explicit output channel count. Set `phasecenter=""` to use the selected
+field. For continuum imaging, normalize the raw PSF and residual with
+`synthesisnormalizer`. Cubes require `normalizerinfo` and are normalized
+during the major pass. Each operation runs the shared imaging application
+in a private temporary directory and publishes only the requested products.
+This recomputes the gridding pass for separate PSF, PB and residual calls.
+
+For continuum prediction, select a writable copy with
+`readonly=False, usescratch=True` and provide a matching, unmasked
+`.model`. Both `predictmodel()` and a final major cycle can update the
+selected `MODEL_DATA` cells. Virtual models, writable cube prediction,
+weight-density exchange, MPI, HPG and additional gridders remain tracked
+in [#2751](https://github.com/bglenden/casa-rs/issues/2751).

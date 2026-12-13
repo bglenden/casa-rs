@@ -6,7 +6,11 @@ use casa_imaging::synthesis_params::partition;
 use pyo3::{exceptions::PyRuntimeError, prelude::*, types::PyDict};
 use std::path::Path;
 
-fn warn_latitude(py: Python<'_>, record: Option<&Bound<'_, PyDict>>, key: &str) -> PyResult<()> {
+pub(super) fn warn_latitude(
+    py: Python<'_>,
+    record: Option<&Bound<'_, PyDict>>,
+    key: &str,
+) -> PyResult<()> {
     if let Some(record) = record
         && let Some(value) = record.get_item(key)?
         && let Ok(s) = value.extract::<String>()

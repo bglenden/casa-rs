@@ -219,6 +219,11 @@ impl CasaImageWriter {
         self.coordinates_for(role)
     }
 
+    /// The planned main image grid, before any products have been written.
+    pub fn main_coordinates(&self) -> &CoordinateSystem {
+        self.coordinates_for(&ImageDomainRole::Main)
+    }
+
     /// The coordinate binding of this family, or the original binding.
     fn coordinates_for(&self, role: &ImageDomainRole) -> &CoordinateSystem {
         match &self.alternate_coordinates {
