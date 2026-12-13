@@ -545,6 +545,13 @@ fn locked_open_handles_saved_reference_tables() {
         LockOptions::new(LockMode::AutoLocking),
     )
     .expect("open locked reference");
+    assert!(matches!(
+        parent.opened_part_names().unwrap(),
+        crate::TablePartNames::Plain(_)
+    ));
+    assert!(
+        matches!(view.opened_part_names().unwrap(),crate::TablePartNames::Reference(base) if base == options.path)
+    );
     assert!(view.is_reference_table().expect("reference table"));
     assert!(!view.inner.has_cached_control_metadata());
     let rows = view.rows().expect("load reference rows");
@@ -575,5 +582,8 @@ fn locked_open_rechecks_reference_when_metadata_not_cached() {
     )
     .expect("open locked concat");
     assert!(!opened.inner.has_cached_control_metadata());
+    assert!(
+        matches!(opened.opened_part_names().unwrap(),crate::TablePartNames::Concatenation {parts,..} if parts.len()==2)
+    );
     assert_eq!(opened.rows().expect("concat rows").len(), 2);
 }

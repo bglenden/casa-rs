@@ -1275,6 +1275,18 @@ fn build_group_rows_from_current_cells(
                     row.push(RecordField::new(name.clone(), Value::Array(value)));
                 }
             }
+        } else if !col_desc.is_record()
+            && !table.inner.has_pending_scalar_cells(name)
+            && let Some(values) = table.inner.scalar_column_values(name)?
+            && values.len() == row_count
+        {
+            // A full manager rewrite reads every row. Borrow one decoded
+            // scalar column, preserving undefined cells and row order.
+            for (row, value) in rows.iter_mut().zip(values) {
+                if let Some(value) = value {
+                    row.push(RecordField::new(name.clone(), Value::Scalar(value.clone())));
+                }
+            }
         } else {
             for (index, row) in rows.iter_mut().enumerate() {
                 if let Some(value) = current_value_for_column(table, index, col_desc)? {

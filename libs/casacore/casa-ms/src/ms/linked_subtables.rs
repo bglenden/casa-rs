@@ -86,7 +86,7 @@ fn collect(
     let Some(path) = main.path() else {
         return Ok(HashMap::new());
     };
-    match Table::immediate_part_names(path, path)? {
+    match main.opened_part_names()? {
         TablePartNames::Plain(_) if strict => {
             let mut links = HashMap::new();
             for &id in ids {

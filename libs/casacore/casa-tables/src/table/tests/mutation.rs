@@ -1334,6 +1334,10 @@ fn save_selected_rows_preserves_record_columns() {
     lock.release().expect("release");
 
     let final_tbl = Table::open(TableOptions::new(&root)).expect("reopen final");
+    assert_eq!(
+        final_tbl.cell(0, "NAME").unwrap(),
+        Some(&Value::Scalar(ScalarValue::String("Planet".into())))
+    );
     assert_eq!(final_tbl.record_cell(0, "SOURCE_MODEL").unwrap(), model);
     let ArrayValue::Float64(dir) = final_tbl
         .cell_accessor(0, "DIRECTION")

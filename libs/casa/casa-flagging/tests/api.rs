@@ -846,7 +846,10 @@ fn flagdata_ms_program_stages_skips_and_persists() {
     // Preview run sees staged manual flags in summary while leaving disk untouched.
     let ms = MeasurementSet::open(&ms_path).expect("open MS");
     let calc_reports = flagdata_ms_program(ms, &requests, false, true, None).expect("calculate");
-    assert!(calc_reports[0].is_some());
+    assert_eq!(
+        calc_reports[0].as_ref().unwrap().flagged_samples,
+        4 * NUM_CORR
+    );
     assert!(
         calc_reports[1].is_none(),
         "missing CORRECTED_DATA skips clip"

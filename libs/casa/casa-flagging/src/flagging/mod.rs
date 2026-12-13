@@ -942,15 +942,33 @@ fn summarize_flags(
 ) -> Result<FlagSummary, FlaggingError> {
     let mut flagged_samples = 0usize;
     let mut total_samples = 0usize;
-    for &row in selected_rows {
+    // Reuse the staged overrides, and read each tiled batch once.
+    // At most FLAG_BATCH_ROWS cells are live outside the table.
+    for batch in selected_rows.chunks(FLAG_BATCH_ROWS) {
         check_cancelled(cancellation)?;
-        #[cfg(feature = "flagdata-test-hooks")]
-        test_hooks::observe(test_hooks::Checkpoint::ReportRowStarted);
-        let flags = clone_flag_matrix(ms, row)?;
-        flagged_samples += flags.iter().filter(|flag| **flag).count();
-        total_samples += flags.len();
-        #[cfg(feature = "flagdata-test-hooks")]
-        test_hooks::observe(test_hooks::Checkpoint::ReportRowFinished);
+        let cells = ms
+            .main_table()
+            .column_accessor(FLAG_COLUMN)
+            .and_then(|column| column.array_cells_owned_uncached(batch))
+            .map_err(|source| FlaggingError::MutateFlags {
+                path: display_ms_path(ms),
+                reason: format!("read FLAG rows: {source}"),
+            })?;
+        for (&row, cell) in batch.iter().zip(cells) {
+            check_cancelled(cancellation)?;
+            #[cfg(feature = "flagdata-test-hooks")]
+            test_hooks::observe(test_hooks::Checkpoint::ReportRowStarted);
+            let Some(ArrayValue::Bool(flags)) = cell else {
+                return Err(FlaggingError::MutateFlags {
+                    path: display_ms_path(ms),
+                    reason: format!("FLAG row {row} must be a Boolean array"),
+                });
+            };
+            flagged_samples += flags.iter().filter(|flag| **flag).count();
+            total_samples += flags.len();
+            #[cfg(feature = "flagdata-test-hooks")]
+            test_hooks::observe(test_hooks::Checkpoint::ReportRowFinished);
+        }
     }
     Ok(FlagSummary {
         flagged_samples,

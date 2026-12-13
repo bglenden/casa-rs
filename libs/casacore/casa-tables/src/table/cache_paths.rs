@@ -220,6 +220,22 @@ impl Table {
         }
     }
 
+    /// Resolve immediate parts for an open, persisted table. A retained
+    /// plain descriptor already identifies the table as its only part.
+    /// References and concatenations still resolve their on-disk links.
+    ///
+    /// # Errors
+    /// Returns an error for a transient table or unreadable descriptor.
+    pub fn opened_part_names(&self) -> Result<TablePartNames, TableError> {
+        let path = self
+            .path()
+            .ok_or_else(|| TableError::Storage("table has no path".into()))?;
+        if self.inner.retained_plain_table_dat().is_some() {
+            return Ok(TablePartNames::Plain(table_cache_name(path)?));
+        }
+        Self::immediate_part_names(path, path)
+    }
+
     /// Read a concatenation's immediate table paths in its stored row order.
     /// Plain and reference tables return `None`. No table cells are opened.
     pub fn concatenated_source_paths(path: &Path) -> Result<Option<Vec<PathBuf>>, TableError> {
