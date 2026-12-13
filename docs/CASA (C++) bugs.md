@@ -13022,3 +13022,23 @@ For Briggs the native calculation uses a double-precision factor.
 Reading the CASA Float factor changes its PSF by 4.20e-7 normalized
 RMS for continuum and 1.27e-6 for the 10 arcsec four-channel cube,
 bounded at 1e-6 and 2e-6 respectively.
+
+## SDINT multiscale CLEAN reports iterations from another channel (#2750)
+
+In CASA 6.7.6.14, run the copied SDINT single-pointing interferometer
+cube test on `papersky_standard.ms` with scales 0, 12, 20, 40, 60, 80,
+100 pixels and 50 iterations per minor cycle. Channels 0 and 1 each
+clean 50 components. Channel 2 encounters a negative peak of the PSF
+convolved twice with a scale. Its model flux stays zero and its peak
+residual stays 1.00398, yet the log advances from 100 to 150 iterations.
+
+In `MatrixCleaner::clean`, the negative-peak return precedes the reset
+of `itsIteration`. `SDAlgorithmMSClean::takeOneStep` unconditionally
+reads `numberIterations()` after this return. The previous channel's
+count therefore survives even though no component was fitted.
+
+casa-rs stops the affected plane with zero iterations, keeps its model
+and residual unchanged and continues the other planes. The regression
+`negative_scale_peak_stops_only_the_current_plane` checks a failing
+plane between two cleanable ones. The approved difference concerns the
+iteration count for this early return only.

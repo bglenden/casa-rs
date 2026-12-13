@@ -468,6 +468,56 @@ mod tests {
     use crate::PsfSummary;
 
     #[test]
+    fn negative_scale_peak_stops_only_the_current_plane() {
+        use crate::{CycleControls, PlaneStatistics, PlaneStop, run_plane_prepared};
+        let shape = PlaneShape::new(21, 21);
+        let support = Support::full(shape);
+        let center = shape.index(10, 10);
+        let mut residual = vec![vec![0.0; shape.len()]];
+        residual[0][center] = 1.0;
+        let solver = Multiscale::new(vec![0.0, 5.0], 0.6);
+        let cycle = CycleControls {
+            iterations: 1,
+            threshold: 0.0,
+            threshold_reached: false,
+            gain: 0.1,
+            nsigma: 0.0,
+        };
+        let stats = PlaneStatistics {
+            peak_in_mask: 1.0,
+            peak_no_mask: 1.0,
+            mask_sum: shape.len(),
+            noise: None,
+            automask: false,
+        };
+        for background in [0.0, -0.4, 0.0] {
+            // Each channel owns its own PSF products, as in the cube runtime.
+            let mut cache = None;
+            let mut psf = vec![vec![background; shape.len()]];
+            psf[0][center] = 1.0;
+            let summary = PsfSummary::new(&psf[0], shape).unwrap();
+            let view = MinorCycleView {
+                shape,
+                residual: &residual,
+                psf: &psf,
+                summary: &summary,
+                support: &support,
+            };
+            let out = run_plane_prepared(&solver, &mut cache, &view, &cycle, &stats, 0).unwrap();
+            if background < 0.0 {
+                assert_eq!(out.stop, PlaneStop::ZeroIterations);
+                assert_eq!(
+                    (out.iterations, out.components, out.model_flux, out.peak),
+                    (0, 0, 0.0, 1.0)
+                );
+                assert!(cache.is_none());
+            } else {
+                assert_eq!((out.iterations, out.components), (1, 1));
+            }
+        }
+    }
+
+    #[test]
     fn the_point_scale_preserves_the_psf_and_residual() {
         let shape = PlaneShape::new(13, 9);
         let mut psf: Vec<_> = (0..shape.len())
