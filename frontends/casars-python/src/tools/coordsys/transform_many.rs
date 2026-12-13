@@ -67,7 +67,7 @@ pub(super) fn capture(
                 options.set_item("copy", false)?;
                 let doubles = value.call_method("astype", ("float64",), Some(&options))?;
                 let array = doubles.extract::<PyReadonlyArrayDyn<'_, f64>>()?;
-                return Ok(array.as_array().to_owned());
+                return Ok(crate::convert::owned_doubles(array.as_array()));
             }
             b'b' | b'B' | b'h' | b'H' | b'i' | b'I' | b'l' | b'L' => {
                 return Err(output.wrong_type("intvec"));

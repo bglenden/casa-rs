@@ -161,12 +161,11 @@ impl Run {
 }
 
 fn summary(record: &Bound<'_, PyDict>) -> PyResult<ndarray::Array2<f64>> {
-    Ok(record
+    let array = record
         .get_item("summaryminor")?
         .ok_or_else(|| missing("summaryminor"))?
-        .extract::<PyReadonlyArray2<'_, f64>>()?
-        .as_array()
-        .to_owned())
+        .extract::<PyReadonlyArray2<'_, f64>>()?;
+    Ok(crate::convert::owned_doubles(array.as_array()))
 }
 
 /// Shared modular CLEAN iteration controller.

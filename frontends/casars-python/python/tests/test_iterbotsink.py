@@ -161,3 +161,16 @@ def test_new_run_does_not_inherit_last_cycle():
         assert details["summaryminor"].shape == (7, 0)
     finally:
         tool.done()
+
+
+@pytest.mark.parametrize("rows", [7, 17])
+def test_empty_initial_summary(rows):
+    loop = tools.iterbotsink()
+    try:
+        loop.setupiteration(settings(rows == 17))
+        record = initial(rows)
+        record["summaryminor"] = np.empty((rows, 0), order="F")
+        loop.mergeinitrecord(record)
+        assert loop.getiterationsummary()["summaryminor"].shape == (rows, 0)
+    finally:
+        loop.done()

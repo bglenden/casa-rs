@@ -91,3 +91,17 @@ For continuum prediction, select a writable copy with
 selected `MODEL_DATA` cells. Virtual models, writable cube prediction,
 weight-density exchange, MPI, HPG and additional gridders remain tracked
 in [#2751](https://github.com/bglenden/casa-rs/issues/2751).
+
+[Run a modular CLEAN cycle](examples/synthesis_cycle.py) with the
+`unittest/vishead/ngc5921.ms` CASA test fixture. The example creates a
+new directory, copies its input there, and writes predictions only to
+the copy. Use a fresh destination for each run.
+
+```sh
+python examples/synthesis_cycle.py "$CASA_RS_TESTDATA_ROOT/unittest/vishead/ngc5921.ms" run-one
+python examples/synthesis_cycle.py "$CASA_RS_TESTDATA_ROOT/unittest/vishead/ngc5921.ms" run-two --threshold 1Jy
+```
+
+The first run stops at the iteration limit (code 1). The second stops
+at the threshold before cleaning (code 2). Inspect `sky.image` and
+`sky.image.pbcor` in each directory.

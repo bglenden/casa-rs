@@ -1214,3 +1214,15 @@ pub(crate) fn casacore_unit(name: &str) -> Result<Unit, String> {
 #[cfg(test)]
 #[path = "../convert_tests.rs"]
 mod tests;
+
+/// Copy numeric input before releasing the GIL. Empty NumPy arrays may
+/// have zero or arbitrary strides that cannot describe mutable owned data.
+pub(crate) fn owned_doubles<D: ndarray::Dimension>(
+    view: ndarray::ArrayView<'_, f64, D>,
+) -> ndarray::Array<f64, D> {
+    if view.is_empty() {
+        ndarray::Array::zeros(view.raw_dim())
+    } else {
+        view.to_owned()
+    }
+}
