@@ -13058,3 +13058,25 @@ slashes cause a lookup under a nonexistent directory such as
 `tmp_355541_/Users/...`. casa-rs takes a Stokes I subimage view before
 direction regridding. It needs no temporary output name and accepts
 absolute input paths.
+
+## SDINT leaves a deconvolver active after a grid error (#2750)
+
+In CASA 6.7.6.14, run the two-channel `papersky_standard.ms` call from
+`test_sd_channel_mismatch` with the three-channel SD inputs and `niter=0`.
+Catch the frequency-axis error. In the same interpreter, run the valid
+`papersky_mosaic.ms` call from `test_mosaic_pb_boundary`. CASA returned an
+empty dictionary without running CLEAN, even with distinct image names.
+The mosaic alone returned 100 iterations and three major cycles.
+
+`task_sdintimaging.py` initializes iteration control in
+`setup_deconvolver` before the SD grid check. The exception bypasses
+`deconvolvertool.deleteTools()`. The finally block deletes only the
+interferometer imager. Tracing the deconvolver confirmed no cleanup
+before the exception reached the caller. Calling its missing
+`deleteTools()` once after catching the exception restored the
+100-iteration, three-major-cycle result in the same interpreter.
+
+The comparison runs the invalid CASA call in a fresh process and
+requires the frequency-axis diagnostic. Both casa-rs calls stay in
+the same process. Native grid validation rejects the incompatible
+cube before publishing products and permits the next valid run.

@@ -1,7 +1,10 @@
 """SDINT comparisons beyond the upstream centre-pixel checks (#2750)."""
 
+import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +47,13 @@ def test_taylor_planes(tmp_path, monkeypatch, gridder):
     reference = casa.sdintimaging(imagename="oracle", **options)
     actual = tasks.sdintimaging(imagename="native", **options)
     assert actual["iterdone"] == reference["iterdone"] == 10
+    for key in (
+        "cycleiterdone",
+        "interactiveiterdone",
+        "cyclethreshold",
+        "maxpsfsidelobe",
+    ):
+        assert actual[key] == reference[key], key
 
     def read(prefix, product):
         image = tools.image()
@@ -154,7 +164,15 @@ def test_joint_cube_response(tmp_path, monkeypatch):
         )
         for api, name in [(casa, "oracle"), (tasks, "native")]
     ]
-    for key in ("iterdone", "nmajordone", "stopcode"):
+    for key in (
+        "iterdone",
+        "nmajordone",
+        "stopcode",
+        "cycleiterdone",
+        "interactiveiterdone",
+        "cyclethreshold",
+        "maxpsfsidelobe",
+    ):
         assert results[0][key] == results[1][key], key
     _compare_cubes(tools, ["native.joint.cube"])
 
@@ -232,30 +250,43 @@ def test_sd_channel_mismatch(tmp_path, monkeypatch):
     root = os.getenv("CASA_RS_TESTDATA_ROOT")
     if not root:
         pytest.skip("set CASA_RS_TESTDATA_ROOT for the SDINT fixtures")
-    casa = pytest.importorskip("casatasks")
+    pytest.importorskip("casatasks")
+    directory = Path(root).resolve() / "unittest/sdintimaging"
     monkeypatch.chdir(tmp_path)
-    directory = Path(root) / "unittest/sdintimaging"
     shutil.copytree(directory / "papersky_standard.ms", "input.ms")
-    for api, name, error, reason in (
-        (casa, "oracle", Exception, "frequency axis"),
-        (tasks, "native", tasks.TaskExecutionError, "matching Stokes I cube grids"),
-    ):
-        with pytest.raises(error, match=reason):
-            api.sdintimaging(
-                usedata="sdint",
-                sdimage=str(directory / "papersky_standard.sdimage"),
-                sdpsf=str(directory / "papersky_standard.sdpsf"),
-                vis="input.ms",
-                imagename=name,
-                imsize=200,
-                cell="9arcsec",
-                specmode="cube",
-                nchan=2,
-                gridder="standard",
-                deconvolver="multiscale",
-                niter=0,
-                dishdia=100.0,
-            )
+    options = {
+        "usedata": "sdint",
+        "sdimage": str(directory / "papersky_standard.sdimage"),
+        "sdpsf": str(directory / "papersky_standard.sdpsf"),
+        "vis": "input.ms",
+        "imsize": 200,
+        "cell": "9arcsec",
+        "specmode": "cube",
+        "nchan": 2,
+        "gridder": "standard",
+        "deconvolver": "multiscale",
+        "niter": 0,
+        "dishdia": 100.0,
+    }
+    # CASA 6.7.6.14 leaves iteration state behind on this exception. A later
+    # valid mosaic in the same interpreter returns {} without running CLEAN.
+    probe = subprocess.run(
+        [
+            os.getenv("CASA_RS_CASA_PYTHON") or sys.executable,
+            "-c",
+            (
+                "import casatasks, json, sys; "
+                "casatasks.sdintimaging(imagename='oracle', **json.loads(sys.argv[1]))"
+            ),
+            json.dumps(options),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert probe.returncode == 1 and "frequency axis" in probe.stderr, probe.stderr
+    with pytest.raises(tasks.TaskExecutionError, match="matching Stokes I cube grids"):
+        tasks.sdintimaging(imagename="native", **options)
     assert not list(tmp_path.glob("native*"))
 
 

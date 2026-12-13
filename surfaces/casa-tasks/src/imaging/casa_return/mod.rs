@@ -135,10 +135,13 @@ pub fn tclean_record(
     values: &Map<String, Value>,
     held: &RunReturn,
 ) -> CasaValue {
+    let sdint = values.get("usedata").and_then(Value::as_str);
     let statistics = held.statistics.as_ref();
     let fullsummary = values.get("fullsummary").and_then(Value::as_bool) == Some(true);
     let cycles = &run.minor_cycles;
-    let (max_psf_sidelobe, cycle_threshold) =
+    let (max_psf_sidelobe, cycle_threshold) = if sdint.is_some() {
+        (0.0, 0.0)
+    } else {
         statistics.map_or((f64::NAN, f64::NAN), |statistics| {
             final_scalars(
                 statistics,
@@ -146,7 +149,8 @@ pub fn tclean_record(
                 request.minpsffraction,
                 request.maxpsffraction,
             )
-        });
+        })
+    };
     let dirty = request.niter == 0;
     // CASA's dirty summary holds integer zeros in place of these floats.
     let float_or_zero = |value: f64| {
@@ -162,11 +166,24 @@ pub fn tclean_record(
     // sdintimaging snapshots the deconvolver summary before the next
     // hasConverged() call sets its terminal code. SD-only cycles do not
     // run the visibility imager again (task_sdintimaging.py, major loop).
-    let sdint = values.get("usedata").and_then(Value::as_str);
+    // The SDINT deconvolver never receives the imager's endmajorcycle.
+    // resetminorcycleinfo clears the peak and sidelobe, then mergeexecrecord
+    // supplies the largest plane count in this cycle (iterbotsink).
     let (stopcode, description) = if sdint.is_some() {
         (0, None)
     } else {
         stop(run, dirty)
+    };
+    let (cycle_done, interactive_done) = if sdint.is_some() {
+        let done = held
+            .plane_rows
+            .cycles
+            .last()
+            .and_then(|rows| rows.iter().map(|row| row.iterations).max())
+            .unwrap_or(0);
+        (done, done)
+    } else {
+        (0, run.minor_iterations)
     };
     let major_count = if sdint == Some("sd") {
         usize::from(request.calcres)
@@ -184,13 +201,13 @@ pub fn tclean_record(
     CasaValue::dict([
         ("cleanstate", CasaValue::string("running")),
         ("cyclefactor", CasaValue::float(request.cyclefactor)),
-        ("cycleiterdone", int(0)),
+        ("cycleiterdone", int(cycle_done)),
         (
             "cycleniter",
             int(if dirty { 0 } else { request.minor_cycle_length }),
         ),
         ("cyclethreshold", float_or_zero(cycle_threshold)),
-        ("interactiveiterdone", iterations.clone()),
+        ("interactiveiterdone", int(interactive_done)),
         ("interactivemode", CasaValue::Bool { value: false }),
         ("interactiveniter", int(0)),
         ("interactivethreshold", float_or_zero(0.0)),
