@@ -67,3 +67,32 @@ SPECTRAL_WINDOW BBC_NO. The two concat products and the guide's combined
 plots remain open.
 [Native concat scope](https://github.com/bglenden/casa-rs/issues/939) ·
 [Guide revision](https://casaguides.nrao.edu/index.php?oldid=42056)
+
+### R1.1 writer checks on the full-resolution controls
+
+The earlier POINTING schema refusal was resolved in
+[the MSv2 concatenation change](https://github.com/bglenden/casa-rs/commit/98d55ff47).
+For the current comparison, select `FIELD_ID==1 && SCAN_NUMBER IN [11]`
+from the 12 m MS and `FIELD_ID==1 && SCAN_NUMBER IN [11,47]` from the
+7 m MS with a deep, value-copy table selection. This retains all four
+and six data descriptions respectively. The two 7 m windows selected
+by `statwt` are a subset of the windows in the concatenation.
+
+Compare the 2,310 output rows through CASA 6.7.6.14 table reads. The
+7 m MS stores autocorrelations before cross-correlations in each
+integration. Restoring the input order within each integration removes
+792 apparent ANTENNA1 mismatches. Match the arrays in that order, with
+no sorting during comparison.
+
+| Writer control | DATA, flags, weights, UVW, IDs and times | SIGMA |
+| --- | --- | --- |
+| Original inputs with scales 1 and 0.193 | Exact | 344 values differ, normalized RMS 3.86e-8 |
+| Independently reweighted inputs, unit scales | Exact | Exact |
+
+These comparisons exercise the shared creation writer directly. Both
+providers' `statwt` outputs agree on all 18,129,600 channel flags and
+all 4,620 values each of WEIGHT and SIGMA. The CALDEVICE input counts
+are 1,828 and 36. CASA keeps only the 12 m table. The writer retains
+1,864 rows and remaps the 7 m antenna and spectral-window IDs. The
+public task's metadata checks and the combined plots still need
+qualification under [#168](https://github.com/bglenden/casa-rs/issues/168).

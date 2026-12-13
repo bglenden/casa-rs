@@ -123,6 +123,20 @@ impl StoredWeights {
         Ok(())
     }
 
+    /// CASA appends rows in input order. Restore the source ordering within
+    /// each integration after gridding, including autocorrelations (#168).
+    pub(super) fn source_order(&self, width: usize) -> Option<Vec<usize>> {
+        let source = |&sample: &usize| self.samples[sample].map_or(usize::MAX, |i| self.rows[i]);
+        if self.rows.is_sorted() {
+            return None;
+        }
+        let mut order: Vec<_> = (0..self.samples.len()).collect();
+        for block in order.chunks_mut(width.max(1)) {
+            block.sort_unstable_by_key(source);
+        }
+        Some(order)
+    }
+
     pub(super) fn sample(&self, sample: usize) -> Option<StoredSample<'_>> {
         let row = self.samples[sample]?;
         let scalar = row * self.correlations..(row + 1) * self.correlations;
@@ -199,4 +213,19 @@ fn spectrum(
         values.clear();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StoredWeights;
+
+    #[test]
+    fn restores_autocorrelations_first_without_crossing_integration_boundaries() {
+        let rows = StoredWeights {
+            rows: vec![4, 6, 5, 0, 1],
+            samples: vec![Some(0), Some(1), Some(2), None, Some(3), Some(4)],
+            ..Default::default()
+        };
+        assert_eq!(rows.source_order(3).unwrap(), [0, 2, 1, 4, 5, 3]);
+    }
 }

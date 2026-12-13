@@ -448,7 +448,11 @@ impl MainRows {
         let origin = MjdHighPrec::new(0.0, 0.0);
         let interval = self.outputs[placement.output].interval;
         self.keys.clear();
-        for sample in 0..batch.samples() {
+        let input_order = stored
+            .filter(|_| self.padding == PaddingRows::Omitted)
+            .and_then(|rows| rows.source_order(batch.samples_per_time()));
+        for slot in 0..batch.samples() {
+            let sample = input_order.as_ref().map_or(slot, |order| order[slot]);
             let coordinate = batch.sample(sample);
             let time = batch
                 .time
@@ -818,9 +822,9 @@ pub(super) fn held_bytes(samples: usize, cell: usize) -> usize {
     let keys = 5 * size_of::<i32>() + 4 * size_of::<f64>() + size_of::<bool>();
     let states = size_of::<usize>() + size_of::<i32>();
     let scratch = 2 * size_of::<Complex32>() + size_of::<bool>() + 4 * size_of::<f32>();
-    // Capacity growth of original row indices, mappings, flags, row weights,
+    // Original row indices, sample mappings, input order, flags, row weights,
     // sigma and both spectra; the maximum cell also bounds correlation rows.
-    let stored = samples * (3 * size_of::<usize>() + size_of::<bool>() + 34 * cell);
+    let stored = samples * (4 * size_of::<usize>() + size_of::<bool>() + 34 * cell);
     samples * (keys + states) + cell * scratch + stored
 }
 
