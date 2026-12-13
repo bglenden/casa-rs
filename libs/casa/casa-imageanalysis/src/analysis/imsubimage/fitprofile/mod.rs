@@ -451,9 +451,9 @@ impl<'a> ImageProfileFit<'a> {
             for inner_lane in 0..tile_lanes {
                 let mut rem = inner_lane;
                 let mut position = vec![0; ndim];
-                for ax in 0..ndim {
+                for (ax, coordinate) in position.iter_mut().enumerate() {
                     let len = tile.shape[ax];
-                    position[ax] = tile.position[ax] + rem % len;
+                    *coordinate = tile.position[ax] + rem % len;
                     rem /= len;
                 }
                 let flat_coord: usize = position
@@ -851,17 +851,17 @@ impl PreviousFits {
             return None;
         }
         let mut best_recent_slot = None;
-        for axis in 0..self.ndim {
+        for (axis, &coordinate) in target[..self.ndim].iter().enumerate() {
             if self.row_shape[axis] <= 1 {
                 continue;
             }
-            if target[axis] > 0 {
+            if coordinate > 0 {
                 let slot = self.slot_of_coord[flat_coord - self.axis_strides[axis]];
                 if slot != u32::MAX && best_recent_slot.is_none_or(|best| slot > best) {
                     best_recent_slot = Some(slot);
                 }
             }
-            if target[axis] + 1 < self.row_shape[axis] {
+            if coordinate + 1 < self.row_shape[axis] {
                 let slot = self.slot_of_coord[flat_coord + self.axis_strides[axis]];
                 if slot != u32::MAX && best_recent_slot.is_none_or(|best| slot > best) {
                     best_recent_slot = Some(slot);
