@@ -170,6 +170,9 @@ def test_channel_19_matches_independent_weighted_means(tmp_path: Path) -> None:
     tb.open(str(out))
     try:
         actual = tb.getcol("DATA")[0, 19]
+        counts = np.bincount(rows, minlength=10000)
+        np.testing.assert_array_equal(tb.getcol("WEIGHT_SPECTRUM")[0, 19], counts)
+        np.testing.assert_array_equal(tb.getcol("FLAG")[0, 19], counts == 0)
     finally:
         tb.done()
     assert max(map(len, groups)) >= 4984

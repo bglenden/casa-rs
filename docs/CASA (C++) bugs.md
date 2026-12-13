@@ -12762,3 +12762,27 @@ double-precision accumulation and the upstream assertion unchanged. Report
 the failure separately and run `test_channel_19_matches_independent_weighted_means`
 in the Python package with `CASA_RS_TESTDATA_ROOT` set to check every populated
 bin in that channel.
+
+## fixplanets with independent copies of MMS subtables (#2759)
+
+On macOS arm64 with CASA 6.7.6.14, the upstream `test_task_fixplanets.py`
+passes 15 of 17 tests on a fixture with materialized subtable directories.
+Both failures occur on `uid___A002_X1c6e54_X223-thinned.mms`. The plain MS
+passes. In this MMS, the root `FIELD` directory is a separate copy of the
+first sub-MS's `FIELD` directory referenced by the table keyword.
+
+* In `test_setDirectionWithSolRef`, `fixplanets(vis, "Titan", False,
+  "SATURN 0h0m0s 0d0m0s")` writes reference 36 (SATURN) to the root copy.
+  The referenced table still holds 0 (J2000), which `getfielddirmeas` reads.
+* In `test_withEphemeris`, passing `Titan_55437-56293dUTC.tab` with
+  `fixuvw=True` attaches `EPHEM0_Titan.tab` to the referenced table.
+  The test looks for it in the root copy, where it is absent.
+
+The task opens `vis + "/FIELD"` directly for direction writes, while
+`ms.addephemeris` follows the table reference. CASA's final
+`restoreSubtableAgreement` synchronizes the sub-MSs. It leaves an independent
+root copy unchanged. In fresh scratch copies, linking just the root `FIELD`
+to the referenced one made both observations agree in CASA. This depends
+on the fixture layout. With materialized copies, casa-rs updates the sub-MSs
+and synchronizes the root copy, giving 36 at both paths and the ephemeris at
+both paths in the respective cases. All 17 unmodified tests pass in casa-rs.
