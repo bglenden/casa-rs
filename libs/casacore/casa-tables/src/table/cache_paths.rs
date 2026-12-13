@@ -146,6 +146,33 @@ impl PlainReferenceRead {
 }
 
 impl Table {
+    /// Read the public keywords of a plain table under a waiting read lock.
+    /// The callback runs while the descriptor is protected. No row or
+    /// storage-manager metadata is loaded. For references and concatenations
+    /// return None so the caller can use the ordinary composite open.
+    ///
+    /// # Errors
+    /// Fails if locking or reading the descriptor fails.
+    pub fn with_plain_keywords<T>(
+        path: &Path,
+        read: impl FnOnce(&casa_core::RecordValue) -> T,
+    ) -> Result<Option<T>, TableError> {
+        let control = path.join(TABLE_CONTROL_FILE);
+        if !matches!(read_table_link(&control)?, TableLink::Plain) {
+            return Ok(None);
+        }
+        let guard = crate::TableUseLock::hold_read_waiting(path)?;
+        if !guard.matches_directory(path) {
+            return Err(TableError::Storage(
+                "table directory changed while acquiring the read lock".into(),
+            ));
+        }
+        match read_table_dat_dispatch(&control)? {
+            TableDatResult::Plain(dat) => Ok(Some(read(&dat.table_desc.table_keywords))),
+            _ => Ok(None),
+        }
+    }
+
     /// Repoint the immediate member links of a privately staged RefTable or
     /// ConcatTable before publication. The row projection and order stay intact.
     ///

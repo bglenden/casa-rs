@@ -1122,3 +1122,59 @@ fn save_with_bindings_column_overrides_write_single_tiled_array_column() {
 
     std::fs::remove_dir_all(&root).expect("cleanup");
 }
+
+#[test]
+fn incremental_vector_updates_keep_neighbors_and_split_shared_runs() {
+    for endian in [EndianFormat::LittleEndian, EndianFormat::BigEndian] {
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("id", PrimitiveType::Int32),
+            ColumnSchema::array_fixed("vector", PrimitiveType::Float64, vec![3])
+                .with_options(crate::schema::ColumnOptions {
+                    direct: true,
+                    undefined: false,
+                })
+                .unwrap(),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        let vector = |x: i32| {
+            ArrayValue::Float64(
+                ArrayD::from_shape_vec(vec![3], vec![f64::from(x), 1.0, 2.0]).unwrap(),
+            )
+        };
+        for i in [1, 2, 3, 3, 4] {
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("id", Value::Scalar(ScalarValue::Int32(i))),
+                    RecordField::new("vector", Value::Array(vector(i))),
+                ]))
+                .unwrap();
+        }
+        let root = unique_test_dir("incremental_vectors");
+        table
+            .save(
+                TableOptions::new(&root)
+                    .with_data_manager(DataManagerKind::IncrementalStMan)
+                    .with_endian_format(endian),
+            )
+            .unwrap();
+        for (rows, expected) in [([0, 4], [9, 2, 3, 3, 9]), ([1, 2], [9, 9, 9, 3, 9])] {
+            let mut disk = Table::open(TableOptions::new(&root)).unwrap();
+            for r in rows {
+                table_write_array_bound(&mut disk, r, "vector", vector(9)).unwrap();
+            }
+            disk.persist_selected_rows_in_place(&["vector"], &rows)
+                .unwrap();
+            drop(disk);
+            let saved = Table::open(TableOptions::new(&root)).unwrap();
+            for (r, (v, id)) in expected.into_iter().zip([1, 2, 3, 3, 4]).enumerate() {
+                assert_eq!(table_array(&saved, r, "vector").unwrap(), &vector(v));
+                assert_eq!(
+                    table_scalar(&saved, r, "id").unwrap(),
+                    &ScalarValue::Int32(id)
+                );
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

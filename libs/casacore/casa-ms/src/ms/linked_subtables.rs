@@ -4,12 +4,36 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use casa_core::{ScalarValue, Value};
+use casa_core::{RecordValue, ScalarValue, Value};
 use casa_tables::{Table, TableOptions, TablePartNames};
 
-use super::{MeasurementSet, MsError, MsResult, SubtableId, subtable_path_from_main};
+use super::{MeasurementSet, MsError, MsResult, SubtableId, subtable_path_from_keywords};
 
 impl MeasurementSet {
+    pub(crate) fn linked_subtables_at(
+        path: &Path,
+        ids: &[SubtableId],
+        strict: bool,
+    ) -> MsResult<HashMap<SubtableId, Vec<PathBuf>>> {
+        if let Some(links) =
+            Table::with_plain_keywords(path, |keywords| plain_links(keywords, path, ids, strict))?
+        {
+            return links;
+        }
+        let main = Table::open(TableOptions::new(path))?;
+        collect(&main, ids, strict, 0)
+    }
+
+    pub(crate) fn linked_subtable_paths_at(
+        path: &Path,
+        id: SubtableId,
+        strict: bool,
+    ) -> MsResult<Vec<PathBuf>> {
+        Self::linked_subtables_at(path, &[id], strict)?
+            .remove(&id)
+            .ok_or_else(|| MsError::MissingSubtable(id.name().into()))
+    }
+
     /// The physical tables making up a subtable linked from an open MAIN.
     /// Reference tables inherit the parent's links. A concatenation uses
     /// the first member's link unless its descriptor names the subtable for
@@ -52,7 +76,11 @@ pub fn strict_subtable_path(
     base: &Path,
     id: SubtableId,
 ) -> MsResult<Option<PathBuf>> {
-    let Some(value) = main.keywords().get(id.name()) else {
+    strict_link(main.keywords(), base, id)
+}
+
+fn strict_link(keywords: &RecordValue, base: &Path, id: SubtableId) -> MsResult<Option<PathBuf>> {
+    let Some(value) = keywords.get(id.name()) else {
         return Ok(None);
     };
     let (Value::TableRef(link) | Value::Scalar(ScalarValue::String(link))) = value else {
@@ -72,6 +100,26 @@ pub fn strict_subtable_path(
     Ok(Some(path))
 }
 
+fn plain_links(
+    keywords: &RecordValue,
+    path: &Path,
+    ids: &[SubtableId],
+    strict: bool,
+) -> MsResult<HashMap<SubtableId, Vec<PathBuf>>> {
+    let mut links = HashMap::new();
+    for &id in ids {
+        let link = if strict {
+            strict_link(keywords, path, id)?
+        } else {
+            subtable_path_from_keywords(keywords, path, id)
+        };
+        if let Some(link) = link {
+            links.insert(id, vec![link]);
+        }
+    }
+    Ok(links)
+}
+
 fn collect(
     main: &Table,
     ids: &[SubtableId],
@@ -87,19 +135,7 @@ fn collect(
         return Ok(HashMap::new());
     };
     match main.opened_part_names()? {
-        TablePartNames::Plain(_) if strict => {
-            let mut links = HashMap::new();
-            for &id in ids {
-                if let Some(link) = strict_subtable_path(main, path, id)? {
-                    links.insert(id, vec![link]);
-                }
-            }
-            Ok(links)
-        }
-        TablePartNames::Plain(_) => Ok(ids
-            .iter()
-            .filter_map(|&id| subtable_path_from_main(main, path, id).map(|path| (id, vec![path])))
-            .collect()),
+        TablePartNames::Plain(_) => plain_links(main.keywords(), path, ids, strict),
         TablePartNames::Reference(parent) => {
             let parent = Table::open(TableOptions::new(parent))?;
             collect(&parent, ids, strict, depth + 1)

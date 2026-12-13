@@ -182,9 +182,7 @@ pub fn vishead_get_path(
     hdindex: Option<usize>,
 ) -> MsResult<VisHeadEntry> {
     let spec = lookup_vishead_spec(hdkey)?;
-    let main = Table::open(TableOptions::new(ms_path))?;
-    let subtable_paths = MeasurementSet::linked_subtable_paths(&main, spec.subtable)?;
-    drop(main);
+    let subtable_paths = MeasurementSet::linked_subtable_paths_at(ms_path, spec.subtable, false)?;
     if subtable_paths.len() != 1 {
         let ms = MeasurementSet::open(ms_path)?;
         return vishead_get(&ms, hdkey, hdindex);
@@ -221,13 +219,7 @@ pub fn vishead_list_path(ms_path: &Path, listitems: &[String]) -> MsResult<VisHe
             needed_ids.push(spec.subtable);
         }
     }
-    let main = Table::open(TableOptions::new(ms_path))?;
-    if needed_ids.is_empty() {
-        drop(main);
-        return vishead_list_with(&requested, |_| Ok(None));
-    }
-    let linked = MeasurementSet::linked_subtables(&main, &needed_ids)?;
-    drop(main);
+    let linked = MeasurementSet::linked_subtables_at(ms_path, &needed_ids, false)?;
     if linked.values().any(|paths| paths.len() > 1) {
         let ms = MeasurementSet::open(ms_path)?;
         return vishead_list(&ms, listitems);
@@ -304,9 +296,7 @@ pub fn vishead_put(
     hdvalue: &VisHeadPutValue,
 ) -> MsResult<()> {
     let spec = lookup_vishead_spec(hdkey)?;
-    let main = Table::open(TableOptions::new(ms_path))?;
-    let subtable_paths = MeasurementSet::linked_subtable_paths_strict(&main, spec.subtable)?;
-    drop(main);
+    let subtable_paths = MeasurementSet::linked_subtable_paths_at(ms_path, spec.subtable, true)?;
     if subtable_paths.len() != 1 {
         return Err(MsError::InvalidInput(format!(
             "vishead put requires a single plain {} subtable",
@@ -503,17 +493,25 @@ fn read_keyword_entry(
                 context: format!("{}.{}", spec.subtable.name(), spec.column),
             });
         }
-        let val = table
-            .cell_accessor(row, spec.column)?
-            .value()?
-            .cloned()
-            .ok_or_else(|| {
-                MsError::InvalidInput(format!(
-                    "cell {}.{}[{row}] is undefined",
-                    spec.subtable.name(),
-                    spec.column
-                ))
-            })?;
+        let val = if matches!(col_schema.column_type(), ColumnType::Scalar)
+            && !col_schema.options().undefined
+        {
+            table
+                .column_accessor(spec.column)?
+                .scalar_cells_owned_for_rows(&[row])?
+                .pop()
+                .flatten()
+                .map(Value::Scalar)
+        } else {
+            table.cell_accessor(row, spec.column)?.value()?.cloned()
+        }
+        .ok_or_else(|| {
+            MsError::InvalidInput(format!(
+                "cell {}.{}[{row}] is undefined",
+                spec.subtable.name(),
+                spec.column
+            ))
+        })?;
         VisHeadValue::Cell(val)
     } else if matches!(col_schema.column_type(), ColumnType::Scalar) {
         let cells = table.column_accessor(spec.column)?.scalar_cells_owned()?;
@@ -745,6 +743,15 @@ mod tests {
         let ms_path = extract_small_ms(tmp.path());
         let ms = MeasurementSet::open(&ms_path).unwrap();
 
+        let field = Table::open(TableOptions::new(ms_path.join("FIELD"))).unwrap();
+        let entry =
+            read_keyword_entry(&field, lookup_vishead_spec("field").unwrap(), Some(0)).unwrap();
+        assert!(matches!(
+            entry.value,
+            VisHeadValue::Cell(Value::Scalar(ScalarValue::String(_)))
+        ));
+        assert_eq!(field.retained_cell_cache_bytes(), Some(0));
+        drop(field);
         let listed = vishead_list(&ms, &[]).unwrap();
         assert!(listed.warnings.is_empty());
         assert!(listed.entries.contains_key("field"));

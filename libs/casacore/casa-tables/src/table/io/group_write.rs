@@ -286,6 +286,26 @@ impl SelectedRows<'_> {
                     rows,
                     table_dat.big_endian,
                 )?
+            } else if let Some(mut arrays) = collect_sparse_array_group_values_from_current_cells(
+                self.table,
+                rows,
+                group_col_descs,
+                self.columns,
+                true,
+            )? && arrays.iter().flatten().count() == 1
+                && let Some((column, updates)) = arrays
+                    .iter_mut()
+                    .enumerate()
+                    .find_map(|(index, cells)| cells.take().map(|cells| (index, cells)))
+                && updates.len() == rows.len()
+            {
+                incremental_stman::patch_vectors(
+                    data_path,
+                    group_col_descs,
+                    column,
+                    &updates,
+                    table_dat.big_endian,
+                )?
             } else {
                 false
             }
