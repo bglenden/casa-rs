@@ -276,6 +276,7 @@ fn principal_residuals(
     psf: &[Vec<f32>],
     residual: &[Vec<f32>],
     central_patch: Option<PlaneShape>,
+    psf_divisor: f32,
 ) -> Result<(Vec<f64>, Vec<Vec<f32>>), ProductsError> {
     let terms = residual.len();
     let peak = if let Some(shape) = central_patch {
@@ -292,7 +293,7 @@ fn principal_residuals(
             .map(|(index, _)| index)
             .expect("a PSF plane has pixels")
     };
-    let psf_scale = f64::from(psf_peak(psf[0].iter().copied())?);
+    let psf_scale = f64::from(psf_divisor);
     let mut normal = vec![0.0; terms * terms];
     for row in 0..terms {
         for column in 0..terms {
@@ -493,6 +494,7 @@ fn principal_primary_beam(
 /// One polarization's Taylor family, read and solved for its principal
 /// residuals, with its fitted beam: what restoring it needs.
 struct SolvedFamily<'a> {
+    psf_divisor: f32,
     polarization: usize,
     family: TaylorFamily,
     directional: Option<MosaicSensitivity<'a>>,
@@ -571,8 +573,16 @@ impl<'a> SolvedFamily<'a> {
             .measurement_equation()
             .aw_projection()
             .map(|_| PlaneShape::new(nx, ny));
+        // SDINT replaces the imager's PSF with the weighted sum of
+        // feathered channels. Its published peak need not be unity.
+        // Use the same scale for the Hessian and the on-disk moments.
+        let psf_divisor = if planned.taylor_reduction == crate::plan::TaylorReduction::Mvc {
+            psf_peak(family.psf[0].iter().copied())?
+        } else {
+            1.0
+        };
         let (inverse, principal_residual) =
-            principal_residuals(&family.psf, &family.residual, central_patch)?;
+            principal_residuals(&family.psf, &family.residual, central_patch, psf_divisor)?;
         let list = inputs.problem().product_list();
         let needs_beam = list.publication().members().iter().any(|id| {
             let entry = &list.entries()[id.ordinal()];
@@ -598,6 +608,7 @@ impl<'a> SolvedFamily<'a> {
             sensitivity,
             inverse,
             principal_residual,
+            psf_divisor,
             fit,
         })
     }
@@ -622,6 +633,7 @@ impl<'a> SolvedFamily<'a> {
             sensitivity,
             inverse,
             principal_residual,
+            psf_divisor,
             fit: _,
         } = self;
         let domain_role = domain.role();
@@ -710,7 +722,7 @@ impl<'a> SolvedFamily<'a> {
             .transpose()?;
 
         Ok(TaylorPlane {
-            principal_psf_peak: psf_peak(family.psf[0].iter().copied())?,
+            principal_psf_peak: psf_divisor,
             psf: family.psf,
             residual: family.residual,
             model: family.model,
@@ -1085,7 +1097,8 @@ pub fn restore_taylor_pair(
     {
         return Err(ProductsError::UnsupportedProblem);
     }
-    let (_, principal) = principal_residuals(psf, residual, None)?;
+    let (_, principal) =
+        principal_residuals(psf, residual, None, psf_peak(psf[0].iter().copied())?)?;
     let images = restored_terms(model, &principal, (beam, beam), shape, cell, 1, &mut None)?;
     let (alpha, error, valid) = taylor_alpha_products(
         &principal[0],
@@ -1206,9 +1219,19 @@ mod tests {
             moment[outer] = outside;
         }
         let residual = vec![vec![1.5; shape.len()], vec![1.25; shape.len()]];
-        let (_, restored) = super::principal_residuals(&psf, &residual, Some(shape)).unwrap();
+        let (_, restored) = super::principal_residuals(&psf, &residual, Some(shape), 1.0).unwrap();
         assert_eq!(restored[0][central], 2.0);
         assert_eq!(restored[1][central], 4.0);
+    }
+
+    #[test]
+    fn supplied_psf_amplitude_is_preserved_in_taylor_restoration() {
+        let psf = [vec![0.75], vec![0.0], vec![0.25]];
+        let residual = [vec![1.5], vec![1.0]];
+        let (_, sky) = super::principal_residuals(&psf, &residual, None, 1.0).unwrap();
+        assert_eq!(sky, [vec![2.0], vec![4.0]]);
+        let (_, normalized) = super::principal_residuals(&psf, &residual, None, 0.75).unwrap();
+        assert_eq!(normalized, [vec![1.5], vec![3.0]]);
     }
 
     #[test]
@@ -1217,7 +1240,7 @@ mod tests {
         // check rejects this block before its principal residual solve.
         let psf = [vec![1.0], vec![0.1], vec![0.010_000_001]];
         let residual = [vec![1.0], vec![0.0]];
-        let error = super::principal_residuals(&psf, &residual, None).unwrap_err();
+        let error = super::principal_residuals(&psf, &residual, None, 1.0).unwrap_err();
         assert!(matches!(
             error,
             crate::ProductsError::BeamFitFailed(reason) if reason == "singular Taylor normal block"

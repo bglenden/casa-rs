@@ -921,7 +921,7 @@ fn load<'a>(
         .map(|(masked, valid)| *masked && *valid)
         .collect();
     let terms = if taylor {
-        read_taylor(normal, setup, key)?
+        read_taylor(normal, setup, key, inputs.image_psf)?
     } else {
         read_single(normal, setup, key)?
     };
@@ -1030,6 +1030,7 @@ fn read_taylor(
     normal: &FinalNormalState,
     setup: &MinorCycleSetup<'_>,
     key: PlaneKey,
+    image_psf: bool,
 ) -> Result<PlaneTerms<'static>, MinorCycleRunError> {
     let window = normal.read_window(normal.slab().core_range())?;
     let domain = window.domain(key.domain).expect("valid domain");
@@ -1061,9 +1062,11 @@ fn read_taylor(
         .map(|moment| normalise(moment, peak))
         .collect();
     let Some(response) = setup.response else {
+        // Supplied Taylor residuals and PSFs are both in image units.
+        let divisor = if image_psf { 1.0 } else { peak };
         return Ok(PlaneTerms {
             residual: raw
-                .map(|term| term.iter().map(|value| value.re / peak).collect())
+                .map(|term| term.iter().map(|value| value.re / divisor).collect())
                 .collect(),
             psf,
             psf_peak: peak,
@@ -1266,10 +1269,9 @@ fn solve(
     // image PSF (including a feathered PSF) need not peak at unity.
     // Keep statistics and beam fits on the normalized view above.
     if inputs.image_psf
-        && !inputs.taylor
-        && matches!(setup.algorithm, ReconstructionAlgorithm::Multiscale { .. })
+        && (inputs.taylor || matches!(setup.algorithm, ReconstructionAlgorithm::Multiscale { .. }))
     {
-        for value in &mut plane.psf[0] {
+        for value in plane.psf.iter_mut().flatten() {
             *value *= plane.psf_peak;
         }
     }
@@ -1359,7 +1361,7 @@ fn solve(
         setup,
         key,
         end_residual,
-        (inputs.taylor && setup.response.is_none()).then_some(plane.psf_peak),
+        (inputs.taylor && !inputs.image_psf && setup.response.is_none()).then_some(plane.psf_peak),
     );
     let mut delta = std::mem::take(&mut outcome.delta);
     let (use_dense, sparse_entries, dense_count, admit_bytes) =

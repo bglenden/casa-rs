@@ -66,7 +66,11 @@ pub fn prepare_minor_cycle_with_residual_masks(
             .collect::<Vec<_>>(),
     );
     if pixels::reads_beam(setup) && setup.nsigma > 0.0 && cache.beams.is_none() {
-        cache.beams = Some(pixels::domain_beams(normal, base, setup, taylor, &keys)?);
+        let mut beams = pixels::domain_beams(normal, base, setup, taylor, &keys)?;
+        if taylor && let Some(pb) = taylor_mask_beam {
+            beams[0] = pb.iter().any(|&value| value > pixels::pbmask(setup));
+        }
+        cache.beams = Some(beams);
     }
     let (masks, auto_masks) = materialize_masks(
         normal,
@@ -130,7 +134,25 @@ pub fn prepare_minor_cycle_with_residual_masks(
             return Ok(());
         }
         let summary = shared.summarize_loaded(normal, base, setup, *key, &plane)?;
-        let pixels = plane_pixels(&inputs, *key, &plane)?;
+        let pixels = if taylor
+            && key.domain == 0
+            && setup.nsigma > 0.0
+            && let Some(pb) = taylor_mask_beam
+        {
+            let (beam, within) = pixels::BeamPixels::new(
+                pb.iter().copied().map(Ok),
+                plane.valid.as_slice(),
+                pixels::pbmask(setup),
+            )?
+            .into_supports(plane.shape);
+            pixels::PlanePixels {
+                valid: &plane.valid,
+                beam: Some(beam),
+                within,
+            }
+        } else {
+            plane_pixels(&inputs, *key, &plane)?
+        };
         let domain_automask = mask_plans.domain_is_automatic(key.domain);
         let mut statistics = PlaneStatistics::measure(
             &plane.residual[0],

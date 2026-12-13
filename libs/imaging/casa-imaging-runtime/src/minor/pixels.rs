@@ -75,7 +75,7 @@ pub(super) struct BeamPixels {
 impl BeamPixels {
     /// The pixels of `valid` where the published `.pb`, `pb` (zero at or
     /// below the cutoff), is positive and where it exceeds `pbmask`.
-    fn new(
+    pub(super) fn new(
         pb: impl Iterator<Item = Result<f32, ProductsError>>,
         valid: &[bool],
         pbmask: f32,

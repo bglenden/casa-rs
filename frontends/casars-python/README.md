@@ -32,19 +32,27 @@ install the `plot` extra for Matplotlib rendering.
 - [CASA task and tool compatibility](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 - [Python API](https://bglenden.github.io/casa-rs/python/api/)
 
-### Interferometer-only SDINT
+### Joint single-dish and interferometric imaging
 
-The initial `sdintimaging(usedata="int")` implementation uses the shared
-imager. Cube runs write under `.joint.cube`. Standard-grid multi-term
-runs use `specmode="mfs"`, `deconvolver="mtmfs"`, two Taylor terms and
-an explicit positive channel count. They write under `.joint.multiterm`.
-The Taylor reduction sums the apparent channel images directly.
+`sdintimaging` uses the shared imager for `usedata="int"`, `"sd"` and
+`"sdint"`. Cube products use the `.joint.cube` prefix. For Taylor products
+under `.joint.multiterm`, set `specmode="mfs"`, `deconvolver="mtmfs"`
+and an explicit positive `nchan`. A single plane uses `nterms=1`.
+Legacy VLA mosaic cubes use the reference frequency of spectral window 0.
 
-Legacy VLA mosaic cubes use the shared common-beam gridder. The beam
-comes from the reference frequency of spectral window 0.
-Single-dish and joint data, the full set of
-intermediate products and summary parity remain open under
-[#2750](https://github.com/bglenden/casa-rs/issues/2750).
+For single-dish data, supply `sdimage` with frequency on pixel axis 3 and
+a restoring beam for each plane. The imager can derive a PSF from the beams
+when `sdpsf` is empty. Joint imaging accepts Stokes I, including extraction
+from a full-Stokes input. Use the joint products for downstream analysis.
+Some CASA scratch tables under `.int.cube` and `.sd.cube` are internal to
+the native pipeline. See [#2750](https://github.com/bglenden/casa-rs/issues/2750).
+
+For output plane size N pixels, largest single-dish input plane S pixels
+and C channels, the single-dish stage reserves
+`N × (192 + 32 × C) + 16 × S × C + 4 MiB` bytes. This covers two retained
+float32 cubes, an optional mosaic sensitivity cube, regridding buffers and
+padded FFT scratch. Wideband mosaic Taylor imaging retains one additional
+float32 beam plane and uses channel scratch for float64 accumulation.
 
 Image metadata records the planned peak product memory (`memreq`) and
 available product budget (`memavail`) in GiB. The writer retains two

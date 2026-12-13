@@ -28,6 +28,7 @@ pub(crate) struct Cube {
     cell: [f64; 2],
     options: Option<FeatherOptions>,
     cutoff: f32,
+    mask_dish: bool,
     _charge: Reservation,
 }
 struct Plane {
@@ -43,11 +44,14 @@ struct Plane {
 // CASA extracts Stokes I before direction-only regridding.
 fn stokes_i(
     image: &PagedImage<f32>,
-) -> Result<SubImage<'_, f32, PagedImage<f32>>, ApplicationError> {
+) -> Result<(SubImage<'_, f32, PagedImage<f32>>, usize), ApplicationError> {
     let coords = image.coordinates();
     let axis = coords
         .find_coordinate(CoordinateType::Stokes)
         .ok_or("missing single-dish Stokes axis")?;
+    if coords.coordinate_pixel_axes(axis).as_deref() != Some(&[Some(2)]) {
+        return Err("SDINT expects Stokes on pixel axis 2 (#2750)".into());
+    }
     let CoordinateModel::Stokes(stokes) = coords.coordinate(axis) else {
         return Err("invalid Stokes axis".into());
     };
@@ -58,7 +62,7 @@ fn stokes_i(
         .ok_or("missing single-dish Stokes I")?;
     let mut shape = image.shape().to_vec();
     shape[2] = 1;
-    Ok(SubImage::new(image, vec![0, 0, i, 0], shape)?)
+    Ok((SubImage::new(image, vec![0, 0, i, 0], shape)?, i))
 }
 
 impl Cube {
@@ -78,10 +82,6 @@ impl Cube {
             .psf
             .map(|p| PagedImage::<f32>::open_with_cache(p, 1 << 20))
             .transpose()?;
-        let beams = image.image_info()?.beam_set;
-        if beams.is_empty() || (beams.n_channels() != 1 && beams.n_channels() != channels) {
-            return Err("SDINT requires a restoring beam for each input channel (#2750)".into());
-        }
         let template = RegridTemplate {
             coordinates: coords.clone(),
             shape: vec![nx, ny, 1, channels],
@@ -94,7 +94,15 @@ impl Cube {
             }
             source = source.max(dims[0] * dims[1]);
         }
-        // Retain two f32 cubes plus one f32 mosaic sensitivity cube. During regridding allow input, output, masks
+        let beams = image.image_info()?.beam_set;
+        if beams.is_empty()
+            || (beams.n_channels() != 1 && beams.n_channels() != channels)
+            || (beams.n_stokes() != 1 && beams.n_stokes() != image.shape()[2])
+        {
+            return Err("SDINT requires a restoring beam for each input plane (#2750)".into());
+        }
+        // Retain two f32 cubes plus one f32 mosaic sensitivity cube.
+        // During regridding allow input, output, masks
         // and interpolation buffers. Per-plane FFT scratch includes two doubled
         // f32 arrays, two padded f64 transforms, result, model and transfer buffers.
         let demand = (nx as u64)
@@ -112,17 +120,22 @@ impl Cube {
             &runtime.resource_policy,
             "SDINT channel imaging",
         )?;
-        let image = stokes_i(&image)?;
-        let data = regrid(&image, &template, RegridMethod::Cubic)?.data;
+        let (image, stokes) = stokes_i(&image)?;
+        let regridded = regrid(&image, &template, RegridMethod::Cubic)?;
+        // SDINT addmask replaces an existing default mask. If regridding
+        // sampled the entire grid, the dish has no mask to replace and
+        // the sky outside the INT beam still enters the Fourier transform.
+        let mask_dish = regridded.mask.iter().any(|valid| !valid);
+        let data = regridded.data;
         let kernels = psf
             .as_ref()
             .map(|im| -> Result<_, ApplicationError> {
-                Ok(regrid(&stokes_i(im)?, &template, RegridMethod::Cubic)?)
+                Ok(regrid(&stokes_i(im)?.0, &template, RegridMethod::Cubic)?)
             })
             .transpose()?;
         let mut planes = Vec::with_capacity(channels);
         for channel in 0..channels {
-            let low = *beams.beam(channel, 0);
+            let low = *beams.beam(channel, stokes);
             let read = |a: &ndarray::ArrayD<f32>| {
                 a.slice(ndarray::s![.., .., 0, channel])
                     .iter()
@@ -152,6 +165,7 @@ impl Cube {
         }
         Ok(Box::new(Self {
             planes,
+            mask_dish,
             cutoff: problem.products().validity().primary_beam().cutoff().abs(),
             cell,
             coordinates: coords.clone(),
@@ -224,7 +238,9 @@ impl Cube {
                         *high /= weight;
                     } else {
                         *high = 0.0;
-                        *low = 0.0;
+                        if self.mask_dish {
+                            *low = 0.0;
+                        }
                     }
                 }
                 feather_plane(

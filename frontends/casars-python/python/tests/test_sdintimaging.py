@@ -226,3 +226,105 @@ def test_invalid_single_dish_inputs(tmp_path, monkeypatch):
         for api in (casa, tasks):
             assert api.sdintimaging(**(options | changes)) is None
             assert not list(tmp_path.glob("invalid*"))
+
+
+def test_sd_channel_mismatch(tmp_path, monkeypatch):
+    root = os.getenv("CASA_RS_TESTDATA_ROOT")
+    if not root:
+        pytest.skip("set CASA_RS_TESTDATA_ROOT for the SDINT fixtures")
+    casa = pytest.importorskip("casatasks")
+    monkeypatch.chdir(tmp_path)
+    directory = Path(root) / "unittest/sdintimaging"
+    shutil.copytree(directory / "papersky_standard.ms", "input.ms")
+    for api, name, error, reason in (
+        (casa, "oracle", Exception, "frequency axis"),
+        (tasks, "native", tasks.TaskExecutionError, "matching Stokes I cube grids"),
+    ):
+        with pytest.raises(error, match=reason):
+            api.sdintimaging(
+                usedata="sdint",
+                sdimage=str(directory / "papersky_standard.sdimage"),
+                sdpsf=str(directory / "papersky_standard.sdpsf"),
+                vis="input.ms",
+                imagename=name,
+                imsize=200,
+                cell="9arcsec",
+                specmode="cube",
+                nchan=2,
+                gridder="standard",
+                deconvolver="multiscale",
+                niter=0,
+                dishdia=100.0,
+            )
+    assert not list(tmp_path.glob("native*"))
+
+
+def test_mosaic_pb_boundary(tmp_path, monkeypatch):
+    """Bound the four marginal papersky pixels separately from image error."""
+    root = os.getenv("CASA_RS_TESTDATA_ROOT")
+    if not root:
+        pytest.skip("set CASA_RS_TESTDATA_ROOT for the papersky mosaic")
+    casa = pytest.importorskip("casatasks")
+    tools = pytest.importorskip("casatools")
+    fixture = Path(root).resolve() / "unittest/sdintimaging"
+    monkeypatch.chdir(tmp_path)
+    shutil.copytree(fixture / "papersky_mosaic.ms", "p.ms")
+    for api, name in [(casa, "oracle"), (tasks, "native")]:
+        result = api.sdintimaging(
+            usedata="int",
+            vis="p.ms",
+            imagename=name,
+            imsize=1500,
+            cell="9.0arcsec",
+            phasecenter="J2000 19:59:28.500 +40.44.01.50",
+            specmode="mfs",
+            gridder="mosaic",
+            nchan=3,
+            reffreq="1.5GHz",
+            pblimit=0.1,
+            interpolation="nearest",
+            deconvolver="mtmfs",
+            scales=[0, 12, 20, 40, 60, 80, 100],
+            niter=100,
+            cycleniter=50,
+            mask=str(fixture / "papersky_mosaic.true.im.masklist"),
+            pbmask=0.2,
+            dishdia=100.0,
+        )
+        assert (result["iterdone"], result["nmajordone"]) == (100, 3)
+
+    def read(name, product):
+        image = tools.image()
+        try:
+            image.open(f"{name}.joint.multiterm.{product}")
+            return image.getchunk(), image.getchunk(getmask=True)
+        finally:
+            image.done()
+
+    pb, valid = read("oracle", "pb.tt0")
+    _, native_valid = read("native", "pb.tt0")
+    boundary = valid != native_valid
+    assert np.count_nonzero(boundary) <= 4
+    assert np.all(valid[boundary])
+    assert np.all(np.abs(pb[boundary] - 0.1) <= 2e-6)
+    for product in (
+        "pb.tt0",
+        "residual.tt0",
+        "image.tt0",
+        "image.tt1",
+        "mask",
+        "psf.tt0",
+        "model.tt0",
+        "alpha",
+    ):
+        expected, mask = read("oracle", product)
+        actual, native_mask = read("native", product)
+        if product.startswith(("pb.", "residual.", "image.")):
+            np.testing.assert_array_equal(native_mask, mask & ~boundary)
+        else:
+            np.testing.assert_array_equal(native_mask, mask)
+        if product == "mask":
+            np.testing.assert_array_equal(actual, expected)
+        assert np.linalg.norm(actual - expected) <= 0.001 * np.linalg.norm(expected), (
+            product
+        )

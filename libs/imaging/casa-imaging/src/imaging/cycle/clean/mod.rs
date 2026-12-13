@@ -44,10 +44,11 @@ pub(super) fn run(
     let (read_after_refresh, use_formed_mask) =
         restart_mask_refresh(&run, &mut setup, mvc.is_some());
     let mut controller = Controller::new(&controls);
-    let mut cache = psf_cache(
-        !run.forms.psf || run.single_dish.is_some(),
-        &outcome.scientific,
-    );
+    let mut cache = if run.single_dish.is_some() {
+        PsfCache::for_reused_single_psf()
+    } else {
+        psf_cache(!run.forms.psf, &outcome.scientific)
+    };
     // What outlives each minor cycle until the run stops cleaning: the masks it
     // forms (the latest, and the one an automatic mask evolves from, every
     // holder sharing a generation's support), the PSF summaries it measures, and

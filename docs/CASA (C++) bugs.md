@@ -13042,3 +13042,19 @@ and residual unchanged and continues the other planes. The regression
 `negative_scale_peak_stops_only_the_current_plane` checks a failing
 plane between two cleanable ones. The approved difference concerns the
 iteration count for this early return only.
+
+## SDINT cannot extract Stokes I from an absolute input path (#2750)
+
+In CASA 6.7.6.14, repeat the Stokes I call from
+`test_sdint_full_pol` with the absolute path to `JCMTsubre.image`
+as `sdimage`. This input contains four Stokes planes. The image opens,
+but `SDINT_helper.regridimage` fails in `ia.subimage` before it can
+regrid Stokes I. The same call with a local basename succeeds and reports
+311 iterations and nine major cycles on the Mac mini.
+
+The helper forms the temporary output by concatenating `tmp_`, its
+temporary tag, an underscore and the entire input path. The embedded
+slashes cause a lookup under a nonexistent directory such as
+`tmp_355541_/Users/...`. casa-rs takes a Stokes I subimage view before
+direction regridding. It needs no temporary output name and accepts
+absolute input paths.
