@@ -1,0 +1,122 @@
+# VLA Sgr A source subtraction
+
+Truth class: current descriptive
+Last reality check: 2026-12-14
+Verification: just docs-check
+
+[Guide revision 42447](https://casaguides.nrao.edu/index.php?oldid=42447) ·
+[Source archive](https://casa.nrao.edu/Data/EVLA/SgrA/VLA-combination-SgrA-files.tar.gz) ·
+[Issue 178](https://github.com/bglenden/casa-rs/issues/178)
+
+The guide's consolidated commands use the A, B and C configuration
+MeasurementSets separately. This replay uses the archived CASA 6.7.6.14
+component tables and images as controls. The source archive SHA-256 is
+`cba1b12fe3be37280c8c690c37864ccba607d7184e4cca665ed7ae499ef6bb66`.
+The commands SHA-256 is
+`f15f000616194149163e9c1c4e8db0becd72c791dcec8f3b0726a5f31a72b97d`.
+Large inputs and image tables stay outside routine tests.
+
+## Prediction before imaging
+
+Use independent copies of each original MS. The guide calls
+`imfit(imagename="SgrA-Aonly.image", box="630,620,650,660")`.
+On the archived CASA image, CASA and native Python fitted
+0.718865034871 and 0.718865034866 Jy respectively. The guide instead
+specifies literal point fluxes for subtraction. Use its J2000
+17:45:40.039, −29°00′28.05″ point at the flux below. Run
+`ft(complist=..., usescratch=True)` then `uvsub`. Copy this result,
+predict a 1 Jy point at the same position and run `uvsub(reverse=True)`.
+
+CASA's table tool compared all rows in blocks of 2,048. The stored DATA
+and FLAG columns matched exactly after subtraction. The other columns
+below give normalized RMS relative to CASA.
+
+| Array | Jy removed | Complex values per column | Model | Subtracted | 1 Jy model | Restored visibilities |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 0.713 | 67,584,000 | 3.52e-8 | 5.26e-8 | 5.58e-10 | 2.88e-8 |
+| B | 0.691 | 63,807,872 | 3.57e-8 | 1.12e-8 | 1.71e-10 | 1.17e-8 |
+| C | 1.314 | 54,533,888 | 3.64e-8 | 3.60e-9 | 5.69e-11 | 4.02e-9 |
+
+## Imaging checks
+
+Use `tclean(field="J1745-2900", specmode="mfs", cell="0.1arcsec",
+imsize=[1280,1280], weighting="briggs", robust=0)` with 1,000 iterations
+initially. After subtraction request 500 iterations for A and B, 200 for
+C. After insertion use 5,000 iterations and a 5 mJy threshold. The guide
+calls Figure 4 combined, but the script passes each MS separately.
+
+| Configuration and stage | Image | Residual | Model | PSF | Sum of weights |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A initial | 2.46e-06 | 7.71e-06 | 1.19e-07 | 3.69e-06 | 1.67e-06 |
+| A subtracted | 7.25e-06 | 7.7e-06 | 1.15e-06 | 3.69e-06 | 1.67e-06 |
+| A inserted | 2.15e-06 | 9.39e-06 | 1.18e-06 | 3.69e-06 | 1.67e-06 |
+| B initial | 5.13e-06 | 1.3e-05 | 4.78e-07 | 7.92e-06 | 9.45e-06 |
+| B subtracted | 8.85e-06 | 1.32e-05 | 1.63e-06 | 7.92e-06 | 9.45e-06 |
+| B inserted | 0.00548 | 0.0337 | 0.0931 | 7.92e-06 | 9.45e-06 |
+| C initial | 0.00632 | 0.0316 | 0.425 | 2.77e-05 | 9.52e-06 |
+| C subtracted | 6.05e-05 | 0.000101 | 2.43e-05 | 2.77e-05 | 9.52e-06 |
+| C inserted | 0.0116 | 0.0893 | 0.941 | 2.77e-05 | 9.52e-06 |
+
+All 54 masks matched and all nine primary beams matched exactly.
+All three subtracted images now pass, including the C model that
+previously failed. Initial C and the B and C insertion images still
+exceed the 0.001 normalized RMS gate. The corresponding residuals and
+models also fail. The B insertion check repeated on the exact CASA
+MS reached 5,000 iterations, four major cycles and stop code 1.
+Against CASA, image, residual and model normalized RMS were 0.00560,
+0.03418 and 0.09385. The PSF and sum of weights were unchanged from the
+independent native run. Prediction rounding alone cannot account for
+this failure. To isolate the imaging difference, compare the first
+dirty residual and the first differing CLEAN component on the common
+input before accepting any independent long run.
+
+## Figure inventory
+
+Figure 1 uses the original replay's `listobs` inputs and
+`plotms(xaxis="Uwave", yaxis="Vwave")` exports. Figures 2–4 show the
+current native replay with common CASA and native display limits.
+The right panel is the signed difference in Jy/beam.
+
+| Original guide | CASA | casa-rs |
+| --- | --- | --- |
+| [1a](https://casaguides.nrao.edu/images/7/71/UvAconfig_CASA6.7.2.png) | ![CASA A coverage](sgra/A-casa.png) | ![Native A coverage](sgra/A-native.png) |
+| [1b](https://casaguides.nrao.edu/images/c/ca/UvBconfig_CASA6.7.2.png) | ![CASA B coverage](sgra/B-casa.png) | ![Native B coverage](sgra/B-native.png) |
+| [1c](https://casaguides.nrao.edu/images/5/5a/UvCconfig_CASA6.7.2.png) | ![CASA C coverage](sgra/C-casa.png) | ![Native C coverage](sgra/C-native.png) |
+
+### Initial images
+
+[Figure 2a](https://casaguides.nrao.edu/images/f/f0/SgrA_AonlyCASA6.4.png)
+
+![A Initial images](sgra/SgrA-Aonly.png)
+
+[Figure 2b](https://casaguides.nrao.edu/images/4/4f/SgrA_BonlyCASA6.4.png)
+
+![B Initial images](sgra/SgrA-Bonly.png)
+
+[Figure 2c](https://casaguides.nrao.edu/images/6/66/SgrA_ConlyCASA6.4.png)
+
+![C Initial images](sgra/SgrA-Conly.png)
+
+### Subtraction
+
+[Figure 3a](https://casaguides.nrao.edu/images/c/c2/SgrA_Aconfig_noPNTCASA6.4.png)
+
+![A Subtraction](sgra/SgrA-Aonly-noPNT.png)
+
+[Figure 3b](https://casaguides.nrao.edu/images/2/2e/SgrA_Bconfig_noPNTCASA6.4.png)
+
+![B Subtraction](sgra/SgrA-Bonly-noPNT.png)
+
+[Figure 3c](https://casaguides.nrao.edu/images/7/7e/SgrA_Cconfig_noPNTCASA6.4.png)
+
+![C Subtraction](sgra/SgrA-Conly-noPNT.png)
+
+### Insertion
+
+[Figure 4](https://casaguides.nrao.edu/images/5/54/GC-addPNT_CASA6.4.png)
+
+![A Insertion](sgra/GC-addPNT-A.png)
+
+![B Insertion](sgra/GC-addPNT-B.png)
+
+![C Insertion](sgra/GC-addPNT-C.png)

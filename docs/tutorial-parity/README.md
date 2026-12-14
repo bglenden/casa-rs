@@ -86,6 +86,11 @@ Kelvin export with all seven guide figures.
 The [Sunspot comparison](sunspot-band6.md) records paired dirty mosaics and the
 image-domain feathering through Kelvin FITS export on the public data.
 
+## VLA Sgr A source subtraction
+
+The [Sgr A replay](vla-source-subtraction.md) separates visibility prediction
+from image comparisons for the three array configurations.
+
 ## VLA 3C75 polarization
 
 The [3C75 replay](vla-3c75-polarization.md) compares the calibration tables
