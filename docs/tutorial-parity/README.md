@@ -32,7 +32,7 @@ weight plots on the public full-resolution 12 m and 7 m archives.
 
 The [G192 bandpass sequence](vla-bandpass-slope.md) covers both calibration passes,
 the fitted spectrum and [all 17 guide figures](artifacts/g192-guide-review.pdf).
-The [3C286 replay](alma-3c286.md) compares the four polarization planes before self-calibration.
+The [3C286 replay](alma-3c286.md) covers self-calibration, the Q residual investigation and derived polarization.
 
 The [VLA self-calibration replay](vla-self-calibration.md) records the
 visibility split, gain solutions and MT-MFS images from both calibration chains.

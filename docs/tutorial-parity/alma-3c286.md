@@ -278,3 +278,46 @@ the nine- versus ten-step test above to the resulting Q residuals.
 The first observed reversal follows the corrected visibilities.
 This test does not identify which earlier calibration operation
 introduced the perturbation or establish a defect in either solver.
+
+### Accepted scope and derived products
+
+On 2026-12-14 the owner accepted just the final independent Q
+residual difference above for this replay. Continue reporting its
+measured value and require the shared-input comparison to pass the
+original 0.001 normalized RMS limit. No other tolerance changes.
+
+The [20-page review](artifacts/3c286-guide-review.pdf) pairs the
+guide with CASA 6.7.6.14 and native CPU. The current oracle supersedes
+the ticket's older 6.7.5-9 reference. Figures 1–4 occupy pages 1–10.
+Figure 2 is an interactive screenshot, represented by the reconstructed
+mask. Pages 11–14 show Figures 5–7 and the extra amplitude-solve phase
+plot for the first six antennas. All antennas enter the numerical
+checks. For G2p phase and Gap phase and amplitude, each export has
+32,100 points. Normalized RMS differences are 4.86e-6, 3.56e-5 and
+4.10e-6. Only the time columns differ among the point keys, by one
+printed millisecond on 54 G2p points. The underlying time difference
+is at most 7.63 µs.
+
+Pages 15–17 cover Figures 8–10. Page 18 separates the guide's CARTA
+vector overlay into its scalar maps and shows the fractional image.
+Pages 19–20 compare the guide's displayed measurements to the replays.
+Guide values, especially Q, differ from both replays. The guide's
+interactive masks and original stopping choices are unavailable. Its
+historical IRAM and CARMA measurements are external references.
+
+Extract each Stokes plane with `immath(expr='IM0', stokes=...)`. From
+Q and U use `mode='poli'` with zero sigma and `mode='pola'` with
+`polithresh='0.2mJy/beam'`. On I, Q and U use
+`sqrt((IM1^2+IM2^2)/IM0[IM0>5e-3]^2)` and clear the unit with
+`imhead`. Compare all valid pixels. The four Stokes planes match the
+restored errors above. Polarized intensity, angle and fraction have
+61,504, 199 and 149 valid pixels respectively with identical masks
+and normalized RMS differences of 1.70e-5, 6.23e-5 and 2.71e-6.
+
+Run `imstat` in the original off-source box and over each whole plane.
+Use `imfit` on the polarized intensity image and on each Stokes image
+in box `110,110,145,145`. The fitted Q and U fluxes give 16.05643%
+linear polarization in both replays and position angles of 42.96684°
+and 42.96691°. One repeat of extraction, derived images, statistics
+and fits on fresh output prefixes took 0.739 s in CASA and 0.159 s
+in casa-rs. These timings exclude self-calibration and imaging.
