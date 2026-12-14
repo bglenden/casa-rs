@@ -214,6 +214,29 @@ The shared CRTF rasterizer unions each shape into one direction plane.
 Retained support is one Boolean per spatial pixel regardless of the
 number of circles. The two copied upstream `test_mask` cases pass.
 
+### Half-window products
+
+Use the shared continuum-subtracted CASA MS and the two guide circles.
+Each selection has 950 output channels, width 2, starting at channel
+20 (a) or 1918 (b). Run both engines independently with the guide’s
+500 iteration budget, 220 mJy threshold and common restoring beam.
+Compare full 720-square products in ten-plane blocks, then apply
+`immath` to the PB-corrected image with box `221,160,493,430` and
+export the 273 × 271 × 950 crop to FITS. The table gives normalized
+RMS against CASA on common valid samples. Counts in the last column
+are differing validity pixels for the full restored image and FITS.
+
+| SPW half | PSF | Sum of weights | PB | Weight | Restored | PB-corrected | Residual | Model | FITS | Validity differences |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0a | 0.005444 | 0.000232 | 0.000164 | 0.000250 | 0.021286 | 0.022511 | 0.021328 | 0.161657 | 0.018733 | 28,608 / 0 |
+
+The 0a CLEAN masks agree exactly across 492,480,000 pixels. CASA
+reports 6,223 iterations across the cube and native reports 6,277.
+Both finish in two major cycles. PB, residual and PB-corrected
+validity counts differ by the same number as the restored image.
+The FITS reference frequencies differ by 0.024 Hz at 703.25 GHz.
+These independent differences remain visible pending the UVW control.
+
 ## Figure inventory and remaining scope
 
 The [15-page review](artifacts/iras16293-guide-review.pdf) covers
@@ -225,5 +248,5 @@ first model on a fresh split. All 15,337 exported point identities
 match and the amplitude error is 1.011e-6. The field 0 velocity panel
 is visual only. CASA's velocity text export wrote headers and stalled
 both on the whole selection and on field 3. PNG export succeeded.
-The eight 950-channel half-window cleans and their exports remain open.
+The half-window comparisons are in progress.
 No API, dependency, persisted format or provider contract changed.
