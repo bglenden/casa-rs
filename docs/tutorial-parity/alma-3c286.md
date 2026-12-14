@@ -82,3 +82,8 @@ largest normalized RMS is 3.99e-5 (PSF). The maxima over IQUV are
 3.27e-5 restored, 3.32e-5 PB-corrected, 3.55e-5 residual and 5.61e-7
 model. The Stokes I peaks match at 0.37420371 Jy/beam. The two-pixel
 change tests convolution centering only. The guide specifies 250 pixels.
+
+On 2026-12-14 the owner approved continuing self-calibration on the
+248-square grid for both providers. Use the same 0.1 arcsec cells and
+the same sky center. Keep the original 250-square comparison above as
+the regression for the CASA Clark CLEAN defect.

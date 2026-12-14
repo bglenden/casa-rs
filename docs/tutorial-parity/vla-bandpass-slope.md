@@ -224,3 +224,15 @@ are native minus CASA with phase wrapped to ±180°. Each pair shares the
 CASA 1st and 99th percentile limits. Difference panels use the 99th
 percentile of absolute error. The numerical comparisons include all
 unflagged values.
+
+## Accepted differences
+
+On 2026-12-14 the owner accepted the scan 6 exposure discrepancy and
+the two near-zero `cal.ign2` phase differences above for this replay.
+Keep the relative errors visible. The approval leaves the comparison
+threshold unchanged for other products.
+
+As an independent check on the model plots, read unflagged complex
+`MODEL_DATA` from both measurement sets. The 16,588,166 values on
+3C147 baselines to ea03 agree within 3.32e-6 normalized RMS. For
+3C84 across all baselines, 271,971,756 values agree within 3.26e-7.

@@ -13152,6 +13152,14 @@ are at (123, 123) and the recovered CASA kernel peaks at (122, 122).
 For 248 pixels (372 padded), both kernels and components agree at
 (124, 124). The shift tracks odd padded widths in these controls.
 
+The error feeds back into CLEAN. On the 250-square grid the second
+component is already too bright. By the fourth, CASA selects a different
+pixel. After five major cycles the restored Stokes Q planes differ by
+0.04188 normalized RMS. The owner approved a 248-square comparison for
+the remaining #164 self-calibration steps on 2026-12-14. Keep the
+250-square failure visible and honor the requested image size in
+production. The control does not establish a general rule for odd grids.
+
 ## Listobs scan mean exposure on G192 (#179)
 
 For scan 6 of [G192-BP.ms](tutorial-parity/vla-bandpass-slope.md),
@@ -13168,3 +13176,13 @@ cumulative row count, replaying `((N-1)*old_mean + chunk_mean)/N`
 on the original scan rows reproduces CASA exactly. Changing the chunk
 width to 1,770 gives 5.999982535892553 s. Keep the row-weighted mean
 so partitioning cannot change the reported exposure.
+
+To reproduce the check, select `SCAN_NUMBER == 6` in the original
+MAIN table and sum `EXPOSURE` in seconds. The independent calculation is
+`(1223 * 3 + 703642 * 6) / 704865`. To reproduce CASA's result, split
+the full table **before** selecting scan 6, skip empty selections and
+initialize the mean from the first nonempty chunk. For a chunk with
+`k` matching rows, the correct update is
+`((N-k)*old_mean + k*chunk_mean)/N`. This affects the reported scan
+mean by 5.188 ms. It does not change the stored exposures. The owner
+accepted this specific #179 difference on 2026-12-14.
