@@ -10,13 +10,13 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import time
+from pathlib import Path
 
+from perf_harness.continuum_test import continuum_test_command
 from stage_t55_c_array import save
-
 
 PIXELS = 1024
 CELL_ARCSEC = 0.06
@@ -143,8 +143,7 @@ def native(args):
         CASA_RS_C_ARRAY_NITER=str(niter),
         CASA_RS_C_ARRAY_MASK=str(args.outputs / "casa-mask-single.image"),
     )
-    command = [str(args.binary), "t55_c_array_turnaround::contiguous_spectral_block",
-               "--exact", "--ignored", "--nocapture", "--test-threads=1"]
+    command = continuum_test_command(args.binary, "t55_c_array_turnaround::contiguous_spectral_block")
     save(args.records / f"app-{name}-command.json", dict(
         command=command, environment={key: value for key, value in environment.items()
                                       if key.startswith("CASA_RS_C_ARRAY_")},

@@ -4,7 +4,6 @@
 from types import SimpleNamespace
 
 import pytest
-
 from t55_c_array_block import expected_rows, selection
 
 
@@ -33,3 +32,22 @@ def test_full_cube_uses_every_stored_channel_without_past_end_halo():
 def test_invalid_channel_range_is_rejected(first, count):
     with pytest.raises(AssertionError):
         selection(SimpleNamespace(first_channel=first, channels=count))
+
+
+def test_b9_selection_and_api_test_name():
+    from pathlib import Path
+
+    from perf_harness.continuum_test import continuum_test_command
+
+    assert selection(SimpleNamespace(first_channel=192, channels=128)) == (
+        192, 128, 320, 2_560_000)
+    assert continuum_test_command(
+        Path("api"), "t55_c_array_turnaround::contiguous_spectral_block"
+    ) == [
+        "api",
+        "continuum_application::t55_c_array_turnaround::contiguous_spectral_block",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ]

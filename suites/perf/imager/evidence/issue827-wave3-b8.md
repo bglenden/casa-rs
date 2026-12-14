@@ -1,7 +1,7 @@
 # Wave3 B8 64-channel reference
 
 Truth class: current descriptive
-Last reality check: 2026-12-04
+Last reality check: 2026-12-14
 Verification: just docs-check
 
 The B8 control selects channels 0–63 from the staged synthetic Wave3 VLA
@@ -43,7 +43,10 @@ The native extension was built at main
 `f7b7c987991ecb083b15de9273d87d00da25e5e4` with a local EVLA X-band primary
 beam change. Its SHA-256 is
 `cc265e707eeee8b80657565204c3842522509f604eb56358ceef23ba4e225d3d`.
-The CASA images are retained on the benchmarking host pending NAS archival.
-The B6 VLASS case and the B9 C-array cube require their original input
-stores. The full Wave3 and 512-channel timings remain separate from this
-64-channel run.
+The NAS archive `issue-827-wave3-b8-reference-20261209` contains all
+seven CASA products and an identical copy of the paired receipt.
+A read-back on 2026-12-14 matched every reference SHA-256. To reproduce
+the digests, visit files in sorted relative path order, omit
+`table.lock`, and feed each UTF-8 relative path, one zero byte, the
+unsigned eight-byte big-endian file length and the file contents into
+SHA-256. These results apply only to the 64-channel selection.
