@@ -228,25 +228,49 @@ are differing validity pixels for the full restored image and FITS.
 
 | SPW half | PSF | Sum of weights | PB | Weight | Restored | PB-corrected | Residual | Model | FITS | Validity differences |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0a | 0.005444 | 0.000232 | 0.000164 | 0.000250 | 0.021286 | 0.022511 | 0.021328 | 0.161657 | 0.018733 | 28,608 / 0 |
-| 0b | 0.005546 | 0.000266 | 0.000195 | 0.000288 | 0.021987 | 0.023437 | 0.022012 | 0.180621 | 0.018360 | 33,081 / 0 |
+| 0a | 0.0054445 | 0.000231719 | 0.000164275 | 0.000250144 | 0.0212857 | 0.0225111 | 0.0213277 | 0.161657 | 0.0187332 | 28,608 / 0 |
+| 0b | 0.00554574 | 0.000265797 | 0.000194779 | 0.000288497 | 0.0219872 | 0.0234366 | 0.0220119 | 0.180621 | 0.0183604 | 33,081 / 0 |
+| 1a | 0.00504259 | 0.000247297 | 0.000168938 | 0.000256725 | 0.0176706 | 0.0199002 | 0.0179841 | 0.35349 | 0.0133236 | 29,440 / 0 |
+| 1b | 0.00493679 | 0.000238871 | 0.000153866 | 0.000235457 | 0.0189329 | 0.0200429 | 0.0189577 | 0.183714 | 0.0161192 | 26,401 / 0 |
+| 2a | 0.0053673 | 0.000304701 | 0.000184653 | 0.00027947 | 0.0218381 | 0.0231588 | 0.0218686 | 0.168544 | 0.0183672 | 32,665 / 0 |
+| 2b | 0.00534986 | 0.000292114 | 0.00017822 | 0.0002653 | 0.0214764 | 0.0225828 | 0.0215716 | 0.299753 | 0.017952 | 33,210 / 0 |
+| 3a | 0.00497592 | 0.000244083 | 0.000174462 | 0.00025408 | 0.0195865 | 0.0209585 | 0.0196796 | 0.307206 | 0.0158616 | 29,953 / 0 |
+| 3b | 0.00506415 | 0.000259894 | 0.000178863 | 0.000268713 | 0.0199285 | 0.0210347 | 0.020057 | 0.230845 | 0.0171847 | 28,656 / 0 |
 
-The 0a CLEAN masks agree exactly across 492,480,000 pixels. CASA
-reports 6,223 iterations across the cube and native reports 6,277.
-Both finish in two major cycles. PB, residual and PB-corrected
-validity counts differ by the same number as the restored image.
-The FITS reference frequencies differ by 0.024 Hz at 703.25 GHz.
-The 0b CLEAN masks also match exactly. CASA reports 1,906 iterations
-and native reports 1,909, each in two major cycles.
+All eight production CLEAN masks agree exactly across 3,939,840,000
+pixels. Every FITS crop has the same validity flags as CASA. The
+0a FITS reference frequencies differ by 0.024 Hz at 703.25 GHz.
+The production image and FITS errors exceed the 0.001 gate in all
+eight windows.
 
-Repeat the H13CN UVW diagnostic on 0a. It reproduces the 6,223 CASA
-iterations. The PSF error drops to 9.19e-8, restored to 1.43e-6,
-residual to 1.43e-6, model to 2.55e-7 and FITS to 1.24e-6. All FITS
-validity flags match. Of the full primary beam pixels, 93 differ in
-validity. On the valid side each lies within 2.72e-7 of the 0.2 cutoff.
-None lies in the crop. This identifies the same density frame effect
-on this window. The production results above retain the consistent
-native frame.
+### Half-window UVW controls
+
+Repeat the H13CN density frame diagnostic separately on every half.
+Each control matches CASA's reported iterations and major cycles.
+All three paths take two major cycles except on 3b, which takes three.
+The last column counts PB validity differences in the control.
+
+| Half | CASA iterations | Production iterations | Control PSF | Control restored | Control residual | Control model | Control FITS | PB differences |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0a | 6223 | 6277 | 9.19135e-08 | 1.42867e-06 | 1.43022e-06 | 2.55404e-07 | 1.2422e-06 | 93 |
+| 0b | 1906 | 1909 | 9.16034e-08 | 5.87287e-05 | 5.87754e-05 | 2.1989e-07 | 1.23875e-06 | 79 |
+| 1a | 5396 | 5394 | 1.10954e-07 | 0.000102052 | 0.000103253 | 2.77585e-07 | 9.02087e-07 | 64 |
+| 1b | 1190 | 1191 | 1.11326e-07 | 1.41359e-06 | 1.41498e-06 | 2.11342e-07 | 1.22652e-06 | 71 |
+| 2a | 3253 | 3237 | 9.878e-08 | 1.39999e-06 | 1.40126e-06 | 3.18535e-07 | 1.23615e-06 | 41 |
+| 2b | 5797 | 5806 | 9.78127e-08 | 1.38084e-06 | 1.38551e-06 | 3.47332e-07 | 1.18587e-06 | 45 |
+| 3a | 2787 | 2775 | 8.87893e-08 | 8.01018e-05 | 8.03701e-05 | 2.89684e-07 | 1.13498e-06 | 63 |
+| 3b | 12151 | 12124 | 8.88356e-08 | 3.2702e-05 | 3.28651e-05 | 3.13304e-07 | 1.16723e-06 | 58 |
+
+The largest normalized RMS across all control products is 0.000223
+or less. Every control FITS validity flag matches and the largest
+FITS error is 1.25e-6 or less. All PB validity differences lie outside
+the crop and within 3.46e-7 of the 0.2 cutoff on the valid side.
+On 0b, one additional residual pixel differs by more than 0.0001
+Jy/beam on common support. At (218, 33, 0, 591) both masks are valid,
+CASA's PB is 0.20000002, CASA stores zero residual and the diagnostic
+stores −0.1208564 Jy/beam. This pixel also lies outside the crop.
+Keep the boundary observations separate from the demonstrated UVW
+effect. The production operator retains its consistent frame.
 
 ## Figure inventory and remaining scope
 
@@ -259,5 +283,5 @@ first model on a fresh split. All 15,337 exported point identities
 match and the amplitude error is 1.011e-6. The field 0 velocity panel
 is visual only. CASA's velocity text export wrote headers and stalled
 both on the whole selection and on field 3. PNG export succeeded.
-The half-window comparisons are in progress.
+All eight half-window cleans and FITS comparisons are complete.
 No API, dependency, persisted format or provider contract changed.
