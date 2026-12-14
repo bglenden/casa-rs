@@ -154,3 +154,127 @@ SPW, correlation and observation. All 49,608 keys are unique and
 identical. UV distance, time and frequency agree exactly at export
 precision. Amplitude normalized RMS is 2.76e-7 or less with maximum
 absolute error 1e-6 Jy.
+
+## Final self-calibration and the Stokes Q residual
+
+Apply G2p and Gap in that order to each provider's MS. Keep the
+248-square grid, central circle and previous CLEAN settings. For the
+guide's additional interactive box use zero-based x = 141–153 and
+y = 107–119 inclusive in all planes. This encloses the secondary
+peak near (147, 113) after subtracting the central model. Each mask
+contains 198 pixels per plane. Set `savemodel='none'`. Both runs
+report 1,002 iterations and 28 major cycles including the initial
+residual. All 32 validity masks agree.
+
+| Stokes | Model | Residual | Restored | PB-corrected |
+| --- | ---: | ---: | ---: | ---: |
+| I | 3.49e-7 | 6.12e-5 | 5.07e-7 | 7.48e-7 |
+| Q | 8.39e-4 | **0.001768** | 3.44e-4 | 4.81e-4 |
+| U | 3.71e-7 | 1.23e-5 | 5.54e-7 | 8.06e-7 |
+| V | 3.12e-6 | 9.08e-6 | 8.46e-6 | 8.64e-6 |
+
+These are normalized RMS differences. The maximum PSF and sum of
+weights differences are 4.06e-6 and 1.10e-6. Both PB and CLEAN mask
+agree exactly. Q exceeds the 0.001 limit. Its CASA residual RMS is
+24.318 µJy/beam and the RMS difference is 0.0430 µJy/beam. U has a
+comparable 31.116 µJy/beam residual but only 0.000382 µJy/beam RMS
+difference. Normalization alone cannot explain the disparity.
+
+### Replaying component selection
+
+Count cycles from the first minor cycle. For a checkpoint after cycle
+8, 12, 14 or 26, repeat the run with that `nmajor` cap. In CASA the same
+arrays can be saved after each `runMajorCycle` by indexing the output
+with `majorCnt`. Use fresh copies of the PSF, PB, sum of weights and
+residual, keep only Q in the residual and start from a zero model.
+Run both public `deconvolve` tasks with the same mask, `clarkstokes`,
+gain 0.1, restoration disabled and the cycle threshold below. Subtract
+the model for one fewer iteration to identify the chosen component.
+
+| Cycle | Iterations compared | Threshold (µJy) | CASA checkpoint, both solvers | Native checkpoint, both solvers |
+| --- | --- | ---: | --- | --- |
+| 9 | 9 → 10 | 27.0522 | (121, 124), +4.66828 µJy | (126, 123), +4.66795 µJy |
+| 13 | 3 → 4 | 18.3924 | (123, 126), +2.64861 µJy | (124, 121), −2.64931 µJy |
+| 15 | 9 → 10 | 17.0591 | (123, 126), +2.19722 µJy | (124, 121), −2.20395 µJy |
+| 27 | 9 → 10 | 9.53952 | (123, 125), +1.52665 µJy | (141, 107), −1.49349 µJy |
+
+A separate replay on the masked pixels uses the centered 25 × 25
+PSF patch, recomputing with the full PSF after steps 1 and 4 as in
+the CASA log. At step 10 of cycle 9, the two absolute peaks at
+(121, 124) and (126, 123) are 46.68284 and 46.67895 µJy/beam on the
+CASA input. On the native input they are 46.67865 and 46.67954.
+Swapping just the PSFs preserves both decisions. This is the first
+split in the reconstructed sequence, at Q component 61. The first
+51 choices were reconstructed from the cycle 8 residual plus the PSF
+convolved with the cycle 8 model. Both reconstructed models agree
+with their saved checkpoints within 0.00066 µJy per pixel.
+
+For all eight checkpoint inputs the two public solvers' ten-step model
+increments differ by less than 1e-6 µJy per pixel. The cycle 13
+decisions reverse order at the next step. At cycle 15 the first nine
+steps agree on position, then step 10 chooses different signs.
+Before cycle 27 the largest Q model difference is 0.122 µJy.
+In the last ten steps, eight selected locations coincide. CASA
+updates (151, 107) and (153, 109) in the extra box while native
+updates (123, 122) and (126, 122) in the central circle. Adding
+each replayed increment to its checkpoint reproduces its original
+final Q model to within 1e-6 µJy per pixel.
+
+The independent final Q models occupy the same 36 pixels. The four
+largest changes in native minus CASA are −1.495, +1.529, −1.511 and
++1.493 µJy at (123, 122), (126, 122), (151, 107) and (153, 109).
+The integrated Q model changes by only +0.063 µJy.
+
+As a sensitivity test, start at the native cycle 8 checkpoint and
+replay the remaining 190 Q components. Between cycles update the
+residual by subtracting the full PSF response to the new components.
+This approximation predicts the final native model within 0.000028 µJy
+per pixel. Forcing the CASA choice at cycle 9 step 10 alone leaves a
+1.52 µJy maximum difference from the CASA model. Forcing the choices
+at both cycle 9 step 10 and cycle 13 step 4 reduces that maximum to
+0.119 µJy. The same reduction occurs when forcing only cycle 15 step 10.
+These are diagnostic substitutions. Neither production solver forces
+a component choice.
+
+For an independent measurement, copy CASA's final model to a new
+prefix and run native imaging with `niter=0` on the native calibrated
+MS. The Q residual error falls to 0.000128 normalized RMS, or
+0.00311 µJy/beam. The change induced by swapping the model correlates
+at 0.9974 with the original Q residual difference. U is already within
+tolerance on either model. Its largest independent model change is
+0.0149 µJy, about a hundredth of Q's. Each polarization selects its
+own peaks in `clarkstokes`.
+
+### Separating calibration from imaging
+
+Compare the 4,374,720 rows of the two MS copies after applying G2p
+and Gap. DATA, UVW, FLAG and FLAG_ROW match exactly. Row WEIGHT
+differs by 6.30e-7 normalized RMS and jointly unflagged CORRECTED_DATA
+by 3.73e-6. Run the complete final native CPU imaging request again
+on the CASA-calibrated MS, with a fresh image prefix and the identical
+mask. The result takes the same 1,002 iterations and 28 major cycles.
+
+| Input to native imaging | Q model | Q residual | Q restored | Q PB-corrected |
+| --- | ---: | ---: | ---: | ---: |
+| Independently calibrated | 0.000839 | 0.001768 | 0.000344 | 0.000481 |
+| CASA-calibrated | 2.01e-6 | 8.80e-6 | 2.56e-6 | 3.26e-6 |
+
+All errors use the original CASA images as reference. The common-input
+comparison passes for all four products on every polarization. It
+isolates the effect of feeding the imager slightly different calibrated
+data. The independent Q residual remains outside the original limit.
+
+Repeat the native eight-cycle checkpoint on two fresh clones of the
+native MS. Copy only the indicated column from the CASA MS. Apply
+the nine- versus ten-step test above to the resulting Q residuals.
+
+| CASA columns substituted | Cycle 9 step 10 | Component (µJy) |
+| --- | --- | ---: |
+| None | (126, 123) | 4.66795 |
+| WEIGHT alone | (126, 123) | 4.66796 |
+| CORRECTED_DATA alone | (121, 124) | 4.66831 |
+| Full CASA MS | (121, 124) | 4.66830 |
+
+The first observed reversal follows the corrected visibilities.
+This test does not identify which earlier calibration operation
+introduced the perturbation or establish a defect in either solver.
