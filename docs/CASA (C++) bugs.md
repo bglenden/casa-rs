@@ -13287,3 +13287,17 @@ control are outside the guide crops. The owner separately accepted
 these specific boundary differences for R1.1. All 514 validity
 differences are within 3.46e-7 of the 0.2 cutoff. Both masks mark
 the additional pixel valid at a CASA PB of 0.20000002.
+
+## Upstream imcontsub test fails to stage images under shell-sensitive paths (#644)
+
+The CASA 6.7.6.14 Python test `test_task_imcontsub.py` line 74 passes
+an unquoted input path to `os.system` for `cp -RH`. On a Mac volume
+whose name contains spaces and parentheses, the shell reports a syntax
+error at the opening parenthesis. The test then requests a missing
+`g192_a2.image`. Four CASA cases and two casa-rs cases failed. Negative
+tests can appear to pass when the input is missing.
+
+Running the unchanged suite with `--out` under a shell-safe home
+directory stages the same data successfully. All ten cases pass on
+each implementation. This is a fixture setup defect in the upstream
+test. No task behavior or test assertions were changed.
