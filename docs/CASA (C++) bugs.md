@@ -13283,4 +13283,7 @@ For R1.1 the owner approved retaining consistent UVW coordinates for
 H13CN and all eight half-windows. The exception covers differences
 attributable to the frame mismatch. The 514 primary-beam validity
 differences and one additional 0b residual outlier that remain in the
-control are separate observations outside the guide crops.
+control are outside the guide crops. The owner separately accepted
+these specific boundary differences for R1.1. All 514 validity
+differences are within 3.46e-7 of the 0.2 cutoff. Both masks mark
+the additional pixel valid at a CASA PB of 0.20000002.

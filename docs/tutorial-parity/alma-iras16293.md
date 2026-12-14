@@ -271,8 +271,10 @@ CASA's PB is 0.20000002, CASA stores zero residual and the diagnostic
 stores −0.1208564 Jy/beam. This pixel also lies outside the crop.
 The owner extended the [R1.1 UVW exception](<../CASA (C++) bugs.md#iras16293-replay-of-the-cube-density-frame-mismatch-162>)
 to all eight half-windows. The production operator retains its
-consistent frame. The exception excludes the boundary observations
-that remain in the control.
+consistent frame. The owner separately accepted the 514 PB validity differences
+and the additional 0b residual outlier for R1.1. All lie outside
+the guide crops. The original comparisons and tolerances remain
+unchanged.
 
 ## Figure inventory and remaining scope
 
