@@ -66,9 +66,45 @@ MS reached 5,000 iterations, four major cycles and stop code 1.
 Against CASA, image, residual and model normalized RMS were 0.00560,
 0.03418 and 0.09385. The PSF and sum of weights were unchanged from the
 independent native run. Prediction rounding alone cannot account for
-this failure. To isolate the imaging difference, compare the first
-dirty residual and the first differing CLEAN component on the common
-input before accepting any independent long run.
+this failure.
+
+### First different Högbom components
+
+Run each pair on a common MS with the settings above, CPU serial, storing
+a fresh model for each iteration limit. Use the original C input and copies
+of CASA's B and C insertion inputs. Before cleaning, the normalized RMS
+differences in the residuals are 8.72e-5, 9.99e-6 and 9.37e-5 respectively.
+In all three cases the two models have identical nonzero support at the
+lower limit below. Subtracting each lower-limit model from its next
+model gives a single new pixel per engine. Coordinates are zero-based
+`(x, y)`. Both use the [inclusive Högbom loop](<../CASA (C++) bugs.md#casa-hogbom-niter-off-by-one-bug>).
+A run that exhausts its iteration budget can commit one extra component.
+
+| Input | Requested niter | CASA pixel | Native pixel | Model normalized RMS before → after |
+| --- | --- | --- | --- | --- |
+| C initial | 116 → 117 | (523, 593) | (524, 593) | 1.55e-5 → 0.0334 |
+| B inserted | 399 → 400 | (780, 629) | (834, 499) | 2.03e-7 → 0.00411 |
+| C inserted | 31 → 32 | (596, 638) | (597, 637) | 1.90e-5 → 0.103 |
+
+Replay the minor cycle on saved residuals and PSFs after 38, 360 and
+zero iterations respectively. Use gain 0.1 and the centred, clipped PSF
+subtraction from casacore's `scimath_f/hclean.f`. At each step choose the
+first maximum absolute residual in x-fastest order. On the CASA arrays
+use single precision, and on native arrays use double precision. The
+first different choices are steps 80, 41 and 33 of those cycles. They
+reproduce all six pixels above.
+
+For initial C the two CASA candidates tie at 0.13226688 Jy/beam. For B
+they differ by 9.1e-8 Jy/beam. Substituting just the native residual
+reproduces each change. For inserted C the CASA candidates are 0.23739773
+and 0.23739770 Jy/beam. Substituting the PSF alone or changing arithmetic
+precision alone reverses the choice. Swapping only the residual preserves
+all 67 positions of the first cycle.
+
+At `niter=401` each B run picks the other's preceding pixel. The model
+difference returns to 1.51e-5 and the residual to 3.64e-5. The first
+different choice therefore does not explain the full 5,000-iteration
+difference on its own. The long runs remain outside the guide gate.
 
 ## Figure inventory
 
