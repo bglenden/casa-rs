@@ -124,6 +124,10 @@ from casatools import image
 from casars.tools import table
 ```
 
+## Tutorials
+
+The [tutorials](tutorials/README.md) directory collects NRAO CASA Guide walkthroughs as Jupytext percent-format `.py` scripts (`# %% [markdown]` prose + `# %%` code cells), preserving the guide explanatory text and running identically against both `casars` and CASA 6.7.6.14. You can run them directly with `python tutorials/<name>.py` or convert any script to a Jupyter notebook with `jupytext --to ipynb tutorials/<name>.py`. Tranche 1 is available now; the remaining 1.0 and 1.1 tutorials are tracked in [#2769](https://github.com/bglenden/casa-rs/issues/2769).
+
 ## Performance
 
 These wall times include scientific output writes. Each evidence link records

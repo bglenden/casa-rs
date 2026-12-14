@@ -1,0 +1,85 @@
+# CASA Tutorials (`casa-rs`)
+
+Truth class: current descriptive
+Last reality check: 2026-12-14
+Verification: `python3 tools/tutorial-parity/run_tutorial_parity.py --check`
+
+This directory holds runnable **Jupytext percent-format (`py:percent`) Python scripts** converted from the official [NRAO CASA Guides](https://casaguides.nrao.edu/index.php/Main_Page). Each file preserves the complete explanatory text from the source web tutorial in `# %% [markdown]` cells alongside executable `# %%` Python cells.
+
+They serve two purposes:
+1. **Executable user help** — read or run any script directly with `python` (defaults to `casars.tasks` / `casars.tools`), or convert it into a Jupyter notebook with `jupytext`.
+2. **CASA 6.7.6.14 parity regression suite** — run the exact same script under CASA (`CASA_RS_TUTORIAL_ENGINE=casa`) and `casa-rs` (`CASA_RS_TUTORIAL_ENGINE=native`) and compare outputs with C++ `casatools`.
+
+Tracked in [GitHub issue #2769](https://github.com/bglenden/casa-rs/issues/2769).
+
+## Running a tutorial
+
+```sh
+# Run directly with casa-rs (default)
+python tutorials/sim_alma_ppdisk.py
+
+# Convert to a Jupyter notebook (.ipynb) on demand
+jupytext --to ipynb tutorials/sim_alma_ppdisk.py
+```
+
+Set `CASA_RS_TUTORIAL_ENGINE=casa` when executing under a CASA 6.7.6.14 Python interpreter to run the same task sequence against CASA.
+
+## Running the CASA parity harness
+
+```sh
+# List all 30 registered tutorials and their 1.0 / 1.1 status
+python3 tools/tutorial-parity/run_tutorial_parity.py --list
+
+# Validate Jupytext headers, attribution, prose, and Python syntax
+python3 tools/tutorial-parity/run_tutorial_parity.py --check
+
+# Download staged public inputs and run paired CASA vs. casa-rs verification
+python3 tools/tutorial-parity/run_tutorial_parity.py \
+  --run sim_alma_ppdisk alma_first_look_image_analysis --download
+```
+
+## Tranche 1 verified parity results (2026-12-14, CASA 6.7.6.14 vs. `casa-rs`)
+
+| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
+| --- | ---: | ---: | --- | --- |
+| `sim_alma_ppdisk` | 9.80 | 4.38 | **PASS** | 15/15 images NRMS `<= 8.73e-4` (0 mask mismatches; `fidelity` `3.27e-5` vs. full-precision floor), 147k-row MS `DATA` `2.43e-7` / exact flags & weights, 4/4 PNGs |
+| `alma_first_look_image_analysis` | 3.85 | 0.13 | **PASS** | `imhead`/`imstat` matched, `twhya_n2hp.mom0` & `mom1` `0.0` NRMS, FITS exports `0.0` NRMS |
+| `alma_first_look_imaging` | 28.28 | 5.89 | **PASS** | `listobs` matched, 19/19 images NRMS `<= 1.89e-5` (0 mask mismatches), `twhya_smoothed.ms` `0.0` NRMS / exact flags, 2/2 `plotms` PNGs |
+| `vla_3c391_continuum_mosaic` | 650.18 | 469.50 | **Known `#2595` disposition** | 845k-row input & 765k-row target MS exact flags & NRMS `<= 5.31e-6`; 500-iter `ms_I.image` `1.04e-6`; final `selfcal1.image` `9.21e-4`; pre-selfcal 20k multiscale `.image` `1.24e-3` / `.pbcorimage` `2.30e-3` / `.residual` `2.75e-2` (known `#2595` step-1,577 near-tie, 0 mask mismatches) |
+
+## Tutorial inventory (Tranche 1 and remaining tranches)
+
+Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials marked **1.1** require tasks/tools tracked for `1.1` (such as `uvcontsub`, `imfit`, `imcontsub`, `widebandpbcor`, or `sdintimaging`).
+
+| ID | Script | Phase | Tranche | Status |
+| --- | --- | --- | --- | --- |
+| `sim_alma_ppdisk` | [sim_alma_ppdisk.py](sim_alma_ppdisk.py) | 1.0 | Tranche 1 | Implemented |
+| `alma_first_look_image_analysis` | [alma_first_look_image_analysis.py](alma_first_look_image_analysis.py) | 1.0 | Tranche 1 | Implemented |
+| `alma_first_look_imaging` | [alma_first_look_imaging.py](alma_first_look_imaging.py) | 1.0 | Tranche 1 | Implemented |
+| `vla_3c391_continuum_mosaic` | [vla_3c391_continuum_mosaic.py](vla_3c391_continuum_mosaic.py) | 1.0 | Tranche 1 | Implemented |
+| `alma_first_look_selfcal` | `alma_first_look_selfcal.py` | 1.0 | Remaining 1.0 | Pending |
+| `alma_automasking_twhya` | `alma_automasking_twhya.py` | 1.0 | Remaining 1.0 | Pending |
+| `alma_sunspot_band6_feathering` | `alma_sunspot_band6_feathering.py` | 1.0 | Remaining 1.0 | Pending |
+| `alma_m100_data_weights` | `alma_m100_data_weights.py` | 1.0 | Remaining 1.0 | Pending |
+| `alma_m100_band3_combine` | `alma_m100_band3_combine.py` | 1.0 / 1.1 | Remaining 1.0 | Pending |
+| `alma_m100_band3_singledish` | `alma_m100_band3_singledish.py` | 1.0 / 1.1 | Remaining 1.0 | Pending |
+| `vla_self_calibration` | `vla_self_calibration.py` | 1.0 | Remaining 1.0 | Pending |
+| `vla_3c75_polarization` | `vla_3c75_polarization.py` | 1.0 | Remaining 1.0 | Pending |
+| `vla_w49a_data_combination` | `vla_w49a_data_combination.py` | 1.0 | Remaining 1.0 | Pending |
+| `vla_g55_flagging` | `vla_g55_flagging.py` | 1.0 | Remaining 1.0 | Pending |
+| `vla_g192_bandpass_slope` | `vla_g192_bandpass_slope.py` | 1.0 | Remaining 1.0 | Pending |
+| `vla_3c129_pband_continuum` | `vla_3c129_pband_continuum.py` | 1.0 | Remaining 1.0 | Pending |
+| `vla_mg0414_pband_line` | `vla_mg0414_pband_line.py` | 1.0 | Remaining 1.0 | Pending |
+| `sim_vla_ppdisk` | `sim_vla_ppdisk.py` | 1.0 | Remaining 1.0 | Pending |
+| `sim_alma_simalma` | `sim_alma_simalma.py` | 1.0 | Remaining 1.0 | Pending |
+| `sim_aca` | `sim_aca.py` | 1.0 | Remaining 1.0 | Pending |
+| `sim_corruptions_tool` | `sim_corruptions_tool.py` | 1.0 | Remaining 1.0 | Pending |
+| `alma_first_look_line_imaging` | `alma_first_look_line_imaging.py` | 1.1 | 1.1 | Pending |
+| `alma_antennae_band7_imaging` | `alma_antennae_band7_imaging.py` | 1.1 | 1.1 | Pending |
+| `alma_iras16293_band9_imaging` | `alma_iras16293_band9_imaging.py` | 1.1 | 1.1 | Pending |
+| `alma_3c286_band6_polarization` | `alma_3c286_band6_polarization.py` | 1.1 | 1.1 | Pending |
+| `alma_renormalization` | `alma_renormalization.py` | 1.1 | 1.1 | Pending |
+| `vla_irc10216_spectral_line` | `vla_irc10216_spectral_line.py` | 1.1 | 1.1 | Pending |
+| `vla_leda44055_hi21cm_line` | `vla_leda44055_hi21cm_line.py` | 1.1 | 1.1 | Pending |
+| `vla_g55_imaging` | `vla_g55_imaging.py` | 1.1 | 1.1 | Pending |
+| `vla_sgra_source_subtraction` | `vla_sgra_source_subtraction.py` | 1.1 | 1.1 | Pending |

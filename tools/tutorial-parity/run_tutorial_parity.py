@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Validate and execute CASA Guide tutorials under CASA 6.7.6.14 and casa-rs."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin
+from urllib.request import urlopen
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+REGISTRY_PATH = Path(__file__).resolve().parent / "registry.json"
+TUTORIALS_DIR = REPO_ROOT / "tutorials"
+SPDX_HEADER = "# SPDX-License-Identifier: LGPL-3.0-or-later"
+
+
+def load_registry(path: Path = REGISTRY_PATH) -> list[dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return list(data["tutorials"])
+
+
+def validate_tutorial_file(path: Path, entry: dict[str, Any], *, require_jupytext: bool = False) -> list[str]:
+    """Validate SPDX, Jupytext py:percent format, attribution, prose, and syntax."""
+    errors: list[str] = []
+    if not path.is_file():
+        return [f"missing script file: {path}"]
+    text = path.read_text(encoding="utf-8")
+    if SPDX_HEADER not in text[:1500]:
+        errors.append(f"{path.name}: missing '{SPDX_HEADER}' near top of file")
+    if "formats: py:percent" not in text[:1000] or "format_name: percent" not in text[:1000]:
+        errors.append(f"{path.name}: missing Jupytext py:percent header")
+    if "casaguides.nrao.edu" not in text[:3000]:
+        errors.append(f"{path.name}: missing NRAO CASA Guides attribution link near top")
+    oldid = entry.get("guide_oldid")
+    if oldid is not None and f"oldid={oldid}" not in text[:3000]:
+        errors.append(f"{path.name}: missing pinned oldid={oldid} in top attribution")
+
+    try:
+        ast.parse(text, filename=str(path))
+    except SyntaxError as exc:
+        errors.append(f"{path.name}: Python syntax error at line {exc.lineno}: {exc.msg}")
+
+    md_cells = re.findall(r"^# %% \[markdown\]\s*$", text, flags=re.MULTILINE)
+    code_cells = re.findall(r"^# %%\s*$", text, flags=re.MULTILINE)
+    if len(md_cells) < 2:
+        errors.append(f"{path.name}: expected at least 2 '# %% [markdown]' cells, found {len(md_cells)}")
+    if len(code_cells) < 1:
+        errors.append(f"{path.name}: expected at least 1 '# %%' code cell")
+
+    md_words = sum(
+        len(line[2:].split())
+        for line in text.splitlines()
+        if line.startswith("# ") and not line.startswith("# %%") and not line.startswith("# ---")
+    )
+    if md_words < 100:
+        errors.append(f"{path.name}: markdown prose too short ({md_words} words); preserve full web guide text")
+
+    try:
+        import jupytext  # type: ignore[import-not-found]
+    except ImportError:
+        if require_jupytext:
+            errors.append(f"{path.name}: jupytext is required (--require-jupytext) but not installed")
+    else:
+        nb = jupytext.read(path)
+        ipynb_text = jupytext.writes(nb, fmt="ipynb")
+        parsed_nb = json.loads(ipynb_text)
+        if not parsed_nb.get("cells"):
+            errors.append(f"{path.name}: jupytext conversion produced empty notebook")
+        jupytext.reads(ipynb_text, fmt="ipynb")
+
+    return errors
+
+
+def check_all(*, require_jupytext: bool = False) -> int:
+    tutorials = load_registry()
+    errors: list[str] = []
+    registered_scripts = {Path(entry["script"]).name for entry in tutorials}
+
+    if TUTORIALS_DIR.is_dir():
+        for py_file in sorted(TUTORIALS_DIR.glob("*.py")):
+            if py_file.name not in registered_scripts:
+                errors.append(f"unregistered tutorial script in tutorials/: {py_file.name}")
+
+    implemented = [t for t in tutorials if t["status"] == "implemented"]
+    for entry in implemented:
+        errors.extend(validate_tutorial_file(REPO_ROOT / entry["script"], entry, require_jupytext=require_jupytext))
+
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+    print(f"Checked {len(implemented)} implemented tutorials ({len(tutorials)} total registered): OK")
+    return 0
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _download_file(url: str, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    with urlopen(url, timeout=120) as resp, tmp.open("wb") as out:
+        shutil.copyfileobj(resp, out, 1024 * 1024)
+    tmp.replace(dest)
+
+
+def _download_casadir(url: str, dest: Path) -> None:
+    """Recursively download an Apache directory index (e.g. a CASA .image dir)."""
+    dest.mkdir(parents=True, exist_ok=True)
+    with urlopen(url, timeout=60) as resp:
+        html_text = resp.read().decode("utf-8", errors="replace")
+    for href in re.findall(r'href="([^"]+)"', html_text):
+        if href.startswith(("?", "/")) or href in ("../", "./"):
+            continue
+        child_url = urljoin(url, href)
+        if href.endswith("/"):
+            _download_casadir(child_url, dest / href.rstrip("/"))
+        else:
+            target = dest / href
+            if not target.exists():
+                _download_file(child_url, target)
+
+
+def stage_datasets(entry: dict[str, Any], data_dir: Path, *, allow_download: bool) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for item in entry.get("datasets", []):
+        kind = item["kind"]
+        if kind == "repo_file":
+            src = REPO_ROOT / item["repo_path"]
+            dst = data_dir / item["filename"]
+            if not dst.exists():
+                shutil.copy2(src, dst)
+            if item.get("sha256") and _sha256(dst) != item["sha256"]:
+                raise RuntimeError(f"SHA-256 mismatch for {dst}")
+        elif kind == "casadir":
+            dst = data_dir / item["name"]
+            if not dst.is_dir():
+                if not allow_download:
+                    raise FileNotFoundError(f"Missing {dst}; rerun with --download")
+                _download_casadir(item["url"], dst)
+        elif kind == "tar":
+            archive = data_dir / item["filename"]
+            if not archive.is_file():
+                if not allow_download:
+                    raise FileNotFoundError(f"Missing {archive}; rerun with --download")
+                _download_file(item["url"], archive)
+            if item.get("sha256"):
+                actual = _sha256(archive)
+                if actual != item["sha256"]:
+                    raise RuntimeError(f"SHA-256 mismatch for {archive}: {actual} != {item['sha256']}")
+            if item.get("extract", True):
+                requires = [data_dir / r for r in item.get("requires", [])]
+                if not requires or not all(r.exists() for r in requires):
+                    with tarfile.open(archive, "r:*") as tf:
+                        tf.extractall(data_dir)
+        else:
+            raise ValueError(f"Unknown dataset kind: {kind}")
+
+
+def _copy_inputs(data_dir: Path, work_dir: Path, entry: dict[str, Any]) -> None:
+    work_dir.mkdir(parents=True, exist_ok=True)
+    for item in entry.get("datasets", []):
+        kind = item["kind"]
+        if kind == "repo_file":
+            shutil.copy2(data_dir / item["filename"], work_dir / item["filename"])
+        elif kind == "casadir":
+            dst = work_dir / item["name"]
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(data_dir / item["name"], dst)
+        elif kind == "tar":
+            for req in item.get("requires", []):
+                src = data_dir / req
+                dst = work_dir / req
+                if dst.exists():
+                    shutil.rmtree(dst) if dst.is_dir() else dst.unlink()
+                shutil.copytree(src, dst) if src.is_dir() else shutil.copy2(src, dst)
+
+
+def _write_casa_siteconfig(path: Path, measures_path: Path) -> None:
+    path.write_text(
+        "\n".join(
+            [
+                f"measurespath = {str(measures_path)!r}",
+                f"datapath = [{str(measures_path)!r}]",
+                "data_auto_update = False",
+                "measures_auto_update = False",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
+def _run_engine(
+    script: Path,
+    engine: str,
+    interpreter: Path,
+    work_dir: Path,
+    data_dir: Path,
+    log_path: Path,
+    *,
+    measures_path: Path,
+    siteconfig_path: Path,
+    timeout: int,
+) -> tuple[int, float]:
+    env = os.environ.copy()
+    env["CASA_RS_TUTORIAL_ENGINE"] = engine
+    env["CASA_RS_TUTORIAL_WORK_DIR"] = str(work_dir)
+    env["CASA_RS_TUTORIAL_DATA_DIR"] = str(data_dir)
+    env["CASA_RS_TUTORIAL_SUMMARY_JSON"] = str(work_dir / "summary.json")
+    env["CASA_RS_TUTORIAL_ALIGN_CASA_UTC"] = "1"
+    env["CASA_RS_MEASURESPATH"] = str(measures_path)
+    env["MPLBACKEND"] = "Agg"
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    if engine == "casa":
+        env["CASASITECONFIG"] = str(siteconfig_path)
+        env.setdefault("DISPLAY", ":0")
+    antenna_cfg = measures_path / "alma" / "simmos" / "alma.out20.cfg"
+    if antenna_cfg.is_file():
+        env["CASA_RS_TUTORIAL_ANTENNALIST"] = str(antenna_cfg)
+
+    started = time.monotonic()
+    completed = subprocess.run(
+        [str(interpreter), str(script)],
+        cwd=work_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    elapsed = time.monotonic() - started
+    log_path.write_text(
+        f"$ {interpreter} {script} (engine={engine}, rc={completed.returncode}, elapsed={elapsed:.3f}s)\n"
+        f"--- STDOUT ---\n{completed.stdout}\n--- STDERR ---\n{completed.stderr}\n",
+        encoding="utf-8",
+    )
+    return completed.returncode, elapsed
+
+
+def run_tutorial(
+    entry: dict[str, Any],
+    *,
+    data_root: Path,
+    work_root: Path,
+    casa_python: Path,
+    native_python: Path,
+    measures_path: Path,
+    allow_download: bool,
+    timeout: int,
+) -> dict[str, Any]:
+    tid = entry["id"]
+    script = REPO_ROOT / entry["script"]
+    data_dir = data_root / tid
+    stage_datasets(entry, data_dir, allow_download=allow_download)
+
+    run_dir = work_root / tid
+    casa_dir = run_dir / "casa"
+    native_dir = run_dir / "native"
+    for d in (casa_dir, native_dir):
+        if d.exists():
+            shutil.rmtree(d)
+    _copy_inputs(data_dir, casa_dir, entry)
+    _copy_inputs(data_dir, native_dir, entry)
+
+    siteconfig = run_dir / "casasiteconfig.py"
+    _write_casa_siteconfig(siteconfig, measures_path)
+
+    casa_rc, casa_sec = _run_engine(
+        script,
+        "casa",
+        casa_python,
+        casa_dir,
+        data_dir,
+        run_dir / "casa.log",
+        measures_path=measures_path,
+        siteconfig_path=siteconfig,
+        timeout=timeout,
+    )
+    native_rc, native_sec = _run_engine(
+        script,
+        "native",
+        native_python,
+        native_dir,
+        data_dir,
+        run_dir / "native.log",
+        measures_path=measures_path,
+        siteconfig_path=siteconfig,
+        timeout=timeout,
+    )
+
+    comp_path = run_dir / "comparison.json"
+    comparison: dict[str, Any] = {"passed": False}
+    if casa_rc == 0 and native_rc == 0:
+        env = os.environ.copy()
+        env["CASASITECONFIG"] = str(siteconfig)
+        env["MPLBACKEND"] = "Agg"
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        comp_proc = subprocess.run(
+            [
+                str(casa_python),
+                str(Path(__file__).resolve().parent / "compare_products.py"),
+                "--tutorial",
+                tid,
+                "--casa-dir",
+                str(casa_dir),
+                "--native-dir",
+                str(native_dir),
+                "--out",
+                str(comp_path),
+            ],
+            cwd=run_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        (run_dir / "compare.log").write_text(
+            f"rc={comp_proc.returncode}\n--- STDOUT ---\n{comp_proc.stdout}\n--- STDERR ---\n{comp_proc.stderr}\n",
+            encoding="utf-8",
+        )
+        if comp_path.is_file():
+            comparison = json.loads(comp_path.read_text(encoding="utf-8"))
+    else:
+        comparison["error"] = f"execution failed (casa_rc={casa_rc}, native_rc={native_rc})"
+
+    return {
+        "id": tid,
+        "script": entry["script"],
+        "phase": entry["phase"],
+        "casa_rc": casa_rc,
+        "native_rc": native_rc,
+        "casa_seconds": round(casa_sec, 3),
+        "native_seconds": round(native_sec, 3),
+        "passed": bool(casa_rc == 0 and native_rc == 0 and comparison.get("passed", False)),
+        "known_dispositions": entry.get("known_dispositions", []),
+        "comparison": comparison,
+    }
+
+
+def write_summary(results: list[dict[str, Any]], report_dir: Path) -> None:
+    report_dir.mkdir(parents=True, exist_ok=True)
+    (report_dir / "summary.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    lines = [
+        "# Tutorial Parity Summary",
+        "",
+        "| Tutorial | Phase | CASA (s) | casa-rs (s) | Status | Notes |",
+        "| --- | --- | ---: | ---: | --- | --- |",
+    ]
+    for r in results:
+        status = "PASS" if r["passed"] else "FAIL"
+        notes = "; ".join(r.get("known_dispositions") or []) or "-"
+        lines.append(
+            f"| `{r['id']}` | {r['phase']} | {r['casa_seconds']:.2f} | {r['native_seconds']:.2f} | {status} | {notes} |"
+        )
+    (report_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--list", action="store_true", help="List all 30 registered tutorials")
+    parser.add_argument("--check", action="store_true", help="Validate implemented tutorial scripts")
+    parser.add_argument("--require-jupytext", action="store_true", help="Fail --check if jupytext is unavailable")
+    parser.add_argument("--run", nargs="+", help="Run specific tutorial ID(s)")
+    parser.add_argument("--all-implemented", action="store_true", help="Run all implemented tutorials")
+    parser.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("CASA_RS_TUTORIAL_DATA_ROOT") or (REPO_ROOT / "target" / "tutorial-data")),
+    )
+    parser.add_argument("--work-root", type=Path, default=REPO_ROOT / "target" / "tutorial-parity-runs")
+    parser.add_argument("--report", type=Path, help="Directory for summary.json and summary.md")
+    parser.add_argument(
+        "--casa-python",
+        type=Path,
+        default=Path(
+            os.environ.get("CASA_RS_CASA_PYTHON")
+            or (
+                "/Applications/CASA.app/Contents/Frameworks/Python.framework/Versions/3.12/bin/python3"
+                if Path("/Applications/CASA.app/Contents/Frameworks/Python.framework/Versions/3.12/bin/python3").exists()
+                else "/Applications/CASA.app/Contents/MacOS/python3"
+            )
+        ),
+    )
+    parser.add_argument("--native-python", type=Path, default=Path(sys.executable))
+    parser.add_argument(
+        "--measures-path",
+        type=Path,
+        default=Path(os.environ.get("CASA_RS_MEASURESPATH") or (Path.home() / ".casa" / "data")),
+    )
+    parser.add_argument("--download", action="store_true", help="Download missing tutorial archives")
+    parser.add_argument("--timeout", type=int, default=3600)
+    args = parser.parse_args()
+
+    if args.list:
+        for t in load_registry():
+            print(f"{t['id']:36s} phase={t['phase']} status={t['status']:11s} tranche={t['tranche']} script={t['script']}")
+        return 0
+
+    if args.check:
+        return check_all(require_jupytext=args.require_jupytext)
+
+    if not args.run and not args.all_implemented:
+        parser.error("Specify --list, --check, --run <id>..., or --all-implemented")
+
+    tutorials = {t["id"]: t for t in load_registry()}
+    selected_ids = (
+        [tid for tid, t in tutorials.items() if t["status"] == "implemented"]
+        if args.all_implemented
+        else args.run
+    )
+    results: list[dict[str, Any]] = []
+    for tid in selected_ids:
+        if tid not in tutorials:
+            raise SystemExit(f"Unknown tutorial ID: {tid}")
+        print(f"==> Running paired parity for {tid}", flush=True)
+        res = run_tutorial(
+            tutorials[tid],
+            data_root=args.data_root.expanduser().absolute(),
+            work_root=args.work_root.expanduser().absolute(),
+            casa_python=args.casa_python.expanduser().absolute(),
+            native_python=args.native_python.expanduser().absolute(),
+            measures_path=args.measures_path.expanduser().absolute(),
+            allow_download=args.download,
+            timeout=args.timeout,
+        )
+        results.append(res)
+        print(
+            f"==> {tid}: {'PASS' if res['passed'] else 'FAIL'} "
+            f"(CASA {res['casa_seconds']:.2f}s, native {res['native_seconds']:.2f}s)",
+            flush=True,
+        )
+
+    write_summary(results, (args.report or args.work_root).expanduser().resolve())
+    return 0 if all(r["passed"] for r in results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
