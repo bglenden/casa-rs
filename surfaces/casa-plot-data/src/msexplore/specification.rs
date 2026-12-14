@@ -788,7 +788,7 @@ impl MsPlotSpec {
             && !plotms_columns::uses_averaged_geometry_coordinates(self))
             || (self.averaging.avgchannel.is_some_and(|width| width > 1)
                 && !self.has_uvw_coordinate_axes()
-                && !plotms_columns::uses_binned_time_model_wavelength(self))
+                && !plotms_columns::uses_binned_uv_amplitude(self))
         {
             return Err(
                 "averaged PlotMS interval and wavelength coordinates are pending (#1032)".into(),

@@ -252,8 +252,8 @@ The single CASA export was stopped after the partitioned check finished.
 Every frequency and all metadata match the full native export in order
 over 16,588,166 points. Amplitude normalized RMS is 2.225e-6 or less.
 The two model panels display every 257th and 23rd point respectively.
-Colors identify SPW in the replay, including Figure 2 where the guide
-colors by second antenna. All numerical comparisons use every point.
+Colors identify the second antenna in the model panels. The guide
+uses that grouping in Figure 2. Comparisons use every point.
 
 The [calibration diagnostic panels](artifacts/g192-diagnostics.pdf)
 use a common ordinate range for each CASA and native pair. The right

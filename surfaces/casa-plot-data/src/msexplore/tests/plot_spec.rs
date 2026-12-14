@@ -1003,3 +1003,19 @@ fn antenna_colors_require_individual_baselines() {
         assert!(spec.validate().unwrap_err().contains("cannot color by"));
     }
 }
+
+#[test]
+fn binned_uv_amplitudes_use_weighted_geometry_for_observed_and_model_data() {
+    let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsUvDistance);
+    spec.x_axis = MsAxis::UvWave;
+    spec.averaging.avgtime = Some(1e8);
+    spec.averaging.avgchannel = Some(1000);
+    spec.color_by = MsColorAxis::Baseline;
+    for column in [MsDataColumn::Data, MsDataColumn::Model] {
+        spec.data_column = column;
+        assert!(plotms_columns::uses_weighted_time_uvw(&spec));
+        assert!(plotms_columns::uses_averaged_geometry_coordinates(&spec));
+    }
+    spec.averaging.scalar = true;
+    assert!(!plotms_columns::uses_binned_uv_amplitude(&spec));
+}

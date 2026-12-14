@@ -13186,3 +13186,28 @@ initialize the mean from the first nonempty chunk. For a chunk with
 `((N-k)*old_mean + k*chunk_mean)/N`. This affects the reported scan
 mean by 5.188 ms. It does not change the stored exposures. The owner
 accepted this specific #179 difference on 2026-12-14.
+
+## Noninteractive tclean stops at nmajor without saving the model (#164)
+
+On the [3C286 second phase replay](tutorial-parity/alma-3c286.md),
+CASA 6.7.6.14 with `nmajor=2`, `niter=1000`, `cycleniter=10`,
+`interactive=False` and `savemodel='modelcolumn'` reports three major
+cycles including the initial residual and 40 iterations. The image
+model is nonzero, yet a full read of the 4,374,720-row MS finds zero
+nonzero MODEL_DATA entries. The subsequent amplitude and phase solve
+returns without creating the requested table.
+
+In `imagerhelpers/imager_base.py`, the major cycle gets its
+`lastcycle` flag from `cleanComplete(lastcyclecheck=True)`. The
+Python major-count limit is a separate convergence test. The final
+prediction in `task_tclean.py` covers interactive, auto-multithresh
+and positive nsigma runs, leaving this limit uncovered. This finding
+concerns the explicit noninteractive cap used to replay the guide.
+
+Rerun CASA on the same prefix with `niter=0`, `calcres=False`,
+`calcpsf=False`, `restoration=False` and `savemodel='modelcolumn'`.
+This predicts 97,231,680 nonzero entries without further cleaning.
+casa-rs writes the requested model on the capped run itself. Keeping
+it allows the next solve to use the actual CLEAN components. The
+recovered CASA solve agrees on every flag and has complex gain
+normalized RMS difference 3.31e-6 or less.

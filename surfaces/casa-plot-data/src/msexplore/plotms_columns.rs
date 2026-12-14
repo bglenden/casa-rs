@@ -140,7 +140,7 @@ pub(super) fn uses_direct_vector_time_projection(
 }
 
 pub(super) fn uses_weighted_time_uvw(spec: &MsPlotSpec) -> bool {
-    if uses_binned_time_model_wavelength(spec) || mixed_time_uvw(spec) {
+    if uses_binned_uv_amplitude(spec) || mixed_time_uvw(spec) {
         return true;
     }
     if uses_ordinary_time_averaging(spec)
@@ -159,7 +159,7 @@ pub(super) fn uses_weighted_time_uvw(spec: &MsPlotSpec) -> bool {
 }
 
 pub(super) fn uses_averaged_geometry_coordinates(spec: &MsPlotSpec) -> bool {
-    (uses_binned_time_model_wavelength(spec)
+    (uses_binned_uv_amplitude(spec)
         || uses_unbinned_vector_time_averaging(spec)
         || (uses_ordinary_time_averaging(spec)
             && !spec.averaging.scalar
@@ -169,14 +169,14 @@ pub(super) fn uses_averaged_geometry_coordinates(spec: &MsPlotSpec) -> bool {
             .any(MsAxis::is_interval_or_wavelength)
 }
 
-/// The VLA self-calibration guide bins model amplitudes before plotting UV wavelength.
-pub(super) fn uses_binned_time_model_wavelength(spec: &MsPlotSpec) -> bool {
+/// Bin complex visibilities before computing amplitude and UV distance in wavelengths.
+pub(super) fn uses_binned_uv_amplitude(spec: &MsPlotSpec) -> bool {
     uses_ordinary_time_averaging(spec)
         && spec.averaging.avgchannel.is_some_and(|width| width > 1)
         && !spec.averaging.scalar
         && spec.x_axis == MsAxis::UvWave
         && spec.y_axes == [MsAxis::Amplitude]
-        && spec.data_column == MsDataColumn::Model
+        && matches!(spec.data_column, MsDataColumn::Model | MsDataColumn::Data)
 }
 
 pub(super) fn uses_spectral_reporting_time_grid(spec: &MsPlotSpec) -> bool {

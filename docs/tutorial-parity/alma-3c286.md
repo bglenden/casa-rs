@@ -106,3 +106,51 @@ and flag arrays. Times differ by at most 6.68 µs. On 4,494 jointly
 unflagged samples the complex gain normalized RMS is 9.11e-7 and
 the SNR normalized RMS is 1.14e-6. This checks the solution before
 application and reimaging.
+
+Export gain phase against time with `coloraxis='spw'` and
+`expformat='txt'`. Retain antenna IDs in a single export instead of
+paging six antennas at a time. All 4,494 abscissae and point metadata
+match in order. Phase normalized RMS is 3.17e-6.
+
+## Applying the phase solutions
+
+Apply the first table with `applycal` and reimage with the approved
+248-square settings, `niter=1000`, `cycleniter=10`,
+`savemodel='modelcolumn'` and the first mask from each provider.
+Both report 37 major cycles and 1,009 iterations. All 32 validity
+masks match, as do the CLEAN mask and PB arrays. The largest normalized
+RMS over IQUV is 4.41e-5 restored, 6.87e-5 PB-corrected, 5.88e-4
+residual, 1.70e-4 model, 4.21e-5 PSF and 3.48e-6 sum of weights.
+Both Stokes I images peak at 0.35384148 Jy/beam. The same off-source
+box gives 245.84992 µJy/beam in CASA and 245.85009 in casa-rs.
+
+Repeat the phase-only solve with `solint='30s'` and a new G2p table.
+The 18,600 rows agree on antennas, fields, spectral windows and flags.
+The maximum time offset is 7.63 µs. Across 32,100 unflagged samples
+the normalized RMS is 1.74e-6 for gains and 2.50e-6 for SNR.
+
+Use G2p alone for the second application. Replay two interactive
+cycles with `nmajor=2` and the previous imaging settings. Both runs
+report three major cycles including the initial residual and 40
+iterations. All 32 validity masks match. The largest normalized RMS
+is 6.88e-5 restored, 7.81e-5 PB-corrected, 8.79e-5 residual,
+1.08e-5 model, 4.21e-5 PSF and 3.48e-6 sum of weights. The CLEAN
+mask and primary beam match exactly.
+
+Use the [CASA prediction recovery](../CASA%20%28C%2B%2B%29%20bugs.md#noninteractive-tclean-stops-at-nmajor-without-saving-the-model-164)
+before solving for amplitude and phase. With G2p as the prior and
+`calmode='ap'`, retain the 30 s interval, strict DV23 reference,
+four baselines per antenna and minimum SNR 4. The Gap tables agree on
+all 18,600 rows' antenna, field and SPW IDs and all flags. Times
+differ by at most 8.59 µs. Across 32,100 unflagged samples the gain
+and SNR normalized RMS differences are 3.31e-6 and 3.76e-6.
+
+## Visibility amplitude control
+
+For Figure 1, plot observed amplitude against UV distance in wavelengths
+with `correlation='XX, YY'`, `avgchannel='1000'`, `avgtime='1e8'` and
+`coloraxis='baseline'`. Match by channel, scan, field, antenna pair,
+SPW, correlation and observation. All 49,608 keys are unique and
+identical. UV distance, time and frequency agree exactly at export
+precision. Amplitude normalized RMS is 2.76e-7 or less with maximum
+absolute error 1e-6 Jy.
