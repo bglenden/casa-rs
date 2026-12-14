@@ -280,6 +280,30 @@ mod tests {
     }
 
     #[test]
+    fn sky_circle_list_unions_both_centres_and_keeps_the_gap() {
+        let cell = 1.0_f64.to_radians() / 3600.0;
+        let direction = DirectionCoordinateSpec::new(
+            Projection::Sin,
+            SkyDirection::new(DirectionFrame::J2000, 0.0, 0.0),
+            [5.0, 3.0],
+            [-cell, cell],
+            [[1.0, 0.0], [0.0, 1.0]],
+            [180.0, 90.0],
+        );
+        let mask = crate::tclean::user_mask(&[
+            "circle[[00h00m00.2s,00d00m00s ], 1.2arcsec]",
+            "circle[[00h00m00s,00d00m00s ], 0.75arcsec]",
+        ])
+        .unwrap()
+        .polygon
+        .unwrap();
+        let result = support(&mask, direction, [11, 7]).unwrap();
+        assert_eq!(result.iter().filter(|&&pixel| pixel).count(), 6);
+        assert!(result[2 * 7 + 3] && result[5 * 7 + 3]);
+        assert!(!result[4 * 7 + 3]);
+    }
+
+    #[test]
     fn a_named_sky_frame_converts_the_vertices_before_rasterizing() {
         let direction = DirectionCoordinateSpec::new(
             Projection::Sin,

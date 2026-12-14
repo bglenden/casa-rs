@@ -62,7 +62,15 @@ pub(crate) fn user_mask<'a>(entries: &[&'a str]) -> Result<UserMask<'a>, TcleanR
     {
         return region_mask(&read_region_file(region)?);
     }
-    let text = entries.join(",");
+    // Preserve complete sky regions as distinct CRTF lines. CLI fragments
+    // and pixel regions still use the comma-separated parser.
+    let sky_list = entries.iter().all(|entry| {
+        let entry = entry.trim();
+        (entry.starts_with("ellipse") || entry.starts_with("circle"))
+            && entry.contains(']')
+            && !entry.contains("pix")
+    });
+    let text = entries.join(if sky_list { "\n" } else { "," });
     if text.contains('[') {
         return region_mask(&text);
     }

@@ -2,7 +2,7 @@
 
 use super::{CoordinateSystem, ImageError, SpatialShape, parse_crtf_shape, shape_contains};
 
-/// Add one unqualified CRTF ellipse to an x-major direction-plane mask.
+/// Add one unqualified CRTF ellipse or circle to an x-major direction-plane mask.
 /// The coordinate system must already use the ellipse's world frame.
 pub fn union_crtf_ellipse(
     coordinates: &CoordinateSystem,
@@ -15,6 +15,18 @@ pub fn union_crtf_ellipse(
         return Err(invalid());
     }
     let ellipse = parse_crtf_shape(coordinates, geometry, [0, 1], false)?;
+    // A sky circle can have different pixel radii on the two axes.
+    let ellipse = match ellipse {
+        SpatialShape::Circle { cx, cy, rx, ry } => SpatialShape::Ellipse {
+            cx,
+            cy,
+            semi_major: rx,
+            semi_minor: ry,
+            cos_pa: 0.0,
+            sin_pa: 1.0,
+        },
+        other => other,
+    };
     let SpatialShape::Ellipse {
         cx,
         cy,

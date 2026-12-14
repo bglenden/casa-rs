@@ -201,6 +201,19 @@ It lies outside the guide crop. All six FITS masks match in the control
 and the largest FITS error is 7.48e-5 for absorption dispersion.
 The control identifies the cause. The independent failures remain visible.
 
+For R1.1 the owner accepted the H13CN differences attributable to this
+UVW frame mismatch. Keep the consistent native frame. This exception
+does not cover unrelated mask, calibration or CLEAN differences.
+
+### Sky masks for the half windows
+
+On the first three channels of window 0a, compare the CASA and native
+720 × 720 CLEAN masks for the guide’s 0.75 and 1.0 arcsec circles.
+Both select 18,792 pixels across the three planes with zero differences.
+The shared CRTF rasterizer unions each shape into one direction plane.
+Retained support is one Boolean per spatial pixel regardless of the
+number of circles. The two copied upstream `test_mask` cases pass.
+
 ## Figure inventory and remaining scope
 
 The [15-page review](artifacts/iras16293-guide-review.pdf) covers

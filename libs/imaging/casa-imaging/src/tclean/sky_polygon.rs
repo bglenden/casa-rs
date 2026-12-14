@@ -27,13 +27,16 @@ pub(super) fn parse_sky_region(text: &str) -> Result<Option<MaskPolygon>, Tclean
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .peekable();
-    if lines.peek().is_some_and(|line| line.starts_with("ellipse")) {
+    let is_ellipse = |line: &str| {
+        line.starts_with("ellipse") || (line.starts_with("circle") && !line.contains("pix"))
+    };
+    if lines.peek().is_some_and(|line| is_ellipse(line)) {
         let mut frame = None;
         let mut geometries = Vec::new();
         let refuse = || {
             TcleanRefusal::not_yet(
                 "mask",
-                "ellipse lists require a common image frame or coord=J2000",
+                "circle and ellipse lists require a common image frame or coord=J2000",
                 2750,
             )
         };
@@ -41,7 +44,7 @@ pub(super) fn parse_sky_region(text: &str) -> Result<Option<MaskPolygon>, Tclean
             let end = line.rfind(']').ok_or_else(refuse)? + 1;
             let (geometry, attributes) = line.split_at(end);
             let j2000 = j2000_frame(attributes);
-            if !geometry.starts_with("ellipse")
+            if !is_ellipse(geometry)
                 || (!attributes.trim().is_empty() && !j2000)
                 || frame
                     .replace(j2000)
