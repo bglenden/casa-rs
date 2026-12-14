@@ -552,6 +552,8 @@ fn columns_colors_and_export_formats_have_stable_aliases() {
             MsColorAxis::SpectralWindow,
             &["spw", "spectral_window", "spectral-window"][..],
         ),
+        (MsColorAxis::Antenna1, &["ant1", "antenna1"][..]),
+        (MsColorAxis::Antenna2, &["ant2", "antenna2"][..]),
         (MsColorAxis::Baseline, &["baseline"][..]),
         (MsColorAxis::Correlation, &["correlation", "corr"][..]),
     ];
@@ -990,4 +992,14 @@ fn uv_distance_weight_collapses_channels_but_retains_the_flag_selection() {
             .len(),
         4
     );
+}
+
+#[test]
+fn antenna_colors_require_individual_baselines() {
+    for axis in [MsColorAxis::Antenna1, MsColorAxis::Antenna2] {
+        let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime);
+        spec.color_by = axis;
+        spec.averaging.avgbaseline = true;
+        assert!(spec.validate().unwrap_err().contains("cannot color by"));
+    }
 }

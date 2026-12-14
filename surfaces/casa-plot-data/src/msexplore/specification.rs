@@ -627,7 +627,10 @@ impl MsPlotSpec {
             );
         }
         if (self.averaging.avgbaseline || self.averaging.avgantenna)
-            && matches!(self.color_by, MsColorAxis::Antenna1 | MsColorAxis::Baseline)
+            && matches!(
+                self.color_by,
+                MsColorAxis::Antenna1 | MsColorAxis::Antenna2 | MsColorAxis::Baseline
+            )
         {
             return Err(format!(
                 "msexplore cannot color by {} while averaging across baselines or antennas",

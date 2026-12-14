@@ -830,6 +830,8 @@ pub enum MsColorAxis {
     SpectralWindow,
     /// Group by the first antenna of each baseline.
     Antenna1,
+    /// Group by the second antenna of each baseline.
+    Antenna2,
     /// Group by antenna pair.
     Baseline,
     /// Group by polarization correlation.
@@ -845,6 +847,7 @@ impl MsColorAxis {
             Self::Scan => "scan",
             Self::SpectralWindow => "spw",
             Self::Antenna1 => "antenna1",
+            Self::Antenna2 => "antenna2",
             Self::Baseline => "baseline",
             Self::Correlation => "correlation",
         }
@@ -858,6 +861,7 @@ impl MsColorAxis {
             "scan" => Ok(Self::Scan),
             "spw" | "spectral_window" | "spectral-window" => Ok(Self::SpectralWindow),
             "ant1" | "antenna1" => Ok(Self::Antenna1),
+            "ant2" | "antenna2" => Ok(Self::Antenna2),
             "baseline" => Ok(Self::Baseline),
             "correlation" | "corr" => Ok(Self::Correlation),
             other => Err(format!("unsupported color axis {other:?}")),

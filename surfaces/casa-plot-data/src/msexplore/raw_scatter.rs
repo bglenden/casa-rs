@@ -938,6 +938,7 @@ pub(super) fn build_generic_visibility_scatter(
                         && matches!(
                             spec.color_by,
                             MsColorAxis::Antenna1
+                                | MsColorAxis::Antenna2
                                 | MsColorAxis::Baseline
                                 | MsColorAxis::Correlation
                         ))
