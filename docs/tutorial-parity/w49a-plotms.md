@@ -53,7 +53,7 @@ still exceeds the image tolerance.
 
 ## Individual UV exports
 
-Repeat Figures 1a–1d on the common W49A input for each array. Keep
+Repeat Figures 1a–1d on freshly unpacked inputs before `statwt`. Keep
 `xaxis="Uwave"`, `yaxis="Vwave"`, `spw="0:32"` and the ±1,000,000
 wavelength limits on both axes. Use `showgui=False` and a text output
 suffix. Compare the complete files with `cmp`, including the headers,
@@ -63,7 +63,7 @@ byte for byte at the exported precision.
 | Array | Points excluding headers | Bytes per export |
 | --- | ---: | ---: |
 | A | 724,569 | 58,290,867 |
-| B | 739,122 | 59,899,999 |
+| B | 739,123 | 59,900,079 |
 | C | 714,532 | 58,278,270 |
 | D | 732,352 | 59,691,010 |
 
