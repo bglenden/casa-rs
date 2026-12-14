@@ -40,7 +40,7 @@ pub(super) use text_origin::{
 use text_origin::{looks_like_inline_crtf, parse_crtf_document};
 
 #[derive(Debug, Clone)]
-pub(super) enum SpatialShape {
+pub(crate) enum SpatialShape {
     Box([usize; 4]),
     CenterBox {
         cx: f64,
@@ -674,7 +674,7 @@ fn spectral_coordinate(coordinates: &CoordinateSystem) -> Result<&SpectralCoordi
     ))
 }
 
-fn parse_crtf_shape(
+pub(in crate::analysis) fn parse_crtf_shape(
     coordinates: &CoordinateSystem,
     stmt: &str,
     plane: [usize; 2],
@@ -1138,7 +1138,7 @@ fn resolve_spatial_and_saved_bounds(
     })
 }
 
-fn shape_candidate_bounds(
+pub(in crate::analysis) fn shape_candidate_bounds(
     shape: &SpatialShape,
     nx: usize,
     ny: usize,
@@ -1216,7 +1216,7 @@ fn shape_candidate_bounds(
     }
 }
 
-pub(super) fn shape_contains(shape: &SpatialShape, x: usize, y: usize) -> bool {
+pub(in crate::analysis) fn shape_contains(shape: &SpatialShape, x: usize, y: usize) -> bool {
     let xf = x as f64;
     let yf = y as f64;
     match shape {

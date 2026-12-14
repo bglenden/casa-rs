@@ -1,7 +1,7 @@
 # CASA Tutorial Parity
 
 Truth class: current descriptive
-Last reality check: 2026-11-02
+Last reality check: 2026-12-14
 Verification: just docs-check
 
 The CASA Guide "First Look" tutorials are checked section by section by the
@@ -80,7 +80,8 @@ the requests that save model visibilities.
 ## ALMA Band 6 Sunspot
 
 The [image-domain comparison](sunspot-band6-images.md) records paired FITS imports,
-solar-coordinate shifts, regridding, crops and a feathering control.
+solar-coordinate shifts, disk rescaling, regridding, crops, feathering and
+Kelvin export with all seven guide figures.
 
 The [Sunspot comparison](sunspot-band6.md) records paired dirty mosaics and the
 image-domain feathering through Kelvin FITS export on the public data.

@@ -1,16 +1,18 @@
 # ALMA Band 6 Sunspot imaging and feathering
 
 Truth class: current descriptive
-Last reality check: 2026-12-04
+Last reality check: 2026-12-14
 Verification: just docs-check
 
-Two paired runs compare the production native Python tasks with CASA 6.7.6.14
+The original two paired runs compare the production native Python tasks with CASA 6.7.6.14
 on the public ALMA AR12470 data. The first images the calibrated interferometer
 visibilities through a zero-iteration mosaic. The second combines the archived
 interferometer image and unrescaled total-power image on a common grid and
 exports the primary-beam-corrected brightness in Kelvin. The controls follow the
 published imaging and feathering recipes. [ALMA imaging recipe][imaging] ·
 [CASA Guide revision 41508][feathering]
+
+The [rescaled replay and figure comparisons](sunspot-band6-images.md#rescaled-feathering-replay) cover the full feathering sequence through Kelvin FITS export.
 
 ## Public inputs
 

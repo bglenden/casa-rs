@@ -393,6 +393,8 @@ def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures
             "CASARS_UPSTREAM_TEST_DATA": str(staged),
             "CASARS_UPSTREAM_TEST_TASK": task,
             "CASARS_UPSTREAM_TEST_IMPLEMENTATION": implementation,
+            # The copied immath, imregrid and impv tests use the image suite selector.
+            "CASARS_UPSTREAM_IMAGE_IMPLEMENTATION": implementation,
         }
         if no_casa:
             env["CASARS_UPSTREAM_NO_CASA"] = "1"
