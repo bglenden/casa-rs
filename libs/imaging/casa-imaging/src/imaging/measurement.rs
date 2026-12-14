@@ -270,7 +270,7 @@ pub(crate) fn polarized_taylor_kernel_set(problem: &CompiledProblem) -> bool {
 }
 
 /// Whether the Metal backend grids the problem's kernel sets across all
-/// domains: the standard spheroidal set, and the mosaic primary beams (#787).
+/// domains, including a single W-projection domain (#653).
 pub(crate) fn metal_kernel_set(problem: &CompiledProblem) -> bool {
     problem.geometry().domains().iter().all(|domain| {
         match domain_kernel_set_kind(problem, domain) {
@@ -278,7 +278,8 @@ pub(crate) fn metal_kernel_set(problem: &CompiledProblem) -> bool {
             // Metal predicts with the cells it grids with, which a mosaic's
             // conjugate beams part.
             KernelSetKind::Mosaic => !mosaic_conjugate_beams(problem),
-            KernelSetKind::WPlanes | KernelSetKind::Aw | KernelSetKind::Awp2 => false,
+            KernelSetKind::WPlanes => problem.geometry().domains().len() == 1,
+            KernelSetKind::Aw | KernelSetKind::Awp2 => false,
         }
     })
 }

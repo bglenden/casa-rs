@@ -423,6 +423,50 @@ fn the_w_sets_sectioned_edge_placements_grid_alike() {
     );
 }
 
+/// Real W planes use clipped gridding but only predict complete supports.
+/// Exercise both cases in one block and reuse one device kernel store.
+#[test]
+fn w_planes_predict_and_form_residuals_within_the_kernel_charge() {
+    let mut rng = Rng::new(653);
+    let operator = w_planes_operator();
+    let Some(mut metal) = metal(&operator) else {
+        return;
+    };
+    let mut placed = sectioned_edge_placements(&operator, &mut rng);
+    let interior: Vec<_> = placed
+        .iter()
+        .copied()
+        .map(|mut row| {
+            row.u *= 0.5;
+            row.v *= 0.5;
+            row
+        })
+        .collect();
+    placed.extend(interior);
+    let buffer = block(&placed, &mut rng);
+    grid_both(
+        &operator,
+        &mut metal,
+        &buffer,
+        full(&operator),
+        ModeSet::DATA_PSF,
+        "W planes",
+    );
+    let prepared = operator
+        .prepare_model(&model(&operator, &mut rng), ModelPrescale::Unit)
+        .expect("model");
+    common::comparison::predict(&operator, &mut metal, &buffer, &prepared, "W prediction");
+    common::comparison::residual(
+        &operator,
+        &mut metal,
+        &buffer,
+        &prepared,
+        full(&operator),
+        "W residual",
+    );
+    assert!(metal.kernel_bytes_held() <= casa_imaging_metal::kernel_bytes(operator.cf()));
+}
+
 #[test]
 fn every_kernel_set_grids_data_psf_and_weight_like_the_cpu() {
     for kernels in ALL_KERNELS {
@@ -560,29 +604,13 @@ fn predictions_match_the_cpu_for_both_tap_layouts() {
                 &mut rng,
             );
             let buffer = block(&placed, &mut rng);
-            let mut cpu = vec![Complex32::default(); placed.len() * 2];
-            let mut device = vec![Complex32::default(); placed.len() * 2];
-            CpuBackend::new()
-                .apply(
-                    &buffer.block(),
-                    operator.cf(),
-                    Work::Predict {
-                        model: &prepared,
-                        out: &mut cpu,
-                    },
-                )
-                .expect("cpu predict");
-            metal
-                .apply(
-                    &buffer.block(),
-                    operator.cf(),
-                    Work::Predict {
-                        model: &prepared,
-                        out: &mut device,
-                    },
-                )
-                .expect("metal predict");
-            assert_close(&device, &cpu, &format!("{kernels:?} {basis:?} prediction"));
+            common::comparison::predict(
+                &operator,
+                &mut metal,
+                &buffer,
+                &prepared,
+                &format!("{kernels:?} {basis:?} prediction"),
+            );
         }
     }
 }
@@ -807,46 +835,14 @@ fn fused_residuals_match_the_cpu_with_and_without_the_residual_samples() {
                 &mut rng,
             );
             let buffer = block(&placed, &mut rng);
-            let planes = PlaneRange::new(0, basis.planes());
-            let tile = Some(tile).filter(|tile| *tile != full(&operator));
-            for keep_samples in [false, true] {
-                let label = format!("{kernels:?} {basis:?} tiled {tiled} samples {keep_samples}");
-                let mut cpu_acc = operator.accumulator(planes, tile, ModeSet::DATA);
-                let mut device_acc = MetalBackend::accumulator(operator.accumulator_layout(
-                    planes,
-                    tile,
-                    ModeSet::DATA,
-                ))
-                .expect("device");
-                let mut cpu = vec![Complex32::default(); placed.len() * 2];
-                let mut device = vec![Complex32::default(); placed.len() * 2];
-                CpuBackend::new()
-                    .apply(
-                        &buffer.block(),
-                        operator.cf(),
-                        Work::ResidualGrid {
-                            model: &prepared,
-                            acc: &mut cpu_acc,
-                            residual_out: keep_samples.then_some(cpu.as_mut_slice()),
-                        },
-                    )
-                    .expect("cpu residual");
-                metal
-                    .apply(
-                        &buffer.block(),
-                        operator.cf(),
-                        Work::ResidualGrid {
-                            model: &prepared,
-                            acc: &mut device_acc,
-                            residual_out: keep_samples.then_some(device.as_mut_slice()),
-                        },
-                    )
-                    .expect("metal residual");
-                assert_same_grids(&device_acc, &cpu_acc, &label);
-                if keep_samples {
-                    assert_close(&device, &cpu, &label);
-                }
-            }
+            common::comparison::residual(
+                &operator,
+                &mut metal,
+                &buffer,
+                &prepared,
+                tile,
+                &format!("{kernels:?} {basis:?} tiled {tiled}"),
+            );
         }
     }
 }

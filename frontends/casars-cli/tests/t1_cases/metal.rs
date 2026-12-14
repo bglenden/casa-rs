@@ -150,6 +150,26 @@ fn metal_non_square_image_matches_the_cpu() {
 }
 
 #[test]
+fn metal_w_projection_matches_cpu_through_clean() {
+    let observation = Observation::synthesise(&[("point", POINT)]);
+    let controls = json!({
+        "gridder": "wproject",
+        "wprojplanes": 16,
+        "weighting": "natural",
+        "deconvolver": "hogbom",
+        "niter": 500,
+        "threshold": "0.005Jy",
+    });
+    let result = observation.try_image("metal-w", on_metal(controls.clone()));
+    if no_device(&result) {
+        return;
+    }
+    let (_, metal) = result.expect("Metal W projection");
+    let (_, cpu) = observation.image("cpu-w", controls);
+    assert_products_agree(&metal, &cpu, "W projection");
+}
+
+#[test]
 fn metal_standard_mfs_hogbom_recovers_the_analytic_sky_like_the_cpu() {
     let controls = json!({
         "weighting": "natural",

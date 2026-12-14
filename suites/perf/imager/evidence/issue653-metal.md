@@ -90,3 +90,35 @@ Across reference pixels, reference values and increments the maximum
 absolute difference was 5.30e-23. Both restored beams match the CASA
 major axis exactly. The minor axis differs by 1.50e-8 arcsec or less
 and the position angle by at most 7.44e-5 degrees.
+
+## Explicit single-domain W projection
+
+Select `backend=gpu` and `gridprecision=f32`. Automatic routing keeps W
+on CPU pending performance qualification. AW, multi-domain W and f64
+Metal grids remain unsupported. The same operator supplies W cells to
+gridding, prediction and residual gridding. Device kernel storage stays
+within the operator's existing kernel charge, independent of sample
+count. The new T0 comparison checks this bound after all three operations
+on interior and sectioned edge samples.
+
+On the M2 the release Metal API suite passed 25 tests with the throughput
+measurement ignored. The imaging availability filter passed 15. The CLI
+T1 filters `metal::`, `diagnostics::auto_grids` and `w_projection::`
+passed 36 tests together, including AW controls. No device skip occurred.
+
+Replay the frozen IF-8 kernel catalog's non-AW W-projection cases with
+prefixes `wterm`, `squint` and `withline`. Run each on CPU and GPU at
+f32 and check the actual backend in the run summary. Compare science
+products against the corresponding frozen CASA images, excluding the
+JSON run summary. All 11 cases per engine completed, including cube
+and Högbom runs. Each engine matched all 69 shapes, masks, finite
+locations and brightness units. Worst normalized RMS was 2.86e-6 on
+Metal and 3.34e-6 on CPU. Reference pixels, values and increments
+differed by at most 1.70e-21 in native units. Beam axes differed by
+at most 1.15e-5 arcsec and position angles by 3.82e-5 degrees.
+
+The [B6 dirty Taylor run](issue827-b6.md) also reported Metal f32.
+All 15 shapes, masks and finite locations matched CASA. Worst normalized
+RMS was 2.11e-6 on PSF term 1. Process wall was 43.38 s and peak RSS
+was 4,184,932,352 bytes during concurrent testing. This single run
+establishes correctness only.

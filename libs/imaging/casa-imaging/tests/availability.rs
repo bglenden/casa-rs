@@ -188,16 +188,22 @@ fn standard_main_with_wproject_outlier_runs_on_cpu_only() {
 }
 
 #[test]
-fn w_projection_runs_on_the_cpu_pass_only() {
+fn single_domain_w_projection_accepts_an_explicit_metal_request() {
     let mut fixture = ProblemFixture::standard();
     fixture.measurement_equation = fixture
         .measurement_equation
         .with_w_projection(WProjectionContract::new(100.0, None).expect("W contract"));
     let problem = fixture.compile();
     on_cpu(&problem).expect("W projection runs with its W-planes set");
+    check(&problem, BackendChoice::Metal, None, &host(true)).expect("W planes on Metal");
     assert_exactly_unsupported(
-        check(&problem, BackendChoice::Metal, None, &host(true)),
-        [Unsupported::KernelSetOnMetal],
+        check(
+            &problem,
+            BackendChoice::Metal,
+            Some(GridPrecision::F64),
+            &host(true),
+        ),
+        [Unsupported::F64GridsOnMetal],
     );
 }
 
