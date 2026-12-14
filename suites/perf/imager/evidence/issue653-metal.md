@@ -50,3 +50,43 @@ both returned `KernelSetOnMetal` before imaging. The kernel tests cannot
 establish AW image accuracy or speed on Metal. The per-mode support
 checks and the bound on resident AW kernel copies identified in #653
 still need verification before enabling that route.
+
+## Shared-grid measurement and pilot replay
+
+Run the ignored `r2_measurement` test in the release Metal API binary.
+For 400,000 samples on a 1250-square grid with two Mueller planes, dense
+9-square taps took 0.135 s on one shared Metal grid, 0.169 s on four
+Metal region tiles and 0.764 s on four CPU tiles. At 33-square taps the
+same measurements were 0.539, 0.504 and 8.733 s respectively. The faster
+Metal layout depends on the support size in this trial.
+
+For the IF-4 pilot, use the frozen CASA 6.7.6.14 reference, DATA, Stokes
+I, SPWs 0,10,21,31, 6 GHz reference frequency, J2000 12h +30°, 4096²
+at 0.05 arcsec, standard gridding, uniform weights and Clark CLEAN.
+Request 10,000 iterations, 1,000 per cycle, gain 0.1 and threshold
+5 mJy. Use release CLI SHA-256
+`939353a8e33018fd141893ab775038b76c13cdaa264bd9fc9f0bcc61ac0e2ce1`.
+Two overlapping launches shared output names, so discard those runs.
+Run the CPU and Metal controls sequentially with separate fresh prefixes.
+
+| Backend | Workers | Wall seconds | Peak footprint (bytes) | Worst normalized RMS vs CASA |
+| --- | ---: | ---: | ---: | ---: |
+| CPU f64 | 4 | 28.17 | 2001799376 | 7.76e-7 (residual) |
+| Metal f32 | 4 | 39.09 | 2848164624 | 3.25e-6 (PSF) |
+
+Both engines match all seven product shapes, mask bits and finite
+locations. The user mask, PB and sum weights match exactly. The restored
+image differs by 3.34e-7 on CPU and 4.75e-7 on Metal. These elapsed
+times include publication, with concurrent calibration, compilation
+and uncontrolled cache state. This control establishes standard-grid
+agreement. AW qualification remains outstanding.
+
+Both replay summaries report 13,899,600 gridded samples, 668 actual
+components and three major cycles, matching CASA's iteration and cycle
+counts. The frozen reference records 52.82 s on its original host.
+
+CASA's image tool reported identical brightness units on each pair.
+Across reference pixels, reference values and increments the maximum
+absolute difference was 5.30e-23. Both restored beams match the CASA
+major axis exactly. The minor axis differs by 1.50e-8 arcsec or less
+and the position angle by at most 7.44e-5 degrees.
