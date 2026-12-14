@@ -13125,3 +13125,46 @@ These are rounding and selection effects. Neither establishes a CASA defect.
   per million. Keep the native selection and report the four affected
   products and one spectral-index mask pixel. Both solvers agree on the
   shared checkpoint.
+
+## Clark residual position on 3C286 (#164)
+
+On the [250-square dirty images](tutorial-parity/alma-3c286.md) from the
+calibrated Band 6 archive, run one iteration of Clark Stokes deconvolution
+with gain 0.1. CASA 6.7.6.14 and casa-rs put the 0.03745015 Jy Stokes I
+component at (125, 125). Recover the subtracted kernel by dividing the
+change in residual by this flux. CASA's kernel peaks at (124, 124).
+Over the central 170-square region it matches the saved PSF shifted by
+(−1, −1) within 3.71e-7 absolute. Native subtraction matches the
+unshifted PSF within 3.19e-7. At the component, CASA subtracts 0.784548
+times its flux, leaving 0.345120 Jy/beam. The unit PSF peak implies
+0.337051 Jy/beam, which casa-rs returns.
+
+In CASA, `SDAlgorithmClarkClean2` passes a `LatConvEquation` to
+`ClarkCleanLatModel::solve`. The residual refresh calls
+`LatticeConvolver::linear`. The casacore linear convolution grid has
+model width plus half the PSF width, giving 375 here. Native
+`LinearRefresh` keeps the PSF peak at the selected component, as
+required for a centered point source.
+
+Repeat with fresh CASA dirty images, centering the circle at half the
+image width on each axis. For 246 pixels (369 padded), both components
+are at (123, 123) and the recovered CASA kernel peaks at (122, 122).
+For 248 pixels (372 padded), both kernels and components agree at
+(124, 124). The shift tracks odd padded widths in these controls.
+
+## Listobs scan mean exposure on G192 (#179)
+
+For scan 6 of [G192-BP.ms](tutorial-parity/vla-bandpass-slope.md),
+CASA 6.7.6.14 returns 5.999983120468836 s in
+`scan_6/0/IntegrationTime`. Among 704,865 rows there are 1,223
+three-second exposures and 703,642 six-second exposures. Their mean
+is 5.994794747930455 s, the value reported by casa-rs.
+
+`MSSummary` reads `meanExposureTime` from `MSMetaData`. The latter
+splits 1,769,355 rows into chunks of 1,769 rows and computes a mean
+for each subscan within each chunk. After the first chunk, it merges
+the next mean as if it represented a single row. With N the updated
+cumulative row count, replaying `((N-1)*old_mean + chunk_mean)/N`
+on the original scan rows reproduces CASA exactly. Changing the chunk
+width to 1,770 gives 5.999982535892553 s. Keep the row-weighted mean
+so partitioning cannot change the reported exposure.

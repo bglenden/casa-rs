@@ -30,6 +30,9 @@ weight plots on the public full-resolution 12 m and 7 m archives.
 - Plot sections compare text point manifests; casa-rs does not render PNG
   plots.
 
+The [G192 bandpass sequence](vla-bandpass-slope.md) pins the calibrator model and fluxscale fit.
+The [3C286 replay](alma-3c286.md) compares the four polarization planes before self-calibration.
+
 The [VLA self-calibration replay](vla-self-calibration.md) records the
 visibility split, gain solutions and MT-MFS images from both calibration chains.
 
