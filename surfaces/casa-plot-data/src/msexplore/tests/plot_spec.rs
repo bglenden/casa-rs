@@ -1019,3 +1019,19 @@ fn binned_uv_amplitudes_use_weighted_geometry_for_observed_and_model_data() {
     spec.averaging.scalar = true;
     assert!(!plotms_columns::uses_binned_uv_amplitude(&spec));
 }
+
+#[test]
+fn scan_spanning_spectra_use_observation_scoped_time_groups() {
+    let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsUvDistance);
+    spec.averaging.avgtime = Some(1e8);
+    spec.averaging.avgscan = true;
+    for axis in [MsAxis::Channel, MsAxis::Frequency] {
+        spec.x_axis = axis;
+        for column in [MsDataColumn::Data, MsDataColumn::Corrected] {
+            spec.data_column = column;
+            assert!(plotms_columns::uses_direct_vector_time_projection(
+                &spec, None, false
+            ));
+        }
+    }
+}

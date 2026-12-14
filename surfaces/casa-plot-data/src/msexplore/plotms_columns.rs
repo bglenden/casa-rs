@@ -108,13 +108,18 @@ pub(super) fn uses_direct_vector_time_projection(
         && spec.data_column == MsDataColumn::Model
         && x_column.is_none_or(|column| column == MsDataColumn::Model)
         && supports_ordinary_time_axes(spec);
-    let stored_visibility = (spec.x_axis.is_visibility_math() || spec.x_axis == MsAxis::Time)
+    // Spanning scans or fields still preserves observation and array boundaries.
+    // Use the shared time plan for spectral plots as well as time series.
+    let time_or_spectrum = spec.x_axis == MsAxis::Time
+        || ((spec.averaging.avgscan || spec.averaging.avgfield)
+            && matches!(spec.x_axis, MsAxis::Channel | MsAxis::Frequency));
+    let stored_visibility = (spec.x_axis.is_visibility_math() || time_or_spectrum)
         && spec.y_axis().is_visibility_math()
         && matches!(
             spec.data_column,
             MsDataColumn::Data | MsDataColumn::Corrected
         )
-        && (spec.x_axis == MsAxis::Time
+        && (time_or_spectrum
             || x_column.is_none_or(|column| {
                 matches!(column, MsDataColumn::Data | MsDataColumn::Corrected)
             }))
@@ -127,10 +132,8 @@ pub(super) fn uses_direct_vector_time_projection(
         && (spec.data_column == MsDataColumn::Float
             || (spec.data_column == MsDataColumn::Data && prefer_float_data))
         && supports_ordinary_time_axes(spec);
-    // Scan-spanning time plots still need a separate integration bin per
-    // baseline. The shared time plan also supplies each bin's midpoint.
-    let time_series = stored_visibility && spec.x_axis == MsAxis::Time;
-    uses_time_averaging(spec, spec.y_axes.len() > 2 || time_series)
+    let span = stored_visibility && time_or_spectrum;
+    uses_time_averaging(spec, spec.y_axes.len() > 2 || span)
         && !spec.averaging.scalar
         && (model_only
             || stored_visibility
