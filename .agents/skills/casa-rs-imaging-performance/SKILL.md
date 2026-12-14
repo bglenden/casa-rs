@@ -27,9 +27,11 @@ for cubes. Small diagnostic cases help localize a cost.
 
 ## Compare equivalent work
 
-Prebuild release binaries with matched compiler settings. Record revisions,
-diagnostic patches, the linked FFTW library and its SIMD codelets. Check
-the actual backend, precision, workers and memory policy in each summary.
+Prebuild release binaries with matched compiler settings. Set
+`IMAGER_BENCH_PREBUILT=1` to keep Cargo checks outside timed runs.
+Record revisions, diagnostic patches, the linked FFTW library and its
+SIMD codelets. Check the actual backend, precision, workers and memory
+policy in each summary.
 For Metal, confirm device execution on Apple silicon. A missing-device
 skip can pass the test suite. Check the public workload as well as the
 kernel tests because a gridder can still refuse the requested backend.
@@ -38,8 +40,11 @@ Match selected samples, major cycles, cache state and publication boundaries.
 Use `--nmajor` for matched-pass timing when needed and report the uncapped
 stopping behavior separately. Use the alternating comparison runner on a
 quiet host for baseline and candidate builds. Measure A/A noise and use
-counterbalanced ABBA/BAAB blocks. Report wall time, user CPU time and
-cycles. Include one worker alongside four-worker results.
+at least three measured ABBA/BAAB blocks. Report paired wall time, peak
+RSS, user CPU time and cycles. Identify unavailable counters. Include one
+worker alongside four-worker results. A missing science verdict leaves
+a performance claim inconclusive. The product comparator needs CASA
+Python even when reusing frozen products.
 
 Before launching a performance run projected over 30 minutes, follow
 [the long-run protocol](../../../TESTING.md#long-performance-runs) for the
@@ -57,8 +62,8 @@ saved checkpoint against the live state before claiming an exact replay.
 Keep independent measurements visible alongside diagnostic controls.
 Compare required products, masks, finite locations, WCS, beams and
 normalization against CASA. Use common image scales and show structured
-differences as well as scalar errors. Leave respected rounding differences
-within the approved tolerances.
+differences as well as scalar errors. Keep the agreed tolerances and record
+any approved exceptions with their measured bounds.
 
 Measure retained allocation and peak footprint against the phase's
 `peak_reserved_bytes`. On macOS, footprint can trail a free by about a
