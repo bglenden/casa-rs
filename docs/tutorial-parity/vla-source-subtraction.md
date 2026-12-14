@@ -106,6 +106,32 @@ difference returns to 1.51e-5 and the residual to 3.64e-5. The first
 different choice therefore does not explain the full 5,000-iteration
 difference on its own. The long runs remain outside the guide gate.
 
+### Shared-array controls
+
+Copy each checkpoint's PSF, residual, model, mask, primary beam and
+sum weights to two new prefixes. Call each provider's public
+`deconvolve` on one copy with Högbom, gain 0.1 and restoration off.
+Use a 5 mJy threshold for inserted sources and zero for initial C.
+The values below compare the two providers after the call on identical
+input arrays. The two columns per product distinguish which engine
+generated the starting arrays.
+
+| Case | Checkpoint | Requested iterations | Model, CASA seed | Model, native seed | Residual, CASA seed | Residual, native seed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| C initial | 38 | 79 | 4.58e-8 | 4.17e-8 | 2.48e-7 | 2.47e-7 |
+| B inserted | 360 | 4,640 | 0.09456 | 0.09386 | 0.03181 | 0.03148 |
+| C inserted | 0 | 32 | 0.10292 | 0.10292 | 0.00113 | 0.00113 |
+
+For B, independently replay all 4,641 updates from each checkpoint.
+A single-precision loop that rounds the product and subtraction together
+reproduces every stored CASA model pixel on both seeds. Rounding the
+product separately yields a 0.02799 normalized RMS model difference
+on the native seed. A double-precision loop reproduces both native
+models within 3.15e-9 with identical nonzero support. On the CASA seed
+the two arithmetic paths alone account for the observed 0.09456 model
+difference. These controls isolate sensitivity to arithmetic inside
+the minor cycle. They do not establish equivalence of the long runs.
+
 ## Figure inventory
 
 Figure 1 uses the original replay's `listobs` inputs and
