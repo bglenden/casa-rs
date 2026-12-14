@@ -156,6 +156,65 @@ components still matter. On inserted C the native model changes the
 CASA residual RMS by less than 0.1% but increases the absolute peak by
 6.2%. Keep the three independent failures visible.
 
+### Locating the inserted C peak difference
+
+Repeat the guide with its default native backend and save the full
+cycle summary. The model, residual, image, PSF and sum of weights
+reproduce the original arrays exactly. CASA ends the first minor
+cycle at 67 iterations and native at 68. Both finish their second
+at 1,360 and stop at the 5,000 iteration limit.
+
+Replay the final 3,640 updates as a linear convolution. Subtract the
+1,360-iteration model from the final model, convolve this difference
+with the checkpoint PSF on a zero-padded 2560-square grid, crop from
+(640, 640) to the 1280-square field and subtract from the checkpoint
+residual. This recovers the logged minor peaks to 0.00001 mJy/beam.
+Compare with the residual recomputed from visibilities in the last
+major cycle. Values below are in mJy/beam on each engine's own input.
+
+| Location | CASA minor | Native minor | CASA major | Native major |
+| --- | ---: | ---: | ---: | ---: |
+| Maximum absolute value | 13.9811 | 14.1658 | 19.6450 | 20.8654 |
+| CASA final peak (1246, 1061) | 8.1527 | 7.5818 | 19.6450 | 19.7047 |
+| Native final peak (698, 104) | 9.8183 | 11.8705 | 19.1934 | 20.8654 |
+| Restored source peak (643, 635) | 12.5527 | 13.1431 | 9.9154 | 10.8129 |
+
+The 6.2% comparison involves two different off-source peaks. At
+(698, 104) the native residual starts the last cycle 0.547 mJy/beam
+higher. The different component updates increase the gap to 2.052.
+Regridding adds 9.375 for CASA and 8.995 for native, reducing the gap
+there to 1.672. Both minor cycles underestimate the final residual
+away from the centre. The RMS correction over the field is 5.046
+and 5.048 mJy/beam respectively, versus 1.983 and 1.991 over the
+central 160-square region.
+
+On the fixed-model CASA controls, the restored source peak stays at
+(643, 635) and changes from 1.11157 to 1.10857 Jy/beam (−0.27%).
+The largest restored difference is +10.61 mJy/beam at (563, 633),
+about 3.04% of CASA's local brightness. Forcing serial CPU execution
+on either insertion MS yields a 21.6524 mJy/beam residual peak at
+(692, 102), 10.2% above CASA. The default and serial native PSFs
+differ by only 2.21e-6 normalized RMS. The choice of input MS cannot
+explain the increased peak.
+
+### More frequent major cycles
+
+On the same CASA insertion MS, repeat the serial CPU comparison
+changing only `cycleniter` to 500. Keep 5,000 total iterations and the
+5 mJy threshold. Both runs now report 12 major cycles and stop on the
+iteration limit. The peak residuals are 12.0343 and 12.0550 mJy/beam
+(0.17% apart), while the RMS values are 8.7375 and 8.7096 mJy/beam.
+At (643, 635) restored brightness is 1.10168 and 1.10121 Jy/beam.
+The restored, residual and model normalized RMS differences fall from
+0.01622, 0.10936 and 0.94945 to 0.00772, 0.03828 and 0.88281.
+
+This control shows that the peak discrepancy is sensitive to the
+duration of the minor cycle. Different near-tie component choices
+propagate through a long sequence of approximate PSF subtractions
+before the next visibility update. More frequent updates bring the
+peak values closer but still leave different peak locations and
+fail the array tolerance. Keep the original guide settings and results.
+
 ## Figure inventory
 
 The [12-page visual review](artifacts/sgra-guide-review.pdf) pairs
