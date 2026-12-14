@@ -159,8 +159,10 @@ def compare_uv(root, native):
                     assert np.any(mark[:, :310]) and np.any(mark[:, 310:])
         print(f"{label}: {len(points)} matching selected coordinates and rendered PNG", flush=True)
 
-    request = base | dict(xaxis="uvdist", yaxis="amp", averagedata=True,
-                          avgchannel="3", avgscan=True, coloraxis="spw")
+    request = base | {
+        "xaxis": "uvdist", "yaxis": "amp", "averagedata": True,
+        "avgchannel": "3", "avgscan": True, "coloraxis": "spw",
+    }
     for engine, plot in (("casa", reference), ("native", native)):
         plot(**request, expformat="txt", plotfile=str(work / f"chan-scan-{engine}.txt"))
     expected, actual = (np.asarray(rows(work / f"chan-scan-{name}.txt"), dtype=float)
@@ -168,7 +170,7 @@ def compare_uv(root, native):
     assert len(expected)
     np.testing.assert_allclose(actual[np.lexsort(actual.T)], expected[np.lexsort(expected.T)],
                                rtol=1.2e-5, atol=1e-7)
-    request = base | dict(xaxis="time", yaxis="amp", avgtime="120", avgscan=True)
+    request = base | {"xaxis": "time", "yaxis": "amp", "avgtime": "120", "avgscan": True}
     for engine, plot in (("casa", reference), ("native", native)):
         for ext in ("txt", "jpg"):
             plot(**request, highres=True, plotfile=str(work / f"time-scan-{engine}.{ext}"))
