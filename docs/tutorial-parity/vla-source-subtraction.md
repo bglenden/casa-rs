@@ -132,7 +132,35 @@ the two arithmetic paths alone account for the observed 0.09456 model
 difference. These controls isolate sensitivity to arithmetic inside
 the minor cycle. They do not establish equivalence of the long runs.
 
+### Holding the final model fixed
+
+Copy only the completed model image to a fresh prefix for each engine
+and repeat the same imaging request with `niter=0`. For each pair use
+the original C MS or the same CASA insertion MS. Verify both models
+remain pixel-identical to the supplied image. Repeat with each engine's
+independent final model. Compare residual and restored arrays to CASA
+for that model, then compare the two models' residual statistics on the
+CASA engine alone. Residual RMS and absolute peaks are in Jy/beam.
+
+| Case | Model source | Residual normalized RMS | Image normalized RMS | CASA residual RMS | CASA absolute peak |
+| --- | --- | ---: | ---: | ---: | ---: |
+| C initial | CASA | 1.093e-4 | 2.599e-5 | 0.0219201 | 0.0403122 |
+| C initial | Native | 1.088e-4 | 2.586e-5 | 0.0219113 | 0.0385846 |
+| B inserted | CASA | 1.386e-5 | 2.715e-6 | 0.00341831 | 0.00731052 |
+| B inserted | Native | 1.386e-5 | 2.713e-6 | 0.00341767 | 0.00739314 |
+| C inserted | CASA | 8.321e-5 | 8.120e-6 | 0.00861023 | 0.0196450 |
+| C inserted | Native | 8.336e-5 | 8.077e-6 | 0.00860285 | 0.0208641 |
+
+All six fixed-model comparisons pass. The independently selected
+components still matter. On inserted C the native model changes the
+CASA residual RMS by less than 0.1% but increases the absolute peak by
+6.2%. Keep the three independent failures visible.
+
 ## Figure inventory
+
+The [12-page visual review](artifacts/sgra-guide-review.pdf) pairs
+all ten guide panels with both replays and labels the three failures.
+The same guide Figure 4 appears beside each separate insertion run.
 
 Figure 1 uses the original replay's `listobs` inputs and
 `plotms(xaxis="Uwave", yaxis="Vwave")` exports. Figures 2–4 show the
