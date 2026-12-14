@@ -19,6 +19,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 
+from compare_helpers import is_casa_image_dir  # noqa: E402
 from fetch_casaguide import wikitext_to_jupytext  # noqa: E402
 from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
 from plot_compare import compare_png_pairs, inspect_png  # noqa: E402
@@ -258,6 +259,95 @@ class HtmlReportTests(unittest.TestCase):
 
         rc_fail = {"id": "crash", "passed": False, "casa_rc": 0, "native_rc": 2, "comparison": {"passed": True}}
         self.assertEqual(classify_result(rc_fail)[0], "FAIL")
+
+        cal_fail = {
+            "id": "cal_bad",
+            "passed": False,
+            "casa_rc": 0,
+            "native_rc": 0,
+            "comparison": {"passed": False, "caltables": {"phase.cal": {"passed": False, "cparam_nrms": 0.02}}},
+        }
+        self.assertEqual(classify_result(cal_fail)[0], "FAIL")
+        cal_known = {
+            **cal_fail,
+            "known_disposition_products": ["phase.cal"],
+            "product_notes": {"phase.cal": "Expected caltable divergence"},
+        }
+        self.assertEqual(classify_result(cal_known)[0], "KNOWN_DISPOSITION")
+
+    def test_is_casa_image_dir_distinguishes_images_from_subtables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "demo.image"
+            img_dir.mkdir()
+            (img_dir / "table.dat").write_bytes(b"casacore")
+            (img_dir / "table.info").write_text("Type = Image\nSubType = PagedImage\n", encoding="utf-8")
+
+            ms_dir = root / "sim.ms.Ant0"
+            ms_dir.mkdir()
+            (ms_dir / "table.dat").write_bytes(b"casacore")
+            (ms_dir / "table.info").write_text("Type = MeasurementSet\n", encoding="utf-8")
+
+            missing_info = root / "incomplete.dir"
+            missing_info.mkdir()
+            (missing_info / "table.dat").write_bytes(b"casacore")
+
+            self.assertTrue(is_casa_image_dir(img_dir))
+            self.assertFalse(is_casa_image_dir(ms_dir))
+            self.assertFalse(is_casa_image_dir(missing_info))
+
+    def test_html_report_renders_caltables_and_stochastic_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            results = [
+                {
+                    "id": "stoch_cal_tut",
+                    "script": "tutorials/stoch_cal_tut.py",
+                    "phase": "1.0",
+                    "run_dir": str(root),
+                    "casa_rc": 0,
+                    "native_rc": 0,
+                    "casa_seconds": 5.0,
+                    "native_seconds": 2.0,
+                    "passed": True,
+                    "comparison": {
+                        "passed": True,
+                        "caltables": {
+                            "phase_1.cal": {
+                                "rows": 156,
+                                "flag_disagreements": 0,
+                                "cparam_nrms": 1.4e-5,
+                                "snr_nrms": 1.2e-5,
+                                "passed": True,
+                            }
+                        },
+                        "measurement_sets": {
+                            "noisy.ms": {
+                                "rows": 200,
+                                "flag_disagreements": 0,
+                                "rel_rms_diff": 0.012,
+                                "rms_casa": 1.5,
+                                "rms_native": 1.518,
+                                "passed": True,
+                            }
+                        },
+                        "images": {
+                            "noisy.image": {
+                                "mask_mismatch": 0,
+                                "rel_rms_diff": 0.008,
+                                "unit_ok": True,
+                                "passed": True,
+                            }
+                        },
+                    },
+                }
+            ]
+            report_path = write_html_report(results, root, total_registered=30, embed_images=False)
+            content = report_path.read_text(encoding="utf-8")
+            self.assertIn('<h4 class="sub-heading">Calibration Tables</h4>', content)
+            self.assertIn("phase_1.cal", content)
+            self.assertIn("stochastic RMS diff 1.2%", content)
+            self.assertIn("stochastic RMS diff 0.8%", content)
 
     def test_write_html_report_layout_escaping_and_embed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

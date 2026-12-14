@@ -466,6 +466,12 @@ def _find_failing_items(result: dict[str, Any]) -> list[tuple[str, str]]:
         if isinstance(info, dict) and not info.get("passed", True):
             failures.append((name, f"data/column parity failed (rows={info.get('rows', '?')})"))
 
+    for name, info in (comp.get("caltables") or {}).items():
+        if isinstance(info, dict) and not info.get("passed", True):
+            cparam_err = info.get("cparam_nrms")
+            err_txt = f"{float(cparam_err):.3e}" if isinstance(cparam_err, (int, float)) else "n/a"
+            failures.append((name, f"CPARAM NRMS {err_txt}, flag_diff={info.get('flag_disagreements', 0)}"))
+
     for bucket in ("fits", "imhead", "imstat"):
         for name, info in (comp.get(bucket) or {}).items():
             if isinstance(info, dict) and not info.get("passed", True):
@@ -637,6 +643,7 @@ def _render_overview(
     total_products = sum(
         len((r.get("comparison") or {}).get("images") or {})
         + len(_extract_ms_map(r.get("comparison") or {}))
+        + len((r.get("comparison") or {}).get("caltables") or {})
         + len((r.get("comparison") or {}).get("fits") or {})
         + len((r.get("comparison") or {}).get("pngs") or {})
         for r in results
@@ -831,6 +838,8 @@ def _render_ms_table(tid: str, comp: dict[str, Any], notes: dict[str, str]) -> s
             passed = info.get("data_nrms", 0.0) <= NRMS_LIMIT and info.get("uvw_max_m", 0.0) <= NRMS_LIMIT
         if "nrms" in info and isinstance(info["nrms"], dict):
             cols = ", ".join(f"{k}: {float(v):.2e}" for k, v in info["nrms"].items())
+        elif "rel_rms_diff" in info:
+            cols = f"stochastic RMS diff {float(info['rel_rms_diff']):.1%} (CASA {float(info.get('rms_casa', 0.0)):.2e} vs casa-rs {float(info.get('rms_native', 0.0)):.2e})"
         else:
             cols = f"DATA: {float(info.get('data_nrms', 0.0)):.2e}"
             if "uvw_max_m" in info:
@@ -866,6 +875,43 @@ def _render_ms_table(tid: str, comp: dict[str, Any], notes: dict[str, str]) -> s
     """
 
 
+def _render_caltables_table(tid: str, comp: dict[str, Any], notes: dict[str, str]) -> str:
+    cals = comp.get("caltables") or {}
+    if not cals:
+        return ""
+    rows: list[str] = []
+    for name, info in cals.items():
+        if not isinstance(info, dict):
+            continue
+        passed = bool(info.get("passed", False))
+        rows.append(
+            f"<tr>"
+            f'<th scope="row"><code>{_esc(name)}</code></th>'
+            f'<td class="num">{_esc(info.get("rows", "-"))}</td>'
+            f'<td class="num">{_esc(info.get("flag_disagreements", "-"))}</td>'
+            f'<td class="num"><code>{_esc(_fmt_nrms(info.get("cparam_nrms")))}</code></td>'
+            f'<td class="num"><code>{_esc(_fmt_nrms(info.get("snr_nrms")))}</code></td>'
+            f"<td>{_status_badge('PASS' if passed else 'FAIL')}</td>"
+            f"<td>{_format_text(notes.get(name, '')) or '-'}</td>"
+            f"</tr>"
+        )
+    cap_id = f"cap-cal-{tid}"
+    return f"""
+    <h4 class="sub-heading">Calibration Tables</h4>
+    <div tabindex="0" role="region" aria-labelledby="{_esc(cap_id)}" class="table-wrapper">
+      <table>
+        <caption id="{_esc(cap_id)}">Calibration table comparison for {_esc(tid)}</caption>
+        <thead><tr>
+          <th scope="col">Caltable</th><th scope="col" class="num">Rows</th><th scope="col" class="num">Flag Diffs</th>
+          <th scope="col" class="num">CPARAM NRMS</th><th scope="col" class="num">SNR NRMS</th>
+          <th scope="col">Status</th><th scope="col">Note</th>
+        </tr></thead>
+        <tbody>{''.join(rows)}</tbody>
+      </table>
+    </div>
+    """
+
+
 def _render_images_table(
     tid: str,
     comp: dict[str, Any],
@@ -882,12 +928,17 @@ def _render_images_table(
         passed = bool(info.get("passed", False))
         status = "PASS" if passed else ("KNOWN_DISPOSITION" if name in known_products else "FAIL")
         meta = info.get("metadata")
-        if isinstance(meta, dict):
+        if "rel_rms_diff" in info:
+            meta_txt = f"stochastic RMS diff {float(info['rel_rms_diff']):.1%}"
+        elif info.get("known_casa_bug"):
+            meta_txt = "casa-rs only (upstream CASA bug)"
+        elif isinstance(meta, dict):
             meta_ok = all(bool(v) for v in meta.values()) and bool(info.get("beam_passed", True))
             meta_txt = "ok" if meta_ok else "mismatch"
         else:
             unit_ok = info.get("unit_ok", True)
             meta_txt = "unit ok" if unit_ok else "unit mismatch"
+        note_str = notes.get(name) or str(info.get("known_casa_bug", ""))
         rows.append(
             f"<tr>"
             f'<th scope="row"><code>{_esc(name)}</code></th>'
@@ -895,7 +946,7 @@ def _render_images_table(
             f'<td class="num">{_mask_mismatches(info)}</td>'
             f"<td>{_esc(meta_txt)}</td>"
             f"<td>{_status_badge(status)}</td>"
-            f"<td>{_format_text(notes.get(name, '')) or '-'}</td>"
+            f"<td>{_format_text(note_str) or '-'}</td>"
             f"</tr>"
         )
     cap_id = f"cap-img-{tid}"
@@ -1081,6 +1132,7 @@ def _render_tutorial_section(
       <div class="task-list">{tasks_html}</div>
       {diffs_html}
       {_render_ms_table(tid, comp, notes)}
+      {_render_caltables_table(tid, comp, notes)}
       {_render_images_table(tid, comp, known_products, notes)}
       {_render_fits_and_summaries(tid, comp)}
       {_render_plots(r, report_dir, embed_images)}

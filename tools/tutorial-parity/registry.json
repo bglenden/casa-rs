@@ -57,28 +57,110 @@
       "script": "tutorials/alma_first_look_selfcal.py",
       "domain": "alma",
       "phase": "1.0",
-      "tranche": null,
-      "status": "pending",
-      "guide_title": "First Look at Self Calibration",
+      "tranche": 2,
+      "status": "implemented",
+      "guide_title": "First Look at Self Calibration CASA 6.6.6",
       "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Self_Calibration",
-      "guide_oldid": null,
-      "datasets": [],
+      "guide_oldid": 41720,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_calibrated.ms.tar",
+          "filename": "twhya_calibrated.ms.tar",
+          "sha256": null,
+          "extract": true,
+          "requires": ["twhya_calibrated.ms"]
+        }
+      ],
       "tasks": ["listobs", "plotms", "tclean", "gaincal", "applycal", "split"],
-      "known_dispositions": []
+      "known_dispositions": [
+        "Interactive tclean steps use noninteractive TW Hya box mask (box[[100pix,100pix],[150pix,150pix]]) with explicit thresholds; interactive-only plotms previews without plotfile are gated on CASA_RS_TUTORIAL_PLOTS=1."
+      ],
+      "product_notes": {
+        "no_selfcal.image": "Noninteractive parity run uses the TW Hya box mask box[[100pix,100pix],[150pix,150pix]] and explicit thresholds (15mJy initial, 10mJy rounds 1-4) matching the tutorial text."
+      }
     },
     {
       "id": "alma_automasking_twhya",
       "script": "tutorials/alma_automasking_twhya.py",
       "domain": "alma",
       "phase": "1.0",
-      "tranche": null,
-      "status": "pending",
+      "tranche": 2,
+      "status": "implemented",
       "guide_title": "Automasking Guide CASA 6.5.4",
       "guide_url": "https://casaguides.nrao.edu/index.php?title=Automasking_Guide_CASA_6.5.4",
-      "guide_oldid": null,
-      "datasets": [],
+      "guide_oldid": 37429,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/ALMA_firstlooks/twhya_selfcal.ms.contsub.tar",
+          "filename": "twhya_selfcal.ms.contsub.tar",
+          "sha256": null,
+          "extract": true,
+          "requires": ["twhya_selfcal.ms.contsub"]
+        }
+      ],
       "tasks": ["listobs", "tclean"],
-      "known_dispositions": []
+      "known_dispositions": [
+        "Optional external analysisUtils (au.getBaselineStats) is skipped when not installed; interactive manual+automask kickoff uses a fixed TW Hya box mask.",
+        "Tracked cube briggsbwtaper imaging discrepancy (~1.34%-3.56% NRMS vs CASA 6.7.6.14; 0 mask mismatches) in #2772 and restart=True continuation in #944."
+      ],
+      "known_disposition_products": [
+        "twhya_dirtycube.image",
+        "twhya_dirtycube.psf",
+        "twhya_dirtycube.residual",
+        "twhya_dirtycube.sumwt",
+        "twhya_base_params.image",
+        "twhya_base_params.mask",
+        "twhya_base_params.model",
+        "twhya_base_params.psf",
+        "twhya_base_params.residual",
+        "twhya_base_params.sumwt",
+        "twhya_low_noise_params.image",
+        "twhya_low_noise_params.mask",
+        "twhya_low_noise_params.model",
+        "twhya_low_noise_params.psf",
+        "twhya_low_noise_params.residual",
+        "twhya_low_noise_params.sumwt",
+        "twhya_low_sidelobe_params.image",
+        "twhya_low_sidelobe_params.mask",
+        "twhya_low_sidelobe_params.model",
+        "twhya_low_sidelobe_params.psf",
+        "twhya_low_sidelobe_params.residual",
+        "twhya_low_sidelobe_params.sumwt",
+        "twhya_low_minbeamfrac_params.image",
+        "twhya_low_minbeamfrac_params.mask",
+        "twhya_low_minbeamfrac_params.model",
+        "twhya_low_minbeamfrac_params.psf",
+        "twhya_low_minbeamfrac_params.residual",
+        "twhya_low_minbeamfrac_params.sumwt",
+        "twhya_high_minbeamfrac_params.image",
+        "twhya_high_minbeamfrac_params.psf",
+        "twhya_high_minbeamfrac_params.residual",
+        "twhya_high_minbeamfrac_params.sumwt",
+        "twhya_low_lownoise_params.image",
+        "twhya_low_lownoise_params.mask",
+        "twhya_low_lownoise_params.model",
+        "twhya_low_lownoise_params.psf",
+        "twhya_low_lownoise_params.residual",
+        "twhya_low_lownoise_params.sumwt",
+        "twhya_low_lownoise+sidelobe_params.image",
+        "twhya_low_lownoise+sidelobe_params.mask",
+        "twhya_low_lownoise+sidelobe_params.model",
+        "twhya_low_lownoise+sidelobe_params.psf",
+        "twhya_low_lownoise+sidelobe_params.residual",
+        "twhya_low_lownoise+sidelobe_params.sumwt",
+        "twhya_manual+automask.image",
+        "twhya_manual+automask.model",
+        "twhya_manual+automask.psf",
+        "twhya_manual+automask.residual",
+        "twhya_manual+automask.sumwt"
+      ],
+      "product_notes": {
+        "twhya_dirtycube.image": "Cube briggsbwtaper PSF/image normalization ~1.3%-3.6% NRMS vs CASA 6.7.6.14 (#2772); PB (.pb, .weight) matches strictly and 0 mask mismatches on all sweeps.",
+        "twhya_base_params.image": "Automasking sweeps inherit the cube briggsbwtaper discrepancy tracked in #2772; all automask sweeps produce 0 mask mismatches.",
+        "twhya_manual+automask.image": "Combined cube briggsbwtaper (#2772) and tclean restart=True continuation (#944) differences."
+      }
     },
     {
       "id": "alma_sunspot_band6_feathering",
@@ -438,42 +520,93 @@
       "script": "tutorials/sim_vla_ppdisk.py",
       "domain": "simulation",
       "phase": "1.0",
-      "tranche": null,
-      "status": "pending",
+      "tranche": 2,
+      "status": "implemented",
       "guide_title": "Protoplanetary Disk Simulation - VLA-CASA6.7.2",
       "guide_url": "https://casaguides.nrao.edu/index.php?title=Protoplanetary_Disk_Simulation_-_VLA-CASA6.7.2",
-      "guide_oldid": null,
-      "datasets": [],
-      "tasks": ["importfits", "immath", "simobserve", "simanalyze", "plotms", "tclean", "imhead", "imstat"],
-      "known_dispositions": []
+      "guide_oldid": 41904,
+      "datasets": [
+        {
+          "kind": "repo_file",
+          "repo_path": "libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits",
+          "url": "https://casa.nrao.edu/Data/EVLA/simulation/ppdisk672_GHz_50pc.fits",
+          "filename": "ppdisk672_GHz_50pc.fits",
+          "sha256": "e4416bfa0732251d5a7fef48e6c6f9cf8426de264626b63e7ad42fa76faef70e"
+        }
+      ],
+      "tasks": ["importfits", "immath", "simobserve", "simanalyze", "plotms", "tclean", "imhead", "imstat", "image"],
+      "known_dispositions": [
+        "Uses graphics='file' for headless execution; psimvla3..psimvla7 add stochastic thermalnoise='tsys-manual' so noisy visibilities/images are compared statistically rather than pixel-for-pixel.",
+        "plotms coloraxis='channel' uv-coverage plot (psimvla4mfs_uvcoverage.png) is skipped in casa-rs until #2771 is implemented."
+      ],
+      "known_disposition_products": ["psimvla4mfs_uvcoverage.png"],
+      "product_notes": {
+        "psimvla4mfs_uvcoverage.png": "plotms coloraxis='channel' is not yet supported in casa-rs (#2771); deterministic MS/images match strictly (134/134 images, 14/14 MS)."
+      }
     },
     {
       "id": "sim_alma_simalma",
       "script": "tutorials/sim_alma_simalma.py",
       "domain": "simulation",
       "phase": "1.0",
-      "tranche": null,
-      "status": "pending",
-      "guide_title": "Simalma",
+      "tranche": 2,
+      "status": "implemented",
+      "guide_title": "Simalma CASA 6.6.6",
       "guide_url": "https://casaguides.nrao.edu/index.php/Simalma",
-      "guide_oldid": null,
-      "datasets": [],
+      "guide_oldid": 41638,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/SimALMA/M51ha.fits.tgz",
+          "filename": "M51ha.fits.tgz",
+          "sha256": null,
+          "extract": true,
+          "requires": ["M51ha.fits"]
+        }
+      ],
       "tasks": ["simalma"],
-      "known_dispositions": []
+      "known_dispositions": [
+        "Uses graphics='file' for headless execution; pwv=0.6 adds stochastic thermal noise so noisy visibilities/images are compared statistically while skymodel/psf/pb/sumwt are checked deterministically.",
+        "simalma TP skymodel regrid cell scale difference tracked in #2773."
+      ],
+      "known_disposition_products": [
+        "m51/m51.aca.tp.skymodel.flat.regrid",
+        "m51/m51.aca.tp.skymodel.flat.regrid.conv"
+      ],
+      "product_notes": {
+        "m51/m51.aca.tp.skymodel.flat.regrid": "casa-rs simalma uses the TP pixel scale instead of the interferometric cell size when regridding aca.tp.skymodel.flat (#2773).",
+        "m51/m51.aca.tp.skymodel.flat.regrid.conv": "Downstream convolution of m51.aca.tp.skymodel.flat.regrid (#2773)."
+      }
     },
     {
       "id": "sim_aca",
       "script": "tutorials/sim_aca.py",
       "domain": "simulation",
       "phase": "1.0",
-      "tranche": null,
-      "status": "pending",
-      "guide_title": "ACA Simulation",
+      "tranche": 2,
+      "status": "implemented",
+      "guide_title": "ACA Simulation CASA 6.5.4",
       "guide_url": "https://casaguides.nrao.edu/index.php/ACA_Simulation",
-      "guide_oldid": null,
-      "datasets": [],
+      "guide_oldid": 36834,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/SimALMA/M51ha.fits.tgz",
+          "filename": "M51ha.fits.tgz",
+          "sha256": null,
+          "extract": true,
+          "requires": ["M51ha.fits"]
+        }
+      ],
       "tasks": ["simobserve", "simanalyze"],
-      "known_dispositions": []
+      "known_dispositions": [
+        "Uses staged M51ha.fits and graphics='file' for headless execution; default thermalnoise='tsys-atm' in simobserve produces independent RNG realizations compared statistically.",
+        "Upstream CASA 6.7.6.14 crashes in task_simanalyze.py:666 calling feather (TypeError: 'module' object is not callable; docs/CASA (C++) bugs.md), while casa-rs completes feathering."
+      ],
+      "known_disposition_products": ["m51c/m51c.aca.i.image"],
+      "product_notes": {
+        "m51c/m51c.aca.i.image": "Upstream CASA 6.7.6.14 crashes in task_simanalyze.py:666 calling feather (docs/CASA (C++) bugs.md), leaving CASA's unit as Jy/pixel while pixels agree to 4.42e-7 NRMS and casa-rs produces valid m51c.aca.i.feather* products."
+      }
     },
     {
       "id": "sim_corruptions_tool",
@@ -481,13 +614,15 @@
       "domain": "simulation",
       "phase": "1.0",
       "tranche": null,
-      "status": "pending",
+      "status": "reference_only",
       "guide_title": "Corrupting Simulated Data (Simulator Tool)",
       "guide_url": "https://casaguides.nrao.edu/index.php/Corrupting_Simulated_Data_(Simulator_Tool)",
-      "guide_oldid": null,
+      "guide_oldid": 23241,
       "datasets": [],
       "tasks": ["simulator", "measures", "quanta"],
-      "known_dispositions": []
+      "known_dispositions": [
+        "Reference guide with conceptual prose and pseudocode (sm.setnoise( ... options ... )) rather than a runnable tutorial script/dataset."
+      ]
     }
   ]
 }

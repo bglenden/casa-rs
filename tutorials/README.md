@@ -73,7 +73,19 @@ The report starts with an **Overview** KPI strip and summary table, followed by 
 | `alma_first_look_imaging` | 28.28 | 5.89 | **PASS** | `listobs` matched, 19/19 images NRMS `<= 1.89e-5` (0 mask mismatches), `twhya_smoothed.ms` `0.0` NRMS / exact flags, 2/2 `plotms` PNGs |
 | `vla_3c391_continuum_mosaic` | 650.18 | 469.50 | **Known `#2595` disposition** | 845k-row input & 765k-row target MS exact flags & NRMS `<= 5.31e-6`; 500-iter `ms_I.image` `1.04e-6`; final `selfcal1.image` `9.21e-4`; pre-selfcal 20k multiscale `.image` `1.24e-3` / `.pbcorimage` `2.30e-3` / `.residual` `2.75e-2` (known `#2595` step-1,577 near-tie, 0 mask mismatches) |
 
-## Tutorial inventory (Tranche 1 and remaining tranches)
+## Tranche 2 verified parity results (2026-12-14, CASA 6.7.6.14 vs. `casa-rs`)
+
+| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
+| --- | ---: | ---: | --- | --- |
+| `alma_first_look_selfcal` | 85.63 | 42.97 | **PASS** | 30/30 images, 4/4 MS, 4/4 caltables, 4/4 `plotms` PNGs |
+| `alma_automasking_twhya` | 75.64 | 7.40 | **Known `#2772` / `#944` disposition** | 13/62 images strictly pass (PB/.weight exact, 0 mask mismatches); 49 cube images hit `briggsbwtaper` (`#2772`, ~1.34%-3.56% NRMS) & `restart=True` (`#944`) |
+| `sim_alma_simalma` | 25.40 | 14.75 | **Known `#2773` disposition** | 51/53 images, 5/5 MS, 14/14 PNGs; `aca.tp.skymodel.flat.regrid{.conv}` fails (`#2773` TP pixel scale vs. interferometric cell) |
+| `sim_aca` | 19.73 | 11.74 | **Known CASA bug disposition** | 37/38 images, 6/6 MS, 8/8 PNGs; `m51c.aca.i.image` pixels agree to `4.42e-7` NRMS while CASA 6.7.6.14 crashes in `task_simanalyze.py:666` feathering (`casa-rs` completes `m51c.aca.i.feather*`) |
+| `sim_vla_ppdisk` | 306.30 | 79.27 | **Known `#2771` disposition** | 134/134 images, 14/14 MS, 28/29 PNGs; `psimvla4mfs_uvcoverage.png` missing on `casa-rs` (`plotms coloraxis='channel'`, `#2771`) |
+
+`sim_corruptions_tool` (`oldid=23241`) was reclassified `reference_only` because the guide presents conceptual prose and pseudocode without a runnable dataset.
+
+## Tutorial inventory (Tranches 1-2 and remaining tranches)
 
 Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials marked **1.1** require tasks/tools tracked for `1.1` (such as `uvcontsub`, `imfit`, `imcontsub`, `widebandpbcor`, or `sdintimaging`).
 
@@ -83,8 +95,8 @@ Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials mark
 | `alma_first_look_image_analysis` | [alma_first_look_image_analysis.py](alma_first_look_image_analysis.py) | 1.0 | Tranche 1 | Implemented |
 | `alma_first_look_imaging` | [alma_first_look_imaging.py](alma_first_look_imaging.py) | 1.0 | Tranche 1 | Implemented |
 | `vla_3c391_continuum_mosaic` | [vla_3c391_continuum_mosaic.py](vla_3c391_continuum_mosaic.py) | 1.0 | Tranche 1 | Implemented |
-| `alma_first_look_selfcal` | `alma_first_look_selfcal.py` | 1.0 | Remaining 1.0 | Pending |
-| `alma_automasking_twhya` | `alma_automasking_twhya.py` | 1.0 | Remaining 1.0 | Pending |
+| `alma_first_look_selfcal` | [alma_first_look_selfcal.py](alma_first_look_selfcal.py) | 1.0 | Tranche 2 | Implemented |
+| `alma_automasking_twhya` | [alma_automasking_twhya.py](alma_automasking_twhya.py) | 1.0 | Tranche 2 | Implemented |
 | `alma_sunspot_band6_feathering` | `alma_sunspot_band6_feathering.py` | 1.0 | Remaining 1.0 | Pending |
 | `alma_m100_data_weights` | `alma_m100_data_weights.py` | 1.0 | Remaining 1.0 | Pending |
 | `alma_m100_band3_combine` | `alma_m100_band3_combine.py` | 1.0 / 1.1 | Remaining 1.0 | Pending |
@@ -96,10 +108,10 @@ Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials mark
 | `vla_g192_bandpass_slope` | `vla_g192_bandpass_slope.py` | 1.0 | Remaining 1.0 | Pending |
 | `vla_3c129_pband_continuum` | `vla_3c129_pband_continuum.py` | 1.0 | Remaining 1.0 | Pending |
 | `vla_mg0414_pband_line` | `vla_mg0414_pband_line.py` | 1.0 | Remaining 1.0 | Pending |
-| `sim_vla_ppdisk` | `sim_vla_ppdisk.py` | 1.0 | Remaining 1.0 | Pending |
-| `sim_alma_simalma` | `sim_alma_simalma.py` | 1.0 | Remaining 1.0 | Pending |
-| `sim_aca` | `sim_aca.py` | 1.0 | Remaining 1.0 | Pending |
-| `sim_corruptions_tool` | `sim_corruptions_tool.py` | 1.0 | Remaining 1.0 | Pending |
+| `sim_vla_ppdisk` | [sim_vla_ppdisk.py](sim_vla_ppdisk.py) | 1.0 | Tranche 2 | Implemented |
+| `sim_alma_simalma` | [sim_alma_simalma.py](sim_alma_simalma.py) | 1.0 | Tranche 2 | Implemented |
+| `sim_aca` | [sim_aca.py](sim_aca.py) | 1.0 | Tranche 2 | Implemented |
+| `sim_corruptions_tool` | `sim_corruptions_tool.py` | 1.0 | Reference | Reference only |
 | `alma_first_look_line_imaging` | `alma_first_look_line_imaging.py` | 1.1 | 1.1 | Pending |
 | `alma_antennae_band7_imaging` | `alma_antennae_band7_imaging.py` | 1.1 | 1.1 | Pending |
 | `alma_iras16293_band9_imaging` | `alma_iras16293_band9_imaging.py` | 1.1 | 1.1 | Pending |

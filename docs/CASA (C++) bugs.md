@@ -12554,3 +12554,15 @@ the 432 rows whose intervals overlap scan 1, comparing the source
 nanosecond times before converting them to MeasurementSet seconds.
 The selected rows' eight columns agree with CASA's full table.
 [CASA 6.7.6.14 converter](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/tools/sdm/sdm_cmpt.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2#5021)
+
+## `simanalyze` crashes calling `feather` when combining TP + INT datasets (#2769)
+
+On CASA 6.7.6.14, calling `simanalyze(project="m51c", vis="m51c.aca.i.ms,m51c.aca.tp.sd.ms", ...)` in the ACA Simulation tutorial (`tutorials/sim_aca.py`) fails during the TP + interferometric combination step with:
+
+```text
+TypeError: 'module' object is not callable
+  File ".../casatasks/private/task_simanalyze.py", line 666, in simanalyze
+    feather(imagename+".feather.image",imagename+".image",featherimage)
+```
+
+This matches the upstream CASA 6 known-issue warning documented on the CASA Guides page (`ACA_Simulation`, `oldid=36834`). `casa-rs` executes the full `simanalyze` TP + ACA feathering and 12 m combination workflow without error.

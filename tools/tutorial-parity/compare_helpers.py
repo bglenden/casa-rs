@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Shared C++ casatools comparison helpers for Tranche 2+ tutorials."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+
+def nrms(actual: Any, expected: Any) -> float:
+    import numpy as np
+
+    a = np.asarray(actual, dtype=np.complex128)
+    e = np.asarray(expected, dtype=np.complex128)
+    if a.shape != e.shape:
+        raise AssertionError(f"shape mismatch: {a.shape} != {e.shape}")
+    if not np.all(np.isfinite(a)) or not np.all(np.isfinite(e)):
+        raise AssertionError("non-finite values in array")
+    denom = float(np.linalg.norm(e))
+    diff = float(np.linalg.norm(a - e))
+    return diff / denom if denom > 0 else (0.0 if diff == 0 else math.inf)
+
+
+def compare_listobs_summary(casa_dir: Path, native_dir: Path) -> dict[str, Any]:
+    casa_summary = json.loads((casa_dir / "summary.json").read_text(encoding="utf-8"))
+    native_summary = json.loads((native_dir / "summary.json").read_text(encoding="utf-8"))
+    lc = casa_summary.get("listobs", {})
+    ln = native_summary.get("listobs", {})
+    num_fields_ok = lc.get("num_fields") == ln.get("num_fields")
+    nscans_ok = lc.get("nscans") == ln.get("nscans")
+    return {
+        "num_fields_ok": bool(num_fields_ok),
+        "nscans_ok": bool(nscans_ok),
+        "passed": bool(num_fields_ok and nscans_ok),
+    }
+
+
+def compare_caltable(
+    casa_cal: Path,
+    native_cal: Path,
+    casatools: Any,
+    np: Any,
+    *,
+    nrms_limit: float = 1e-3,
+) -> dict[str, Any]:
+    """Compare FLAG and CPARAM columns of two CASA caltables via casatools.table."""
+    tb = casatools.table()
+    tb.open(str(casa_cal))
+    c_rows = int(tb.nrows())
+    c_flag = np.asarray(tb.getcol("FLAG"))
+    c_cparam = np.asarray(tb.getcol("CPARAM"))
+    has_snr = "SNR" in tb.colnames()
+    c_snr = np.asarray(tb.getcol("SNR")) if has_snr else None
+    tb.close()
+
+    tb.open(str(native_cal))
+    n_rows = int(tb.nrows())
+    n_flag = np.asarray(tb.getcol("FLAG"))
+    n_cparam = np.asarray(tb.getcol("CPARAM"))
+    n_snr = np.asarray(tb.getcol("SNR")) if has_snr and "SNR" in tb.colnames() else None
+    tb.close()
+
+    rows_equal = c_rows == n_rows and c_flag.shape == n_flag.shape and c_cparam.shape == n_cparam.shape
+    if not rows_equal:
+        return {
+            "casa_rows": c_rows,
+            "native_rows": n_rows,
+            "rows_equal": False,
+            "passed": False,
+        }
+
+    flag_disagreements = int(np.count_nonzero(c_flag != n_flag))
+    common_valid = ~(c_flag | n_flag)
+    cparam_err = nrms(n_cparam[common_valid], c_cparam[common_valid]) if np.any(common_valid) else 0.0
+    report: dict[str, Any] = {
+        "rows": c_rows,
+        "flag_disagreements": flag_disagreements,
+        "common_unflagged_samples": int(np.count_nonzero(common_valid)),
+        "cparam_nrms": cparam_err,
+        "passed": bool(flag_disagreements == 0 and cparam_err <= nrms_limit),
+    }
+    if c_snr is not None and n_snr is not None and np.any(common_valid):
+        report["snr_nrms"] = nrms(n_snr[common_valid], c_snr[common_valid])
+    return report
+
+
+def is_casa_image_dir(path: Path) -> bool:
+    info_file = path / "table.info"
+    if not (path.is_dir() and (path / "table.dat").is_file() and info_file.is_file()):
+        return False
+    try:
+        return "Type = Image" in info_file.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+
+
+def compare_sim_deterministic_image(
+    casa_path: Path,
+    native_path: Path,
+    casatools: Any,
+    np: Any,
+    *,
+    nrms_limit: float = 1e-3,
+) -> dict[str, Any]:
+    """Compare deterministic simulation images (including 2D .flat images without spectral axes)."""
+    ia = casatools.image()
+    ia.open(str(casa_path))
+    ca = np.asarray(ia.getchunk(), dtype=np.float64)
+    cm = np.asarray(ia.getchunk(getmask=True), dtype=bool)
+    cu = ia.brightnessunit()
+    ccs = ia.coordsys()
+    c_ref = np.asarray(ccs.referencevalue()["numeric"], dtype=np.float64)
+    c_inc = np.asarray(ccs.increment()["numeric"], dtype=np.float64)
+    ccs.done()
+    ia.done()
+
+    ia.open(str(native_path))
+    na = np.asarray(ia.getchunk(), dtype=np.float64)
+    nm = np.asarray(ia.getchunk(getmask=True), dtype=bool)
+    nu = ia.brightnessunit()
+    ncs = ia.coordsys()
+    n_ref = np.asarray(ncs.referencevalue()["numeric"], dtype=np.float64)
+    n_inc = np.asarray(ncs.increment()["numeric"], dtype=np.float64)
+    ncs.done()
+    ia.done()
+
+    if ca.shape != na.shape:
+        return {"shape_equal": False, "passed": False}
+    mask_mismatch = int(np.count_nonzero(cm != nm))
+    valid = cm & nm
+    finite = bool(valid.any() and np.all(np.isfinite(ca[cm])) and np.all(np.isfinite(na[nm])))
+    if not finite:
+        return {"shape_equal": True, "mask_mismatch": mask_mismatch, "finite": False, "passed": False}
+
+    av, bv = na[valid], ca[valid]
+    err = nrms(av, bv)
+    if casa_path.name.endswith(".sumwt"):
+        scale = float(np.max(np.abs(bv))) if bv.size else 0.0
+        numeric = bool(np.max(np.abs(av - bv)) <= 5e-5 * scale) if scale > 0 else err == 0.0
+    else:
+        numeric = err <= nrms_limit
+    coord_ok = bool(c_ref.shape == n_ref.shape and np.allclose(c_ref, n_ref, rtol=1e-5, atol=1e-6) and np.allclose(c_inc, n_inc, rtol=1e-5, atol=1e-9))
+    unit_ok = cu == nu
+    passed = bool(numeric and mask_mismatch == 0 and unit_ok and coord_ok)
+    return {
+        "shape_equal": True,
+        "mask_mismatch": mask_mismatch,
+        "finite": True,
+        "nrms": err,
+        "unit_ok": unit_ok,
+        "coord_ok": coord_ok,
+        "passed": passed,
+    }
+
+
+def inspect_native_only_image(native_path: Path, casatools: Any, np: Any, *, reason: str) -> dict[str, Any]:
+    """Validate an image produced only on casa-rs when CASA hits an upstream crash."""
+    if not is_casa_image_dir(native_path):
+        return {"casa_exists": False, "native_exists": False, "passed": False}
+    ia = casatools.image()
+    ia.open(str(native_path))
+    na = np.asarray(ia.getchunk(), dtype=np.float64)
+    nm = np.asarray(ia.getchunk(getmask=True), dtype=bool)
+    ia.done()
+    valid = na[nm]
+    finite = bool(nm.any() and np.all(np.isfinite(valid)))
+    peak = float(np.max(np.abs(valid))) if valid.size else 0.0
+    return {
+        "casa_exists": False,
+        "native_exists": True,
+        "finite": finite,
+        "peak_native": peak,
+        "known_casa_bug": reason,
+        "passed": bool(finite and peak > 0.0),
+    }
+
+
+def discover_image_relpaths(casa_dir: Path, native_dir: Path, root_rel: Path) -> list[str]:
+    """Return sorted relative CASA image directories under root_rel."""
+    names: set[str] = set()
+    for base in (casa_dir / root_rel, native_dir / root_rel):
+        if not base.is_dir():
+            continue
+        for child in base.iterdir():
+            if is_casa_image_dir(child):
+                names.add((root_rel / child.name).as_posix())
+    return sorted(names)
+
+
+def discover_ms_relpaths(casa_dir: Path, native_dir: Path, root_rel: Path) -> list[str]:
+    names: set[str] = set()
+    for base in (casa_dir / root_rel, native_dir / root_rel):
+        if not base.is_dir():
+            continue
+        for child in base.iterdir():
+            if child.is_dir() and child.name.endswith(".ms"):
+                names.add((root_rel / child.name).as_posix())
+    return sorted(names)
+
+
+def compare_stochastic_image(
+    casa_path: Path,
+    native_path: Path,
+    casatools: Any,
+    np: Any,
+    *,
+    rel_rms_tol: float = 0.25,
+) -> dict[str, Any]:
+    """Compare stochastic thermal-noise simulation images by validity mask and RMS/peak."""
+    ia = casatools.image()
+    ia.open(str(casa_path))
+    ca = np.asarray(ia.getchunk(), dtype=np.float64)
+    cm = np.asarray(ia.getchunk(getmask=True), dtype=bool)
+    cu = ia.brightnessunit()
+    ia.done()
+
+    ia.open(str(native_path))
+    na = np.asarray(ia.getchunk(), dtype=np.float64)
+    nm = np.asarray(ia.getchunk(getmask=True), dtype=bool)
+    nu = ia.brightnessunit()
+    ia.done()
+
+    if ca.shape != na.shape:
+        return {"shape_equal": False, "passed": False}
+
+    mask_mismatch = int(np.count_nonzero(cm != nm))
+    valid = cm & nm
+    c_vals = ca[valid]
+    n_vals = na[valid]
+    finite = bool(np.all(np.isfinite(c_vals)) and np.all(np.isfinite(n_vals)))
+    c_rms = float(np.sqrt(np.mean(c_vals**2))) if c_vals.size else 0.0
+    n_rms = float(np.sqrt(np.mean(n_vals**2))) if n_vals.size else 0.0
+    rel_rms_diff = abs(n_rms - c_rms) / max(c_rms, 1e-12)
+    c_peak = float(np.max(np.abs(c_vals))) if c_vals.size else 0.0
+    n_peak = float(np.max(np.abs(n_vals))) if n_vals.size else 0.0
+    err = nrms(n_vals, c_vals) if valid.any() else 0.0
+    # SNR-thresholded masks (.mask, .alpha, .alpha.error) vary under independent thermal noise RNG
+    strict_mask = not casa_path.name.endswith((".mask", ".alpha", ".alpha.error"))
+    mask_ok = mask_mismatch == 0 if strict_mask else bool(valid.any())
+    passed = finite and mask_ok and (cu == nu or (casa_path.name.endswith(".fidelity") and nu == "")) and rel_rms_diff <= rel_rms_tol
+    return {
+        "shape_equal": True,
+        "mask_mismatch": mask_mismatch,
+        "unit_ok": cu == nu,
+        "finite": finite,
+        "nrms": err,
+        "rms_casa": c_rms,
+        "rms_native": n_rms,
+        "rel_rms_diff": rel_rms_diff,
+        "peak_casa": c_peak,
+        "peak_native": n_peak,
+        "passed": bool(passed),
+    }
+
+
+def compare_deterministic_ms(
+    casa_ms: Path,
+    native_ms: Path,
+    casatools: Any,
+    np: Any,
+    *,
+    nrms_limit: float = 1e-3,
+    time_atol_s: float = 2e-6,
+) -> dict[str, Any]:
+    """Compare noiseless simulated MS (allows 1-ULP UTC float64 TIME tolerance)."""
+    tb = casatools.table()
+    tb.open(str(casa_ms))
+    c_rows = int(tb.nrows())
+    c_flag = np.asarray(tb.getcol("FLAG"))
+    c_rflag = np.asarray(tb.getcol("FLAG_ROW"))
+    c_time = np.asarray(tb.getcol("TIME"), dtype=np.float64)
+    c_uvw = np.asarray(tb.getcol("UVW"), dtype=np.float64)
+    c_cols = {col: np.asarray(tb.getcol(col)) for col in ("DATA", "WEIGHT", "SIGMA") if col in tb.colnames()}
+    tb.close()
+
+    tb.open(str(native_ms))
+    n_rows = int(tb.nrows())
+    n_flag = np.asarray(tb.getcol("FLAG"))
+    n_rflag = np.asarray(tb.getcol("FLAG_ROW"))
+    n_time = np.asarray(tb.getcol("TIME"), dtype=np.float64)
+    n_uvw = np.asarray(tb.getcol("UVW"), dtype=np.float64)
+    n_cols = {col: np.asarray(tb.getcol(col)) for col in c_cols if col in tb.colnames()}
+    tb.close()
+
+    if c_rows != n_rows or c_flag.shape != n_flag.shape or set(c_cols) != set(n_cols):
+        return {"rows": c_rows, "native_rows": n_rows, "passed": False}
+
+    flag_diff = int(np.count_nonzero(c_flag != n_flag))
+    rflag_diff = int(np.count_nonzero(c_rflag != n_rflag))
+    time_max_abs = float(np.max(np.abs(n_time - c_time))) if c_time.size else 0.0
+    uvw_max_abs = float(np.max(np.abs(n_uvw - c_uvw))) if c_uvw.size else 0.0
+    valid = ~(c_flag | n_flag)
+    col_nrms: dict[str, float] = {}
+    for col, c_arr in c_cols.items():
+        n_arr = n_cols[col]
+        if c_arr.shape == c_flag.shape:
+            col_nrms[col] = nrms(n_arr[valid], c_arr[valid]) if np.any(valid) else 0.0
+        else:
+            row_valid = ~np.all(c_flag | n_flag, axis=(0, 1)) if c_flag.ndim == 3 else np.ones(c_rows, dtype=bool)
+            col_nrms[col] = nrms(n_arr[..., row_valid], c_arr[..., row_valid]) if np.any(row_valid) else 0.0
+    passed = (
+        flag_diff == 0
+        and rflag_diff == 0
+        and time_max_abs <= time_atol_s
+        and all(v <= nrms_limit for v in col_nrms.values())
+    )
+    return {
+        "rows": c_rows,
+        "flag_disagreements": flag_diff,
+        "row_flag_disagreements": rflag_diff,
+        "common_unflagged_samples": int(np.count_nonzero(valid)),
+        "time_max_abs_s": time_max_abs,
+        "uvw_max_m": uvw_max_abs,
+        "nrms": col_nrms,
+        "passed": bool(passed),
+    }
+
+
+def compare_stochastic_ms(
+    casa_ms: Path,
+    native_ms: Path,
+    casatools: Any,
+    np: Any,
+    *,
+    rel_rms_tol: float = 0.25,
+) -> dict[str, Any]:
+    """Compare noisy MeasurementSets by row/flag parity and DATA RMS magnitude."""
+    tb = casatools.table()
+    tb.open(str(casa_ms))
+    c_rows = int(tb.nrows())
+    c_flag = np.asarray(tb.getcol("FLAG"))
+    c_data = np.asarray(tb.getcol("DATA"))
+    tb.close()
+
+    tb.open(str(native_ms))
+    n_rows = int(tb.nrows())
+    n_flag = np.asarray(tb.getcol("FLAG"))
+    n_data = np.asarray(tb.getcol("DATA"))
+    tb.close()
+
+    if c_rows != n_rows or c_flag.shape != n_flag.shape or c_data.shape != n_data.shape:
+        return {"rows": c_rows, "native_rows": n_rows, "passed": False}
+
+    flag_diff = int(np.count_nonzero(c_flag != n_flag))
+    valid = ~(c_flag | n_flag)
+    c_vals = c_data[valid]
+    n_vals = n_data[valid]
+    c_rms = float(np.sqrt(np.mean(np.abs(c_vals) ** 2))) if c_vals.size else 0.0
+    n_rms = float(np.sqrt(np.mean(np.abs(n_vals) ** 2))) if n_vals.size else 0.0
+    rel_rms_diff = abs(n_rms - c_rms) / max(c_rms, 1e-12)
+    passed = flag_diff == 0 and rel_rms_diff <= rel_rms_tol
+    return {
+        "rows": c_rows,
+        "flag_disagreements": flag_diff,
+        "common_unflagged_samples": int(np.count_nonzero(valid)),
+        "rms_casa": c_rms,
+        "rms_native": n_rms,
+        "rel_rms_diff": rel_rms_diff,
+        "passed": bool(passed),
+    }

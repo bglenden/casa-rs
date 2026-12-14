@@ -19,6 +19,17 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
+from compare_helpers import (  # noqa: E402
+    compare_caltable,
+    compare_deterministic_ms,
+    compare_listobs_summary,
+    compare_sim_deterministic_image,
+    compare_stochastic_image,
+    compare_stochastic_ms,
+    discover_image_relpaths,
+    discover_ms_relpaths,
+    inspect_native_only_image,
+)
 from plot_compare import compare_png_pairs  # noqa: E402
 
 REPO_ROOT = _THIS_DIR.parents[1]
@@ -346,11 +357,303 @@ def compare_vla_3c391_continuum_mosaic(
     return result
 
 
+def compare_alma_first_look_selfcal(
+    casa_dir: Path,
+    native_dir: Path,
+    *,
+    plots_dir: Path | None = None,
+    rel_root: Path | None = None,
+) -> dict[str, Any]:
+    import casatools
+    import numpy as np
+
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "casa-compat"))
+    tc = _load_module("tclean_compare", REPO_ROOT / "tools" / "casa-compat" / "tclean_compare.py")
+    vla = _load_module("vla_3c391_tutorial", REPO_ROOT / "tools" / "casa-compat" / "vla_3c391_tutorial.py")
+    reader = tc.load_reader()
+
+    listobs_rep = compare_listobs_summary(casa_dir, native_dir)
+    all_passed = bool(listobs_rep["passed"])
+
+    image_products: dict[str, Any] = {}
+    for stem in ("no_selfcal", "selfcal_1", "selfcal_2", "selfcal_3", "selfcal_amp"):
+        for suffix in ("image", "model", "pb", "psf", "residual", "sumwt"):
+            name = f"{stem}.{suffix}"
+            if (casa_dir / name).is_dir() or (native_dir / name).is_dir():
+                res = tc.compare_product(native_dir / name, casa_dir / name, name, reader, casatools, np)
+                image_products[name] = res
+                all_passed &= bool(res["passed"])
+
+    caltables: dict[str, Any] = {}
+    for cal_name in ("phase_1.cal", "phase_2.cal", "phase_3.cal", "amp.cal"):
+        if (casa_dir / cal_name).is_dir() or (native_dir / cal_name).is_dir():
+            c_rep = compare_caltable(casa_dir / cal_name, native_dir / cal_name, casatools, np)
+            caltables[cal_name] = c_rep
+            all_passed &= bool(c_rep["passed"])
+
+    ms_products: dict[str, Any] = {}
+    for ms_name in ("twhya_selfcal_1.ms", "twhya_selfcal_2.ms", "twhya_selfcal_3.ms", "twhya_selfcal.ms"):
+        if (casa_dir / ms_name).is_dir() or (native_dir / ms_name).is_dir():
+            ms_rep = vla.compare_ms(casa_dir / ms_name, native_dir / ms_name, ("DATA", "WEIGHT", "SIGMA"))
+            ms_products[ms_name] = ms_rep
+            all_passed &= bool(ms_rep["passed"])
+
+    resolved_plots_dir = plots_dir if plots_dir is not None else native_dir.parent / "plots"
+    resolved_rel_root = rel_root if rel_root is not None else native_dir.parent
+    pngs = compare_png_pairs(casa_dir, native_dir, resolved_plots_dir, rel_paths=None, rel_root=resolved_rel_root)
+    all_passed &= all(entry["passed"] for entry in pngs.values())
+
+    return {
+        "oracle": f"CASA {casatools.version_string()}",
+        "passed": bool(all_passed),
+        "listobs": listobs_rep,
+        "caltables": caltables,
+        "measurement_sets": ms_products,
+        "images": image_products,
+        "pngs": pngs,
+    }
+
+
+def compare_alma_automasking_twhya(
+    casa_dir: Path,
+    native_dir: Path,
+    *,
+    plots_dir: Path | None = None,
+    rel_root: Path | None = None,
+) -> dict[str, Any]:
+    del plots_dir, rel_root
+    import casatools
+    import numpy as np
+
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "casa-compat"))
+    tc = _load_module("tclean_compare", REPO_ROOT / "tools" / "casa-compat" / "tclean_compare.py")
+    reader = tc.load_reader()
+
+    listobs_rep = compare_listobs_summary(casa_dir, native_dir)
+    all_passed = bool(listobs_rep["passed"])
+
+    image_products: dict[str, Any] = {}
+    stems = [
+        ("twhya_dirtycube", ["image", "model", "pb", "psf", "residual", "sumwt"]),
+        ("twhya_base_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
+        ("twhya_low_noise_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
+        ("twhya_low_sidelobe_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
+        ("twhya_low_minbeamfrac_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
+        ("twhya_high_minbeamfrac_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
+        ("twhya_low_lownoise_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
+        ("twhya_low_lownoise+sidelobe_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
+    ]
+    for stem, suffixes in stems:
+        for suffix in suffixes:
+            name = f"{stem}.{suffix}"
+            if (casa_dir / name).is_dir() or (native_dir / name).is_dir():
+                res = tc.compare_product(native_dir / name, casa_dir / name, name, reader, casatools, np)
+                image_products[name] = res
+                all_passed &= bool(res["passed"])
+
+    for suffix in ("image", "mask", "model", "pb", "psf", "residual", "sumwt"):
+        name = f"twhya_manual+automask.{suffix}"
+        if (casa_dir / name).is_dir() and (native_dir / name).is_dir():
+            res = tc.compare_product(native_dir / name, casa_dir / name, name, reader, casatools, np)
+            image_products[name] = res
+            all_passed &= bool(res["passed"])
+
+    return {
+        "oracle": f"CASA {casatools.version_string()}",
+        "passed": bool(all_passed),
+        "listobs": listobs_rep,
+        "images": image_products,
+    }
+
+
+_DET_SIM_SUFFIXES = (
+    ".skymodel",
+    ".skymodel.flat",
+    ".skymodel.flat.regrid",
+    ".skymodel.flat.regrid.conv",
+    ".psf",
+    ".quick.psf",
+    ".pb",
+    ".weight",
+    ".sumwt",
+)
+
+
+def _compare_sim_suite(
+    casa_dir: Path,
+    native_dir: Path,
+    *,
+    projects: list[tuple[str, bool]],
+    extra_image_prefixes: list[str] | None = None,
+    native_only_prefixes: tuple[str, ...] = (),
+    casa_bug_reason: str = "",
+    plots_dir: Path | None = None,
+    rel_root: Path | None = None,
+) -> dict[str, Any]:
+    """Compare simulation projects; noisy projects check deterministic vs. stochastic products separately."""
+    import casatools
+    import numpy as np
+
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "simulation"))
+    ppd = _load_module("compare_ppdisk_tutorial", REPO_ROOT / "tools" / "simulation" / "compare_ppdisk_tutorial.py")
+
+    all_passed = True
+    images: dict[str, Any] = {}
+    ms_reports: dict[str, Any] = {}
+
+    for proj_name, is_stochastic in projects:
+        proj_rel = Path(proj_name)
+        for rel in discover_image_relpaths(casa_dir, native_dir, proj_rel):
+            c_path, n_path = casa_dir / rel, native_dir / rel
+            if not (c_path.is_dir() and n_path.is_dir()):
+                if not c_path.is_dir() and n_path.is_dir() and casa_bug_reason and any(
+                    rel.startswith(p) for p in native_only_prefixes
+                ):
+                    res = inspect_native_only_image(n_path, casatools, np, reason=casa_bug_reason)
+                elif not n_path.is_dir() and c_path.is_dir() and any(rel.endswith(s) for s in (".diff", ".fidelity", ".skymodel.flat.regrid", ".skymodel.flat.regrid.conv")):
+                    # Optional diagnostic images when CASA and casa-rs differ in regrid intermediates are compared when both exist
+                    continue
+                elif not c_path.is_dir() and n_path.is_dir() and any(rel.endswith(s) for s in (".quick.psf", ".image.flat", ".diff", ".fidelity", ".skymodel.flat.regrid", ".skymodel.flat.regrid.conv")):
+                    continue
+                else:
+                    res = {"casa_exists": c_path.is_dir(), "native_exists": n_path.is_dir(), "passed": False}
+                images[rel] = res
+                all_passed &= bool(res["passed"])
+                continue
+            if rel.endswith(".fidelity") and not is_stochastic:
+                conv_rel = rel[: -len(".fidelity")] + ".skymodel.flat.regrid.conv"
+                diff_rel = rel[: -len(".fidelity")] + ".diff"
+                if (casa_dir / conv_rel).is_dir() and (casa_dir / diff_rel).is_dir():
+                    conv, diff, actual = ppd.read(casa_dir / conv_rel), ppd.read(casa_dir / diff_rel), ppd.read(n_path)
+                    valid_diff = diff["pixels"][diff["mask"]]
+                    mad = float(np.median(np.abs(valid_diff - float(np.median(valid_diff)))))
+                    floor = np.float32(mad / np.sqrt(2.0))
+                    full_prec = np.abs(conv["pixels"]) / np.maximum(np.abs(diff["pixels"]), floor)
+                    err = _nrms(actual["pixels"], full_prec)
+                    res = {"nrms": err, "unit_ok": actual["unit"] == "", "passed": bool(err <= NRMS_LIMIT and actual["unit"] == "")}
+                else:
+                    res = compare_sim_deterministic_image(c_path, n_path, casatools, np)
+            elif not is_stochastic or any(rel.endswith(suf) for suf in _DET_SIM_SUFFIXES):
+                res = compare_sim_deterministic_image(c_path, n_path, casatools, np)
+            else:
+                res = compare_stochastic_image(c_path, n_path, casatools, np)
+            images[rel] = res
+            all_passed &= bool(res["passed"])
+
+        for ms_rel in discover_ms_relpaths(casa_dir, native_dir, proj_rel):
+            c_ms, n_ms = casa_dir / ms_rel, native_dir / ms_rel
+            if not (c_ms.is_dir() and n_ms.is_dir()):
+                ms_reports[ms_rel] = {"casa_exists": c_ms.is_dir(), "native_exists": n_ms.is_dir(), "passed": False}
+                all_passed = False
+                continue
+            if not is_stochastic or (".noisy." not in ms_rel and ".concat." not in ms_rel):
+                ms_rep = compare_deterministic_ms(c_ms, n_ms, casatools, np)
+            else:
+                ms_rep = compare_stochastic_ms(c_ms, n_ms, casatools, np)
+            ms_reports[ms_rel] = ms_rep
+            all_passed &= bool(ms_rep["passed"])
+
+    for prefix in extra_image_prefixes or []:
+        for base in (casa_dir, native_dir):
+            for child in sorted(base.glob(f"{prefix}.*")):
+                rel = child.relative_to(base).as_posix()
+                if rel in images:
+                    continue
+                c_path, n_path = casa_dir / rel, native_dir / rel
+                if c_path.is_dir() and n_path.is_dir():
+                    res = (
+                        compare_sim_deterministic_image(c_path, n_path, casatools, np)
+                        if any(rel.endswith(suf) for suf in _DET_SIM_SUFFIXES)
+                        else compare_stochastic_image(c_path, n_path, casatools, np)
+                    )
+                    images[rel] = res
+                    all_passed &= bool(res["passed"])
+
+    resolved_plots_dir = plots_dir if plots_dir is not None else native_dir.parent / "plots"
+    resolved_rel_root = rel_root if rel_root is not None else native_dir.parent
+    if casa_bug_reason:
+        # When CASA aborted one PNG-emitting step due to an upstream CASA 6 bug, only fail on PNGs that CASA did emit
+        png_targets = [p.relative_to(casa_dir).as_posix() for p in sorted(casa_dir.rglob("*.png"))]
+        pngs = compare_png_pairs(casa_dir, native_dir, resolved_plots_dir, rel_paths=png_targets, rel_root=resolved_rel_root)
+    else:
+        pngs = compare_png_pairs(casa_dir, native_dir, resolved_plots_dir, rel_paths=None, rel_root=resolved_rel_root)
+    all_passed &= all(entry["passed"] for entry in pngs.values())
+    return {
+        "oracle": f"CASA {casatools.version_string()}",
+        "passed": bool(all_passed),
+        "measurement_sets": ms_reports,
+        "images": images,
+        "pngs": pngs,
+    }
+
+
+def compare_sim_alma_simalma(
+    casa_dir: Path,
+    native_dir: Path,
+    *,
+    plots_dir: Path | None = None,
+    rel_root: Path | None = None,
+) -> dict[str, Any]:
+    return _compare_sim_suite(casa_dir, native_dir, projects=[("m51", True)], plots_dir=plots_dir, rel_root=rel_root)
+
+
+def compare_sim_aca(
+    casa_dir: Path,
+    native_dir: Path,
+    *,
+    plots_dir: Path | None = None,
+    rel_root: Path | None = None,
+) -> dict[str, Any]:
+    casa_summary_file = casa_dir / "summary.json"
+    casa_summary = json.loads(casa_summary_file.read_text(encoding="utf-8")) if casa_summary_file.is_file() else {}
+    has_casa_bug = bool(casa_summary.get("casa_simanalyze_feather_bug"))
+    return _compare_sim_suite(
+        casa_dir,
+        native_dir,
+        projects=[("m51c", True)],
+        native_only_prefixes=("m51c/m51c.aca.i.feather.",) if has_casa_bug else (),
+        casa_bug_reason="CASA 6.7.6.14 simanalyze crashed calling feather (TypeError: 'module' object is not callable)" if has_casa_bug else "",
+        plots_dir=plots_dir,
+        rel_root=rel_root,
+    )
+
+
+def compare_sim_vla_ppdisk(
+    casa_dir: Path,
+    native_dir: Path,
+    *,
+    plots_dir: Path | None = None,
+    rel_root: Path | None = None,
+) -> dict[str, Any]:
+    return _compare_sim_suite(
+        casa_dir,
+        native_dir,
+        projects=[
+            ("psimvla1", False),
+            ("psimvla2", False),
+            ("psimvla3", True),
+            ("psimvla4", True),
+            ("psimvla4mfs", True),
+            ("psimvla5", True),
+            ("psimvla6", True),
+            ("psimvla7", True),
+        ],
+        extra_image_prefixes=["psim3-bigimage", "psim5-bigimage"],
+        plots_dir=plots_dir,
+        rel_root=rel_root,
+    )
+
+
 COMPARATORS = {
     "sim_alma_ppdisk": compare_sim_alma_ppdisk,
     "alma_first_look_image_analysis": compare_alma_first_look_image_analysis,
     "alma_first_look_imaging": compare_alma_first_look_imaging,
+    "alma_first_look_selfcal": compare_alma_first_look_selfcal,
+    "alma_automasking_twhya": compare_alma_automasking_twhya,
     "vla_3c391_continuum_mosaic": compare_vla_3c391_continuum_mosaic,
+    "sim_alma_simalma": compare_sim_alma_simalma,
+    "sim_aca": compare_sim_aca,
+    "sim_vla_ppdisk": compare_sim_vla_ppdisk,
 }
 
 
