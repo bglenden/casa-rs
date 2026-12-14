@@ -13269,3 +13269,18 @@ and stored UVW for lookup reduces these to 1.12e-7 and 1.39e-6.
 CASA and that control both perform 3,773 iterations. Native imaging
 retains one coordinate frame for density and lookup because each
 visibility should be weighted using the cell it contributed to.
+
+The [eight 950-channel half-windows](tutorial-parity/alma-iras16293.md#half-window-uvw-controls)
+confirm the same defect in CASA 6.7.6.14. CASA accumulates density
+after rotating baselines to field 3 but looks up weights using the
+original MS coordinates. These positions can fall in different cells.
+With consistent coordinates, native FITS crops differ from CASA by
+0.01332–0.01873 normalized RMS. Replaying only the mixed frames
+reproduces CASA's iteration and major-cycle counts in every window
+and brings every FITS error below 1.25e-6.
+
+For R1.1 the owner approved retaining consistent UVW coordinates for
+H13CN and all eight half-windows. The exception covers differences
+attributable to the frame mismatch. The 514 primary-beam validity
+differences and one additional 0b residual outlier that remain in the
+control are separate observations outside the guide crops.

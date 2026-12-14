@@ -269,8 +269,10 @@ On 0b, one additional residual pixel differs by more than 0.0001
 Jy/beam on common support. At (218, 33, 0, 591) both masks are valid,
 CASA's PB is 0.20000002, CASA stores zero residual and the diagnostic
 stores −0.1208564 Jy/beam. This pixel also lies outside the crop.
-Keep the boundary observations separate from the demonstrated UVW
-effect. The production operator retains its consistent frame.
+The owner extended the [R1.1 UVW exception](<../CASA (C++) bugs.md#iras16293-replay-of-the-cube-density-frame-mismatch-162>)
+to all eight half-windows. The production operator retains its
+consistent frame. The exception excludes the boundary observations
+that remain in the control.
 
 ## Figure inventory and remaining scope
 
