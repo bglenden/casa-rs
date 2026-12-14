@@ -17,7 +17,7 @@ Keep the MS and model outside routine tests.
 
 ## Calibration sequence
 
-Import the five tasks from `casatasks` for CASA 6.7.6.14 and
+Import the six tasks from `casatasks` for CASA 6.7.6.14 and
 `casars.tasks` for the native replay. Run the following in a fresh
 directory for each provider. The guide's editing, antenna plot,
 PlotMS and Matplotlib steps are excluded from this numerical control.
@@ -239,6 +239,22 @@ As an independent check on the model plots, read unflagged complex
 
 ## Guide figure index
 
+The [side-by-side review](artifacts/g192-guide-review.pdf) pairs the
+17 guide figures with fresh plots and difference panels. Page 21
+compares the guide's abridged observation listing and fitted spectrum.
+The oracle is the repository's CASA 6.7.6.14, newer than the ticket's
+6.7.5-9. No numerical result here is attributed to the older build.
+
+For Figure 2, use `field='3C147'`, `antenna='ea03'`,
+`xaxis='freq'`, `yaxis='amp'`, `ydatacolumn='model'` and
+`coloraxis='ant2'`. Concatenate 64 CASA text exports in SPW order.
+The single CASA export was stopped after the partitioned check finished.
+Every frequency and all metadata match the full native export in order
+over 16,588,166 points. Amplitude normalized RMS is 2.225e-6 or less.
+The two model panels display every 257th and 23rd point respectively.
+Colors identify SPW in the replay, including Figure 2 where the guide
+colors by second antenna. All numerical comparisons use every point.
+
 The [calibration diagnostic panels](artifacts/g192-diagnostics.pdf)
 use a common ordinate range for each CASA and native pair. The right
 column shows native minus CASA in the same units with an independent
@@ -247,13 +263,17 @@ scale. Each color denotes a spectral window.
 | Guide | Evidence |
 | --- | --- |
 | 1a–b | Logarithmic and linear antenna PDF comparisons above |
+| 2 | Review page 3, 3C147 on baselines to ea03 |
 | 3a–c | Diagnostic pages 1–6, all populated antennas grouped by ID, elapsed time from the first plotted sample |
 | 4 | Diagnostic page 7, delay in ns by antenna ID |
 | 5a–b and 6a–b | Diagnostic page 8, ea06 (ID 4), amplitude and phase for windows 0–31 and 32–63 |
 | 7 | [Flux transfer](artifacts/g192-bandpass.pdf), page 1, in spectral window order |
+| 8 | Review page 16, 3C84 on ea05 & ea02 |
 | 9a–b and 10a–b | Diagnostic page 9, same ea06 selection after correction |
 
 Diagnostic page 10 covers the additional gain amplitude and phase
 inspection for both calibrators. All calibrations ran sequentially
-within each provider. The Mac was concurrently processing other
+within each provider. The twelve timed calls above totalled 560.276 s
+for CASA and 676.628 s for casa-rs, excluding diagnostic plots.
+The Mac was concurrently processing other
 measurement sets, so these runs do not establish relative speed.
