@@ -7,6 +7,12 @@ description: Diagnose and improve native CASA imaging performance, resource use 
 
 ## Find the cost
 
+Start with the failing workload and its acceptance metric. Check the
+[imaging tiers](../../../TESTING.md#imaging-tiers-and-evidence) and the
+[benchmark runners](../../../suites/perf/imager/README.md). Reuse a frozen
+CASA reference only after matching its input, selection, imaging parameters
+and product identities. Distinguish a resource probe from a science comparison.
+
 Follow the executing path to its hot loop. Count work per sample, cell,
 block and pass. Check allocations, copies, indexing, decoding, repeated
 geometry and I/O. Bind facts at their valid scope and reuse shared
@@ -19,19 +25,37 @@ to a mode-faithful run as needed. Hold significant field and pointing
 coverage for mosaics, widefield geometry for W/AW, and spectral behavior
 for cubes. Small diagnostic cases help localize a cost.
 
-Compare builds with the same FFTW and compiler settings. The FFTW version
-alone gives no SIMD assurance. Check the resolved library from the build
-script and the relevant codelets. Record the chosen backend and grid
-precision from the run summary. Match work and timed boundaries, including
-major-cycle counts, cache state and publication. To assess serial cost,
-use one worker and report CPU time beside elapsed time. When noise obscures
-a result, alternate parent and candidate on a quiet host with cooldowns.
+## Compare equivalent work
+
+Prebuild release binaries with matched compiler settings. Record revisions,
+diagnostic patches, the linked FFTW library and its SIMD codelets. Check
+the actual backend, precision, workers and memory policy in each summary.
+For Metal, confirm device execution on Apple silicon. A missing-device
+skip can pass the test suite. Check the public workload as well as the
+kernel tests because a gridder can still refuse the requested backend.
+
+Match selected samples, major cycles, cache state and publication boundaries.
+Use `--nmajor` for matched-pass timing when needed and report the uncapped
+stopping behavior separately. Use the alternating comparison runner on a
+quiet host for baseline and candidate builds. Measure A/A noise and use
+counterbalanced ABBA/BAAB blocks. Report wall time, user CPU time and
+cycles. Include one worker alongside four-worker results.
+
+Before launching a performance run projected over 30 minutes, follow
+[the long-run protocol](../../../TESTING.md#long-performance-runs) for the
+turnaround check, exclusive host, launch receipt, resource ceilings and
+progress forecast. Reserve runs over 90 minutes for final evidence.
 
 ## Preserve the result
 
 Use [TESTING.md](../../../TESTING.md) for the acceptance tiers and evidence
 requirements. Investigate the first divergent operator or product in both
-implementations. Compare required products, masks, WCS, beams and
+implementations. For CLEAN, compare the dirty residual, PSF and weights
+before tracing the first different component. Regrid an identical model
+to separate component selection from prediction and gridding. Verify a
+saved checkpoint against the live state before claiming an exact replay.
+Keep independent measurements visible alongside diagnostic controls.
+Compare required products, masks, finite locations, WCS, beams and
 normalization against CASA. Use common image scales and show structured
 differences as well as scalar errors. Leave respected rounding differences
 within the approved tolerances.
