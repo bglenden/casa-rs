@@ -254,6 +254,14 @@ one more component than the reported minor-cycle count. In a Cotton-Schwab run,
 that means the model, residual, restored image, and controller stop/refresh
 decisions can shift by up to one extra component per Hogbom minor-cycle block.
 
+The [Sgr A inserted C replay](tutorial-parity/vla-source-subtraction.md#locating-the-inserted-c-peak-difference)
+also confirms this at the end of a long run. CASA reports 3,640 more
+iterations from the 1,360 checkpoint to the 5,000 limit. Replaying
+3,640 fused single-precision updates gives 0.00297 normalized RMS
+model error. Update 3,641 reproduces every CASA model pixel exactly.
+The extra update changes the peak residual by only 0.002 mJy/beam
+after visibility prediction. It cannot explain the 6.2% peak gap.
+
 The first repro used:
 
 - dataset: `.../casatestdata/measurementset/vla/sim_data_VLA_jet.ms`

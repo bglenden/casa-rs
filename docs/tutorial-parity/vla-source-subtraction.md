@@ -164,7 +164,7 @@ reproduce the original arrays exactly. CASA ends the first minor
 cycle at 67 iterations and native at 68. Both finish their second
 at 1,360 and stop at the 5,000 iteration limit.
 
-Replay the final 3,640 updates as a linear convolution. Subtract the
+Replay the final model change as a linear convolution. Subtract the
 1,360-iteration model from the final model, convolve this difference
 with the checkpoint PSF on a zero-padded 2560-square grid, crop from
 (640, 640) to the 1280-square field and subtract from the checkpoint
@@ -196,6 +196,38 @@ on either insertion MS yields a 21.6524 mJy/beam residual peak at
 (692, 102), 10.2% above CASA. The default and serial native PSFs
 differ by only 2.21e-6 normalized RMS. The choice of input MS cannot
 explain the increased peak.
+
+### Changing arithmetic on identical checkpoints
+
+Copy the PSF, residual, model, mask, PB and sum of weights at iteration
+1,360 into fresh prefixes. On each checkpoint run both public
+`deconvolve` implementations with Högbom gain 0.1, threshold 5 mJy,
+`niter=3640` and no restoration. Independently reproduce all four
+resulting models pixel for pixel using 3,641 updates, fused multiply
+and subtraction, and single precision for CASA or double for native.
+The [inclusive loop](<../CASA (C++) bugs.md#casa-hogbom-niter-off-by-one-bug>)
+explains the extra update. Feed each model back through CASA on
+the same insertion MS with zero further iterations.
+
+| Checkpoint | Arithmetic | First different update within cycle | CASA residual peak (mJy/beam) | Pixel (x, y) | Source brightness at (643, 635) (Jy/beam) |
+| --- | --- | ---: | ---: | --- | ---: |
+| CASA | Single | 349 | 19.6450 | (1246, 1061) | 1.11157 |
+| CASA | Double | 349 | 20.0517 | (693, 102) | 1.10764 |
+| Native | Single | 179 | 19.8506 | (1248, 1061) | 1.10408 |
+| Native | Double | 179 | 20.7004 | (698, 103) | 1.10866 |
+
+Changing only arithmetic moves the peak between the same two regions
+on both checkpoints. It raises the peak by 2.1% on the CASA checkpoint
+and 4.3% on the native checkpoint. With the native checkpoint fixed,
+3,429 of the 3,641 component positions differ. The CASA single-precision
+replay reproduces its original final model. Restarting from the saved
+native checkpoint changes the model by 0.1113 normalized RMS relative
+to uninterrupted execution and yields a peak 0.164 mJy/beam below
+the original model evaluated by CASA. The saved native checkpoint
+already differs slightly in peak residual from the continuing run
+(44.415567 versus 44.415564 mJy/beam). These controls demonstrate
+sensitivity to both arithmetic and checkpoint state. They do not
+fully reproduce the uninterrupted native trajectory.
 
 ### More frequent major cycles
 
