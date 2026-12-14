@@ -66,3 +66,8 @@ CASA gives 0.19999994994 and casa-rs 0.20000012072 in every channel.
 The 0.2 cutoff excludes that location in CASA and includes it in
 casa-rs. On the common valid support the largest normalized RMS for
 these four products is 1.90e-6. The strict mask comparison fails.
+
+The owner accepted this R1.1 exception for #791 only at that coordinate
+in those 32 planes and four products. Both reconstructed beams must be
+within 2e-7 of 0.2. Keep the original array limits and require exact
+masks everywhere else.

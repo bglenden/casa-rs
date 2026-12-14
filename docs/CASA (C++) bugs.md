@@ -13110,3 +13110,18 @@ all four tables intact because equal ASDM tags can identify different
 entities in separate observations. The [W49A replay](tutorial-parity/w49a.md#raw-asdm-tables)
 describes how to locate each copy. A unified tag and reference mapping
 is tracked in [#2765](https://github.com/bglenden/casa-rs/issues/2765).
+
+## R1.1 numerical differences accepted for two imaging fixtures
+
+These are rounding and selection effects. Neither establishes a CASA defect.
+
+- [Wave 4 large mosaic](../suites/perf/imager/evidence/issue791-mosaics.md)
+  (#791). At (1735, 1634) in 32 channels CASA masks a beam of 0.199999950
+  and casa-rs retains 0.200000121. Both apply the 0.2 cutoff to their own
+  weights. Preserve that rule and the strict mismatch counts.
+- [VLA self-calibration](tutorial-parity/vla-self-calibration.md) (#176).
+  In option 2 the independent residuals select (802, 521) and (801, 522)
+  respectively at component 419. The scores differ by about four parts
+  per million. Keep the native selection and report the four affected
+  products and one spectral-index mask pixel. Both solvers agree on the
+  shared checkpoint.

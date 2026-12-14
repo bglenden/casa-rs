@@ -1,7 +1,7 @@
 # VLA self-calibration
 
 Truth class: current descriptive
-Last reality check: 2026-12-05
+Last reality check: 2026-12-14
 Verification: just docs-check
 
 The original replay used revision 42559 of the VLA Self-calibration Tutorial
@@ -117,7 +117,7 @@ and Taylor 0 model reached `1.34e-3`, `1.92e-3` and `1.99e-3`,
 respectively. Its spectral index reached `5.08e-3` and one pixel mask
 disagreed. Coordinate metadata matched for all 56 products. Both engines
 recorded matching beam parameters for 32 products and omitted the beam for
-the other 24. The option 2 image differences remain open.
+the other 24. The owner accepted the four recorded option 2 differences for R1.1 (#176).
 
 A second option 2 comparison ran the first-round and option 2 `applycal`
 calls in sequence on a fresh copy of `obj.ms`, using gain tables generated
@@ -193,6 +193,11 @@ For the 148 common-valid pixels with CASA Taylor 0 intensity at least
 1 mJy/beam, the largest absolute spectral-index difference is 0.00695.
 [Independent and shared-checkpoint images](artifacts/vla-imaging-follow-up.pdf)
 
+The exception is limited to the documented independent option 2 CLEAN
+runs and the single spectral-index mask pixel. The guide result remains
+52 of 56 products within the original limits. Keep the seven-product
+shared-checkpoint check and all other guide tolerances unchanged.
+
 ## 9,600-square widefield diagnostic
 
 CASA completed the guide's `niter=0` widefield run with 18 W-projection
@@ -238,7 +243,7 @@ outlying sources and displays 8 × 8 pixel averages. Figure 2B uses the
 original pixel sampling and a sky extent estimated from the screenshot
 ticks. [Guide visual review (PDF)](artifacts/vla-selfcal-guide-review.pdf)
 
-## Remaining guide coverage
+## Guide coverage
 
 | Guide coverage | Status |
 | --- | --- |
