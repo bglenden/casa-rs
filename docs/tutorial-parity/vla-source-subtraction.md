@@ -8,6 +8,11 @@ Verification: just docs-check
 [Source archive](https://casa.nrao.edu/Data/EVLA/SgrA/VLA-combination-SgrA-files.tar.gz) ·
 [Issue 178](https://github.com/bglenden/casa-rs/issues/178)
 
+The owner accepted the initial C and inserted B and C CLEAN differences
+for R1.1, including the 6.2% inserted C residual peak difference. The
+guide settings, native double precision and original numerical checks
+remain unchanged.
+
 The guide's consolidated commands use the A, B and C configuration
 MeasurementSets separately. This replay uses the archived CASA 6.7.6.14
 component tables and images as controls. The source archive SHA-256 is
