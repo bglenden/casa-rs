@@ -13301,3 +13301,19 @@ Running the unchanged suite with `--out` under a shell-safe home
 directory stages the same data successfully. All ten cases pass on
 each implementation. This is a fixture setup defect in the upstream
 test. No task behavior or test assertions were changed.
+
+## Python callibrary shares omitted mapping lists across records (#2774)
+
+With CASA 6.7.6.14, create a `callibrary`, call `add("a.cal")` and
+append `9` to `cld["a.cal"]["0"]["spwmap"]`. Calling `add("b.cal")`
+on a **new** library now gives the second record an unexpected `[9]`.
+The same two-call experiment with `parsetorec` reproduces the leak.
+The scalar-table path stores the function's default list directly in
+the live record. Editing one calibration can therefore alter the
+spectral-window mapping of an unrelated calibration.
+
+casa-rs keeps the displayed `[]` defaults and gives each record fresh
+omitted obsmap, fldmap, spwmap and antmap lists. Explicitly supplied
+lists remain live. The isolation and aliasing cases are covered by
+`test_task_defaults.py` and the paired `callibrary_helper_oracle.py`
+checks signature and file interoperability.

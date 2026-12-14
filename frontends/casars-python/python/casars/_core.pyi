@@ -1,6 +1,5 @@
 """Type stubs for the compiled `casars._core` PyO3 extension module."""
 
-from __future__ import annotations
 
 from pathlib import Path
 from typing import Any

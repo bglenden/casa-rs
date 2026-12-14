@@ -32,6 +32,32 @@ def native_calls(monkeypatch):
     return calls
 
 
+@pytest.mark.parametrize(
+    "task, path_key, key",
+    [
+        (tasks.sdatmcor, None, "datacolumn"),
+        (tasks.sdtimeaverage, "infile", "datacolumn"),
+        (tasks.sdpolaverage, "infile", "polaverage"),
+        (tasks.sdfixscan, None, "mode"),
+        (tasks.widebandpbcor, "vis", "action"),
+    ],
+)
+@pytest.mark.parametrize(
+    "value, messages",
+    [
+        (None, ["unallowed value None", "null value not allowed"]),
+        (1, ["must be of cStr type"]),
+        ("invalid", ["unallowed value invalid"]),
+    ],
+)
+def test_choice_errors_preserve_casa_order(task, path_key, key, value, messages, native_calls, tmp_path):
+    arguments = {path_key: str(tmp_path)} if path_key else {}
+    with pytest.raises(AssertionError) as error:
+        task(**arguments, **{key: value})
+    assert error.value.args == (str({key: messages}),)
+    assert not native_calls
+
+
 def test_draft_and_overrides_reach_the_native_task(native_calls, tmp_path):
     draft = TaskParameters.defaults("flagmanager", workspace=tmp_path)
     draft["vis"] = Path("base.ms")

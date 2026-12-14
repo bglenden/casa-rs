@@ -139,7 +139,7 @@ class SurfaceParameters(MutableMapping[str, ParameterData]):
     @classmethod
     def defaults(
         cls, surface: str, *, workspace: StrPath | None = None
-    ) -> "SurfaceParameters":
+    ) -> SurfaceParameters:
         """Start from the current contract defaults."""
 
         return cls(surface, workspace=workspace)
@@ -151,7 +151,7 @@ class SurfaceParameters(MutableMapping[str, ParameterData]):
         path: StrPath,
         *,
         workspace: StrPath | None = None,
-    ) -> "SurfaceParameters":
+    ) -> SurfaceParameters:
         """Load one sparse TOML file as the mutually exclusive base source."""
 
         profile_path = Path(path)
@@ -169,7 +169,7 @@ class SurfaceParameters(MutableMapping[str, ParameterData]):
         surface: str,
         *,
         workspace: StrPath | None = None,
-    ) -> "SurfaceParameters":
+    ) -> SurfaceParameters:
         """Start from the most recently persisted valid intent."""
 
         root = Path.cwd() if workspace is None else Path(workspace)
@@ -189,7 +189,7 @@ class SurfaceParameters(MutableMapping[str, ParameterData]):
         surface: str,
         *,
         workspace: StrPath | None = None,
-    ) -> "SurfaceParameters":
+    ) -> SurfaceParameters:
         """Start from the most recently successful task invocation."""
 
         root = Path.cwd() if workspace is None else Path(workspace)

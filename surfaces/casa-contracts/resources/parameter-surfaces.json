@@ -7395,7 +7395,7 @@
             },
             "python": {
               "name": "frequencytol",
-              "type_hint": "str | int | float"
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Frequency Tolerance",
@@ -15542,7 +15542,7 @@
             },
             "python": {
               "name": "hdvalue",
-              "type_hint": "str | bool | int | float | dict[str, ParameterData] | list[ParameterData]"
+              "type_hint": "str | bool | float | dict[str, ParameterData] | list[ParameterData]"
             },
             "presentation": {
               "label": "Header Value",
@@ -22012,7 +22012,7 @@
             },
             "python": {
               "name": "uvrange",
-              "type_hint": "str | int | float | list[str]"
+              "type_hint": "str | float | list[str]"
             },
             "presentation": {
               "label": "UV Range",
@@ -23177,7 +23177,7 @@
             },
             "python": {
               "name": "uvrange",
-              "type_hint": "str | int | float | list[str]"
+              "type_hint": "str | float | list[str]"
             },
             "presentation": {
               "label": "UV Range",
@@ -23381,7 +23381,7 @@
             },
             "python": {
               "name": "solint",
-              "type_hint": "str | int | float"
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Solution Interval",
@@ -25131,7 +25131,7 @@
             },
             "python": {
               "name": "solint",
-              "type_hint": "str | int | float"
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Solution Interval",
@@ -26004,7 +26004,7 @@
             },
             "python": {
               "name": "uvrange",
-              "type_hint": "str | int | float | list[str]"
+              "type_hint": "str | float | list[str]"
             },
             "presentation": {
               "label": "UV Range",
@@ -26208,7 +26208,7 @@
             },
             "python": {
               "name": "solint",
-              "type_hint": "str | int | float"
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Solution Interval",
@@ -27083,7 +27083,7 @@
             },
             "python": {
               "name": "uvrange",
-              "type_hint": "str | int | float | list[str]"
+              "type_hint": "str | float | list[str]"
             },
             "presentation": {
               "label": "UV Range",
@@ -27287,7 +27287,7 @@
             },
             "python": {
               "name": "solint",
-              "type_hint": "str | int | float"
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Solution Interval",
@@ -29334,7 +29334,7 @@
             },
             "python": {
               "name": "uvrange",
-              "type_hint": "str | int | float | list[str]"
+              "type_hint": "str | float | list[str]"
             },
             "presentation": {
               "label": "UV Range",
@@ -29537,7 +29537,7 @@
             },
             "python": {
               "name": "solint",
-              "type_hint": "str | int | float"
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Solution Interval",
@@ -33357,7 +33357,7 @@
             },
             "python": {
               "name": "uvrange",
-              "type_hint": "str | int | float | list[str]"
+              "type_hint": "str | float | list[str]"
             },
             "presentation": {
               "label": "uvrange",
@@ -51200,7 +51200,7 @@
             },
             "python": {
               "name": "truncate",
-              "type_hint": "int | float | str"
+              "type_hint": "float | str"
             },
             "presentation": {
               "label": "truncate",
@@ -51244,7 +51244,7 @@
             },
             "python": {
               "name": "gwidth",
-              "type_hint": "int | float | str"
+              "type_hint": "float | str"
             },
             "presentation": {
               "label": "gwidth",
@@ -51288,7 +51288,7 @@
             },
             "python": {
               "name": "jwidth",
-              "type_hint": "int | float | str"
+              "type_hint": "float | str"
             },
             "presentation": {
               "label": "jwidth",
@@ -51634,7 +51634,7 @@
             },
             "python": {
               "name": "freqtol",
-              "type_hint": "int | float | str | dict[str, object]"
+              "type_hint": "float | str | dict[str, object]"
             },
             "presentation": {
               "label": "freqtol",
@@ -51678,7 +51678,7 @@
             },
             "python": {
               "name": "dirtol",
-              "type_hint": "int | float | str | dict[str, object]"
+              "type_hint": "float | str | dict[str, object]"
             },
             "presentation": {
               "label": "dirtol",
@@ -51905,7 +51905,7 @@
             },
             "python": {
               "name": "forcesingleephemfield",
-              "type_hint": "int | float | str | dict[str, object]"
+              "type_hint": "float | str | dict[str, object]"
             },
             "presentation": {
               "label": "forcesingleephemfield",
@@ -53871,7 +53871,7 @@
             },
             "python": {
               "name": "snr",
-              "type_hint": "Literal['default'] | int | float"
+              "type_hint": "Literal['default'] | float"
             },
             "presentation": {
               "label": "Signal-to-Noise Ratio",
@@ -60049,7 +60049,7 @@
             },
             "python": {
               "name": "obsdate",
-              "type_hint": "int | float | str"
+              "type_hint": "float | str"
             },
             "presentation": {
               "label": "Observation Date",
@@ -60089,7 +60089,7 @@
             },
             "python": {
               "name": "refdate",
-              "type_hint": "int | float | str"
+              "type_hint": "float | str"
             },
             "presentation": {
               "label": "Reference Date",
@@ -62131,7 +62131,7 @@
             },
             "python": {
               "name": "uvrange",
-              "type_hint": "str | int | float | list[str]"
+              "type_hint": "str | float | list[str]"
             },
             "presentation": {
               "label": "UV Range",
@@ -62334,7 +62334,7 @@
             },
             "python": {
               "name": "solint",
-              "type_hint": "str | int | float"
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Solution Interval",
@@ -63286,7 +63286,7 @@
             },
             "python": {
               "name": "fraction",
-              "type_hint": "str | int | float"
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Fraction of reference integrations selected for an edge",
@@ -63919,7 +63919,7 @@
             },
             "python": {
               "name": "radius",
-              "type_hint": "str | int | float"
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Central radius",
@@ -66042,7 +66042,7 @@
             },
             "python": {
               "name": "fftthresh",
-              "type_hint": "float | int | str"
+              "type_hint": "float | str"
             },
             "presentation": {
               "label": "fftthresh",
@@ -71686,7 +71686,7 @@
             },
             "python": {
               "name": "rms",
-              "type_hint": "int | float | str | Mapping[str, ParameterData]"
+              "type_hint": "float | str | Mapping[str, ParameterData]"
             },
             "presentation": {
               "label": "Rms",
@@ -71735,7 +71735,7 @@
             },
             "python": {
               "name": "noisefwhm",
-              "type_hint": "int | float | str | Mapping[str, ParameterData]"
+              "type_hint": "float | str | Mapping[str, ParameterData]"
             },
             "presentation": {
               "label": "Noisefwhm",
@@ -77996,7 +77996,7 @@
             },
             "python": {
               "name": "sigma",
-              "type_hint": null
+              "type_hint": "StrPath | float | NDArray[Any] | list[ParameterData] | tuple[ParameterData, ...]"
             },
             "presentation": {
               "label": "Sigma",
@@ -79880,7 +79880,7 @@
             },
             "python": {
               "name": "sigma",
-              "type_hint": null
+              "type_hint": "StrPath | float | NDArray[Any] | list[ParameterData] | tuple[ParameterData, ...]"
             },
             "presentation": {
               "label": "Sigma",
@@ -81644,7 +81644,7 @@
             },
             "python": {
               "name": "bloutput",
-              "type_hint": null
+              "type_hint": "StrPath"
             },
             "presentation": {
               "label": "Bloutput",
@@ -82194,7 +82194,7 @@
             },
             "python": {
               "name": "fftthresh",
-              "type_hint": null
+              "type_hint": "float | str"
             },
             "presentation": {
               "label": "Fftthresh",
@@ -82248,7 +82248,7 @@
             },
             "python": {
               "name": "addwn",
-              "type_hint": null
+              "type_hint": "int | list[int] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Addwn",
@@ -82297,7 +82297,7 @@
             },
             "python": {
               "name": "rejwn",
-              "type_hint": null
+              "type_hint": "int | list[int] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Rejwn",
@@ -82542,7 +82542,7 @@
             },
             "python": {
               "name": "major",
-              "type_hint": null
+              "type_hint": "str | float | Mapping[str, ParameterData]"
             },
             "presentation": {
               "label": "Major",
@@ -82591,7 +82591,7 @@
             },
             "python": {
               "name": "minor",
-              "type_hint": null
+              "type_hint": "str | float | Mapping[str, ParameterData]"
             },
             "presentation": {
               "label": "Minor",
@@ -82640,7 +82640,7 @@
             },
             "python": {
               "name": "pa",
-              "type_hint": null
+              "type_hint": "str | float | Mapping[str, ParameterData]"
             },
             "presentation": {
               "label": "Pa",
@@ -83017,7 +83017,7 @@
             },
             "python": {
               "name": "field",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Field",
@@ -83066,7 +83066,7 @@
             },
             "python": {
               "name": "spw",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Spw",
@@ -83115,7 +83115,7 @@
             },
             "python": {
               "name": "scan",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Scan",
@@ -83164,7 +83164,7 @@
             },
             "python": {
               "name": "intent",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Intent",
@@ -83213,7 +83213,7 @@
             },
             "python": {
               "name": "array",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Array",
@@ -83262,7 +83262,7 @@
             },
             "python": {
               "name": "observation",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Observation",
@@ -83360,7 +83360,7 @@
             },
             "python": {
               "name": "fitspec",
-              "type_hint": null
+              "type_hint": "str | Mapping[str, ParameterData]"
             },
             "presentation": {
               "label": "Fitspec",
@@ -83741,7 +83741,7 @@
             },
             "python": {
               "name": "field",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Field",
@@ -83790,7 +83790,7 @@
             },
             "python": {
               "name": "spw",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Spw",
@@ -83839,7 +83839,7 @@
             },
             "python": {
               "name": "scan",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Scan",
@@ -83888,7 +83888,7 @@
             },
             "python": {
               "name": "intent",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Intent",
@@ -83937,7 +83937,7 @@
             },
             "python": {
               "name": "array",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Array",
@@ -83986,7 +83986,7 @@
             },
             "python": {
               "name": "observation",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Observation",
@@ -84084,7 +84084,7 @@
             },
             "python": {
               "name": "phasecenter",
-              "type_hint": null
+              "type_hint": "str | Mapping[str, ParameterData]"
             },
             "presentation": {
               "label": "Phasecenter",
@@ -84265,7 +84265,7 @@
             },
             "python": {
               "name": "field",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Field",
@@ -84414,7 +84414,7 @@
             },
             "python": {
               "name": "phasecenter",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Phasecenter",
@@ -84463,7 +84463,7 @@
             },
             "python": {
               "name": "distances",
-              "type_hint": null
+              "type_hint": "str | list[str] | tuple[str, ...]"
             },
             "presentation": {
               "label": "Distances",
@@ -84630,7 +84630,7 @@
             },
             "python": {
               "name": "field",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Field",
@@ -84730,7 +84730,7 @@
             },
             "python": {
               "name": "direction",
-              "type_hint": null
+              "type_hint": "StrPath"
             },
             "presentation": {
               "label": "Direction",
@@ -84782,7 +84782,7 @@
             },
             "python": {
               "name": "refant",
-              "type_hint": null
+              "type_hint": "str | int"
             },
             "presentation": {
               "label": "Refant",
@@ -85117,7 +85117,7 @@
             },
             "python": {
               "name": "field",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Field",
@@ -85166,7 +85166,7 @@
             },
             "python": {
               "name": "spw",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Spw",
@@ -85215,7 +85215,7 @@
             },
             "python": {
               "name": "scan",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Scan",
@@ -85264,7 +85264,7 @@
             },
             "python": {
               "name": "antenna",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Antenna",
@@ -85313,7 +85313,7 @@
             },
             "python": {
               "name": "correlation",
-              "type_hint": null
+              "type_hint": "str | list[str] | tuple[str, ...]"
             },
             "presentation": {
               "label": "Correlation",
@@ -85362,7 +85362,7 @@
             },
             "python": {
               "name": "timerange",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Timerange",
@@ -85411,7 +85411,7 @@
             },
             "python": {
               "name": "intent",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Intent",
@@ -85460,7 +85460,7 @@
             },
             "python": {
               "name": "array",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Array",
@@ -85509,7 +85509,7 @@
             },
             "python": {
               "name": "uvrange",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Uvrange",
@@ -85558,7 +85558,7 @@
             },
             "python": {
               "name": "observation",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Observation",
@@ -85607,7 +85607,7 @@
             },
             "python": {
               "name": "feed",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Feed",
@@ -85803,7 +85803,7 @@
             },
             "python": {
               "name": "start",
-              "type_hint": null
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Start",
@@ -85852,7 +85852,7 @@
             },
             "python": {
               "name": "width",
-              "type_hint": null
+              "type_hint": "str | float"
             },
             "presentation": {
               "label": "Width",
@@ -85950,7 +85950,7 @@
             },
             "python": {
               "name": "phasecenter",
-              "type_hint": null
+              "type_hint": "str | int"
             },
             "presentation": {
               "label": "Phasecenter",
@@ -86280,7 +86280,7 @@
             },
             "python": {
               "name": "spwlist",
-              "type_hint": null
+              "type_hint": "int | list[int] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Spwlist",
@@ -86650,7 +86650,7 @@
             },
             "python": {
               "name": "spw",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Spw",
@@ -86699,7 +86699,7 @@
             },
             "python": {
               "name": "field",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Field",
@@ -86799,7 +86799,7 @@
             },
             "python": {
               "name": "antenna",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Antenna",
@@ -86848,7 +86848,7 @@
             },
             "python": {
               "name": "uvrange",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Uvrange",
@@ -86897,7 +86897,7 @@
             },
             "python": {
               "name": "timerange",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Timerange",
@@ -86946,7 +86946,7 @@
             },
             "python": {
               "name": "correlation",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Correlation",
@@ -86995,7 +86995,7 @@
             },
             "python": {
               "name": "scan",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Scan",
@@ -87044,7 +87044,7 @@
             },
             "python": {
               "name": "array",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Array",
@@ -87093,7 +87093,7 @@
             },
             "python": {
               "name": "observation",
-              "type_hint": null
+              "type_hint": "str | int"
             },
             "presentation": {
               "label": "Observation",
@@ -87242,7 +87242,7 @@
             },
             "python": {
               "name": "timespan",
-              "type_hint": null
+              "type_hint": "str | list[str] | tuple[str, ...]"
             },
             "presentation": {
               "label": "Timespan",
@@ -87540,7 +87540,7 @@
             },
             "python": {
               "name": "intent",
-              "type_hint": null
+              "type_hint": "str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...]"
             },
             "presentation": {
               "label": "Intent",
@@ -87994,7 +87994,7 @@
             },
             "python": {
               "name": "hdvalue",
-              "type_hint": null
+              "type_hint": "str | bool | float | list[ParameterData] | tuple[ParameterData, ...] | NDArray[Any]"
             },
             "presentation": {
               "label": "Hdvalue",
@@ -88224,7 +88224,7 @@
             },
             "python": {
               "name": "field",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Field",
@@ -88273,7 +88273,7 @@
             },
             "python": {
               "name": "spw",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Spw",
@@ -88373,7 +88373,7 @@
             },
             "python": {
               "name": "antenna",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Antenna",
@@ -88422,7 +88422,7 @@
             },
             "python": {
               "name": "timerange",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Timerange",
@@ -88471,7 +88471,7 @@
             },
             "python": {
               "name": "correlation",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Correlation",
@@ -88520,7 +88520,7 @@
             },
             "python": {
               "name": "scan",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Scan",
@@ -88569,7 +88569,7 @@
             },
             "python": {
               "name": "feed",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Feed",
@@ -88618,7 +88618,7 @@
             },
             "python": {
               "name": "array",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Array",
@@ -88667,7 +88667,7 @@
             },
             "python": {
               "name": "observation",
-              "type_hint": null
+              "type_hint": "str | int"
             },
             "presentation": {
               "label": "Observation",
@@ -88716,7 +88716,7 @@
             },
             "python": {
               "name": "uvrange",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Uvrange",
@@ -89164,7 +89164,7 @@
             },
             "python": {
               "name": "inpfile",
-              "type_hint": null
+              "type_hint": "StrPath | list[StrPath] | tuple[StrPath, ...]"
             },
             "presentation": {
               "label": "Inpfile",
@@ -89262,7 +89262,7 @@
             },
             "python": {
               "name": "reason",
-              "type_hint": null
+              "type_hint": "str | list[str] | tuple[str, ...]"
             },
             "presentation": {
               "label": "Reason",
@@ -89362,7 +89362,7 @@
             },
             "python": {
               "name": "tbuff",
-              "type_hint": null
+              "type_hint": "float | list[float] | tuple[float, ...]"
             },
             "presentation": {
               "label": "Tbuff",
@@ -90096,7 +90096,7 @@
             },
             "python": {
               "name": "scan",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Scan",
@@ -90145,7 +90145,7 @@
             },
             "python": {
               "name": "field",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Field",
@@ -91484,7 +91484,7 @@
             },
             "python": {
               "name": "field",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Field",
@@ -91533,7 +91533,7 @@
             },
             "python": {
               "name": "spw",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Spw",
@@ -91680,7 +91680,7 @@
             },
             "python": {
               "name": "phasecenter",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Phasecenter",
@@ -91930,7 +91930,7 @@
             },
             "python": {
               "name": "start",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Start",
@@ -91979,7 +91979,7 @@
             },
             "python": {
               "name": "width",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Width",
@@ -92296,7 +92296,7 @@
             },
             "python": {
               "name": "method",
-              "type_hint": null
+              "type_hint": "str"
             },
             "presentation": {
               "label": "Method",
@@ -95412,7 +95412,8 @@
               "adapter": "identity"
             },
             "python": {
-              "name": "sdpsf"
+              "name": "sdpsf",
+              "type_hint": "StrPath | float"
             },
             "presentation": {
               "label": "Single-dish PSF",

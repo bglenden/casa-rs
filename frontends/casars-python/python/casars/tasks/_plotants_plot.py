@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 
 def render_plotants(plot: dict[str, Any], workspace: Path) -> None:
     import numpy as np
     from matplotlib import pyplot as plt
+    from matplotlib.projections.polar import PolarAxes
 
     with plt.ioff():
         figure = plt.figure()
         shown = False
         try:
             if plot["logpos"]:
-                axis = figure.add_subplot(1, 1, 1, polar=True, projection="polar")
+                axis = cast(PolarAxes, figure.add_subplot(1, 1, 1, projection="polar"))
                 axis.set_theta_zero_location("N")
                 axis.set_theta_direction(-1)
                 axis.set_xticklabels([])

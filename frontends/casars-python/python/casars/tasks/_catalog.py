@@ -308,7 +308,7 @@ def calibrate(
     array: str | object = _UNSET,
     timerange: str | object = _UNSET,
     msselect: str | object = _UNSET,
-    caltype: Literal['antpos', 'gceff', 'opac'] | Literal['none'] | object = _UNSET,
+    caltype: Literal['antpos', 'gceff', 'opac', 'none'] | object = _UNSET,
     parameter: str | object = _UNSET,
     gaincurve_table: StrPath | object = _UNSET,
     flagbackup: bool | object = _UNSET,
@@ -404,11 +404,15 @@ def calibrate(
     """
     return _run("calibrate", _explicit(locals(), ('mode', 'vis', 'outputvis', 'summary_paths', 'gaintables', 'table_path', 'callib', 'gainfield', 'interp', 'spwmap', 'apply_mode', 'calwt', 'output', 'overwrite', 'parang', 'format', 'stats_axis', 'stats_datacolumn', 'use_flags', 'out_table', 'refant', 'gain_type', 'solve_mode', 'solint', 'gain_combine', 'gain_model_source', 'smodel', 'min_snr', 'bandpass_combine', 'bandtype', 'solnorm', 'fluxscale_input', 'reference_fields', 'transfer_fields', 'refspwmap', 'gainthreshold', 'incremental', 'selectdata', 'field', 'spw', 'antenna', 'scan', 'observation', 'array', 'timerange', 'msselect', 'caltype', 'parameter', 'gaincurve_table', 'flagbackup', 'minblperant', 'degamp', 'degphase')))
 
+_IMPORTVLA_DEFAULTS: dict[str, Any] = {
+    'archivefiles': [],
+}
+
 def importvla(
-    archivefiles: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
+    archivefiles: StrPath | list[StrPath] | tuple[StrPath, ...] = _IMPORTVLA_DEFAULTS['archivefiles'],
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     bandname: Literal['', '4', 'C', 'K', 'Ka', 'L', 'P', 'Q', 'S', 'U', 'X'] = '',
-    frequencytol: str | int | float = _ImplicitStringDefault('150000.0Hz'),
+    frequencytol: str | float = _ImplicitStringDefault('150000.0Hz'),
     project: str = '',
     starttime: str = '',
     stoptime: str = '',
@@ -539,6 +543,16 @@ def importasdm(
     """
     return _call_casa(importasdm, locals())
 
+_TCLEAN_DEFAULTS: dict[str, Any] = {
+    'imsize': [100],
+    'cell': [],
+    'restfreq': [],
+    'pointingoffsetsigdev': [],
+    'scales': [],
+    'restoringbeam': [],
+    'uvtaper': [''],
+}
+
 def tclean(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     selectdata: bool = True,
@@ -552,8 +566,8 @@ def tclean(
     intent: str | list[str] | tuple[str, ...] = '',
     datacolumn: str = 'corrected',
     imagename: StrPath = '',
-    imsize: int | list[int] | tuple[int, ...] = [100],
-    cell: str | list[str] | tuple[str, ...] = [],
+    imsize: int | list[int] | tuple[int, ...] = _TCLEAN_DEFAULTS['imsize'],
+    cell: str | list[str] | tuple[str, ...] = _TCLEAN_DEFAULTS['cell'],
     phasecenter: str = '',
     stokes: str = 'I',
     projection: str = 'SIN',
@@ -565,7 +579,7 @@ def tclean(
     width: str = '',
     outframe: str = 'LSRK',
     veltype: str = 'radio',
-    restfreq: str | list[str] | tuple[str, ...] = [],
+    restfreq: str | list[str] | tuple[str, ...] = _TCLEAN_DEFAULTS['restfreq'],
     interpolation: Literal['cubic', 'linear', 'nearest'] = 'linear',
     perchanweightdensity: bool = True,
     gridder: Literal['awp2', 'awphpg', 'awproject', 'awprojectft', 'ft', 'ftmosaic', 'gridft', 'imagemosaic', 'mosaic', 'mosaicft', 'standard', 'widefield', 'wproject', 'wprojectft'] = 'standard',
@@ -582,24 +596,24 @@ def tclean(
     usepointing: bool = False,
     computepastep: float = 360.0,
     rotatepastep: float = 360.0,
-    pointingoffsetsigdev: float | list[float] | tuple[float, ...] = [],
+    pointingoffsetsigdev: float | list[float] | tuple[float, ...] = _TCLEAN_DEFAULTS['pointingoffsetsigdev'],
     pblimit: float = 0.2,
     normtype: Literal['flatnoise', 'flatsky', 'pbsquare'] = 'flatnoise',
     deconvolver: Literal['asp', 'clark', 'clark_exp', 'clarkstokes', 'clarkstokes_exp', 'hogbom', 'mem', 'mtmfs', 'multiscale'] = 'hogbom',
-    scales: float | list[float] | tuple[float, ...] = [],
+    scales: float | list[float] | tuple[float, ...] = _TCLEAN_DEFAULTS['scales'],
     nterms: int = 2,
     smallscalebias: float = 0.0,
     fusedthreshold: float = 0.0,
     largestscale: int = -1,
     restoration: bool = True,
-    restoringbeam: str | list[str] | tuple[str, ...] = [],
+    restoringbeam: str | list[str] | tuple[str, ...] = _TCLEAN_DEFAULTS['restoringbeam'],
     pbcor: bool = False,
     outlierfile: StrPath = '',
     weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = 'natural',
     robust: float = 0.5,
     noise: str = '1.0Jy',
     npixels: int = 0,
-    uvtaper: str | list[str] | tuple[str, ...] = [''],
+    uvtaper: str | list[str] | tuple[str, ...] = _TCLEAN_DEFAULTS['uvtaper'],
     niter: int = 0,
     gain: float = 0.1,
     threshold: str | float = 0.0,
@@ -879,17 +893,22 @@ def tclean(
     """
     return _call_casa(tclean, locals())
 
+_DECONVOLVE_DEFAULTS: dict[str, Any] = {
+    'scales': [],
+    'restoringbeam': [],
+}
+
 def deconvolve(
     imagename: StrPath = '',
     startmodel: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     deconvolver: Literal['asp', 'clark', 'clark_exp', 'clarkstokes', 'clarkstokes_exp', 'hogbom', 'mem', 'mtmfs', 'multiscale'] = 'hogbom',
-    scales: float | list[float] | tuple[float, ...] = [],
+    scales: float | list[float] | tuple[float, ...] = _DECONVOLVE_DEFAULTS['scales'],
     nterms: int = 2,
     smallscalebias: float = 0.0,
     fusedthreshold: float = 0.0,
     largestscale: int = -1,
     restoration: bool = True,
-    restoringbeam: str | list[str] | tuple[str, ...] = [],
+    restoringbeam: str | list[str] | tuple[str, ...] = _DECONVOLVE_DEFAULTS['restoringbeam'],
     niter: int = 100,
     gain: float = 0.1,
     threshold: str | float = 0.0,
@@ -980,6 +999,11 @@ def deconvolve(
     """
     return _call_casa(deconvolve, locals())
 
+_SIMOBSERVE_DEFAULTS: dict[str, Any] = {
+    'direction': [],
+    'mapsize': ['', ''],
+}
+
 def simobserve(
     project: str = 'sim',
     skymodel: StrPath = '',
@@ -994,8 +1018,8 @@ def simobserve(
     setpointings: bool = True,
     ptgfile: StrPath = '$project.ptg.txt',
     integration: str = '10s',
-    direction: str | list[str] | tuple[str, ...] = [],
-    mapsize: str | list[str] | tuple[str, ...] = ['', ''],
+    direction: str | list[str] | tuple[str, ...] = _SIMOBSERVE_DEFAULTS['direction'],
+    mapsize: str | list[str] | tuple[str, ...] = _SIMOBSERVE_DEFAULTS['mapsize'],
     maptype: Literal['ALMA', 'ALMA-OT', 'ALMA2012', 'alma', 'hex', 'hexagonal', 'square'] = 'hexagonal',
     pointingspacing: str = '',
     caldirection: str = '',
@@ -1107,7 +1131,7 @@ def imhead(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     mode: Literal['add', 'del', 'get', 'history', 'list', 'put', 'summary'] = 'summary',
     hdkey: str = '',
-    hdvalue: str | bool | int | float | dict[str, ParameterData] | list[ParameterData] = '',
+    hdvalue: str | bool | float | dict[str, ParameterData] | list[ParameterData] = '',
     verbose: bool = False,
 ) -> Any:
     """Inspect or update CASA image header metadata.
@@ -1126,9 +1150,13 @@ def imhead(
     """
     return _call_casa(imhead, locals())
 
+_IMSTAT_DEFAULTS: dict[str, Any] = {
+    'axes': [],
+}
+
 def imstat(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
-    axes: int | list[int] | tuple[int, ...] = [],
+    axes: int | list[int] | tuple[int, ...] = _IMSTAT_DEFAULTS['axes'],
     region: str = '',
     box: str = '',
     chans: str = '',
@@ -1195,9 +1223,13 @@ def imstat(
     """
     return _call_casa(imstat, locals())
 
+_IMMOMENTS_DEFAULTS: dict[str, Any] = {
+    'moments': [0],
+}
+
 def immoments(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
-    moments: int | list[int] | tuple[int, ...] = [0],
+    moments: int | list[int] | tuple[int, ...] = _IMMOMENTS_DEFAULTS['moments'],
     axis: int | str = 'spectral',
     region: str = '',
     box: str = '',
@@ -1290,13 +1322,17 @@ def exportfits(
     """
     return _call_casa(exportfits, locals())
 
+_MSTRANSFORM_DEFAULTS: dict[str, Any] = {
+    'tileshape': [0],
+}
+
 def mstransform(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     outputvis: StrPath = '',
     createmms: bool = False,
     separationaxis: str = 'auto',
     numsubms: str | int = 'auto',
-    tileshape: list[int] | tuple[int, ...] = [0],
+    tileshape: list[int] | tuple[int, ...] = _MSTRANSFORM_DEFAULTS['tileshape'],
     field: str = '',
     spw: str = '',
     scan: str = '',
@@ -1588,6 +1624,14 @@ def hanningsmooth(
     """
     return _call_casa(hanningsmooth, locals())
 
+_APPLYCAL_DEFAULTS: dict[str, Any] = {
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+    'calwt': [True],
+}
+
 def applycal(
     vis: StrPath = '',
     field: str = '',
@@ -1595,18 +1639,18 @@ def applycal(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
     docallib: bool = False,
     callib: str = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[int] | list[list[int]] = [],
-    calwt: bool | list[bool] | tuple[bool, ...] = [True],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _APPLYCAL_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _APPLYCAL_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _APPLYCAL_DEFAULTS['interp'],
+    spwmap: list[int] | list[list[int]] = _APPLYCAL_DEFAULTS['spwmap'],
+    calwt: bool | list[bool] | tuple[bool, ...] = _APPLYCAL_DEFAULTS['calwt'],
     parang: bool = False,
     applymode: Literal['', 'calflag', 'calflagstrict', 'calonly', 'flagonly', 'flagonlystrict', 'trial'] = '',
     flagbackup: bool = True,
@@ -1667,6 +1711,15 @@ def applycal(
     """
     return _call_casa(applycal, locals())
 
+_GAINCAL_DEFAULTS: dict[str, Any] = {
+    'smodel': [],
+    'rmsthresh': [],
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+}
+
 def gaincal(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -1675,12 +1728,12 @@ def gaincal(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = '',
     preavg: float = -1.0,
     refant: str = '',
@@ -1690,10 +1743,10 @@ def gaincal(
     solnorm: bool = False,
     normtype: Literal['mean', 'median'] = 'mean',
     gaintype: Literal['G', 'GSPLINE', 'K', 'KCROSS', 'T', 'XY+QU', 'XYf+QU'] = 'G',
-    smodel: float | list[float] | tuple[float, ...] = [],
+    smodel: float | list[float] | tuple[float, ...] = _GAINCAL_DEFAULTS['smodel'],
     calmode: Literal['a', 'ap', 'p'] = 'ap',
     solmode: Literal['', 'L1', 'L1R', 'R'] = '',
-    rmsthresh: float | list[float] | tuple[float, ...] = [],
+    rmsthresh: float | list[float] | tuple[float, ...] = _GAINCAL_DEFAULTS['rmsthresh'],
     corrdepflags: bool = False,
     append: bool = False,
     splinetime: float = 3600.0,
@@ -1701,10 +1754,10 @@ def gaincal(
     phasewrap: float = 180.0,
     docallib: bool = False,
     callib: StrPath = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _GAINCAL_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _GAINCAL_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _GAINCAL_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _GAINCAL_DEFAULTS['spwmap'],
     parang: bool = False,
     *,
     output: StrPath = '',
@@ -1796,6 +1849,13 @@ def gaincal(
     """
     return _call_casa(gaincal, locals())
 
+_ACCOR_DEFAULTS: dict[str, Any] = {
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+}
+
 def accor(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -1808,16 +1868,16 @@ def accor(
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = '',
     corrdepflags: bool = False,
     append: bool = False,
     docallib: bool = False,
     callib: StrPath = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _ACCOR_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _ACCOR_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _ACCOR_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _ACCOR_DEFAULTS['spwmap'],
     *,
     output: StrPath = '',
     overwrite: bool = False,
@@ -1873,6 +1933,13 @@ def accor(
     """
     return _call_casa(accor, locals())
 
+_BLCAL_DEFAULTS: dict[str, Any] = {
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+}
+
 def blcal(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -1881,20 +1948,20 @@ def blcal(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = 'scan',
     freqdep: bool = False,
     calmode: Literal['a', 'ap', 'p'] = 'ap',
     solnorm: bool = False,
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _BLCAL_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _BLCAL_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _BLCAL_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _BLCAL_DEFAULTS['spwmap'],
     parang: bool = False,
     *,
     output: StrPath = '',
@@ -1954,6 +2021,16 @@ def blcal(
     """
     return _call_casa(blcal, locals())
 
+_FRINGEFIT_DEFAULTS: dict[str, Any] = {
+    'delaywindow': [],
+    'ratewindow': [],
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+    'paramactive': [],
+}
+
 def fringefit(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -1962,30 +2039,30 @@ def fringefit(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = '',
     refant: str = '',
     minsnr: float = 3.0,
     zerorates: bool = False,
     globalsolve: bool = True,
     niter: int = 100,
-    delaywindow: float | list[float] | tuple[float, ...] = [],
-    ratewindow: float | list[float] | tuple[float, ...] = [],
+    delaywindow: float | list[float] | tuple[float, ...] = _FRINGEFIT_DEFAULTS['delaywindow'],
+    ratewindow: float | list[float] | tuple[float, ...] = _FRINGEFIT_DEFAULTS['ratewindow'],
     append: bool = False,
     corrdepflags: bool = False,
     corrcomb: Literal['none', 'stokes', 'parallel'] = 'none',
     docallib: bool = False,
     callib: StrPath = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
-    paramactive: bool | list[bool] | tuple[bool, ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _FRINGEFIT_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _FRINGEFIT_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _FRINGEFIT_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _FRINGEFIT_DEFAULTS['spwmap'],
+    paramactive: bool | list[bool] | tuple[bool, ...] = _FRINGEFIT_DEFAULTS['paramactive'],
     concatspws: bool = True,
     parang: bool = False,
     *,
@@ -2115,6 +2192,14 @@ def appendantab(
     """
     return _call_casa(appendantab, locals())
 
+_BANDPASS_DEFAULTS: dict[str, Any] = {
+    'smodel': [],
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+}
+
 def bandpass(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -2123,19 +2208,19 @@ def bandpass(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = 'scan',
     refant: str = '',
     minblperant: int = 4,
     minsnr: float = 3.0,
     solnorm: bool = False,
     bandtype: Literal['B', 'BPOLY'] = 'B',
-    smodel: float | list[float] | tuple[float, ...] = [],
+    smodel: float | list[float] | tuple[float, ...] = _BANDPASS_DEFAULTS['smodel'],
     corrdepflags: bool = False,
     append: bool = False,
     fillgaps: int = 0,
@@ -2146,10 +2231,10 @@ def bandpass(
     maskedge: int = 5,
     docallib: bool = False,
     callib: StrPath = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _BANDPASS_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _BANDPASS_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _BANDPASS_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _BANDPASS_DEFAULTS['spwmap'],
     parang: bool = False,
     *,
     output: StrPath = '',
@@ -2235,15 +2320,21 @@ def bandpass(
     """
     return _call_casa(bandpass, locals())
 
+_FLUXSCALE_DEFAULTS: dict[str, Any] = {
+    'reference': [],
+    'transfer': [],
+    'refspwmap': [-1],
+}
+
 def fluxscale(
     vis: StrPath = '',
     caltable: StrPath = '',
     fluxtable: StrPath = '',
-    reference: str | list[str] | tuple[str, ...] = [],
-    transfer: str | list[str] | tuple[str, ...] = [],
+    reference: str | list[str] | tuple[str, ...] = _FLUXSCALE_DEFAULTS['reference'],
+    transfer: str | list[str] | tuple[str, ...] = _FLUXSCALE_DEFAULTS['transfer'],
     listfile: str = '',
     append: bool = False,
-    refspwmap: int | list[int] | tuple[int, ...] = [-1],
+    refspwmap: int | list[int] | tuple[int, ...] = _FLUXSCALE_DEFAULTS['refspwmap'],
     gainthreshold: float = -1.0,
     antenna: str = '',
     timerange: str = '',
@@ -2363,6 +2454,12 @@ def ft(
     """
     return _call_casa(ft, locals())
 
+_SETJY_DEFAULTS: dict[str, Any] = {
+    'polindex': [],
+    'polangle': [],
+    'fluxdict': {},
+}
+
 def setjy(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     field: str = '',
@@ -2379,10 +2476,10 @@ def setjy(
     fluxdensity: float | list[float] | tuple[float, ...] = -1,
     spix: float | list[float] | tuple[float, ...] = 0.0,
     reffreq: str = '1GHz',
-    polindex: list[float] | tuple[float, ...] = [],
-    polangle: list[float] | tuple[float, ...] = [],
+    polindex: list[float] | tuple[float, ...] = _SETJY_DEFAULTS['polindex'],
+    polangle: list[float] | tuple[float, ...] = _SETJY_DEFAULTS['polangle'],
     rotmeas: float = 0.0,
-    fluxdict: Mapping[str, ParameterData] = {},
+    fluxdict: Mapping[str, ParameterData] = _SETJY_DEFAULTS['fluxdict'],
     useephemdir: bool = False,
     interpolation: Literal['nearest', 'linear', 'spline', '', 'cubic'] = 'nearest',
     usescratch: bool = True,
@@ -2426,20 +2523,25 @@ def setjy(
     """
     return _call_casa(setjy, locals())
 
+_UVMODELFIT_DEFAULTS: dict[str, Any] = {
+    'sourcepar': [1.0, 0.0, 0.0],
+    'varypar': [],
+}
+
 def uvmodelfit(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     field: str = '',
     spw: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     msselect: str = '',
     niter: int = 5,
     comptype: Literal['P', 'G', 'D'] = 'P',
-    sourcepar: float | list[float] | tuple[float, ...] = [1.0, 0.0, 0.0],
-    varypar: bool | list[bool] | tuple[bool, ...] = [],
+    sourcepar: float | list[float] | tuple[float, ...] = _UVMODELFIT_DEFAULTS['sourcepar'],
+    varypar: bool | list[bool] | tuple[bool, ...] = _UVMODELFIT_DEFAULTS['varypar'],
     outfile: StrPath = '',
 ) -> Any:
     """Fit a single sky component to selected visibilities.
@@ -2517,6 +2619,10 @@ def delmod(
     """
     return _call_casa(delmod, locals())
 
+_GENCAL_DEFAULTS: dict[str, Any] = {
+    'parameter': [],
+}
+
 def gencal(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -2530,7 +2636,7 @@ def gencal(
     spw: str = '',
     antenna: str = '',
     pol: str = '',
-    parameter: float | list[float] | tuple[float, ...] = [],
+    parameter: float | list[float] | tuple[float, ...] = _GENCAL_DEFAULTS['parameter'],
     uniform: bool = True,
     *,
     output: StrPath = '',
@@ -2578,6 +2684,12 @@ def gencal(
         gaincurve_table: Optional gaincurve input table for gceff.
     """
     return _call_casa(gencal, locals())
+
+_PLOTMS_DEFAULTS: dict[str, Any] = {
+    'customsymbol': [],
+    'plotrange': [],
+    'callib': [],
+}
 
 def plotms(
     vis: StrPath = '',
@@ -2633,7 +2745,7 @@ def plotms(
     yselfscale: bool = False,
     xsharedaxis: bool = False,
     ysharedaxis: bool = False,
-    customsymbol: bool | list[bool] | tuple[bool, ...] = [],
+    customsymbol: bool | list[bool] | tuple[bool, ...] = _PLOTMS_DEFAULTS['customsymbol'],
     symbolshape: str | list[str] | tuple[str, ...] = 'autoscaling',
     symbolsize: int | list[int] | tuple[int, ...] = 2,
     symbolcolor: str | list[str] | tuple[str, ...] = '0000ff',
@@ -2648,7 +2760,7 @@ def plotms(
     flaggedsymboloutline: bool | list[bool] | tuple[bool, ...] = False,
     xconnector: Literal['', 'none', 'line', 'step'] = '',
     timeconnector: bool = False,
-    plotrange: float | list[float] | tuple[float, ...] = [],
+    plotrange: float | list[float] | tuple[float, ...] = _PLOTMS_DEFAULTS['plotrange'],
     title: str = '',
     titlefont: int = 0,
     xlabel: str = '',
@@ -2676,7 +2788,7 @@ def plotms(
     overwrite: bool = False,
     showgui: bool = True,
     clearplots: bool = True,
-    callib: str | list[str] | tuple[str, ...] = [],
+    callib: str | list[str] | tuple[str, ...] = _PLOTMS_DEFAULTS['callib'],
     headeritems: str = '',
     showatm: bool = False,
     showtsky: bool = False,
@@ -2814,6 +2926,10 @@ def plotms(
     """
     return _call_casa(plotms, locals())
 
+_FLAGDATA_DEFAULTS: dict[str, Any] = {
+    'clipminmax': [],
+}
+
 def flagdata(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     mode: Literal['antint', 'clip', 'elevation', 'extend', 'list', 'manual', 'manualflag', 'quack', 'rflag', 'shadow', 'summary', 'tfcrop', 'unflag'] = 'manual',
@@ -2832,7 +2948,7 @@ def flagdata(
     array: str | list[str] = '',
     observation: str | int = '',
     feed: str | list[str] = '',
-    clipminmax: float | list[float] | tuple[float, ...] = [],
+    clipminmax: float | list[float] | tuple[float, ...] = _FLAGDATA_DEFAULTS['clipminmax'],
     datacolumn: ParameterData = 'DATA',
     clipoutside: bool | list[bool] = True,
     channelavg: bool | list[bool] = False,
@@ -3072,9 +3188,13 @@ def flagmanager(
     """
     return _call_casa(flagmanager, locals())
 
+_IMPBCOR_DEFAULTS: dict[str, Any] = {
+    'pbimage': [],
+}
+
 def impbcor(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
-    pbimage: StrPath | NDArray[floating] | list[ParameterData] | tuple[ParameterData, ...] = [],
+    pbimage: StrPath | NDArray[floating] | list[ParameterData] | tuple[ParameterData, ...] = _IMPBCOR_DEFAULTS['pbimage'],
     outfile: StrPath = '',
     overwrite: bool = False,
     box: str = '',
@@ -3173,6 +3293,10 @@ def impv(
     """
     return _call_casa(impv, locals())
 
+_IMSUBIMAGE_DEFAULTS: dict[str, Any] = {
+    'keepaxes': [],
+}
+
 def imsubimage(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     outfile: StrPath = '',
@@ -3185,7 +3309,7 @@ def imsubimage(
     overwrite: bool = False,
     verbose: bool = True,
     stretch: bool = False,
-    keepaxes: int | list[int] | tuple[int, ...] = [],
+    keepaxes: int | list[int] | tuple[int, ...] = _IMSUBIMAGE_DEFAULTS['keepaxes'],
 ) -> Any:
     """Extract a CASA-style image section
 
@@ -3296,13 +3420,18 @@ def immath(
     """
     return _call_casa(immath, locals())
 
+_IMREGRID_DEFAULTS: dict[str, Any] = {
+    'axes': [-1],
+    'shape': [-1],
+}
+
 def imregrid(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     template: StrPath | Mapping[str, ParameterData] = 'get',
     output: StrPath = '',
     asvelocity: bool = True,
-    axes: int | list[int] | tuple[int, ...] = [-1],
-    shape: int | list[int] | tuple[int, ...] = [-1],
+    axes: int | list[int] | tuple[int, ...] = _IMREGRID_DEFAULTS['axes'],
+    shape: int | list[int] | tuple[int, ...] = _IMREGRID_DEFAULTS['shape'],
     interpolation: Literal['linear', 'nearest', 'cubic'] = 'linear',
     decimate: int = 10,
     replicate: bool = False,
@@ -3364,6 +3493,11 @@ def feather(
     """
     return _call_casa(feather, locals())
 
+_IMPORTFITS_DEFAULTS: dict[str, Any] = {
+    'defaultaxesvalues': [],
+    'beam': [],
+}
+
 def importfits(
     fitsimage: StrPath = '',
     imagename: StrPath = '',
@@ -3372,8 +3506,8 @@ def importfits(
     zeroblanks: bool = True,
     overwrite: bool = False,
     defaultaxes: bool = False,
-    defaultaxesvalues: ParameterData | list[ParameterData] | tuple[ParameterData, ...] = [],
-    beam: str | list[str] | tuple[str, ...] = [],
+    defaultaxesvalues: ParameterData | list[ParameterData] | tuple[ParameterData, ...] = _IMPORTFITS_DEFAULTS['defaultaxesvalues'],
+    beam: str | list[str] | tuple[str, ...] = _IMPORTFITS_DEFAULTS['beam'],
 ) -> Any:
     """Import a FITS image into a CASA image
 
@@ -3441,6 +3575,12 @@ def msconvert(
     """
     return _run("msconvert", _explicit(locals(), ('vis', 'outputvis', 'outformat', 'datagroups', 'partitionscheme', 'withpointing', 'padding', 'chunks', 'codec', 'nthreads', 'overwrite')))
 
+_SIMANALYZE_DEFAULTS: dict[str, Any] = {
+    'imsize': [0, 0],
+    'mask': [],
+    'outertaper': [],
+}
+
 def simanalyze(
     project: str = 'sim',
     image: bool = True,
@@ -3448,15 +3588,15 @@ def simanalyze(
     skymodel: StrPath = '',
     vis: str = 'default',
     modelimage: str = '',
-    imsize: int | list[int] | tuple[int, ...] = [0, 0],
+    imsize: int | list[int] | tuple[int, ...] = _SIMANALYZE_DEFAULTS['imsize'],
     imdirection: str = '',
     cell: str | list[str] | tuple[str, ...] = '',
     interactive: bool = False,
     niter: int = 0,
     threshold: str = '0.1mJy',
     weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = 'natural',
-    mask: str | list[str] | tuple[str, ...] = [],
-    outertaper: str | list[str] | tuple[str, ...] = [],
+    mask: str | list[str] | tuple[str, ...] = _SIMANALYZE_DEFAULTS['mask'],
+    outertaper: str | list[str] | tuple[str, ...] = _SIMANALYZE_DEFAULTS['outertaper'],
     pbcor: bool = True,
     stokes: str = 'I',
     featherimage: str = '',
@@ -3531,8 +3671,13 @@ def simanalyze(
     """
     return _call_casa(simanalyze, locals())
 
+_TSDIMAGING_DEFAULTS: dict[str, Any] = {
+    'infiles': [],
+    'imsize': [],
+}
+
 def tsdimaging(
-    infiles: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
+    infiles: StrPath | list[StrPath] | tuple[StrPath, ...] = _TSDIMAGING_DEFAULTS['infiles'],
     outfile: StrPath = '',
     overwrite: bool = False,
     field: str | list[str] | tuple[str, ...] = '',
@@ -3552,15 +3697,15 @@ def tsdimaging(
     pointingcolumn: str = 'direction',
     convertfirst: str = 'never',
     projection: str = 'SIN',
-    imsize: int | list[int] | tuple[int, ...] = [],
+    imsize: int | list[int] | tuple[int, ...] = _TSDIMAGING_DEFAULTS['imsize'],
     cell: str | list[str] | tuple[str, ...] = '',
     phasecenter: str = '',
     stokes: str = 'I',
     gridfunction: str = 'BOX',
     convsupport: int = -1,
-    truncate: int | float | str = -1,
-    gwidth: int | float | str = -1,
-    jwidth: int | float | str = -1,
+    truncate: float | str = -1,
+    gwidth: float | str = -1,
+    jwidth: float | str = -1,
     clipminmax: bool = False,
     minweight: float = 0.1,
     brightnessunit: Literal['', 'K', 'Jy/beam'] = '',
@@ -3627,16 +3772,21 @@ def tsdimaging(
     """
     return _call_casa(tsdimaging, locals())
 
+_CONCAT_DEFAULTS: dict[str, Any] = {
+    'vis': [],
+    'visweightscale': [],
+}
+
 def concat(
-    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = _CONCAT_DEFAULTS['vis'],
     concatvis: StrPath = '',
-    freqtol: int | float | str | dict[str, object] = '',
-    dirtol: int | float | str | dict[str, object] = '',
+    freqtol: float | str | dict[str, object] = '',
+    dirtol: float | str | dict[str, object] = '',
     respectname: bool = False,
     timesort: bool = False,
     copypointing: bool = True,
-    visweightscale: float | list[float] | tuple[float, ...] = [],
-    forcesingleephemfield: int | float | str | dict[str, object] = '',
+    visweightscale: float | list[float] | tuple[float, ...] = _CONCAT_DEFAULTS['visweightscale'],
+    forcesingleephemfield: float | str | dict[str, object] = '',
     *,
     outformat: Literal['', 'msv2', 'msv4'] = '',
 ) -> Any:
@@ -3666,6 +3816,15 @@ def concat(
     """
     return _call_casa(concat, locals())
 
+_SIMALMA_DEFAULTS: dict[str, Any] = {
+    'direction': [],
+    'mapsize': ['', ''],
+    'antennalist': ['alma.cycle1.1.cfg', 'aca.cycle1.cfg'],
+    'correlator': ['BLC', 'BLC', 'ACASpec'],
+    'totaltime': ['20min', '1h'],
+    'imsize': [128, 128],
+}
+
 def simalma(
     project: str = 'sim',
     dryrun: bool = True,
@@ -3680,17 +3839,17 @@ def simalma(
     setpointings: bool = True,
     ptgfile: StrPath = '$project.ptg.txt',
     integration: str = '10s',
-    direction: str | list[str] | tuple[str, ...] = [],
-    mapsize: str | list[str] | tuple[str, ...] = ['', ''],
-    antennalist: str | list[str] | tuple[str, ...] = ['alma.cycle1.1.cfg', 'aca.cycle1.cfg'],
-    correlator: str | list[str] | tuple[str, ...] = ['BLC', 'BLC', 'ACASpec'],
+    direction: str | list[str] | tuple[str, ...] = _SIMALMA_DEFAULTS['direction'],
+    mapsize: str | list[str] | tuple[str, ...] = _SIMALMA_DEFAULTS['mapsize'],
+    antennalist: str | list[str] | tuple[str, ...] = _SIMALMA_DEFAULTS['antennalist'],
+    correlator: str | list[str] | tuple[str, ...] = _SIMALMA_DEFAULTS['correlator'],
     hourangle: str = 'transit',
-    totaltime: str | list[str] | tuple[str, ...] = ['20min', '1h'],
+    totaltime: str | list[str] | tuple[str, ...] = _SIMALMA_DEFAULTS['totaltime'],
     tpnant: int = 0,
     tptime: str = '0s',
     pwv: float = 0.5,
     image: bool = True,
-    imsize: int | list[int] | tuple[int, ...] = [128, 128],
+    imsize: int | list[int] | tuple[int, ...] = _SIMALMA_DEFAULTS['imsize'],
     imdirection: str = '',
     cell: str = '',
     niter: int = 0,
@@ -3757,6 +3916,10 @@ def simalma(
     """
     return _call_casa(simalma, locals())
 
+_GETJYPERKALMA_DEFAULTS: dict[str, Any] = {
+    'backup_hosts': [],
+}
+
 def getjyperkalma(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -3767,7 +3930,7 @@ def getjyperkalma(
     retry_wait_time: int = 5,
     spw: str = '',
     pol: str = '',
-    backup_hosts: str | list[str] | tuple[str, ...] = [],
+    backup_hosts: str | list[str] | tuple[str, ...] = _GETJYPERKALMA_DEFAULTS['backup_hosts'],
     *,
     output: StrPath = '',
     overwrite: bool = False,
@@ -3832,15 +3995,19 @@ def getephemtable(
     """
     return _call_casa(getephemtable, locals())
 
+_GETCALMODVLA_DEFAULTS: dict[str, Any] = {
+    'hosts': ['http://obs.vla.nrao.edu/calmodvla'],
+}
+
 def getcalmodvla(
     outfile: StrPath = '',
     overwrite: bool = False,
     source: str = '',
     direction: str = '',
     band: str = '',
-    obsdate: int | float | str = 0,
-    refdate: int | float | str = 0,
-    hosts: str | list[str] | tuple[str, ...] = ['http://obs.vla.nrao.edu/calmodvla'],
+    obsdate: float | str = 0,
+    refdate: float | str = 0,
+    hosts: str | list[str] | tuple[str, ...] = _GETCALMODVLA_DEFAULTS['hosts'],
 ) -> Any:
     """Retrieve a calibrator brightness model from the VLA service.
 
@@ -3860,14 +4027,18 @@ def getcalmodvla(
     """
     return _call_casa(getcalmodvla, locals())
 
+_GETANTPOSALMA_DEFAULTS: dict[str, Any] = {
+    'hosts': ['https://asa.alma.cl/uncertainties-service/uncertainties/versions/last/measurements/casa/'],
+}
+
 def getantposalma(
     outfile: StrPath = '',
     overwrite: bool = False,
     asdm: str = '',
     tw: str = '',
-    snr: Literal['default'] | int | float = 'default',
+    snr: Literal['default'] | float = 'default',
     search: str = 'both_latest',
-    hosts: str | list[str] | tuple[str, ...] = ['https://asa.alma.cl/uncertainties-service/uncertainties/versions/last/measurements/casa/'],
+    hosts: str | list[str] | tuple[str, ...] = _GETANTPOSALMA_DEFAULTS['hosts'],
     firstintegration: bool = True,
     nretry: int = 0,
     rdelay: float = 3.0,
@@ -3892,11 +4063,15 @@ def getantposalma(
     """
     return _call_casa(getantposalma, locals())
 
+_SMOOTHCAL_DEFAULTS: dict[str, Any] = {
+    'field': [],
+}
+
 def smoothcal(
     vis: StrPath = '',
     tablein: StrPath = '',
     caltable: StrPath = '',
-    field: str | list[str] | tuple[str, ...] = [],
+    field: str | list[str] | tuple[str, ...] = _SMOOTHCAL_DEFAULTS['field'],
     smoothtype: str = 'median',
     smoothtime: float = 60.0,
     ratesmooth: bool = False,
@@ -3961,13 +4136,17 @@ def plotweather(
     """
     return _call_casa(plotweather, locals())
 
+_INITWEIGHTS_DEFAULTS: dict[str, Any] = {
+    'spwmap': [],
+}
+
 def initweights(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     wtmode: Literal['delwtsp', 'nyq', 'ones', 'tsys', 'weight', 'tinttsys', 'sigma', 'delsigsp'] = 'nyq',
     tsystable: StrPath = '',
     gainfield: str = '',
     interp: str = '',
-    spwmap: int | list[int] | tuple[int, ...] = [],
+    spwmap: int | list[int] | tuple[int, ...] = _INITWEIGHTS_DEFAULTS['spwmap'],
     dowtsp: bool = False,
 ) -> Any:
     """Initialize MeasurementSet weights and their channel spectra.
@@ -3985,6 +4164,10 @@ def initweights(
         dowtsp: Create WEIGHT_SPECTRUM when it is absent.
     """
     return _call_casa(initweights, locals())
+
+_STATWT_DEFAULTS: dict[str, Any] = {
+    'wtrange': [],
+}
 
 def statwt(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
@@ -4008,7 +4191,7 @@ def statwt(
     maxiter: int = -1,
     fitspw: str = '',
     excludechans: bool = False,
-    wtrange: float | list[float] | tuple[float, ...] = [],
+    wtrange: float | list[float] | tuple[float, ...] = _STATWT_DEFAULTS['wtrange'],
     flagbackup: bool = True,
     preview: bool = False,
     datacolumn: str = 'corrected',
@@ -4099,6 +4282,10 @@ def listcal(
     """
     return _call_casa(listcal, locals())
 
+_PLOTBANDPASS_DEFAULTS: dict[str, Any] = {
+    'plotrange': [0.0, 0.0, 0.0, 0.0],
+}
+
 def plotbandpass(
     caltable: str = '',
     antenna: str | int | list[str] | tuple[str, ...] | list[int] | tuple[int, ...] = '',
@@ -4107,7 +4294,7 @@ def plotbandpass(
     yaxis: str = 'amp',
     xaxis: str = 'chan',
     figfile: str = '',
-    plotrange: float | list[float] | tuple[float, ...] = [0.0, 0.0, 0.0, 0.0],
+    plotrange: float | list[float] | tuple[float, ...] = _PLOTBANDPASS_DEFAULTS['plotrange'],
     caltable2: str = '',
     overlay: str = '',
     showflagged: bool = False,
@@ -4252,29 +4439,38 @@ def predictcomp(
     """
     return _call_casa(predictcomp, locals())
 
+_WVRGCAL_DEFAULTS: dict[str, Any] = {
+    'sourceflag': [],
+    'tie': [],
+    'wvrflag': [],
+    'spw': [],
+    'wvrspw': [],
+    'refant': [],
+}
+
 def wvrgcal(
     vis: StrPath = '',
     caltable: StrPath = '',
     toffset: float = 0.0,
     segsource: bool = True,
-    sourceflag: str | list[str] | tuple[str, ...] = [],
-    tie: str | list[str] | tuple[str, ...] = [],
+    sourceflag: str | list[str] | tuple[str, ...] = _WVRGCAL_DEFAULTS['sourceflag'],
+    tie: str | list[str] | tuple[str, ...] = _WVRGCAL_DEFAULTS['tie'],
     nsol: int = 1,
     disperse: bool = False,
-    wvrflag: str | list[str] | tuple[str, ...] = [],
+    wvrflag: str | list[str] | tuple[str, ...] = _WVRGCAL_DEFAULTS['wvrflag'],
     statfield: str = '',
     statsource: str = '',
     smooth: str = '',
     scale: float = 1.0,
-    spw: int | list[int] | tuple[int, ...] = [],
-    wvrspw: int | list[int] | tuple[int, ...] = [],
+    spw: int | list[int] | tuple[int, ...] = _WVRGCAL_DEFAULTS['spw'],
+    wvrspw: int | list[int] | tuple[int, ...] = _WVRGCAL_DEFAULTS['wvrspw'],
     reversespw: str = '',
     cont: bool = False,
     maxdistm: float = 500.0,
     minnumants: int = 2,
     mingoodfrac: float = 0.8,
     usefieldtab: bool = False,
-    refant: str | list[str] | tuple[str, ...] = [],
+    refant: str | list[str] | tuple[str, ...] = _WVRGCAL_DEFAULTS['refant'],
     offsetstable: StrPath = '',
     rseed: int = 0,
 ) -> Any:
@@ -4313,6 +4509,14 @@ def wvrgcal(
     """
     return _call_casa(wvrgcal, locals())
 
+_POLCAL_DEFAULTS: dict[str, Any] = {
+    'smodel': [],
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+}
+
 def polcal(
     vis: StrPath = '',
     caltable: StrPath = '',
@@ -4321,26 +4525,26 @@ def polcal(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = 'obs,scan',
     preavg: float = 300.0,
     refant: str = '',
     minblperant: int = 4,
     minsnr: float = 3.0,
     poltype: Literal['Dflls', 'D', 'Dlls', 'D+QU', 'D+X', 'PosAng', 'X', 'Dfgen', 'Dfgen+X', 'Df+X', 'Df', 'Dgen+X', 'Dgen+QU', 'Df+QU', 'Dgen', 'Xfparang+QU', 'Xf', 'Dfgen+QU', 'Xj', 'Xparang+QU'] = 'D+QU',
-    smodel: float | list[float] | tuple[float, ...] = [],
+    smodel: float | list[float] | tuple[float, ...] = _POLCAL_DEFAULTS['smodel'],
     append: bool = False,
     docallib: bool = False,
     callib: StrPath = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _POLCAL_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _POLCAL_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _POLCAL_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _POLCAL_DEFAULTS['spwmap'],
 ) -> Any:
     """Solve polarization leakage and cross-hand calibration.
 
@@ -4420,16 +4624,20 @@ def polfromgain(
     """
     return _call_casa(polfromgain, locals())
 
+_SDCAL_DEFAULTS: dict[str, Any] = {
+    'spwmap': {},
+}
+
 def sdcal(
     infile: StrPath = '',
     calmode: Literal['ps', 'otfraster', 'otf', 'tsys', 'apply', 'ps,apply', 'tsys,apply', 'ps,tsys,apply', 'otfraster,apply', 'otfraster,tsys,apply', 'otf,apply', 'otf,tsys,apply'] = 'ps',
-    fraction: str | int | float = '10%',
+    fraction: str | float = '10%',
     noff: int = -1,
     width: float = 0.5,
     elongated: bool = False,
     applytable: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     interp: str = '',
-    spwmap: list[int] | dict[int | str, list[int]] = {},
+    spwmap: list[int] | dict[int | str, list[int]] = _SDCAL_DEFAULTS['spwmap'],
     outfile: StrPath = '',
     overwrite: bool = False,
     field: str = '',
@@ -4466,10 +4674,14 @@ def sdcal(
     """
     return _call_casa(sdcal, locals())
 
+_SDGAINCAL_DEFAULTS: dict[str, Any] = {
+    'spwmap': [],
+}
+
 def sdgaincal(
     infile: StrPath = '',
     calmode: Literal['doublecircle'] = 'doublecircle',
-    radius: str | int | float = '',
+    radius: str | float = '',
     smooth: bool = True,
     antenna: str = '',
     field: str = '',
@@ -4478,7 +4690,7 @@ def sdgaincal(
     intent: str = '',
     applytable: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     interp: str | list[str] | tuple[str, ...] = '',
-    spwmap: list[int] | list[list[int]] | tuple[int, ...] | tuple[tuple[int, ...], ...] | dict[int, list[int]] = [],
+    spwmap: list[int] | list[list[int]] | tuple[int, ...] | tuple[tuple[int, ...], ...] | dict[int, list[int]] = _SDGAINCAL_DEFAULTS['spwmap'],
     outfile: StrPath = '',
     overwrite: bool = False,
 ) -> Any:
@@ -4556,6 +4768,12 @@ def sdsmooth(
     """
     return _call_casa(sdsmooth, locals())
 
+_SDBASELINE_DEFAULTS: dict[str, Any] = {
+    'edge': [0, 0],
+    'addwn': [0],
+    'rejwn': [],
+}
+
 def sdbaseline(
     infile: StrPath = '',
     datacolumn: str = 'data',
@@ -4571,7 +4789,7 @@ def sdbaseline(
     thresh: float = 5.0,
     avg_limit: int = 4,
     minwidth: int = 4,
-    edge: list[int] = [0, 0],
+    edge: list[int] = _SDBASELINE_DEFAULTS['edge'],
     blmode: str = 'fit',
     dosubtract: bool = True,
     blformat: str | list[str] = 'text',
@@ -4582,9 +4800,9 @@ def sdbaseline(
     npiece: int = 2,
     applyfft: bool = True,
     fftmethod: str = 'fft',
-    fftthresh: float | int | str = 3.0,
-    addwn: int | str | list[int] = [0],
-    rejwn: int | str | list[int] = [],
+    fftthresh: float | str = 3.0,
+    addwn: int | str | list[int] = _SDBASELINE_DEFAULTS['addwn'],
+    rejwn: int | str | list[int] = _SDBASELINE_DEFAULTS['rejwn'],
     clipthresh: float = 3.0,
     clipniter: int = 0,
     blparam: str = '',
@@ -4652,6 +4870,11 @@ def sdbaseline(
     """
     return _call_casa(sdbaseline, locals())
 
+_SDFIT_DEFAULTS: dict[str, Any] = {
+    'nfit': [0],
+    'edge': [0, 0],
+}
+
 def sdfit(
     infile: StrPath = '',
     datacolumn: str = 'data',
@@ -4667,11 +4890,11 @@ def sdfit(
     polaverage: Literal['', 'stokes', 'geometric'] = '',
     fitfunc: Literal['gaussian', 'lorentzian'] = 'gaussian',
     fitmode: Literal['list', 'auto'] = 'list',
-    nfit: int | list[int] = [0],
+    nfit: int | list[int] = _SDFIT_DEFAULTS['nfit'],
     thresh: float = 5.0,
     avg_limit: int = 4,
     minwidth: int = 4,
-    edge: list[int] = [0, 0],
+    edge: list[int] = _SDFIT_DEFAULTS['edge'],
     outfile: str = '',
     overwrite: bool = False,
 ) -> Any:
@@ -4793,14 +5016,19 @@ def sdatmcor(
     """
     return _call_casa(sdatmcor, locals())
 
+_MAKEMASK_DEFAULTS: dict[str, Any] = {
+    'inpfreqs': [],
+    'outfreqs': [],
+}
+
 def makemask(
     mode: Literal['list', 'copy', 'expand', 'delete', 'setdefaultmask'] = 'list',
     inpimage: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     inpmask: str | list[str] | tuple[str, ...] = '',
     output: StrPath = '',
     overwrite: bool = False,
-    inpfreqs: str | list[int] = [],
-    outfreqs: str | list[int] = [],
+    inpfreqs: str | list[int] = _MAKEMASK_DEFAULTS['inpfreqs'],
+    outfreqs: str | list[int] = _MAKEMASK_DEFAULTS['outfreqs'],
 ) -> Any:
     """Create, copy, expand, delete, or set default image masks
 
@@ -4819,6 +5047,11 @@ def makemask(
     """
     return _call_casa(makemask, locals())
 
+_IMFIT_DEFAULTS: dict[str, Any] = {
+    'includepix': [],
+    'excludepix': [],
+}
+
 def imfit(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     box: str = '',
@@ -4826,8 +5059,8 @@ def imfit(
     chans: str | int | list[int] = '',
     stokes: str = '',
     mask: str = '',
-    includepix: float | list[float] | tuple[float, ...] = [],
-    excludepix: float | list[float] | tuple[float, ...] = [],
+    includepix: float | list[float] | tuple[float, ...] = _IMFIT_DEFAULTS['includepix'],
+    excludepix: float | list[float] | tuple[float, ...] = _IMFIT_DEFAULTS['excludepix'],
     residual: StrPath = '',
     model: StrPath = '',
     estimates: StrPath = '',
@@ -4840,8 +5073,8 @@ def imfit(
     offset: float = 0.0,
     fixoffset: bool = False,
     stretch: bool = False,
-    rms: int | float | str | Mapping[str, ParameterData] = 0,
-    noisefwhm: int | float | str | Mapping[str, ParameterData] = '',
+    rms: float | str | Mapping[str, ParameterData] = 0,
+    noisefwhm: float | str | Mapping[str, ParameterData] = '',
     summary: StrPath = '',
 ) -> Any:
     """Fit two-dimensional Gaussian components to an image
@@ -4921,10 +5154,14 @@ def imcontsub(
     """
     return _call_casa(imcontsub, locals())
 
+_IMCOLLAPSE_DEFAULTS: dict[str, Any] = {
+    'axes': [],
+}
+
 def imcollapse(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     function: str = '',
-    axes: int | str | list[int] | list[str] = [],
+    axes: int | str | list[int] | list[str] = _IMCOLLAPSE_DEFAULTS['axes'],
     outfile: StrPath = '',
     box: str = '',
     region: str = '',
@@ -5040,10 +5277,14 @@ def imval(
     """
     return _call_casa(imval, locals())
 
+_IMREBIN_DEFAULTS: dict[str, Any] = {
+    'factor': [],
+}
+
 def imrebin(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     outfile: StrPath = '',
-    factor: int | list[int] | tuple[int, ...] = [],
+    factor: int | list[int] | tuple[int, ...] = _IMREBIN_DEFAULTS['factor'],
     region: StrPath | Mapping[str, ParameterData] = '',
     box: str = '',
     chans: str = '',
@@ -5173,6 +5414,22 @@ def specflux(
     """
     return _call_casa(specflux, locals())
 
+_SPECFIT_DEFAULTS: dict[str, Any] = {
+    'pampest': [],
+    'pcenterest': [],
+    'pfwhmest': [],
+    'pfix': [],
+    'gmampcon': [],
+    'gmcentercon': [],
+    'gmfwhmcon': [],
+    'gmampest': [0.0],
+    'gmcenterest': [0.0],
+    'gmfwhmest': [0.0],
+    'goodamprange': [0.0],
+    'goodcenterrange': [0.0],
+    'goodfwhmrange': [0.0],
+}
+
 def specfit(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     box: str = '',
@@ -5199,25 +5456,25 @@ def specfit(
     wantreturn: bool = True,
     stretch: bool = False,
     logresults: bool = True,
-    pampest: float | list[float] | tuple[float, ...] = [],
-    pcenterest: float | list[float] | tuple[float, ...] = [],
-    pfwhmest: float | list[float] | tuple[float, ...] = [],
-    pfix: float | list[float] | tuple[float, ...] = [],
+    pampest: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['pampest'],
+    pcenterest: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['pcenterest'],
+    pfwhmest: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['pfwhmest'],
+    pfix: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['pfix'],
     gmncomps: int | list[int] | tuple[int, ...] = 0,
-    gmampcon: float | list[float] | tuple[float, ...] = [],
-    gmcentercon: float | list[float] | tuple[float, ...] = [],
-    gmfwhmcon: float | list[float] | tuple[float, ...] = [],
-    gmampest: list[float] | tuple[float, ...] = [0.0],
-    gmcenterest: list[float] | tuple[float, ...] = [0.0],
-    gmfwhmest: list[float] | tuple[float, ...] = [0.0],
+    gmampcon: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmampcon'],
+    gmcentercon: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmcentercon'],
+    gmfwhmcon: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmfwhmcon'],
+    gmampest: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmampest'],
+    gmcenterest: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmcenterest'],
+    gmfwhmest: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmfwhmest'],
     gmfix: str | list[str] | tuple[str, ...] = '',
     logfile: StrPath = '',
     append: bool = True,
     pfunc: str | list[str] | tuple[str, ...] = '',
-    goodamprange: list[float] | tuple[float, ...] = [0.0],
-    goodcenterrange: list[float] | tuple[float, ...] = [0.0],
-    goodfwhmrange: list[float] | tuple[float, ...] = [0.0],
-    sigma: ParameterData = '',
+    goodamprange: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['goodamprange'],
+    goodcenterrange: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['goodcenterrange'],
+    goodfwhmrange: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['goodfwhmrange'],
+    sigma: StrPath | float | NDArray[Any] | list[ParameterData] | tuple[ParameterData, ...] = '',
     outsigma: StrPath = '',
 ) -> Any:
     """Fit 1D Gaussian, Lorentzian, and polynomial models along a spectral axis
@@ -5326,6 +5583,12 @@ def specsmooth(
     """
     return _call_casa(specsmooth, locals())
 
+_SPXFIT_DEFAULTS: dict[str, Any] = {
+    'spxest': [],
+    'spxfix': [],
+    'div': [],
+}
+
 def spxfit(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     box: str = '',
@@ -5337,9 +5600,9 @@ def spxfit(
     minpts: int = 1,
     multifit: bool = False,
     spxtype: str = 'plp',
-    spxest: list[float] | tuple[float, ...] = [],
-    spxfix: list[bool] | tuple[bool, ...] = [],
-    div: str | float | list[ParameterData] = [],
+    spxest: list[float] | tuple[float, ...] = _SPXFIT_DEFAULTS['spxest'],
+    spxfix: list[bool] | tuple[bool, ...] = _SPXFIT_DEFAULTS['spxfix'],
+    div: str | float | list[ParameterData] = _SPXFIT_DEFAULTS['div'],
     spxsol: StrPath = '',
     spxerr: StrPath = '',
     model: StrPath = '',
@@ -5349,7 +5612,7 @@ def spxfit(
     logresults: bool = True,
     logfile: StrPath = '',
     append: bool = True,
-    sigma: ParameterData = '',
+    sigma: StrPath | float | NDArray[Any] | list[ParameterData] | tuple[ParameterData, ...] = '',
     outsigma: StrPath = '',
 ) -> Any:
     """Fit power-law or logarithmic spectral models across frequency planes or images
@@ -5425,6 +5688,10 @@ def rmfit(
     """
     return _call_casa(rmfit, locals())
 
+_IMDEV_DEFAULTS: dict[str, Any] = {
+    'grid': [1, 1],
+}
+
 def imdev(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     outfile: StrPath = '',
@@ -5435,7 +5702,7 @@ def imdev(
     mask: str = '',
     overwrite: bool = False,
     stretch: bool = False,
-    grid: list[int] | tuple[int, ...] = [1, 1],
+    grid: list[int] | tuple[int, ...] = _IMDEV_DEFAULTS['grid'],
     anchor: str | list[int] = 'ref',
     xlength: str | int = '1pix',
     ylength: str | int = '1pix',
@@ -5482,31 +5749,37 @@ def imdev(
     """
     return _call_casa(imdev, locals())
 
+_IMBASELINE_DEFAULTS: dict[str, Any] = {
+    'edge': [0, 0],
+    'addwn': [0],
+    'rejwn': [],
+}
+
 def imbaseline(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     linefile: StrPath = '',
     output_cont: bool = False,
-    bloutput: ParameterData = '',
+    bloutput: StrPath = '',
     maskmode: str = 'list',
     chans: str = '',
     thresh: float = 5.0,
     avg_limit: int = 4,
     minwidth: int = 4,
-    edge: int | list[int] | tuple[int, ...] = [0, 0],
+    edge: int | list[int] | tuple[int, ...] = _IMBASELINE_DEFAULTS['edge'],
     blfunc: str = 'poly',
     order: int = 5,
     npiece: int = 3,
     applyfft: bool = True,
-    fftthresh: ParameterData = 3.0,
-    addwn: ParameterData = [0],
-    rejwn: ParameterData = [],
+    fftthresh: float | str = 3.0,
+    addwn: int | list[int] | tuple[int, ...] = _IMBASELINE_DEFAULTS['addwn'],
+    rejwn: int | list[int] | tuple[int, ...] = _IMBASELINE_DEFAULTS['rejwn'],
     blparam: str = '',
     clipniter: int = 0,
     clipthresh: float = 3.0,
     dirkernel: Literal['none', 'gaussian', 'boxcar', 'image'] = 'none',
-    major: ParameterData = '',
-    minor: ParameterData = '',
-    pa: ParameterData = '',
+    major: str | float | Mapping[str, ParameterData] = '',
+    minor: str | float | Mapping[str, ParameterData] = '',
+    pa: str | float | Mapping[str, ParameterData] = '',
     kimage: StrPath = '',
     scale: float = -1.0,
     spkernel: Literal['none', 'gaussian', 'boxcar'] = 'none',
@@ -5553,14 +5826,14 @@ def imbaseline(
 def uvcontsub(
     vis: StrPath = '',
     outputvis: StrPath = '',
-    field: ParameterData = '',
-    spw: ParameterData = '',
-    scan: ParameterData = '',
-    intent: ParameterData = '',
-    array: ParameterData = '',
-    observation: ParameterData = '',
+    field: str = '',
+    spw: str = '',
+    scan: str = '',
+    intent: str = '',
+    array: str = '',
+    observation: str = '',
     datacolumn: str = 'data',
-    fitspec: ParameterData = '',
+    fitspec: str | Mapping[str, ParameterData] = '',
     fitmethod: Literal['gsl', 'casacore', 'GSL', 'CASACORE'] = 'gsl',
     fitorder: int = 0,
     writemodel: bool = False,
@@ -5597,14 +5870,14 @@ def phaseshift(
     vis: StrPath = '',
     outputvis: StrPath = '',
     keepmms: bool = True,
-    field: ParameterData = '',
-    spw: ParameterData = '',
-    scan: ParameterData = '',
-    intent: ParameterData = '',
-    array: ParameterData = '',
-    observation: ParameterData = '',
+    field: str = '',
+    spw: str = '',
+    scan: str = '',
+    intent: str = '',
+    array: str = '',
+    observation: str = '',
     datacolumn: str = 'all',
-    phasecenter: ParameterData = '',
+    phasecenter: str | Mapping[str, ParameterData] = '',
 ) -> Any:
     """Shift the phase center of a MeasurementSet.
 
@@ -5632,14 +5905,19 @@ def phaseshift(
     """
     return _call_casa(phaseshift, locals())
 
+_FIXVIS_DEFAULTS: dict[str, Any] = {
+    'field': [],
+    'distances': [],
+}
+
 def fixvis(
     vis: StrPath = '',
     outputvis: StrPath = '',
-    field: ParameterData = [],
+    field: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = _FIXVIS_DEFAULTS['field'],
     refcode: str = '',
     reuse: bool = True,
-    phasecenter: ParameterData = '',
-    distances: ParameterData = [],
+    phasecenter: str = '',
+    distances: str | list[str] | tuple[str, ...] = _FIXVIS_DEFAULTS['distances'],
     datacolumn: str = 'all',
 ) -> Any:
     """Recalculate UVW coordinates and optionally shift phase center.
@@ -5661,12 +5939,16 @@ def fixvis(
     """
     return _call_casa(fixvis, locals())
 
+_FIXPLANETS_DEFAULTS: dict[str, Any] = {
+    'field': [],
+}
+
 def fixplanets(
     vis: StrPath = '',
-    field: ParameterData = [],
+    field: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = _FIXPLANETS_DEFAULTS['field'],
     fixuvw: bool = False,
-    direction: ParameterData = '',
-    refant: ParameterData = 0,
+    direction: StrPath = '',
+    refant: str | int = 0,
     reftime: str = 'first',
 ) -> Any:
     """Attach ephemerides or fix moving-target directions and UVW coordinates.
@@ -5690,24 +5972,24 @@ def cvel2(
     outputvis: StrPath = '',
     keepmms: bool = True,
     passall: bool = False,
-    field: ParameterData = '',
-    spw: ParameterData = '',
-    scan: ParameterData = '',
-    antenna: ParameterData = '',
-    correlation: ParameterData = '',
-    timerange: ParameterData = '',
-    intent: ParameterData = '',
-    array: ParameterData = '',
-    uvrange: ParameterData = '',
-    observation: ParameterData = '',
-    feed: ParameterData = '',
+    field: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    spw: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    scan: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    antenna: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    correlation: str | list[str] | tuple[str, ...] = '',
+    timerange: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    intent: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    array: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    uvrange: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    observation: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    feed: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
     datacolumn: str = 'all',
     mode: str = 'channel',
     nchan: int = -1,
-    start: ParameterData = 0,
-    width: ParameterData = 1,
+    start: str | float = 0,
+    width: str | float = 1,
     interpolation: str = 'linear',
-    phasecenter: ParameterData = '',
+    phasecenter: str | int = '',
     restfreq: str = '',
     outframe: str = '',
     veltype: str = 'radio',
@@ -5766,9 +6048,13 @@ def cvel2(
     """
     return _call_casa(cvel2, locals())
 
+_CONJUGATEVIS_DEFAULTS: dict[str, Any] = {
+    'spwlist': [],
+}
+
 def conjugatevis(
     vis: StrPath = '',
-    spwlist: ParameterData = [],
+    spwlist: int | list[int] | tuple[int, ...] = _CONJUGATEVIS_DEFAULTS['spwlist'],
     outputvis: StrPath = '',
     overwrite: bool = False,
 ) -> Any:
@@ -5791,25 +6077,25 @@ def visstat(
     axis: Literal['data_desc_id', 'field_id', 'flag', 'imaginary', 'feed1', 'flag_row', 'interval', 'imag', 'phase', 'array_id', 'amp', 'real', 'antenna2', 'weight_spectrum', 'scan_number', 'amplitude', 'uvrange', 'antenna1', 'feed2', 'time', 'scan'] = 'amplitude',
     datacolumn: str = 'data',
     useflags: bool = True,
-    spw: ParameterData = '',
-    field: ParameterData = '',
+    spw: str = '',
+    field: str = '',
     selectdata: bool = True,
-    antenna: ParameterData = '',
-    uvrange: ParameterData = '',
-    timerange: ParameterData = '',
-    correlation: ParameterData = '',
-    scan: ParameterData = '',
-    array: ParameterData = '',
-    observation: ParameterData = '',
+    antenna: str = '',
+    uvrange: str = '',
+    timerange: str = '',
+    correlation: str = '',
+    scan: str = '',
+    array: str = '',
+    observation: str | int = '',
     timeaverage: bool = False,
     timebin: str = '0s',
-    timespan: ParameterData = '',
+    timespan: str | list[str] | tuple[str, ...] = '',
     maxuvwdistance: float = 0.0,
     disableparallel: bool = False,
     ddistart: int = -1,
     taql: str = '',
     monolithic_processing: bool = False,
-    intent: ParameterData = '',
+    intent: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
     reportingaxes: Literal['ddid', 'field', 'integration'] = 'ddid',
     doquantiles: bool = True,
 ) -> Any:
@@ -5864,13 +6150,17 @@ def visstat(
     """
     return _call_casa(visstat, locals())
 
+_VISHEAD_DEFAULTS: dict[str, Any] = {
+    'listitems': ['telescope', 'observer', 'project', 'field', 'freq_group_name', 'spw_name', 'schedule', 'schedule_type', 'release_date'],
+}
+
 def vishead(
     vis: StrPath = '',
     mode: Literal['put', 'get', 'summary', 'list', ''] = 'summary',
-    listitems: str | list[str] | tuple[str, ...] = ['telescope', 'observer', 'project', 'field', 'freq_group_name', 'spw_name', 'schedule', 'schedule_type', 'release_date'],
+    listitems: str | list[str] | tuple[str, ...] = _VISHEAD_DEFAULTS['listitems'],
     hdkey: str = '',
     hdindex: str = '',
-    hdvalue: ParameterData = '',
+    hdvalue: str | bool | float | list[ParameterData] | tuple[ParameterData, ...] | NDArray[Any] = '',
 ) -> Any:
     """Inspect or edit MeasurementSet header keywords.
 
@@ -5891,17 +6181,17 @@ def listvis(
     vis: StrPath = '',
     options: str = 'ap',
     datacolumn: str = 'data',
-    field: ParameterData = '',
-    spw: ParameterData = '*',
+    field: str = '',
+    spw: str = '*',
     selectdata: bool = False,
-    antenna: ParameterData = '',
-    timerange: ParameterData = '',
-    correlation: ParameterData = '',
-    scan: ParameterData = '',
-    feed: ParameterData = '',
-    array: ParameterData = '',
-    observation: ParameterData = '',
-    uvrange: ParameterData = '',
+    antenna: str = '',
+    timerange: str = '',
+    correlation: str = '',
+    scan: str = '',
+    feed: str = '',
+    array: str = '',
+    observation: str | int = '',
+    uvrange: str = '',
     average: Literal['', 'none', 'chan', 'both', 'time'] = '',
     showflags: bool = False,
     pagerows: int = 50,
@@ -5959,19 +6249,24 @@ def listhistory(
     """
     return _call_casa(listhistory, locals())
 
+_FLAGCMD_DEFAULTS: dict[str, Any] = {
+    'tablerows': [],
+    'rowlist': [],
+}
+
 def flagcmd(
     vis: StrPath = '',
     inpmode: Literal['table', 'list', 'xml'] = 'table',
-    inpfile: ParameterData = '',
-    tablerows: int | list[int] | tuple[int, ...] = [],
-    reason: ParameterData = 'any',
+    inpfile: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    tablerows: int | list[int] | tuple[int, ...] = _FLAGCMD_DEFAULTS['tablerows'],
+    reason: str | list[str] | tuple[str, ...] = 'any',
     useapplied: bool = False,
-    tbuff: ParameterData = 0.0,
+    tbuff: float | list[float] | tuple[float, ...] = 0.0,
     ants: str = '',
     action: Literal['apply', 'clear', 'plot', 'list', 'extract', 'unapply'] = 'apply',
     flagbackup: bool = True,
     clearall: bool = False,
-    rowlist: int | list[int] | tuple[int, ...] = [],
+    rowlist: int | list[int] | tuple[int, ...] = _FLAGCMD_DEFAULTS['rowlist'],
     plotfile: StrPath = '',
     savepars: bool = False,
     outfile: str = '',
@@ -6014,8 +6309,8 @@ def defintent(
     intent: str = '',
     mode: str = '',
     outputvis: StrPath = '',
-    scan: ParameterData = '',
-    field: ParameterData = '',
+    scan: str = '',
+    field: str = '',
     obsid: str = '',
 ) -> Any:
     """Add or replace scan observing intents in STATE and MAIN.
@@ -6105,8 +6400,12 @@ def importuvfits(
     """
     return _call_casa(importuvfits, locals())
 
+_IMPORTFITSIDI_DEFAULTS: dict[str, Any] = {
+    'fitsidifile': [],
+}
+
 def importfitsidi(
-    fitsidifile: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
+    fitsidifile: StrPath | list[StrPath] | tuple[StrPath, ...] = _IMPORTFITSIDI_DEFAULTS['fitsidifile'],
     vis: StrPath = '',
     constobsid: bool = False,
     scanreindexgap_s: float = 0.0,
@@ -6140,19 +6439,23 @@ def listfits(
     """
     return _call_casa(listfits, locals())
 
+_MSUVBIN_DEFAULTS: dict[str, Any] = {
+    'imsize': [100],
+}
+
 def msuvbin(
     vis: StrPath = '',
-    field: ParameterData = '',
-    spw: ParameterData = '',
+    field: str = '',
+    spw: str = '',
     taql: str = '',
     outputvis: StrPath = '',
-    phasecenter: ParameterData = '',
-    imsize: int | list[int] | tuple[int, ...] = [100],
+    phasecenter: str = '',
+    imsize: int | list[int] | tuple[int, ...] = _MSUVBIN_DEFAULTS['imsize'],
     cell: str | list[str] | tuple[str, ...] = '1arcsec',
     ncorr: int = 1,
     nchan: int = 1,
-    start: ParameterData = '',
-    width: ParameterData = '',
+    start: str = '',
+    width: str = '',
     wproject: bool = False,
     memfrac: float = 0.5,
     mode: Literal['bin', 'write_flags_back'] = 'bin',
@@ -6194,7 +6497,7 @@ def msuvbin(
 
 def msuvbinflag(
     binnedvis: StrPath,
-    method: ParameterData = 'radial_per_plane',
+    method: str = 'radial_per_plane',
     nsigma: float = 5.0,
     doplot: bool = False,
 ) -> Any:
@@ -6286,13 +6589,18 @@ def sdpolaverage(
     """
     return _call_casa(sdpolaverage, locals())
 
+_SDFIXSCAN_DEFAULTS: dict[str, Any] = {
+    'infiles': [],
+    'direction': [],
+}
+
 def sdfixscan(
-    infiles: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
+    infiles: StrPath | list[StrPath] | tuple[StrPath, ...] = _SDFIXSCAN_DEFAULTS['infiles'],
     mode: str = 'fft_mask',
     numpoly: int = 2,
     beamsize: float = 0.0,
     smoothsize: float | str = 2.0,
-    direction: float | list[float] = [],
+    direction: float | list[float] = _SDFIXSCAN_DEFAULTS['direction'],
     maskwidth: float | list[float] = 1.0,
     tmax: float = 0.0,
     tmin: float = 0.0,
@@ -6329,6 +6637,12 @@ def sdfixscan(
     """
     return _call_casa(sdfixscan, locals())
 
+_WIDEBANDPBCOR_DEFAULTS: dict[str, Any] = {
+    'spwlist': [0],
+    'chanlist': [0],
+    'weightlist': [0.0],
+}
+
 def widebandpbcor(
     vis: StrPath = '',
     imagename: StrPath = '',
@@ -6338,9 +6652,9 @@ def widebandpbcor(
     reffreq: str = '',
     pbmin: float = 0.2,
     field: str = '',
-    spwlist: int | list[int] | tuple[int, ...] = [0],
-    chanlist: int | list[int] | tuple[int, ...] = [0],
-    weightlist: float | list[float] | tuple[float, ...] = [0.0],
+    spwlist: int | list[int] | tuple[int, ...] = _WIDEBANDPBCOR_DEFAULTS['spwlist'],
+    chanlist: int | list[int] | tuple[int, ...] = _WIDEBANDPBCOR_DEFAULTS['chanlist'],
+    weightlist: float | list[float] | tuple[float, ...] = _WIDEBANDPBCOR_DEFAULTS['weightlist'],
 ) -> Any:
     """Perform wideband primary-beam correction and compute spectral index and curvature on MT-MFS images.
 
@@ -6371,6 +6685,12 @@ def widebandpbcor(
     """
     return _call_casa(widebandpbcor, locals())
 
+_APPARENTSENS_DEFAULTS: dict[str, Any] = {
+    'imsize': [100],
+    'cell': [],
+    'uvtaper': [''],
+}
+
 def apparentsens(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     field: str | list[str] | tuple[str, ...] = '',
@@ -6382,14 +6702,14 @@ def apparentsens(
     antenna: str | list[str] | tuple[str, ...] = '',
     scan: str | list[str] | tuple[str, ...] = '',
     observation: str | int = '',
-    imsize: int | list[int] | tuple[int, ...] = [100],
-    cell: str | list[str] | tuple[str, ...] = [],
+    imsize: int | list[int] | tuple[int, ...] = _APPARENTSENS_DEFAULTS['imsize'],
+    cell: str | list[str] | tuple[str, ...] = _APPARENTSENS_DEFAULTS['cell'],
     stokes: str = 'I',
     specmode: Literal['cont', 'cube', 'cubedata', 'cubesource', 'mfs', 'mvc'] = 'mfs',
     weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = 'natural',
     robust: float = 0.5,
     npixels: int = 0,
-    uvtaper: str | list[str] | tuple[str, ...] = [''],
+    uvtaper: str | list[str] | tuple[str, ...] = _APPARENTSENS_DEFAULTS['uvtaper'],
 ) -> Any:
     """Calculate apparent point-source sensitivity and its ratio relative to natural weighting.
 
@@ -6433,10 +6753,20 @@ def apparentsens(
     """
     return _call_casa(apparentsens, locals())
 
+_SDINTIMAGING_DEFAULTS: dict[str, Any] = {
+    'imsize': [],
+    'cell': [],
+    'restfreq': [],
+    'pointingoffsetsigdev': [],
+    'scales': [],
+    'restoringbeam': [],
+    'uvtaper': [''],
+}
+
 def sdintimaging(
     usedata: Literal['int', 'sd', 'sdint'] = 'sdint',
     sdimage: str = '',
-    sdpsf: ParameterData = '',
+    sdpsf: StrPath | float = '',
     sdgain: float = 1.0,
     dishdia: float = 0.0,
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
@@ -6451,8 +6781,8 @@ def sdintimaging(
     intent: str | list[str] | tuple[str, ...] = '',
     datacolumn: str = 'corrected',
     imagename: StrPath = '',
-    imsize: int | list[int] | tuple[int, ...] = [],
-    cell: str | list[str] | tuple[str, ...] = [],
+    imsize: int | list[int] | tuple[int, ...] = _SDINTIMAGING_DEFAULTS['imsize'],
+    cell: str | list[str] | tuple[str, ...] = _SDINTIMAGING_DEFAULTS['cell'],
     phasecenter: str = '',
     stokes: str = 'I',
     projection: str = 'SIN',
@@ -6464,7 +6794,7 @@ def sdintimaging(
     width: str = '',
     outframe: str = 'LSRK',
     veltype: str = 'radio',
-    restfreq: str | list[str] | tuple[str, ...] = [],
+    restfreq: str | list[str] | tuple[str, ...] = _SDINTIMAGING_DEFAULTS['restfreq'],
     interpolation: Literal['cubic', 'linear', 'nearest'] = 'linear',
     perchanweightdensity: bool = True,
     gridder: Literal['awp2', 'awphpg', 'awproject', 'awprojectft', 'ft', 'ftmosaic', 'gridft', 'imagemosaic', 'mosaic', 'mosaicft', 'standard', 'widefield', 'wproject', 'wprojectft'] = 'standard',
@@ -6480,20 +6810,20 @@ def sdintimaging(
     usepointing: bool = False,
     computepastep: float = 360.0,
     rotatepastep: float = 360.0,
-    pointingoffsetsigdev: float | list[float] | tuple[float, ...] = [],
+    pointingoffsetsigdev: float | list[float] | tuple[float, ...] = _SDINTIMAGING_DEFAULTS['pointingoffsetsigdev'],
     pblimit: float = 0.2,
     deconvolver: Literal['asp', 'clark', 'clark_exp', 'clarkstokes', 'clarkstokes_exp', 'hogbom', 'mem', 'mtmfs', 'multiscale'] = 'hogbom',
-    scales: float | list[float] | tuple[float, ...] = [],
+    scales: float | list[float] | tuple[float, ...] = _SDINTIMAGING_DEFAULTS['scales'],
     nterms: int = 2,
     smallscalebias: float = 0.0,
     restoration: bool = True,
-    restoringbeam: str | list[str] | tuple[str, ...] = [],
+    restoringbeam: str | list[str] | tuple[str, ...] = _SDINTIMAGING_DEFAULTS['restoringbeam'],
     pbcor: bool = False,
     weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = 'natural',
     robust: float = 0.5,
     noise: str = '1.0Jy',
     npixels: int = 0,
-    uvtaper: str | list[str] | tuple[str, ...] = [''],
+    uvtaper: str | list[str] | tuple[str, ...] = _SDINTIMAGING_DEFAULTS['uvtaper'],
     niter: int = 0,
     gain: float = 0.1,
     threshold: str | float = 0.0,
@@ -6710,4 +7040,4 @@ def sdintimaging(
 
 TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens', 'sdintimaging')
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens', 'sdintimaging']
+__all__ = ['TASK_SURFACES', 'accor', 'apparentsens', 'appendantab', 'applycal', 'asdmsummary', 'bandpass', 'blcal', 'calibrate', 'calstat', 'clearcal', 'concat', 'conjugatevis', 'cvel2', 'deconvolve', 'defintent', 'delmod', 'exportfits', 'feather', 'fixplanets', 'fixvis', 'flagcmd', 'flagdata', 'flagmanager', 'fluxscale', 'fringefit', 'ft', 'gaincal', 'gencal', 'getantposalma', 'getcalmodvla', 'getephemtable', 'getjyperkalma', 'hanningsmooth', 'imbaseline', 'imcollapse', 'imcontsub', 'imdev', 'imfit', 'imhead', 'imhistory', 'immath', 'immoments', 'impbcor', 'importasdm', 'importfits', 'importfitsidi', 'importuvfits', 'importvla', 'impv', 'imrebin', 'imreframe', 'imregrid', 'imsmooth', 'imstat', 'imsubimage', 'imtrans', 'imval', 'initweights', 'listcal', 'listfits', 'listhistory', 'listobs', 'listsdm', 'listvis', 'makemask', 'msconvert', 'msexplore', 'mstransform', 'msuvbin', 'msuvbinflag', 'pccor', 'phaseshift', 'plotants', 'plotbandpass', 'plotms', 'plotweather', 'polcal', 'polfromgain', 'predictcomp', 'rerefant', 'rmfit', 'sdatmcor', 'sdbaseline', 'sdcal', 'sdfit', 'sdfixscan', 'sdgaincal', 'sdintimaging', 'sdpolaverage', 'sdsmooth', 'sdtimeaverage', 'setjy', 'simalma', 'simanalyze', 'simobserve', 'smoothcal', 'specfit', 'specflux', 'specsmooth', 'split', 'spxfit', 'statwt', 'tclean', 'tsdimaging', 'uvcontsub', 'uvmodelfit', 'uvsub', 'vishead', 'visstat', 'widebandpbcor', 'wvrgcal']

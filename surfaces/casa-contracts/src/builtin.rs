@@ -179,7 +179,9 @@ mod tests {
                 .iter()
                 .filter(|binding| binding.name == "imsize")
             {
-                if surface.id() == "tsdimaging" {
+                // sdintimaging shares the empty single-dish size default,
+                // but uses tclean's array-valued cell, unlike tsdimaging.
+                if matches!(surface.id(), "tsdimaging" | "sdintimaging") {
                     assert_eq!(
                         binding.concept.id.as_str(),
                         format!("single_dish.{}", binding.name)
@@ -243,11 +245,19 @@ mod tests {
                     continue;
                 }
                 assert_eq!(binding.concept, cell.reference());
+                if surface.id() == "sdintimaging" {
+                    assert_eq!(
+                        binding.default,
+                        crate::DefaultSpec::Literal {
+                            value: ParameterValue::Array(Vec::new()),
+                        }
+                    );
+                }
                 cell_bindings += 1;
             }
         }
         assert_eq!(imsize_bindings, 3);
-        assert_eq!(cell_bindings, 3);
+        assert_eq!(cell_bindings, 4);
     }
 
     #[test]
