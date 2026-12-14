@@ -875,6 +875,7 @@ pub(super) fn options_from_plotms(
         .map_err(TaskFailure::validation)?;
     let correlation = text("correlation")?.or(text("polarization")?);
     let transform = task.flag("transform")?;
+    let avgtime = avgtime.filter(|&interval| !document_axes || interval != 0.0);
     let options = CliOptions {
         ms_path: task.path("vis")?,
         summary_format: MeasurementSetSummaryOutputFormat::Text,
@@ -913,8 +914,10 @@ pub(super) fn options_from_plotms(
             .transpose()
             .map_err(TaskFailure::validation)?
             .filter(|&width| !document_axes || width != 0),
-        avgtime: avgtime.filter(|&interval| !document_axes || interval != 0.0),
-        avgscan: average("avgscan")?,
+        avgtime,
+        // PlotMS MSCache only adds scan to timespan for time averaging.
+        // A channel-only average has no time bins to extend across scans.
+        avgscan: average("avgscan")? && avgtime.is_some(),
         avgfield: average("avgfield")?,
         avgbaseline: average("avgbaseline")?,
         avgantenna: average("avgantenna")?,

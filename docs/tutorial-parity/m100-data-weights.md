@@ -119,12 +119,12 @@ introductory CO-only example. Keep their spectral-window numbers separate.
 
 | Guide output | Selection and interpretation | Replay status |
 | --- | --- | --- |
-| [Combined CO weights](https://casaguides.nrao.edu/images/1/19/Combine_CO_WT_6.1.png) and [velocity spectrum](https://casaguides.nrao.edu/images/3/3a/M100_combine_vel_6.1.png) | Three CO windows, channel 200 for weights, LSRK at 115.271201800 GHz for velocity | Historical CO-only inputs required. The associated individual plots and combined amplitude versus baseline also use those inputs. |
+| [Combined CO weights](https://casaguides.nrao.edu/images/1/19/Combine_CO_WT_6.1.png) and [velocity spectrum](https://casaguides.nrao.edu/images/3/3a/M100_combine_vel_6.1.png) | Three CO windows, channel 200 for weights, LSRK at 115.271201800 GHz for velocity | Recreate the three input windows with the linked split recipe. See the CO replay below. |
 | [Figure 1](https://casaguides.nrao.edu/images/c/c0/12m_WT_4.2.1.png) and [Figure 2](https://casaguides.nrao.edu/images/c/c1/7m_WT_4.2.1.png) | Windows 0–2, channel 200, each array and a two-colour overlay | Historical CASA 4.2.1 reduction. The delivered archive weights cannot establish its starting calibration. |
 | [Figure 3](https://casaguides.nrao.edu/images/7/71/Intcombo_0.193_WT.png) | Scaled concat, windows 0–2 and 4–6, channel 200 | Use both delivered inputs and scale the 7 m weights by 0.193. |
 | [Figure 4a](https://casaguides.nrao.edu/images/2/2c/12m_amp_ch_Spw0.png) and [Figure 4b](https://casaguides.nrao.edu/images/2/24/7m_amp_ch.png) | Amplitude by channel, per window, averaged across scans | Paired panels on the scan selections below check the line-free channel choices. |
 | [Figure 5a](https://casaguides.nrao.edu/images/8/86/12m_calwtF_WT.png) and [Figure 5b](https://casaguides.nrao.edu/images/0/08/7m_calwtF_WT.png) | Weights after amplitude calibration with `calwt=False` | Requires the pre-application calibration state. Already calibrated data do not reconstruct this illustration. |
-| [Figure 6](https://casaguides.nrao.edu/images/f/f3/M100_statwt.png) | Reweighted concat, windows 0, 7 and 9 | The channel-200 control samples the guide selection. The original caption records the old factor-of-two difference. |
+| [Figure 6](https://casaguides.nrao.edu/images/f/f3/M100_statwt.png) | Reweighted concat, windows 0, 7 and 9 | The full selection and a channel-200 control agree with CASA. The original caption records the old factor-of-two difference. |
 
 The guide also requests `listobs` for the two inputs and both combined
 outputs. Compare the structured observation and scan summaries independently
@@ -226,3 +226,97 @@ its example as a CASA 4.2.1 reduction.
 | --- | --- | --- |
 | [Figure 1](https://casaguides.nrao.edu/images/c/c0/12m_WT_4.2.1.png) | ![CASA 12 m weights](artifacts/m100-12m-wt-casa.png) | ![Native 12 m weights](artifacts/m100-12m-wt-native.png) |
 | [Figure 2](https://casaguides.nrao.edu/images/c/c1/7m_WT_4.2.1.png) | ![CASA 7 m weights](artifacts/m100-7m-wt-casa.png) | ![Native 7 m weights](artifacts/m100-7m-wt-native.png) |
+
+### Reweighted combination
+
+For Figure 6, run the two full reweighted combinations through
+`plotms(xaxis="uvdist", yaxis="weight", coloraxis="spw", spw="0,7,9")`
+without channel selection. Compare the multiset of exported coordinates
+at six significant digits to allow for partition order. All 187,990
+points agree, including multiplicities.
+
+| Original guide | CASA 6.7.6.14 | casa-rs |
+| --- | --- | --- |
+| [Figure 6](https://casaguides.nrao.edu/images/f/f3/M100_statwt.png) | ![CASA reweighted combination](artifacts/m100-fig6-casa.png) | ![Native reweighted combination](artifacts/m100-fig6-native.png) |
+
+Elapsed seconds for single full-archive task calls on the same machine
+are shown below. Disk traffic from other work overlapped these runs.
+The timings describe replay cost only. The native writer also preserves
+donor tables that CASA omits.
+
+| Task | CASA 6.7.6.14 | casa-rs |
+| --- | ---: | ---: |
+| Scaled concat | 236.17 | 237.95 |
+| 12 m statwt | 35.59 | 30.27 |
+| 7 m statwt | 23.45 | 30.97 |
+| Unit-scale concat after statwt | 252.27 | 353.96 |
+
+### CO replay
+
+The [linked M100 combination recipe](https://casaguides.nrao.edu/index.php?oldid=42118)
+gives the split selections. In each engine independently, use
+`split(field="M100", datacolumn="data", keepflags=False)` with `spw="0"`
+on the delivered 12 m MS and `spw="3,5"` on the 7 m MS. Use both outputs
+in that order with `concat` and unit weights. For the three weight panels
+use `xaxis="uvdist", yaxis="wt", coloraxis="spw"`. The multiset of
+(window, distance, weight) agrees at six significant digits in every panel.
+
+| Selection and point count | CASA 6.7.6.14 | casa-rs |
+| --- | --- | --- |
+| 12 m, `0:200`, 138,040 | ![CASA CO 12 m](artifacts/m100-co12-casa.png) | ![Native CO 12 m](artifacts/m100-co12-native.png) |
+| 7 m, `0~1:200`, 49,950 | ![CASA CO 7 m](artifacts/m100-co7-casa.png) | ![Native CO 7 m](artifacts/m100-co7-native.png) |
+| [Combined](https://casaguides.nrao.edu/images/1/19/Combine_CO_WT_6.1.png), `0~2:200`, 187,990 | ![CASA CO combined](artifacts/m100-coboth-casa.png) | ![Native CO combined](artifacts/m100-coboth-native.png) |
+
+For amplitude against baseline length, use the combined CO table with
+`avgchannel="5000", avgscan=True, xaxis="uvdist", yaxis="amp", coloraxis="spw"`.
+PlotMS includes scan in the time span only when time averaging is active
+(`MSCache.cc` in casaplotms 2.9.1). This channel-only request leaves
+integrations separate. Match by scan, field, antennas, time, window and
+correlation. All 187,990 keys are unique and present in both exports.
+Distances in metres agree exactly. Amplitude normalized RMS is 1.66e-6.
+
+| Guide command | CASA 6.7.6.14 | casa-rs |
+| --- | --- | --- |
+| CO amplitude against baseline | ![CASA CO amplitudes](artifacts/m100-coamp-casa.png) | ![Native CO amplitudes](artifacts/m100-coamp-native.png) |
+
+The optional black/red overlay requires a persistent PlotMS session.
+The second native call rejects `plotindex=1, clearplots=False`.
+The individual Figure 1 and 2 exports above test the two series.
+A session implementation must retain the first series, render both
+on a shared distance and weight scale and clear both on the next
+`clearplots=True` request. The two historical Figure 5 panels remain
+illustrations until pre-calibration visibilities and the original gain
+tables are available for a paired `applycal(calwt=False)` run.
+
+### CO spectrum control
+
+To isolate the velocity transform, split field 1, window 0 and antenna
+pair `0&1` from the combined CASA CO table using the data column. Use the
+same split table in both engines. Plot amplitude against velocity with
+`avgchannel="5", avgtime="1e8", avgscan=True, coloraxis="spw", transform=True,
+freqframe="LSRK", restfreq="115.271201800GHz"`. Both PNGs use automatic
+axes. The high amplitude pair near 1,100 km/s and the line shape agree
+visually. On this baseline CASA's velocity TXT export stalled after the
+header, including with `verbose=False`. Its channel export with the same
+averaging completed. Comparing those amplitudes in order with the
+native velocity TXT gives 1,472 points and normalized RMS 3.13e-7.
+This checks amplitudes only. The full velocity export was stopped
+after native memory exceeded 12 GB. A full replay needs bounded
+aggregation by integration, baseline, channel bin and correlation and a
+check of the LSRK coordinates across all three windows.
+
+| Guide example | CASA 6.7.6.14 | casa-rs |
+| --- | --- | --- |
+| [CO spectrum](https://casaguides.nrao.edu/images/3/3a/M100_combine_vel_6.1.png), single baseline | ![CASA CO spectrum](artifacts/m100-line-casa.png) | ![Native CO spectrum](artifacts/m100-line-native.png) |
+
+### Additional averaging checks
+
+The copied PlotMS 2.9.1 `test_averaging_chan` and
+`test_averaging_timescan` cases pass on both implementations with
+`pm_ngc5921.ms`. For the first case, 407,754 exported amplitudes
+agree to 2.73e-7 normalized RMS. For the second, the entire TXT export
+matches byte for byte (1,190,700 points). The native time series uses
+the shared per-baseline time groups when crossing scan boundaries.
+Previously the export had 47,628 extra points. JPEG exports use quality
+99 to match the reference quantization tables. The paired synthetic UV
+oracle checks those tables separately from the numerical coordinates.

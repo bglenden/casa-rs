@@ -159,6 +159,30 @@ def compare_uv(root, native):
                     assert np.any(mark[:, :310]) and np.any(mark[:, 310:])
         print(f"{label}: {len(points)} matching selected coordinates and rendered PNG", flush=True)
 
+    request = base | dict(xaxis="uvdist", yaxis="amp", averagedata=True,
+                          avgchannel="3", avgscan=True, coloraxis="spw")
+    for engine, plot in (("casa", reference), ("native", native)):
+        plot(**request, expformat="txt", plotfile=str(work / f"chan-scan-{engine}.txt"))
+    expected, actual = (np.asarray(rows(work / f"chan-scan-{name}.txt"), dtype=float)
+                        for name in ("casa", "native"))
+    assert len(expected)
+    np.testing.assert_allclose(actual[np.lexsort(actual.T)], expected[np.lexsort(expected.T)],
+                               rtol=1.2e-5, atol=1e-7)
+    request = base | dict(xaxis="time", yaxis="amp", avgtime="120", avgscan=True)
+    for engine, plot in (("casa", reference), ("native", native)):
+        for ext in ("txt", "jpg"):
+            plot(**request, highres=True, plotfile=str(work / f"time-scan-{engine}.{ext}"))
+    with Image.open(work / "time-scan-casa.jpg") as casa_jpeg, Image.open(
+        work / "time-scan-native.jpg"
+    ) as native_jpeg:
+        assert casa_jpeg.quantization == native_jpeg.quantization
+    expected, actual = (np.asarray(rows(work / f"time-scan-{name}.txt"), dtype=float)
+                        for name in ("casa", "native"))
+    assert len(expected)
+    for points in (expected, actual):
+        points[:, 0] -= time.min()
+    np.testing.assert_allclose(actual[np.lexsort(actual.T)], expected[np.lexsort(expected.T)],
+                               rtol=1.2e-5, atol=1e-7)
     compare_uv_correlation_pages(work, native, base)
     for axis, label in (("uvwave", "UVwave (λ)"), ("uvdist", "UV Distance (m)")):
         compare_uv_weight_figure(work, native, base, axis, label)

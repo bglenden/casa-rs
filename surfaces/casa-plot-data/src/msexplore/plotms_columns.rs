@@ -127,7 +127,10 @@ pub(super) fn uses_direct_vector_time_projection(
         && (spec.data_column == MsDataColumn::Float
             || (spec.data_column == MsDataColumn::Data && prefer_float_data))
         && supports_ordinary_time_axes(spec);
-    uses_time_averaging(spec, spec.y_axes.len() > 2)
+    // Scan-spanning time plots still need a separate integration bin per
+    // baseline. The shared time plan also supplies each bin's midpoint.
+    let time_series = stored_visibility && spec.x_axis == MsAxis::Time;
+    uses_time_averaging(spec, spec.y_axes.len() > 2 || time_series)
         && !spec.averaging.scalar
         && (model_only
             || stored_visibility
