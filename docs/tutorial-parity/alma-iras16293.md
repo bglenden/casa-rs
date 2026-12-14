@@ -133,3 +133,84 @@ weighting gives exact weight sums and PSF error 1.06e-7. At field 3's
 own center the PSF error is 0.002636 with briggsbwtaper and 0.002638
 with plain Briggs. The bandwidth taper and off-axis rotation alone
 therefore cannot explain the discrepancy.
+
+### Partial channel flags in cube density
+
+The centered SPW 1 selection has 37 rows with just one hand flagged
+throughout the 241-channel probe at native channels 3331–3571. On a
+scratch copy replace each pair of flags with its logical OR. Repeating
+the centered native run with this copy against CASA on the **unchanged**
+input reduces the PSF error to 1.53e-7 and the weight sum error to
+1.36e-8. CASA on the altered copy gives the same comparison.
+
+BriggsCubeWeightor constructs a GridFT for the density pass. Its
+FTMachine::setSpectralFlag combines correlations before Stokes I
+mapping. The old native density counted the remaining hand even though
+the imaging pass rejected the channel. The shared density calculation
+now uses the same sample eligibility as imaging, then counts the
+parallel hands. This removes the per-sample vector of hand indices
+and adds no retained storage. The operator test
+`cube_and_standard_density_reject_partly_flagged_channels` checks
+both orientations and the fully usable case.
+
+For the three-channel refim_alma_mosaic.ms comparison, use the geometry
+and weighting in the copied test_mosaic_briggsbwtaper case. The case
+is skipped upstream pending CAS-13420. Direct comparisons on the updated
+build give identical masks, PSF error 0.000551, weight sum error 1.17e-5
+and restored and residual errors 0.000632. This is a separate comparison
+and does not count the skipped case as passed.
+
+### Full mosaic after the density correction
+
+Repeat the 60-channel clean using the identical CASA-calibrated MS for
+both imagers. The updated native run uses 3,779 iterations and five
+major cycles. The CLEAN mask remains exact. The primary beam, restored
+image and residual have 1,965 differing mask pixels. These results
+supersede the initial run for the shared-input comparison.
+
+| Product | Native relative L2 | Validity differences |
+| --- | ---: | ---: |
+| PSF | 0.004878 | 0 |
+| Sum of weights | 0.0003002 | 0 |
+| Weight | 0.000258 | 0 |
+| Primary beam | 0.000167 | 1,965 |
+| Restored | 0.01825 | 1,965 |
+| PB-corrected | 0.01889 | 1,965 |
+| Residual | 0.01879 | 1,965 |
+| Model | 0.29130 | 0 |
+| Cropped FITS cube | 0.01540 | 0 |
+| Moment 0 | 0.00742 | 0 |
+| Positive velocity / dispersion | 0.01720 / 0.05234 | 16 each |
+| Negative velocity / dispersion | 0.00458 / 0.02179 | 12 each |
+
+### Replaying CASA's two UVW frames
+
+Change only the cube density coordinates in a diagnostic build. Rotate
+each original baseline from its field direction to field 3 using
+GridFtProjection::between_j2000_directions for accumulation. Look up
+the weight at the original MS baseline. This reproduces the
+[documented CASA behavior](<../CASA (C++) bugs.md>) from #712 and #818.
+The production operator keeps one consistent mosaic frame for both.
+
+The control and CASA both stop at 3,773 iterations and five major cycles.
+PSF error falls to 1.12e-7, sum of weights to 1.38e-8, restored image
+to 1.39e-6, residual to 1.43e-6 and model to 2.30e-6. One validity
+pixel differs at zero-based (638, 605, 0, 37), where CASA blanks the
+primary beam and the control gives 0.20000005 at the 0.2 cutoff.
+It lies outside the guide crop. All six FITS masks match in the control
+and the largest FITS error is 7.48e-5 for absorption dispersion.
+The control identifies the cause. The independent failures remain visible.
+
+## Figure inventory and remaining scope
+
+The [15-page review](artifacts/iras16293-guide-review.pdf) covers
+the pointing illustration, figures 2–5, both panels numbered 6,
+the continuum crop, the line moments, a velocity selection and the
+density control. Figures 7–10 were unavailable from the guide media API.
+Phase and amplitude summaries use the gain tables. Figure 5 uses the
+first model on a fresh split. All 15,337 exported point identities
+match and the amplitude error is 1.011e-6. The field 0 velocity panel
+is visual only. CASA's velocity text export wrote headers and stalled
+both on the whole selection and on field 3. PNG export succeeded.
+The eight 950-channel half-window cleans and their exports remain open.
+No API, dependency, persisted format or provider contract changed.

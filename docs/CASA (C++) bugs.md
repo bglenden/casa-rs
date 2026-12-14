@@ -13249,3 +13249,15 @@ control, restore the original flags, then apply both tables in two CASA
 calls selecting `0,1,2,3` and `4,5,6`. The split resets interpolation
 state before field 4. All flags now match the single native call,
 and corrected data agree within 8.07e-7 normalized RMS.
+
+## IRAS16293 replay of the cube density frame mismatch (#162)
+
+The [Band 9 H13CN comparison](tutorial-parity/alma-iras16293.md)
+isolates the #712 and #818 coordinate mismatch on a seven-field mosaic.
+After fixing native handling of partial flags, the same calibrated MS
+gives PSF error 0.004878 and restored image error 0.01825 with
+briggsbwtaper. A diagnostic build using GridFT rotation for accumulation
+and stored UVW for lookup reduces these to 1.12e-7 and 1.39e-6.
+CASA and that control both perform 3,773 iterations. Native imaging
+retains one coordinate frame for density and lookup because each
+visibility should be weighted using the cell it contributed to.
