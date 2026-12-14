@@ -13211,3 +13211,41 @@ casa-rs writes the requested model on the capped run itself. Keeping
 it allows the next solve to use the actual CLEAN components. The
 recovered CASA solve agrees on every flag and has complex gain
 normalized RMS difference 3.31e-6 or less.
+
+## IRAS16293 scan exposure and field-order-dependent applycal (#162)
+
+On [IRAS16293 Band 9](tutorial-parity/alma-iras16293.md), 229 of
+2,132 structured listobs entries differ, all IntegrationTime. The
+[G192 chunk weighting defect](#listobs-scan-mean-exposure-on-g192-179)
+reproduces all differences within 1.43e-14 s with 52-row chunks.
+For scan 74 field 1, CASA 6.7.6.14 reports 28.81588128773503 s on
+200 rows. Changing the chunk size to 53 gives 28.947073007603745 s.
+The native value is 28.06272 s. All native means match direct row
+averages within 1.64e-13 s. Only scans 74, 88 and 102 differ by
+more than 1 ns between providers.
+
+After the guide's second phase solve and combined scan/field amplitude
+solve, apply the amplitude table alone to fresh copies of the averaged
+MS with the original flags restored. Count flagged samples on field 4
+of scan 38. CASA reports 3,010 for field selection `4`, 4,644 for
+`0,4` and 5,620 for `3,4`. The previous field changes the result.
+Using either provider's gain table reproduces the same 7,830 extra
+flags across fields 4–6. The second phase table alone agrees exactly.
+
+In `synthesis/CalTables/CTTimeInterp1.cc`, `findTimeRegistration`
+maps times before the first solution to index zero with `exact=true`.
+A time between the first two solutions also uses index zero, with
+`exact=false`. When processing field 3 then field 4 of this scan,
+time goes backwards from 160.800 to −84.576 seconds relative to
+4,841,284,800 MJD seconds. This crosses the first solution time for
+all four windows. The index stays zero. In `interpolate`, the
+unchanged-index branch returns early for an exact query even when
+the previous result was interpolated. The previous two-solution flag
+union and gain then survive instead of the first solution alone.
+
+casa-rs evaluates the endpoint for the requested timestamp. Keep this
+behavior so field selection does not affect calibration. As an oracle
+control, restore the original flags, then apply both tables in two CASA
+calls selecting `0,1,2,3` and `4,5,6`. The split resets interpolation
+state before field 4. All flags now match the single native call,
+and corrected data agree within 8.07e-7 normalized RMS.

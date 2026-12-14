@@ -22,7 +22,8 @@ pub(super) fn flagged_polarized_measurement_set(root: &Path) -> PathBuf {
     measurement_set_fixture(
         root,
         "polarized-input.ms",
-        MeasurementSetFixtureOptions::new(true, true, 2, 1, 2, 1, false),
+        MeasurementSetFixtureOptions::new(true, true, 2, 1, 2, 1, false)
+            .with_vla_observation_metadata(),
     )
 }
 
