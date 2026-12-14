@@ -323,6 +323,8 @@ def run_tutorial(
                 str(casa_dir),
                 "--native-dir",
                 str(native_dir),
+                "--plots-dir",
+                str(run_dir / "plots"),
                 "--out",
                 str(comp_path),
             ],
@@ -345,6 +347,7 @@ def run_tutorial(
         "id": tid,
         "script": entry["script"],
         "phase": entry["phase"],
+        "run_dir": str(run_dir),
         "casa_rc": casa_rc,
         "native_rc": native_rc,
         "casa_seconds": round(casa_sec, 3),
@@ -370,6 +373,29 @@ def write_summary(results: list[dict[str, Any]], report_dir: Path) -> None:
         lines.append(
             f"| `{r['id']}` | {r['phase']} | {r['casa_seconds']:.2f} | {r['native_seconds']:.2f} | {status} | {notes} |"
         )
+
+    plot_sections: list[str] = []
+    for r in results:
+        pngs = r.get("comparison", {}).get("pngs") or {}
+        run_dir = Path(r["run_dir"]) if r.get("run_dir") else report_dir
+        rendered_items: list[str] = []
+        for plot_name, info in pngs.items():
+            if not isinstance(info, dict):
+                continue
+            side_by_side = info.get("side_by_side")
+            if not side_by_side:
+                continue
+            plot_path = Path(side_by_side)
+            if not plot_path.is_absolute():
+                plot_path = run_dir / plot_path
+            rel_path = os.path.relpath(plot_path, report_dir).replace(os.sep, "/")
+            rendered_items.append(f"### `{r['id']}` — `{plot_name}`\n\n![{r['id']}: {plot_name}]({rel_path})")
+        if rendered_items:
+            plot_sections.extend(rendered_items)
+    if plot_sections:
+        lines.extend(["", "## Side-by-side plot comparisons", ""])
+        lines.extend(["\n\n".join(plot_sections)])
+
     (report_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

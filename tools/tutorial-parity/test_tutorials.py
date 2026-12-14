@@ -8,17 +8,20 @@ import ast
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageDraw
 
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 
 from fetch_casaguide import wikitext_to_jupytext  # noqa: E402
-from run_tutorial_parity import check_all, load_registry  # noqa: E402
+from plot_compare import compare_png_pairs, inspect_png  # noqa: E402
+from run_tutorial_parity import check_all, load_registry, write_summary  # noqa: E402
 
 
 class WikitextConverterTests(unittest.TestCase):
@@ -100,6 +103,125 @@ class RegistryAndTutorialStructureTests(unittest.TestCase):
 
     def test_implemented_tutorials_pass_structural_checks(self) -> None:
         self.assertEqual(check_all(require_jupytext=False), 0)
+
+
+class PlotCompareTests(unittest.TestCase):
+    def test_different_sizes_non_blank_renders_composite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            casa_png = root / "casa" / "fig.png"
+            native_png = root / "native" / "fig.png"
+            casa_png.parent.mkdir(parents=True)
+            native_png.parent.mkdir(parents=True)
+
+            c_img = Image.new("RGB", (200, 120), (255, 255, 255))
+            ImageDraw.Draw(c_img).line([(10, 10), (190, 110)], fill=(10, 40, 180), width=4)
+            c_img.save(casa_png)
+
+            n_img = Image.new("RGB", (300, 180), (255, 255, 255))
+            ImageDraw.Draw(n_img).rectangle([40, 30, 260, 150], outline=(200, 30, 30), width=4)
+            n_img.save(native_png)
+
+            report = compare_png_pairs(
+                casa_png.parent,
+                native_png.parent,
+                root / "plots",
+                rel_paths=["fig.png"],
+                rel_root=root,
+            )
+            entry = report["fig.png"]
+            self.assertTrue(entry["passed"])
+            self.assertTrue(entry["casa_non_blank"])
+            self.assertTrue(entry["native_non_blank"])
+            self.assertEqual(entry["casa_size"], [200, 120])
+            self.assertEqual(entry["native_size"], [300, 180])
+            self.assertEqual(entry["side_by_side"], "plots/fig.side_by_side.png")
+            comp_info = inspect_png(root / entry["side_by_side"])
+            self.assertTrue(comp_info["valid"])
+            self.assertTrue(comp_info["non_blank"])
+
+    def test_blank_native_png_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            casa_png = root / "casa" / "fig.png"
+            native_png = root / "native" / "fig.png"
+            casa_png.parent.mkdir(parents=True)
+            native_png.parent.mkdir(parents=True)
+
+            c_img = Image.new("RGB", (120, 90), (255, 255, 255))
+            ImageDraw.Draw(c_img).ellipse([20, 20, 100, 70], fill=(0, 120, 200))
+            c_img.save(casa_png)
+            Image.new("RGB", (120, 90), (255, 255, 255)).save(native_png)
+
+            report = compare_png_pairs(
+                casa_png.parent,
+                native_png.parent,
+                root / "plots",
+                rel_paths=["fig.png"],
+                rel_root=root,
+            )
+            entry = report["fig.png"]
+            self.assertFalse(entry["passed"])
+            self.assertFalse(entry["native_non_blank"])
+            self.assertIsNotNone(entry["side_by_side"])
+
+    def test_missing_native_png_fails_without_composite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            casa_png = root / "casa" / "fig.png"
+            native_dir = root / "native"
+            casa_png.parent.mkdir(parents=True)
+            native_dir.mkdir(parents=True)
+
+            c_img = Image.new("RGB", (100, 100), (255, 255, 255))
+            ImageDraw.Draw(c_img).line([(0, 0), (99, 99)], fill=(0, 0, 0), width=3)
+            c_img.save(casa_png)
+
+            report = compare_png_pairs(
+                casa_png.parent,
+                native_dir,
+                root / "plots",
+                rel_paths=["fig.png"],
+                rel_root=root,
+            )
+            entry = report["fig.png"]
+            self.assertFalse(entry["passed"])
+            self.assertTrue(entry["casa_exists"])
+            self.assertFalse(entry["native_exists"])
+            self.assertIsNone(entry["side_by_side"])
+
+    def test_write_summary_embeds_side_by_side_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "demo_tut"
+            plot_file = run_dir / "plots" / "demo.side_by_side.png"
+            plot_file.parent.mkdir(parents=True)
+            Image.new("RGB", (40, 20), (120, 120, 120)).save(plot_file)
+
+            results = [
+                {
+                    "id": "demo_tut",
+                    "phase": "1.0",
+                    "run_dir": str(run_dir),
+                    "casa_seconds": 1.25,
+                    "native_seconds": 0.75,
+                    "passed": True,
+                    "known_dispositions": [],
+                    "comparison": {
+                        "pngs": {
+                            "demo.png": {
+                                "passed": True,
+                                "side_by_side": "plots/demo.side_by_side.png",
+                            }
+                        }
+                    },
+                }
+            ]
+            report_dir = root / "report"
+            write_summary(results, report_dir)
+            summary_md = (report_dir / "summary.md").read_text(encoding="utf-8")
+            self.assertIn("## Side-by-side plot comparisons", summary_md)
+            self.assertIn("![demo_tut: demo.png](../demo_tut/plots/demo.side_by_side.png)", summary_md)
 
 
 def test_sim_alma_ppdisk_synthetic_smoke(tmp_path: Path) -> None:

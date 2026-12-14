@@ -15,7 +15,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+_THIS_DIR = Path(__file__).resolve().parent
+if str(_THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(_THIS_DIR))
+
+from plot_compare import compare_png_pairs  # noqa: E402
+
+REPO_ROOT = _THIS_DIR.parents[1]
 NRMS_LIMIT = 1e-3
 
 
@@ -67,7 +73,13 @@ def _compare_dict_numbers(actual: Any, expected: Any, *, rtol: float = 1e-4, ato
     return errors
 
 
-def compare_sim_alma_ppdisk(casa_dir: Path, native_dir: Path) -> dict[str, Any]:
+def compare_sim_alma_ppdisk(
+    casa_dir: Path,
+    native_dir: Path,
+    *,
+    plots_dir: Path | None = None,
+    rel_root: Path | None = None,
+) -> dict[str, Any]:
     import casatools
     import numpy as np
 
@@ -130,13 +142,16 @@ def compare_sim_alma_ppdisk(casa_dir: Path, native_dir: Path) -> dict[str, Any]:
     ms_ok = ms_report["data_nrms"] <= NRMS_LIMIT and ms_report["uvw_max_m"] <= NRMS_LIMIT
     all_passed &= ms_ok
 
-    pngs: dict[str, bool] = {}
-    for fig in ("skymodel", "observe", "image", "analysis"):
-        name = f"psim2/psim2.alma.out20.{fig}.png"
-        c_ok = (casa_dir / name).is_file() and (casa_dir / name).read_bytes().startswith(b"\x89PNG")
-        n_ok = (native_dir / name).is_file() and (native_dir / name).read_bytes().startswith(b"\x89PNG")
-        pngs[fig] = bool(c_ok and n_ok)
-        all_passed &= pngs[fig]
+    resolved_plots_dir = plots_dir if plots_dir is not None else native_dir.parent / "plots"
+    resolved_rel_root = rel_root if rel_root is not None else native_dir.parent
+    pngs = compare_png_pairs(
+        casa_dir,
+        native_dir,
+        resolved_plots_dir,
+        [f"psim2/psim2.alma.out20.{fig}.png" for fig in ("skymodel", "observe", "image", "analysis")],
+        rel_root=resolved_rel_root,
+    )
+    all_passed &= all(entry["passed"] for entry in pngs.values())
 
     return {
         "oracle": f"CASA {casatools.version_string()}",
@@ -147,7 +162,14 @@ def compare_sim_alma_ppdisk(casa_dir: Path, native_dir: Path) -> dict[str, Any]:
     }
 
 
-def compare_alma_first_look_image_analysis(casa_dir: Path, native_dir: Path) -> dict[str, Any]:
+def compare_alma_first_look_image_analysis(
+    casa_dir: Path,
+    native_dir: Path,
+    *,
+    plots_dir: Path | None = None,
+    rel_root: Path | None = None,
+) -> dict[str, Any]:
+    del plots_dir, rel_root
     import casatools
     import numpy as np
 
@@ -231,7 +253,13 @@ def compare_alma_first_look_image_analysis(casa_dir: Path, native_dir: Path) -> 
     }
 
 
-def compare_alma_first_look_imaging(casa_dir: Path, native_dir: Path) -> dict[str, Any]:
+def compare_alma_first_look_imaging(
+    casa_dir: Path,
+    native_dir: Path,
+    *,
+    plots_dir: Path | None = None,
+    rel_root: Path | None = None,
+) -> dict[str, Any]:
     import casatools
     import numpy as np
 
@@ -271,12 +299,17 @@ def compare_alma_first_look_imaging(casa_dir: Path, native_dir: Path) -> dict[st
     ms_report = vla.compare_ms(casa_dir / "twhya_smoothed.ms", native_dir / "twhya_smoothed.ms", ("DATA", "WEIGHT", "SIGMA"))
     all_passed &= bool(ms_report["passed"])
 
-    # Check plot PNGs exist on both sides
-    pngs: dict[str, bool] = {}
-    for png in sorted(casa_dir.glob("*.png")):
-        n_path = native_dir / png.name
-        pngs[png.name] = n_path.is_file() and n_path.read_bytes().startswith(b"\x89PNG")
-        all_passed &= pngs[png.name]
+    # Check plot PNGs exist, are non-blank, and render side-by-side composites
+    resolved_plots_dir = plots_dir if plots_dir is not None else native_dir.parent / "plots"
+    resolved_rel_root = rel_root if rel_root is not None else native_dir.parent
+    pngs = compare_png_pairs(
+        casa_dir,
+        native_dir,
+        resolved_plots_dir,
+        rel_paths=None,
+        rel_root=resolved_rel_root,
+    )
+    all_passed &= all(entry["passed"] for entry in pngs.values())
 
     return {
         "oracle": f"CASA {casatools.version_string()}",
@@ -288,10 +321,29 @@ def compare_alma_first_look_imaging(casa_dir: Path, native_dir: Path) -> dict[st
     }
 
 
-def compare_vla_3c391_continuum_mosaic(casa_dir: Path, native_dir: Path) -> dict[str, Any]:
+def compare_vla_3c391_continuum_mosaic(
+    casa_dir: Path,
+    native_dir: Path,
+    *,
+    plots_dir: Path | None = None,
+    rel_root: Path | None = None,
+) -> dict[str, Any]:
     sys.path.insert(0, str(REPO_ROOT / "tools" / "casa-compat"))
     vla = _load_module("vla_3c391_tutorial", REPO_ROOT / "tools" / "casa-compat" / "vla_3c391_tutorial.py")
-    return vla.compare(casa_dir, native_dir)
+    result = vla.compare(casa_dir, native_dir)
+    if any(casa_dir.rglob("*.png")) or any(native_dir.rglob("*.png")):
+        resolved_plots_dir = plots_dir if plots_dir is not None else native_dir.parent / "plots"
+        resolved_rel_root = rel_root if rel_root is not None else native_dir.parent
+        pngs = compare_png_pairs(
+            casa_dir,
+            native_dir,
+            resolved_plots_dir,
+            rel_paths=None,
+            rel_root=resolved_rel_root,
+        )
+        result["pngs"] = pngs
+        result["passed"] = bool(result["passed"] and all(v["passed"] for v in pngs.values()))
+    return result
 
 
 COMPARATORS = {
@@ -308,9 +360,16 @@ def main() -> int:
     parser.add_argument("--casa-dir", required=True, type=Path)
     parser.add_argument("--native-dir", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--plots-dir", type=Path)
     args = parser.parse_args()
 
-    result = COMPARATORS[args.tutorial](args.casa_dir, args.native_dir)
+    plots_dir = args.plots_dir if args.plots_dir is not None else args.out.parent / "plots"
+    result = COMPARATORS[args.tutorial](
+        args.casa_dir,
+        args.native_dir,
+        plots_dir=plots_dir,
+        rel_root=args.out.parent,
+    )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2, allow_nan=False))
