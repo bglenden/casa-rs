@@ -454,34 +454,6 @@ fn is_autocorrelation(row: &NativeRow<'_>) -> bool {
     row.context.antennas[0] == row.context.antennas[1]
 }
 
-/// The correlations CASA's Stokes I polarization map grids: the parallel
-/// hands, first and last.
-fn parallel_hands(npol: usize) -> Vec<usize> {
-    if npol <= 1 {
-        vec![0]
-    } else {
-        vec![0, npol - 1]
-    }
-}
-
-/// Whether correlation `pol` of a sample is flagged, its row included,
-/// with an interpolated pair's channels read as [`sample_flagged`] reads
-/// them.
-fn hand_flagged(row: &NativeRow<'_>, npol: usize, source: Source, pol: usize) -> bool {
-    let flagged = |channel: usize| row.flags[channel * npol + pol];
-    row.row_flag
-        || match source {
-            Source::Channel(channel) => flagged(channel),
-            Source::Pair { left, right_factor } if right_factor <= f64::EPSILON => flagged(left),
-            Source::Pair { left, right_factor } if right_factor >= 1.0 - f64::EPSILON => {
-                flagged(left + 1)
-            }
-            Source::Pair { left, .. } | Source::Cubic { left, .. } => {
-                flagged(left) || flagged(left + 1)
-            }
-        }
-}
-
 use self::weights::{cube_source_channel, sample_weight, unflagged_weight};
 
 /// What placing one row's samples works out once: the pointing gradient,
@@ -1291,16 +1263,10 @@ impl SpectralResampler {
     /// The weight a density sample adds to its cell, or `None` when it adds
     /// none.
     ///
-    /// Under the standard rule it is [`Self::input_weight`]:
-    /// `VisImagingWeight` adds a row's unpolarized weight once per sample not
-    /// flagged in any correlation. Under the cube rule CASA grids the
-    /// density with a `GridFT` onto a Stokes I template, whose gridder adds
-    /// that unpolarized weight once for every correlation its polarization
-    /// map sends to Stokes I and that is not flagged: once per unflagged
-    /// parallel hand, so twice for dual-polarization data
-    /// (`BriggsCubeWeightor::init`, `GridFT::put`). Uniform and absolute
-    /// Briggs weights see the factor; normal Briggs weights do not, since
-    /// their `f2` scales inversely with the density.
+    /// Both rules reject a channel if any selected correlation is flagged.
+    /// CASA's cube density uses GridFT, where FTMachine::setSpectralFlag
+    /// merges flags before the Stokes I map counts the parallel hands.
+    /// VisImagingWeight counts each usable sample just once.
     fn density_weight(
         &self,
         row: &NativeRow<'_>,
@@ -1308,17 +1274,11 @@ impl SpectralResampler {
         source: Source,
         rule: DensityCellRule,
     ) -> Option<f32> {
+        let input = self.input_weight(row, npol, source)?;
         if rule == DensityCellRule::Standard {
-            return self.input_weight(row, npol, source);
+            return Some(input);
         }
-        let hands = parallel_hands(npol)
-            .iter()
-            .filter(|&&pol| !hand_flagged(row, npol, source, pol))
-            .count();
-        if hands == 0 {
-            return None;
-        }
-        let weight = unflagged_weight(row, npol, source)? * hands as f32;
+        let weight = input * npol.min(2) as f32;
         (weight.is_finite() && weight > 0.0).then_some(weight)
     }
 
