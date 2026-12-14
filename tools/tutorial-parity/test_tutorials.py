@@ -20,6 +20,7 @@ REPO_ROOT = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 
 from fetch_casaguide import wikitext_to_jupytext  # noqa: E402
+from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
 from plot_compare import compare_png_pairs, inspect_png  # noqa: E402
 from run_tutorial_parity import check_all, load_registry, write_summary  # noqa: E402
 
@@ -222,6 +223,123 @@ class PlotCompareTests(unittest.TestCase):
             summary_md = (report_dir / "summary.md").read_text(encoding="utf-8")
             self.assertIn("## Side-by-side plot comparisons", summary_md)
             self.assertIn("![demo_tut: demo.png](../demo_tut/plots/demo.side_by_side.png)", summary_md)
+            self.assertTrue((report_dir / "summary.json").is_file())
+            self.assertTrue((report_dir / "report.html").is_file())
+
+
+class HtmlReportTests(unittest.TestCase):
+    def test_classify_result_statuses(self) -> None:
+        pass_res = {"id": "ok", "passed": True, "casa_rc": 0, "native_rc": 0, "comparison": {"passed": True}}
+        self.assertEqual(classify_result(pass_res)[0], "PASS")
+
+        known_res = {
+            "id": "known",
+            "passed": False,
+            "casa_rc": 0,
+            "native_rc": 0,
+            "known_disposition_products": ["img.residual"],
+            "product_notes": {"img.residual": "Tracked in #2595"},
+            "comparison": {"passed": False, "images": {"img.residual": {"passed": False, "nrms": 0.02}}},
+        }
+        status, diffs = classify_result(known_res)
+        self.assertEqual(status, "KNOWN_DISPOSITION")
+        self.assertEqual(diffs[0]["category"], "Known Disposition")
+        self.assertIn("#2595", diffs[0]["reason"])
+
+        fail_res = {
+            "id": "bad",
+            "passed": False,
+            "casa_rc": 0,
+            "native_rc": 0,
+            "known_disposition_products": ["img.residual"],
+            "comparison": {"passed": False, "images": {"img.image": {"passed": False, "nrms": 0.05}}},
+        }
+        self.assertEqual(classify_result(fail_res)[0], "FAIL")
+
+        rc_fail = {"id": "crash", "passed": False, "casa_rc": 0, "native_rc": 2, "comparison": {"passed": True}}
+        self.assertEqual(classify_result(rc_fail)[0], "FAIL")
+
+    def test_write_html_report_layout_escaping_and_embed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "sim_tut"
+            plot_file = run_dir / "plots" / "fig.side_by_side.png"
+            plot_file.parent.mkdir(parents=True)
+            Image.new("RGB", (60, 40), (200, 100, 50)).save(plot_file)
+
+            results = [
+                {
+                    "id": "sim_tut",
+                    "script": "tutorials/sim_tut.py",
+                    "phase": "1.0",
+                    "run_dir": str(run_dir),
+                    "guide_title": "Disk <script>alert(1)</script>",
+                    "guide_url": "https://casaguides.nrao.edu/index.php/Sample",
+                    "guide_oldid": 41893,
+                    "tasks": ["simobserve", "imstat"],
+                    "casa_rc": 0,
+                    "native_rc": 0,
+                    "casa_seconds": 10.0,
+                    "native_seconds": 2.5,
+                    "passed": False,
+                    "known_dispositions": ["Custom <hourangle> adaptation"],
+                    "known_disposition_products": ["img.residual"],
+                    "product_notes": {"img.residual": "Minor-cycle tie tracked in #2595"},
+                    "comparison": {
+                        "oracle": "CASA 6.7.6-14",
+                        "passed": False,
+                        "measurement_set": {"rows": 100, "data_nrms": 1.2e-7, "uvw_max_m": 2.0e-7, "flags_weights_sigma": "exact"},
+                        "images": {
+                            "img.residual": {"nrms": 0.02, "mask_mismatch": 0, "unit_ok": True, "passed": False},
+                        },
+                        "fits": {"out.fits": {"shape": [16, 16], "nrms": 0.0, "mask_mismatch": 0, "passed": True}},
+                        "imstat": {"stat1": {"passed": True, "diffs": {}}},
+                        "pngs": {
+                            "fig.png": {
+                                "passed": True,
+                                "casa_size": [60, 40],
+                                "native_size": [60, 40],
+                                "casa_non_blank": True,
+                                "native_non_blank": True,
+                                "side_by_side": "plots/fig.side_by_side.png",
+                            }
+                        },
+                    },
+                }
+            ]
+            report_path = write_html_report(results, root, total_registered=30, embed_images=False)
+            content = report_path.read_text(encoding="utf-8")
+            self.assertIn('<meta name="color-scheme" content="light dark">', content)
+            self.assertIn('<main id="main-content"', content)
+            self.assertLess(content.index('id="overview"'), content.index('id="tutorial-sim_tut"'))
+            self.assertIn("4.00x faster", content)
+            self.assertIn("Minor-cycle tie tracked in", content)
+            self.assertIn("issues/2595", content)
+            self.assertNotIn("<script>alert(1)</script>", content)
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", content)
+            self.assertIn('<dialog id="plot-lightbox"', content)
+            self.assertIn('src="sim_tut/plots/fig.side_by_side.png"', content)
+
+            embedded = write_html_report(results, root, out_path=root / "embedded.html", embed_images=True)
+            self.assertIn("data:image/png;base64,", embedded.read_text(encoding="utf-8"))
+
+    def test_collect_results_from_work_root_reads_logs_and_comparison(self) -> None:
+        import json as json_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "sim_alma_ppdisk"
+            run_dir.mkdir(parents=True)
+            (run_dir / "casa.log").write_text("$ python script.py (engine=casa, rc=0, elapsed=9.800s)\n", encoding="utf-8")
+            (run_dir / "native.log").write_text("$ python script.py (engine=native, rc=0, elapsed=4.375s)\n", encoding="utf-8")
+            (run_dir / "comparison.json").write_text(json_mod.dumps({"passed": True, "images": {}}), encoding="utf-8")
+
+            results = collect_results_from_work_root(root, load_registry())
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["id"], "sim_alma_ppdisk")
+            self.assertEqual(results[0]["casa_seconds"], 9.8)
+            self.assertEqual(results[0]["native_seconds"], 4.375)
+            self.assertTrue(results[0]["passed"])
 
 
 def test_sim_alma_ppdisk_synthetic_smoke(tmp_path: Path) -> None:

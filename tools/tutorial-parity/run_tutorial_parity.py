@@ -20,8 +20,14 @@ from typing import Any
 from urllib.parse import urljoin
 from urllib.request import urlopen
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-REGISTRY_PATH = Path(__file__).resolve().parent / "registry.json"
+_THIS_DIR = Path(__file__).resolve().parent
+if str(_THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(_THIS_DIR))
+
+from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
+
+REPO_ROOT = _THIS_DIR.parents[1]
+REGISTRY_PATH = _THIS_DIR / "registry.json"
 TUTORIALS_DIR = REPO_ROOT / "tutorials"
 SPDX_HEADER = "# SPDX-License-Identifier: LGPL-3.0-or-later"
 
@@ -348,27 +354,36 @@ def run_tutorial(
         "script": entry["script"],
         "phase": entry["phase"],
         "run_dir": str(run_dir),
+        "guide_title": entry.get("guide_title", tid),
+        "guide_url": entry.get("guide_url", ""),
+        "guide_oldid": entry.get("guide_oldid"),
+        "tasks": list(entry.get("tasks", [])),
         "casa_rc": casa_rc,
         "native_rc": native_rc,
         "casa_seconds": round(casa_sec, 3),
         "native_seconds": round(native_sec, 3),
         "passed": bool(casa_rc == 0 and native_rc == 0 and comparison.get("passed", False)),
         "known_dispositions": entry.get("known_dispositions", []),
+        "known_disposition_products": entry.get("known_disposition_products", []),
+        "product_notes": entry.get("product_notes", {}),
         "comparison": comparison,
     }
 
 
-def write_summary(results: list[dict[str, Any]], report_dir: Path) -> None:
+def write_summary(results: list[dict[str, Any]], report_dir: Path, *, embed_images: bool = False) -> Path:
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / "summary.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     lines = [
         "# Tutorial Parity Summary",
         "",
+        "Full interactive HTML report: [report.html](report.html)",
+        "",
         "| Tutorial | Phase | CASA (s) | casa-rs (s) | Status | Notes |",
         "| --- | --- | ---: | ---: | --- | --- |",
     ]
     for r in results:
-        status = "PASS" if r["passed"] else "FAIL"
+        raw_status, _ = classify_result(r)
+        status = "KNOWN DISPOSITION" if raw_status == "KNOWN_DISPOSITION" else raw_status
         notes = "; ".join(r.get("known_dispositions") or []) or "-"
         lines.append(
             f"| `{r['id']}` | {r['phase']} | {r['casa_seconds']:.2f} | {r['native_seconds']:.2f} | {status} | {notes} |"
@@ -388,7 +403,7 @@ def write_summary(results: list[dict[str, Any]], report_dir: Path) -> None:
             plot_path = Path(side_by_side)
             if not plot_path.is_absolute():
                 plot_path = run_dir / plot_path
-            rel_path = os.path.relpath(plot_path, report_dir).replace(os.sep, "/")
+            rel_path = os.path.relpath(plot_path.resolve(), report_dir.resolve()).replace(os.sep, "/")
             rendered_items.append(f"### `{r['id']}` — `{plot_name}`\n\n![{r['id']}: {plot_name}]({rel_path})")
         if rendered_items:
             plot_sections.extend(rendered_items)
@@ -397,6 +412,12 @@ def write_summary(results: list[dict[str, Any]], report_dir: Path) -> None:
         lines.extend(["\n\n".join(plot_sections)])
 
     (report_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return write_html_report(
+        results,
+        report_dir,
+        total_registered=len(load_registry()),
+        embed_images=embed_images,
+    )
 
 
 def main() -> int:
@@ -406,6 +427,12 @@ def main() -> int:
     parser.add_argument("--require-jupytext", action="store_true", help="Fail --check if jupytext is unavailable")
     parser.add_argument("--run", nargs="+", help="Run specific tutorial ID(s)")
     parser.add_argument("--all-implemented", action="store_true", help="Run all implemented tutorials")
+    parser.add_argument(
+        "--report-only",
+        action="store_true",
+        help="Rebuild summary.json, summary.md, and report.html from existing run outputs under --work-root",
+    )
+    parser.add_argument("--embed-images", action="store_true", help="Inline PNGs as base64 data URIs in report.html")
     parser.add_argument(
         "--data-root",
         type=Path,
@@ -443,8 +470,19 @@ def main() -> int:
     if args.check:
         return check_all(require_jupytext=args.require_jupytext)
 
+    if args.report_only:
+        work_root = args.work_root.expanduser().absolute()
+        report_dir = (args.report or args.work_root).expanduser().resolve()
+        results = collect_results_from_work_root(work_root, load_registry())
+        if not results:
+            print(f"No existing tutorial runs found under {work_root}", file=sys.stderr)
+            return 1
+        report_html = write_summary(results, report_dir, embed_images=args.embed_images)
+        print(f"Wrote {report_html} ({len(results)} tutorials)")
+        return 0
+
     if not args.run and not args.all_implemented:
-        parser.error("Specify --list, --check, --run <id>..., or --all-implemented")
+        parser.error("Specify --list, --check, --report-only, --run <id>..., or --all-implemented")
 
     tutorials = {t["id"]: t for t in load_registry()}
     selected_ids = (
@@ -474,7 +512,7 @@ def main() -> int:
             flush=True,
         )
 
-    write_summary(results, (args.report or args.work_root).expanduser().resolve())
+    write_summary(results, (args.report or args.work_root).expanduser().resolve(), embed_images=args.embed_images)
     return 0 if all(r["passed"] for r in results) else 1
 
 

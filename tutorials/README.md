@@ -34,9 +34,35 @@ python3 tools/tutorial-parity/run_tutorial_parity.py --list
 python3 tools/tutorial-parity/run_tutorial_parity.py --check
 
 # Download staged public inputs and run paired CASA vs. casa-rs verification
+# (emits summary.json, summary.md, and report.html under target/tutorial-parity-runs/)
 python3 tools/tutorial-parity/run_tutorial_parity.py \
   --run sim_alma_ppdisk alma_first_look_image_analysis --download
+
+# Or run all implemented tutorials at once
+python3 tools/tutorial-parity/run_tutorial_parity.py \
+  --all-implemented --download
+
+# Rebuild report.html, summary.json, and summary.md from existing runs
+# (add --embed-images for a single standalone HTML file with inlined PNGs)
+python3 tools/tutorial-parity/run_tutorial_parity.py \
+  --report-only --work-root target/tutorial-parity-runs
 ```
+
+Useful harness flags: `--casa-python` (defaults to CASA 6.7.6.14 in `/Applications/CASA.app`), `--native-python`, `--measures-path` (`CASA_RS_MEASURESPATH`), `--data-root` (`CASA_RS_TUTORIAL_DATA_ROOT`), and `--report` (output directory override).
+
+## Viewing the HTML report
+
+After a paired run (or `--report-only`), open `target/tutorial-parity-runs/report.html` in a web browser:
+
+```sh
+# macOS
+open target/tutorial-parity-runs/report.html
+
+# Linux
+xdg-open target/tutorial-parity-runs/report.html
+```
+
+The report starts with an **Overview** KPI strip and summary table, followed by **Timing Comparison** bars, a **Correctness & Reasons for Differences** table (linking documented dispositions and `#` issues), and **Test-by-Test Details** at the bottom with per-MS, per-image, FITS, summary-task, and clickable side-by-side plot comparisons. Pass `--embed-images` when sharing the HTML file outside the `target/tutorial-parity-runs/` directory.
 
 ## Tranche 1 verified parity results (2026-12-14, CASA 6.7.6.14 vs. `casa-rs`)
 

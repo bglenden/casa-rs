@@ -238,7 +238,17 @@
       "known_dispositions": [
         "plotants and clearstat are omitted in 1.0.",
         "Long 20,000-iteration multiscale clean has a known minor-cycle near-tie divergence tracked in #2595 (restored NRMS ~1.1e-3)."
-      ]
+      ],
+      "known_disposition_products": [
+        "3c391_ctm_spw0_multiscale.image",
+        "3c391_ctm_spw0_multiscale.pbcorimage",
+        "3c391_ctm_spw0_multiscale.residual"
+      ],
+      "product_notes": {
+        "3c391_ctm_spw0_multiscale.image": "Known #2595 minor-cycle near-tie divergence at iteration ~1,577 in the 20,000-iteration multiscale clean; 0 mask mismatches and final self-calibrated selfcal1.image agrees within 1e-3.",
+        "3c391_ctm_spw0_multiscale.pbcorimage": "Propagated from the #2595 20,000-iteration pre-selfcal multiscale near-tie (PB matches to 3.36e-7 NRMS).",
+        "3c391_ctm_spw0_multiscale.residual": "Residual reflects the #2595 minor-cycle tie-break at step ~1,577; 0 mask mismatches."
+      }
     },
     {
       "id": "vla_self_calibration",
@@ -417,7 +427,11 @@
       "known_dispositions": [
         "Uses importfits before simanalyze because literal FITS modelimage fails in both CASA 6.7.6.14 and casa-rs.",
         "Native parity run uses hourangle='35s' to align with CASA storing TAI under the UTC label (docs/CASA (C++) bugs.md)."
-      ]
+      ],
+      "product_notes": {
+        "fidelity": "CASA's simanalyze truncates its fidelity noise floor to 6 decimal places via %f (docs/CASA (C++) bugs.md); compared against the full-precision medabsdevmed/sqrt(2) ratio from CASA's own conv and diff images.",
+        "measurement_set": "Native run sets hourangle='35s' to align with CASA storing TAI timestamps under the UTC label (docs/CASA (C++) bugs.md)."
+      }
     },
     {
       "id": "sim_vla_ppdisk",
