@@ -87,3 +87,22 @@ On 2026-12-14 the owner approved continuing self-calibration on the
 248-square grid for both providers. Use the same 0.1 arcsec cells and
 the same sky center. Keep the original 250-square comparison above as
 the regression for the CASA Clark CLEAN defect.
+
+## First phase solution
+
+Use separate fresh MS copies. Restart each provider on its own 248-pixel
+CLEAN prefix with the same cell, polarization, weighting and deconvolver.
+Set `niter=0`, `calcpsf=False`, `calcres=False`, `restoration=False` and
+`savemodel='modelcolumn'`. Run the guide's phase-only solve on each copy.
+
+```python
+gaincal(vis=vis, caltable="3c286_IQUV.G1p", solint="300s",
+        refantmode="strict", refant="DV23", minblperant=4,
+        calmode="p", minsnr=4)
+```
+
+The two 2,604-row tables have identical antenna, field, spectral window
+and flag arrays. Times differ by at most 6.68 µs. On 4,494 jointly
+unflagged samples the complex gain normalized RMS is 9.11e-7 and
+the SNR normalized RMS is 1.14e-6. This checks the solution before
+application and reimaging.

@@ -236,3 +236,24 @@ As an independent check on the model plots, read unflagged complex
 `MODEL_DATA` from both measurement sets. The 16,588,166 values on
 3C147 baselines to ea03 agree within 3.32e-6 normalized RMS. For
 3C84 across all baselines, 271,971,756 values agree within 3.26e-7.
+
+## Guide figure index
+
+The [calibration diagnostic panels](artifacts/g192-diagnostics.pdf)
+use a common ordinate range for each CASA and native pair. The right
+column shows native minus CASA in the same units with an independent
+scale. Each color denotes a spectral window.
+
+| Guide | Evidence |
+| --- | --- |
+| 1a–b | Logarithmic and linear antenna PDF comparisons above |
+| 3a–c | Diagnostic pages 1–6, all populated antennas grouped by ID, elapsed time from the first plotted sample |
+| 4 | Diagnostic page 7, delay in ns by antenna ID |
+| 5a–b and 6a–b | Diagnostic page 8, ea06 (ID 4), amplitude and phase for windows 0–31 and 32–63 |
+| 7 | [Flux transfer](artifacts/g192-bandpass.pdf), page 1, in spectral window order |
+| 9a–b and 10a–b | Diagnostic page 9, same ea06 selection after correction |
+
+Diagnostic page 10 covers the additional gain amplitude and phase
+inspection for both calibrators. All calibrations ran sequentially
+within each provider. The Mac was concurrently processing other
+measurement sets, so these runs do not establish relative speed.
