@@ -76,3 +76,34 @@ Repeat the same input selection with `start='44578000000Hz'`,
 97 exactly. Native CPU PSF and dirty residual differ from standalone
 CASA by 6.66e-8 and 6.98e-8 normalized RMS. Both residuals peak at
 (479, 529) with 0.78711271 Jy/beam.
+
+## Single-channel CLEAN control
+
+With the same one-plane request, supply the saved mask, enable
+restoration and allow 20,000 iterations. CASA, Metal and CPU all
+stop after 6,354 components and ten major cycles. Compare each native
+plane with the standalone CASA output.
+
+| Backend | PSF | Model | Residual | Restored |
+| --- | ---: | ---: | ---: | ---: |
+| Metal | 3.01e-6 | 9.10e-8 | 3.36e-6 | 2.77e-7 |
+| CPU | 6.66e-8 | 0.003182 | 0.018481 | 0.000361 |
+
+CASA alone changes the model by 0.18857 normalized RMS between the
+standalone run and the corresponding cube plane. Its residual changes
+by 0.04236 and its restored image by 0.000955. The two CASA PSFs
+match exactly. The standalone Metal pass cannot clear the full-cube
+failure. Separately, run the public Clark deconvolver on fresh copies
+of the same CASA dirty PSF, residual, PB and sum weights with no user
+mask. At 1, 30 and 100 iterations, native CPU and CASA agree within
+8.36e-8 on the model and 2.83e-7 on the residual. At 100 iterations
+both models have 62 nonzero pixels.
+
+For native checkpoint comparisons, cap the standalone request at
+`nmajor=1,2,3,5,8,9` in separate fresh runs. CPU and Metal report
+29, 497, 1,497, 3,497, 6,303 and 6,354 components respectively.
+Both final capped models have 5,639 nonzero pixels. Their normalized
+RMS difference is 8.14e-8. The uncapped Metal run above used the
+same number of components but touched 5,632 pixels. It is therefore
+unsafe to infer that Metal consistently matches the standalone
+reference more closely from a single successful run.
