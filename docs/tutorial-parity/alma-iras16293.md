@@ -229,13 +229,24 @@ are differing validity pixels for the full restored image and FITS.
 | SPW half | PSF | Sum of weights | PB | Weight | Restored | PB-corrected | Residual | Model | FITS | Validity differences |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0a | 0.005444 | 0.000232 | 0.000164 | 0.000250 | 0.021286 | 0.022511 | 0.021328 | 0.161657 | 0.018733 | 28,608 / 0 |
+| 0b | 0.005546 | 0.000266 | 0.000195 | 0.000288 | 0.021987 | 0.023437 | 0.022012 | 0.180621 | 0.018360 | 33,081 / 0 |
 
 The 0a CLEAN masks agree exactly across 492,480,000 pixels. CASA
 reports 6,223 iterations across the cube and native reports 6,277.
 Both finish in two major cycles. PB, residual and PB-corrected
 validity counts differ by the same number as the restored image.
 The FITS reference frequencies differ by 0.024 Hz at 703.25 GHz.
-These independent differences remain visible pending the UVW control.
+The 0b CLEAN masks also match exactly. CASA reports 1,906 iterations
+and native reports 1,909, each in two major cycles.
+
+Repeat the H13CN UVW diagnostic on 0a. It reproduces the 6,223 CASA
+iterations. The PSF error drops to 9.19e-8, restored to 1.43e-6,
+residual to 1.43e-6, model to 2.55e-7 and FITS to 1.24e-6. All FITS
+validity flags match. Of the full primary beam pixels, 93 differ in
+validity. On the valid side each lies within 2.72e-7 of the 0.2 cutoff.
+None lies in the crop. This identifies the same density frame effect
+on this window. The production results above retain the consistent
+native frame.
 
 ## Figure inventory and remaining scope
 

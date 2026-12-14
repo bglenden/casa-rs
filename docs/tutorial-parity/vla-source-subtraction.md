@@ -229,6 +229,46 @@ already differs slightly in peak residual from the continuing run
 sensitivity to both arithmetic and checkpoint state. They do not
 fully reproduce the uninterrupted native trajectory.
 
+### Replaying the uninterrupted native residual
+
+Instrument Högbom initialization in a diagnostic build and save the
+double-precision PSF and residual at entry to each cycle. The traced
+5,000-iteration run reproduces every original PSF, model, residual and
+image pixel. Use the third pair of arrays and the model from the
+separate 1,360-iteration run. Repeat the 3,641 double-precision updates
+and compare with the uninterrupted final model.
+
+| Replacement before the loop | Model normalized RMS | Pixels with different component support |
+| --- | ---: | ---: |
+| Neither live array | 1.42e-8 | 0 |
+| Round both live arrays to single precision | 2.00e-8 | 0 |
+| PSF from the separate run | 1.75e-8 | 0 |
+| Residual from the separate run | 0.11131 | 375 |
+| Both arrays from the separate run | 0.11131 | 375 |
+
+The separate run's residual differs by 1.74e-6 normalized RMS at
+entry. The first different choice is update 2,363. At (1176, 0) and
+(1177, 0) the live replay gives −16.562724 and −16.562595 mJy/beam.
+The separate replay gives −16.562619 and −16.562712 mJy/beam.
+The larger magnitude changes sides. Swapping only the residual
+reproduces the difference. The separate run also differs in 128,166
+PSF pixels after rounding the live PSF to its output precision.
+It is a fresh imaging run and cannot serve as an exact snapshot of
+the continuing solver.
+
+Evaluate the replayed models on the same CASA insertion MS. With
+double-precision updates CASA measures 20.864066 mJy/beam at (698, 104),
+within 0.000008 mJy/beam of its result on the original native model.
+With fused single-precision updates from the same live arrays CASA
+measures 19.876378 mJy/beam at (1247, 1061). Along this controlled
+path the final cycle arithmetic accounts for 0.988 of the original
+1.219 mJy/beam gap (81%). The earlier state accounts for the remaining
+0.231 mJy/beam. This partition depends on the chosen checkpoint.
+Single precision moves the restored brightness at (643, 635) from
+1.10857 to 1.10365 Jy/beam, farther from CASA's 1.11157 Jy/beam.
+Matching the residual peak alone would be a poor reason to reduce
+precision. The independent image, model and residual failures remain.
+
 ### More frequent major cycles
 
 On the same CASA insertion MS, repeat the serial CPU comparison
