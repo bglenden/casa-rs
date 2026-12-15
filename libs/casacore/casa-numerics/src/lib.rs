@@ -12,6 +12,7 @@ mod legacy_polynomial;
 pub mod levenberg_marquardt;
 mod primary_beam;
 mod vla_beams;
+mod weighted_line;
 
 pub use annular_aperture::AnnularApertureVoltageTable;
 pub use cubic_spline::{CubicSpline, SplineBoundary, SplineReal, SplineRealOps, solve_tridiagonal};
@@ -25,6 +26,7 @@ pub use levenberg_marquardt::{
 };
 pub use primary_beam::{BeamPattern, DefaultRadial, FrequencyPattern, PrimaryBeam};
 pub use vla_beams::{EvlaBand, EvlaPowerPattern, VlaBand};
+pub use weighted_line::{WeightedLine, fit_weighted_line};
 
 use nalgebra::{DMatrix, DVector, Dyn, linalg::SVD};
 

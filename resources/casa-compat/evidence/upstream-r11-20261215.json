@@ -1,0 +1,1298 @@
+{
+  "schema_version": 1,
+  "issue": 2699,
+  "casa_version": "6.7.6.14",
+  "casa_commit": "9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2",
+  "source_manifest": "resources/casa-compat/upstream-r11.sha256",
+  "integration_commit": "e69034f0a5b0a952475b911fd023fd7918fe7689",
+  "scope": "Paired R1.1 qualification across multiple builds. Each unique case counts once per implementation.",
+  "cases_sha256_definition": "SHA-256 of the sorted pytest node IDs as a compact ASCII JSON array, starting each ID with the test filename.",
+  "junit_sha256_definition": "SHA-256 of each JUnit XML report in the selected runs. Within a suite all included trials have identical outcomes per side.",
+  "suites": {
+    "asdmsummary": {
+      "cases_sha256": "bc4076a3690a3580c6c44090c788c4693f7f289b316f87a2855b5da7f461339a",
+      "collection": 4,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 4
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "1a9c05ed79fd765b4528c504f4c09ce049ebe942bbba8496739453b20d4d70e1",
+            "5c6c1748ad04e58240e7041a729af2f2b7118efe1e11bcf79f8a19e31bf6a7a4",
+            "1ebb8fa125180983fe0cef9d66aeab628aebbb16fe9a7465bd3cfe00c8a3814d"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 4
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "3bc2a737259119ddaf1b39d064bbf378c717c2e36cf379d59aba52caf13eb0cd",
+            "ff7a56c5571721401c203cfd1c708e8928ed611835b18806d1ef1680a2e37560",
+            "c2ee7d3851aa2419db8f945f46956bdcd5f1d3360bfb715d5f10a074727c5ad3"
+          ]
+        }
+      },
+      "source_sha256": "c04fc3875206197874c2fe0c00c9c0f57a27d33c511e9dbeda6b47ae388e8718",
+      "group": "ms"
+    },
+    "conjugatevis": {
+      "cases_sha256": "c911ff9bcd30549d880c26cb717f6685a04e3539c20f60c7d2845268b6051f66",
+      "collection": 10,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 10
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "f6aae8971c7d5413cec16752dbd5c4a1c82b965b35569794d00f51a7d3f7d7f0"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 10
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "f3caf68d888a0fbcfa09f865de10352a4b3002cd49efd38978919421d70d5590"
+          ]
+        }
+      },
+      "source_sha256": "29f9a329d2983d8bf28ece406049948762b859b1044abb171b85521b6fbd8224",
+      "group": "ms"
+    },
+    "cvel2": {
+      "cases_sha256": "73e2108ac419c8a0cb3c8e75f0eeeaf0ed4508eff9cef3e50a7967a235ca2fd8",
+      "collection": 60,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 60
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "8d41f2d57110c667802e48392f05bee4e340af18c15621b5e6bb274074cc187e",
+            "b8b0ad7ecee95adcac45e591cabbe7f0686aaad0e90940afa08e542d5b2ad588",
+            "bf8ac4f515732b9e11099f9cdeabac2b59174c00eadd36c2003884376cf234da"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 60
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "978877d43b5fb3a642b86b0aae1743390d8637cc17fd75a1590e15da245f62b5",
+            "fc603cd4377a459f0bb5b2e8a398736a4428fc33fe1180ba025e2cb3bde55215",
+            "11d2e6761f639d0e6cc4bd48347ad4c70d905a7d3fa11b69e20e6c472d4ba297"
+          ]
+        }
+      },
+      "source_sha256": "5b56eabc0b919bef2bc5e30abf638d00edcbf4ca44086f31e7d17f061bc5f98a",
+      "group": "ms"
+    },
+    "defintent": {
+      "cases_sha256": "1ea3a101127bf389ca5d8587066c01564a4e49585b2c79b2e01d8af1b8baf7c1",
+      "collection": 7,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 7
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "6f1815a9fb556423eb6880d6f10466241ce8633b4b79ba67ad56975f9ea3b9b0",
+            "c8f18f82ca0534fe2652e7201940dd5376478df551b064179865c75cb717d5e4",
+            "0b1f8ebe8add696579eb2555ef380cc221c1c6c9b480cdd3b89b110252ecfd4c"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 7
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "e825ec01f9d83339628eb0044e7d3f4d22634bb274529399db1f184ee87ba141",
+            "d33abb4a0aa03c21b2af4f5c625e2c5bd96683c128f32d3b124701271ae532a8",
+            "2f82b25b0d3d7b46dba638758c985db01a0379404efd6714d217944176c6d2fb"
+          ]
+        }
+      },
+      "source_sha256": "4231318e2553b016f68733df953c01c19247a5e743cc5ba262c91b182a040e69",
+      "group": "ms"
+    },
+    "fixplanets": {
+      "cases_sha256": "b4e78ca4cfa963769a8cbcb033c89ff55bef3c34d5c593495f36090965d2b226",
+      "collection": 17,
+      "paired": {
+        "casa": {
+          "counts": {
+            "failure": 2,
+            "pass": 15
+          },
+          "exceptions": {
+            "test_task_fixplanets.py::fixplanets_test::test_setDirectionWithSolRef": "failure",
+            "test_task_fixplanets.py::fixplanets_test::test_withEphemeris": "failure"
+          },
+          "junit_sha256": [
+            "64dd5d0722daca94c4b9808f9da8a4c6fc3471236e44d8662b8c626e9fa637d8"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 17
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "2d6537ee211a0fc9c64dd73319c0ed64285b858506f1e8123c364707d89cf78b",
+            "eeef34bf2b3eb9be0e7309e15a14daa385a4e2619e89d7aeb593f1636d064616",
+            "95e853c7021f14217a2754184b8fbed1a9a63cdfc0fcc2ecbc56559e735936ee"
+          ]
+        }
+      },
+      "source_sha256": "9cec53f59ccd071c2caf885dd8b7c4f12276a124f32fe46430d81fcdf6d5c1b3",
+      "group": "ms"
+    },
+    "fixvis": {
+      "cases_sha256": "0a2e27a124efe082c039f81aade277bc85a22c45deeb7ec8d7f5156874330fb2",
+      "collection": 15,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 15
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "0b75606c7dce8285a76cb01097db03f0cf2dc545e6aa5aab961543ca296e5019",
+            "ca3dff6f7b43fdfb4fe1df9a39d1db2834abb752def31a529f2838de44d43f81",
+            "9774a79b56e5c75d6a79825dfa124aa63c39033ef80785cd2b3c8afd1a9c6b1a"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 15
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "954936a4c7f4dc2bb882497e06325d6c5aee2ce0a080c0a3f75766b98785fd6b",
+            "75b2397042a6a431a6e1bdbda35f58ace9551be6b8f094d43c8e00670025766f",
+            "abd56341012099181256b316151223686faa8f87fb632309d7235eb6932e1c1d"
+          ]
+        }
+      },
+      "source_sha256": "e91bafcccd62a050602d3e14887c3ed4770d66645f21ad635841d86d84899135",
+      "group": "ms"
+    },
+    "flagcmd": {
+      "cases_sha256": "13ddc90c31ea819aca36d0864b53533944b1a2b65c17e016b3956ec1fe2de554",
+      "collection": 46,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 46
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "730043b99fffc8800d51491ec2847e128dc75e08959d0f972126b8838e577d35",
+            "28ef40951758bafc2adfabd2eed26bc28561cc9593d46497691d2af061ef22c2",
+            "718619e154426fb398d28864c8cb2652c5939b50053080c047fe37d8019c9d47"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 46
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "a790351c32942cb7d1013691df9d3d040da7f34b2da06a9460534b7504e7662d",
+            "2fdba2f252e02c068e63e11d8f7b31564b9a7b111a6a23962c683bb0619f5c5c",
+            "777e9bd9bbbbc147a8e2caf7f81591d0d9c458237d9c62920cf0a67788b9b4c7"
+          ]
+        }
+      },
+      "source_sha256": "8c95650c0f16e12b47d69aa7235e80de4ffffd8cedd3f7d6a0fb862844f290ed",
+      "group": "ms"
+    },
+    "imagepol": {
+      "cases_sha256": "fcb4f7ea897713de033a7d68a47b9ff37f648e386170677b7d97bd8104a99595",
+      "collection": 17,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 17
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "8000fef8fdf36c5107fc978896cb745cab6bb551af97ff8981890ce07fb617b7"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "failure": 2,
+            "pass": 15
+          },
+          "exceptions": {
+            "test_tool_imagepol.py::po_complexfraclinpol_test::test_multibeam": "failure",
+            "test_tool_imagepol.py::po_complexlinpol_test::test_multibeam": "failure"
+          },
+          "junit_sha256": [
+            "16717f8c2c4dfdf47b43948ec061a9bd4787b3dc0dd8c0e7ca4a6da4b8ebb97f"
+          ]
+        }
+      },
+      "source_sha256": "f58c67882f040a0fb499e8c191dd2fe834cd6114c271b274c8c7beb8f14fe520",
+      "group": "image"
+    },
+    "imbaseline": {
+      "cases_sha256": "e8d65f655662eb75c2e7d525febe19f82ac6d8512ae20d7c7305fba0d566fd9c",
+      "collection": 220,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 220
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "fda3f3165703dfbc1964ee6d1459f9295aebc72780709f8f785716c4e9553a56"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 220
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "200c4efe4f16536e58cdfc3c5f52c5136591080ae6c64afb8a6d5765d30bffa0"
+          ]
+        }
+      },
+      "source_sha256": "b44e68b6919487a2cec654c5dd98d21a02e18a23bb93bd01abfbdc4f94d2057a",
+      "group": "image"
+    },
+    "imcollapse": {
+      "cases_sha256": "95c70e8f00ea5271958799424e884b4c60e6d86d2d4af9ac704aa6f789b2e807",
+      "collection": 21,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 21
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "8fafa95d41822d1de0622e3c69808bef962ac7a4fba7346a0f5e79f6cd955cd9"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 21
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "3366f9a4b0e6d5588b7ca12a3bbe99f5888512dddffe84c2e37f5ecf6abbb571"
+          ]
+        }
+      },
+      "source_sha256": "31ae3556ef1fff58035d75b9a0de641b53f626bd852b3c69a40798fe8b5ed98b",
+      "group": "image"
+    },
+    "imcontsub": {
+      "cases_sha256": "0db7c76d4a25dc6dd723c74cb2b7b932ca6f46cd21ae01dd52bc118f15f402b9",
+      "collection": 10,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 10
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "76d14b3398bf468374f8c9faac1e7bf1a86ca367c716505d3338f1eef48e87cf"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 10
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "4df4cf8c59f55c3c738a667cd32bcae8461bfa2f5a2fad0a84bcf75c51d86058"
+          ]
+        }
+      },
+      "source_sha256": "aaa7331dc7541132f3f63579ca09acd08a8c121c90e57767f50b3f8317a5d565",
+      "group": "image"
+    },
+    "imdev": {
+      "cases_sha256": "8898075460e34a35918e9d77043663ae156f1ecb686ab802dcb8ad7049b91282",
+      "collection": 18,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 18
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "9dd250d078794ef5de4821ea24502bd9ea26ff1c0263abf0e686108f5e2cc55d"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 18
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "deaf3efe49db1868ae072e5cc7ff2c2a45219490a94f72c5aadc442690952018"
+          ]
+        }
+      },
+      "source_sha256": "f8dd717c178ba2a066384fcbdf0135ba21b91801a2603f917343ea823e387f2f",
+      "group": "image"
+    },
+    "imfit": {
+      "cases_sha256": "844922850dcb46af671a3429589ca9c1aed40e403edc98c9fc460bfb0db0366c",
+      "collection": 33,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 33
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "130f7c865e54df0b3007a379a2beb0a1039caf8c314533172fa0c7bbfea17bc4"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 33
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "7f0138f3b89445391bb09608984b55904fba595db9de1ae1653a0dc548916660"
+          ]
+        }
+      },
+      "source_sha256": "e113bbd8ac7b5c6c3757ac4df67d941531e55c117cb5509224409b6d78e6d35c",
+      "group": "image"
+    },
+    "imhistory": {
+      "cases_sha256": "f5122a231c78679cd66f2d4eddd8dabfea7b3f04ea44e7fe375a709c5bc3f846",
+      "collection": 9,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 9
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "885cf0c4b8e884f95f473a3e1bfe177f98e7a4e263cd908aa53a5e0a44d0bc14"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 9
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "7b88fa236d271603b693d5d22807dd7aae471443ea465916d160b27f494bd19b"
+          ]
+        }
+      },
+      "source_sha256": "c1a1c820c35285444010a8cd11cd24e9361ada6ff644e0b70d947b9a1249740b",
+      "group": "image"
+    },
+    "importfitsidi": {
+      "cases_sha256": "d69efec1c4a68bf3117bbb4dc0e132a4ce361794c6752b78b577124fb1346d34",
+      "collection": 13,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 13
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "764d1a72ad4a5c2cb865b1133ba5a8a0774a59461301746dbd9a2332cd591c39",
+            "6d712d7c9a9a55623065ed7a76fb32536d5d07541a08a066de071ad72ecf2542",
+            "eeb74b446720fe231517391072d455c1b1efa1e3e6ae79c218c9030df3bea980"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 13
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "1614dca4a31964a191ed008f16a67917b25327adb66ccea1dac16316a9ab26e1",
+            "4aeef345c0a2262d6834e4031e9c5fa491fdca2aca01108a12cd555ab499816b",
+            "fe0b87a96c5229aabdf095cb79ff1454ca4fa25dcc270a957714005342094db9"
+          ]
+        }
+      },
+      "source_sha256": "6095d7875f893fc6782d12c48c6cacb3c282d6e775d63aa2705f9f646c55df74",
+      "group": "ms"
+    },
+    "importuvfits": {
+      "cases_sha256": "276634a860954d0473298da972e58b6d3bb242a89968837cab25c62992f1cef2",
+      "collection": 15,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 15
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "e2aa5c0a1ae17f3777b95cda74e9a4d25ac167ed1a3651693b9d963a5f278830",
+            "f7bd3cb00df96187ef29e7ca658314c17b739bad6b22f8959cb4f514b62742ec",
+            "d6dc2d4e2cedee3dc4abd4f58eecb4700baca5113aa72c3689f7c0ba6f47b275"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 15
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "05ba93c4ee4fda514d6f3dfe2395888496cca4b836c588870242031368fbca35",
+            "34626a466a6f438c35aa7a436098fbc6267707b9e37aabe46b4beab624f2db72",
+            "4860a7869afbdef73e78aea034429ecf0ce9255969b597ee857e28a27107aee1"
+          ]
+        }
+      },
+      "source_sha256": "759c2c9997cfbcb318290f998faa910f24c1630088af7c511539830cf4addf97",
+      "group": "ms"
+    },
+    "imrebin": {
+      "cases_sha256": "b986777c28658afbfb72af0e75c85dfe22da2440a911e53116f19fb949e28b5d",
+      "collection": 21,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 21
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "a7ffb7e00c8d8e0f7361ef90e1f70a9aed58c4fd7a7e6a7c0e55a7894c3aaf13"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 21
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "24fb980c3239274544f7fb097bde19321b8821a0b48a9a084db028ec2d4859d7"
+          ]
+        }
+      },
+      "source_sha256": "3b15b5b4683f8fe811bb9119ddc897b48cc35ee48da575b4cf296d88b9565691",
+      "group": "image"
+    },
+    "imreframe": {
+      "cases_sha256": "43c285edcbdaa314e1897d9cd7973f9b6ac1b0b20970c9c3bb9065dd28d9e510",
+      "collection": 6,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 6
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "33f5f59c8a92e8ad1d3c0a79e3c4a2324b8971e50db2adfb0cacf6f6cdfa0d09"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 6
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "97c6ec4cb0a06074ac05ef3b7cf9dd8548fc3212a080d83ac4929d242db3aa67"
+          ]
+        }
+      },
+      "source_sha256": "e679a0d02b343e98acebc652338720c2b865be440948f03e6bd354cfb27c59f9",
+      "group": "image"
+    },
+    "imsmooth": {
+      "cases_sha256": "9d50e086a11dea585eb7860a5895f5422f0edff6c795bece9aa99992cac1bb5a",
+      "collection": 13,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 13
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "2ca83494359d539cce3e5b79adfa623c0011a69777c7d81c05c017d1531a50af"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 13
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "20cd76ff55882e7ef816809b7fdec5b6484b8be55884319a5d2ae7c4259ef8dd"
+          ]
+        }
+      },
+      "source_sha256": "1c6b42de73cef58d522302727544266884a36c7a23d006d3a1f9f626388d778e",
+      "group": "image"
+    },
+    "imval": {
+      "cases_sha256": "27b46563ad1e3510e6ed7645a638ca0263066a92cffd8fa3b07d0e328f7d7de2",
+      "collection": 31,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 31
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "762cb966eef420f99e347edb2ec13c425d8eabf705e4bcf22a65b1f6742d3558"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "failure": 1,
+            "pass": 30
+          },
+          "exceptions": {
+            "test_task_imval.py::imval_test::test_coord_return": "failure"
+          },
+          "junit_sha256": [
+            "36551d608e37d886d7519588b3f2da77e77602119ad5fab8dabeb3c11155716d"
+          ]
+        }
+      },
+      "source_sha256": "0c3324a9752998da7d11231d441ae3db9238a482fa87bb8c1f29ddd9683f7d77",
+      "group": "image"
+    },
+    "linearmosaic": {
+      "cases_sha256": "d2e747f26e2b257caca0812aaa2a69cf8ffb348eb7a84fe2906510a02c222b3c",
+      "collection": 5,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 5
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "5164132185922980ab2cb9bddf83f87768b88126c6902bb92d6b22360dc4bf9e"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 5
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "a72ca7e9fec130fdb29cb0d2501ce2a54647df9176643bc7f384e0e25ae205ae"
+          ]
+        }
+      },
+      "source_sha256": "341e3e38f4739220409d18d1a1489037f4a0b2093c4b87c1761bad4843f8fcd5",
+      "group": "image"
+    },
+    "listfits": {
+      "cases_sha256": "4e24db7bdf4626a40e0042ec7d7a3776e1cf7b7724e5394d69709fe43931ebde",
+      "collection": 3,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 3
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "3f5adb3951d86521491b9cb18525bbe42836beeed131a98e1838c1014a250855",
+            "4cb875a0de6dde761befb8dd76a1e6a275fd74482af15b8313de305efb7b6a22",
+            "20e340d59d507e0f77b7b2cb5985e620b56e699c9f299d1e85b4589fa16b5489"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 3
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "92a10b4667c28890930e6bef1f9afcc09826331f1336b41480648099e7badd73",
+            "30b077df375fcf04a49bb62f62701946ec404300eec61210283c9f11b3ee9652",
+            "cb27db70c15323bc84b60f75de5e3a93477d74f70171e98468edfad5b5bd6797"
+          ]
+        }
+      },
+      "source_sha256": "2afee083cd1088f3ce251c24a14747a336e033fb5f80ced7302cb3b2098744a5",
+      "group": "ms"
+    },
+    "listhistory": {
+      "cases_sha256": "078db261891012a67aa895ccdc2ec1af6318629d70c31c5f06c3dfb2f395bca8",
+      "collection": 5,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 5
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "f949aa9c396a158c33e9aa523cd34c37d15766a6c28ec3a1a1be21144071f1c8",
+            "2ad95fe2db5c57eba77f4a88963967bbae2c0ac107617c8d348588bb963284b4",
+            "6e838c326e8eb4bbfda03d9eded3cfdfee804e4e93af5630893bd8acf9891ec1"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 5
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "79e15f95513d243735f4170e3841fa941a96787815763024c2507be06b10c2d7",
+            "db71ad9728f9587a6a16c9a1f2276bc82c2eebc6b42962ccb85387110e37805e",
+            "02362c462e6a09b5bc6d8ef4fb635f59367770ff32e1ada155c69b7b8d7a7706"
+          ]
+        }
+      },
+      "source_sha256": "aed406f299104a8bc1e5438443d9b999b7d681286582034679811945e39d3bfe",
+      "group": "ms"
+    },
+    "listsdm": {
+      "cases_sha256": "b4f3fc5e52fa696e9c36ca0e99cc76f02c715661dcbbf2ce4aff60ab73245082",
+      "collection": 3,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 3
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "06ae1a8125292c13d739c9efc8b3ad90798f16d4970de8028e32a2835be1f161",
+            "f18fb94c68cdd9caeb92224706504c78374ed616e350261b9050e32cea690e44",
+            "ab8cee55815e41681a105ee3a4f0565a6ec59e14b893258c5cda14ee9f5d4282"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 3
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "8d2d54715bc3535552f40422882a89d91e5046b57dea190adb844e304dbd3db1",
+            "6095380cc398df581cbafe5e5a8e83f31e4ab8762405eb32a0f55b30f7e6287b",
+            "197e8ed75fe6a8df42e9be1aa84b7f166f59a0bc07de5765f71160bd7d0352ce"
+          ]
+        }
+      },
+      "source_sha256": "64097aff4664966754f1ffd4cf7375b6bf851ec013b8ffe43a562feb66382de2",
+      "group": "ms"
+    },
+    "listvis": {
+      "cases_sha256": "0d372f75f6b6c84138582416bdc63b784f0e462f644a490bde86629be6eaf781",
+      "collection": 6,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 6
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "b739b42a65b74301a239b513a99787052fda57708361c3095f9e30b5fb8524fd",
+            "8f4b0ab5a50213549db9d501b6cc50907a81a70f0820a3f83b7570f24b8a5f28",
+            "b44b64ed7c57716eb899ab176cae343a3f9002bab43c883a8a88b70c2a73ccfa"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 6
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "a26dd04ff36bb26107b02c72b11507660bac9a80c06b2e1053ad7a249b06c183",
+            "acde73c469ac3c41e1ce90cc9ed967cd6ebb9107f244b9ca8e560c99677dddee",
+            "5faa77b18967021b60cafe92e2aaf1f9b23b53266d8a48d714755f877f402203"
+          ]
+        }
+      },
+      "source_sha256": "5a89106f4aa447c8ffce7d48e1143b503a0ac46a7933136bfcb62e1123b58899",
+      "group": "ms"
+    },
+    "makemask": {
+      "cases_sha256": "5df45ccffc47583c5a6b3892ce6af7d673da684828151480302992628f7295b3",
+      "collection": 26,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 26
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "10ad417f04d7e9178cf994e135470496de594f2d059766f3b26d18579ed6167a"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 26
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "45fd4faf5fe0a81b685b692d245e15b2a830991bdbb37d618c7cc01be72fcb80"
+          ]
+        }
+      },
+      "source_sha256": "001fa3aead404b5f9443914b09ddf9c03b12a685d7b38e79350907df6028f33e",
+      "group": "image"
+    },
+    "msuvbinflag": {
+      "cases_sha256": "a1b394d326a54e2d5dd323080070438f707a7d548c770bf4a2bac75409bda487",
+      "collection": 4,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 2,
+            "skipped": 2
+          },
+          "exceptions": {
+            "test_task_msuvbinflag.py::test_msuvbinflag::test_gradient_method": "skipped",
+            "test_task_msuvbinflag.py::test_msuvbinflag::test_regionalMean_method": "skipped"
+          },
+          "junit_sha256": [
+            "afd6fb30898f246835d018966ae604442fcb467763fb14bd6933891775712cf7",
+            "dd96591a2e7ada91ff8ef15b9c0cdb1e7dc356fb59c496e6b52f130d91b7e77b",
+            "53fa841decdeeda6720c04852398eff7d9999c074fe47618ec84ef06fe9173bb"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 2,
+            "skipped": 2
+          },
+          "exceptions": {
+            "test_task_msuvbinflag.py::test_msuvbinflag::test_gradient_method": "skipped",
+            "test_task_msuvbinflag.py::test_msuvbinflag::test_regionalMean_method": "skipped"
+          },
+          "junit_sha256": [
+            "b6eb3c0ab681ecf53f8d95b94805e3b22200fbd1097db088d4dd9de0701fbdb2",
+            "96d9732f29900009f6214f44e24c3da6deb4ce67ec0cbaf02ef927cb7b006632",
+            "505111786ef6cbe61c940e5cdcb02298fb9f2eefed85ec0aaf3a032bb26b7959"
+          ]
+        }
+      },
+      "source_sha256": "4e0b13b12937b34a04de70544c8f2b95f641d90f71c6c7f62a77faef8b6d6405",
+      "group": "ms"
+    },
+    "msuvbinner": {
+      "cases_sha256": "fbe8e10252be9c9f8372f1934da194f27e389957a1155ef47b3678f20994e2b2",
+      "collection": 1,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 1
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "249eb3d0da94d790f364031e644f2df5af7f3ffa512b5037634c5a479c598fd9"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "failure": 1
+          },
+          "exceptions": {
+            "test_tool_msuvbinner.py::msuvbinnerTest::test_fill_1ms": "failure"
+          },
+          "junit_sha256": [
+            "aaf205cb6d8896049c7db34c0d5f8253c18bfeb0bee7ce1012aaa4590b2bf4da"
+          ]
+        }
+      },
+      "source_sha256": "e03ca555e393f712bcc31683a0b6a1435f83ef2841933901b5f689cf52641aa3",
+      "group": "ms"
+    },
+    "phaseshift": {
+      "cases_sha256": "634b6112991ac6e0a9f264d6b9efffbeac7185f05a4e77eb063a47f0ca20c1ed",
+      "collection": 27,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 27
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "c05341a81f0d9eef87e2e40a72ab05592a0e256a0bf662c2ed565d02d020a2d4"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "failure": 2,
+            "pass": 25
+          },
+          "exceptions": {
+            "test_task_phaseshift.py::phaseshift_multi_phasecenter_test::test_phasecenter_dict_one_out": "failure",
+            "test_task_phaseshift.py::phaseshift_multi_phasecenter_test::test_phasecenter_dict_with_field_selection_overlapping": "failure"
+          },
+          "junit_sha256": [
+            "5089d8a74507d9ca96dc6938709679a9b97d73edf2558cf1726ebc72c1e1aefd"
+          ]
+        }
+      },
+      "source_sha256": "6754e01f0eb65b0364e3003fc0d507a804e0749a4c4b7e6eece8d252ff3418a0",
+      "group": "ms"
+    },
+    "plotants": {
+      "cases_sha256": "d821a808424b7363f77fcc8d3f49baba88e6e8062a69e6fbe42b6629078c7fce",
+      "collection": 10,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 10
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "34809baf4f3fd82a689fdcb5338ff89ceeb847755af0c69368ba7082f8fcb991",
+            "e91b4700c170acb7d50b30cf5e5618143db885d2fcc5405142d03c8111efe5e5",
+            "a7399a783d373850dc6a230b282ed71e2dfddc011c415325ecee40fcab7d18ac"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 10
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "95ff5e420991f6f23b03ae81fa1db0078d490b315c779ef56fc6ca564a0ec868",
+            "f97c85d899de085923e4bd145fe5078bf69a381bfb016118f9a3fa27dc016012",
+            "1bbd6772faa504efac24512d372b614091e9c80a31a79db03be5a45a2c193339"
+          ]
+        }
+      },
+      "source_sha256": "c1c5f6d5c0e580b5adc45a87bd9899e305ec7f653c35955f358c33f6c206945f",
+      "group": "ms"
+    },
+    "regionmanager": {
+      "cases_sha256": "0089932c3c617d0ee5cc3cd38009959b4db93e186f8fd240ae01f8f8816c14f1",
+      "collection": 34,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 34
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "a5e0dcf24f7c7b27dcad1e2fbe0e6440a13a68fa445cdf2af052ba21d550f5c3"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 34
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "c618638c467bcd89861fd9b0114579a58d74ae2b360d42434177463863abddda"
+          ]
+        }
+      },
+      "source_sha256": "0aac316c0da8775898ed0ca9ebaf723ad4fec01e36698a7382e9a77f3621d5de",
+      "group": "image"
+    },
+    "rmfit": {
+      "cases_sha256": "e7ba6b47fabc0a72972773d7b7339dee8eaaec1288be9cec71be418047bf4238",
+      "collection": 11,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 11
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "ed134c9c73bbfc71d56ff22d4489c9f05abba349ca91cfa491db007176140d9a"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 11
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "99e361031567f8089d001a848364670b6b275173ae6c293fed6fcde94ecbecb3"
+          ]
+        }
+      },
+      "source_sha256": "774e380d3c3039eaaba7b84a2e2854aaa383cfd7a540e48b75c47032e4b20d30",
+      "group": "image"
+    },
+    "sdfixscan": {
+      "cases_sha256": "6d23219a9b4b7db70fa444a29705adf363cabec734024629b7fa200bdaa0e816",
+      "collection": 18,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 18
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "fffa281b8af69f9f40d374cc909b673a5f14ba36bb21d0dc267977b14d230ad1",
+            "af8f397c8c79ae2403a2d1f709c2545004e49c051f3c13bba3c036825118e3e8",
+            "0803cc591574a0f39dea2f00ce9253226fd83e4e125008d29118f2733ed7b321"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 18
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "c8721ac5a6d4fca143d3a8b147aa951b4c5c0bd502f08100b51010739734492d",
+            "c48f84261f8544050f231479de1ec2bcf04d197ade9d4dd996e5e21cb52ec460",
+            "2bbfaaf9121e7028c9b9d442a87a92abb9beef745cf5df1d9926f0892ff3ec51"
+          ]
+        }
+      },
+      "source_sha256": "7a65295d48bc7022803c0499455e04f996050b10e7c3e7f815b7208e2b5b4f99",
+      "group": "single-dish"
+    },
+    "sdintimaging": {
+      "cases_sha256": "e7dd94de32486a7f32770ac457223c217381d2462c2cc1d0489c4a56f9d33c30",
+      "collection": 21,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 21
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "acae8e2a63e4e4fe504900ccf0a1028086861cabe60a823fc120bad49169e443"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 21
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "9fe86451d50d4a374507c18da16813ff6ca4df01f2ee7fa49077a4ebc2a5a6c1"
+          ]
+        }
+      },
+      "source_sha256": "beea344a522b82a5a215921308565382819d1ac654d579b4c6e1c1e4368eb2ed",
+      "group": "synthesis"
+    },
+    "sdpolaverage": {
+      "cases_sha256": "d91ec17fdac67c805589581e879eb5b645f115536cbaa408c698eedf34060d45",
+      "collection": 3,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 3
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "7bd91134aaaaed0db9e8fdf7e32d715021fc21f3b26aefa0cc0bc37103cb3c4e",
+            "ae77399ea6f6429c8860f7dfb38a5408cff94b68d279556c71cd320007e2c45d",
+            "b127946114c2e37111fc099fa8f205ce9088e6c336ffcee0f6d7a79b7997dfce"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 3
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "57de47a37a069db9f5fed66f2ea5e4228a3a46a92d6e6d904a8e03f4b80282ff",
+            "745af7a2da1b5184e32561cd69c6d49e31bd0f0af55409193ff3eab9b5c31f13",
+            "49bac265cb7b08d128a44581be5aa589c4eddcc5ef95873d68221d7d79f8c6e3"
+          ]
+        }
+      },
+      "source_sha256": "c27f6d023a4f93a7c3e4eb4afb077fcb35c253ef7591e4274db019bd74f588d3",
+      "group": "single-dish"
+    },
+    "sdtimeaverage": {
+      "cases_sha256": "bdd7193ec5aa0814b2210b8e7e2888c96a076837f736ef5a6ceb659ab8e133ca",
+      "collection": 41,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 41
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "d1f7972989d639eab4af0457286c44f36748f545d72d9b34450d0704526d0b71",
+            "06a24aa89c84247d932e56d2c73b1318029bce4f363dd949f48c90ac6bfb5e2e",
+            "652c8665d3c9642a35e772eafa3f65a792e93635563a762bdf1508b0d99b8df9"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 41
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "56200ca966925f194aee5baf2f38c3cce001df726419d86070d72180d919a434",
+            "c16e549ffa8b35ade3e4f45c26980bd6f8f9fd1d8744c8153cda6b65b82708df",
+            "76c52bed07a30eec2be79e77ba6ec9f574d16bf5beee5e007250906c52e27134"
+          ]
+        }
+      },
+      "source_sha256": "f1549755e9f10a7b83ebe5ce6c0a7dbba95f8738af3ae2441221f7c5ad58f9da",
+      "group": "single-dish"
+    },
+    "specfit": {
+      "cases_sha256": "bc02fc7ccc800f471a9de770aba70336804761b1730978652d62b5f6c8a8732b",
+      "collection": 20,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 20
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "99226a74decb355f502784fb710ac1c054d2c5b510b86bef6d277715c13a5768"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 20
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "feba0278ffce4eeda2d82bd6d49a41fbf36a505c2cfb7d544dc79dc90abe2ae1"
+          ]
+        }
+      },
+      "source_sha256": "49ff4921147d90af0a5d537de06c75524e6250df51790a3604a430f4abd1bae6",
+      "group": "image"
+    },
+    "specflux": {
+      "cases_sha256": "95be8e2e781c37a5dca032e5adf47c791457af0698806822511767a123fb7581",
+      "collection": 5,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 5
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "2c951b5f352bd373af0b11099fb5f5b95aba559d93292a861cd84f58f4628059"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 5
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "b8eb1847bdf7516da1219bd6a113227c092cd1b1cb81dd9e9e9add21b098b82b"
+          ]
+        }
+      },
+      "source_sha256": "66a4377cdb1cec97dbadd8dad8debafb981a40f94b526e2732058505aa505a2c",
+      "group": "image"
+    },
+    "specsmooth": {
+      "cases_sha256": "47f50fed017756b223d22d1ad8024c7bc81ae484db34147f653d37beca7f2ba2",
+      "collection": 2,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 2
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "724b07f9941d2523c05b578d0d7d131d41528cb9dd9af51b30fcbc8d902f7d16"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 2
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "328cf22a7090485283b8a351d187a9343636f12c3207af4cbc3fab11164e36e4"
+          ]
+        }
+      },
+      "source_sha256": "5dcfbae7f37867847700f66e2c7fe1d84f70aa8b73a4465134ab6fd9e3f1108b",
+      "group": "image"
+    },
+    "spxfit": {
+      "cases_sha256": "df8dc88026fab2b1a66148174bc7097544cb726b8695cbff4afcae151ccee75d",
+      "collection": 5,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 5
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "118e100bea10dc25906dbab02b3825d1e25c6565e31f184600c5cabc220a9017"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "failure": 1,
+            "pass": 4
+          },
+          "exceptions": {
+            "test_task_spxfit.py::spxfit_test::test_mask_and_pixels": "failure"
+          },
+          "junit_sha256": [
+            "f3552cf5a159f0b7d98646d5ed33b0e50ee3b5a57adb403254adf0f12fee53ee"
+          ]
+        }
+      },
+      "source_sha256": "dcf7b7c0a0152f265d9bbceea6c705f036f59d0257da8a40f9a6dcb2a7261f4c",
+      "group": "image"
+    },
+    "synthesisutils": {
+      "cases_sha256": "2d90211f39e7645134936833b888c6be6656654c093d71ddc8443b85ff72e656",
+      "collection": 13,
+      "paired": {
+        "casa": {
+          "counts": {
+            "failure": 1,
+            "pass": 12
+          },
+          "exceptions": {
+            "test_tool_synthesisutils.py::advisechansel_test::test_su_advisechansel_getfreqrange_ephem": "failure"
+          },
+          "junit_sha256": [
+            "8fd5bb17999b86b4d0700aa23099b9a13415ba6c60726f59d8f5b3e384d69462"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "failure": 1,
+            "pass": 12
+          },
+          "exceptions": {
+            "test_tool_synthesisutils.py::advisechansel_test::test_su_advisechansel_getfreqrange_ephem": "failure"
+          },
+          "junit_sha256": [
+            "fc3606608f7586b74fec466d1867671896568d04ede03013b3ed53f1b8c3a8f1"
+          ]
+        }
+      },
+      "source_sha256": "f3d5904205799c59a90147583feee3e9bb410bf02c45fc2553248567881ae67f",
+      "group": "synthesis"
+    },
+    "uvcontsub": {
+      "cases_sha256": "606b39c1e12b77fc6bd4237e68873c2242c2f2421bfa10f924c149dc88186bf1",
+      "collection": 40,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 40
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "280b4ee601d38a6c4196397e4d377a1db3cbb9cafd5ce77aae561efb80b88f50"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "failure": 2,
+            "pass": 38
+          },
+          "exceptions": {
+            "test_task_uvcontsub.py::uvcontsub_test::test_fitspec_multifield_wrong_field": "failure",
+            "test_task_uvcontsub.py::uvcontsub_test::test_fitspec_multifield_wrong_format": "failure"
+          },
+          "junit_sha256": [
+            "bac6347ab904bbb05006fbd3494c59cbe029a2a38bc043ffe205a018549b8994"
+          ]
+        }
+      },
+      "source_sha256": "680ceda75fd7268b23f2457d2fd0232bc769004eaa0eddc924316f137ea0cdbe",
+      "group": "ms"
+    },
+    "vishead": {
+      "cases_sha256": "c17f1c1d53ba5be63d7a10a5e3417bc73b94b793338742e4c086cf92aa3aa0d0",
+      "collection": 9,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 9
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "4230748e5a803ff02e756810f6ed902057a40155b9dbd888fc004ac5e4dbbd08",
+            "5e4b66f42d7425678350297b23ba974b20c693426413457d67d5d57e1381189b",
+            "90c601847c1b372ea85ee6b3fd6815c06b4744080df71e1cdbbb9a50c367ffbd"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 9
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "df32493a246a46b22572fcbdc91062ce0163fd81a6f5cd7b047fd3cc43425bba",
+            "c1591840e8fca2b1dac47aab6a4907431364a37b3d50c52b2da042ce8f07e578",
+            "ff1f279a46766b78e7d53abd4e7439c2165f2961949dca457ea3c6c55ee51d4f"
+          ]
+        }
+      },
+      "source_sha256": "79b956bccc1e1fddded602d6ab3466d6f4753e9fe52e6ff1f6ac5e4c0e1ce40b",
+      "group": "ms"
+    },
+    "visstat": {
+      "cases_sha256": "7faf046267675167b53e346d7e2b6eac0d930773a2e93f94a2c961247cc969de",
+      "collection": 33,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 33
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "6cea649245d27848e066a66ed035c64f942d8dae3effce10f387d57b00a68065",
+            "c00e626bb974902ed9a3f1c30f1a15dcc763f03162925fca80a067f68a78631b",
+            "45dc295f1f5d8671425233a4a8b92d02776014397c5c754db918249d85d4257d"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "pass": 33
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "5c7976430abfd6ced7064732d49f72d09e49dcccbc31d1652f55a199df6df5f7",
+            "55579ba47c7a6b607b4c391d4802e16143c28af67d3fc7de60dbf090f359e5c0",
+            "c86b5d49ef1111039f52f35688b26f834b1a6a44808682763bac6cba6518de23"
+          ]
+        }
+      },
+      "source_sha256": "79b1dd2fefe604fde17122fed71ee11134e0f6c98426f11d1317aa92127f17a3",
+      "group": "ms"
+    },
+    "vpmanager": {
+      "cases_sha256": "88f7962d86653a47f28695876091c65ebf5ac5a2fd87f5005116269077bed0e8",
+      "collection": 17,
+      "paired": {
+        "casa": {
+          "counts": {
+            "pass": 17
+          },
+          "exceptions": {},
+          "junit_sha256": [
+            "9be53e96c7fb3708f7963879c1712e384025fc07fccbc490558400382bb48034"
+          ]
+        },
+        "casa-rs": {
+          "counts": {
+            "error": 1,
+            "pass": 16
+          },
+          "exceptions": {
+            "test_tool_vpmanager.py::vpmanager_test::test9": "error"
+          },
+          "junit_sha256": [
+            "47810d068bd628f5a1b61d95413d7e939178c0cf7258428b014919fe3f1e1641"
+          ]
+        }
+      },
+      "source_sha256": "24361c87fdd4304417541f0a4612a0be9d8e56a712092ba0084ed4b426b79ad4",
+      "group": "ms"
+    }
+  }
+}

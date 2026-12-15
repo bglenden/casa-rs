@@ -51,7 +51,10 @@ pub use unavailable::{DeviceKernels, MetalBackend};
 /// when it drops: its dispatches, samples and sub-blocks, the kernel cells
 /// it uploaded, the host's preparation time and its waits for the device,
 /// and the device's time on its commands (summed, and the span from the
-/// first start to the last end). A pass also logs, once per wave, its
+/// first start to the last end). The copy timer covers gridding inputs
+/// written to shared buffers within preparation. Work and rounding-loss
+/// fold commands partition GPU time. The wait timer overlaps GPU time.
+/// A pass also logs, once per wave, its
 /// source stream: the producer's fill time and the pass's waits for it.
 pub const METAL_STAGE_TIMING: &str = "casa_imaging::metal_stage_timing";
 

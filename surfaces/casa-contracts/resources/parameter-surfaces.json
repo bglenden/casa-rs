@@ -95269,7 +95269,7 @@
       "contract_version": 1,
       "display_name": "SDINT Imaging",
       "category": "Imaging",
-      "summary": "Image interferometer data on the joint cube or multi-term grid. Single-dish combination is tracked in #2750.",
+      "summary": "Image interferometer data, single-dish data or both on a cube or multi-term grid.",
       "provider_family": "imager",
       "casa_task": "sdintimaging",
       "execution": {

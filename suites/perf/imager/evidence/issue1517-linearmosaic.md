@@ -49,3 +49,11 @@ interpreter startup and fixture handling. The array comparison is separate.
 
 The native suite took 26% of CASA's wall time. The API tests alone do
 not check the coverage loss outside their sampled pixels.
+
+## R1.1 decision
+
+On 2026-12-15 the owner accepted retaining all valid coverage on
+equivalent sky grids, recomputing the accumulated mask and retaining
+the signal unit. The independent coadd and the controlled longitude
+shift above distinguish these CASA defects from numerical roundoff.
+The original CASA comparisons remain available.

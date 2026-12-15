@@ -5,6 +5,7 @@
 import copy
 import importlib.util
 import json
+import re
 import runpy
 import subprocess
 import sys
@@ -171,6 +172,27 @@ def quanta_review() -> tuple[dict, dict]:
     data = {"schema_version": 1, "tool": "quanta", "casa_version": "6.7.6.14", "audit_revision": "0" * 40,
             "methods": methods, "behaviors": [], "decisions": [], "evidence": evidence}
     return data, signatures
+
+
+class CoverageTests(unittest.TestCase):
+    def test_coverage_lists_each_upstream_entry_once(self):
+        generator = runpy.run_path(str(ROOT / "scripts/generate-casa-coverage.py"))
+        index = json.loads((INVENTORY.INVENTORY / "inventory.json").read_text(encoding="utf-8"))
+        page = generator["PAGE"].read_text(encoding="utf-8")
+        tasks = page.split("## Tasks\n")[1].split("## Tools\n")[0]
+        names = re.findall(r"^\| `(\w+)` \|", tasks, re.M)
+        self.assertCountEqual(names, index["tasks"] + index["unimplemented_tasks"])
+        reasons = INVENTORY.load_unimplemented_reasons(index["unimplemented_tasks"], index["unimplemented_tools"])
+        self.assertIn("\n".join(generator["task_rows"](index, reasons)), tasks)
+        expected = generator["upstream_methods"](index)
+        self.assertCountEqual(re.findall(r"^### (\w+)$", page, re.M), expected.keys())
+        for tool, methods in expected.items():
+            section = page.split(f"### {tool}\n")[1].split("### ")[0]
+            listed = [m for row in section.splitlines() if row.startswith("| ")
+                      for m in re.findall(r"`(\w+)`", row)]
+            self.assertCountEqual(listed, methods, tool)
+        self.assertIn("| [imager](#imager) | 59 | 10 | 4 | 45 |", page)
+        self.assertIn("| `sdintimaging` | Partial |", tasks)
 
 
 class ToolReferenceTests(unittest.TestCase):

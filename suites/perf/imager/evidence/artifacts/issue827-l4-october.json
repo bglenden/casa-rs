@@ -1,0 +1,758 @@
+{
+  "full": {
+    "casa": {
+      "iterations": 10000,
+      "majors": 15,
+      "seconds": 7944.667038,
+      "version": "6.7.6.14"
+    },
+    "comparison": {
+      "checks": [
+        {
+          "actual": 6.167540585875467e-07,
+          "ceiling": 0.001,
+          "name": ".image.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 0.0,
+          "ceiling": 0.001,
+          "name": ".mask.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 1.1033407566975351e-07,
+          "ceiling": 0.001,
+          "name": ".model.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 0.0,
+          "ceiling": 0.001,
+          "name": ".pb.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 4.0475781475703094e-06,
+          "ceiling": 0.001,
+          "name": ".psf.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 2.736894044740169e-06,
+          "ceiling": 0.001,
+          "name": ".residual.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 0.0,
+          "ceiling": 0.001,
+          "name": ".sumwt.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 1.0004374711955681e-07,
+          "ceiling": 0.001,
+          "name": ".image.beam_kernel_nrmse",
+          "status": "passed"
+        },
+        {
+          "actual": 1.1265469312959908e-07,
+          "ceiling": 0.001,
+          "name": ".image.beam_area_relative",
+          "status": "passed"
+        }
+      ],
+      "products": {
+        ".image": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 6.167540585875467e-07,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": false,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".mask": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": true,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".model": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 1.1033407566975351e-07,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": true,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".pb": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": true,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".psf": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 4.0475781475703094e-06,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": false,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".residual": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 2.736894044740169e-06,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": true,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".sumwt": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 1,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": true,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        }
+      },
+      "status": "completed",
+      "verdict": "passed"
+    },
+    "launch": {
+      "arguments": [
+        "--ms",
+        "input.ms",
+        "--imsize",
+        "4096",
+        "--cell-arcsec",
+        "0.8",
+        "--datacolumn",
+        "data",
+        "--field",
+        "0",
+        "--spw",
+        "0:0~511",
+        "--phasecenter",
+        "0",
+        "--stokes",
+        "I",
+        "--specmode",
+        "mfs",
+        "--nterms",
+        "1",
+        "--outframe",
+        "LSRK",
+        "--gridder",
+        "standard",
+        "--weighting",
+        "uniform",
+        "--deconvolver",
+        "clark",
+        "--niter",
+        "10000",
+        "--minor-cycle-length",
+        "1000",
+        "--gain",
+        "0.1",
+        "--threshold-jy",
+        "0.005",
+        "--cyclefactor",
+        "1.0",
+        "--minpsffraction",
+        "0.05",
+        "--maxpsffraction",
+        "0.8",
+        "--usemask",
+        "user",
+        "--pblimit",
+        "-0.2",
+        "--write-pb",
+        "--no-restart",
+        "--savemodel",
+        "none",
+        "--nmajor",
+        "14",
+        "--backend",
+        "gpu",
+        "--gridprecision",
+        "f32",
+        "--parallel",
+        "--stage-timing",
+        "--log-stderr-priority",
+        "INFO"
+      ],
+      "binary_sha256": "0f2051f4916dc38856baf6749afb6f4a92e622b5bd4061c7ad3db52bc8e9bc77",
+      "cache": "No convolution function cache, uncontrolled file cache",
+      "exclusive_host": true,
+      "expected": {
+        "backend": "metal",
+        "precision": "f32",
+        "workers": 4
+      },
+      "input_id": "a6154c99da2374d6b81e901b4f4800d1bfa9d13ca8a820842fac14ba052a2689",
+      "major_cycles": 15,
+      "memory_policy": "automatic",
+      "minimum_disk_bytes": 26843545600,
+      "reference_id": "250285a96c24400ee06bed6f3bf189fa3888e8a82d748fdb34ffe8a7575cddaa",
+      "revision": "ff28bb01e89dec89d62a11809593102e7e26305d",
+      "rss_bytes": 16106127360,
+      "stages": {
+        "comparison": 300,
+        "first_major": 385,
+        "preparation": 40,
+        "products": 130,
+        "setup": 320,
+        "subsequent_major": 350
+      },
+      "swap_growth_bytes": 3221225472,
+      "turnaround_sha256": "317ed6d525a283735d1283c0a46266426e6ee0d010599b6dd066e7540aea2f97",
+      "wall_seconds": 8500
+    },
+    "native": {
+      "backend": "metal",
+      "cycles": 10366340154197,
+      "instructions": 49736129177315,
+      "major_cycles": 15,
+      "minor_iterations": 10000,
+      "precision": "f32",
+      "seconds": 3232.9063749170164,
+      "status": "completed",
+      "summary_sha256": "5779b87fc79a81559210d47c9358892a53b2e40103e8fab7c8c97b6eeb4b5e4b",
+      "system_s": 262.64,
+      "user_s": 3169.16,
+      "wall_per_major_s": 215.52709166113442,
+      "workers": 4
+    },
+    "terminal": {
+      "comparison_sha256": "ec2bca0927bf17cb18aa27f8db7f6e05c6073a1ff05cb9e5d9239bff7bf36c30",
+      "guard": {
+        "complete": true,
+        "exit_code": 0,
+        "sampled_scope_peak_rss_bytes": 3382935552,
+        "stop_reason": null,
+        "total_seconds": 3284.644444084028
+      },
+      "launch_sha256": "63ca9761628450e4003e236271d85169fbd59c6f15f1313810b131ce60e8567b",
+      "status": "passed",
+      "turnaround_sha256": "317ed6d525a283735d1283c0a46266426e6ee0d010599b6dd066e7540aea2f97"
+    },
+    "terminal_sha256": "24d530691b6a2b5c4acf7c3b9bc3ec2d82591b6077821a723c03c342322460e2"
+  },
+  "turnaround": {
+    "casa": {
+      "iterations": 2000,
+      "majors": 3,
+      "seconds": 122.44327208399773,
+      "stopcode": 1,
+      "version": "6.7.6.14"
+    },
+    "comparison": {
+      "checks": [
+        {
+          "actual": 1.021793177927824e-06,
+          "ceiling": 0.001,
+          "name": ".image.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 0.0,
+          "ceiling": 0.001,
+          "name": ".mask.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 1.4370480425459474e-07,
+          "ceiling": 0.001,
+          "name": ".model.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 0.0,
+          "ceiling": 0.001,
+          "name": ".pb.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 3.1732383357636957e-06,
+          "ceiling": 0.001,
+          "name": ".psf.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 2.1272387296387026e-06,
+          "ceiling": 0.001,
+          "name": ".residual.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 0.0,
+          "ceiling": 0.001,
+          "name": ".sumwt.diff_rms_over_right_rms",
+          "status": "passed"
+        },
+        {
+          "actual": 2.8708805699480857e-08,
+          "ceiling": 0.001,
+          "name": ".image.beam_kernel_nrmse",
+          "status": "passed"
+        },
+        {
+          "actual": 0.0,
+          "ceiling": 0.001,
+          "name": ".image.beam_area_relative",
+          "status": "passed"
+        }
+      ],
+      "products": {
+        ".image": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 1.021793177927824e-06,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": false,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".mask": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": true,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".model": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 1.4370480425459474e-07,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": true,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".pb": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": true,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".psf": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 3.1732383357636957e-06,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": false,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".residual": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 2.1272387296387026e-06,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 16777216,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": true,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            4096,
+            4096,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".sumwt": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "direction_wcs_parity": {
+            "axis_topology": true,
+            "direction": true,
+            "shape": true,
+            "spectral_axis": true,
+            "stokes": true
+          },
+          "elements_visited": 1,
+          "metadata_parity": {
+            "coordinates": true,
+            "masks": true,
+            "restoring_beam": true,
+            "shape": true,
+            "unit": true
+          },
+          "shape": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "status": "compared",
+          "topology_parity": true
+        }
+      },
+      "status": "completed",
+      "verdict": "passed"
+    },
+    "launch": {
+      "arguments": [
+        "--ms",
+        "input.ms",
+        "--imsize",
+        "4096",
+        "--cell-arcsec",
+        "0.8",
+        "--datacolumn",
+        "data",
+        "--field",
+        "0",
+        "--spw",
+        "0:0~7",
+        "--phasecenter",
+        "0",
+        "--stokes",
+        "I",
+        "--specmode",
+        "mfs",
+        "--nterms",
+        "1",
+        "--outframe",
+        "LSRK",
+        "--gridder",
+        "standard",
+        "--weighting",
+        "uniform",
+        "--deconvolver",
+        "clark",
+        "--niter",
+        "2000",
+        "--minor-cycle-length",
+        "1000",
+        "--gain",
+        "0.1",
+        "--threshold-jy",
+        "0.005",
+        "--cyclefactor",
+        "1.0",
+        "--minpsffraction",
+        "0.05",
+        "--maxpsffraction",
+        "0.8",
+        "--usemask",
+        "user",
+        "--pblimit",
+        "-0.2",
+        "--write-pb",
+        "--no-restart",
+        "--savemodel",
+        "none",
+        "--nmajor",
+        "2",
+        "--backend",
+        "gpu",
+        "--gridprecision",
+        "f32",
+        "--parallel",
+        "--stage-timing",
+        "--log-stderr-priority",
+        "INFO"
+      ],
+      "binary_sha256": "0f2051f4916dc38856baf6749afb6f4a92e622b5bd4061c7ad3db52bc8e9bc77",
+      "cache": "No convolution function cache, uncontrolled file cache",
+      "exclusive_host": true,
+      "expected": {
+        "backend": "metal",
+        "precision": "f32",
+        "workers": 4
+      },
+      "input_id": "a6154c99da2374d6b81e901b4f4800d1bfa9d13ca8a820842fac14ba052a2689",
+      "major_cycles": 3,
+      "memory_policy": "automatic",
+      "minimum_disk_bytes": 26843545600,
+      "reference_id": "4f8c4ab8c60958e20296ae0b5b3128ae4df345f04fc12c0b22d9d778345350ac",
+      "revision": "ff28bb01e89dec89d62a11809593102e7e26305d",
+      "rss_bytes": 16106127360,
+      "stages": {
+        "comparison": 116,
+        "first_major": 30,
+        "preparation": 5,
+        "products": 22,
+        "setup": 6,
+        "subsequent_major": 35
+      },
+      "swap_growth_bytes": 3221225472,
+      "turnaround_sha256": null,
+      "wall_seconds": 900
+    },
+    "native": {
+      "backend": "metal",
+      "cycles": 123485989578,
+      "instructions": 474105007268,
+      "major_cycles": 3,
+      "minor_iterations": 2000,
+      "precision": "f32",
+      "seconds": 30.793539541075006,
+      "status": "completed",
+      "summary_sha256": "cbcafd05be4da7639602c8c2f78d72c561cb30dfefdd46b52bfc9bb1146a0450",
+      "system_s": 2.34,
+      "user_s": 36.79,
+      "wall_per_major_s": 10.264513180358335,
+      "workers": 4
+    },
+    "terminal": {
+      "comparison_sha256": "35b0c02b33ec276ad53808791530cca62d8dcac9a8cea9e61bb779d78a23b891",
+      "guard": {
+        "complete": true,
+        "exit_code": 0,
+        "sampled_scope_peak_rss_bytes": 3303882752,
+        "stop_reason": null,
+        "total_seconds": 81.24162520794198
+      },
+      "launch_sha256": "27f31b6c67ae474fbfc27317a5b73dbd036473fc9c10c68f85c19d39de834459",
+      "status": "passed"
+    },
+    "terminal_sha256": "317ed6d525a283735d1283c0a46266426e6ee0d010599b6dd066e7540aea2f97"
+  }
+}

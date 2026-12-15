@@ -306,6 +306,46 @@ impl Targets<'_> {
     }
 }
 
+/// Bounding box of all taps that can write the tile during one apply.
+/// Merging across samples, sub-blocks, planes and polarizations costs
+/// constant storage. Half-open intervals match the spread kernels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Footprint {
+    pub low: [u32; 2],
+    pub high: [u32; 2],
+}
+
+impl Footprint {
+    pub const EMPTY: Self = Self {
+        low: [u32::MAX; 2],
+        high: [0; 2],
+    };
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        for axis in 0..2 {
+            self.low[axis] = self.low[axis].min(other.low[axis]);
+            self.high[axis] = self.high[axis].max(other.high[axis]);
+        }
+    }
+
+    fn include(&mut self, record: &SampleRecord, half: [u16; 2]) {
+        let mut bounds = Self::EMPTY;
+        for (axis, radius) in half.into_iter().enumerate() {
+            let start = record.origin[axis];
+            let lo = start.max(record.clip_low[axis]);
+            let hi = start
+                .saturating_add(2 * i32::from(radius) + 1)
+                .min(record.clip_high[axis]);
+            if hi <= lo {
+                return;
+            }
+            bounds.low[axis] = lo as u32;
+            bounds.high[axis] = hi as u32;
+        }
+        self.merge(bounds);
+    }
+}
+
 /// Fill `records[j]` for samples `range` of `block` and, for a forward
 /// transform, `inverse_norms` (`1/N` per visibility polarization under
 /// [`KernelNormalisation::KernelSum`], zero for a zero norm, one under the
@@ -332,7 +372,8 @@ pub(crate) fn prepare(
     mut sumwt: Option<&mut [f64]>,
     records: &mut [SampleRecord],
     inverse_norms: Option<&mut [Complex32]>,
-) {
+) -> Footprint {
+    let mut footprint = Footprint::EMPTY;
     let npol = block.npol;
     let mueller = cf.mueller();
     let rule = cf.normalisation();
@@ -460,6 +501,9 @@ pub(crate) fn prepare(
             clip_low,
             clip_high,
         };
+        if targets.adjoint.is_some() {
+            footprint.include(record, table.half_support);
+        }
         if let (Some((layout, terms)), Some(sumwt), true) =
             (&targets.adjoint, sumwt.as_deref_mut(), weighs)
         {
@@ -517,6 +561,7 @@ pub(crate) fn prepare(
             }
         }
     }
+    footprint
 }
 
 /// `powers[t] = spectral^t` in `f64`, as the CPU backend forms them.
@@ -558,7 +603,49 @@ fn tile_origin(
 
 #[cfg(test)]
 mod tests {
-    use super::permutation_stride;
+    use super::{Footprint, SampleRecord, permutation_stride};
+
+    #[test]
+    fn fold_bounds_cover_every_clipped_tap_and_merge_sub_blocks() {
+        let mut footprint = Footprint::EMPTY;
+        // Negative origins and empty support occur along tile boundaries.
+        let mut record = SampleRecord {
+            origin: [-2, 11],
+            clip_low: [0, 12],
+            clip_high: [18, 19],
+            ..SampleRecord::default()
+        };
+        footprint.include(&record, [3, 1]);
+        assert_eq!(
+            footprint,
+            Footprint {
+                low: [0, 12],
+                high: [5, 14]
+            }
+        );
+        record.origin = [11, 2];
+        footprint.include(&record, [3, 1]);
+        assert_eq!(
+            footprint,
+            Footprint {
+                low: [0, 12],
+                high: [5, 14]
+            }
+        );
+        let mut second = Footprint::EMPTY;
+        record.origin = [16, 1];
+        record.clip_low = [0, 0];
+        second.include(&record, [4, 5]);
+        footprint.merge(second);
+        footprint.merge(Footprint::EMPTY);
+        assert_eq!(
+            footprint,
+            Footprint {
+                low: [0, 1],
+                high: [18, 14]
+            }
+        );
+    }
 
     #[test]
     fn the_stride_permutes_every_dispatch_size() {

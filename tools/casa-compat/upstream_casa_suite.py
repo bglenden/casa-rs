@@ -227,7 +227,13 @@ def pytest_configure():
             for name in tool.split(","):
                 setattr(casatools, name, getattr(tools, name))
         return
-    entry_point = getattr(casatasks, task)
+    # The pinned imbaseline suite imports the private implementation.
+    # The public wrapper validates paths before the exception it tests.
+    target = casatasks
+    if task == "imbaseline":
+        from casatasks.private import task_imbaseline
+        target = task_imbaseline
+    entry_point = getattr(target, task)
     if implementation == "casa-rs":
         from casars import tasks
         entry_point = getattr(tasks, task)
@@ -239,10 +245,9 @@ def pytest_configure():
         entry_point = _timed_task(entry_point, Path(timings))
     if implementation == "casa-rs":
         entry_point = _native_task(entry_point, casatasks.casalog, task, flush_casa=not no_casa)
-    setattr(casatasks, task, entry_point)
-    if task == "imbaseline":
-        from casatasks.private import task_imbaseline
-        task_imbaseline.imbaseline = entry_point
+    setattr(target, task, entry_point)
+    if implementation == "casa-rs" and target is not casatasks:
+        setattr(casatasks, task, entry_point)
 
 
 def _eager_asdm_fixture(importasdm):

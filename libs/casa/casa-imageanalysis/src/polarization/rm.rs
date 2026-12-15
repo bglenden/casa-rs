@@ -9,11 +9,12 @@ use casa_coordinates::{
     Coordinate, CoordinateModel, CoordinateSystem, CoordinateType, StokesCoordinate, StokesType,
 };
 use casa_core::ArrayD;
+use casa_numerics::fit_weighted_line;
 use ndarray::{IxDyn, ShapeBuilder};
 use rayon::prelude::*;
 
 use super::cache::{PolSource, precheck_stokes_beams};
-use super::sigma::resolve_sigma;
+use super::sigma::{position_angle_error, resolve_sigma};
 use super::stokes::{
     PolComponent, SPEED_OF_LIGHT_M_S, combine_opt_masks, finalize_f32_product,
     stokes_axis_and_types,
@@ -31,7 +32,7 @@ pub struct RotationMeasureOptions {
     pub pa0: Option<PathBuf>,
     /// Output PA0 error image path (`deg`).
     pub pa0err: Option<PathBuf>,
-    /// Output number-of-pi-turns image path.
+    /// Signed number of pi turns added at the longest wavelength.
     pub nturns: Option<PathBuf>,
     /// Output reduced chi-squared image path.
     pub chisq: Option<PathBuf>,
@@ -39,7 +40,7 @@ pub struct RotationMeasureOptions {
     pub sigma: f64,
     /// Foreground RM (`rad/m^2`) subtracted before fitting and added back to `rm`.
     pub rmfg: f64,
-    /// Maximum `|RM|` (`rad/m^2`) for n-pi ambiguity resolution (`<= 0` skips grid search).
+    /// Magnitude bound on residual RM (`rad/m^2`) for the endpoint turn search.
     pub rmmax: f64,
     /// Maximum position-angle uncertainty (`deg`) per channel allowed in fit.
     pub maxpaerr: f64,
@@ -67,8 +68,6 @@ struct RmPixelScratch {
     y_pts: Vec<f64>,
     w_pts: Vec<f64>,
     unwrapped: Vec<f64>,
-    turns: Vec<f64>,
-    trial_y: Vec<f64>,
 }
 
 /// Solve per-pixel Rotation Measure and intrinsic PA0 across frequency channels.
@@ -98,7 +97,7 @@ pub(super) fn run_rotation_measure(
             "Expected spectral coordinate".into(),
         ));
     };
-    let sigma = resolve_sigma(source, 10.0, opts.sigma)?;
+    let half_sigma = (0.5 * resolve_sigma(source, 10.0, opts.sigma)?) as f32;
     source.warm_planes(&[PolComponent::Q, PolComponent::U])?;
     let (q, _, _, _) = source.get_plane(PolComponent::Q, None, None, false)?;
     let (u, _, _, _) = source.get_plane(PolComponent::U, None, None, false)?;
@@ -106,8 +105,15 @@ pub(super) fn run_rotation_measure(
     let lam2: Vec<f64> = (0..nchan)
         .map(|c| {
             let f_hz = spec_coord.to_world(&[c as f64])?[0];
-            let lam = SPEED_OF_LIGHT_M_S / f_hz;
-            Ok(lam * lam)
+            // ImagePolarimetry stores the wavelength grid in Float before
+            // sorting and taking the discrete nπ decisions. Keep the sums f64.
+            let lambda_sq = (SPEED_OF_LIGHT_M_S / f_hz).powi(2) as f32;
+            if !lambda_sq.is_finite() || lambda_sq <= 0.0 {
+                return Err(ImageError::InvalidMetadata(
+                    "rotationmeasure requires finite, nonzero wavelengths".into(),
+                ));
+            }
+            Ok(f64::from(lambda_sq))
         })
         .collect::<Result<_, ImageError>>()?;
 
@@ -137,6 +143,16 @@ pub(super) fn run_rotation_measure(
     let (spatial_strides, spec_stride) = axis_strides(&q_shape, stokes_axis, spec_axis);
     let mut chan_order: Vec<usize> = (0..nchan).collect();
     chan_order.sort_by(|&a, &b| lam2[a].total_cmp(&lam2[b]));
+    chan_order.dedup_by(|a, b| lam2[*a] == lam2[*b]);
+    let span = lam2[*chan_order.last().unwrap()] - lam2[chan_order[0]];
+    if !opts.rmfg.is_finite()
+        || !opts.rmmax.is_finite()
+        || (opts.rmmax.abs() + opts.rmfg.abs()) * span / PI >= f64::from(i32::MAX - 1)
+    {
+        return Err(ImageError::InvalidMetadata(
+            "rotationmeasure requires finite bounds with representable turn counts".into(),
+        ));
+    }
 
     let want = |p: &Option<PathBuf>| p.as_ref().is_some_and(|b| !b.as_os_str().is_empty());
     let mut rm_out = want(&opts.rm).then(|| vec![0.0_f32; n_spatial]);
@@ -147,7 +163,7 @@ pub(super) fn run_rotation_measure(
     let mut chisq_out = want(&opts.chisq).then(|| vec![0.0_f32; n_spatial]);
     let mut mask_out = vec![true; n_spatial];
 
-    let maxpaerr_rad = opts.maxpaerr.to_radians();
+    let maxpaerr_rad = opts.maxpaerr.abs().to_radians() as f32;
     let spatial_dims = out_shape_no_stokes.clone();
 
     let rm_ptr = rm_out.as_deref_mut().map(|s| s.as_mut_ptr() as usize);
@@ -163,8 +179,6 @@ pub(super) fn run_rotation_measure(
             y_pts: Vec::with_capacity(nchan),
             w_pts: Vec::with_capacity(nchan),
             unwrapped: Vec::with_capacity(nchan),
-            turns: Vec::with_capacity(nchan),
-            trial_y: Vec::with_capacity(nchan),
         },
         |scratch, (idx, ok_dst)| {
             let base = spatial_base_offset(idx, &spatial_dims, &spatial_strides);
@@ -178,39 +192,30 @@ pub(super) fn run_rotation_measure(
                 {
                     continue;
                 }
-                let qv = f64::from(q_s[off]);
-                let uv = f64::from(u_s[off]);
-                if !qv.is_finite() || !uv.is_finite() {
+                let (qv, uv) = (q_s[off], u_s[off]);
+                let Some(pa_err) = position_angle_error(qv, uv, half_sigma) else {
+                    continue;
+                };
+                if pa_err >= maxpaerr_rad {
                     continue;
                 }
-                let amp = qv.hypot(uv);
-                if amp <= 0.0 {
-                    continue;
-                }
-                let pa_err = 0.5 * sigma / amp;
-                if pa_err > maxpaerr_rad {
-                    continue;
-                }
-                let chi = 0.5 * uv.atan2(qv) - opts.rmfg * lam2[ch];
+                let chi = 0.5 * f64::from(uv).atan2(f64::from(qv)) - opts.rmfg * lam2[ch];
                 scratch.t_pts.push(lam2[ch]);
                 scratch.y_pts.push(chi);
-                let err_safe = pa_err.max(1e-12);
+                let err_safe = f64::from(pa_err).max(1e-12);
                 scratch.w_pts.push(1.0 / (err_safe * err_safe));
             }
-            if scratch.t_pts.len() < 2 {
-                *ok_dst = false;
-                return;
-            }
-            let fit = fit_rm_pixel(
+            let Some(fit) = fit_rm_pixel(
                 &scratch.t_pts,
                 &scratch.y_pts,
                 &scratch.w_pts,
                 opts.rmmax,
                 opts.rmfg,
                 &mut scratch.unwrapped,
-                &mut scratch.turns,
-                &mut scratch.trial_y,
-            );
+            ) else {
+                *ok_dst = false;
+                return;
+            };
             // SAFETY: each index `idx` in `0..n_spatial` is visited by at most one rayon iteration.
             unsafe {
                 if let Some(p) = rm_ptr {
@@ -293,12 +298,8 @@ struct RmFitSolution {
     chisq: f64,
 }
 
-struct FitCandidate {
-    fit: (f64, f64, f64, f64, f64),
-    turns: f64,
-}
-
-#[allow(clippy::too_many_arguments)]
+/// Fit the signed end-to-end ambiguity in increasing wavelength order.
+/// The foreground is absent from `y` and is restored only to the selected RM.
 fn fit_rm_pixel(
     t: &[f64],
     y: &[f64],
@@ -306,115 +307,58 @@ fn fit_rm_pixel(
     rmmax: f64,
     rmfg: f64,
     unwrapped: &mut Vec<f64>,
-    turns: &mut Vec<f64>,
-    trial_y: &mut Vec<f64>,
-) -> RmFitSolution {
+) -> Option<RmFitSolution> {
     let n = t.len();
-    unwrapped.clear();
-    turns.resize(n, 0.0);
-    turns[0] = 0.0;
-
-    // Sequential minimum-jump unwrapping across sorted lambda^2.
-    unwrapped.push(y[0]);
-    for i in 1..n {
-        let diff = y[i] - unwrapped[i - 1];
-        let k = (-diff / PI).round();
-        turns[i] = k;
-        unwrapped.push(y[i] + k * PI);
+    if n < 2 {
+        return None;
     }
-
-    let mut best = weighted_linear_fit(t, unwrapped, w);
-    let mut best_turns = turns.iter().map(|v| v.abs()).sum::<f64>();
-
-    if rmmax > 0.0 {
-        let dt_span = (t[n - 1] - t[0]).abs().max(1e-12);
-        let step = (PI / (4.0 * dt_span)).max(rmmax / 500.0);
-        let n_steps = ((2.0 * rmmax) / step).ceil().clamp(16.0, 2000.0) as usize;
-        trial_y.resize(n, 0.0);
-        let mut best_grid: Option<FitCandidate> = None;
-        for s in 0..=n_steps {
-            let rm_cand = -rmmax + (2.0 * rmmax) * (s as f64 / n_steps as f64);
-            let mut sum_w = 0.0;
-            let mut sum_d = 0.0;
-            for i in 0..n {
-                let d = y[i] - rm_cand * t[i];
-                let d_wrap = d - (d / PI).round() * PI;
-                sum_w += w[i];
-                sum_d += w[i] * d_wrap;
-            }
-            let pa0_cand = sum_d / sum_w;
-            let mut n_sum = 0.0;
-            for i in 0..n {
-                let pred = pa0_cand + rm_cand * t[i];
-                let k = ((pred - y[i]) / PI).round();
-                trial_y[i] = y[i] + k * PI;
-                n_sum += k.abs();
-            }
-            let cand = weighted_linear_fit(t, trial_y, w);
-            if best_grid.as_ref().is_none_or(|b| cand.4 < b.fit.4) {
-                best_grid = Some(FitCandidate {
-                    fit: cand,
-                    turns: n_sum,
-                });
-            }
+    let span = t[n - 1] - t[0];
+    let residual = y[0] - y[n - 1];
+    let bound = rmmax.abs() * span;
+    let turns = if n == 2 {
+        // Leahy's supplementary fit minimizes residual |RM| over five wraps.
+        -2..=2
+    } else {
+        let first = ((residual - bound) / PI).round() as i32;
+        let last = ((residual + bound) / PI).round() as i32;
+        first..=last
+    };
+    unwrapped.resize(n, 0.);
+    unwrapped[0] = y[0];
+    let mut best = None;
+    let mut minimum = f64::INFINITY;
+    for h in turns {
+        unwrapped[n - 1] = y[n - 1] + f64::from(h) * PI;
+        let slope = (unwrapped[n - 1] - y[0]) / span;
+        for k in 1..n - 1 {
+            let predicted = y[0] + slope * (t[k] - t[0]);
+            unwrapped[k] = y[k] + PI * ((predicted - y[k]) / PI).round();
         }
-        if let Some(grid_best) = best_grid
-            && (best.0.abs() > rmmax || grid_best.fit.4 < best.4)
-        {
-            best = grid_best.fit;
-            best_turns = grid_best.turns;
+        let fit = fit_weighted_line(t, unwrapped, w)?;
+        let score = if n == 2 {
+            fit.slope.abs()
+        } else {
+            fit.chi_squared
+        };
+        if score < minimum {
+            minimum = score;
+            best = Some((fit, h));
         }
     }
-
-    let (rm_fit, rm_err, mut pa0_rad, pa0_err_rad, chisq) = best;
-    pa0_rad = wrap_pa_rad(pa0_rad);
-    RmFitSolution {
-        rm: rm_fit + rmfg,
-        rm_err,
-        pa0_deg: pa0_rad.to_degrees(),
-        pa0_err_deg: pa0_err_rad.to_degrees(),
-        nturns: best_turns,
-        chisq,
-    }
-}
-
-/// Exact weighted least squares `y = c0 + m * t`, returning `(m, sigma_m, c0, sigma_c0, red_chisq)`.
-fn weighted_linear_fit(t: &[f64], y: &[f64], w: &[f64]) -> (f64, f64, f64, f64, f64) {
-    let mut sw = 0.0;
-    let mut st = 0.0;
-    let mut sy = 0.0;
-    let mut stt = 0.0;
-    let mut sty = 0.0;
-    for ((&ti, &yi), &wi) in t.iter().zip(y).zip(w) {
-        sw += wi;
-        st += wi * ti;
-        sy += wi * yi;
-        stt += wi * ti * ti;
-        sty += wi * ti * yi;
-    }
-    let delta = sw * stt - st * st;
-    if delta.abs() <= 1e-30 {
-        return (0.0, 0.0, sy / sw.max(1e-30), 0.0, 0.0);
-    }
-    let m = (sw * sty - st * sy) / delta;
-    let c0 = (stt * sy - st * sty) / delta;
-    let sigma_m = (sw / delta).max(0.0).sqrt();
-    let sigma_c0 = (stt / delta).max(0.0).sqrt();
-    let mut chi2 = 0.0;
-    for ((&ti, &yi), &wi) in t.iter().zip(y).zip(w) {
-        let r = yi - (c0 + m * ti);
-        chi2 += wi * r * r;
-    }
-    let dof = (t.len().saturating_sub(2)).max(1) as f64;
-    (m, sigma_m, c0, sigma_c0, chi2 / dof)
-}
-
-fn wrap_pa_rad(mut angle: f64) -> f64 {
-    angle = angle.rem_euclid(PI);
-    if angle >= 0.5 * PI {
-        angle -= PI;
-    }
-    angle
+    let (fit, turns) = best?;
+    Some(RmFitSolution {
+        rm: fit.slope + rmfg,
+        rm_err: fit.slope_error,
+        pa0_deg: fit.intercept.rem_euclid(PI).to_degrees(),
+        pa0_err_deg: fit.intercept_error.to_degrees(),
+        nturns: f64::from(turns),
+        // The two-point supplementary fit has no residual degrees of freedom.
+        chisq: if n == 2 {
+            0.0
+        } else {
+            fit.chi_squared / (n - 2) as f64
+        },
+    })
 }
 
 fn axis_strides(shape: &[usize], stokes_axis: usize, spec_axis: usize) -> (Vec<usize>, usize) {
@@ -461,4 +405,42 @@ fn drop_spec_set_pangle(
         out.replace_coordinate(idx, StokesCoordinate::new(vec![StokesType::Pangle]));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_turns_are_signed_and_restore_the_foreground() {
+        let t = [0.01, 0.017, 0.023, 0.04, 0.055];
+        let pa = -0.4_f64;
+        let mut scratch = Vec::new();
+        for rm in [-270., 270.] {
+            let wrap = |angle: f64| (angle + 0.5 * PI).rem_euclid(PI) - 0.5 * PI;
+            let endpoints = t.map(|x| (pa + rm * x + 0.5 * PI).div_euclid(PI));
+            let expected = endpoints[4] - endpoints[0];
+            let observed = t.map(|x| wrap(pa + rm * x));
+            for (foreground, limit) in [(0., 300.), (rm, 0.)] {
+                let y = std::array::from_fn::<_, 5, _>(|i| observed[i] - foreground * t[i]);
+                let fit = fit_rm_pixel(&t, &y, &[1.; 5], limit, foreground, &mut scratch).unwrap();
+                assert_eq!(fit.nturns, expected);
+                assert!((fit.rm - rm).abs() < 1e-10);
+                assert!((fit.pa0_deg - (pa + PI).to_degrees()).abs() < 1e-10);
+                assert!(fit.chisq < 1e-24);
+            }
+        }
+    }
+
+    #[test]
+    fn two_valid_angles_select_the_smallest_residual_rotation() {
+        let mut scratch = Vec::new();
+        let t = [0.01, 0.05];
+        let y = [1.5, 1.6 - PI];
+        let fit = fit_rm_pixel(&t, &y, &[4., 4.], 0., 30., &mut scratch).unwrap();
+        assert!((fit.rm - 32.5).abs() < 1e-10);
+        assert_eq!(fit.nturns, 1.);
+        assert_eq!(fit.chisq, 0.);
+        assert!(fit_rm_pixel(&t[..1], &y[..1], &[4.], 0., 30., &mut scratch).is_none());
+    }
 }

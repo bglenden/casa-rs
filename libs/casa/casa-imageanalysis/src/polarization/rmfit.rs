@@ -23,7 +23,7 @@ pub struct RmfitRequest {
     pub pa0: Option<PathBuf>,
     /// Output PA0 error image (`deg`).
     pub pa0err: Option<PathBuf>,
-    /// Output number-of-turns image.
+    /// Signed number of pi turns added at the longest wavelength.
     pub nturns: Option<PathBuf>,
     /// Output reduced chi-squared image.
     pub chisq: Option<PathBuf>,
@@ -31,7 +31,7 @@ pub struct RmfitRequest {
     pub sigma: f64,
     /// Foreground RM (`rad/m/m`) subtracted prior to solving.
     pub rmfg: f64,
-    /// Maximum `|RM|` (`rad/m/m`) to solve for (`<= 0` disables ambiguity search).
+    /// Magnitude bound on the residual RM (`rad/m/m`) for the endpoint turn search.
     pub rmmax: f64,
     /// Maximum input PA error (`deg`) allowed per channel.
     pub maxpaerr: f64,

@@ -81,3 +81,25 @@ def test_a_method_reviewed_as_not_implemented_refuses_naming_its_issue(path: Pat
         required = [object()] * sum(p["default"] is None for p in signatures["methods"][name])
         with pytest.raises(NotImplementedError, match=rf"\(#{entry['issue']}\)$"):
             getattr(obj, name)(*required)
+
+
+def test_published_coverage_matches_native_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
+    import runpy
+
+    scripts = REVIEWS.parents[3] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    coverage = runpy.run_path(str(scripts / "generate-casa-coverage.py"))
+    objects = schema_bundle()["annotations"]["python"]["objects"]
+    assert coverage["render"](objects) == coverage["PAGE"].read_text(encoding="utf-8")
+    from casars.tools.msuvbinner import msuvbinner
+
+    for name, cls in (("msuvbinner", msuvbinner), ("tablerow", tools.tablerow)):
+        for method in coverage["EXTRA"][name]:
+            assert callable(getattr(cls, method))
+    methods = coverage["upstream_methods"](json.loads(
+        (coverage["inventory"]["INVENTORY"] / "inventory.json").read_text(encoding="utf-8")
+    ))
+    for name, obj in objects.items():
+        assert {m for m in methods[name] if hasattr(getattr(tools, name), m)} == (
+            methods[name] & obj["method_status"].keys()
+        ), name

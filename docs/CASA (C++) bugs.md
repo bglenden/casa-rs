@@ -7183,6 +7183,10 @@ contribute there. [Imaging issue #1515](https://github.com/bglenden/casa-rs/issu
 
 ## Linear mosaicking loses coverage on the same sky grid
 
+The [R1.1 decision](https://github.com/bglenden/casa-rs/blob/main/suites/perf/imager/evidence/issue1517-linearmosaic.md#r11-decision)
+retains the union of valid coverage on equivalent grids. Silent removal
+of valid pixels changes the scientific result.
+
 CASA 6.7.6.14's five `test_tool_linearmosaic.py` cases use two pointings
 with the same 1024 × 1024 × 3 grid. Both image masks equal their beam
 masks. The tests sample the source centre, where both implementations
@@ -13063,6 +13067,34 @@ positive. This path can create the empty mask before setupMask runs.
 casa-rs defaults to zero. The paired test specifies zero explicitly so
 both implementations start without noise estimation.
 
+## `synthesisimager.setimage` aborts during validation (#2751)
+
+With the CASA 6.7.6.14 Linux x86-64 wheel and Python 3.12.14, select
+`unittest/vishead/ngc5921.ms` using `synthesisimager.setdata` with
+`field="0"`, `spw="0:3~6"` and `readonly=True`. Use the first row of
+`FIELD/PHASE_DIR` as a J2000 direction in radians. In an isolated process,
+call `setimage` with a fresh image name, `nx=ny=32`, 10 arcsecond cells,
+that phase centre, `stokes="I"` and `nchan=-1`. The process aborts with
+`free(): invalid pointer` (SIGABRT, exit 134). Switching the selection
+to `selectdata` does not prevent the abort.
+
+In upstream revision `9c42dc103`, the parameter-based
+`SynthesisImager::defineImage` in `SynthesisImager.cc` appends the
+result of `impars.verify()` to an error string. The zero-argument
+`SynthesisParamsImage::verify() const` in `SynthesisUtilMethods.cc`
+declares a string result and calls `verify(False)` without returning
+it. This is undefined behaviour. In the wheel, the call to delete
+at the end of this wrapper has its return address at the start of
+`SynthesisParamsDeconv::verify`. That symbol in the abort trace does
+not indicate a failure in deconvolution.
+
+The record form `defineimage` calls the boolean overload directly
+via `fromRecord`. With either selection API, a one-plane standard MFS
+grid and natural weights, CASA writes a PSF with peak 200928.15625
+and a weight sum of 200928. casa-rs uses `selectdata` and `defineimage`
+for this profile (PSF peak 200928.140625, weight sum 200928). It raises
+`NotImplementedError` with #2751 for `setdata` and `setimage`.
+
 ## Releasing a synthesisimager store handle aborts CASA (#2751, #2753)
 
 With CASA 6.7.6.14 on macOS, select field 0 and channels 3–6 of
@@ -13469,3 +13501,60 @@ each suite's JUnit XML. Keep the upstream files intact. Report any
 separate exercise of the earlier bodies outside the collected totals.
 The counts describe the source definitions and do not imply that the
 hidden cases passed.
+
+## Rotation measure fit statistics can depend on the previous spectrum
+
+On Linux, CASA 6.7.6.14 `rmfit` and `imagepol.rotationmeasure` use
+`ImagePolarimetry::_rmPrimaryFit` and `_rmLsqFit`. The
+[paired test](https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_rmfit.py)
+builds a 20 × 20 IQUV image with 20 channels from 1.115 to 1.685 GHz.
+It sets Q and U to the cosine and sine of twice the position angle.
+The intrinsic angle is 22.5 degrees. The rotation measures span −440
+to +440 rad/m² in 20 equal steps, with `rmmax=500` and `sigma=0.01`.
+
+Reversing the first spatial axis and matching the resulting pixels
+changed 80 of the 400 CASA reduced chi-squares. At −301.05263 rad/m²
+the same spectrum gave 0.0028733935 and zero. Both fits recovered
+−301.05261 rad/m². The masks and the signed turn counts agreed.
+On this noiseless input the statistic should be very close to zero.
+
+CASA creates one `LinearFitSVD<Float>` and reuses it across candidate
+turn counts and pixels. In `LinearFit::fitIt` the last solution becomes
+the initial polynomial of the next fit. `GenericL2Fit::buildMatrix`
+subtracts that polynomial, then `LSQFit::makeNorm` multiplies the residual
+and weight in Float before storing their product in Double. Subtraction
+of two nearly equal sums in the chi-square calculation magnifies the
+rounding. Replaying these operations with CASA angle and amplitude
+images reproduced the returned rotation measures and signed turns
+exactly. The normalized RMS difference in reduced chi-square was
+5.76 × 10⁻⁸. Resetting the initial polynomial between pixels raised it
+to 0.305.
+
+The native task and tool fit each spectrum independently. They retain
+CASA's Float wavelength grid, angle errors, signed endpoint turns and
+rank test. They accumulate the fit and evaluate the weighted residuals
+directly in double precision. Reversing pixel order left all six
+products unchanged. An independent NumPy least-squares fit on the same
+grid gave reduced chi-squares no larger than 5.37 × 10⁻⁹ and differed
+from the stored native values by at most 3.58 × 10⁻¹⁶. Retain the
+order-independent result. The original eleven task tests are unchanged.
+
+### Masked turn counts
+
+In the same image, lower Q and U to 10⁻⁵ in all but the two endpoint
+channels, retaining only one endpoint in the first column. With
+`maxpaerr=3` degrees that column cannot be fitted. In
+`_findRotationMeasure` the output scalars are reset except for
+`nTurns`. The caller writes the previous fit's turn count into the
+rejected pixel. With `rmfg=200` and `rmmax=300` this left the value 2
+under 19 of the 20 false mask bits. Both readers agreed on all 380
+valid pixels' turns and every mask bit. Native rejected pixels store
+zero for every product, as the CASA source comment specifies.
+
+### R1.1 rotation measure decision
+
+On 2026-12-15 the owner approved fitting each spectrum independently
+and clearing rejected turn counts. A pixel's fit statistic changing
+with the order of unrelated spectra and a masked pixel inheriting a
+previous fit's output are correctness defects. Keep the independent
+weighted fit and the unchanged upstream comparisons in #2699.

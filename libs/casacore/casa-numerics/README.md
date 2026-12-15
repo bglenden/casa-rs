@@ -5,6 +5,7 @@ Fit numerical models and evaluate radio-astronomy beam patterns.
 ## Main types
 
 - `LeastSquaresDesign` — A reusable QR factorization of a real design matrix.
+- `WeightedLine` — A straight-line fit with formal errors and the casacore rank test.
 - `PrimaryBeam` — Frequency-aware primary beam models.
 - `BeamPattern` — The voltage or power response used by a primary beam.
 

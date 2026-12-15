@@ -77,6 +77,15 @@ Use `unittest/vishead/ngc5921.ms` for the modular workflow,
 `unittest/tclean/refim_point.ms` for the small SDINT comparisons.
 The full SDINT suite also needs `unittest/sdintimaging/`.
 
+The [supplemental frequency tests](../../../frontends/casars-python/python/tests/test_synthesisutils.py)
+read the fixtures in place. Stage `unittest/synthesisutils/` on a
+filesystem that supports table locks and set `CASA_RS_TESTDATA_ROOT`
+to the parent of `unittest/`. On the Mac's external volume CASA
+reported an unsupported lock and returned a record without
+`freqstart` for all three SOURCE queries. All four tests passed on
+the internal volume after verifying that the 554 copied files matched
+the originals byte for byte.
+
 Both standalone suites run by default in release qualification. For focused checks from the repository
 root, run each with the pinned CASA interpreter and the native package on
 its import path.
@@ -170,6 +179,41 @@ the shared tclean module as described above. The paired checks below
 cover apparentsens, msuvbin and mstransformer. Six modular tools without
 standalone upstream tests use the focused comparisons in the synthesis
 table.
+
+### Paired qualification of the 45 standalone suites
+
+The [per-suite record](../evidence/upstream-r11-20261215.json) for
+[#2699](https://github.com/bglenden/casa-rs/issues/2699) links each
+source checksum to the digest of the collected pytest IDs, the JUnit
+checksums, counts and every nonpassing ID. For each suite, the IDs from
+both implementations matched fresh collection exactly. Multiple trials
+had the same outcomes within each selected set. Each ID counts once per
+implementation. An omitted status in the record means zero.
+
+| Group | Suites | IDs per side | CASA passes | CASA failures | casa-rs passes | casa-rs failures | casa-rs errors | Skips per side |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Image tasks and tools](../upstream-image-tests/README.md#wave-1-qualification) | 19 | 507 | 507 | 0 | 503 | 4 | 0 | 0 |
+| MS and vpmanager | 21 | 345 | 341 | 2 | 337 | 5 | 1 | 2 |
+| Single dish | 3 | 62 | 62 | 0 | 62 | 0 | 0 | 0 |
+| sdintimaging and synthesisutils | 2 | 34 | 33 | 1 | 33 | 1 | 0 | 0 |
+| **Total** | **45** | **948** | **943** | **3** | **935** | **10** | **1** | **2** |
+
+CASA had no errors. Each side executed 946 cases. The two
+`msuvbinflag` skips remain in the collection count. The 49
+`imbaseline` helper cases exercise CASA on both sides. The original
+`vpmanager` teardown error counts as an error. Both CASA failures in
+`fixplanets` used a materialized MMS. Both passed after preserving
+the FIELD links, as [#2759](https://github.com/bglenden/casa-rs/issues/2759)
+explains. The `synthesisutils` frequency assertion failed on both sides.
+
+This record combines runs from multiple builds on Linux x86-64 and
+Apple M2. It includes the [MS trials](https://github.com/bglenden/casa-rs/issues/2761),
+the [full SDINT comparison](https://github.com/bglenden/casa-rs/issues/2750),
+the restored assertions above and post-merge qualification. The
+`rmfit` and `imagepol` runs use the rotation measure fix in
+`b10b9f099`. The `imbaseline` runner in `31cf0e3b8` preserves the
+original private CASA import. The release wheel still needs its own run.
+Shared suites, paired scripts and supplemental tests are separate.
 
 ### R1.1 evidence index
 
