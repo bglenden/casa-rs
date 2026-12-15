@@ -113,6 +113,38 @@ input images so that the comparison isolates PB correction.
     --out target/upstream-widebandpbcor --implementation both
 ```
 
+### Verifying the staged CASA tests
+
+The [R1.1 checksum list](../upstream-r11.sha256) covers the 45 modules
+added for [#2699](https://github.com/bglenden/casa-rs/issues/2699), the
+shared tclean module, nine earlier task modules from
+[#644](https://github.com/bglenden/casa-rs/issues/644) and the MS statwt
+tool module. From the repository root, run
+`shasum -a 256 -c resources/casa-compat/upstream-r11.sha256` on macOS or
+`sha256sum -c resources/casa-compat/upstream-r11.sha256` on Linux.
+These hashes identify the files in this repository after whitespace
+normalization and any edits listed below. Compare against the pinned
+CASA source separately when checking upstream identity.
+
+Seven modules select different behavior with
+`CASARS_UPSTREAM_TEST_IMPLEMENTATION=casa-rs`. The runner's
+`--unfiltered` option removes case filters only. Report results from
+these branches separately from a run with the original CASA tests.
+
+| Modules | Difference in the staged native run |
+| --- | --- |
+| [imval and spxfit](../upstream-image-tests/README.md) | imval uses a coordinate limit of `5e-16` in place of `1e-16`. spxfit uses `2.5e-7` in place of `2e-7` and normalizes zero-error log lines. |
+| [phaseshift](../upstream-ms-tests/README.md) | Checks field directions with an absolute tolerance of `1e-10` rad in place of exact equality. |
+| [conjugatevis](../upstream-ms-tests/README.md) | Checks the modification time in nanoseconds and the inode to detect an overwrite within a second. |
+| [uvcontsub](../upstream-ms-tests/README.md), [imagepol](../upstream-image-tool-tests/README.md) and vpmanager | Cleanup tolerates missing files or directories that CASA leaves behind. |
+
+The regionmanager suite also exercises imagemetadata. The runner
+substitutes both tools for that suite. The two widebandpbcor cases use
+the shared tclean module as described above. The paired checks below
+cover apparentsens, msuvbin and mstransformer. Six modular tools without
+standalone upstream tests use the focused comparisons in the synthesis
+table.
+
 ### R1.1 evidence index
 
 The [initial implementation PR](https://github.com/bglenden/casa-rs/pull/2731)
