@@ -1175,14 +1175,17 @@ mod tests {
                 .iter()
                 .filter(|binding| binding.name == "imsize")
             {
-                let expected_concept = if surface.id() == "tsdimaging" {
-                    "single_dish.imsize"
-                } else if matches!(surface.id(), "simanalyze" | "simalma") {
-                    "simulation.analysis.imsize"
-                } else {
-                    IMSIZE_CONCEPT_ID
+                let expected_concept = match surface.id() {
+                    "sdintimaging" | "tsdimaging" => "single_dish.imsize",
+                    "simanalyze" | "simalma" => "simulation.analysis.imsize",
+                    _ => IMSIZE_CONCEPT_ID,
                 };
-                assert_eq!(binding.concept.id.as_str(), expected_concept);
+                assert_eq!(
+                    binding.concept.id.as_str(),
+                    expected_concept,
+                    "{}",
+                    surface.id()
+                );
                 let concept = catalog.catalog.concept(&binding.concept).unwrap();
                 // tclean's `imsize=1024` is its one-element list, and both
                 // mean a square image.
@@ -1206,6 +1209,7 @@ mod tests {
             [
                 "apparentsens",
                 "msuvbin",
+                "sdintimaging",
                 "simalma",
                 "simanalyze",
                 "tclean",
