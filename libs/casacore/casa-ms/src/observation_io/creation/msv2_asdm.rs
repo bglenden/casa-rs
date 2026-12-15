@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Preserve input-local ASDM tag namespaces until a relational merge (#2765).
-use super::{Loss, combine::Combined, inputs::Input};
-use crate::MeasurementSet;
+use super::{Loss, inputs::Input, msv2_ancillary::Msv2InputMapping};
 use crate::observation_io::update::{request_error, storage};
 use casa_core::{RecordValue, ScalarValue, Value};
 use casa_observation::ObservationError;
@@ -19,7 +18,8 @@ fn keywords(input: &Input) -> &RecordValue {
         .keywords()
 }
 
-fn raw(name: &str) -> bool {
+/// Whether a keyword denotes a raw, input-local ASDM table.
+pub fn is_raw_asdm_table(name: &str) -> bool {
     name.starts_with("ASDM_")
         && name.len() > 5
         && name
@@ -29,17 +29,22 @@ fn raw(name: &str) -> bool {
 
 pub(super) fn plan(inputs: &[Input], losses: &mut Vec<Loss>) -> Result<(), ObservationError> {
     for input in inputs {
-        if keywords(input)
-            .fields()
-            .iter()
-            .any(|f| f.name == PROVENANCE || f.name.starts_with("CASA_RS_INPUT_"))
-        {
-            return Err(request_error(
-                "cannot concatenate already separated ASDM namespaces (#2765)",
-            ));
-        }
+        check(keywords(input))?;
     }
-    losses.retain(|loss| !matches!(loss, Loss::Table(name) if raw(name)));
+    losses.retain(|loss| !matches!(loss, Loss::Table(name) if is_raw_asdm_table(name)));
+    Ok(())
+}
+
+fn check(keywords: &RecordValue) -> Result<(), ObservationError> {
+    if keywords
+        .fields()
+        .iter()
+        .any(|f| f.name == PROVENANCE || f.name.starts_with("CASA_RS_INPUT_"))
+    {
+        return Err(request_error(
+            "cannot concatenate already separated ASDM namespaces (#2765)",
+        ));
+    }
     Ok(())
 }
 
@@ -48,16 +53,16 @@ fn string(value: &str) -> Value {
 }
 
 fn copy(
-    input: &Input,
+    input: &Path,
     stage: &Path,
     name: &str,
     link: &str,
     output: &str,
 ) -> Result<Value, ObservationError> {
-    let source = add_directory(link, &input.path);
+    let source = add_directory(link, input);
     // Only ordinary standalone physical subtables can move without rewriting
     // other references. Never follow a foreign table through a MAIN keyword.
-    if source != input.path.join(name) || !source.symlink_metadata().map_err(storage)?.is_dir() {
+    if source != input.join(name) || !source.symlink_metadata().map_err(storage)?.is_dir() {
         return Err(request_error(format!(
             "non-local ASDM table {name} (#2765)"
         )));
@@ -96,19 +101,22 @@ fn has_links(record: &RecordValue) -> bool {
 }
 
 pub(super) fn write(
-    ms: &mut MeasurementSet,
+    main: &mut RecordValue,
     stage: &Path,
-    inputs: &[Input],
-    combined: &Combined,
+    inputs: &[Msv2InputMapping<'_>],
 ) -> Result<(), ObservationError> {
     let mut provenance = RecordValue::default();
-    let main = ms.main_table_mut().keywords_mut();
     for (index, input) in inputs.iter().enumerate() {
+        check(input.keywords)?;
         let key = format!("INPUT_{}", index + 1);
         let mut tables = RecordValue::default();
-        for field in keywords(input).fields() {
+        for field in input.keywords.fields() {
             let name = &field.name;
-            let Some(link) = field.value.as_table_ref().filter(|_| raw(name)) else {
+            let Some(link) = field
+                .value
+                .as_table_ref()
+                .filter(|_| is_raw_asdm_table(name))
+            else {
                 continue;
             };
             let output = if index == 0 {
@@ -116,23 +124,17 @@ pub(super) fn write(
             } else {
                 format!("CASA_RS_{key}_{name}")
             };
-            main.upsert(&output, copy(input, stage, name, link, &output)?);
+            main.upsert(&output, copy(input.path, stage, name, link, &output)?);
             tables.upsert(name, string(&output));
         }
         if tables.is_empty() {
             continue;
         }
         let mut observations = RecordValue::default();
-        let catalogue = input.observation().catalogue();
-        for (part, map) in catalogue
-            .partitions
-            .iter()
-            .zip(&combined.rows[index].partitions)
-        {
-            let dest = combined.catalogue.partitions[map.output].observation.0;
+        for &(source, dest) in &input.observations {
             observations.upsert(
-                format!("OBSERVATION_{}", part.observation.0),
-                Value::Scalar(ScalarValue::Int32(dest as i32)),
+                format!("OBSERVATION_{source}"),
+                Value::Scalar(ScalarValue::Int32(dest)),
             );
         }
         let mut entry = RecordValue::default();

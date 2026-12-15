@@ -13150,6 +13150,26 @@ entities in separate observations. The [W49A replay](tutorial-parity/w49a.md#raw
 describes how to locate each copy. A unified tag and reference mapping
 is tracked in [#2765](https://github.com/bglenden/casa-rs/issues/2765).
 
+### Donor loss in the upstream concat fixtures (#2782)
+
+The same missing merge occurs in the [CASA 6.7.6.14 concat
+tests](../resources/casa-compat/upstream-ms-tests/6.7.6.14/test_task_concat.py).
+Case 18 concatenates three Neptune inputs with a joint ephemeris. Case 19
+combines `X1127a.smaller.ms` and `Xd21.smaller.ms` with different processors.
+
+| Case | Table | Input total | CASA | casa-rs |
+| --- | --- | ---: | ---: | ---: |
+| 18 | FLAG_CMD | 14,743 | 5,830 | 14,743 |
+| 19 | CALDEVICE | 50,757 | 26,928 | 50,757 |
+| 19 | FLAG_CMD | 8,153 | 4,482 | 8,153 |
+
+The [independent comparison](../tools/casa-compat/test_concat_outputs.py)
+uses the inputs as the row-count reference for these tables. Both readers
+agree on all 6,895,680 visibility samples and their flags across the two
+outputs. The native output for case 18 also keeps all 24 raw ASDM tables
+in three separate namespaces. Neither case requires discarding donor
+metadata to reproduce CASA's visibility data.
+
 ## R1.1 numerical differences accepted for two imaging fixtures
 
 These are rounding and selection effects. Neither establishes a CASA defect.

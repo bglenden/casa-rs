@@ -6,7 +6,7 @@ use super::column_blocks::{Failure, RowBlock};
 use super::{Loss, combine::Combined, inputs::Input, memory::Ledger, msv2_tables::Layout};
 use crate::observation_io::update::{request_error, storage};
 use crate::{MeasurementSet, SubtableId};
-use casa_core::{ScalarValue, Value};
+use casa_core::{RecordValue, ScalarValue, Value};
 use casa_observation::ObservationError;
 use casa_tables::{
     ColumnOverrides, ColumnType, GeneratedArrayColumn, GeneratedScalarColumn, Table,
@@ -22,6 +22,14 @@ const BATCH: usize = 4096;
 
 fn applicable(inputs: &[Input]) -> bool {
     inputs.len() > 1 && inputs.iter().all(|i| i.msv2().is_some())
+}
+
+fn has_asdm(ms: &MeasurementSet) -> bool {
+    ms.main_table()
+        .keywords()
+        .fields()
+        .iter()
+        .any(|f| super::is_raw_asdm_table(&f.name))
 }
 
 pub(super) fn empty_like(source: &Table) -> Result<Table, ObservationError> {
@@ -50,6 +58,12 @@ pub(super) fn plan(
     let mut bytes = 0usize;
     for input in inputs {
         let ms = input.msv2().expect("MSv2").measurement_set();
+        // Each ASDM input retains one pair of observation IDs per partition
+        // while writing the output provenance. No visibility-sized buffers.
+        if has_asdm(ms) {
+            let count = input.observation().catalogue().partitions.len();
+            bytes = bytes.saturating_add(count.saturating_mul(size_of::<(i32, i32)>()));
+        }
         for id in STANDARD {
             if let Some(table) = ms.subtable(*id).filter(|t| t.row_count() != 0) {
                 bytes = bytes.saturating_add(
@@ -122,11 +136,13 @@ pub(super) fn write(
     if !applicable(inputs) {
         return Ok(());
     }
-    super::msv2_asdm::write(ms, stage, inputs, combined)?;
     let mut seen = std::collections::BTreeSet::new();
     let mut mappings = Vec::new();
     for (input, map) in inputs.iter().zip(&combined.rows) {
         let source = input.msv2().expect("MSv2").measurement_set();
+        let provenance = has_asdm(source);
+        let mut observations =
+            Vec::with_capacity(if provenance { map.partitions.len() } else { 0 });
         let mut windows = vec![
             -1;
             source
@@ -140,6 +156,12 @@ pub(super) fn write(
             .iter()
             .zip(&map.partitions)
         {
+            if provenance {
+                let dest = combined.catalogue.partitions[placement.output]
+                    .observation
+                    .0;
+                observations.push((part.observation.0 as i32, dest as i32));
+            }
             let slot = windows
                 .get_mut(part.window.0 as usize)
                 .ok_or_else(|| request_error("invalid MSv2 spectral window"))?;
@@ -181,33 +203,103 @@ pub(super) fn write(
                 append_standard(ms, id, src, &ids)?;
             }
         }
-        mappings.push(Arc::new(ids));
+        mappings.push(Msv2InputMapping {
+            path: &input.path,
+            keywords: source.main_table().keywords(),
+            ids: Arc::new(ids),
+            observations,
+        });
     }
-    for &name in EXTRA {
+    let main = ms.main_table_mut().keywords_mut();
+    super::msv2_asdm::write(main, stage, &mappings)?;
+    write_segments(main, stage, &mappings, EXTRA, false)
+}
+
+/// Source table links and the destination identifiers assigned during an MSv2 merge.
+pub struct Msv2InputMapping<'a> {
+    pub(super) path: &'a Path,
+    pub(super) keywords: &'a RecordValue,
+    ids: Arc<Ids>,
+    pub(super) observations: Vec<(i32, i32)>,
+}
+
+impl<'a> Msv2InputMapping<'a> {
+    /// Bind a source MAIN to its output antenna, spectral window and observation
+    /// row numbers. Each slice is indexed by the source row number.
+    pub fn new(
+        path: &'a Path,
+        main: &'a Table,
+        antennas: Vec<i32>,
+        windows: Vec<i32>,
+        observations: Vec<i32>,
+    ) -> Self {
+        Self {
+            path,
+            keywords: main.keywords(),
+            ids: Arc::new(Ids { antennas, windows }),
+            observations: observations
+                .into_iter()
+                .enumerate()
+                .map(|(n, id)| (n as i32, id))
+                .collect(),
+        }
+    }
+}
+
+/// Write ancillary tables into an empty private staging directory and add their
+/// relative links to MAIN. The caller holds the inputs and publishes the tables
+/// with its output after all segments and ASDM namespaces have been written.
+///
+/// # Errors
+/// Reports incompatible schemas, unmapped foreign keys, nonlocal tables or I/O errors.
+pub fn write_msv2_ancillary(
+    main: &mut RecordValue,
+    stage: &Path,
+    inputs: &[Msv2InputMapping<'_>],
+    copy_pointing: bool,
+) -> Result<(), ObservationError> {
+    super::msv2_asdm::write(main, stage, inputs)?;
+    write_segments(main, stage, inputs, EXTRA, false)?;
+    write_segments(main, stage, inputs, &["FLAG_CMD"], false)?;
+    write_segments(main, stage, inputs, &["POINTING"], !copy_pointing)
+}
+
+fn write_segments(
+    main: &mut RecordValue,
+    stage: &Path,
+    inputs: &[Msv2InputMapping<'_>],
+    names: &[&str],
+    empty: bool,
+) -> Result<(), ObservationError> {
+    for &name in names {
         let mut segments = vec![];
-        let mut count = 0;
-        for (input, ids) in inputs.iter().zip(&mappings) {
-            let source = input.msv2().expect("MSv2").measurement_set();
-            if let Some(link) = source
-                .main_table()
-                .keywords()
-                .get(name)
-                .and_then(Value::as_table_ref)
-            {
-                let path = casa_tables::add_directory(link, &input.path);
+        let mut count: usize = 0;
+        for input in inputs {
+            if let Some(link) = input.keywords.get(name).and_then(Value::as_table_ref) {
+                let path = casa_tables::add_directory(link, input.path);
+                if path != input.path.join(name)
+                    || !path.symlink_metadata().map_err(storage)?.is_dir()
+                {
+                    return Err(request_error(format!("non-local {name} table (#2782)")));
+                }
                 let table = crate::held_subtable_reader(&path).map_err(storage)?;
                 let rows = table.row_count();
                 segments.push(Segment {
                     start: count,
-                    ids: ids.clone(),
+                    ids: input.ids.clone(),
                     table,
                 });
-                count += rows;
+                if empty {
+                    break;
+                }
+                count = count
+                    .checked_add(rows)
+                    .ok_or_else(|| request_error(format!("{name} row count overflow")))?;
             }
         }
         if !segments.is_empty() {
             write_extra(&stage.join(name), name, segments, count)?;
-            ms.main_table_mut().keywords_mut().upsert(
+            main.upsert(
                 name,
                 Value::table_ref(casa_tables::strip_directory(&stage.join(name), stage)),
             );

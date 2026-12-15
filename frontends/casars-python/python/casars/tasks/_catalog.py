@@ -3786,15 +3786,15 @@ def concat(
     timesort: bool = False,
     copypointing: bool = True,
     visweightscale: float | list[float] | tuple[float, ...] = _CONCAT_DEFAULTS['visweightscale'],
-    forcesingleephemfield: float | str | dict[str, object] = '',
+    forcesingleephemfield: int | str | list[int | str] | tuple[int | str, ...] = '',
     *,
     outformat: Literal['', 'msv2', 'msv4'] = '',
 ) -> Any:
-    """Concatenate simulated interferometric MeasurementSets with per-input weights.
+    """Concatenate MeasurementSets with per-input weights.
 
     CASA's ``concat``: its parameters, defaults and return value.
-    Only CASA's defaults are accepted for ``respectname``, ``timesort``,
-    ``forcesingleephemfield`` where CASA reads them (see #939).
+    Only CASA's defaults are accepted for ``respectname``, ``timesort``
+    where CASA reads them (see #939).
 
     Parameters:
         vis: Input MeasurementSet path or paths.

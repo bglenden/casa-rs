@@ -650,6 +650,7 @@ dependencies = [
  "casa-test-support",
  "fitsio",
  "flate2",
+ "fs2",
  "ndarray",
  "num-complex",
  "rayon",

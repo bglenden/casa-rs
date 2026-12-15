@@ -3,6 +3,8 @@
 #[path = "api_cases/combined.rs"]
 mod combined;
 mod common;
+#[path = "api_cases/concat.rs"]
+mod concat;
 mod continuum;
 #[path = "api_cases/flag_version_locks.rs"]
 mod flag_version_locks;

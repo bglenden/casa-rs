@@ -1385,7 +1385,7 @@ def concat(
     timesort: bool = ...,
     copypointing: bool = ...,
     visweightscale: float | list[float] | tuple[float, ...] = ...,
-    forcesingleephemfield: float | str | dict[str, object] = ...,
+    forcesingleephemfield: int | str | list[int | str] | tuple[int | str, ...] = ...,
     *,
     outformat: Literal['', 'msv2', 'msv4'] = ...,
 ) -> Any:

@@ -51487,7 +51487,7 @@
       "contract_version": 1,
       "display_name": "Concat",
       "category": "MeasurementSet",
-      "summary": "Concatenate simulated interferometric MeasurementSets with per-input weights.",
+      "summary": "Concatenate MeasurementSets with per-input weights.",
       "provider_family": "concat",
       "casa_task": "concat",
       "execution": {
@@ -51905,18 +51905,14 @@
             },
             "python": {
               "name": "forcesingleephemfield",
-              "type_hint": "float | str | dict[str, object]"
+              "type_hint": "int | str | list[int | str] | tuple[int | str, ...]"
             },
             "presentation": {
               "label": "forcesingleephemfield",
               "group": "MeasurementSet"
             }
           },
-          "reviewed_homonym": null,
-          "unimplemented": {
-            "issue": 939,
-            "equivalent": []
-          }
+          "reviewed_homonym": null
         },
         {
           "name": "outformat",
