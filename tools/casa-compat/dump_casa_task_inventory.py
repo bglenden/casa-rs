@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib
 import inspect
 import json
 import os
@@ -458,6 +459,26 @@ def unimplemented_casatools(implemented: list[str]) -> list[str]:
     return sorted(casa_tool_classes() - set(implemented))
 
 
+def additional_tool_methods() -> dict[str, list[str]]:
+    """Public CASA methods outside the signature fixtures, including omitted tools."""
+    import casatools
+
+    fixtures = Path(__file__).resolve().parents[2] / "frontends/casars-python/python/tests/data"
+    classes = {name: getattr(casatools, name) for name in casa_tool_classes()}
+    classes["msuvbinner"] = importlib.import_module("casatools.msuvbinner").msuvbinner
+    extra = {}
+    for name, cls in sorted(classes.items()):
+        public = {key for key, _ in inspect.getmembers(cls, inspect.isfunction)
+                  if not key.startswith("_")}
+        path = fixtures / f"casa_{name}_signatures.json"
+        recorded = set(json.loads(path.read_text(encoding="utf-8"))["methods"]) if path.is_file() else set()
+        if recorded - public:
+            raise ValueError(f"{name} fixture includes methods absent from CASA: {sorted(recorded - public)}")
+        if public - recorded:
+            extra[name] = sorted(public - recorded)
+    return extra
+
+
 def write(directory: Path, version: str, tasks: dict[str, dict[str, Any]]) -> None:
     (directory / "tasks").mkdir(parents=True, exist_ok=True)
     for name, entry in tasks.items():
@@ -466,6 +487,7 @@ def write(directory: Path, version: str, tasks: dict[str, dict[str, Any]]) -> No
     casatasks_implemented = {name for name, package in TASKS if package == "casatasks"}
     tools_implemented = implemented_casatools()
     index = {
+        "additional_tool_methods": additional_tool_methods(),
         "casa_version": version,
         "tasks": sorted(tasks),
         "tools": tools_implemented,
@@ -496,6 +518,8 @@ def differences(directory: Path, version: str, tasks: dict[str, dict[str, Any]])
         found.append("the fixtures' tools list differs from casars.tools.__all__")
     if index.get("unimplemented_tools") != unimplemented_casatools(tools_implemented):
         found.append("the fixtures' unimplemented_tools list differs from the installed CASA")
+    if index.get("additional_tool_methods") != additional_tool_methods():
+        found.append("the public methods outside the signature fixtures differ from installed CASA")
     for name, entry in tasks.items():
         path = directory / "tasks" / f"{name}.json"
         if not path.is_file():

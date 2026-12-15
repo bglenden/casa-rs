@@ -14,6 +14,7 @@ nav:
   - Task Parameters:
       - Guide: task-parameters.md
       - Generated Reference: reference/task-parameters.md
+      - CASA Task and Tool Coverage: casa-coverage.md
       - CASA Compatibility: reference/casa-compatibility.md
   - Rust API: rust-api.md
   - Python:

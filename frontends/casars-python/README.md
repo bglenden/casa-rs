@@ -29,6 +29,7 @@ refresh CASA measures data (unless `~/.casa/data` is already populated), and
 install the `plot` extra for Matplotlib rendering.
 
 - [Install a Python wheel](https://bglenden.github.io/casa-rs/install/)
+- [Complete CASA task and tool tables](https://github.com/bglenden/casa-rs/blob/main/docs/casa-coverage.md)
 - [CASA task and tool compatibility](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 - [Python API](https://bglenden.github.io/casa-rs/python/api/)
 

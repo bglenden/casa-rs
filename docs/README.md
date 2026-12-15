@@ -11,6 +11,8 @@ shared Rust task providers in process through `casars._core`.
 
 ## User documentation
 
+- [CASA task and tool coverage](casa-coverage.md) lists every task, tool and public method by status.
+
 - [Install](install.md): the suite installer, release channels, and
   building from source
 - [Python](python/index.md): data access, tasks, CASA tools, parameter

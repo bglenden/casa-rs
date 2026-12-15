@@ -6854,7 +6854,7 @@ def sdintimaging(
     calcres: bool = True,
     calcpsf: bool = True,
 ) -> Any:
-    """Image interferometer data on the joint cube or multi-term grid. Single-dish combination is tracked in #2750.
+    """Image interferometer data, single-dish data or both on a cube or multi-term grid.
 
     CASA's ``sdintimaging``: its parameters, defaults and return value.
     Only CASA's defaults are accepted for ``interactive`` where CASA reads

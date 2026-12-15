@@ -1,4 +1,95 @@
 {
+  "additional_tool_methods": {
+    "atcafiller": [
+      "fill",
+      "opacities",
+      "open",
+      "select"
+    ],
+    "functional": [
+      "done",
+      "f",
+      "gaussian1d",
+      "gaussian2d",
+      "ndim",
+      "polynomial",
+      "powerlogpoly"
+    ],
+    "logsink": [
+      "clearFilterMsgList",
+      "filter",
+      "filterMsg",
+      "getMemoryTotal",
+      "getNumCPUs",
+      "getOrigin",
+      "id",
+      "localId",
+      "logfile",
+      "ompGetNumThreads",
+      "ompNumThreadsTest",
+      "ompSetNumThreads",
+      "origin",
+      "post",
+      "postLocally",
+      "processorOrigin",
+      "setMemoryFraction",
+      "setMemoryTotal",
+      "setNumCPUs",
+      "setglobal",
+      "setlogfile",
+      "showconsole",
+      "version"
+    ],
+    "miriadfiller": [
+      "fill"
+    ],
+    "msuvbinner": [
+      "filloutputms",
+      "selectdata",
+      "setoutputms"
+    ],
+    "sakura": [
+      "cleanup_sakura",
+      "initialize_sakura"
+    ],
+    "sdm": [
+      "fromms",
+      "summarystr",
+      "toms"
+    ],
+    "sidebandseparator": [
+      "close",
+      "done",
+      "open",
+      "separate",
+      "set_imageband_frequency",
+      "setboth",
+      "setlimit",
+      "setshift",
+      "setsolveother"
+    ],
+    "spectralline": [
+      "chemnames",
+      "close",
+      "done",
+      "list",
+      "nrows",
+      "open",
+      "search",
+      "species",
+      "splattotable",
+      "torecord"
+    ],
+    "tablerow": [
+      "done",
+      "get",
+      "iswritable",
+      "put"
+    ],
+    "vlafiller": [
+      "fill"
+    ]
+  },
   "casa_version": "6.7.6.14",
   "tasks": [
     "accor",

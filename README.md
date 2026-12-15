@@ -37,6 +37,13 @@ might be of interest if:
    told the agent to assume CASA was correct, sometimes a difference was
    ascribed to a bug in CASA.
 
+## CASA coverage
+
+Check the [complete CASA task and tool tables](docs/casa-coverage.md) for
+supported calls, partial implementations, missing methods and limits on
+individual parameters. R1.1 targets headless workflows and excludes MPI,
+HPG and interactive GUI operation.
+
 ## 1.0 release goals
 
 1. **CASA Python task and tool compatibility with good performance.** Match

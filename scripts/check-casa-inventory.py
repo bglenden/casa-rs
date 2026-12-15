@@ -509,6 +509,8 @@ def render(
     tool_part = [
         "## Tools",
         "",
+        "See the [complete task and method tables](../casa-coverage.md#tools) for implementation status including classes without a detailed review.",
+        "",
         "Each CASA class casa-rs presents in Python, against the signatures recorded from CASA "
         f"{CASA_VERSION} (`frontends/casars-python/python/tests/data/casa_<class>_signatures.json`), "
         "which the Python tests hold the classes to. A reviewed class has a file under "
