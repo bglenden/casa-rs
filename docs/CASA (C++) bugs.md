@@ -13317,3 +13317,37 @@ omitted obsmap, fldmap, spwmap and antmap lists. Explicitly supplied
 lists remain live. The isolation and aliasing cases are covered by
 `test_task_defaults.py` and the paired `callibrary_helper_oracle.py`
 checks signature and file interoperability.
+
+## Repeated test names hide earlier CASA cases (#2699, #644)
+
+In the pinned CASA 6.7.6.14 Python tests, a later method or class with
+the same name replaces its predecessor when Python imports the module.
+Even an unfiltered pytest run only sees the final definition. This
+affects discovery on both CASA and casa-rs.
+
+- [imrebin](../resources/casa-compat/upstream-image-tests/6.7.6.14/test_task_imrebin.py)
+  defines `test_crop` at lines 307 and 520 and `test_box` at lines 367 and
+  550. The first pair uses the generated 10×10×10 `gen.im`. The crop
+  test compares the two output shapes for factors [3, 3]. The box test
+  averages the first two samples on each spatial axis in box
+  `0,0,2,2` with factors [2, 2]. The four values 1, 1, 2 and 2 average
+  to 1.5 in every plane. The later tests check shapes on other images.
+  The 21 distinct names omit both earlier bodies.
+- [statwt](../resources/casa-compat/upstream-calibration-tests/6.7.6.14/test_task_statwt.py)
+  defines `test_sliding_window_timebin_int` at lines 704 and 777.
+  The first body constructs a list without calling statwt or asserting
+  a result. The second runs both five- and six-integration windows
+  against reference data. There are 23 distinct names.
+- [setjy](../resources/casa-compat/upstream-calibration-tests/6.7.6.14/test_task_setjy.py)
+  redefines `test_inputs`, `test_conesearch` and `test_fluxscaleStandard`,
+  replacing four earlier methods. The first input tests read the old
+  exception `.message` attribute and require a truthy listmodels result.
+  The later tests use `str(exc)` and check that listing completes.
+  The cone-search and fluxscale assertions recur in the later classes.
+  There are 32 distinct names.
+
+To reproduce, compare the method definitions above with the case IDs in
+each suite's JUnit XML. Keep the upstream files intact. Report any
+separate exercise of the earlier bodies outside the collected totals.
+The counts describe the source definitions and do not imply that the
+hidden cases passed.
