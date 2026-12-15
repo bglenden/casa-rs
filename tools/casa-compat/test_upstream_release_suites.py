@@ -7,7 +7,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 COMPAT_TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = COMPAT_TOOLS_DIR.parents[1]
@@ -134,6 +134,49 @@ def test_list_cli_exits_zero(capsys) -> None:
     assert "deconvolve (task)" in out
     assert "quanta (tool)" in out
     assert "Total:" in out
+
+
+def test_imbaseline_uses_the_suite_import_in_both_modes(tmp_path, monkeypatch) -> None:
+    def oracle():
+        return "private"
+
+    def wrapper():
+        return "public"
+
+    def native():
+        return "native"
+
+    private = SimpleNamespace(imbaseline=oracle)
+    log = SimpleNamespace(setlogfile=lambda _: True, logfile=lambda: tmp_path / "casapy.log")
+    tasks = SimpleNamespace(
+        imbaseline=wrapper, casalog=log, version_string=lambda: upstream_casa_suite.CASA_VERSION
+    )
+    tools = SimpleNamespace(ctsys=SimpleNamespace(setpath=lambda _: None, getpath=list))
+    monkeypatch.setitem(sys.modules, "casaconfig", SimpleNamespace(config=SimpleNamespace()))
+    monkeypatch.setitem(sys.modules, "casatools", tools)
+    monkeypatch.setitem(sys.modules, "casatasks", tasks)
+    monkeypatch.setitem(sys.modules, "casatasks.private", SimpleNamespace(task_imbaseline=private))
+    monkeypatch.setitem(
+        sys.modules, "casars", SimpleNamespace(tasks=SimpleNamespace(imbaseline=native))
+    )
+    monkeypatch.setattr(upstream_casa_suite, "_flush_fixture_writes", lambda: None)
+    monkeypatch.setenv("CASARS_UPSTREAM_TEST_TASK", "imbaseline")
+    monkeypatch.setenv("CASARS_UPSTREAM_TEST_DATA", str(tmp_path))
+    for key in ("NO_CASA", "TEST_TOOL", "TEST_TIMINGS"):
+        monkeypatch.delenv("CASARS_UPSTREAM_" + key, raising=False)
+    monkeypatch.setenv("CASARS_UPSTREAM_TEST_IMPLEMENTATION", "casa")
+    upstream_casa_suite.pytest_configure()
+    assert private.imbaseline is oracle and tasks.imbaseline is wrapper
+    timings = tmp_path / "calls.jsonl"
+    monkeypatch.setenv("CASARS_UPSTREAM_TEST_TIMINGS", str(timings))
+    upstream_casa_suite.pytest_configure()
+    assert private.imbaseline() == "private"
+    assert tasks.imbaseline is wrapper
+    monkeypatch.setenv("CASARS_UPSTREAM_TEST_IMPLEMENTATION", "casa-rs")
+    upstream_casa_suite.pytest_configure()
+    assert private.imbaseline is tasks.imbaseline
+    assert private.imbaseline() == "native"
+    assert [json.loads(row)["completed"] for row in timings.read_text().splitlines()] == [True, True]
 
 
 def test_no_casa_shims_work_without_installed_casa(tmp_path: Path, monkeypatch) -> None:
