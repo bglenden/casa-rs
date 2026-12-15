@@ -41,6 +41,12 @@ from compare_tranche4 import (  # noqa: E402
     compare_alma_m100_band3_singledish,
     compare_alma_m100_data_weights,
 )
+from compare_tranche5 import (  # noqa: E402
+    compare_vla_3c75_polarization,
+    compare_vla_3c129_pband_continuum,
+    compare_vla_mg0414_pband_line,
+    compare_vla_self_calibration,
+)
 from plot_compare import compare_png_pairs  # noqa: E402
 
 REPO_ROOT = _THIS_DIR.parents[1]
@@ -669,6 +675,10 @@ COMPARATORS = {
     "vla_w49a_data_combination": compare_vla_w49a_data_combination,
     "vla_g192_bandpass_slope": compare_vla_g192_bandpass_slope,
     "vla_g55_flagging": compare_vla_g55_flagging,
+    "vla_3c75_polarization": compare_vla_3c75_polarization,
+    "vla_self_calibration": compare_vla_self_calibration,
+    "vla_3c129_pband_continuum": compare_vla_3c129_pband_continuum,
+    "vla_mg0414_pband_line": compare_vla_mg0414_pband_line,
     "sim_alma_simalma": compare_sim_alma_simalma,
     "sim_aca": compare_sim_aca,
     "sim_vla_ppdisk": compare_sim_vla_ppdisk,

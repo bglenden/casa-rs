@@ -1,7 +1,7 @@
 # CASA Tutorials (`casa-rs`)
 
 Truth class: current descriptive
-Last reality check: 2026-12-14
+Last reality check: 2026-12-15
 Verification: `python3 tools/tutorial-parity/run_tutorial_parity.py --check`
 
 This directory holds runnable **Jupytext percent-format (`py:percent`) Python scripts** converted from the official [NRAO CASA Guides](https://casaguides.nrao.edu/index.php/Main_Page). Each file preserves the complete explanatory text from the source web tutorial in `# %% [markdown]` cells alongside executable `# %%` Python cells.
@@ -102,9 +102,18 @@ The report starts with an **Overview** KPI strip and summary table, followed by 
 | `alma_m100_data_weights` | 246.63 | 44.62 | **Known `#939` / `#2784` / `#1032` disposition** | `listobs`, `M100_12m_CO.ms` (`506.9M` samples), `M100_7m_CO.ms` (`191.0M` samples), and both `statwt` MSs (`16 GB` 12m `1.97B` samples, `11 GB` 7m `635.4M` samples) strictly pass at `0.0` NRMS and `0` flag disagreements (`5.5x` faster than CASA); `concat` (`#939`), MS `plotms` (`#1032`), full-MS `avgtime='1e8'` `plotms` OOM (`#2784`) |
 | `alma_m100_band3_combine` | 488.00 | 7.38 | **Known `#2785` / `#2786` / `#2750` disposition** | `listobs`, `M100_12m_CO.ms` (`506.9M` samples), `M100_7m_CO.ms` (`191.0M` samples), and `imhead` TP restfreq strictly pass (`0.0` NRMS, `0` flags); `tclean` hits `RestFrequencyConflict` despite explicit `restfreq=` (`#2785`); standalone post-`tclean` `immoments`/`imsubimage`/`impbcor`/`imregrid`/`immath`/5 `exportfits` pass `0.0`–`2.12e-10` NRMS (`0` mask diffs); `feather` fails on `2.2 kHz` CO restfreq diff (`#2786`); `sdintimaging` deferred (`#2750`) |
 
-## Tutorial inventory (Tranches 1-4 and remaining tranches)
+## Tranche 5 verified parity results (2026-12-15, CASA 6.7.6.14 vs. `casa-rs`)
 
-Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials marked **1.1** require tasks/tools tracked for `1.1` (such as `uvcontsub`, `imfit`, `imcontsub`, `widebandpbcor`, or `sdintimaging`).
+| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
+| --- | ---: | ---: | --- | --- |
+| `vla_3c75_polarization` | 10000.90 | 4615.63 | **Known `#2780` / `#2787` / `#2788` / `#1032` / `#2699` disposition** | `listobs` matched; `TDRW0001_calibrated.ms` `DATA` `0.0`, `MODEL_DATA` `2.37e-12`, `CORRECTED_DATA` `8.34e-4` NRMS; `Kcross_mbd` (`3.16e-4`), `3C75_initial.image.tt0` (`3.67e-4`), and all `.pb`/`.pb.tt0` maps pass; `28/31` PNGs; isolated post-flagging probes pass all 5 polarization caltables (`6.67e-8`–`7.40e-6` NRMS, `0` flags); full-MS `tfcrop`/`rflag`/`extend` gated (`#2780`); `plotms` `delay` on `Kcross` (`#2787`), `immath(mode='poli'|'pola')` 4-Stokes beam set (`#2788`), residual MS `plotms` (`#1032`), `widebandpbcor`/`rmfit` (`#2699`) |
+| `vla_self_calibration` | 1393.41 | 454.21 | **Known `#1032` / rounding disposition** | `listobs` & `snr_stats` matched (`3.07x` faster); `obj.ms` (3.15M rows, 303.6M samples: `DATA=0.0`, `MODEL_DATA=4.36e-7`, `CORRECTED_DATA=1.36e-6`, `0` flags) & `obj_selfcal.ms` strict pass; `8/8` caltables (`5.63e-7`–`1.54e-6`, `0` flags); `6/6` `9600x9600` dirty images (`2.04e-7`); `28/28` non-alpha MTMFS images (`3.21e-7`–`2.23e-4`, `0` mask diffs); `23/24` PNGs; only multi-plot overlay (`#1032`) & `alpha`/`alpha.error` (`<= 1.01e-5` NRMS, 1–3/810k threshold-mask boundary pixels) differ |
+| `vla_3c129_pband_continuum` | 18743.84 | 1947.64 | **Known `#2797` / `#2798` / `#2799` / `#2800` / `#2780` / `#644` / `#2699` disposition** | `listobs` matched; `3C129.ms` key-sorted across 19 SPWs (5.08M rows, 2.55B samples, `DATA=0.0`, `WEIGHT=0.0`, `0` flags); `3C129_pband.antpos` (`0.0`), `hanningsmooth` `DATA` (`0.0`), `setjy` `MODEL_DATA` (`1.09e-19`), and `21/21` `plotms` PNGs pass; `#171` probes pass `gencal(tecim)` (`4.96e-8`), `gencal(rq)` (`0.0`), & `smoothcal` (`7.11e-4`), and match clean SPWs in `K1`/`B1`/`G1` (`3.1e-7`–`6.8e-4`); missing `tec_maps` (`#2797`), `CasaEvlaCommon` rejects P-band (`#2798`), `importasdm` drops 5 `SYSPOWER` rows (`#2799`), RFI SPWs diverge (`#2800`), full-MS autoflag (`#2780`), `importflags.txt` (`#644`), `plotants` (`#2699`) |
+| `vla_mg0414_pband_line` | 2358.87 | 1136.50 | **Known `#2797` / `#2798` / `#2801` / `#2780` / `#2699` disposition** | `listobs`, `antpos.cal` (`0.0`), `rq.cal` (`0.0`), `bandpass.cal` (`7.19e-4`), `amp.gcal` (`2.07e-5`), `setjy` (`1.17e-11`), & `MG0414_d1_data.ms` flags/DATA/WEIGHT (`0.0`, 1.78B samples) pass; `#172` isolated probes with CASA `tecim.cal` pass `gencal(tecim)` (`5.12e-8` NRMS) & all 7 primary caltables + `sc1`/`sc3ap` (`9.17e-7`–`8.09e-4`, `0` flags; `sc2.gcal` `1.64e-3`); missing `tec_maps` (`#2797`), `CasaEvlaCommon` rejects 390 MHz P-band (`#2798`), `plotms` rejects `avgchannel='1e8'` (`#2801`; `8/8` non-`1e8` `plotms` PNGs pass), `rflag` (`#2780`), `plotants`/`msview` (`#2699`) |
+
+## Tutorial inventory (20 Phase-1.0 implemented, 1 reference-only, 9 Phase-1.1 pending)
+
+Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials marked **1.1** (as well as Phase-1.1 optional subsections such as `sdintimaging` [#2750] and `flagcmd`/`plotants`/`msview`/`imcontsub`/`widebandpbcor`/`rmfit` [#2699]) remain tracked in [#2769](https://github.com/bglenden/casa-rs/issues/2769).
 
 | ID | Script | Phase | Tranche | Status |
 | --- | --- | --- | --- | --- |
@@ -118,13 +127,13 @@ Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials mark
 | `alma_m100_data_weights` | [alma_m100_data_weights.py](alma_m100_data_weights.py) | 1.0 | Tranche 4 | Implemented |
 | `alma_m100_band3_combine` | [alma_m100_band3_combine.py](alma_m100_band3_combine.py) | 1.0 / 1.1 | Tranche 4 | Implemented |
 | `alma_m100_band3_singledish` | [alma_m100_band3_singledish.py](alma_m100_band3_singledish.py) | 1.0 / 1.1 | Tranche 4 | Implemented |
-| `vla_self_calibration` | `vla_self_calibration.py` | 1.0 | Remaining 1.0 | Pending |
-| `vla_3c75_polarization` | `vla_3c75_polarization.py` | 1.0 | Remaining 1.0 | Pending |
+| `vla_self_calibration` | [vla_self_calibration.py](vla_self_calibration.py) | 1.0 | Tranche 5 | Implemented |
+| `vla_3c75_polarization` | [vla_3c75_polarization.py](vla_3c75_polarization.py) | 1.0 | Tranche 5 | Implemented |
 | `vla_w49a_data_combination` | [vla_w49a_data_combination.py](vla_w49a_data_combination.py) | 1.0 | Tranche 3 | Implemented |
 | `vla_g55_flagging` | [vla_g55_flagging.py](vla_g55_flagging.py) | 1.0 | Tranche 3 | Implemented |
 | `vla_g192_bandpass_slope` | [vla_g192_bandpass_slope.py](vla_g192_bandpass_slope.py) | 1.0 | Tranche 3 | Implemented |
-| `vla_3c129_pband_continuum` | `vla_3c129_pband_continuum.py` | 1.0 | Remaining 1.0 | Pending |
-| `vla_mg0414_pband_line` | `vla_mg0414_pband_line.py` | 1.0 | Remaining 1.0 | Pending |
+| `vla_3c129_pband_continuum` | [vla_3c129_pband_continuum.py](vla_3c129_pband_continuum.py) | 1.0 | Tranche 5 | Implemented |
+| `vla_mg0414_pband_line` | [vla_mg0414_pband_line.py](vla_mg0414_pband_line.py) | 1.0 | Tranche 5 | Implemented |
 | `sim_vla_ppdisk` | [sim_vla_ppdisk.py](sim_vla_ppdisk.py) | 1.0 | Tranche 2 | Implemented |
 | `sim_alma_simalma` | [sim_alma_simalma.py](sim_alma_simalma.py) | 1.0 | Tranche 2 | Implemented |
 | `sim_aca` | [sim_aca.py](sim_aca.py) | 1.0 | Tranche 2 | Implemented |
