@@ -68,8 +68,8 @@ native run. Its largest absolute difference is 0.00531704 Jy. Channels
 97, 33, 88, 34 and 127 account for 73.12% of total squared model error.
 The five largest residual contributors (97, 88, 95, 108, 106) account
 for only 22.68% of squared residual error. The matching masks and
-restored image do not qualify the model or residual. The first
-divergent CLEAN component remains to be isolated.
+restored image do not qualify the model or residual. The cycle
+replay below locates a divergent component on plane 97.
 
 Repeat the same input selection with `start='44578000000Hz'`,
 `nchan=1` and `niter=0`. The standalone CASA PSF matches cube plane
@@ -159,9 +159,91 @@ same denominator. The corresponding fixed-model operator term is below
 0.03959, 0.02822 and 0.02943.
 
 The model choice accounts for the large residual difference on these
-planes. This control does not identify the first differing component
-or establish equivalence of the full-cube models. The original model
-and residual failures remain open. A follow-up comparison must retain
-the cube-wide cycle thresholds and per-plane iteration limits. The
-one-plane control changes the threshold calculation and interpolation
-path.
+planes. The one-plane control changes the threshold calculation and
+interpolation path. The original full-cube model and residual failures
+remain visible.
+
+## First differing component on input channel 289
+
+Output plane 97 is input channel 289. Replay the first two cycles on
+the same MS, with the parameters of the [saved CASA request](artifacts/issue827-b9.json).
+Use a fresh prefix at each step, `start='44578000000Hz'`, `nchan=1`,
+`niter=20000`, `cycleniter=1000`, `nmajor=1`, `restoration=False` and
+the single saved CASA mask. Set `minpsffraction=0` and
+`maxpsffraction=1e-8` so the recorded cube thresholds determine each
+stop. Use `threshold='0.10517919063568115Jy'` for the first call.
+Supply the resulting model as `startmodel` for the second and set
+`threshold='0.013653187081217766Jy'`. The first cycle took 28 iterations
+on all three engines and placed flux at the same nine locations. CPU
+residual normalized RMS against CASA was 1.65e-7. The second CASA cycle
+reproduced the cube's nine Clark refresh checkpoints, including 454
+iterations and total model flux 2.28352 Jy. CPU and Metal both took 451
+iterations and reached 2.27898 Jy. Late restarts did not reproduce the
+entire trajectory.
+
+Run the [identical-input control](../t55_clark_near_tie.py) with the
+CASA prefix from the first call and both Python APIs available.
+
+```sh
+"$CASA_RS_CASA_PYTHON" suites/perf/imager/t55_clark_near_tie.py \
+    --seed replay97/casa-01 --out target/b9-clark-tie
+```
+
+The control uses private copies of the residual, PSF, PB, summed weights
+and mask. Each solver starts with a zero incremental model. The two
+models agree to 5.14e-8 relative L2 after 83 components and have identical
+support. At component 84 CASA puts 0.004706718 Jy at (422, 490) and
+casa-rs puts 0.004706717 Jy at (421, 489). Their corresponding full-cube
+models retain those choices.
+
+An independent double-precision PSF subtraction at the 60-component
+refresh, followed by 23 updates with the observed 34-pixel patch, finds
+peaks of 0.047067165799 and 0.047067165330 Jy/beam. The gap is
+4.69e-10 Jy/beam. One binary32 step in the *input* residual at (421, 489)
+is 7.45e-9 Jy/beam. Increase that input by one step in CASA or decrease
+it by one step in casa-rs. Each solver then reproduces the other solver's
+unperturbed support and iteration count through the end of the second
+cycle. Both model differences fall below 8.71e-8 relative L2.
+This demonstrates sensitivity to the choice between adjacent peaks.
+It does not identify a unique source of rounding or establish the same
+mechanism on the other seven planes. No solver setting was changed.
+
+## Deep CLEAN assessment
+
+[Measured results and hashes](artifacts/issue827-b9-tie.json) bind the
+[existing science gate](../t55_c_array_clean_gate.py) to the original
+128 planes. Use `--comparison records/comparison-native-w4/result.json
+--first-channel 192 --output science-v3.json` in the run directory.
+The unreviewed assessment exits 1. It has 120 passes, eight planes
+requiring review and no failed hard checks. The largest restored-image
+normalized RMS is 0.000939. Worst signed flux error is 0.062%, worst
+positive centroid shift 0.0452 pixels, and maximum native residual RMS
+1.00319 times CASA. The model and residual raw comparisons still fail.
+
+The table uses CASA residual RMS inside the 27.5 arcsec CLEAN aperture
+as the unit for residual differences. The last column compares the
+restored image minus its residual on both sides. The existing review
+limits are 0.5 for the largest absolute excursion, 0.05 for RMS and
+0.001 for the restored component.
+
+| Input channel | Most negative | Most positive | RMS | Restored component relative RMS |
+|---:|---:|---:|---:|---:|
+| 200 | −0.390 | 0.504 | 0.0297 | 0.000759 |
+| 213 | −0.399 | 0.529 | 0.0301 | 0.000801 |
+| 251 | −0.391 | 0.591 | 0.0312 | 0.000840 |
+| 280 | −0.519 | 0.634 | 0.0398 | 0.001022 |
+| 287 | −0.525 | 0.628 | 0.0391 | 0.001102 |
+| 289 | −0.559 | 1.034 | 0.0425 | 0.001179 |
+| 298 | −0.521 | 0.559 | 0.0326 | 0.000932 |
+| 300 | −0.645 | 0.675 | 0.0378 | 0.001098 |
+
+The [review panels](../t55_c_array_review_panels.py) show localized
+differences at several interior positions, with no comparable structure
+following the aperture boundary. The largest absolute restored-image
+difference in the eight 81-pixel cutouts was 63.8 µJy/beam. For each
+plane subtract the CASA residual from the native residual, divide by the
+CASA RMS and count only pixels in the same aperture. All eight flagged
+extrema were positive, as were 83 of all 128 extrema. Across all planes
+6,343 pixels exceeded +0.25 and 6,282 fell below −0.25. The mean signed
+offset was 0.00000240, with every plane's absolute mean below 0.000290.
+The positive tail warrants reporting even though the mean offset is small.
