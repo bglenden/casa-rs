@@ -262,7 +262,7 @@ def _check_choice(name: str, value: Any, choices: tuple[str, ...]) -> None:
 
 
 def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
-    if name in ("applycal", "clearcal", "delmod", "ft", "initweights", "statwt", "uvmodelfit", "uvsub"):
+    if name in ("applycal", "clearcal", "delmod", "ft", "hanningsmooth", "initweights", "statwt", "uvmodelfit", "uvsub"):
         _validate_required_path(values, "vis", arguments["vis"])
     if name in ("tclean", "sdintimaging"):
         _validate_path_vector(values, "vis", arguments["vis"], scalar_alternative=True)
@@ -536,11 +536,13 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
 
     if name in WAVE2_TASKS:
         return call_wave2(name, values, arguments, run)
+    if name == "hanningsmooth":
+        _coerce_ms_channel_parameter("smooth_spw", values)
     if name in ("split", "mstransform"):
         _validate_ms_transform_datacolumn(arguments["datacolumn"])
         _coerce_ms_task_options(name, arguments, values)
         _coerce_ms_transform_selectors(name, values)
-        _coerce_ms_channel_width(name, values)
+        _coerce_ms_channel_parameter("width" if name == "split" else "chanbin", values)
         try:
             return run(name, **values).value
         except TaskExecutionError as error:
@@ -1669,10 +1671,10 @@ def _coerce_ms_transform_selectors(task: str, values: dict[str, Any]) -> None:
             )
 
 
-def _coerce_ms_channel_width(task: str, values: dict[str, Any]) -> None:
+def _coerce_ms_channel_parameter(name: str, values: dict[str, Any]) -> None:
+    """Check CASA's scalar/vector types. Rust parses channel ranges and IDs."""
     import numpy as np
 
-    name = "width" if task == "split" else "chanbin"
     if name not in values:
         return
     value = values[name]
@@ -1682,7 +1684,7 @@ def _coerce_ms_channel_width(task: str, values: dict[str, Any]) -> None:
         return
     if isinstance(value, integers):
         return
-    if name == "width" and isinstance(value, str):
+    if name in ("width", "smooth_spw") and isinstance(value, str):
         return
     if not isinstance(value, (str, bytes)):
         try:
@@ -1699,10 +1701,11 @@ def _coerce_ms_channel_width(task: str, values: dict[str, Any]) -> None:
                 list(map(int, vector))
                 raise TypeError("'>' not supported between instances of 'map' and 'int'")
             raise TypeError("'int' object is not iterable")
-    kinds = ["cStr", "cStrVec"] if name == "width" else []
+    kinds = {"width": ["cStr", "cStrVec"], "smooth_spw": ["cStr"]}.get(name, [])
     kinds.extend(["cInt", "cIntVec"])
     if value is None:
-        raise AssertionError(str({name: ["null value not allowed"] * len(kinds)}))
+        count = len(kinds) + int(name == "smooth_spw")
+        raise AssertionError(str({name: ["null value not allowed"] * count}))
     raise schema_type_error(name, *kinds)
 
 

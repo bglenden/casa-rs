@@ -204,11 +204,26 @@ def test_hanningsmooth_flags_short_selected_spectra(tmp_path, channels):
     np.testing.assert_array_equal(baseline["flag"][:, :, 0], np.ones((4, channels), dtype=bool))
 
 
-def test_hanningsmooth_rejects_reversed_window_range_before_writing(tmp_path):
+@pytest.mark.parametrize("selector", [4.5, [3, 4.5], [3, "bad"], ["3", "4"], None])
+def test_hanningsmooth_rejects_invalid_window_type_before_writing(tmp_path, selector):
+    source = _planted_input(tmp_path / "invalid_hanning_input")
+    output = tmp_path / "invalid_hanning.ms"
+    with pytest.raises(AssertionError, match="smooth_spw") as exc:
+        tasks.hanningsmooth(vis=source, outputvis=output, smooth_spw=selector)
+    messages = (
+        ["null value not allowed"] * 4 if selector is None
+        else [f"must be of {kind} type" for kind in ("cStr", "cInt", "cIntVec")]
+    )
+    assert str(exc.value) == str({"smooth_spw": messages})
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("selector", ["1~0", "6~8,bad", "6,,,8", "6, ,8"])
+def test_hanningsmooth_rejects_invalid_window_range_before_writing(tmp_path, selector):
     source = _planted_input(tmp_path / "invalid_hanning_input")
     output = tmp_path / "invalid_hanning.ms"
     with pytest.raises(ValueError, match="smooth_spw"):
-        tasks.hanningsmooth(vis=source, outputvis=output, smooth_spw="1~0")
+        tasks.hanningsmooth(vis=source, outputvis=output, smooth_spw=selector)
     assert not output.exists()
 
 
