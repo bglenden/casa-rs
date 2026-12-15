@@ -33,6 +33,8 @@ pub enum AntennaResponseClass {
     /// `SynthesisImagerVi2::createMosFTMachine` builds it for
     /// `PBMath::EVLA` (`PBMathInterface::COMMONPB`).
     CasaEvla,
+    /// A single common legacy VLA beam for all antennas.
+    CasaVla,
     /// A dish of a telescope CASA's voltage-pattern manager has no beam
     /// for ([`Self::casa_airy_telescope`]): the Airy disk of the dish itself
     /// that `HetArrayConvFunc::findAntennaSizes` forms for
@@ -117,7 +119,7 @@ impl AntennaResponseClass {
             Self::CasaAiry {
                 dish_diameter_m_bits,
             } => Some(f64::from_bits(dish_diameter_m_bits)),
-            Self::CasaAlma12m | Self::CasaAca7m | Self::CasaEvla => None,
+            Self::CasaAlma12m | Self::CasaAca7m | Self::CasaEvla | Self::CasaVla => None,
         }
     }
 
@@ -139,17 +141,22 @@ impl AntennaResponseClass {
     /// kernels by; of Airy dishes, the widest.
     #[must_use]
     pub fn family_envelope(classes: &[Option<Self>]) -> Option<Self> {
-        [Self::CasaAlma12m, Self::CasaAca7m, Self::CasaEvla]
-            .into_iter()
-            .find(|class| classes.contains(&Some(*class)))
-            .or_else(|| {
-                classes
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .filter(|class| class.airy_dish_diameter_m().is_some())
-                    .max()
-            })
+        [
+            Self::CasaAlma12m,
+            Self::CasaAca7m,
+            Self::CasaEvla,
+            Self::CasaVla,
+        ]
+        .into_iter()
+        .find(|class| classes.contains(&Some(*class)))
+        .or_else(|| {
+            classes
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|class| class.airy_dish_diameter_m().is_some())
+                .max()
+        })
     }
 }
 

@@ -662,13 +662,14 @@ fn weights_bytes(
 /// domain shares (`SynthesisImagerVi2::weight`), with the charge of the
 /// density grid or stored cube weights kept across passes. The density pass
 /// is admitted under the run's `(host, policy)` before it allocates.
-pub(super) fn weighting(
+pub(crate) fn weighting(
     problem: &CompiledProblem,
     main: &DomainOperator,
     source: &mut dyn BoundedSource,
     team: &WorkerTeam,
     cancel: &Cancel,
     (host, policy, spill_directory, plan_free): (&HostResources, &ResourcePolicy, &Path, u64),
+    saved: Option<&crate::synthesis_imager::SavedDensity>,
 ) -> Result<(WeightingGeneration, Option<CubeWeightStore>, Reservation), ImagingError> {
     let contract = problem.weighting();
     let taper = contract.uv_taper();
@@ -749,6 +750,12 @@ pub(super) fn weighting(
         ..Default::default()
     }
     .admit(host, policy, "imaging weights")?;
+    if let Some(saved) = saved {
+        let generation =
+            WeightingGeneration::from_saved_density(shape, &saved.pixels, saved.f2, saved.d2)?;
+        weights.retain(grid);
+        return Ok((generation, None, weights));
+    }
     let grid_values =
         run_density_pass(&main.operator, &main.resampler, shape, source, team, cancel)?;
     weights.retain(grid);

@@ -31,6 +31,7 @@ use super::product_helpers::{
 };
 use super::publish::{NamedImageStages, publish_image, publish_image_pair};
 
+pub(crate) use convolve::smooth_axis_with_task_history;
 pub use convolve::{
     ConvolveKernelInput, convolve_2d_gaussian, convolve_image, fft_image, sepconvolve_image,
     smooth_axis,

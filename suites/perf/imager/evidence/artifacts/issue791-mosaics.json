@@ -1,0 +1,466 @@
+{
+  "casa": "6.7.6.14",
+  "native": {
+    "sha256": "07c568d3c7fcfd40555c30f4c16a561ce8201535e20cbb42674a4a0e917bcbbf",
+    "backend": "cpu",
+    "parallel": false,
+    "gridprecision": "auto",
+    "precision": "f64",
+    "usepointing": false
+  },
+  "runs": [
+    {
+      "request": {
+        "vis": "wave1-alma-mosaic-large.ms",
+        "field": "0,1,2,3,4,5,6",
+        "phasecenter": 0,
+        "datacolumn": "data",
+        "stokes": "I",
+        "spw": "0",
+        "specmode": "cube",
+        "gridder": "mosaic",
+        "usepointing": false,
+        "interpolation": "nearest",
+        "nchan": 8,
+        "start": 0,
+        "width": 1,
+        "imsize": 2048,
+        "cell": "0.08arcsec",
+        "weighting": "natural",
+        "robust": 0.5,
+        "perchanweightdensity": true,
+        "deconvolver": "hogbom",
+        "niter": 0,
+        "cycleniter": 2,
+        "pblimit": 0.2,
+        "pbcor": true,
+        "restoration": true,
+        "parallel": false
+      },
+      "casa_seconds": 356.2470489999978,
+      "native_seconds": 160.83,
+      "products": {
+        "image": {
+          "nrms": 1.1463030460830016e-06,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            2048,
+            2048,
+            1,
+            8
+          ],
+          "metadata_differences": {
+            "beam": [
+              2.9802322443206464e-08,
+              0.0,
+              0.0
+            ]
+          },
+          "reference": {
+            "tree_sha256": "16bc9df19b4af654600f9a3981d58553d0b8249e006580add0537480c74b25da",
+            "file_count": 11,
+            "size_bytes": 138526560,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 3
+          }
+        },
+        "image.pbcor": {
+          "nrms": 1.1697683063732697e-06,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            2048,
+            2048,
+            1,
+            8
+          ],
+          "metadata_differences": {
+            "beam": [
+              2.9802322443206464e-08,
+              0.0,
+              0.0
+            ]
+          },
+          "reference": {
+            "tree_sha256": "dfa0b22fa86907243859d800791261e394fec2c76dd0a3a1649d1a0011b5a3e9",
+            "file_count": 11,
+            "size_bytes": 138526560,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 3
+          }
+        },
+        "residual": {
+          "nrms": 1.1463030460830016e-06,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            2048,
+            2048,
+            1,
+            8
+          ],
+          "metadata_differences": {},
+          "reference": {
+            "tree_sha256": "17435bcce48565f2f25bdb269fe59b0ffda0f64bd062d0ee67f1500f8945bd1a",
+            "file_count": 11,
+            "size_bytes": 138522041,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 3
+          }
+        },
+        "model": {
+          "nrms": 0.0,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            2048,
+            2048,
+            1,
+            8
+          ],
+          "metadata_differences": {},
+          "reference": {
+            "tree_sha256": "2e4c1438011000b379cdd181578eb8e5a289b9917b62e2c493eeaeec5e0a6d82",
+            "file_count": 7,
+            "size_bytes": 134325804,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 2
+          }
+        },
+        "psf": {
+          "nrms": 6.699821718995044e-08,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            2048,
+            2048,
+            1,
+            8
+          ],
+          "metadata_differences": {
+            "beam": [
+              2.9802322443206464e-08,
+              0.0,
+              0.0
+            ]
+          },
+          "reference": {
+            "tree_sha256": "8bd9097796f62b8c6a561907792014e78b453fdf9e691a2ce2dad2ffb1a516ec",
+            "file_count": 7,
+            "size_bytes": 134330212,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 2
+          }
+        },
+        "pb": {
+          "nrms": 7.760182526636626e-08,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            2048,
+            2048,
+            1,
+            8
+          ],
+          "metadata_differences": {},
+          "reference": {
+            "tree_sha256": "382b7be8b33ac2059559744dde513503eb485954cb50f23afe72c01355d508c1",
+            "file_count": 11,
+            "size_bytes": 138522041,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 3
+          }
+        },
+        "weight": {
+          "nrms": 8.669244614825059e-07,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            2048,
+            2048,
+            1,
+            8
+          ],
+          "metadata_differences": {},
+          "reference": {
+            "tree_sha256": "114ec1725a226331e91af6cb358803e8171eed237616b24df8b2b3a9b57341ac",
+            "file_count": 7,
+            "size_bytes": 134325748,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 2
+          }
+        },
+        "sumwt": {
+          "nrms": 0.0,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            1,
+            1,
+            1,
+            8
+          ],
+          "metadata_differences": {},
+          "reference": {
+            "tree_sha256": "2b0493dc6c534c03c52fb0a0ed066ad737a7e9eb8fac0e6374189969e058c7ca",
+            "file_count": 7,
+            "size_bytes": 108079,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 2
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "vis": "wave1-alma-mosaic-large.ms",
+        "field": "0,1,2,3,4,5,6",
+        "phasecenter": 0,
+        "datacolumn": "data",
+        "stokes": "I",
+        "spw": "0",
+        "specmode": "cube",
+        "gridder": "mosaic",
+        "usepointing": false,
+        "interpolation": "nearest",
+        "nchan": 32,
+        "start": 0,
+        "width": 1,
+        "imsize": 4096,
+        "cell": "0.08arcsec",
+        "weighting": "natural",
+        "robust": 0.5,
+        "perchanweightdensity": true,
+        "deconvolver": "hogbom",
+        "niter": 0,
+        "cycleniter": 2,
+        "pblimit": 0.2,
+        "pbcor": true,
+        "restoration": true,
+        "parallel": false
+      },
+      "casa_seconds": 4754.804196625017,
+      "native_seconds": 2857.33,
+      "products": {
+        "image": {
+          "nrms": 6.556531944089287e-05,
+          "mask_disagreements": 32,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            4096,
+            4096,
+            1,
+            32
+          ],
+          "metadata_differences": {
+            "beam": [
+              2.9802322443206464e-08,
+              2.9802322387695312e-08,
+              7.62939453125e-06
+            ]
+          },
+          "reference": {
+            "tree_sha256": "ecd84ce60696e70c2eea7deb37b121319f70f2b8ade339579c1633941145a6a3",
+            "file_count": 11,
+            "size_bytes": 2214720002,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 3
+          }
+        },
+        "image.pbcor": {
+          "nrms": 0.0002878699203038335,
+          "mask_disagreements": 32,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            4096,
+            4096,
+            1,
+            32
+          ],
+          "metadata_differences": {
+            "beam": [
+              2.9802322443206464e-08,
+              2.9802322387695312e-08,
+              7.62939453125e-06
+            ]
+          },
+          "reference": {
+            "tree_sha256": "25cba8a324995bdfc0eb5b2754b1b5b6fede7ccc9219024408209eb473aba169",
+            "file_count": 11,
+            "size_bytes": 2214720002,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 3
+          }
+        },
+        "residual": {
+          "nrms": 6.556531944089287e-05,
+          "mask_disagreements": 32,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            4096,
+            4096,
+            1,
+            32
+          ],
+          "metadata_differences": {},
+          "reference": {
+            "tree_sha256": "66171ac6824dbc106c2387eb48678126f391d44f0f58b8c42b11d4b663f930d5",
+            "file_count": 11,
+            "size_bytes": 2214702525,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 3
+          }
+        },
+        "model": {
+          "nrms": 0.0,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            4096,
+            4096,
+            1,
+            32
+          ],
+          "metadata_differences": {},
+          "reference": {
+            "tree_sha256": "7a7be45401e4ee583e0f31c319da20bd798ba7954fe3fda0773cf0ea4d36088c",
+            "file_count": 7,
+            "size_bytes": 2147591728,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 2
+          }
+        },
+        "psf": {
+          "nrms": 8.253004369563392e-08,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            4096,
+            4096,
+            1,
+            32
+          ],
+          "metadata_differences": {
+            "beam": [
+              2.9802322443206464e-08,
+              2.9802322387695312e-08,
+              7.62939453125e-06
+            ]
+          },
+          "reference": {
+            "tree_sha256": "0fe24459afa428492ee7f69f605c6e9fb6b7c2a0998516c2a4a101c17489768f",
+            "file_count": 7,
+            "size_bytes": 2147609094,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 2
+          }
+        },
+        "pb": {
+          "nrms": 0.0003199251545141055,
+          "mask_disagreements": 32,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            4096,
+            4096,
+            1,
+            32
+          ],
+          "metadata_differences": {},
+          "reference": {
+            "tree_sha256": "6de1c29e6a3ac3a4d78fc3cda797e0d389517d5495d07b1ea5e97c7fbf2394ff",
+            "file_count": 11,
+            "size_bytes": 2214702525,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 3
+          }
+        },
+        "weight": {
+          "nrms": 5.586228002475842e-07,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            4096,
+            4096,
+            1,
+            32
+          ],
+          "metadata_differences": {},
+          "reference": {
+            "tree_sha256": "cabdb8896422971a6170ab1c1ee33e2c56730af394c570e8873f29542d1f5bc2",
+            "file_count": 7,
+            "size_bytes": 2147591672,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 2
+          }
+        },
+        "sumwt": {
+          "nrms": 0.0,
+          "mask_disagreements": 0,
+          "nonfinite_disagreements": 0,
+          "shape": [
+            1,
+            1,
+            1,
+            32
+          ],
+          "metadata_differences": {},
+          "reference": {
+            "tree_sha256": "5f008298b59db617601309126227817a0b1d382b3315aa73f7689588b809a133",
+            "file_count": 7,
+            "size_bytes": 108175,
+            "excluded_names": [
+              "table.lock"
+            ],
+            "excluded_count": 2
+          }
+        }
+      },
+      "boundary": {
+        "pixel": [
+          1735,
+          1634
+        ],
+        "channels": 32,
+        "casa_pb": 0.1999999499381147,
+        "native_pb": 0.2000001207188229,
+        "common_valid_nrms": {
+          "image": 1.5395331894190681e-06,
+          "image.pbcor": 1.8945230102895718e-06,
+          "residual": 1.5395331894190681e-06,
+          "pb": 3.981378970362835e-07
+        }
+      }
+    }
+  ]
+}

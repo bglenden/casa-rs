@@ -1,7 +1,7 @@
 # CASA Tutorial Parity
 
 Truth class: current descriptive
-Last reality check: 2026-11-02
+Last reality check: 2026-12-14
 Verification: just docs-check
 
 The CASA Guide "First Look" tutorials are checked section by section by the
@@ -29,6 +29,10 @@ weight plots on the public full-resolution 12 m and 7 m archives.
   `unavailable` evidence, never as a success or a fallback to another surface.
 - Plot sections compare text point manifests; casa-rs does not render PNG
   plots.
+
+The [G192 bandpass sequence](vla-bandpass-slope.md) covers both calibration passes,
+the fitted spectrum and [all 17 guide figures](artifacts/g192-guide-review.pdf).
+The [3C286 replay](alma-3c286.md) covers self-calibration, the Q residual investigation and derived polarization.
 
 The [VLA self-calibration replay](vla-self-calibration.md) records the
 visibility split, gain solutions and MT-MFS images from both calibration chains.
@@ -80,10 +84,16 @@ the requests that save model visibilities.
 ## ALMA Band 6 Sunspot
 
 The [image-domain comparison](sunspot-band6-images.md) records paired FITS imports,
-solar-coordinate shifts, regridding, crops and a feathering control.
+solar-coordinate shifts, disk rescaling, regridding, crops, feathering and
+Kelvin export with all seven guide figures.
 
 The [Sunspot comparison](sunspot-band6.md) records paired dirty mosaics and the
 image-domain feathering through Kelvin FITS export on the public data.
+
+## VLA Sgr A source subtraction
+
+The [Sgr A replay](vla-source-subtraction.md) separates visibility prediction
+from image comparisons for the three array configurations.
 
 ## VLA 3C75 polarization
 

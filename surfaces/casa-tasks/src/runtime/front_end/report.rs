@@ -89,7 +89,7 @@ mod tests {
         let expected = TaskReply::Succeeded {
             surface: "tclean".into(),
             value: CasaValue::None,
-            result: to_json(&result).unwrap(),
+            result: super::super::to_json(&result).unwrap(),
         };
         let success = TaskSuccess::imaging(CasaValue::None, result).unwrap();
         let (reply, _) = task_reply("tclean", Ok(success), Ok);

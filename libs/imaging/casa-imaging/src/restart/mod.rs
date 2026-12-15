@@ -15,7 +15,7 @@
 mod existing;
 pub(crate) use existing::{ExistingProducts, complete_psf_beams, residual_pixel_beams};
 mod grid;
-pub(crate) use grid::check_grid;
+pub(crate) use grid::{check_coordinates, check_grid};
 mod mask;
 pub(crate) use mask::MaskInput;
 mod numbering;

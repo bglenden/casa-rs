@@ -53,7 +53,7 @@ fn modes() -> Vec<Value> {
 fn clarkstokes_is_accepted_as_a_deconvolver() {
     let values =
         resolved(json!({ "deconvolver": "clarkstokes", "niter": 1 })).expect("catalog values");
-    read(&values).expect("clarkstokes is supported");
+    read(&values, false).expect("clarkstokes is supported");
     assert_eq!(
         request(json!({ "deconvolver": "clarkstokes", "niter": 1 })).deconvolver,
         Deconvolver::ClarkStokes
@@ -66,7 +66,8 @@ fn clarkstokes_is_accepted_as_a_deconvolver() {
 fn every_tclean_parameter_is_read() {
     for overrides in modes() {
         let values = resolved(overrides.clone()).expect("catalog values");
-        let (_, consumed) = read(&values).unwrap_or_else(|error| panic!("{overrides}: {error}"));
+        let (_, consumed) =
+            read(&values, false).unwrap_or_else(|error| panic!("{overrides}: {error}"));
         let unread = values
             .keys()
             .filter(|name| !consumed.contains(name.as_str()))
@@ -82,7 +83,7 @@ fn every_tclean_parameter_is_read() {
 fn every_request_field_is_required_or_consumed_internal_provenance() {
     for overrides in modes() {
         let values = resolved(overrides.clone()).expect("catalog values");
-        let (fields, _) = read(&values).expect("tclean values");
+        let (fields, _) = read(&values, false).expect("tclean values");
         serde_json::from_value::<ImagingRequest>(Value::Object(fields.clone()))
             .unwrap_or_else(|error| panic!("{overrides}: {error}"));
         for name in fields.keys() {
@@ -703,7 +704,10 @@ fn signed_integer_pixel_boxes_preserve_bounds_and_normalize_reversed_endpoints()
     let sky = request(json!({"mask": "box[[1deg,2deg],[3deg,4deg]]"}));
     assert!(sky.mask_box.is_empty());
     assert_eq!(
-        sky.mask_polygon.expect("sky box geometry").vertices.len(),
+        match sky.mask_polygon.expect("sky box geometry") {
+            crate::tclean::MaskPolygon::Polygon { vertices, .. } => vertices.len(),
+            _ => panic!(),
+        },
         4
     );
     let error = refusal(json!({"mask": ["one.mask", "two.mask"]}));

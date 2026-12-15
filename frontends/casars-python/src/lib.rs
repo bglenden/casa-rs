@@ -37,7 +37,7 @@ fn image_err(error: ImageError) -> PyErr {
     PyRuntimeError::new_err(error.to_string())
 }
 
-#[pyfunction]
+#[pyfunction(name = "_data_linearmosaic")]
 fn linearmosaic(
     py: Python<'_>,
     pointings: Vec<(PathBuf, PathBuf)>,
@@ -86,6 +86,20 @@ fn _core(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<tools::simutil::PySimutil>()?;
     module.add_class::<tools::wvr::PyWvr>()?;
     module.add_class::<tools::singledishms::PySingleDishMs>()?;
+    module.add_class::<tools::regionmanager::PyRegionManager>()?;
+    module.add_class::<tools::imagemetadata::PyImageMetadata>()?;
+    module.add_class::<tools::imagepol::PyImagePol>()?;
+    module.add_class::<tools::linearmosaic::PyLinearMosaic>()?;
+    module.add_class::<tools::vpmanager::PyVpManager>()?;
+    module.add_class::<tools::synthesismaskhandler::PySynthesisMaskHandler>()?;
+    module.add_class::<tools::iterbotsink::PyIterBotSink>()?;
+    module.add_class::<tools::synthesisutils::PySynthesisUtils>()?;
+    module.add_class::<tools::synthesisimstore::PySynthesisImStore>()?;
+    module.add_class::<tools::synthesisnormalizer::PySynthesisNormalizer>()?;
+    module.add_class::<tools::synthesisdeconvolver::PySynthesisDeconvolver>()?;
+    module.add_class::<tools::synthesisimager::PySynthesisImager>()?;
+    module.add_class::<tools::mstransformer::PyMsTransformer>()?;
+    module.add_class::<tools::msuvbinner::PyMsUvbinner>()?;
     module.add_function(wrap_pyfunction!(linearmosaic, module)?)?;
     module.add_function(wrap_pyfunction!(
         measures_update::default_measures_path,

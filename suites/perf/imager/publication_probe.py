@@ -5,13 +5,14 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import shutil
 import statistics
 import subprocess
 import sys
+from pathlib import Path
 
 from perf_harness import process_guard as resource_guard
+from perf_harness.continuum_test import continuum_test_command
 
 TEST = 't55_real_cube::t55_q_band_rebaseline_preflight'
 PRODUCTS = {'.image', '.residual', '.model', '.psf', '.pb', '.mask', '.sumwt'}
@@ -65,7 +66,7 @@ def worker(args):
         CASA_RS_T55_PREFLIGHT_IMAGE_SIZE='128', CASA_RS_T55_PREFLIGHT_ROWS='351',
         CASA_RS_T55_PUBLICATION_PROBE='1', CASA_RS_MEASURESPATH=str(args.measures),
         OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1')
-    command = [str(args.binary), TEST, '--exact', '--ignored', '--nocapture', '--test-threads=1']
+    command = continuum_test_command(args.binary, TEST)
     save(output/'command.json', {'command': command, 'environment': {
         key: value for key, value in environment.items() if key.startswith('CASA_RS_')}})
     subprocess.run(command, env=environment, check=True)

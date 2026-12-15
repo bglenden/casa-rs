@@ -16,12 +16,22 @@ pub fn prepare_minor_cycle(
     cache: &mut PsfCache,
     team: &WorkerTeam,
 ) -> Result<PreparedMinorCycle, MinorCycleRunError> {
-    prepare_minor_cycle_with_residual_masks(completion, mask_plans, setup, cache, team, Vec::new())
+    prepare_minor_cycle_with_residual_masks(
+        completion,
+        mask_plans,
+        setup,
+        cache,
+        team,
+        Vec::new(),
+        None,
+    )
 }
 
 /// Prepare a minor cycle with the existing residual masks in domain order.
 /// CASA uses it for the controller's peak, while the CLEAN mask continues
-/// to define the support of the component solver.
+/// to define the support of the component solver. A Taylor reduction can
+/// supply its already computed primary-domain mean beam in x-major order
+/// for the static mask cut. Its storage remains owned by the reduction.
 ///
 /// # Errors
 ///
@@ -38,6 +48,7 @@ pub fn prepare_minor_cycle_with_residual_masks(
     cache: &mut PsfCache,
     team: &WorkerTeam,
     residual_masks: Vec<Option<Support>>,
+    taylor_mask_beam: Option<&[f32]>,
 ) -> Result<PreparedMinorCycle, MinorCycleRunError> {
     let normal = completion.normal_state();
     check_residual_masks(normal, &residual_masks);
@@ -55,7 +66,11 @@ pub fn prepare_minor_cycle_with_residual_masks(
             .collect::<Vec<_>>(),
     );
     if pixels::reads_beam(setup) && setup.nsigma > 0.0 && cache.beams.is_none() {
-        cache.beams = Some(pixels::domain_beams(normal, base, setup, taylor, &keys)?);
+        let mut beams = pixels::domain_beams(normal, base, setup, taylor, &keys)?;
+        if taylor && let Some(pb) = taylor_mask_beam {
+            beams[0] = pb.iter().any(|&value| value > pixels::pbmask(setup));
+        }
+        cache.beams = Some(beams);
     }
     let (masks, auto_masks) = materialize_masks(
         normal,
@@ -68,9 +83,11 @@ pub fn prepare_minor_cycle_with_residual_masks(
         team,
         &measurements,
         share_beam,
+        taylor_mask_beam,
     )?
     .into_parts();
     let inputs = Inputs {
+        image_psf: cache.reuses_single_psf,
         normal,
         base,
         masks: &masks,
@@ -117,7 +134,25 @@ pub fn prepare_minor_cycle_with_residual_masks(
             return Ok(());
         }
         let summary = shared.summarize_loaded(normal, base, setup, *key, &plane)?;
-        let pixels = plane_pixels(&inputs, *key, &plane)?;
+        let pixels = if taylor
+            && key.domain == 0
+            && setup.nsigma > 0.0
+            && let Some(pb) = taylor_mask_beam
+        {
+            let (beam, within) = pixels::BeamPixels::new(
+                pb.iter().copied().map(Ok),
+                plane.valid.as_slice(),
+                pixels::pbmask(setup),
+            )?
+            .into_supports(plane.shape);
+            pixels::PlanePixels {
+                valid: &plane.valid,
+                beam: Some(beam),
+                within,
+            }
+        } else {
+            plane_pixels(&inputs, *key, &plane)?
+        };
         let domain_automask = mask_plans.domain_is_automatic(key.domain);
         let mut statistics = PlaneStatistics::measure(
             &plane.residual[0],
@@ -253,10 +288,17 @@ fn materialize_masks(
     team: &WorkerTeam,
     measurements: &std::sync::Mutex<Vec<Option<Measured>>>,
     share_beam: bool,
+    taylor_mask_beam: Option<&[f32]>,
 ) -> Result<casa_imaging_deconvolution::ImageDomainMaskMaterialization, MinorCycleRunError> {
     // A mask cut to the primary beam reads each plane's `.pb`.
     let roles = base.shape().domain_roles();
     let beam = |key: MaskPlaneKey, level: f32| {
+        if taylor
+            && key.domain == 0
+            && let Some(pb) = taylor_mask_beam
+        {
+            return Ok(Some(pb.iter().map(|&value| value > level).collect()));
+        }
         pixels::plane_beam(
             normal,
             setup,

@@ -1285,7 +1285,15 @@ fn ensure_main_column_keywords(main: &mut Table) {
 
 /// Resolve the filesystem path of a subtable from the MAIN table keywords.
 pub fn subtable_path_from_main(main: &Table, base_path: &Path, id: SubtableId) -> Option<PathBuf> {
-    if let Some(value) = main.keywords().get(id.name()) {
+    subtable_path_from_keywords(main.keywords(), base_path, id)
+}
+
+fn subtable_path_from_keywords(
+    keywords: &RecordValue,
+    base_path: &Path,
+    id: SubtableId,
+) -> Option<PathBuf> {
+    if let Some(value) = keywords.get(id.name()) {
         let keyword_path = match value {
             Value::TableRef(path) => Some(path.as_str()),
             // Accept older Rust-written MS trees that stored string keywords.

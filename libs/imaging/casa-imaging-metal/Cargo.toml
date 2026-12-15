@@ -48,6 +48,7 @@ casa-imaging-model.workspace = true
 casa-core.workspace = true
 ndarray.workspace = true
 num-complex.workspace = true
+tempfile = "3"
 
 [[test]]
 name = "api"

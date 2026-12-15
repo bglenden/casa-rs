@@ -295,16 +295,16 @@ fn channel_weight(
 }
 
 #[cfg(all(unix, feature = "msv4"))]
+type SingleDishSpectrumArrays = (Array2<casa_core::Complex32>, Array2<bool>, Array2<f32>);
+
+#[cfg(all(unix, feature = "msv4"))]
 pub(super) fn process_single_dish(
     operation: &mut SpectrumOperator<'_>,
     row: impl FnOnce() -> Result<super::SpectrumRow, String>,
     values: Array2<casa_core::Complex32>,
     flags: Array2<bool>,
     mut weights: Array2<f32>,
-) -> Result<
-    (Array2<casa_core::Complex32>, Array2<bool>, Array2<f32>),
-    casa_observation::ObservationError,
-> {
+) -> Result<SingleDishSpectrumArrays, casa_observation::ObservationError> {
     let mut data = ArrayValue::Complex32(values.into_dyn());
     let mut flags = flags.into_dyn();
     let invalid = |reason| casa_observation::ObservationError::InvalidRequest { reason };

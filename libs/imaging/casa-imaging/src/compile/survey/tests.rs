@@ -334,7 +334,11 @@ fn aw_cross_times(rows: [(bool, bool, bool); 2]) -> (Option<f64>, Vec<f64>) {
 }
 
 /// The samples `observation`'s survey selects, with no selection.
-fn surveyed(observation: &dyn Observation, msv2: Option<&Msv2Observation>) -> u64 {
+fn surveyed(
+    observation: &dyn Observation,
+    msv2: Option<&Msv2Observation>,
+    expect_weights: bool,
+) -> u64 {
     let plan = SurveyPlan {
         observation,
         msv2,
@@ -369,16 +373,20 @@ fn surveyed(observation: &dyn Observation, msv2: Option<&Msv2Observation>) -> u6
             w: WRange::EMPTY,
             epochs: [(candidate.spectral_window, Vec::new())].into(),
         };
-        let request = plan.request(&candidate, entry, false, 1 << 20);
-        total += survey_partition(
-            &plan,
-            &candidate,
-            &request,
-            &mut BatchBuffers::default(),
-            &mut facts,
-            None,
-        )
-        .expect("the survey reads");
+        let request = plan.request(&candidate, entry, false, 2048);
+        let mut buffers = BatchBuffers::with_envelope(request.batch_bytes);
+        let (traversal, check) = padding::bind(observation, &request, &mut buffers, None).unwrap();
+        assert_eq!(check, expect_weights);
+        assert_eq!(
+            traversal.estimate.partitions[0].weights.is_some(),
+            expect_weights
+        );
+        assert!(buffers.capacity_bytes() <= request.batch_bytes);
+        drop(traversal);
+        total += survey_partition(&plan, &candidate, &request, &mut buffers, &mut facts, None)
+            .expect("the survey reads");
+        assert!(buffers.capacity_bytes() <= request.batch_bytes);
+        assert_eq!(facts.epochs[&candidate.spectral_window].len(), 12);
     }
     total
 }
@@ -388,6 +396,18 @@ fn surveyed(observation: &dyn Observation, msv2: Option<&Msv2Observation>) -> u6
 /// rows the MeasurementSet holds (Astra's review of #1013).
 #[test]
 fn an_msv4_survey_counts_its_acquisitions_not_its_padding() {
+    check_grid(true, false);
+}
+
+/// A single finite weight outside the first physical block still counts.
+/// Check both the shortcut and its fallback on the same time/baseline grid.
+#[test]
+fn an_msv4_survey_only_skips_later_weight_blocks_on_a_proven_dense_grid() {
+    check_grid(false, false);
+    check_grid(false, true);
+}
+
+fn check_grid(remove_row: bool, late_weight: bool) {
     use casa_ms::observation_io::Msv4Observation;
     use casa_mstransform::convert::{ConversionOptions, LossKind, PaddingRows, to_msv4};
     let root = tempfile::tempdir().expect("a temporary directory");
@@ -400,9 +420,36 @@ fn an_msv4_survey_counts_its_acquisitions_not_its_padding() {
     .expect("unpacked");
     let path = root.path().join("ms_trial.ms");
     let mut ms = MeasurementSet::open(&path).expect("an editable MeasurementSet");
-    ms.main_table_mut()
-        .remove_rows(&[7])
-        .expect("a row removed");
+    if remove_row {
+        ms.main_table_mut()
+            .remove_rows(&[7])
+            .expect("a row removed");
+    }
+    if late_weight {
+        let spectrum = |weight| {
+            Value::Array(ArrayValue::Float32(
+                ndarray::Array2::from_elem((4, 8), weight).into_dyn(),
+            ))
+        };
+        ms.main_table_mut()
+            .add_column(
+                casa_tables::ColumnSchema::array_variable(
+                    "WEIGHT_SPECTRUM",
+                    casa_core::PrimitiveType::Float32,
+                    Some(2),
+                ),
+                Some(spectrum(1.0)),
+            )
+            .expect("spectral weights");
+        let mut weights = ndarray::Array2::from_elem((4, 8), f32::NAN);
+        weights[[3, 7]] = 0.0;
+        let last = ms.row_count() - 1;
+        ms.main_table_mut()
+            .cell_accessor_mut(last, "WEIGHT_SPECTRUM")
+            .unwrap()
+            .set(Value::Array(ArrayValue::Float32(weights.into_dyn())))
+            .unwrap();
+    }
     let rows = ms.main_table().row_count() as u64;
     ms.save().expect("saved");
     drop(ms);
@@ -412,10 +459,10 @@ fn an_msv4_survey_counts_its_acquisitions_not_its_padding() {
         &v4,
         &ConversionOptions {
             data_groups: None,
-            accept: vec![LossKind::Sigma, LossKind::Tables],
+            accept: vec![LossKind::Sigma, LossKind::Tables, LossKind::Columns],
             batch_bytes: 1 << 20,
             workers: 1,
-            chunks: [5, 0, 0, 0],
+            chunks: [5, 0, 2, 0],
             codec: casa_ms::observation_io::Msv4Codec::BloscLz4,
             padding: PaddingRows::Flagged,
             creator: "survey law".into(),
@@ -424,10 +471,10 @@ fn an_msv4_survey_counts_its_acquisitions_not_its_padding() {
     )
     .expect("converted");
     let original = Msv2Observation::open(&path).expect("the MeasurementSet opens");
-    assert_eq!(surveyed(&original, Some(&original)), rows);
+    assert_eq!(surveyed(&original, Some(&original), false), rows);
     let converted = Msv4Observation::open(&v4).expect("the processing set opens");
     assert_eq!(
-        surveyed(&converted, None),
+        surveyed(&converted, None, remove_row || late_weight),
         rows,
         "an acquisition the MSv4 holds as padding is not a selected sample"
     );

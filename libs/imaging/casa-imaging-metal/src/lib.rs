@@ -51,7 +51,10 @@ pub use unavailable::{DeviceKernels, MetalBackend};
 /// when it drops: its dispatches, samples and sub-blocks, the kernel cells
 /// it uploaded, the host's preparation time and its waits for the device,
 /// and the device's time on its commands (summed, and the span from the
-/// first start to the last end). A pass also logs, once per wave, its
+/// first start to the last end). The copy timer covers gridding inputs
+/// written to shared buffers within preparation. Work and rounding-loss
+/// fold commands partition GPU time. The wait timer overlaps GPU time.
+/// A pass also logs, once per wave, its
 /// source stream: the producer's fill time and the pass's waits for it.
 pub const METAL_STAGE_TIMING: &str = "casa_imaging::metal_stage_timing";
 
@@ -69,7 +72,9 @@ const MAX_SUB: usize = 32_768;
 /// Device bytes per sample of a ring slot: the record, its native endpoints
 /// (or a native term), and per visibility polarization a value, a weight,
 /// an inverse norm and an output.
-const SAMPLE_BYTES: usize = 56;
+// The forward cell and its fine offsets share the grid anchor but
+// may differ from the adjoint. Both dispatches use one ring record.
+const SAMPLE_BYTES: usize = 64;
 const SOURCE_BYTES: usize = 40;
 const POLARIZATION_BYTES: usize = 8 + 4 + 8 + 8;
 

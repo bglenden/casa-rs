@@ -108,6 +108,45 @@ fn leave_stale_descriptor(root: &Path) {
 }
 
 #[test]
+fn encoded_append_uses_the_published_rows_of_both_tables() {
+    let scratch = tempfile::tempdir().unwrap();
+    let target = scratch.path().join("target");
+    let donor = scratch.path().join("donor");
+    stale_table(&target);
+    stale_table(&donor);
+    let mut guard = TableWriteLock::acquire_to_reread(&target, 1).unwrap();
+    let writer = Table::open(TableOptions::new(&target)).unwrap();
+    let reader = Table::open(TableOptions::new(&donor)).unwrap();
+    let encoded = writer
+        .plan_encoded_array_append(&reader, &["DATA"])
+        .unwrap();
+    assert_eq!(encoded.columns().collect::<Vec<_>>(), ["DATA"]);
+    let records = vec![RecordValue::default(); reader.row_count()];
+    let mut append = writer
+        .prepare_record_append_with_options(
+            &records,
+            crate::RecordAppendOptions {
+                encoded_arrays: Some(&encoded),
+                ..Default::default()
+            },
+            &mut guard,
+        )
+        .unwrap();
+    append.publish().unwrap();
+    append.synchronize().unwrap();
+    let reopened = Table::open(TableOptions::new(&target)).unwrap();
+    assert_eq!(table_dat_rows(&target), (2 * ROWS, 2 * ROWS));
+    assert_eq!(published_rows(&target), 2 * ROWS);
+    for index in 0..reopened.row_count() {
+        assert_eq!(
+            table_array(&reopened, index, "DATA").unwrap(),
+            table_array(&reader, index % reader.row_count(), "DATA").unwrap()
+        );
+    }
+    assert_eq!(table_dat_rows(&donor), (STALE_ROWS, STALE_ROWS));
+}
+
+#[test]
 fn zero_sync_rows_fall_back_to_the_outer_table_header() {
     let scratch = tempfile::tempdir().expect("scratch");
     let root = scratch.path().join("table.tab");

@@ -40,7 +40,15 @@ pub(crate) fn bytes(polygon: &MaskPolygon, [nx, ny]: [usize; 2]) -> (u64, u64) {
         .saturating_mul(ny as u64)
         .saturating_add(size_of::<[usize; 2]>() as u64);
     let scratch_per_vertex = 2 * size_of::<[f32; 2]>() + size_of::<Edge>() + size_of::<f32>();
-    let scratch = (polygon.vertices.len() as u64).saturating_mul(scratch_per_vertex as u64);
+    let scratch = match polygon {
+        MaskPolygon::Polygon { vertices, .. } => {
+            (vertices.len() as u64).saturating_mul(scratch_per_vertex as u64)
+        }
+        // One geometry is decoded at a time, sharing the request strings.
+        MaskPolygon::Ellipses { geometries, .. } => {
+            16384 + 32 * geometries.iter().map(String::len).max().unwrap_or_default() as u64
+        }
+    };
     (retained.saturating_mul(2).saturating_add(scratch), retained)
 }
 
@@ -50,11 +58,30 @@ pub(crate) fn support(
     shape: [usize; 2],
 ) -> Result<Arc<[bool]>, PrepareError> {
     let mut coordinate = direction.coordinate();
-    if polygon.j2000 {
+    let (MaskPolygon::Polygon { j2000, .. } | MaskPolygon::Ellipses { j2000, .. }) = polygon;
+    if *j2000 {
         coordinate = coordinate.with_conversion_direction_ref(DirectionRef::J2000);
     }
-    let mut vertices = Vec::with_capacity(polygon.vertices.len());
-    for sky in polygon.vertices.iter() {
+    let sky_vertices = match polygon {
+        MaskPolygon::Polygon { vertices, .. } => vertices,
+        MaskPolygon::Ellipses { geometries, .. } => {
+            let mut coordinates = casa_coordinates::CoordinateSystem::new();
+            coordinates.add_coordinate(coordinate);
+            let mut mask = vec![false; shape[0] * shape[1]];
+            for geometry in geometries.iter() {
+                casa_imageanalysis::analysis::union_crtf_ellipse(
+                    &coordinates,
+                    geometry,
+                    shape,
+                    &mut mask,
+                )
+                .map_err(|_| PrepareError::MaskPolygon)?;
+            }
+            return Ok(mask.into());
+        }
+    };
+    let mut vertices = Vec::with_capacity(sky_vertices.len());
+    for sky in sky_vertices.iter() {
         let pixel = coordinate
             .world_to_pixel(*sky)
             .map_err(|source| PrepareError::MaskPolygonProjection { source })?;
@@ -231,6 +258,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn crtf_ellipse_union_rotates_major_axes_and_clips_to_the_grid() {
+        let direction = DirectionCoordinateSpec::new(
+            Projection::Sin,
+            SkyDirection::new(DirectionFrame::J2000, 1.2, -0.5),
+            [2.0, 5.0],
+            [-1.0e-5, 1.0e-5],
+            [[1.0, 0.0], [0.0, 1.0]],
+            [180.0, 90.0],
+        );
+        let region = "ellipse[[1.2rad,-0.5rad],[0.000035rad,0.000011rad],0deg] coord=J2000";
+        let text = format!("#CRTFv0\n{region}\n{}", region.replace(",0deg", ",90deg"));
+        let mask = crate::tclean::user_mask(&[&text]).unwrap().polygon.unwrap();
+        let result = support(&mask, direction, [7, 11]).unwrap();
+        for (index, &value) in result.iter().enumerate() {
+            let dx = (index / 11).abs_diff(2) as f64;
+            let dy = (index % 11).abs_diff(5) as f64;
+            let inside = |x: f64, y: f64| (x / 3.5).powi(2) + (y / 1.1).powi(2) <= 1.0;
+            assert_eq!(value, inside(dx, dy) || inside(dy, dx), "index {index}");
+        }
+    }
+
+    #[test]
+    fn sky_circle_list_unions_both_centres_and_keeps_the_gap() {
+        let cell = 1.0_f64.to_radians() / 3600.0;
+        let direction = DirectionCoordinateSpec::new(
+            Projection::Sin,
+            SkyDirection::new(DirectionFrame::J2000, 0.0, 0.0),
+            [5.0, 3.0],
+            [-cell, cell],
+            [[1.0, 0.0], [0.0, 1.0]],
+            [180.0, 90.0],
+        );
+        let mask = crate::tclean::user_mask(&[
+            "circle[[00h00m00.2s,00d00m00s ], 1.2arcsec]",
+            "circle[[00h00m00s,00d00m00s ], 0.75arcsec]",
+        ])
+        .unwrap()
+        .polygon
+        .unwrap();
+        let result = support(&mask, direction, [11, 7]).unwrap();
+        assert_eq!(result.iter().filter(|&&pixel| pixel).count(), 6);
+        assert!(result[2 * 7 + 3] && result[5 * 7 + 3]);
+        assert!(!result[4 * 7 + 3]);
+    }
+
+    #[test]
     fn a_named_sky_frame_converts_the_vertices_before_rasterizing() {
         let direction = DirectionCoordinateSpec::new(
             Projection::Sin,
@@ -249,7 +322,7 @@ mod tests {
                 .into_iter()
                 .map(|pixel| coordinate.pixel_to_world(pixel).unwrap())
                 .collect();
-            let polygon = MaskPolygon { vertices, j2000 };
+            let polygon = MaskPolygon::Polygon { vertices, j2000 };
             let mask = support(&polygon, direction, [32; 2]).unwrap();
             for (index, got) in mask.iter().enumerate() {
                 let (x, y) = (index / 32, index % 32);

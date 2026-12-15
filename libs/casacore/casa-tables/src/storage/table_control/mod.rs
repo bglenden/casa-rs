@@ -296,6 +296,7 @@ pub(crate) use encode_records::serialize_record_to_uchar;
 pub(crate) use encode_records::write_concat_table_dat;
 pub(crate) use encode_records::write_iposition;
 pub(crate) use encode_records::write_ref_table_stream;
+pub use encode_records::write_table_record_file;
 use encode_records::*;
 
 fn is_array_data_type(dt: CasacoreDataType) -> bool {

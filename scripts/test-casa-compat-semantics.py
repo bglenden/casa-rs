@@ -5,13 +5,14 @@
 import copy
 import importlib.util
 import json
+import re
 import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 import casa_compat_semantics as semantics
 
@@ -173,6 +174,27 @@ def quanta_review() -> tuple[dict, dict]:
     return data, signatures
 
 
+class CoverageTests(unittest.TestCase):
+    def test_coverage_lists_each_upstream_entry_once(self):
+        generator = runpy.run_path(str(ROOT / "scripts/generate-casa-coverage.py"))
+        index = json.loads((INVENTORY.INVENTORY / "inventory.json").read_text(encoding="utf-8"))
+        page = generator["PAGE"].read_text(encoding="utf-8")
+        tasks = page.split("## Tasks\n")[1].split("## Tools\n")[0]
+        names = re.findall(r"^\| `(\w+)` \|", tasks, re.M)
+        self.assertCountEqual(names, index["tasks"] + index["unimplemented_tasks"])
+        reasons = INVENTORY.load_unimplemented_reasons(index["unimplemented_tasks"], index["unimplemented_tools"])
+        self.assertIn("\n".join(generator["task_rows"](index, reasons)), tasks)
+        expected = generator["upstream_methods"](index)
+        self.assertCountEqual(re.findall(r"^### (\w+)$", page, re.M), expected.keys())
+        for tool, methods in expected.items():
+            section = page.split(f"### {tool}\n")[1].split("### ")[0]
+            listed = [m for row in section.splitlines() if row.startswith("| ")
+                      for m in re.findall(r"`(\w+)`", row)]
+            self.assertCountEqual(listed, methods, tool)
+        self.assertIn("| [imager](#imager) | 59 | 10 | 4 | 45 |", page)
+        self.assertIn("| `sdintimaging` | Partial |", tasks)
+
+
 class ToolReferenceTests(unittest.TestCase):
     def test_a_tool_review_covers_every_casa_method(self):
         data, signatures = quanta_review()
@@ -264,6 +286,78 @@ class DecisionRecordTests(unittest.TestCase):
             data["decisions"][0]["record"] = "A heading the document lacks"
             with self.assertRaisesRegex(ValueError, "name no heading"):
                 semantics.validate_source_links(ROOT, data)
+
+
+class UnimplementedInventoryTests(unittest.TestCase):
+    def test_current_inventory_and_unimplemented_reasons_validate(self):
+        unimplemented_tasks, tools, unimplemented_tools = INVENTORY.load_inventory_lists()
+        reasons = INVENTORY.load_unimplemented_reasons(unimplemented_tasks, unimplemented_tools)
+        self.assertEqual(set(reasons["tasks"]), set(unimplemented_tasks))
+        self.assertEqual(set(reasons["tools"]), set(unimplemented_tools))
+        self.assertIn("tablerow", tools)
+
+    def test_missing_extra_overlap_or_bad_category_fails_validation(self):
+        unimplemented_tasks, _tools, unimplemented_tools = INVENTORY.load_inventory_lists()
+        base_reasons = INVENTORY.load_unimplemented_reasons(unimplemented_tasks, unimplemented_tools)
+        base_index = json.loads(
+            (ROOT / "resources/casa-compat/casa-6.7.6.14/inventory.json").read_text(encoding="utf-8")
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            index_path = root / "inventory.json"
+            reasons_path = root / "unimplemented.json"
+
+            # Overlapping task fails load_inventory_lists
+            bad_index = copy.deepcopy(base_index)
+            bad_index["unimplemented_tasks"] = sorted([*bad_index["unimplemented_tasks"], bad_index["tasks"][0]])
+            index_path.write_text(json.dumps(bad_index), encoding="utf-8")
+            with self.assertRaisesRegex(INVENTORY.InventoryError, "implemented tasks as unimplemented"):
+                INVENTORY.load_inventory_lists(index_path=index_path)
+
+            # Missing task key fails load_unimplemented_reasons
+            bad_reasons = copy.deepcopy(base_reasons)
+            del bad_reasons["tasks"][unimplemented_tasks[0]]
+            reasons_path.write_text(json.dumps(bad_reasons), encoding="utf-8")
+            with self.assertRaisesRegex(INVENTORY.InventoryError, "tasks keys do not match"):
+                INVENTORY.load_unimplemented_reasons(unimplemented_tasks, unimplemented_tools, reasons_path)
+
+            # Extra tool key fails load_unimplemented_reasons
+            bad_reasons = copy.deepcopy(base_reasons)
+            bad_reasons["tools"]["madeup_tool"] = {"category": "niche_legacy_plumbing", "reason": "extra"}
+            reasons_path.write_text(json.dumps(bad_reasons), encoding="utf-8")
+            with self.assertRaisesRegex(INVENTORY.InventoryError, "tools keys do not match"):
+                INVENTORY.load_unimplemented_reasons(unimplemented_tasks, unimplemented_tools, reasons_path)
+
+            # Unknown category fails load_unimplemented_reasons
+            bad_reasons = copy.deepcopy(base_reasons)
+            bad_reasons["tools"][unimplemented_tools[0]]["category"] = "unknown_cat"
+            reasons_path.write_text(json.dumps(bad_reasons), encoding="utf-8")
+            with self.assertRaisesRegex(INVENTORY.InventoryError, "unknown category"):
+                INVENTORY.load_unimplemented_reasons(unimplemented_tasks, unimplemented_tools, reasons_path)
+
+            # Empty reason fails load_unimplemented_reasons
+            bad_reasons = copy.deepcopy(base_reasons)
+            bad_reasons["tasks"][unimplemented_tasks[0]]["reason"] = "   "
+            reasons_path.write_text(json.dumps(bad_reasons), encoding="utf-8")
+            with self.assertRaisesRegex(INVENTORY.InventoryError, "non-empty reason"):
+                INVENTORY.load_unimplemented_reasons(unimplemented_tasks, unimplemented_tools, reasons_path)
+
+    def test_rendered_report_separates_implemented_and_unimplemented_tools(self):
+        report = INVENTORY.render(
+            INVENTORY.load_inventory(),
+            INVENTORY.load_surfaces(),
+            INVENTORY.load_tool_signatures(),
+        )
+        self.assertIn("## Unimplemented CASA tasks", report)
+        self.assertIn("## Unimplemented CASA tools", report)
+        self.assertIn("https://github.com/bglenden/casa-rs/issues/2759", report)
+        tools_section = report.split("## Tools\n", 1)[1].split("## Unimplemented CASA tools\n", 1)[0]
+        unimpl_tools_section = report.split("## Unimplemented CASA tools\n", 1)[1]
+        self.assertIn("| tablerow | `casars.tools` | — | no |", tools_section)
+        self.assertIn("| synthesisimager | `casars.tools` | 31 |", tools_section)
+        self.assertNotIn("| `synthesisimager` |", unimpl_tools_section)
+        self.assertNotIn("| atcafiller |", tools_section)
+        self.assertIn("| `atcafiller` | Niche, legacy, or internal plumbing |", unimpl_tools_section)
 
 
 if __name__ == "__main__":

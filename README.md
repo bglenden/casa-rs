@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-11 · [Changelog](CHANGELOG.md)
+Last updated: 2026-12-12 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -37,21 +37,33 @@ might be of interest if:
    told the agent to assume CASA was correct, sometimes a difference was
    ascribed to a bug in CASA.
 
+## CASA coverage
+
+Check the [complete CASA task and tool tables](docs/casa-coverage.md) for
+supported calls, partial implementations, missing methods and limits on
+individual parameters. R1.1 targets headless workflows and excludes MPI,
+HPG and interactive GUI operation.
+
 ## 1.0 release goals
 
 1. **CASA Python task and tool compatibility with good performance.** Match
    the signatures and scientific behavior of the most recent public CASA
    release (currently 6.7.6.14) and measure representative end-to-end
-   workloads. Currently `casa-rs` implements the core synthesis, calibration,
-   imaging, flagging, simulation, and image-analysis tasks (65 of CASA's 127
-   `casatasks`, plus `plotms` and `casa-rs`-only `calibrate`, `msconvert`,
-   and `msexplore`). The
+   workloads.
+
+   The Python package exposes 107 of 127 `casatasks` and 30 of 39 top-level
+   `casatools` classes from CASA 6.7.6.14. It also provides `plotms` from
+   `casaplotms`, the local tasks `calibrate`, `msconvert` and `msexplore`, and
+   the `casars.tools.msuvbinner` submodule. If you need another task or tool,
+   [open an issue](https://github.com/bglenden/casa-rs/issues) if you need one
+   (see also [#2699](https://github.com/bglenden/casa-rs/issues/2699)). The
    [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
    distinguishes signature coverage, supported modes, and measured behavior,
-   including the list of
+   and records the complete inventory of implemented and unimplemented items
+   (with omission reasons) in
    [unimplemented CASA tasks](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tasks)
-   (valuable missing tasks and tools are tracked in
-   [#2699](https://github.com/bglenden/casa-rs/issues/2699)).
+   and
+   [unimplemented CASA tools](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tools).
 2. **MSv2 and MSv4 across the public MeasurementSet API.** Accept either format
    where the operation and metadata permit it, let callers select the format of
    new stores, preserve the format of in-place updates, and report information
@@ -80,6 +92,17 @@ might be of interest if:
   deployments. Custom virtual column engines require their application code
   and conversion policy. See the
   [storage backlog](https://github.com/bglenden/casa-rs/issues/12).
+- Deprecated or superseded CASA tasks (`uvcontsub_old`, `cvel`, `exportuvfits`),
+  Multi-MS/MPI cluster tasks (`partition`, `listpartition`, `virtualconcat`,
+  `testconcat`), interactive shell/lock utilities (`clearstat`, `rmtables`),
+  and legacy/niche importers or internal C++ plumbing are omitted by design.
+  See the complete compatibility inventory for
+  [unimplemented CASA tasks](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tasks)
+  and
+  [unimplemented CASA tools](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#unimplemented-casa-tools)
+  (with per-item reasons), or
+  [open an issue](https://github.com/bglenden/casa-rs/issues) if you need one
+  added.
 
 ## Installation
 

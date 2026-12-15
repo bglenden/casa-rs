@@ -282,7 +282,7 @@ pub(super) fn write_ism_file_scalar_run_columns(
         let mut raw = vec![0u8; bucket_size as usize];
         raw[4..4 + bucket.data.len()].copy_from_slice(&bucket.data);
 
-        let index_start = bucket_size as usize - index_area.len();
+        let index_start = 4 + bucket.data.len();
         let index_offset = index_start as u32;
         if big_endian {
             raw[0..4].copy_from_slice(&index_offset.to_be_bytes());
@@ -716,14 +716,14 @@ pub(super) fn serialize_ism_bucket(
     let mut raw = vec![0u8; bucket_size];
     raw[4..4 + data.len()].copy_from_slice(data);
 
-    let index_start = bucket_size - index_area.len();
+    let index_start = 4 + data.len();
     let index_offset = index_start as u32;
     if big_endian {
         raw[0..4].copy_from_slice(&index_offset.to_be_bytes());
     } else {
         raw[0..4].copy_from_slice(&index_offset.to_le_bytes());
     }
-    raw[index_start..].copy_from_slice(&index_area);
+    raw[index_start..index_start + index_area.len()].copy_from_slice(&index_area);
     Ok(Some(raw))
 }
 

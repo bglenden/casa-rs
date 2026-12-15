@@ -164,6 +164,21 @@ pub(super) fn scientific_instrument_model(
             InstrumentModel::CasaAlmaAcaHeterogeneousInterferometricResponseV1,
             |diameter| AntennaResponseClass::casa_alma_aca(diameter).is_some(),
         ),
+        // VPSkyJones reads REF_FREQUENCY(0), independent of the selected channels.
+        Gridder::Mosaic { .. } if all(|name| name == "VLA") => {
+            let frequency = catalogues[0]
+                .windows
+                .first()
+                .and_then(|w| w.reference_frequency.as_ref())
+                .map(|f| f.hz())
+                .filter(|f| f.is_finite() && *f > 0.)
+                .ok_or_else(|| PrepareError::UnsupportedInstrument {
+                    telescopes: telescopes.iter().cloned().collect(),
+                })?;
+            return Ok(Some(InstrumentModel::CasaVlaCommon {
+                nvss: casa_numerics::VlaBand::of(frequency).is_none(),
+            }));
+        }
         Gridder::Mosaic { .. } if all(AntennaResponseClass::casa_evla_telescope) => {
             return Ok(Some(
                 InstrumentModel::CasaEvlaCommonInterferometricResponseV1,
@@ -348,6 +363,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn legacy_vla_mosaic_uses_window_zero_even_when_other_bands_are_present() {
+        use casa_core::measures::frequency::{FrequencyRef, MFrequency};
+        let gridder = Gridder::Mosaic {
+            usepointing: false,
+            normtype: ProductNormalization::FlatNoise,
+            conjbeams: false,
+            mosweight: false,
+        };
+        let mut store = catalogue("VLA", &[25.0]);
+        assert!(scientific_instrument_model(&gridder, &[&store]).is_err());
+        store.windows = [1.4e9, 3e9]
+            .map(|hz| casa_observation::WindowEntry {
+                reference_frequency: Some(MFrequency::new(hz, FrequencyRef::TOPO)),
+                ..Default::default()
+            })
+            .to_vec();
+        for nvss in [false, true] {
+            assert_eq!(
+                scientific_instrument_model(&gridder, &[&store]).unwrap(),
+                Some(InstrumentModel::CasaVlaCommon { nvss })
+            );
+            store.windows.reverse();
+        }
+    }
+
     /// CASA 6.7.6's tclean of refim_sim_hetarray_ngvla.ms (TELESCOPE_NAME
     /// `NGVLA1`) logs "vpmanager does not have a beam for antenna : NGVLA1
     /// ... form Airy disk beams" and "Overriding PB with Airy of
@@ -355,7 +396,7 @@ mod tests {
     /// telescope without a default voltage pattern forms an Airy disk of
     /// each dish; so it does for `BIMA` and `NRAO140FT`, whose names
     /// `VPManager` has no default under (CASA's run of that MeasurementSet
-    /// renamed to each logs the same two Airy disks). A name with a default
+    /// renamed to each logs the same two Airy disks). An unsupported default
     /// pattern stays refused, as do a dish without a diameter and
     /// MeasurementSets of two telescopes, whose mosaic CASA gives each
     /// telescope's common beam (`multiTel`).
@@ -379,7 +420,7 @@ mod tests {
                 Some(InstrumentModel::CasaAiryHeterogeneousInterferometricResponseV1)
             );
         }
-        for known in ["NGVLA", "VLA", "OVRO", "SMA", "HATCREEK", "UNKNOWN", "OSF"] {
+        for known in ["NGVLA", "OVRO", "SMA", "HATCREEK", "UNKNOWN", "OSF"] {
             assert!(
                 matches!(
                     model(&[&catalogue(known, &[18.0])]),

@@ -34,9 +34,25 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 use thiserror::Error;
 
+/// Check the MS directory permissions requested by a selection without
+/// opening its tables or creating any files.
+pub fn check_directory_access(path: &std::path::Path, write: bool) -> Result<(), String> {
+    let name = path.display();
+    if !path.is_dir() {
+        return Err(format!("MS does not exist : {name}"));
+    }
+    if path.read_dir().is_err() {
+        return Err(format!("MS {name} is not readable."));
+    }
+    if write && casa_tables::publication::check_write_access(path).is_err() {
+        return Err(format!("MS {name} is not writable."));
+    }
+    Ok(())
+}
+
 pub mod antenna_expr;
 pub(crate) mod array_expr;
-mod columns;
+pub(crate) mod columns;
 pub use columns::load_uvw_column;
 use columns::{SelectedRowColumns, load_f64_column, load_field_ids, load_i32_column};
 mod edit;
@@ -790,7 +806,7 @@ pub fn resolve_flagdata_selection_with_system_budget(
     )
 }
 
-fn resolve_row_indices_with_grammar(
+pub(crate) fn resolve_row_indices_with_grammar(
     ms: &MeasurementSet,
     request: &MsSelection,
     grammar: RowGrammar,

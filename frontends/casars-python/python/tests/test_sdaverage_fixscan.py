@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""End-to-end Python task surface tests for sdtimeaverage, sdpolaverage, and sdfixscan."""
+
+from __future__ import annotations
+
+import tarfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+from casars import tasks, tools
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+FIXTURE_ARCHIVE = REPO_ROOT / "libs/casacore/casa-ms/tests/fixtures/mssel_test_small.ms.tgz"
+
+
+def _extract_fixture(tmp_path: Path) -> Path:
+    with tarfile.open(FIXTURE_ARCHIVE, "r:gz") as arc:
+        arc.extractall(tmp_path, filter="data")
+    return tmp_path / "mssel_test_small.ms"
+
+
+def test_sdtimeaverage_and_sdpolaverage_python_surfaces(tmp_path: Path) -> None:
+    ms_path = _extract_fixture(tmp_path)
+    tavg_ms = tmp_path / "tavg.ms"
+    pavg_ms = tmp_path / "pavg.ms"
+
+    with pytest.raises(AssertionError, match="infile"):
+        tasks.sdtimeaverage()
+    with pytest.raises(AssertionError, match="infile"):
+        tasks.sdpolaverage()
+    with pytest.raises(AssertionError, match="datacolumn"):
+        tasks.sdtimeaverage(infile=str(ms_path), datacolumn="bogus", outfile=str(tavg_ms))
+
+    assert tasks.sdtimeaverage(
+        infile=str(ms_path),
+        datacolumn="data",
+        spw="1",
+        timebin="all",
+        timespan="scan,state",
+        outfile=str(tavg_ms),
+    ) is None
+    assert tavg_ms.is_dir()
+
+    assert tasks.sdpolaverage(
+        infile=str(tavg_ms),
+        datacolumn="data",
+        polaverage="stokes",
+        outfile=str(pavg_ms),
+    ) is None
+    assert pavg_ms.is_dir()
+
+    tb = tools.table()
+    assert tb.open(str(pavg_ms / "DATA_DESCRIPTION"))
+    try:
+        pol_id = int(tb.getcell("POLARIZATION_ID", 0))
+    finally:
+        tb.done()
+    assert tb.open(str(pavg_ms / "POLARIZATION"))
+    try:
+        corr_type = tb.getcell("CORR_TYPE", pol_id)
+        assert list(corr_type) == [1]
+    finally:
+        tb.done()
+
+
+def test_sdfixscan_python_surface_basket_weaving_and_pressed_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(Exception, match="infiles should be a list of input images for Basket-Weaving"):
+        tasks.sdfixscan()
+
+    ia = tools.image()
+    nx, ny = 32, 32
+    yy, xx = np.meshgrid(np.arange(ny, dtype=np.float32), np.arange(nx, dtype=np.float32))
+    src = np.exp(-((xx - 16.0) ** 2 + (yy - 16.0) ** 2) / 16.0)
+    scan_x = tmp_path / "scan_x.im"
+    scan_y = tmp_path / "scan_y.im"
+    ia.fromarray(str(scan_x), src + 0.05 * (yy - 16.0), overwrite=True)
+    ia.done()
+    ia.fromarray(str(scan_y), src + 0.05 * (xx - 16.0), overwrite=True)
+    ia.done()
+
+    assert tasks.sdfixscan(
+        infiles=[str(scan_x), str(scan_y)],
+        mode="fft_mask",
+        direction=[0.0, 90.0],
+        maskwidth=10.0,
+    ) is None
+    assert (tmp_path / "sdfixscan.out.im").is_dir()
+
+    out_pressed = tmp_path / "pressed.im"
+    assert tasks.sdfixscan(
+        infiles=str(scan_x),
+        mode="model",
+        numpoly=0,
+        beamsize=300.0,
+        smoothsize=2.0,
+        direction=0.0,
+        outfile=str(out_pressed),
+        overwrite=True,
+    ) is None
+    assert out_pressed.is_dir()
+
+    with pytest.raises(Exception, match="exists"):
+        tasks.sdfixscan(
+            infiles=str(scan_x),
+            mode="model",
+            numpoly=0,
+            beamsize=300.0,
+            smoothsize="20arcsec",
+            direction=0.0,
+            outfile=str(out_pressed),
+            overwrite=False,
+        )

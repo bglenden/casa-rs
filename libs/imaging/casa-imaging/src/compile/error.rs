@@ -22,7 +22,11 @@ use casa_imaging_model::InstrumentModel;
 pub enum PrepareError {
     /// The initial MVC execution cannot honour this run's controls yet.
     #[error(
-        "MVC supports fresh imaging, or standard-gridder CLEAN continuation with a recalculated residual or both saved PSF and residual, from one selected MeasurementSet with LSRK coordinates, up to two fields for squinted AWP2 or one field for the other modes, no model-column or virtual-model writes, and a user box or full mask; cleaning requires nsigma=0 and spatial-only user boxes (#1069)"
+        "MVC requires one LSRK MeasurementSet and no model-column or virtual-model writes. \
+         Use one field, up to two for squinted AWP2, or multiple fields for mosaic. \
+         For CLEAN use a spatial-only user region or full mask and set nsigma=0 unless using \
+         the explicit SDINT grid. To continue CLEAN with the standard gridder, recalculate \
+         the residual or supply both the saved PSF and residual (#1069)"
     )]
     MvcExecutionUnsupported,
     /// The additional MVC view is not yet bounded for this configuration.
@@ -265,7 +269,7 @@ pub enum PrepareError {
         source: casa_coordinates::CoordinateError,
     },
     /// The mask polygon has an invalid shape or unpaired scanline crossings.
-    #[error("mask: the sky polygon does not form a finite closed region")]
+    #[error("mask: the sky mask does not form a finite closed region")]
     MaskPolygon,
     /// A CRTF region's spectral range has an end that is not a finite pixel
     /// on the image's spectral axis.

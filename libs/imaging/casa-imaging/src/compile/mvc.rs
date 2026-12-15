@@ -38,11 +38,13 @@ pub(crate) fn cube_request(
     cube.deconvolver = Deconvolver::Hogbom;
     cube.nterms = 1;
     cube.niter = 0;
-    cube.start = Some(format!("{lower}Hz"));
-    cube.width = Some(format!("{}Hz", (upper - lower) / channels as f64));
-    cube.interpolation = CubeInterpolation::Nearest;
-    // CASA's MVC cube uses usecubebriggs=False and reuses the continuum density.
-    cube.perchanweightdensity = false;
+    if !request.explicit_mvc_grid {
+        cube.start = Some(format!("{lower}Hz"));
+        cube.width = Some(format!("{}Hz", (upper - lower) / channels as f64));
+        cube.interpolation = CubeInterpolation::Nearest;
+        // CASA's MVC cube uses usecubebriggs=False and reuses the continuum density.
+        cube.perchanweightdensity = false;
+    }
     cube.restoration = false;
     cube.startmodel.clear();
     cube.continued_model = false;
@@ -182,7 +184,7 @@ pub(super) fn prepare_taylor(inputs: TaylorInputs<'_>) -> Result<TaylorView, sup
         has_primary_beam,
     } = inputs;
     // This initial MVC implementation owns exactly one fixed-centre image
-    // domain and one Stokes-I, two-term problem. In
+    // domain and one Stokes-I problem of at most two terms. In
     // particular, an outlier file or facets would make the small metadata
     // envelope below scale with data it does not yet account for.
     check_view_scope(parent, surveyed.stores.len(), centre.ephemeris.is_some())?;
@@ -202,16 +204,23 @@ pub(super) fn prepare_taylor(inputs: TaylorInputs<'_>) -> Result<TaylorView, sup
         Some(band),
         frame,
         None,
-        None,
+        if parent.explicit_mvc_grid {
+            parent.reffreq
+        } else {
+            None
+        },
     )?;
     // CASA's `PyMtmfsViaCubeSynthesisImager::copy_image` gives the Taylor
     // plane the cube's end-channel midpoint, full width and rest label.
     let cube = surveyed.spectral;
-    let first_hz = cube.image.reference_frequency_hz;
-    let last_hz = first_hz + (cube.output_channels - 1) as f64 * cube.image.increment_hz;
-    spectral.image.reference_frequency_hz = (first_hz + last_hz) / 2.0;
-    spectral.image.increment_hz = cube.output_channels as f64 * cube.image.increment_hz;
-    spectral.image.rest_frequency_hz = cube.image.rest_frequency_hz;
+    // SDINT initializes its Taylor products with an ordinary MFS run.
+    if !parent.explicit_mvc_grid {
+        let first_hz = cube.image.reference_frequency_hz;
+        let last_hz = first_hz + (cube.output_channels - 1) as f64 * cube.image.increment_hz;
+        spectral.image.reference_frequency_hz = (first_hz + last_hz) / 2.0;
+        spectral.image.increment_hz = cube.output_channels as f64 * cube.image.increment_hz;
+        spectral.image.rest_frequency_hz = cube.image.rest_frequency_hz;
+    }
     let taylor_surveyed = super::Surveyed {
         stores: surveyed.stores,
         reference: surveyed.reference,
@@ -269,8 +278,8 @@ pub(super) fn prepare_taylor(inputs: TaylorInputs<'_>) -> Result<TaylorView, sup
     })
 }
 
-/// MVC forms a fresh cube and its two-term Taylor products. Cleaning uses
-/// nsigma=0 and spatial-only user boxes. A standard-gridder continuation
+/// MVC forms a fresh cube and its two-term Taylor products. Ordinary MVC cleaning uses
+/// nsigma=0 and spatial-only user regions. A standard-gridder continuation
 /// reads both model families or projects explicit Taylor start models using
 /// the saved primary beams (#1069).
 pub(super) fn check_execution_scope(
@@ -279,7 +288,9 @@ pub(super) fn check_execution_scope(
 ) -> Result<(), super::PrepareError> {
     use casa_core::measures::frequency::FrequencyRef;
     use casa_imaging_model::RestoringBeamPolicy;
-    let field_limit = if matches!(
+    let field_limit = if matches!(request.gridder, crate::Gridder::Mosaic { .. }) {
+        usize::MAX
+    } else if matches!(
         request.gridder,
         crate::Gridder::Awp2 { computepastep, .. } if computepastep < 180.0
     ) {
@@ -290,7 +301,7 @@ pub(super) fn check_execution_scope(
     if request.vis.len() != 1
         || !(1..=field_limit).contains(&selected_fields)
         || (request.niter != 0
-            && (request.nsigma != 0.0
+            && ((request.nsigma != 0.0 && !request.explicit_mvc_grid)
                 || request.mask_box.iter().any(|region| region.range.is_some())))
         || (!request.calcpsf && (!restarts_standard_clean(request) || request.has_start_model()))
         || (!request.calcres && request.calcpsf)
@@ -301,8 +312,7 @@ pub(super) fn check_execution_scope(
         || request.fitspw.is_some()
         || request.usemask != crate::UseMask::User
         || !request.mask_images.is_empty()
-        || request.mask_polygon.is_some()
-        || request.pbmask != 0.0
+        || (request.pbmask != 0.0 && request.mask_polygon.is_none() && !request.explicit_mvc_grid)
         || request.outframe != FrequencyRef::LSRK
         || !matches!(
             request.restoringbeam,
@@ -524,8 +534,9 @@ fn check_view_scope(
             }) | crate::Gridder::Awp2 { .. }
         ))
         || parent.stokes != [casa_imaging_model::PolarizationCoordinate::StokesI]
-        || parent.nterms != 2
-        || (parent.weighting != crate::Weighting::Natural
+        || !(parent.nterms == 2 || (parent.explicit_mvc_grid && parent.nterms == 1))
+        || (!parent.explicit_mvc_grid
+            && parent.weighting != crate::Weighting::Natural
             && !matches!(parent.gridder, crate::Gridder::Awp2 { computepastep, .. }
                 if computepastep < 180.0 && parent.weighting == crate::Weighting::Uniform))
     {
@@ -647,6 +658,9 @@ mod tests {
         let mut other = parent.clone();
         other.pbmask = 0.1;
         assert!(check_execution_scope(&other, 1).is_err());
+        other.mask_polygon =
+            request(json!({"mask": "ellipse[[1rad,0rad],[2arcmin,1arcmin],0deg]"})).mask_polygon;
+        assert!(check_execution_scope(&other, 1).is_ok());
         let mut other = parent.clone();
         other.outframe = FrequencyRef::BARY;
         assert!(check_execution_scope(&other, 1).is_err());

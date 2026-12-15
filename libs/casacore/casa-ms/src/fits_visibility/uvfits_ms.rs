@@ -194,7 +194,7 @@ fn write_antennas(
         };
         let name = match (new_names, telescope) {
             (true, "CARMA") => format!("CA{}", antenna.number),
-            (true, "EVLA") => format!("EA{:02}", antenna.number),
+            (true, "EVLA" | "JVLA") => format!("EA{:02}", antenna.number),
             (true, "VLA") => format!("VA{:02}", antenna.number),
             _ => antenna.number.to_string(),
         };
@@ -334,8 +334,8 @@ fn write_feeds(
     };
     let count = array.antennas.last_key_value().map_or(0, |(&id, _)| id + 1);
     let mut angles = vec![[0.0; 2]; count as usize];
-    for (row, antenna) in array.antennas.values().enumerate() {
-        angles[row] = antenna.angles;
+    for (&id, antenna) in &array.antennas {
+        angles[id as usize] = antenna.angles;
     }
     let response = [
         Complex32::new(1.0, 0.0),
@@ -700,5 +700,83 @@ impl SourceCoordinates {
         } else {
             (f64_array(&self.angle, vec![2, 1]), 0)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{UvFitsExportOptions, UvFitsImportOptions, export_uvfits, import_uvfits};
+    use crate::{MeasurementSet, MsSelection};
+
+    #[test]
+    fn import_uvfits_preserves_receptor_angles_and_refuses_overwrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/mssel_test_small.ms.tgz");
+        tar::Archive::new(flate2::read::GzDecoder::new(
+            std::fs::File::open(archive).unwrap(),
+        ))
+        .unpack(tmp.path())
+        .unwrap();
+        let ms_path = tmp.path().join("mssel_test_small.ms");
+        let fits_path = tmp.path().join("out.uvfits");
+        let ms = MeasurementSet::open(&ms_path).unwrap();
+        export_uvfits(
+            &ms,
+            &fits_path,
+            &UvFitsExportOptions {
+                column: "DATA",
+                selection: MsSelection {
+                    spw: Some("1".into()),
+                    ..MsSelection::default()
+                },
+                writesyscal: false,
+                multisource: true,
+                combinespw: false,
+                writestation: true,
+                padwithflags: true,
+                overwrite: false,
+            },
+        )
+        .unwrap();
+
+        let reimported = tmp.path().join("reimported.ms");
+        import_uvfits(
+            &fits_path,
+            &reimported,
+            UvFitsImportOptions {
+                observation_type: 0,
+                new_antenna_names: true,
+            },
+        )
+        .unwrap();
+
+        let orig = MeasurementSet::open(&ms_path).unwrap();
+        let got = MeasurementSet::open(&reimported).unwrap();
+        let orig_feed = orig.feed().unwrap();
+        let got_feed = got.feed().unwrap();
+        assert_eq!(
+            got_feed.table().row_count(),
+            orig.antenna().unwrap().row_count()
+        );
+        let orig_ang = orig_feed
+            .table()
+            .cell_accessor(0, "RECEPTOR_ANGLE")
+            .unwrap()
+            .array()
+            .unwrap()
+            .clone();
+        let got_ang = got_feed
+            .table()
+            .cell_accessor(0, "RECEPTOR_ANGLE")
+            .unwrap()
+            .array()
+            .unwrap()
+            .clone();
+        assert_eq!(orig_ang.shape(), got_ang.shape());
+
+        let err =
+            import_uvfits(&fits_path, &reimported, UvFitsImportOptions::default()).unwrap_err();
+        assert!(err.to_string().contains("user does not want to remove it."));
     }
 }

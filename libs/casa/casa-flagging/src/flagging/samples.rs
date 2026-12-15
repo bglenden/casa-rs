@@ -477,7 +477,7 @@ pub(super) struct SampleLoadOptions<'a> {
     pub(super) cancellation: Option<&'a Cancellation>,
 }
 
-fn load_sample_flags(
+pub(super) fn load_sample_flags(
     table: &Table,
     selected_rows: &[usize],
     path: &str,
@@ -848,6 +848,28 @@ pub(super) fn samples_by_row_chan(samples: &[Sample]) -> BTreeMap<(usize, usize)
             .push(*sample);
     }
     groups
+}
+
+pub(super) fn table_flag_len(
+    table: &Table,
+    row: usize,
+    column: &str,
+    path: Option<&Path>,
+) -> Result<usize, FlaggingError> {
+    let value = table
+        .column_accessor(column)
+        .and_then(|column| column.array_cell(row))
+        .map_err(|source| FlaggingError::MutateFlags {
+            path: display_path(path),
+            reason: format!("read {column} row {row}: {source}"),
+        })?;
+    match value {
+        ArrayValue::Bool(flags) => Ok(flags.len()),
+        other => Err(FlaggingError::MutateFlags {
+            path: display_path(path),
+            reason: format!("{column} row {row} must be Bool array, found {other:?}"),
+        }),
+    }
 }
 
 pub(super) fn table_flag_matrix(

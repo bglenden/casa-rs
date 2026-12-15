@@ -30,8 +30,7 @@ pub enum Unsupported {
     NoMetalDevice,
     /// Metal accumulates its grids in `f32` (ADR-0016 decision 6).
     F64GridsOnMetal,
-    /// Metal grids the standard and mosaic kernel sets (#787); W and AW
-    /// wait for their gate R2 rows (#653).
+    /// The requested kernel set or domain combination lacks a Metal route (#653).
     KernelSetOnMetal,
     /// Facets support constant-basis MFS and the verified standard Taylor and cube modes (#1063).
     FacetedBasis,
@@ -70,8 +69,7 @@ impl fmt::Display for Unsupported {
             }
             Self::F64GridsOnMetal => formatter.write_str("the Metal backend grids in f32 only"),
             Self::KernelSetOnMetal => formatter.write_str(
-                "the Metal backend grids the standard and mosaic kernel sets only; W projection \
-                 and AW projection run on the CPU",
+                "the Metal backend supports standard, non-conjugate mosaic and single-domain W or AW projection (#653)",
             ),
             Self::FacetedBasis => formatter.write_str(
                 "facets image single-term MFS, standard two-term MT-MFS in Stokes I with natural \
@@ -173,6 +171,9 @@ fn gpu_checked(problem: &CompiledProblem) -> bool {
         .observation_transaction()
         .write_set()
         .visibility_columns();
+    if !crate::imaging::metal_kernel_set(problem, BackendRequest::Auto) {
+        return false;
+    }
     if domains == 1 && coordinates == [StokesI] && writes.is_empty() {
         return true;
     }
@@ -364,7 +365,7 @@ pub fn check(
         if precision == Some(GridPrecision::F64) {
             unsupported.push(Unsupported::F64GridsOnMetal);
         }
-        if !crate::imaging::metal_kernel_set(problem) {
+        if !crate::imaging::metal_kernel_set(problem, BackendRequest::Gpu) {
             unsupported.push(Unsupported::KernelSetOnMetal);
         }
     }

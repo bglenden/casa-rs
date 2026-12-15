@@ -627,7 +627,10 @@ impl MsPlotSpec {
             );
         }
         if (self.averaging.avgbaseline || self.averaging.avgantenna)
-            && matches!(self.color_by, MsColorAxis::Antenna1 | MsColorAxis::Baseline)
+            && matches!(
+                self.color_by,
+                MsColorAxis::Antenna1 | MsColorAxis::Antenna2 | MsColorAxis::Baseline
+            )
         {
             return Err(format!(
                 "msexplore cannot color by {} while averaging across baselines or antennas",
@@ -785,7 +788,7 @@ impl MsPlotSpec {
             && !plotms_columns::uses_averaged_geometry_coordinates(self))
             || (self.averaging.avgchannel.is_some_and(|width| width > 1)
                 && !self.has_uvw_coordinate_axes()
-                && !plotms_columns::uses_binned_time_model_wavelength(self))
+                && !plotms_columns::uses_binned_uv_amplitude(self))
         {
             return Err(
                 "averaged PlotMS interval and wavelength coordinates are pending (#1032)".into(),

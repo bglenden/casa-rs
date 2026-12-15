@@ -37,6 +37,7 @@ use crate::image_info::ImageInfo;
 use crate::mask_reference::{point_mask_references_inside, subtable_reference};
 use crate::subimage::{SubImage, SubImageMut};
 
+mod generated_mask;
 mod history;
 mod interfaces;
 mod masks;

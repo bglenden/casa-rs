@@ -13,6 +13,7 @@ mod demand;
 use crate::common;
 mod mvc;
 mod mvc_reads;
+mod raw_major;
 mod real_plane;
 use common::continuum::{
     SHAPE, TWO_DOMAIN_PRODUCTS, axes, continuum_problem,

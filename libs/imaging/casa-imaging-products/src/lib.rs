@@ -42,7 +42,7 @@ pub use analytic_beam::{
 pub use beam::{RestoringBeam, fit_restoring_beam};
 pub use demand::ContinuumGenerationDemand;
 pub use error::ProductsError;
-pub use generation::produce_continuum_members;
+pub use generation::{adjust_residual_pixel, produce_continuum_members};
 pub use mvc_cube::{
     MvcCubePlane, MvcCubePrimaryBeam, read_mvc_cube_plane, read_mvc_cube_primary_beam,
 };
@@ -61,8 +61,9 @@ pub use restore::{
 pub use saved_mosaic_beam::SavedMosaicBeam;
 pub use source::{ContinuumProductInputs, FacetSumWeights, PrimaryBeamCentres};
 pub use storage::{ProductStoragePlan, ProductWindow, ProductWindowExecutor, ProductWindowLayout};
+pub use taylor::{RestoredTaylorPair, restore_taylor_pair};
 pub use taylor_beam::TaylorPrimaryBeamAccumulator;
 pub use visibility::VisibilityProductCompletion;
 pub use writer::{CasaImageDomainOutput, CasaImageWriter, publish_staged_image};
 
-pub use taylor_moments::TaylorMomentAccumulator;
+pub use taylor_moments::{TaylorMomentAccumulator, normalize_moment};

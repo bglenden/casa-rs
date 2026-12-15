@@ -29,7 +29,7 @@ mod expression_workspace;
 mod extrema;
 pub use expression_workspace::with_image_expression_workspace;
 mod feather;
-pub use feather::{feather, feather_with_cancellation};
+pub use feather::{FeatherOptions, feather, feather_plane, feather_with_cancellation};
 mod image_output;
 mod imhead_fits;
 mod imhead_masks;
@@ -38,7 +38,6 @@ mod importfits;
 pub(crate) mod imregrid;
 pub(crate) mod imsubimage;
 mod selected_image;
-pub use imsubimage::ImageRegionSection;
 pub use imsubimage::{
     ChannelLineFit, ChannelLineShape, ImageProfileFit, ImageProfileFitResult, ProfileDivisor,
     ProfileEstimates, ProfileFitOptions, ProfileLineReport, ProfileOutputNames, ProfilePeaks,
@@ -71,6 +70,7 @@ pub use imsubimage::{ImageMaxFit, MaxFitOptions, fit_image_maximum};
 pub use imsubimage::{
     ImageReadProfile, ProfileFrequencyFrame, ReadProfileOptions, read_image_profile,
 };
+pub use imsubimage::{ImageRegionSection, union_crtf_ellipse};
 pub use imsubimage::{ImageSepConvolution, SepConvolutionOptions};
 pub use imsubimage::{ImageTwoPoint, StructurePixel, TwoPointOptions};
 mod imhead_value;
@@ -178,6 +178,7 @@ use moment_coordinates::*;
 pub(super) use regions::PixelRegion;
 pub(super) use regions::Selection;
 pub(super) use regions::parse_box_region;
+pub(crate) use regions::parse_stokes_names;
 pub(super) use regions::parse_stokes_selection;
 pub(super) use regions::region_pixel_mask;
 pub(super) use regions::region_pixels;

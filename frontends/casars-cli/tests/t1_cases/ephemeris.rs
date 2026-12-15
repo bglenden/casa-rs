@@ -408,6 +408,8 @@ fn moving_aw_cube(channels: usize) -> (Observation, serde_json::Value) {
 #[test]
 fn aw_nearest_images_a_multichannel_rest_cube() {
     let (observation, mut request) = moving_aw_cube(4);
+    // Changing the selected band or frame changes the cache reference frequency.
+    request["native_cf_policy"] = json!("regenerate");
     let (_, products) = observation.image("aw-rest-cube", request.clone());
     // Nearest selects the same stored channels on both axes. The ephemeris,
     // geometry, cache, and native wavelengths are identical for the two PSFs.

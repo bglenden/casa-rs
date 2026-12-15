@@ -33,6 +33,7 @@ pub(crate) struct TaylorAssemblyInputs<'a> {
 pub(crate) struct TaylorCompletion {
     pub(crate) scientific: MajorCycleCompletion,
     pub(crate) primary_beam: Vec<f32>,
+    pub(crate) mosaic_beam: Option<Vec<f32>>,
 }
 
 /// Complete one Taylor normal state from the cube. Admission covers the
@@ -78,7 +79,10 @@ pub(crate) fn assemble_taylor_with_model(
     let domains = taylor_problem.geometry().domains();
     if domains.len() != 1
         || domains[0].shape().pixels() != shape
-        || taylor_problem.reconstruction().basis() != (ReconstructionBasis::Taylor { terms: 2 })
+        || !matches!(
+            taylor_problem.reconstruction().basis(),
+            ReconstructionBasis::Taylor { terms: 1 | 2 }
+        )
         || taylor_problem
             .reconstruction()
             .polarization()
@@ -87,7 +91,10 @@ pub(crate) fn assemble_taylor_with_model(
             != 1
     {
         return Err(NativeError::Other(
-            std::io::Error::other("MVC needs matching single-Stokes two-term views").into(),
+            std::io::Error::other(
+                "MVC needs matching single-Stokes views with one or two Taylor terms",
+            )
+            .into(),
         ));
     }
     let cells = shape[0]
@@ -108,7 +115,8 @@ pub(crate) fn assemble_taylor_with_model(
             .max(saved.taylor_pb.reading_bytes())
             .max(saved.taylor.reading_bytes(1))
     });
-    let memory = taylor_demand(shape, samples)?
+    let wideband = controls.common_beam_taylor_sum();
+    let memory = taylor_demand(shape, samples, wideband)?
         .checked_add(saved_workspace)
         .ok_or(ProductsError::ResourceDemandOverflow(
             "saved MVC Taylor conversion",
@@ -140,6 +148,9 @@ pub(crate) fn assemble_taylor_with_model(
         cube_inputs = cube_inputs.with_primary_beam_centres(centres);
     }
     let plan = PlannedContinuumGeneration::new(&cube_inputs, &controls)?;
+    let mosaic_beam = wideband
+        .then(|| wideband_beam(&cube_inputs, cells))
+        .transpose()?;
     if let Some(saved) = saved {
         mean = saved.taylor_pb.read_values(0, 0)?;
         if read_saved_residual {
@@ -172,7 +183,7 @@ pub(crate) fn assemble_taylor_with_model(
     if cancel.is_cancelled() {
         return Err(Cancelled.into());
     }
-    let images = if sumwt[0] == 0.0
+    let mut images = if sumwt[0] == 0.0
         && taylor_problem.products().restoring_beam()
             == casa_imaging_model::RestoringBeamPolicy::None
     {
@@ -180,6 +191,16 @@ pub(crate) fn assemble_taylor_with_model(
     } else {
         encode_mvc_taylor_planes(shape, psf, residual, sumwt)?
     };
+    // A one-term synthesis consumes just the zeroth moment. The same
+    // bounded accumulator and normalization apply to both families.
+    if taylor_problem.reconstruction().basis() == (ReconstructionBasis::Taylor { terms: 1 }) {
+        images.residual.truncate(cells);
+        if let Some(psf) = &mut images.psf {
+            psf.truncate(cells);
+        }
+        images.sum_weights.truncate(1);
+        images.published_sum_weights.truncate(1);
+    }
     // Taylor product publication reads a whole coefficient plane at once.
     // Initialization itself remains chunked to at most 1 << 16 samples.
     let model = if let Some(model) = model {
@@ -202,18 +223,55 @@ pub(crate) fn assemble_taylor_with_model(
         value: TaylorCompletion {
             scientific,
             primary_beam: mean,
+            mosaic_beam,
         },
         reservation,
     })
 }
 
+// The model uses the mean of channel beams. The published MFS beam and
+// its support instead come from the sum of the uncut normal sensitivities.
+fn wideband_beam(
+    inputs: &ContinuumProductInputs<'_>,
+    cells: usize,
+) -> Result<Vec<f32>, ProductsError> {
+    let state = inputs.normal_state();
+    let mut total = vec![0.0; cells];
+    let mut weight = 0.0;
+    for channel in 0..state.channel_count() {
+        let plane = state.read_plane(0, channel, 0)?;
+        if plane.sum_weight() == 0.0 {
+            continue;
+        }
+        weight += plane.sum_weight();
+        let sensitivity = plane.read_sensitivity()?;
+        for (sum, value) in total.iter_mut().zip(sensitivity.iter()) {
+            *sum += *value;
+        }
+    }
+    let Some(beam) = casa_imaging_products::MosaicSensitivity::try_new(&total)? else {
+        return Ok(vec![0.0; cells]);
+    };
+    let beam = beam.with_normal_sum_weight(weight)?;
+    let policy = inputs.problem().products().validity().primary_beam();
+    (0..cells)
+        .map(|index| beam.weighted_primary_beam_at(index, policy))
+        .collect()
+}
+
 /// A conservative bound for a two-term one-Stokes conversion's live heap.
-fn taylor_demand(shape: [usize; 2], model_samples: usize) -> Result<u64, NativeError> {
+fn taylor_demand(
+    shape: [usize; 2],
+    model_samples: usize,
+    wideband: bool,
+) -> Result<u64, NativeError> {
     let overflow = || ProductsError::ResourceDemandOverflow("MVC Taylor conversion");
     let cells = u64::try_from(shape[0].checked_mul(shape[1]).ok_or_else(overflow)?)
         .map_err(|_| overflow())?;
     let bytes = |per_cell: u64| cells.checked_mul(per_cell).ok_or_else(overflow);
-    let output = bytes(6 * size_of::<f32>() as u64)?;
+    // One extra retained Float PB in SDINT mosaics. The temporary Double
+    // sum reuses the three Float channel scratch planes after reduction.
+    let output = bytes((6 + u64::from(wideband)) * size_of::<f32>() as u64)?;
     let cube_window = normal_state_window_residency_bytes(shape, 1, 1).map_err(other)?;
     let reduction = output
         .checked_add(bytes(3 * size_of::<f32>() as u64)?)
@@ -298,15 +356,20 @@ impl MvcModelChannel<'_> {
         let mean_max = self.mean_pb.iter().copied().fold(0.0_f32, f32::max);
         let offset = (self.channel_hz - self.reference_hz) / self.reference_hz;
         for (index, value) in output.iter_mut().enumerate() {
-            let model =
-                (f64::from(self.terms[0][index]) + offset * f64::from(self.terms[1][index])) as f32;
+            let model = crate::synthesis_store::add_term(
+                self.terms[0][index],
+                self.terms[1][index],
+                offset,
+            );
             *value = if channel_max <= 0.0 || mean_max <= 0.0 {
                 model
             } else if self.channel_pb[index] > self.cutoff {
                 match self.normalization {
-                    ProductNormalization::UnitResponse => {
-                        model * self.channel_pb[index] / self.mean_pb[index]
-                    }
+                    ProductNormalization::UnitResponse => crate::synthesis_store::apply_beam(
+                        model,
+                        self.channel_pb[index],
+                        self.mean_pb[index],
+                    ),
                     // CASA's applyFreqDepPB puts the channel PB into the
                     // apparent cube model. CubeMajorCycleAlgorithm divides
                     // by that PB before degridding flat-noise data.
@@ -384,7 +447,10 @@ pub(crate) fn project_mvc_model(
         || taylor_model.shape() != taylor_problem.model_lifecycle().target()
         || taylor_problem.geometry().domains().len() != 1
         || taylor_problem.geometry().domains()[0].shape().pixels() != shape
-        || taylor_problem.reconstruction().basis() != (ReconstructionBasis::Taylor { terms: 2 })
+        || !matches!(
+            taylor_problem.reconstruction().basis(),
+            ReconstructionBasis::Taylor { terms: 1 | 2 }
+        )
         || taylor_model.shape().polarizations() != 1
         || mean_pb.len() != cells
     {
@@ -423,7 +489,13 @@ pub(crate) fn project_mvc_model(
         }
         Ok(values)
     };
-    let terms = [read_term(0)?, read_term(1)?];
+    let slope =
+        if taylor_problem.reconstruction().basis() == (ReconstructionBasis::Taylor { terms: 1 }) {
+            vec![0.0; cells]
+        } else {
+            read_term(1)?
+        };
+    let terms = [read_term(0)?, slope];
     let mut cube_inputs = ContinuumProductInputs::from_major_cycle(cube_problem, cube);
     if let Some(centres) = centres {
         cube_inputs = cube_inputs.with_primary_beam_centres(centres);
@@ -437,29 +509,40 @@ pub(crate) fn project_mvc_model(
         }
         let channel = index / cells;
         if loaded_channel != Some(channel) {
-            let channel_pb = match saved_pb {
-                Some(image) => image
-                    .get_slice(&[0, 0, 0, channel], &[shape[0], shape[1], 1, 1])
-                    .map_err(other)?
-                    .into_iter()
-                    .collect(),
-                None => read_mvc_cube_primary_beam(&planned, &cube_inputs, channel)?.pixels,
-            };
             let frequency = cube_problem
                 .geometry()
                 .spectral()
                 .channel_centre_hz(channel)
                 .ok_or_else(invalid)?;
-            MvcModelChannel {
-                terms: [&terms[0], &terms[1]],
-                channel_pb: &channel_pb,
-                mean_pb,
-                channel_hz: frequency,
-                reference_hz: expansion_reference_hz,
-                cutoff: cube_problem.products().validity().primary_beam().cutoff(),
-                normalization: cube_problem.products().normalization(),
+            if controls.direct_taylor_sum() {
+                let offset = (frequency - expansion_reference_hz) / expansion_reference_hz;
+                for (index, value) in output.iter_mut().enumerate() {
+                    *value =
+                        crate::synthesis_store::add_term(terms[0][index], terms[1][index], offset);
+                    if !value.is_finite() {
+                        return Err(invalid());
+                    }
+                }
+            } else {
+                let channel_pb = match saved_pb {
+                    Some(image) => image
+                        .get_slice(&[0, 0, 0, channel], &[shape[0], shape[1], 1, 1])
+                        .map_err(other)?
+                        .into_iter()
+                        .collect(),
+                    None => read_mvc_cube_primary_beam(&planned, &cube_inputs, channel)?.pixels,
+                };
+                MvcModelChannel {
+                    terms: [&terms[0], &terms[1]],
+                    channel_pb: &channel_pb,
+                    mean_pb,
+                    channel_hz: frequency,
+                    reference_hz: expansion_reference_hz,
+                    cutoff: cube_problem.products().validity().primary_beam().cutoff(),
+                    normalization: cube_problem.products().normalization(),
+                }
+                .evaluate(&mut output)?;
             }
-            .evaluate(&mut output)?;
             loaded_channel = Some(channel);
         }
         let pixel = index % cells;

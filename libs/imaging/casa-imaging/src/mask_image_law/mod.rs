@@ -81,7 +81,7 @@ pub fn read_polygon(
     shape: [usize; 2],
 ) -> Result<(Arc<[bool]>, u64, u64), crate::PrepareError> {
     use crate::compile::mask_polygon;
-    let polygon = crate::tclean::MaskPolygon {
+    let polygon = crate::tclean::MaskPolygon::Polygon {
         vertices,
         j2000: true,
     };

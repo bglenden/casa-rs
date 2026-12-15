@@ -103,7 +103,7 @@ pub(crate) struct WriteBack {
     corrected: bool,
     /// Whether a time's frequency bands limit the channels written.
     by_band: bool,
-    /// Whether CASA's standard continuum GridFT suppresses every model
+    /// Whether CASA's continuum prediction suppresses every model
     /// correlation of a partly flagged native channel.
     collapse_model_flags: bool,
     queue: Mutex<Queue>,
@@ -120,7 +120,7 @@ impl WriteBack {
         by_band: bool,
     ) -> Self {
         let equation = problem.science().measurement_equation();
-        // GridFT::get uses FTMachine::getInterpolateArrays. Its direct
+        // GridFT and MosaicFT use FTMachine::getInterpolateArrays. Its direct
         // continuum path calls setSpectralFlag, which ORs correlations
         // for the non-pseudo-I imaging modes supported here. MultiTermFTNew
         // invokes the same GridFT for each Taylor term.
@@ -130,7 +130,10 @@ impl WriteBack {
                 problem.reconstruction().basis(),
                 ReconstructionBasis::Constant | ReconstructionBasis::Taylor { .. }
             )
-            && equation.instrument_response() == InstrumentResponse::Scalar
+            && matches!(
+                equation.instrument_response(),
+                InstrumentResponse::Scalar | InstrumentResponse::PrimaryBeam
+            )
             && equation.w_projection().is_none()
             && equation.aw_projection().is_none();
         Self {

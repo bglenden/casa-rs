@@ -111,8 +111,11 @@ fn format_summary(
             .unwrap_or_default();
         lines.push(format!(
             "Spectral reference: {}{conversion}; velocity type: RADIO; active rest frequency: {} {}; rest frequencies: {:?} {}",
-            spectral.reference_frame, spectral.rest_frequency, spectral.unit,
-            spectral.rest_frequencies, spectral.unit,
+            spectral.reference_frame,
+            super::projection_header::cpp_number_precision(spectral.rest_frequency, 6),
+            spectral.unit,
+            spectral.rest_frequencies,
+            spectral.unit,
         ));
     }
     let obs = coords.obs_info();

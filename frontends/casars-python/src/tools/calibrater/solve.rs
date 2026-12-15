@@ -315,6 +315,50 @@ fn configure_generic_spline(
         .map_err(|_| setup_error())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn parse_fringe_controls(
+    family: &str,
+    zerorates: Option<&Bound<'_, PyAny>>,
+    globalsolve: Option<&Bound<'_, PyAny>>,
+    niter: Option<&Bound<'_, PyAny>>,
+    corrcomb: Option<&Bound<'_, PyAny>>,
+    delaywindow: Option<&Bound<'_, PyAny>>,
+    ratewindow: Option<&Bound<'_, PyAny>>,
+    paramactive: Option<&Bound<'_, PyAny>>,
+    concatspws: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<(FringeControls, bool)>> {
+    if !matches!(family, "FRINGE" | "FRINGE JONES" | "GLOBALFRINGE") {
+        return Ok(None);
+    }
+    let active = paramactive
+        .map(|value| value.extract::<Vec<bool>>())
+        .transpose()?
+        .unwrap_or_default();
+    let [active_phase, delay, rate, dispersion] =
+        std::array::from_fn(|index| active.get(index).copied().unwrap_or(false));
+    let correlation = setsolve_text(corrcomb, "corrcomb", "none")?;
+    let correlation_combination = if correlation.contains("stokes") {
+        FringeCorrelation::Stokes
+    } else if correlation.contains("parallel") {
+        FringeCorrelation::Parallel
+    } else {
+        FringeCorrelation::Separate
+    };
+    Ok(Some((
+        FringeControls {
+            delay_window: fringe_window(delaywindow)?,
+            rate_window: fringe_window(ratewindow)?,
+            global_solve: setsolve_bool(globalsolve, 25, true)?,
+            iterations: usize::try_from(setsolve_long(niter, 26, 100)?).unwrap_or(usize::MAX),
+            active_parameters: [delay, rate, dispersion],
+            zero_rates: setsolve_bool(zerorates, 24, false)?,
+            correlation_combination,
+            concatenate_windows: setsolve_bool(concatspws, 31, true)?,
+        },
+        active_phase,
+    )))
+}
+
 #[pymethods]
 #[allow(clippy::too_many_arguments, unused_variables)]
 impl super::PyCalibrater {
@@ -403,38 +447,17 @@ impl super::PyCalibrater {
         );
         let accor = matches!(family.as_str(), "ACCOR" | "ACCOR JONES");
         let additive_order = additive_fit_order(&family, fitorder)?;
-        let fringe = if matches!(family.as_str(), "FRINGE" | "FRINGE JONES" | "GLOBALFRINGE") {
-            let active = paramactive
-                .map(|value| value.extract::<Vec<bool>>())
-                .transpose()?
-                .unwrap_or_default();
-            let [active_phase, delay, rate, dispersion] =
-                std::array::from_fn(|index| active.get(index).copied().unwrap_or(false));
-            let correlation = setsolve_text(corrcomb, "corrcomb", "none")?;
-            let correlation_combination = if correlation.contains("stokes") {
-                FringeCorrelation::Stokes
-            } else if correlation.contains("parallel") {
-                FringeCorrelation::Parallel
-            } else {
-                FringeCorrelation::Separate
-            };
-            Some((
-                FringeControls {
-                    delay_window: fringe_window(delaywindow)?,
-                    rate_window: fringe_window(ratewindow)?,
-                    global_solve: setsolve_bool(globalsolve, 25, true)?,
-                    iterations: usize::try_from(setsolve_long(niter, 26, 100)?)
-                        .unwrap_or(usize::MAX),
-                    active_parameters: [delay, rate, dispersion],
-                    zero_rates: setsolve_bool(zerorates, 24, false)?,
-                    correlation_combination,
-                    concatenate_windows: setsolve_bool(concatspws, 31, true)?,
-                },
-                active_phase,
-            ))
-        } else {
-            None
-        };
+        let fringe = parse_fringe_controls(
+            &family,
+            zerorates,
+            globalsolve,
+            niter,
+            corrcomb,
+            delaywindow,
+            ratewindow,
+            paramactive,
+            concatspws,
+        )?;
         let table = PathBuf::from(table.unwrap_or(""));
         warn_phaseonly(py, phase_only)?;
         self.with_observation(py, move |state| {

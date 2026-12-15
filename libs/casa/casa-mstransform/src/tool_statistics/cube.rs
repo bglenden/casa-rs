@@ -5,6 +5,7 @@ use casa_tables::{Table, TableError};
 use ndarray::ArrayD;
 use num_complex::Complex32;
 
+use super::packed::{PhysicalPart, read_cells_from_parts};
 use super::reduction::Moments;
 use super::rows::Row;
 use super::spec::{Column, Weighting};
@@ -66,6 +67,7 @@ fn checked_id(value: i32, name: &str) -> MsResult<usize> {
 
 pub(super) struct CubeInput<'a> {
     pub(super) table: &'a Table,
+    pub(super) parts: Option<&'a [PhysicalPart]>,
     pub(super) model: Option<&'a dyn PreparedTransformInputView>,
 }
 
@@ -83,7 +85,15 @@ impl CubeInput<'_> {
                 return Ok(values);
             }
         }
-        read_cells(self.table, name, rows)
+        read_cells_layout(self.table, self.parts, name, rows)
+    }
+
+    pub(super) fn read_column(
+        &self,
+        name: &str,
+        rows: &[usize],
+    ) -> MsResult<Vec<Option<ArrayValue>>> {
+        read_cells_layout(self.table, self.parts, name, rows)
     }
 }
 
@@ -110,13 +120,12 @@ impl CubeReduction {
         };
         let indices: Vec<_> = rows.iter().map(|row| row.physical).collect();
         let cells = input.read_data(name, &indices)?;
-        let table = input.table;
         let flags = if self.use_flags && name != "FLAG" {
-            read_cells(table, "FLAG", &indices)?
+            input.read_column("FLAG", &indices)?
         } else {
             Vec::new()
         };
-        let weights = WeightCells::read(table, &indices, self.weighting)?;
+        let weights = WeightCells::read(input.table, input.parts, &indices, self.weighting)?;
         let mut buffer_index = 0;
         for (index, row) in rows.iter().enumerate() {
             let cell = required(&cells, index, row.physical, name)?;
@@ -233,7 +242,12 @@ pub(super) struct WeightCells {
 }
 
 impl WeightCells {
-    pub(super) fn read(table: &Table, rows: &[usize], weighting: Weighting) -> MsResult<Self> {
+    pub(super) fn read(
+        table: &Table,
+        parts: Option<&[PhysicalPart]>,
+        rows: &[usize],
+        weighting: Weighting,
+    ) -> MsResult<Self> {
         let spectrum_name = match weighting {
             Weighting::Unweighted => None,
             Weighting::InverseSigmaSquared => Some("SIGMA_SPECTRUM"),
@@ -246,7 +260,7 @@ impl WeightCells {
                 .schema()
                 .is_some_and(|schema| schema.column(name).is_some())
             {
-                spectrum = read_cells(table, name, rows)?;
+                spectrum = read_cells_layout(table, parts, name, rows)?;
             }
             if spectrum.iter().filter(|cell| cell.is_some()).count() < rows.len() {
                 let vector_name = if weighting == Weighting::InverseSigmaSquared {
@@ -254,7 +268,7 @@ impl WeightCells {
                 } else {
                     "WEIGHT"
                 };
-                vector = read_cells(table, vector_name, rows)?;
+                vector = read_cells_layout(table, parts, vector_name, rows)?;
             }
         }
         Ok(Self {
@@ -296,6 +310,18 @@ impl WeightRow<'_> {
             _ => value,
         };
         Ok(f64::from(weight))
+    }
+}
+
+pub(super) fn read_cells_layout(
+    table: &Table,
+    parts: Option<&[PhysicalPart]>,
+    name: &str,
+    rows: &[usize],
+) -> MsResult<Vec<Option<ArrayValue>>> {
+    match parts {
+        Some(parts) => read_cells_from_parts(parts, name, rows),
+        None => read_cells(table, name, rows),
     }
 }
 

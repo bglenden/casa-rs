@@ -133,11 +133,12 @@ pub(crate) fn validate_awp2_scope(
         || request.savemodel == SaveModel::Virtual
         || !request.calcpsf
         || !request.calcres
-        || request.gridprecision == Some(GridPrecision::F32)
+        || (request.backend != super::BackendRequest::Gpu
+            && request.gridprecision == Some(GridPrecision::F32))
     {
         return Err(InvalidRequest {
             parameters: "gridder",
-            reason: "AWP2 currently supports fresh double-precision Högbom MFS with natural or uniform weighting, and natural-weighted cubes with one W plane, no squint and no saved model. Unsquinted polarized imaging is available for I, Q, U, V, IV, QU and IQUV with one W plane and no saved model. Natural-weighted two-term Stokes I MT-MFS also runs without squint or a saved model and with one W plane. AWP2 MVC requires flatnoise normalization and supports natural weighting without squint or W projection, or uniform weighting with Stokes I, squint and multiple W planes (#1071)",
+            reason: "AWP2 uses double-precision CPU grids or single-precision grids with backend=gpu. It supports fresh Högbom MFS with natural or uniform weighting, and natural-weighted cubes with one W plane, no squint and no saved model. Unsquinted polarized imaging is available for I, Q, U, V, IV, QU and IQUV with one W plane and no saved model. Natural-weighted two-term Stokes I MT-MFS also runs without squint or a saved model and with one W plane. AWP2 MVC requires flatnoise normalization and supports natural weighting without squint or W projection, or uniform weighting with Stokes I, squint and multiple W planes (#1071)",
         });
     }
     Ok(())

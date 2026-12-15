@@ -278,13 +278,22 @@ fn dirty_continuum_residual_persistence_is_independent_of_model_writeback() {
 
 #[test]
 fn application_replaces_every_selected_model_cell_when_flags_and_correlations_differ() {
+    check_flagged_model("standard");
+}
+
+#[test]
+fn mosaic_model_suppresses_all_correlations_of_a_partly_flagged_channel() {
+    check_flagged_model("mosaic");
+}
+
+fn check_flagged_model(gridder: &str) {
     let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
     let root = tempfile::tempdir().expect("test root");
     let measurement_set = flagged_polarized_measurement_set(root.path());
     let imaging = request(
         &measurement_set,
         &root.path().join("polarized-savemodel"),
-        json!({ "channel_count": 2, "savemodel": "modelcolumn" }),
+        json!({ "channel_count": 2, "savemodel": "modelcolumn", "gridder": gridder, "imsize": 256, "cell": "0.5arcsec" }),
     );
 
     let result = execute_writing(&imaging);
@@ -321,7 +330,7 @@ fn application_replaces_every_selected_model_cell_when_flags_and_correlations_di
         "no selected destination retains its stale pre-run value"
     );
     for channel in 0..2 {
-        // GridFT's scalar model prediction suppresses the entire channel
+        // Continuum Stokes I prediction suppresses the entire channel
         // when any correlation is flagged.
         let channel_flagged = (0..4).any(|correlation| flags[[correlation, channel]]);
         for correlation in 0..4 {

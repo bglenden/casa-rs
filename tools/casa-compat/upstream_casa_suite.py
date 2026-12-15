@@ -35,12 +35,24 @@ CALIBRATION_FIXTURE_GROUPS = {
     "predictcomp": None,
     "sdatmcor": None,
 }
-REFERENCE_DATA_SUITES = {"concat", "measures", "predictcomp", "sdatmcor", "simanalyze"}
+REFERENCE_DATA_SUITES = {
+    "concat",
+    "cvel2",
+    "measures",
+    "msuvbinflag",
+    "phaseshift",
+    "predictcomp",
+    "sdintimaging",
+    "sdatmcor",
+    "simanalyze",
+}
 SUITE_TARGETS = {
     "ms": ("ms", "mstool"),
     "ms_createmultims": ("ms", "mstool"),
     "ms_statwt": ("ms", "statwt"),
     "calibrater": ("calibrater,table", "calibrater"),
+    "regionmanager": ("regionmanager,imagemetadata", "rgtool"),
+    "specsmooth": ("specsmooth", None),
     "getantposalma": ("getantposalma", None),
     "getcalmodvla": ("getcalmodvla", None),
     "importasdm_mms": ("importasdm", "importasdm"),
@@ -49,6 +61,13 @@ SUITE_TARGETS = {
     "measures": ("measures", None),
     "quanta": ("quanta", None),
     "simulator": ("simulator", "simulator"),
+    "cvel2": ("cvel2", "cvel"),
+    "msuvbinflag": ("msuvbinflag", None),
+    "msuvbinner": ("msuvbinner", "msuvbinner"),
+    "sdtimeaverage": ("sdtimeaverage", "sdtimeaverage"),
+    "sdpolaverage": ("sdpolaverage", "sdpolaverage"),
+    "sdfixscan": ("sdfixscan", "sdfixscan"),
+    "vpmanager": ("vpmanager", None),
 }
 _fixture_errors = []
 
@@ -208,7 +227,13 @@ def pytest_configure():
             for name in tool.split(","):
                 setattr(casatools, name, getattr(tools, name))
         return
-    entry_point = getattr(casatasks, task)
+    # The pinned imbaseline suite imports the private implementation.
+    # The public wrapper validates paths before the exception it tests.
+    target = casatasks
+    if task == "imbaseline":
+        from casatasks.private import task_imbaseline
+        target = task_imbaseline
+    entry_point = getattr(target, task)
     if implementation == "casa-rs":
         from casars import tasks
         entry_point = getattr(tasks, task)
@@ -220,7 +245,9 @@ def pytest_configure():
         entry_point = _timed_task(entry_point, Path(timings))
     if implementation == "casa-rs":
         entry_point = _native_task(entry_point, casatasks.casalog, task, flush_casa=not no_casa)
-    setattr(casatasks, task, entry_point)
+    setattr(target, task, entry_point)
+    if implementation == "casa-rs" and target is not casatasks:
+        setattr(casatasks, task, entry_point)
 
 
 def _eager_asdm_fixture(importasdm):
@@ -255,6 +282,26 @@ def _timed_task(task, output):
 def _native_task(task, casalog, name, *, flush_casa=True):
     @wraps(task)
     def run(*args, **kwargs):
+        transport = nullcontext()
+        if name == "gencal":
+            from upstream_gencal_services import jyperk_transport
+            transport = jyperk_transport(kwargs)
+        if name in ("asdmsummary", "listhistory"):
+            from casatasks.private.task_logging import end_log, except_log, start_log
+
+            _flush_fixture_writes()
+            state = start_log(name, [f"{k}={v!r}" for k, v in kwargs.items()])
+            result = None
+            try:
+                log = Path(casalog.logfile()).open("a", encoding="utf-8")
+                with log, redirect_stderr(log), transport:
+                    result = task(*args, **kwargs)
+            except Exception as exc:
+                except_log(name, exc)
+                raise
+            finally:
+                result = end_log(state, name, result)
+            return result
         try:
             if flush_casa:
                 _flush_fixture_writes()
@@ -264,10 +311,6 @@ def _native_task(task, casalog, name, *, flush_casa=True):
             # Upstream expected-failure assertions may catch this exception.
             _fixture_errors.append(str(error))
             raise
-        transport = nullcontext()
-        if name == "gencal":
-            from upstream_gencal_services import jyperk_transport
-            transport = jyperk_transport(kwargs)
         with log, redirect_stderr(log), transport:
             return task(*args, **kwargs)
     return run
@@ -316,10 +359,17 @@ def _fixture_groups(fixture_group):
 
 
 def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures,
-              *, eager_asdm_fixtures=False, no_casa=False):
+              *, eager_asdm_fixtures=False, no_casa=False, widebandpbcor=False):
     if no_casa and implementation == "casa":
         raise ValueError("--no-casa cannot be combined with implementation='casa'")
     script_kind, name, task, tool, fixture_group = resolve_suite_target(suite)
+    if widebandpbcor:
+        if name != "tclean" or only:
+            raise ValueError("widebandpbcor requires the two shared tclean cases")
+        # CASA prepares the multi-term images in both runs. Substitute only
+        # the task under test, keeping every upstream check unchanged.
+        task = name = "widebandpbcor"
+        only = "test_mosaic_mtmfs and (test_mtmfs_standard_onefield or test_mtmfs_standard_twofield)"
     groups = _fixture_groups(fixture_group)
     if casatestdata is None and (groups or name in REFERENCE_DATA_SUITES):
         raise ValueError(f"{name} requires --casatestdata")
@@ -348,6 +398,8 @@ def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures
             "CASARS_UPSTREAM_TEST_DATA": str(staged),
             "CASARS_UPSTREAM_TEST_TASK": task,
             "CASARS_UPSTREAM_TEST_IMPLEMENTATION": implementation,
+            # The copied immath, imregrid and impv tests use the image suite selector.
+            "CASARS_UPSTREAM_IMAGE_IMPLEMENTATION": implementation,
         }
         if no_casa:
             env["CASARS_UPSTREAM_NO_CASA"] = "1"
@@ -396,8 +448,14 @@ def copy_fixture(source, target):
 def main(family, description):
     root = Path(__file__).resolve().parents[2] / "resources/casa-compat"
     suites_dir = root / f"upstream-{family}-tests" / CASA_VERSION
+    if not suites_dir.is_dir():
+        alt = root / f"upstream-{family}-tests" / f"casa-{CASA_VERSION}"
+        if alt.is_dir():
+            suites_dir = alt
     suites = {path.stem.split("_", 2)[2]: path
               for path in sorted(suites_dir.glob("test_*.py"))}
+    if family == "plot-imaging":
+        suites["widebandpbcor"] = suites["tclean"]
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("task", choices=suites)
     parser.add_argument("--casatestdata", type=Path, required=True)
@@ -413,6 +471,8 @@ def main(family, description):
         parser.add_argument("--eager-asdm-fixtures", action="store_true",
                             help="materialize visibility columns in CASA-built ASDM fixtures")
     args = parser.parse_args()
+    if args.task == "widebandpbcor" and (args.only or args.no_casa):
+        parser.error("widebandpbcor uses both shared cases and CASA for tclean")
     if args.no_casa and args.implementation != "casa-rs":
         parser.error("--no-casa requires --implementation casa-rs")
     data = args.casatestdata.resolve()
@@ -435,7 +495,7 @@ def main(family, description):
         results = [run_suite(suites[args.task], data, mode, output, args.only,
                              trial + 1 if args.trials else None, args.fixture,
                              eager_asdm_fixtures=getattr(args, "eager_asdm_fixtures", False),
-                             no_casa=args.no_casa)
+                             no_casa=args.no_casa, widebandpbcor=args.task == "widebandpbcor")
                    for mode in order]
         success &= not any(results)
         if not success:

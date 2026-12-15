@@ -28,7 +28,6 @@ use super::super::axes::{
 use super::super::imsubimage::{
     SubimagePlan, SubimageRegion, coords::subset_beam_set, region::SubimageSelection,
 };
-use super::super::regions::crtf_polygon_contains;
 use super::super::{
     PixelRegion, direction_plane_axes, mask_error_wording, parse_image_channel_selection,
     parse_stokes_selection, region_pixels,
@@ -445,7 +444,10 @@ impl ImmathSelection {
             && self.saved_mask.is_none()
             && self.strided_plan.is_none()
             && self.box_spec.as_ref().is_none_or(|b| b.boxes.len() <= 1)
-            && !matches!(self.region, Some(PixelRegion::Polygon { .. }))
+            && !matches!(
+                self.region,
+                Some(PixelRegion::Polygon { .. } | PixelRegion::Circle { .. })
+            )
             && !matches!(self.region, Some(PixelRegion::Boxes(ref boxes)) if boxes.len() > 1)
             && !self.has_channel_gaps()
             && !self.has_stokes_gaps()
@@ -658,7 +660,7 @@ pub(super) fn selection_and_mask<T: RealMathPixel>(
     }
 
     if let Some(ref reg) = sel.region {
-        let reg_mask = immath_region_pixel_mask(reg, &sel.start, &sel.shape, sel.plane)?;
+        let reg_mask = immath_region_pixel_mask(reg, &sel.start, &sel.shape, sel.plane);
         if !reg_mask.iter().all(|&v| v) {
             and_mask(&mut mask, &reg_mask);
         }
@@ -700,24 +702,16 @@ fn immath_region_pixel_mask(
     start: &[usize],
     shape: &[usize],
     plane: [usize; 2],
-) -> Result<ArrayD<bool>, ImageError> {
-    match region {
-        PixelRegion::Boxes(boxes) => {
-            if boxes.len() < 2 {
-                Ok(ArrayD::from_elem(IxDyn(shape), true))
-            } else {
-                Ok(boxes_union_mask(boxes, start, shape, plane))
-            }
-        }
-        PixelRegion::Polygon { vertices, .. } => {
-            let [x_axis, y_axis] = plane;
-            Ok(ArrayD::from_shape_fn(IxDyn(shape), |idx| {
-                let x = start[x_axis] + idx[x_axis];
-                let y = start[y_axis] + idx[y_axis];
-                crtf_polygon_contains(vertices, x, y)
-            }))
-        }
+) -> ArrayD<bool> {
+    if matches!(region, PixelRegion::Boxes(boxes) if boxes.len()==1) {
+        return ArrayD::from_elem(IxDyn(shape), true);
     }
+    let [x_axis, y_axis] = plane;
+    ArrayD::from_shape_fn(IxDyn(shape), |idx| {
+        let x = start[x_axis] + idx[x_axis];
+        let y = start[y_axis] + idx[y_axis];
+        region.contains(x, y)
+    })
 }
 
 fn mask_skipped_axis_positions(

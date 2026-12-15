@@ -26,7 +26,7 @@ use self::state::{Slot, Usage};
 
 use crate::device::{Buffer, Device, Pipeline};
 use crate::records::{
-    MAX_POLS, MAX_TERMS, Params, SampleRecord, TapsKind, Targets, permutation_stride, prepare,
+    Footprint, MAX_POLS, MAX_TERMS, Params, SampleRecord, Targets, permutation_stride, prepare,
 };
 use crate::{MAX_SUB, RING, SPLIT};
 
@@ -205,7 +205,7 @@ impl<'cf> MetalBackend<'cf> {
         command.waitUntilCompleted();
         self.usage.wait += started.elapsed();
         if self.stage_timing {
-            self.usage.completed(&command);
+            self.usage.completed(&command, false);
         }
         if command.status() == MTLCommandBufferStatus::Error {
             let code = command.error().map_or(-1, |error| error.code() as i64);
@@ -488,6 +488,7 @@ impl<'cf> MetalBackend<'cf> {
         let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // Each sub-block takes up to `sub` samples from the parts in
             // order: one or more (part, range) segments.
+            let mut footprint = Footprint::EMPTY;
             let mut segments = Vec::new();
             let (mut part, mut offset, mut start) = (0, 0, 0);
             while start < samples {
@@ -510,8 +511,7 @@ impl<'cf> MetalBackend<'cf> {
                 let started = std::time::Instant::now();
                 for (part, range) in &segments {
                     self.usage.uploaded_cells +=
-                        self.kernels
-                            .learn(&parts[*part], range.clone(), targets.kind)?;
+                        self.kernels.learn(&parts[*part], range.clone(), targets)?;
                 }
                 let filled = self.fill(
                     slot,
@@ -522,7 +522,7 @@ impl<'cf> MetalBackend<'cf> {
                     sumwt.as_deref_mut(),
                 );
                 self.usage.prepare += started.elapsed();
-                filled?;
+                footprint.merge(filled?);
                 self.commit(
                     slot,
                     kernel,
@@ -536,7 +536,7 @@ impl<'cf> MetalBackend<'cf> {
                 start += count;
             }
             if let Some(grid) = grid {
-                self.finish_grid(grid, params.compensation)?;
+                self.finish_grid(grid, &params, footprint)?;
             }
             Ok::<_, OperatorError>(())
         }));
@@ -589,7 +589,8 @@ impl<'cf> MetalBackend<'cf> {
         segments: &[(usize, Range<usize>)],
         targets: &Targets<'_>,
         mut sumwt: Option<&mut [f64]>,
-    ) -> Result<(), OperatorError> {
+    ) -> Result<Footprint, OperatorError> {
+        let mut footprint = Footprint::EMPTY;
         let npol = parts[0].npol;
         let count = segments.iter().map(|(_, range)| range.len()).sum::<usize>();
         let slot = &mut self.ring[slot];
@@ -620,7 +621,7 @@ impl<'cf> MetalBackend<'cf> {
             for (part, range) in segments {
                 let block = &parts[*part];
                 let (here, cells) = (at..at + range.len(), at * npol..(at + range.len()) * npol);
-                prepare(
+                footprint.merge(prepare(
                     kernel_cf,
                     known,
                     block,
@@ -629,7 +630,7 @@ impl<'cf> MetalBackend<'cf> {
                     sumwt.as_deref_mut(),
                     &mut records[here.clone()],
                     norms.as_deref_mut().map(|norms| &mut norms[cells.clone()]),
-                );
+                ));
                 match kernel {
                     Kernel::Predict | Kernel::NativeModel => {}
                     Kernel::PredictNative => {
@@ -644,18 +645,22 @@ impl<'cf> MetalBackend<'cf> {
                         }
                     }
                     Kernel::Spread | Kernel::Residual | Kernel::NativeResidual => {
+                        let start = self.stage_timing.then(std::time::Instant::now);
                         let source = range.start * npol..range.end * npol;
                         values[cells.clone()].copy_from_slice(&block.values[source.clone()]);
                         weights[cells].copy_from_slice(&block.weights[source]);
                         if kernel == Kernel::NativeResidual {
                             sources[here].copy_from_slice(&block.sources[range.clone()]);
                         }
+                        if let Some(t) = start {
+                            self.usage.copy += t.elapsed();
+                        }
                     }
                 }
                 at += range.len();
             }
         });
-        Ok(())
+        Ok(footprint)
     }
 
     /// Encode and commit `kernel` over the samples (or, for
@@ -834,13 +839,16 @@ impl<'cf> MetalBackend<'cf> {
             return Ok(None);
         };
         let fold = slot.fold_command.take();
-        let commands = [Some(command), fold];
+        let commands = [(Some(command), false), (fold, true)];
         let started = std::time::Instant::now();
         let mut failure = None;
-        for Command(command) in commands.into_iter().flatten() {
+        for (command, is_fold) in commands {
+            let Some(Command(command)) = command else {
+                continue;
+            };
             command.waitUntilCompleted();
             if self.stage_timing {
-                self.usage.completed(&command);
+                self.usage.completed(&command, is_fold);
             }
             if command.status() == MTLCommandBufferStatus::Error {
                 let code = command.error().map_or(-1, |error| error.code() as i64);
@@ -915,33 +923,8 @@ impl Drop for MetalBackend<'_> {
         // Deferred grid work may still run; a backend dropped without
         // `complete` waits for it, and its usage says whether it failed.
         let _ = self.complete();
-        let Usage {
-            applies,
-            samples,
-            predicted,
-            sub_blocks,
-            prepare,
-            wait,
-            gpu,
-            gpu_span,
-            uploaded_cells,
-            failed,
-        } = self.usage;
-        if self.stage_timing && applies > 0 {
-            tracing::info!(
-                target: crate::METAL_STAGE_TIMING,
-                completed = !failed && !std::thread::panicking(),
-                applies,
-                samples,
-                predicted,
-                sub_blocks,
-                kernel_cells = uploaded_cells,
-                prepare_seconds = prepare.as_secs_f64(),
-                wait_seconds = wait.as_secs_f64(),
-                gpu_seconds = gpu,
-                gpu_span_seconds = gpu_span.map_or(0.0, |(first, last)| last - first),
-                "metal backend"
-            );
+        if self.stage_timing {
+            self.usage.log();
         }
     }
 }
@@ -1059,14 +1042,12 @@ impl MetalBackend<'_> {
         mode: Mode,
         acc: &mut GridAccumulator,
     ) -> Result<(), OperatorError> {
-        let kind = TapsKind::of(mode);
         let (layout, storage, sumwt) = acc.backend_parts();
         let terms = layout
             .term_range(mode)
             .unwrap_or_else(|| panic!("accumulator holds no {mode:?} terms"));
         let targets = Targets {
-            kind,
-            weight_origin: mode != Mode::Data,
+            mode,
             adjoint: Some((layout, terms)),
             model: None,
         };
@@ -1099,8 +1080,7 @@ impl MetalBackend<'_> {
         );
         let buffer = self.model_copy(model)?;
         let targets = Targets {
-            kind: TapsKind::Imaging,
-            weight_origin: false,
+            mode: Mode::Data,
             adjoint: None,
             model: Some(model.layout()),
         };
@@ -1144,8 +1124,7 @@ impl MetalBackend<'_> {
             self.batch = self.device.buffer(bytes)?;
         }
         let targets = Targets {
-            kind: TapsKind::Imaging,
-            weight_origin: false,
+            mode: Mode::Data,
             adjoint: None,
             model: Some(grids.layout()),
         };
@@ -1216,8 +1195,7 @@ impl MetalBackend<'_> {
             .term_range(Mode::Data)
             .expect("residual gridding needs the data terms");
         let targets = Targets {
-            kind: TapsKind::Imaging,
-            weight_origin: false,
+            mode: Mode::Data,
             adjoint: Some((layout, terms)),
             model: None,
         };
@@ -1251,8 +1229,7 @@ impl MetalBackend<'_> {
             .term_range(Mode::Data)
             .expect("residual gridding needs the data terms");
         let targets = Targets {
-            kind: TapsKind::Imaging,
-            weight_origin: false,
+            mode: Mode::Data,
             adjoint: Some((layout, terms)),
             model: Some(model.layout()),
         };

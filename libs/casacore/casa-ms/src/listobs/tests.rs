@@ -307,6 +307,9 @@ fn correlation_selector_rejects_empty_and_invalid_values() {
         format!("{invalid}").contains("not a supported Stokes/correlation name"),
         "{invalid}"
     );
+    assert_eq!(parse_correlation_selector("ABS_RR").unwrap(), vec![5]);
+    assert_eq!(parse_correlation_selector("ABS_WVR").unwrap(), vec![1]);
+    assert_eq!(parse_correlation_selector("ABS_ALL").unwrap().len(), 12);
 }
 
 #[test]

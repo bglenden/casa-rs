@@ -75,6 +75,16 @@ path = "src/bin/tsdimaging.rs"
 required-features = ["imaging"]
 
 [[bin]]
+name = "apparentsens"
+path = "src/bin/apparentsens.rs"
+required-features = ["imaging"]
+
+[[bin]]
+name = "widebandpbcor"
+path = "src/bin/widebandpbcor.rs"
+required-features = ["imaging"]
+
+[[bin]]
 name = "importvla"
 path = "src/bin/importvla.rs"
 required-features = ["vla"]
@@ -135,6 +145,86 @@ path = "src/bin/imtrans.rs"
 required-features = ["images"]
 
 [[bin]]
+name = "makemask"
+path = "src/bin/makemask.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imfit"
+path = "src/bin/imfit.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imcontsub"
+path = "src/bin/imcontsub.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imcollapse"
+path = "src/bin/imcollapse.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imsmooth"
+path = "src/bin/imsmooth.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imval"
+path = "src/bin/imval.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imrebin"
+path = "src/bin/imrebin.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imreframe"
+path = "src/bin/imreframe.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imhistory"
+path = "src/bin/imhistory.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "specflux"
+path = "src/bin/specflux.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "specfit"
+path = "src/bin/specfit.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "specsmooth"
+path = "src/bin/specsmooth.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "spxfit"
+path = "src/bin/spxfit.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "rmfit"
+path = "src/bin/rmfit.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imdev"
+path = "src/bin/imdev.rs"
+required-features = ["images"]
+
+[[bin]]
+name = "imbaseline"
+path = "src/bin/imbaseline.rs"
+required-features = ["images"]
+
+[[bin]]
 name = "concat"
 path = "src/bin/concat.rs"
 required-features = ["ms"]
@@ -155,6 +245,106 @@ path = "src/bin/msexplore.rs"
 required-features = ["ms"]
 
 [[bin]]
+name = "uvcontsub"
+path = "src/bin/uvcontsub.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "phaseshift"
+path = "src/bin/phaseshift.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "fixvis"
+path = "src/bin/fixvis.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "fixplanets"
+path = "src/bin/fixplanets.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "cvel2"
+path = "src/bin/cvel2.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "conjugatevis"
+path = "src/bin/conjugatevis.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "visstat"
+path = "src/bin/visstat.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "vishead"
+path = "src/bin/vishead.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "listvis"
+path = "src/bin/listvis.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "listhistory"
+path = "src/bin/listhistory.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "flagcmd"
+path = "src/bin/flagcmd.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "defintent"
+path = "src/bin/defintent.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "asdmsummary"
+path = "src/bin/asdmsummary.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "listsdm"
+path = "src/bin/listsdm.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "plotants"
+path = "src/bin/plotants.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "importuvfits"
+path = "src/bin/importuvfits.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "importfitsidi"
+path = "src/bin/importfitsidi.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "listfits"
+path = "src/bin/listfits.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "msuvbin"
+path = "src/bin/msuvbin.rs"
+required-features = ["ms"]
+
+[[bin]]
+name = "msuvbinflag"
+path = "src/bin/msuvbinflag.rs"
+required-features = ["ms"]
+
+[[bin]]
 name = "calibrate"
 path = "src/bin/calibrate.rs"
 required-features = ["calibration"]
@@ -167,6 +357,21 @@ required-features = ["calibration"]
 [[bin]]
 name = "mstransform"
 path = "src/bin/mstransform.rs"
+required-features = ["calibration"]
+
+[[bin]]
+name = "sdtimeaverage"
+path = "src/bin/sdtimeaverage.rs"
+required-features = ["calibration"]
+
+[[bin]]
+name = "sdpolaverage"
+path = "src/bin/sdpolaverage.rs"
+required-features = ["calibration"]
+
+[[bin]]
+name = "sdfixscan"
+path = "src/bin/sdfixscan.rs"
 required-features = ["calibration"]
 
 [[bin]]

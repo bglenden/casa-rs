@@ -11,18 +11,15 @@
 //! the paraboloid, so off axis the two agree only to several per cent;
 //! T1.5 `refim_mawproject` carries the CASA parity. A two-window track
 //! checks that a native cache generated for another SPW selection is
-//! regenerated, not reused (#735, #741), and that tclean's `conjbeams`,
+//! replaced only on explicit request (#735, #741, #2711), and that tclean's `conjbeams`,
 //! `wbawp` and `wprojplanes` reach the cells (#980).
 
 use std::path::Path;
-use std::sync::Arc;
 
 use casa_numerics::AnnularApertureVoltageTable;
 use casa_simulation::synthetic::{Antenna, SpectralSetup, tutorial_vla_a_antennas};
-use casa_tables::log_table::{CasaLogLayer, CasaPriority, MemorySink};
 use ndarray::Array2;
 use serde_json::{Value, json};
-use tracing_subscriber::layer::SubscriberExt;
 
 use super::fixture::{
     Component, Geometry, Observation, ProductContract, Products, Setup, SpectralAxis, box_sum, peak,
@@ -310,7 +307,7 @@ const TWO_WINDOW_GEOMETRY: Geometry = Geometry::square(512, 10.0);
 
 /// [`setup`] observing two L-band windows, 1.4 and 1.6 GHz, on the
 /// smaller [`TWO_WINDOW_GEOMETRY`].
-fn two_window_setup() -> Setup {
+pub(super) fn two_window_setup() -> Setup {
     Setup {
         spectral_windows: vec![
             lband_window("t1-lband-low", 1.4e9),
@@ -654,15 +651,10 @@ fn aw_mtmfs_restart_corrects_both_terms_with_the_saved_pb() {
     }
 }
 
-/// #735 end to end: a cell's conjugate beam and its lookup depend on the
-/// whole selected frequency list, so a native cache generated for two SPWs
-/// does not serve a run of one. Run A images both windows into the cache,
-/// run B images the lower window with the same cache and `generate-missing`,
-/// run C images it into a fresh cache. B warns that the cache belongs to
-/// another request, regenerates it to exactly C's cells, and publishes C's
-/// products.
+/// A different SPW selection requires explicit replacement (#2711).
+/// The regenerated cache must give the same products as a fresh one.
 #[test]
-fn a_native_cache_reused_across_an_spw_selection_change_gives_a_fresh_caches_products() {
+fn a_native_cache_requires_explicit_regeneration_across_an_spw_selection_change() {
     let observation = Observation::synthesise_setup(
         two_window_setup(),
         &[("centre", CENTRE), ("off-axis", OFF_AXIS)],
@@ -677,28 +669,17 @@ fn a_native_cache_reused_across_an_spw_selection_change_gives_a_fresh_caches_pro
     let (_, wide) = observation.image("aw-wide", cached_clean("0,1", &shared, &surface));
     let wide_entries = entries(&shared);
 
-    let warnings = Arc::new(MemorySink::new(CasaPriority::Warn));
-    let subscriber = tracing_subscriber::registry().with(CasaLogLayer::filtered(warnings.clone()));
-    let (_, reused) = tracing::subscriber::with_default(subscriber, || {
-        observation.image("aw-reused", cached_clean("0", &shared, &surface))
-    });
-    let (_, fresh) = observation.image("aw-fresh", cached_clean("0", &fresh_cache, &surface));
+    let mut narrow = cached_clean("0", &shared, &surface);
+    let error = observation
+        .try_image("aw-refused", narrow.clone())
+        .err()
+        .expect("generate-missing must preserve another request's cache");
+    assert!(error.contains("generated for another request"), "{error}");
+    assert_eq!(entries(&shared), wide_entries);
 
-    let regenerations = warnings
-        .records()
-        .expect("captured warnings")
-        .into_iter()
-        .filter(|record| {
-            record.message.contains("does not belong to this request")
-                && record.message.contains("regenerating it")
-        })
-        .count();
-    assert_eq!(
-        regenerations, 1,
-        "B warns once that it regenerates the cache"
-    );
-    // A's cache held both windows' cells; B left exactly the cells a fresh
-    // cache of the one window holds.
+    narrow["native_cf_policy"] = json!("regenerate");
+    let (_, reused) = observation.image("aw-regenerated", narrow);
+    let (_, fresh) = observation.image("aw-fresh", cached_clean("0", &fresh_cache, &surface));
     assert_eq!(entries(&shared), entries(&fresh_cache));
     assert_ne!(wide_entries, entries(&fresh_cache), "A's cache was wider");
     assert_ne!(
@@ -925,6 +906,7 @@ fn an_aw_cube_nearest_samples_a_multichannel_window() {
     let surface = observation.scratch("evla.surface");
     std::fs::write(&surface, surface_text()).expect("write the EVLA surface");
     let mut controls = cached_clean("0", &observation.scratch("two-cf"), &surface);
+    controls["native_cf_policy"] = json!("regenerate");
     let fields = controls.as_object_mut().expect("controls");
     fields.insert("niter".into(), json!(0));
     fields.insert("specmode".into(), json!("cube"));

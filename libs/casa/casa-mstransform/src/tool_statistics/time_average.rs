@@ -9,7 +9,7 @@ use casa_tables::Table;
 use ndarray::ArrayD;
 use num_complex::Complex32;
 
-use super::cube::{CubeInput, SampleAxes, WeightCells, read_cells, required};
+use super::cube::{CubeInput, SampleAxes, WeightCells, required};
 use super::reduction::Moments;
 use super::rows::Row;
 use super::spec::{Axis, Column, Weighting};
@@ -133,12 +133,12 @@ impl TimeAverage {
         let cells = input.read_data(name, &physical)?;
         let table = input.table;
         let flags = if self.mask {
-            read_cells(table, "FLAG", &physical)?
+            input.read_column("FLAG", &physical)?
         } else {
             Vec::new()
         };
-        let weights = WeightCells::read(table, &physical, self.weighting)?;
-        let groups = self.groups(table, rows, &physical)?;
+        let weights = WeightCells::read(table, input.parts, &physical, self.weighting)?;
+        let groups = self.groups(table, input.parts, rows, &physical)?;
         let first = groups
             .first()
             .ok_or_else(|| shape_error("baseline group"))?;
@@ -203,9 +203,15 @@ impl TimeAverage {
         Ok(center - interval * 0.5)
     }
 
-    fn groups(&self, table: &Table, rows: &[Row], physical: &[usize]) -> MsResult<Vec<TimeGroup>> {
+    fn groups(
+        &self,
+        table: &Table,
+        parts: Option<&[super::packed::PhysicalPart]>,
+        rows: &[Row],
+        physical: &[usize],
+    ) -> MsResult<Vec<TimeGroup>> {
         let uvw = if self.max_uvw_distance > 0.0 {
-            read_cells(table, "UVW", physical)?
+            super::cube::read_cells_layout(table, parts, "UVW", physical)?
         } else {
             Vec::new()
         };

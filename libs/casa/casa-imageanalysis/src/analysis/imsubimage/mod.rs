@@ -20,7 +20,8 @@ mod deviation;
 mod findsources;
 mod getprofile;
 pub use getprofile::{
-    ImageReadProfile, ProfileFrequencyFrame, ReadProfileOptions, read_image_profile,
+    ImageReadProfile, ProfileFrequencyFrame, ReadProfileOptions, profile_coordinates_for_planes,
+    read_image_profile,
 };
 mod fitcomponents;
 pub(in crate::analysis) mod fitprofile;
@@ -50,6 +51,7 @@ mod read_section;
 pub(in crate::analysis) mod read_window;
 mod rebin;
 pub(super) mod region;
+pub use region::union_crtf_ellipse;
 mod region_write;
 pub use region_write::{put_image_region, validate_put_region_shapes};
 mod replace_masked;

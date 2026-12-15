@@ -32,6 +32,8 @@ finally:
 - Use [the API reference](api.md) for task return types, errors, and
   individual tool methods.
 
+See [CASA task and tool coverage](../casa-coverage.md) for implementation status and scope by method.
+
 ## Plotting and image inspection
 
 Install the `plot` extra to render with Matplotlib. Use

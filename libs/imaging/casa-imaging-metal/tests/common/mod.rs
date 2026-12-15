@@ -3,6 +3,8 @@
 
 #![allow(dead_code, reason = "each law file uses a subset of the fixtures")]
 
+pub mod comparison;
+
 use casa_core::Correlation;
 use casa_imaging_metal::MetalBackend;
 use casa_imaging_model::PolarizationCoordinate;

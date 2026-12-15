@@ -30,6 +30,8 @@ images = [
     "dep:casa-imageanalysis",
     "dep:casa-images",
     "dep:casa-lattices",
+    "dep:casa-measures",
+    "dep:ndarray",
 ]
 imstat-test-hooks = ["images", "casa-imageanalysis/imstat-test-hooks"]
 solve-test-hooks = ["calibration", "casa-calibration/solve-test-hooks"]
@@ -39,6 +41,7 @@ ms = [
     "casa-flagging/msv4",
     "casa-mstransform/msv4",
     "dep:casa-atmosphere",
+    "dep:casa-images",
     "dep:casa-measures",
     "dep:casa-ms",
     "dep:casa-numerics",

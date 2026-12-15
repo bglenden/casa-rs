@@ -44,6 +44,19 @@ TOOLS = (
     "agentflagger",
     "wvr",
     "singledishms",
+    "regionmanager",
+    "imagemetadata",
+    "imagepol",
+    "iterbotsink",
+    "synthesisutils",
+    "synthesisimstore",
+    "synthesisnormalizer",
+    "synthesisdeconvolver",
+    "synthesisimager",
+    "linearmosaic",
+    "vpmanager",
+    "mstransformer",
+    "synthesismaskhandler",
 )
 
 

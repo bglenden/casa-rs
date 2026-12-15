@@ -118,7 +118,7 @@ fn feather_typed(
                 beams,
                 high.coordinates(),
                 0,
-                request,
+                request.into(),
                 cancellation,
             )
         })
@@ -142,44 +142,17 @@ fn feather_typed(
                 (hi_beam, lo_beam),
                 high.coordinates(),
                 channel,
-                request,
+                request.into(),
                 cancellation,
             )?;
             &plane_filter
         };
-        check(cancellation)?;
-        let high_fft = centered_fft2(
-            &planes
-                .view(plane, &high_data)
-                .mapv(|value| Complex32::new(value, 0.0)),
+        let image_plane = combine_planes(
+            planes.view(plane, &high_data),
+            planes.view(plane, &low_data),
+            transfer,
             cancellation,
         )?;
-        let low_fft = centered_fft2(
-            &planes
-                .view(plane, &low_data)
-                .mapv(|value| Complex32::new(value, 0.0)),
-            cancellation,
-        )?;
-        let mut combined = Array2::<Complex32>::zeros((nx, ny));
-        for x in 0..nx {
-            for start in (0..ny).step_by(PIXEL_BATCH) {
-                check(cancellation)?;
-                for y in start..(start + PIXEL_BATCH).min(ny) {
-                    let high_weight = transfer.crossover[(x, y)];
-                    let low_value = transfer
-                        .low_filter
-                        .as_ref()
-                        .map_or(low_fft[(x, y)], |filter| low_fft[(x, y)] * filter[(x, y)]);
-                    combined[(x, y)] =
-                        high_fft[(x, y)] * high_weight + low_value * transfer.low_scale;
-                }
-                #[cfg(feature = "selected-image-test-hooks")]
-                crate::selected_image_test_hooks::observe(
-                    crate::selected_image_test_hooks::Checkpoint::FeatherCombineBlock,
-                );
-            }
-        }
-        let image_plane = centered_ifft2(&combined, cancellation)?;
         Zip::from(planes.view_mut(plane, &mut output_data))
             .and(&image_plane)
             .for_each(|out, value| *out = value.re);
@@ -366,6 +339,86 @@ fn plane_beam(
     Ok(beam)
 }
 
+/// Fourier combination settings shared by feather and SDINT.
+#[derive(Clone, Copy)]
+pub struct FeatherOptions {
+    /// Relative gain of the low-resolution plane.
+    pub sdfactor: f32,
+    /// Effective dish diameter in metres.
+    pub effdishdiam: f32,
+    /// Apply the nominal dish filter when no diameter is given.
+    pub lowpassfiltersd: bool,
+}
+impl From<&FeatherRequest> for FeatherOptions {
+    fn from(r: &FeatherRequest) -> Self {
+        Self {
+            sdfactor: r.sdfactor,
+            effdishdiam: r.effdishdiam,
+            lowpassfiltersd: r.lowpassfiltersd,
+        }
+    }
+}
+
+/// Combine aligned, x-major sky planes on a common grid.
+///
+/// # Errors
+/// Returns an error for invalid dimensions, beams, or filter geometry.
+pub fn feather_plane(
+    shape: [usize; 2],
+    high: &[f32],
+    low: &[f32],
+    beams: (GaussianBeam, GaussianBeam),
+    coordinates: &CoordinateSystem,
+    channel: usize,
+    options: FeatherOptions,
+) -> Result<Vec<f32>, ImageError> {
+    if shape.contains(&0) || beams.0.is_null() || beams.1.is_null() {
+        return Err(invalid("invalid feather geometry"));
+    }
+    let high = ndarray::ArrayView2::from_shape(shape, high)
+        .map_err(|_| invalid("invalid high-resolution shape"))?;
+    let low = ndarray::ArrayView2::from_shape(shape, low)
+        .map_err(|_| invalid("invalid low-resolution shape"))?;
+    let transfer = plane_transfer(shape, beams, coordinates, channel, options, None)?;
+    Ok(combine_planes(high, low, &transfer, None)?
+        .iter()
+        .map(|z| z.re)
+        .collect())
+}
+
+fn combine_planes(
+    high: ndarray::ArrayView2<'_, f32>,
+    low: ndarray::ArrayView2<'_, f32>,
+    transfer: &PlaneTransfer,
+    cancellation: Option<&Cancellation>,
+) -> Result<Array2<Complex32>, ImageError> {
+    let (nx, ny) = high.dim();
+    check(cancellation)?;
+    let high_fft = centered_fft2(&high.mapv(|value| Complex32::new(value, 0.0)), cancellation)?;
+    let low_fft = centered_fft2(&low.mapv(|value| Complex32::new(value, 0.0)), cancellation)?;
+    let mut combined = Array2::<Complex32>::zeros((nx, ny));
+    for x in 0..nx {
+        for start in (0..ny).step_by(PIXEL_BATCH) {
+            check(cancellation)?;
+            for y in start..(start + PIXEL_BATCH).min(ny) {
+                let high_weight = transfer.crossover[(x, y)];
+                let low_value = transfer
+                    .low_filter
+                    .as_ref()
+                    .map_or(low_fft[(x, y)], |filter| low_fft[(x, y)] * filter[(x, y)]);
+                combined[(x, y)] = high_fft[(x, y)] * high_weight + low_value * transfer.low_scale;
+            }
+            #[cfg(feature = "selected-image-test-hooks")]
+            crate::selected_image_test_hooks::observe(
+                crate::selected_image_test_hooks::Checkpoint::FeatherCombineBlock,
+            );
+        }
+    }
+    let image_plane = centered_ifft2(&combined, cancellation)?;
+
+    Ok(image_plane)
+}
+
 struct PlaneTransfer {
     crossover: Array2<Complex32>,
     low_filter: Option<Array2<Complex32>>,
@@ -377,7 +430,7 @@ fn plane_transfer(
     (high, low): (GaussianBeam, GaussianBeam),
     coordinates: &CoordinateSystem,
     channel: usize,
-    request: &FeatherRequest,
+    request: FeatherOptions,
     cancellation: Option<&Cancellation>,
 ) -> Result<PlaneTransfer, ImageError> {
     let (low, low_filter) =
@@ -396,7 +449,7 @@ fn single_dish_filter(
     low_beam: GaussianBeam,
     coordinates: &CoordinateSystem,
     channel: usize,
-    request: &FeatherRequest,
+    request: FeatherOptions,
     cancellation: Option<&Cancellation>,
 ) -> Result<(GaussianBeam, Option<Array2<Complex32>>), ImageError> {
     if !request.effdishdiam.is_finite() {

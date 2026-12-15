@@ -640,6 +640,10 @@ fn visibility_group(
             format!("antenna1-{antenna1}"),
             format!("Antenna {antenna1}"),
         ),
+        MsColorAxis::Antenna2 => (
+            format!("antenna2-{antenna2}"),
+            format!("Antenna {antenna2}"),
+        ),
         MsColorAxis::Baseline => {
             let label = format!("a{antenna1}-a{antenna2}");
             (format!("baseline-{label}"), label)

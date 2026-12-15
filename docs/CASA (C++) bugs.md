@@ -254,6 +254,14 @@ one more component than the reported minor-cycle count. In a Cotton-Schwab run,
 that means the model, residual, restored image, and controller stop/refresh
 decisions can shift by up to one extra component per Hogbom minor-cycle block.
 
+The [Sgr A inserted C replay](tutorial-parity/vla-source-subtraction.md#locating-the-inserted-c-peak-difference)
+also confirms this at the end of a long run. CASA reports 3,640 more
+iterations from the 1,360 checkpoint to the 5,000 limit. Replaying
+3,640 fused single-precision updates gives 0.00297 normalized RMS
+model error. Update 3,641 reproduces every CASA model pixel exactly.
+The extra update changes the peak residual by only 0.002 mJy/beam
+after visibility prediction. It cannot explain the 6.2% peak gap.
+
 The first repro used:
 
 - dataset: `.../casatestdata/measurementset/vla/sim_data_VLA_jet.ms`
@@ -7173,6 +7181,40 @@ casa-rs uses both masks for both contributions. A pixel masked in either
 input contributes neither signal nor coverage, and valid pointings still
 contribute there. [Imaging issue #1515](https://github.com/bglenden/casa-rs/issues/1515)
 
+## Linear mosaicking loses coverage on the same sky grid
+
+The [R1.1 decision](https://github.com/bglenden/casa-rs/blob/main/suites/perf/imager/evidence/issue1517-linearmosaic.md#r11-decision)
+retains the union of valid coverage on equivalent grids. Silent removal
+of valid pixels changes the scientific result.
+
+CASA 6.7.6.14's five `test_tool_linearmosaic.py` cases use two pointings
+with the same 1024 × 1024 × 3 grid. Both image masks equal their beam
+masks. The tests sample the source centre, where both implementations
+agree. The full images expose two separate problems.
+
+* In a fresh mosaic, `LinearMosaic::makeEmptyImage` represents the
+  reference right ascension as −1.0494882958398402 rad. The input uses
+  5.233697011339746 rad. These denote the same longitude, but the
+  coordinate comparison in `ImageRegrid` sends the inputs through linear
+  interpolation. At mask edges it rejects 2,646 and 2,572 valid beam
+  samples respectively. Summing the two regridded beams reproduces
+  CASA's flat-noise weights to 2.51e-8 normalized RMS. Adding exactly
+  2π to the output longitude before regridding restores every sample.
+  Forcing interpolation with the corrected longitude reintroduces losses.
+  The fresh mosaics lose 3,294 samples with positive combined coverage.
+* Adding the second pointing to a copy of the first produces accurate
+  stored values but leaves the first mask on the signal and weight
+  images. It conceals 156,155 samples with positive combined coverage.
+  CASA also omits the brightness unit on new signal and Sault images.
+
+casa-rs adds valid contributions directly on the common grid, exposes
+the combined weights and preserves Jy/beam on signal and Sault images.
+All 15 arrays match independent double-precision sums within 5.84e-8
+normalized RMS, with identical nonzero support. The
+[reproducer](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/linearmosaic_oracle.py) records the raw
+CASA comparisons and the longitude control for
+[#1517](https://github.com/bglenden/casa-rs/issues/1517).
+
 ## `bandpass` suppresses its runtime exceptions
 
 - CASA version: 6.7.6.14
@@ -9856,6 +9898,43 @@ selected at pixel 1 shows the same mismatch. The output write position is
 initialized to zero and only the spectral position is updated. Casa-rs
 writes the fitted result to the selected polarization and ancillary position.
 The input grid and validity mask remain present in both requested images.
+
+### `image.fitprofile` can leave a model after refusing the residual
+
+Fit a Gaussian to a 2 × 2 × 31 Float cube with `multifit=True`, a new
+model name and an existing residual image. CASA 6.7.6.14 raises
+`already exists` and leaves the new model on disk. The original residual
+is intact. `ImageProfileFitter::fit` writes the model before attempting
+the residual. Both use the default `overwrite=false`. The separate
+solution and normalized sigma writers allow replacement.
+
+The shared casa-rs fitter checks both spectrum paths before publishing
+any images. A collision preserves the input and existing residual and
+leaves no partial model. This also protects callers of `specfit` and
+`spxfit`. [The regression tests](https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_image_fitprofile.py)
+check rollback and the distinct replacement rules.
+
+### A fully fixed Gaussian can crash `image.fitprofile` on Linux
+
+Start with a 3 × 2 × 31 Float cube filled with 7. Call CASA 6.7.6.14
+with `axis=2, multifit=True, chans="4", pampest=7, pcenterest=0,`
+`pfwhmest=4, pfix="pcf", logresults=False`. The Linux x86-64 wheel
+segfaults with or without an amplitude output. Selecting channels
+`4~5` also crashes. With those two channels and `pfix="cf"`, both
+engines fit amplitude 7.54860507. Both reject fitting a free amplitude
+to a single sample.
+
+With no free parameters, `GenericL2Fit<double>::buildMatrix` still
+calls `LSQFit::makeNorm`. It requests row zero before looping over the
+unknowns. The Linux trace at `buildMatrix+0x1ee` showed zero unknowns,
+a null matrix and a load from address `0x20`. This happens before
+writing an image. Earlier [paired checks](https://github.com/bglenden/casa-rs/pull/2098)
+completed on another build.
+
+Casa-rs evaluates the supplied Gaussian and reports zero parameter
+errors. In `test_fully_fixed_gaussian_evaluates_the_selected_channel`,
+both readers recover the six valid amplitudes and model values of 7,
+zero errors and residuals, and the selected frequency of 1,414,989,000 Hz.
 
 ### `image.fitprofile` can mislabel or leave part of a fitted spectrum
 
@@ -12566,3 +12645,928 @@ TypeError: 'module' object is not callable
 ```
 
 This matches the upstream CASA 6 known-issue warning documented on the CASA Guides page (`ACA_Simulation`, `oldid=36834`). `casa-rs` executes the full `simanalyze` TP + ACA feathering and 12 m combination workflow without error.
+
+## `imagepol.complexlinpol` and `complexfraclinpol` leak output directories on unequal-beam errors
+
+On a multi-beam Stokes cube whose per-channel beams differ across `I`/`Q`/`U`
+(`pol_neq_beams.fits`), CASA 6.7.6.14's `ImagePol::complexLinearPolarisation`
+and `ImagePol::complexFractionalLinearPolarisation` create the destination
+image directory on disk (`hh`) before validating beam equality across Stokes
+planes, leaving an empty/incomplete directory behind when the call raises an
+exception. `casa-rs` checks restoring-beam equality across the required Stokes
+planes before creating the output image directory so failed calls leave no
+filesystem artifact. Both original tests fail at `shutil.rmtree('hh')`.
+The [independent checks](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/test_r11_native_outputs.py)
+require the equal-beam product and verify that unequal beams cause an
+exception and leave no output or open tables.
+
+## CASA WCSLIB `90.0 - delta_0` degree subtraction drifts 1–3 ULPs on `n4826_bima.im` (`imval`)
+
+On `n4826_bima.im` (`crval = [3.38915597, 0.37847028] rad`, `crpix = [128, 128]`,
+`SIN` projection), CASA 6.7.6.14's WCSLIB `celset` computes
+`euler[1] = 90.0 - delta_0` in degrees (already losing `+2 ULPs` at `crpix`)
+and adds `dlon` in degrees onto `194.184 deg`. Verified against 60-digit exact
+trigonometric evaluation at pixel `[45, 45]`, `casa-rs` (`DirectionCoordinate`)
+matches exact math to `0 ULPs` on both RA (`0x1.b1de0cefbe9a6p+1`) and Dec
+(`0x1.8324386d1b709p-2`), while CASA WCSLIB drifts `+1 ULP` in RA
+(`+4.44e-16 rad`) and `+3 ULPs` in Dec (`+1.67e-16 rad`). Because
+`test_task_imval.py` (`test_coord_return`) checks `< 1e-16` against `ia.toworld`
+at `[45, 45]` (smaller than `np.spacing(3.39) = 4.44e-16`), `casa-rs` preserves
+the more accurate coordinates. The copied test fails unchanged.
+The separate regression requires both rounded hexadecimal values exactly.
+
+## `casacore::LSQFit` zero-DOF `chi2` subtraction noise emits nonzero errors (`spxfit`)
+
+On `cubeApF.im` (`spxfit::test_mask_and_pixels`), `59` of the `139` unmasked
+pixels have `<= 2` unmasked channels for a `2`-parameter `plp` fit (`dof <= 0`,
+where the true statistical variance is zero/undefined). `casacore::LSQFit`
+computes `chi2 = sum(y^2) - sol · g`, leaving `+1`-ULP (`~1e-32`) cancellation
+noise (`err ~ 1e-16`) on `8` zero-DOF pixels (`[477, 181]`, `[467, 183]`,
+`[370, 232]`, `[512, 375]`, `[509, 384]`, `[471, 509]`, `[462, 511]`,
+`[472, 512]`) and `0.0` on the remaining `51`, causing `SpectralFitter` to switch
+between `10`-decimal (`+/- 0.0000000000`) and `3`-sig-fig (`+/- 0.000`) log
+formatting, and shifting `2` underdetermined `1`-channel pixels (`[339, 268]`,
+`[496, 179]`) by `1 ULP` of `f32` (`2.384e-7`). `casa-rs` sets exact `0.0` error
+when `dof <= 0`. The original pixel check fails unchanged. In the separate
+regression only the two named spectral-index pixels can differ by as much
+as one binary32 step above the original threshold. All masks and reference
+coordinates agree. Both coefficients for each of the eight named pixels
+have zero displayed error and agree to the printed three significant digits.
+All other log lines except the upstream time and path exclusions match.
+
+## `uvcontsub` leaves a partial `outputvis` directory when `fitspec` validation fails
+
+- Status: CASA defect; `casa-rs` stages and refuses cleanly before publishing
+- Affected code: `UVContSubTVI` setup inside CASA's `mstransform` pipeline
+
+In `test_task_uvcontsub.py` (`test_fitspec_multifield_wrong_field` and
+`test_fitspec_multifield_wrong_format`), CASA 6.7.6.14 creates the `outputvis`
+MeasurementSet directory via `mstransform` before validating `fitspec` field,
+SPW, and dictionary keys, leaving a partial/empty MS on disk when the task
+raises `RuntimeError`. The upstream test file calls `shutil.rmtree(self.output)`
+without `ignore_errors` between sub-cases. `casa-rs` parses and validates
+`fitspec` (field IDs, SPW IDs, and channel specifications) against the input
+MS before creating `outputvis`, so rejected calls leave no stale directory on
+disk. Each original test fails at the first cleanup. The supplementary
+check extracts the ten original dictionaries and requires a `RuntimeError`
+and absence of `outputvis` after each one.
+
+## ALMA response tests depend on scratch products (#2699)
+
+In CASA 6.7.6.14, `vpmanager_test.test9` requests ALMA responses at
+100 GHz for DV, DA, PM and CM. The ALMA aperture calculation leaves
+`aperture_pol9.im`, `imaperture_pol9.im` and `reaperture_pol9.im`.
+The `createantresp` cases also leave `AntennaResponsesDesc.tabdsc`.
+The original class cleanup assumes all four paths exist. All 17 native test
+bodies ran successfully, then cleanup failed at the first missing image.
+casa-rs resolves the antenna records and writes the requested response
+table without these side effects. A separate check reads both output
+rows, the three subbands per antenna type and the image records,
+and verifies that none of the scratch paths exist.
+
+## The conjugatevis overwrite check compares whole seconds (#2699)
+
+The stock `test_overwriteTrue` calls `conjugatevis` twice on
+`gaincaltest2.ms` and compares modification times through `time.ctime`.
+Two replacements within one second can produce identical strings.
+The pinned test passed on both implementations during the paired M2
+replay. A separate regression puts a marker inside the first copy and
+checks that replacement removes it and conjugates every DATA sample.
+
+## `msuvbin` omits `UVW` and phase rotation for shifted `phasecenter` when `wproject=False`
+
+- Status: CASA defect; `casa-rs` rotates `UVW` and visibility phases to the target `phasecenter`
+- Affected code: `MSUVBin::gridData` vs `MSUVBin::gridDataConv` / `inplaceSmallBW` / `inplaceLargeBW`
+
+In CASA 6.7.6.14, `msuvbin(..., phasecenter='J2000 19h59m38.5s +40d44m01.5s', wproject=False)`
+writes the requested `phasecenter` into the output `FIELD.PHASE_DIR` and `MSUVBIN`
+coordinate system, yet `MSUVBin::gridData` does not call `VisBufferUtil::rotateUVW`
+(which CASA's `gridDataConv` for `wproject=True` and `inplaceSmallBW`/`inplaceLargeBW`
+do call), so `UVW` and visibility phases remain referenced to the input `FIELD.PHASE_DIR`
+(e.g., first unflagged `ch0` `W = 82.64547715` on `refim_point.ms`, identical to unshifted
+`19h59m28.5s`). `casa-rs` applies the `PhaseShiftingTvi` `UVW` and phase rotation to
+`options.phasecenter` before binning (`W = 82.61477305`), matching running CASA
+`phaseshift` followed by `msuvbin` (`W = 82.61477305`).
+
+## `phaseshift` cross-frame `FIELD.PHASE_DIR` differs from casacore by `2.27e-11` rad (`GALACTIC -> J2000`) and 1 ULP (`ICRS -> J2000`)
+
+- Status: casacore numerical defect (`GALtoJ2000` unnormalized) and `f64` rounding (`ICRS -> J2000`); `casa-rs` retains unit-vector normalization (#850, #2699)
+- Affected code: `measures/Measures/MeasData.cc` (`GALtoJ2000`), `measures/Measures/MCDirection.cc` (`doConvert`), `casatasks/tests/tasks/test_task_phaseshift.py:161-166`
+
+As documented in [Direction latitudes come from an unnormalized vector](#direction-latitudes-come-from-an-unnormalized-vector),
+casacore's 10-digit `GALtoJ2000` matrix is orthogonal only to `~7e-11` and
+`MCDirection::doConvert` does not renormalize the resulting vector before
+`MVDirection::getLat()` takes `asin(z)`. In `test_task_phaseshift.py`
+(`test_phasecenter_dict_one_out`, `GALACTIC -> J2000`), casacore returns
+`Dec = -0.39519368861294` rad whereas unit-normalized `casa-rs` returns
+`-0.39519368863563836` rad (`2.27e-11` rad / `~4.7 µas` difference). In
+`test_phasecenter_dict_with_field_selection_overlapping` (`ICRS -> J2000`),
+`casa-rs` differs in `Dec` by 1 ULP (`0.6998770207257903` vs
+`0.6998770207257902`, `1.11e-16` rad / `~0.023 nas`). Because
+`test_task_phaseshift.py` compares `PHASE_DIR` with strict `assertEqual` (`0`
+tolerance), the unchanged tests fail. The independent replay on
+`uid___A002_X1c6e54_X223-thinned.ms` compared all three fields. Both
+right ascensions and the unselected field are exact. The other Galactic
+latitude difference is 1.49e-11 rad and both ICRS latitude differences
+are one binary64 step. FIELD_ID, TIME and FLAG agree exactly for all
+15,344 Galactic and 11,536 ICRS rows. DATA and UVW normalized RMS are
+1.15e-7 and 6.89e-12 for Galactic, 2.42e-11 and 1.88e-16 for ICRS
+(upper bounds). See the [separate checks](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/test_r11_native_outputs.py).
+
+## `sdpolaverage` inverts `keepflags` in `sdutil.do_mst`
+
+- Status: CASA defect; `casa-rs` retains flagged rows (`keep_flags: true`)
+- Affected code: `casatasks/private/task_sdpolaverage.py:47-51`, `casatasks/private/sdutil.py:607-609`
+
+In CASA 6.7.6.14, `sdpolaverage` explicitly sets `"keepflags": True` in
+`ext_config`, yet `sdutil.do_mst` contains:
+
+```python
+taqlstr = ''
+if ext_config.get('keepflags'):
+    taqlstr = "NOT (FLAG_ROW OR ALL(FLAG))"
+```
+
+That inverted condition discards rows with `FLAG_ROW=True` or all channels
+flagged instead of retaining them when `keepflags` is true. `casa-rs` passes
+`keep_flags: true` into `mstransform_task` so flagged rows are preserved as
+intended by `task_sdpolaverage.py` (while `polarization_average` still zeros and
+re-flags averaged output cells appropriately).
+
+## `sdfixscan` `mode='model'` discards `convolve2d` and fails on disjoint per-line masks
+
+- Status: CASA dead computation and `numpy.ma.polyfit` limitation; `casa-rs` matches `polyfit` output and handles disjoint masks (#2699)
+- Affected code: `casatasks/private/task_sdfixscan.py:198-228`, `casatasks/private/task_sdfixscan.py:315-335`
+
+In CASA 6.7.6.14's `sdfixscan(mode='model')`, `task_sdfixscan.py` validates
+angular `beamsize`/`smoothsize`, runs `self.image.convolve2d(...)` and
+`ia.imagecalc` (`org - conv`), and then discards `self.convimage` by calling
+`self.__polynomial_fit_model(image=self.tmpmskname, ...)` directly on the
+unsmoothed input image. Inside `_get_polyfit_model_array`, `numpy.ma.polyfit(x,
+mdata, order)` applies `numpy.ma.mask_rows`, restricting the fit across all
+perpendicular slices to scan-axis coordinates that are unmasked in every row/column;
+if disjoint masks leave no globally unmasked scan-axis coordinate,
+`numpy.ma.polyfit` fails.
+
+`casa-rs` (`fix_scan` pressed-out mode) enforces the same `beamsize`/`smoothsize`
+angular validation, matches CASA's `mask_rows` behavior whenever shared
+unmasked scan coordinates exist, and falls back to per-line unmasked samples when
+disjoint masks leave no shared scan coordinate (returning an error only if an
+entire individual scan line is masked).
+
+## `sdfixscan` `mode='fft_mask'` crashes on 2D and 3D images with non-zero thresholds
+
+- Status: CASA defect (`TypeError`); `casa-rs` supports 2D, 3D, and 4D images (#2699)
+- Affected code: `casatasks/private/task_sdfixscan.py:364-368`, `casatasks/private/task_sdfixscan.py:421-434`
+
+In CASA 6.7.6.14's `sdfixscan(mode='fft_mask')`, `maskedpixel` is allocated with
+shape `(nfile, *imshape_out)` (3D for a 2D input image, 4D for a 3D input image),
+while the working temporary image is forced to 4D via `create_4d_image`. When
+`tmin` or `tmax` is non-zero and any pixel exceeds the threshold, lines 423/427/432
+index `maskedpixel[i][ix][iy][iaxis2][iaxis3] = pixmsk[ix][iy]` (5D indexing),
+raising `TypeError` on 2D and 3D inputs.
+
+`casa-rs` (`fix_scan` basket-weaving mode) iterates over each direction plane and
+accumulates thresholded pixel restorations in `nx * ny` plane coordinates,
+supporting 2D, 3D, and 4D images consistently while matching CASA's 4D numerical
+results.
+
+## `widebandpbcor` assigns uniform frequencies to non-uniform `spwlist`/`chanlist` and fails on `nterms=1` or zero-sum weights
+
+- Status: CASA defects (`dead Tabular branch`, `ia.imageconcat` `<2` error, NaN/Inf error); `casa-rs` fixes all three (#644, #2699)
+- Affected code: `casatasks/private/task_widebandpbcor.py:184-187`, `casatasks/private/task_widebandpbcor.py:353-364`, `casatasks/private/task_widebandpbcor.py:388-486`
+
+In CASA 6.7.6.14's `widebandpbcor`:
+1. `_calcTaylorFromCube` checks `csys.axiscoordinatetypes()[3] == "Spectral"`
+   first; because `ia.imageconcat` still labels a combined cube's axis 3 as
+   `"Spectral"`, the `elif == "Tabular"` branch is dead code. For non-uniformly
+   spaced `(spwlist, chanlist)` pairs (for example `chanlist=[2, 10, 17]` on
+   `refim_point.ms`), CASA assigns linear `ref + k * inc` frequencies instead of
+   the true channel frequencies (treating a `1.50 GHz` beam as `1.475 GHz`,
+   shifting `pb.tt0 > 0.2` mask count from `3149` to `3061`). `casa-rs` uses the
+   actual LSRK channel frequencies of every `(spw, chan)` pair.
+2. When `nterms=1` with a single-element `spwlist`/`chanlist` (`[0]`, `[1]`),
+   CASA's `ia.imageconcat` fails because it requires at least two input images;
+   `casa-rs` handles single-channel `nterms=1` beam evaluation directly.
+3. When `weightlist` sums to zero (`[0.0, 0.0]`), CASA divides by zero in
+   `_linfit` (`hess / normval`) and raises `ValueError: array must not contain
+   infs or NaNs`; `casa-rs` validates `weightlist` upfront and refuses zero-sum
+   or negative weights cleanly at `weightlist`.
+
+## Zero-size synthesis mask pruning (#2754)
+
+On CASA 6.7.6.14 for macOS arm64, call
+`synthesismaskhandler().pruneregions("m", 0.0, [False, True, False], "out")`
+on an 8 × 6 × 1 × 3 float mask. CASA logs empty region counts and the
+process receives SIGSEGV (exit 139). The macOS faulting frame is
+`casac::synthesismaskhandler::pruneregions` at offset 1412. With a threshold
+of 2 the same input returns normally. In `SDMaskHandler::YAPruneRegions`
+the zero-size path copies the image and returns before resizing either
+count vector. The tool wrapper indexes both vectors for each channel.
+
+casa-rs preserves the copy, including flagged planes, and returns empty
+`N_reg` and `N_reg_pruned` arrays with `prunesize=0.0`. The test
+`test_zero_size_copies_all_planes` covers this path without invoking the
+unsafe CASA call in the test process.
+
+## Single-precision drift in msuvbinner channel 19 (#2759)
+
+Run CASA 6.7.6.14's `test_tool_msuvbinner.py::msuvbinnerTest::test_fill_1ms`
+on `unittest/msuvbinner/refim_point.ms`. Line 54 expects a peak of 0.769271
+to five decimal places. The highest input in channel 19 is 0.7692404389381409.
+All weights are one, so no mean can exceed that input.
+
+For the 4,984 samples in the bin that produces CASA's peak, sequential
+float32 summation gives 0.7692717909812927 after division. Python's
+`math.fsum` gives 0.7692399630098817. The maximum of the independently
+computed bin means is 0.7692400813102722, matching casa-rs. Keep the
+double-precision accumulation and the upstream assertion unchanged. Report
+the failure separately and run `test_channel_19_matches_independent_weighted_means`
+in the Python package with `CASA_RS_TESTDATA_ROOT` set to check every populated
+bin in that channel.
+
+## fixplanets with independent copies of MMS subtables (#2759)
+
+On macOS arm64 with CASA 6.7.6.14, the upstream `test_task_fixplanets.py`
+passes 15 of 17 tests on a fixture with materialized subtable directories.
+Both failures occur on `uid___A002_X1c6e54_X223-thinned.mms`. The plain MS
+passes. In this MMS, the root `FIELD` directory is a separate copy of the
+first sub-MS's `FIELD` directory referenced by the table keyword.
+
+* In `test_setDirectionWithSolRef`, `fixplanets(vis, "Titan", False,
+  "SATURN 0h0m0s 0d0m0s")` writes reference 36 (SATURN) to the root copy.
+  The referenced table still holds 0 (J2000), which `getfielddirmeas` reads.
+* In `test_withEphemeris`, passing `Titan_55437-56293dUTC.tab` with
+  `fixuvw=True` attaches `EPHEM0_Titan.tab` to the referenced table.
+  The test looks for it in the root copy, where it is absent.
+
+The task opens `vis + "/FIELD"` directly for direction writes, while
+`ms.addephemeris` follows the table reference. CASA's final
+`restoreSubtableAgreement` synchronizes the sub-MSs. It leaves an independent
+root copy unchanged. In fresh scratch copies, linking just the root `FIELD`
+to the referenced one made both observations agree in CASA. This depends
+on the fixture layout. With materialized copies, casa-rs updates the sub-MSs
+and synchronizes the root copy, giving 36 at both paths and the ephemeris at
+both paths in the respective cases. All 17 unmodified tests pass in casa-rs.
+
+## iterbotsink carries state across independent CLEAN runs (#2757)
+
+In CASA 6.7.6.14, merge an execution record with `iterdone=4` and
+`maxcycleiterdone=4`, then call `done()` before `endmajorcycle()`. Both
+`getiterationdetails()` and the next `setupiteration()` report four cycle
+iterations despite zero total iterations. A run with `fullsummary=True`
+also leaves the next run with 17 summary rows when the option is omitted.
+A fresh process gives seven rows.
+
+In `grpcInteractiveClean.cc`, `closePanel` calls the shared state's
+`reset`, which clears the total and interactive counters but omits
+`MaxCycleIterDone` and `FullSummary`. The details record adds the stale
+cycle count to the interactive counter. The next setup only assigns
+`FullSummary` if supplied. casa-rs starts each run with fresh counters and
+the seven-row default so results are independent of earlier jobs.
+
+## SOURCE channel advice depends on the first epoch converted (#2752)
+
+In CASA 6.7.6.14, run the vendored `test_tool_synthesisutils.py` on
+`unittest/synthesisutils/alma_ephemobj_icrs.ms`. For `fieldid=1`,
+`spwselection='2:251~652'`, `getfreqrange=True` and `freqframe='SOURCE'`,
+the attached Uranus table and an external copy agree with each other.
+
+| Frequency in Hz | Stored test reference | CASA on macOS arm64 | casa-rs |
+|---|---:|---:|---:|
+| Lower | 220295510184.3427 | 220295510184.34296 | 220295510184.34268 |
+| Upper | 220344661518.86124 | 220344661518.86148 | 220344661518.8612 |
+
+The assertion on line 478 requires exact equality. The native result is
+one binary64 step from the stored reference at each edge. The difference
+from live CASA is below 3 billionths of the 122070.3125 Hz channel width.
+
+To isolate the shift, take the two uncorrected edges from CHAN_FREQ and
+CHAN_WIDTH, interpolate RadVel at UT1, subtract the TOPO-to-GEO velocity
+of a stationary observer, and apply the relativistic Doppler factor.
+Use each integration's field direction as in MSUtil::getFreqRangeAndRefFreqShift.
+The lower edge comes from field 1 at UTC MJD 57363.00239777777 and the
+upper from field 0 at 57363.00202. In a fresh CASA process, converting
+the lower-edge epoch first gives UT1 MJD 57363.00239919695 and reproduces
+the native lower edge. First converting UTC MJD 57362.99424944445 instead
+gives 57363.00239919711 and reproduces CASA's suite result. This is the
+effect of reusing UT1−UTC across nearby epochs, also described in
+`casa_core::measures::frequency`. The historical run's cache state is
+unknown. Keep the per-epoch correction and the original test. A separate
+paired test checks both endpoints for the attached table, external table
+and named planet.
+
+## Repeated synthesis PSF gathers accumulate stale weights (#2756)
+
+CASA 6.7.6.14, two continuum partitions, `useweightimage=true`, peak
+weights 1 and 2 at the same pixel. With an existing full weight of 1,
+two calls to `gatherpsfweight()` give 4 and 7. Reopening the normalizer
+and repeating gives 10 and 13. Starting at 5 gives 8, 11, 14 and 17.
+PSF and sum of weights remain at 12 throughout.
+
+`SIImageStore::resetImages` clears the weight only if the lazy
+`itsWeight` pointer is already populated. The on-disk image survives
+the reset and `addImages` then opens it and adds the parts. This can
+change the normalized sky simply by repeating a gather. casa-rs sums
+from zero on every call, reading each part's own weight flag.
+`test_synthesisnormalizer.py` compares a blank destination with CASA
+and independently checks replacement of a nonzero destination.
+
+The CASA Python wrapper also leaves both store transfer calls commented
+out in `getimstore` and `setimstore`. It returns a fresh handle and
+reports success even for an empty input. casa-rs preserves those return
+types and additionally shares the configured product paths through a
+live handle. Consumers retain their own reference after producer cleanup.
+
+## Uninitialized modular imaging state (#2752, #2756)
+
+Two isolated calls on macOS with CASA 6.7.6.14 exited with SIGSEGV
+(status 139). Both crash reports show an invalid access at address zero.
+
+* `synthesisutils().updateimpars({"csys": {}, "imsize": [12, 12], "nchan": 7})`
+  fails in `SynthesisParamsImage::updateParams`. The wrapper constructs
+  a new parameter object and calls this method without loading the record
+  into it. The presence of `csys` triggers reads of the object's empty
+  `imshape` vector. The code also reads the polarization dimension for
+  the channel count. casa-rs requires an explicit positive four-axis
+  `imshape` here and uses axes 0, 1 and 3 for size and channels. The
+  no-coordinate path returns the input record as in CASA.
+* On the 16 by 16 blank PSF fixture in `test_synthesisnormalizer.py`,
+  `setupnormalizer({"imagename": prefix})` followed immediately by
+  `dividepsfbyweight()` fails in `SynthesisNormalizer::dividePSFByWeight`.
+  Its first lock dereferences `itsImages` before initialization.
+  Inserting `gatherpsfweight()` initializes it through
+  `gatherImages` and `setupImagesOnDisk` and the same PSF then succeeds.
+  casa-rs opens and validates the named products for each call.
+
+## Synthesis image parameter checks lose a string reference frequency (#2752)
+
+On CASA 6.7.6.14, call `synthesisutils.checkimageparams` with
+`imagename="x"` and `reffreq="1.5GHz"` in the input dictionary.
+The returned `reffreq` is empty. An invalid unit string raises an error
+and the equivalent record `{"value": 1.5, "unit": "GHz"}` survives
+unchanged. In `SynthesisParamsImage::fromRecord`, the string goes into
+the quantity `refFreq`. In `toRecord`, the string branch instead reads
+the separate `reffreq` member. This loses the chosen reference when the
+caller reuses a verified record. casa-rs validates and retains the supplied
+string. See `test_reference_frequency_survives` in
+`test_synthesis_params.py`.
+
+## Synthesis partitions can omit rows or assign unrelated frequencies (#2752)
+
+Three reproductions with CASA 6.7.6.14 are covered in
+`test_synthesis_partitions.py`.
+
+* For `cubeimagepartition`, a field named `x` with seven channels and
+  `freqstart="10GHz"` split three ways yields two channels per part
+  starting at 1.0, 1.2 and 1.2 GHz. `SynthesisUtilMethods::cubeImagePartition`
+  calls this special-case code for two datasets. It uses integer division
+  and chooses between literal frequencies by casting the part index to
+  Bool. casa-rs requires a grid, shifts the origin of each part, and
+  distributes remainders as in CASA's `cubeDataImagePartition`. Seven
+  channels split three ways therefore give 3, 2 and 2.
+* Select field 1 of `unittest/vishead/ngc5921.ms` and request three
+  continuum partitions. CASA's `continuumDataPartition` gets the selected
+  row numbers, then replaces them with offsets in the selection. Applied
+  sequentially after selecting the field, the ranges return 1765, 1765
+  and 1762 rows. Applied simultaneously with the field as returned in
+  each dictionary, `ms.msselect` returns 0, 0 and 783 rows. The first
+  matching physical row is 4510 (one-based). casa-rs bounds each range
+  by the selected physical rows and retains any original TaQL predicate.
+* On the same MS, select field 0 and `0:2~4`, and split 1412.65 to
+  1414.2 MHz (LSRK) three ways. `mergeSpwSel` clamps the two ends
+  independently, yielding `0:2~4`, `0:21~4`, `0:42~4`. It also drops
+  channel strides. An empty SPW expression from `checkselectionparams`
+  gives no channels even where `*` matches. casa-rs retains strides,
+  uses `-1` for empty intersections and treats an unspecified SPW as all
+  windows. Input channels straddling an interval boundary can contribute
+  to both adjacent image partitions.
+
+## Modular restoration depends on coordinate units and signed flux (#2755)
+
+In CASA 6.7.6.14, use a 16 × 16 image with one arcminute cells, a
+circular three arcminute restoring beam, PSF exp(−r²/5) in pixel units
+and a unit component at (5, 8). Subtract the residual after restore.
+
+* With direction axes expressed in radians the neighbor at (5, 9) is
+  0.73486722. Expressing the same grid in arcminutes gives zero. The
+  reported maximum PSF sidelobe changes from 0.15769669 to 0.81873077.
+  In StokesImageUtil.cc, Convolve converts the beam to radians while
+  MakeGaussianPSF reads the coordinate increments in their stored units.
+  casa-rs converts both to radians for restoration and uses first-axis
+  pixels for solver beam widths. Both grids give 0.73486727 at the
+  neighbor, consistent with exp(−4 ln(2)/9), and a sidelobe of 0.15769669.
+* On the radian grid add a −1 component at (11, 8). Both restored
+  components disappear. SIImageStore::isModelEmpty tests whether the
+  absolute net flux is below 1e−8. This discards spatial information.
+  casa-rs convolves both components, giving +0.99998474 and −0.99998474
+  at their centers after subtracting the residual, including the small
+  contribution from the other component.
+
+See test_physical_beam in test_synthesisdeconvolver.py for the independent
+full-plane Gaussian comparison.
+
+## Missing nsigma can change the initial CLEAN mask (#2755)
+
+The 16 × 16 Clark case in test_synthesisdeconvolver.py with no existing
+mask and no nsigma field intermittently returned a mask sum of 0 instead
+of 256 with CASA 6.7.6.14. The failed run logged Chauvenet noise
+estimation followed by initialization from an existing empty mask.
+SynthesisParamsDeconv declares a Float nsigma without an initializer.
+Its setDefaults omits it, and fromRecord assigns it only if present.
+SynthesisDeconvolver copies that value and calls calcRobustRMS when
+positive. This path can create the empty mask before setupMask runs.
+casa-rs defaults to zero. The paired test specifies zero explicitly so
+both implementations start without noise estimation.
+
+## `synthesisimager.setimage` aborts during validation (#2751)
+
+With the CASA 6.7.6.14 Linux x86-64 wheel and Python 3.12.14, select
+`unittest/vishead/ngc5921.ms` using `synthesisimager.setdata` with
+`field="0"`, `spw="0:3~6"` and `readonly=True`. Use the first row of
+`FIELD/PHASE_DIR` as a J2000 direction in radians. In an isolated process,
+call `setimage` with a fresh image name, `nx=ny=32`, 10 arcsecond cells,
+that phase centre, `stokes="I"` and `nchan=-1`. The process aborts with
+`free(): invalid pointer` (SIGABRT, exit 134). Switching the selection
+to `selectdata` does not prevent the abort.
+
+In upstream revision `9c42dc103`, the parameter-based
+`SynthesisImager::defineImage` in `SynthesisImager.cc` appends the
+result of `impars.verify()` to an error string. The zero-argument
+`SynthesisParamsImage::verify() const` in `SynthesisUtilMethods.cc`
+declares a string result and calls `verify(False)` without returning
+it. This is undefined behaviour. In the wheel, the call to delete
+at the end of this wrapper has its return address at the start of
+`SynthesisParamsDeconv::verify`. That symbol in the abort trace does
+not indicate a failure in deconvolution.
+
+The record form `defineimage` calls the boolean overload directly
+via `fromRecord`. With either selection API, a one-plane standard MFS
+grid and natural weights, CASA writes a PSF with peak 200928.15625
+and a weight sum of 200928. casa-rs uses `selectdata` and `defineimage`
+for this profile (PSF peak 200928.140625, weight sum 200928). It raises
+`NotImplementedError` with #2751 for `setdata` and `setimage`.
+
+## Releasing a synthesisimager store handle aborts CASA (#2751, #2753)
+
+With CASA 6.7.6.14 on macOS, select field 0 and channels 3–6 of
+`unittest/vishead/ngc5921.ms`, define a 32 × 32 Stokes I continuum
+image with 10 arcsecond cells and natural weighting, then call
+`makepsf`, `unlockimages` and `handle = si.getimstore()`. Set up a
+normalizer at the same prefix. Its `setimstore(handle)` returns True.
+Calling `handle.done()` while the producer is alive aborts the process
+with SIGABRT (134). The macOS crash report shows the allocator's
+“pointer being freed was not allocated” diagnostic immediately above
+`casac::synthesisimstore::done()`.
+
+The wrapper in `synthesisimager_cmpt.cc` passes the address of the
+managed image store into a new wrapper. The pointer constructor in
+`synthesisimstore_cmpt.cc` sets `containsimage=true`, and `done()`
+then calls delete on this borrowed pointer. The normalizer's transfer
+code is commented out. casa-rs shares the store through an Arc and
+releases only the current reference. The lifetime test in
+`test_synthesisimager.py` uses the normalizer after releasing both the
+producer and its handle. For live CASA comparisons open the normalizer
+by prefix and avoid the unsafe handle.
+
+## Two skipped msuvbinflag tests cannot reach the task (#2759)
+
+CASA 6.7.6.14 unconditionally skips `test_regionalMean_method` and
+`test_gradient_method` in `casatasks/tests/tasks/test_task_msuvbinflag.py`.
+The fixture is `measurementset/evla/evla_15A-397_spw1_7_scan_4_6.ms`.
+For diagnosis only, run each class's `setUp()` in a fresh directory and
+invoke `inspect.unwrap(getattr(type(case), name))(case)`, followed by
+`tearDown()`. Both implementations stop at the first `flagdata` call
+because the fixture defines `gridms` and never defines `ms`.
+
+As a control, assigning `case.ms = case.gridms` gives 355,624 flagged
+samples before flagging in both CASA and casa-rs. The tests expect 16,671
+and 14,324 respectively. Neither reaches the requested operation.
+The two methods are absent from the pinned public task choices. Keep
+the original skips visible and count only the two radial methods as
+executed task checks. This is a test defect, with no science-code change.
+
+## Standard GridFT loses boundary taps in the PSF (#2751)
+
+Run `test_synthesisimager.py::test_density_exchange` with CASA 6.7.6.14,
+`unittest/vishead/ngc5921.ms`, field 0, SPW 0 channels 3–6, uniform
+weighting, 32 × 32 Stokes I pixels at 120 arcsec. CASA gives a sum of
+weights of 133.74397278 and casa-rs gives 133.74790955. The raw PSFs
+differ by 0.00112475 normalized RMS. Reading the other implementation's
+density grid reproduces each implementation's direct PSF exactly.
+
+In the inspected CASA 6.7.5.18 source, `TransformMachines2/GridFT.cc`
+uses `FTMachine::findGridSector`. Its final sector ends one cell before
+the end of the one-based grid. The Fortran `sectggridd` in `fgridft.f`
+clips taps to those sectors and accumulates only the retained taps in
+the weight. Even a fully fitting kernel can lose taps in the final row
+or column. Experimentally applying that crop and weight adjustment in
+the Rust CPU gridder reduced the PSF difference to 7.44e-7. At 10 arcsec
+both builds gave 1.71e-6.
+
+Keep all valid taps for the standard gridder to preserve the full
+support used during prediction. The approved exception bounds only
+the 120 arcsec uniform PSF in this fixture at 0.00113. The sum of
+weights and other PSFs retain the 0.001 limit. Uniform exchange requires exact agreement in both directions.
+For Briggs the native calculation uses a double-precision factor.
+Reading the CASA Float factor changes its PSF by 4.20e-7 normalized
+RMS for continuum and 1.27e-6 for the 10 arcsec four-channel cube,
+bounded at 1e-6 and 2e-6 respectively.
+
+## SDINT multiscale CLEAN reports iterations from another channel (#2750)
+
+In CASA 6.7.6.14, run the copied SDINT single-pointing interferometer
+cube test on `papersky_standard.ms` with scales 0, 12, 20, 40, 60, 80,
+100 pixels and 50 iterations per minor cycle. Channels 0 and 1 each
+clean 50 components. Channel 2 encounters a negative peak of the PSF
+convolved twice with a scale. Its model flux stays zero and its peak
+residual stays 1.00398, yet the log advances from 100 to 150 iterations.
+
+In `MatrixCleaner::clean`, the negative-peak return precedes the reset
+of `itsIteration`. `SDAlgorithmMSClean::takeOneStep` unconditionally
+reads `numberIterations()` after this return. The previous channel's
+count therefore survives even though no component was fitted.
+
+casa-rs stops the affected plane with zero iterations, keeps its model
+and residual unchanged and continues the other planes. The regression
+`negative_scale_peak_stops_only_the_current_plane` checks a failing
+plane between two cleanable ones. The approved difference concerns the
+iteration count for this early return only.
+
+## SDINT cannot extract Stokes I from an absolute input path (#2750)
+
+In CASA 6.7.6.14, repeat the Stokes I call from
+`test_sdint_full_pol` with the absolute path to `JCMTsubre.image`
+as `sdimage`. This input contains four Stokes planes. The image opens,
+but `SDINT_helper.regridimage` fails in `ia.subimage` before it can
+regrid Stokes I. The same call with a local basename succeeds and reports
+311 iterations and nine major cycles on the Mac mini.
+
+The helper forms the temporary output by concatenating `tmp_`, its
+temporary tag, an underscore and the entire input path. The embedded
+slashes cause a lookup under a nonexistent directory such as
+`tmp_355541_/Users/...`. casa-rs takes a Stokes I subimage view before
+direction regridding. It needs no temporary output name and accepts
+absolute input paths.
+
+## SDINT leaves a deconvolver active after a grid error (#2750)
+
+In CASA 6.7.6.14, run the two-channel `papersky_standard.ms` call from
+`test_sd_channel_mismatch` with the three-channel SD inputs and `niter=0`.
+Catch the frequency-axis error. In the same interpreter, run the valid
+`papersky_mosaic.ms` call from `test_mosaic_pb_boundary`. CASA returned an
+empty dictionary without running CLEAN, even with distinct image names.
+The mosaic alone returned 100 iterations and three major cycles.
+
+`task_sdintimaging.py` initializes iteration control in
+`setup_deconvolver` before the SD grid check. The exception bypasses
+`deconvolvertool.deleteTools()`. The finally block deletes only the
+interferometer imager. Tracing the deconvolver confirmed no cleanup
+before the exception reached the caller. Calling its missing
+`deleteTools()` once after catching the exception restored the
+100-iteration, three-major-cycle result in the same interpreter.
+
+The comparison runs the invalid CASA call in a fresh process and
+requires the frequency-axis diagnostic. Both casa-rs calls stay in
+the same process. Native grid validation rejects the incompatible
+cube before publishing products and permits the next valid run.
+
+## W49A concat keeps only the first SYSPOWER and CALDEVICE tables (#177)
+
+Run the four `statwt(datacolumn="data")` calls and `concat` from the
+[W49A guide replay](tutorial-parity/w49a.md) with CASA 6.7.6.14. The task
+orders the inputs by observing time (B, A, D, C), copies B, then calls
+`ms.concatenate` for each donor. The C++ `MSConcat` path merges WEATHER
+and SYSCAL. It has no corresponding merge for SYSPOWER or CALDEVICE.
+
+| Table | B | A | D | C | CASA output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SYSPOWER | 290600 | 290600 | 290656 | 290653 | 290600 |
+| CALDEVICE | 27 | 27 | 27 | 27 | 27 |
+| WEATHER | 180 | 180 | 179 | 180 | 719 |
+| FLAG_CMD | 1074 | 1244 | 866 | 897 | 1074 |
+| ASDM_RECEIVER | 16 | 16 | 16 | 16 | 16 |
+
+The CASA output contains visibility rows from all four observations.
+Dropping the donor measurements leaves incomplete calibration provenance.
+For these tables the native comparison uses each original input as the
+reference, with antenna and spectral-window IDs translated to output rows.
+The output retains the original negative wildcard ID for weather records.
+An ID with no valid mapping must prevent publication.
+
+Raw ASDM tables require separate handling. Each W49A input contains
+16 ASDM_RECEIVER rows. CASA retains only B's 16. The MSv2 writer keeps
+all four tables intact because equal ASDM tags can identify different
+entities in separate observations. The [W49A replay](tutorial-parity/w49a.md#raw-asdm-tables)
+describes how to locate each copy. A unified tag and reference mapping
+is tracked in [#2765](https://github.com/bglenden/casa-rs/issues/2765).
+
+### Donor loss in the upstream concat fixtures (#2782)
+
+The same missing merge occurs in the [CASA 6.7.6.14 concat
+tests](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-ms-tests/6.7.6.14/test_task_concat.py).
+Case 18 concatenates three Neptune inputs with a joint ephemeris. Case 19
+combines `X1127a.smaller.ms` and `Xd21.smaller.ms` with different processors.
+
+| Case | Table | Input total | CASA | casa-rs |
+| --- | --- | ---: | ---: | ---: |
+| 18 | FLAG_CMD | 14,743 | 5,830 | 14,743 |
+| 19 | CALDEVICE | 50,757 | 26,928 | 50,757 |
+| 19 | FLAG_CMD | 8,153 | 4,482 | 8,153 |
+
+The [independent comparison](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/test_concat_outputs.py)
+uses the inputs as the row-count reference for these tables. Both readers
+agree on all 6,895,680 visibility samples and their flags across the two
+outputs. The native output for case 18 also keeps all 24 raw ASDM tables
+in three separate namespaces. Neither case requires discarding donor
+metadata to reproduce CASA's visibility data.
+
+## R1.1 numerical differences accepted for two imaging fixtures
+
+These are rounding and selection effects. Neither establishes a CASA defect.
+
+- [Wave 4 large mosaic](https://github.com/bglenden/casa-rs/blob/main/suites/perf/imager/evidence/issue791-mosaics.md)
+  (#791). At (1735, 1634) in 32 channels CASA masks a beam of 0.199999950
+  and casa-rs retains 0.200000121. Both apply the 0.2 cutoff to their own
+  weights. Preserve that rule and the strict mismatch counts.
+- [VLA self-calibration](tutorial-parity/vla-self-calibration.md) (#176).
+  In option 2 the independent residuals select (802, 521) and (801, 522)
+  respectively at component 419. The scores differ by about four parts
+  per million. Keep the native selection and report the four affected
+  products and one spectral-index mask pixel. Both solvers agree on the
+  shared checkpoint.
+
+## Clark residual position on 3C286 (#164)
+
+On the [250-square dirty images](tutorial-parity/alma-3c286.md) from the
+calibrated Band 6 archive, run one iteration of Clark Stokes deconvolution
+with gain 0.1. CASA 6.7.6.14 and casa-rs put the 0.03745015 Jy Stokes I
+component at (125, 125). Recover the subtracted kernel by dividing the
+change in residual by this flux. CASA's kernel peaks at (124, 124).
+Over the central 170-square region it matches the saved PSF shifted by
+(−1, −1) within 3.71e-7 absolute. Native subtraction matches the
+unshifted PSF within 3.19e-7. At the component, CASA subtracts 0.784548
+times its flux, leaving 0.345120 Jy/beam. The unit PSF peak implies
+0.337051 Jy/beam, which casa-rs returns.
+
+In CASA, `SDAlgorithmClarkClean2` passes a `LatConvEquation` to
+`ClarkCleanLatModel::solve`. The residual refresh calls
+`LatticeConvolver::linear`. The casacore linear convolution grid has
+model width plus half the PSF width, giving 375 here. Native
+`LinearRefresh` keeps the PSF peak at the selected component, as
+required for a centered point source.
+
+Repeat with fresh CASA dirty images, centering the circle at half the
+image width on each axis. For 246 pixels (369 padded), both components
+are at (123, 123) and the recovered CASA kernel peaks at (122, 122).
+For 248 pixels (372 padded), both kernels and components agree at
+(124, 124). The shift tracks odd padded widths in these controls.
+
+The error feeds back into CLEAN. On the 250-square grid the second
+component is already too bright. By the fourth, CASA selects a different
+pixel. After five major cycles the restored Stokes Q planes differ by
+0.04188 normalized RMS. The owner approved a 248-square comparison for
+the remaining #164 self-calibration steps on 2026-12-14. Keep the
+250-square failure visible and honor the requested image size in
+production. The control does not establish a general rule for odd grids.
+
+## Listobs scan mean exposure on G192 (#179)
+
+For scan 6 of [G192-BP.ms](tutorial-parity/vla-bandpass-slope.md),
+CASA 6.7.6.14 returns 5.999983120468836 s in
+`scan_6/0/IntegrationTime`. Among 704,865 rows there are 1,223
+three-second exposures and 703,642 six-second exposures. Their mean
+is 5.994794747930455 s, the value reported by casa-rs.
+
+`MSSummary` reads `meanExposureTime` from `MSMetaData`. The latter
+splits 1,769,355 rows into chunks of 1,769 rows and computes a mean
+for each subscan within each chunk. After the first chunk, it merges
+the next mean as if it represented a single row. With N the updated
+cumulative row count, replaying `((N-1)*old_mean + chunk_mean)/N`
+on the original scan rows reproduces CASA exactly. Changing the chunk
+width to 1,770 gives 5.999982535892553 s. Keep the row-weighted mean
+so partitioning cannot change the reported exposure.
+
+To reproduce the check, select `SCAN_NUMBER == 6` in the original
+MAIN table and sum `EXPOSURE` in seconds. The independent calculation is
+`(1223 * 3 + 703642 * 6) / 704865`. To reproduce CASA's result, split
+the full table **before** selecting scan 6, skip empty selections and
+initialize the mean from the first nonempty chunk. For a chunk with
+`k` matching rows, the correct update is
+`((N-k)*old_mean + k*chunk_mean)/N`. This affects the reported scan
+mean by 5.188 ms. It does not change the stored exposures. The owner
+accepted this specific #179 difference on 2026-12-14.
+
+## Noninteractive tclean stops at nmajor without saving the model (#164)
+
+On the [3C286 second phase replay](tutorial-parity/alma-3c286.md),
+CASA 6.7.6.14 with `nmajor=2`, `niter=1000`, `cycleniter=10`,
+`interactive=False` and `savemodel='modelcolumn'` reports three major
+cycles including the initial residual and 40 iterations. The image
+model is nonzero, yet a full read of the 4,374,720-row MS finds zero
+nonzero MODEL_DATA entries. The subsequent amplitude and phase solve
+returns without creating the requested table.
+
+In `imagerhelpers/imager_base.py`, the major cycle gets its
+`lastcycle` flag from `cleanComplete(lastcyclecheck=True)`. The
+Python major-count limit is a separate convergence test. The final
+prediction in `task_tclean.py` covers interactive, auto-multithresh
+and positive nsigma runs, leaving this limit uncovered. This finding
+concerns the explicit noninteractive cap used to replay the guide.
+
+Rerun CASA on the same prefix with `niter=0`, `calcres=False`,
+`calcpsf=False`, `restoration=False` and `savemodel='modelcolumn'`.
+This predicts 97,231,680 nonzero entries without further cleaning.
+casa-rs writes the requested model on the capped run itself. Keeping
+it allows the next solve to use the actual CLEAN components. The
+recovered CASA solve agrees on every flag and has complex gain
+normalized RMS difference 3.31e-6 or less.
+
+## IRAS16293 scan exposure and field-order-dependent applycal (#162)
+
+On [IRAS16293 Band 9](tutorial-parity/alma-iras16293.md), 229 of
+2,132 structured listobs entries differ, all IntegrationTime. The
+[G192 chunk weighting defect](#listobs-scan-mean-exposure-on-g192-179)
+reproduces all differences within 1.43e-14 s with 52-row chunks.
+For scan 74 field 1, CASA 6.7.6.14 reports 28.81588128773503 s on
+200 rows. Changing the chunk size to 53 gives 28.947073007603745 s.
+The native value is 28.06272 s. All native means match direct row
+averages within 1.64e-13 s. Only scans 74, 88 and 102 differ by
+more than 1 ns between providers.
+
+After the guide's second phase solve and combined scan/field amplitude
+solve, apply the amplitude table alone to fresh copies of the averaged
+MS with the original flags restored. Count flagged samples on field 4
+of scan 38. CASA reports 3,010 for field selection `4`, 4,644 for
+`0,4` and 5,620 for `3,4`. The previous field changes the result.
+Using either provider's gain table reproduces the same 7,830 extra
+flags across fields 4–6. The second phase table alone agrees exactly.
+
+In `synthesis/CalTables/CTTimeInterp1.cc`, `findTimeRegistration`
+maps times before the first solution to index zero with `exact=true`.
+A time between the first two solutions also uses index zero, with
+`exact=false`. When processing field 3 then field 4 of this scan,
+time goes backwards from 160.800 to −84.576 seconds relative to
+4,841,284,800 MJD seconds. This crosses the first solution time for
+all four windows. The index stays zero. In `interpolate`, the
+unchanged-index branch returns early for an exact query even when
+the previous result was interpolated. The previous two-solution flag
+union and gain then survive instead of the first solution alone.
+
+casa-rs evaluates the endpoint for the requested timestamp. Keep this
+behavior so field selection does not affect calibration. As an oracle
+control, restore the original flags, then apply both tables in two CASA
+calls selecting `0,1,2,3` and `4,5,6`. The split resets interpolation
+state before field 4. All flags now match the single native call,
+and corrected data agree within 8.07e-7 normalized RMS.
+
+## IRAS16293 replay of the cube density frame mismatch (#162)
+
+The [Band 9 H13CN comparison](tutorial-parity/alma-iras16293.md)
+isolates the #712 and #818 coordinate mismatch on a seven-field mosaic.
+After fixing native handling of partial flags, the same calibrated MS
+gives PSF error 0.004878 and restored image error 0.01825 with
+briggsbwtaper. A diagnostic build using GridFT rotation for accumulation
+and stored UVW for lookup reduces these to 1.12e-7 and 1.39e-6.
+CASA and that control both perform 3,773 iterations. Native imaging
+retains one coordinate frame for density and lookup because each
+visibility should be weighted using the cell it contributed to.
+
+The [eight 950-channel half-windows](tutorial-parity/alma-iras16293.md#half-window-uvw-controls)
+confirm the same defect in CASA 6.7.6.14. CASA accumulates density
+after rotating baselines to field 3 but looks up weights using the
+original MS coordinates. These positions can fall in different cells.
+With consistent coordinates, native FITS crops differ from CASA by
+0.01332–0.01873 normalized RMS. Replaying only the mixed frames
+reproduces CASA's iteration and major-cycle counts in every window
+and brings every FITS error below 1.25e-6.
+
+For R1.1 the owner approved retaining consistent UVW coordinates for
+H13CN and all eight half-windows. The exception covers differences
+attributable to the frame mismatch. The 514 primary-beam validity
+differences and one additional 0b residual outlier that remain in the
+control are outside the guide crops. The owner separately accepted
+these specific boundary differences for R1.1. All 514 validity
+differences are within 3.46e-7 of the 0.2 cutoff. Both masks mark
+the additional pixel valid at a CASA PB of 0.20000002.
+
+## Upstream imcontsub test fails to stage images under shell-sensitive paths (#644)
+
+The CASA 6.7.6.14 Python test `test_task_imcontsub.py` line 74 passes
+an unquoted input path to `os.system` for `cp -RH`. On a Mac volume
+whose name contains spaces and parentheses, the shell reports a syntax
+error at the opening parenthesis. The test then requests a missing
+`g192_a2.image`. Four CASA cases and two casa-rs cases failed. Negative
+tests can appear to pass when the input is missing.
+
+Running the unchanged suite with `--out` under a shell-safe home
+directory stages the same data successfully. All ten cases pass on
+each implementation. This is a fixture setup defect in the upstream
+test. No task behavior or test assertions were changed.
+
+## Python callibrary shares omitted mapping lists across records (#2774)
+
+With CASA 6.7.6.14, create a `callibrary`, call `add("a.cal")` and
+append `9` to `cld["a.cal"]["0"]["spwmap"]`. Calling `add("b.cal")`
+on a **new** library now gives the second record an unexpected `[9]`.
+The same two-call experiment with `parsetorec` reproduces the leak.
+The scalar-table path stores the function's default list directly in
+the live record. Editing one calibration can therefore alter the
+spectral-window mapping of an unrelated calibration.
+
+casa-rs keeps the displayed `[]` defaults and gives each record fresh
+omitted obsmap, fldmap, spwmap and antmap lists. Explicitly supplied
+lists remain live. The isolation and aliasing cases are covered by
+`test_task_defaults.py` and the paired `callibrary_helper_oracle.py`
+checks signature and file interoperability.
+
+## Repeated test names hide earlier CASA cases (#2699, #644)
+
+In the pinned CASA 6.7.6.14 Python tests, a later method or class with
+the same name replaces its predecessor when Python imports the module.
+Even an unfiltered pytest run only sees the final definition. This
+affects discovery on both CASA and casa-rs.
+
+- [imrebin](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-image-tests/6.7.6.14/test_task_imrebin.py)
+  defines `test_crop` at lines 307 and 520 and `test_box` at lines 367 and
+  550. The first pair uses the generated 10×10×10 `gen.im`. The crop
+  test compares the two output shapes for factors [3, 3]. The box test
+  averages the first two samples on each spatial axis in box
+  `0,0,2,2` with factors [2, 2]. The four values 1, 1, 2 and 2 average
+  to 1.5 in every plane. The later tests check shapes on other images.
+  The 21 distinct names omit both earlier bodies.
+- [statwt](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-calibration-tests/6.7.6.14/test_task_statwt.py)
+  defines `test_sliding_window_timebin_int` at lines 704 and 777.
+  The first body constructs a list without calling statwt or asserting
+  a result. The second runs both five- and six-integration windows
+  against reference data. There are 23 distinct names.
+- [setjy](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-calibration-tests/6.7.6.14/test_task_setjy.py)
+  redefines `test_inputs`, `test_conesearch` and `test_fluxscaleStandard`,
+  replacing four earlier methods. The first input tests read the old
+  exception `.message` attribute and require a truthy listmodels result.
+  The later tests use `str(exc)` and check that listing completes.
+  The cone-search and fluxscale assertions recur in the later classes.
+  There are 32 distinct names.
+
+To reproduce, compare the method definitions above with the case IDs in
+each suite's JUnit XML. Keep the upstream files intact. Report any
+separate exercise of the earlier bodies outside the collected totals.
+The counts describe the source definitions and do not imply that the
+hidden cases passed.
+
+## Rotation measure fit statistics can depend on the previous spectrum
+
+On Linux, CASA 6.7.6.14 `rmfit` and `imagepol.rotationmeasure` use
+`ImagePolarimetry::_rmPrimaryFit` and `_rmLsqFit`. The
+[paired test](https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_rmfit.py)
+builds a 20 × 20 IQUV image with 20 channels from 1.115 to 1.685 GHz.
+It sets Q and U to the cosine and sine of twice the position angle.
+The intrinsic angle is 22.5 degrees. The rotation measures span −440
+to +440 rad/m² in 20 equal steps, with `rmmax=500` and `sigma=0.01`.
+
+Reversing the first spatial axis and matching the resulting pixels
+changed 80 of the 400 CASA reduced chi-squares. At −301.05263 rad/m²
+the same spectrum gave 0.0028733935 and zero. Both fits recovered
+−301.05261 rad/m². The masks and the signed turn counts agreed.
+On this noiseless input the statistic should be very close to zero.
+
+CASA creates one `LinearFitSVD<Float>` and reuses it across candidate
+turn counts and pixels. In `LinearFit::fitIt` the last solution becomes
+the initial polynomial of the next fit. `GenericL2Fit::buildMatrix`
+subtracts that polynomial, then `LSQFit::makeNorm` multiplies the residual
+and weight in Float before storing their product in Double. Subtraction
+of two nearly equal sums in the chi-square calculation magnifies the
+rounding. Replaying these operations with CASA angle and amplitude
+images reproduced the returned rotation measures and signed turns
+exactly. The normalized RMS difference in reduced chi-square was
+5.76 × 10⁻⁸. Resetting the initial polynomial between pixels raised it
+to 0.305.
+
+The native task and tool fit each spectrum independently. They retain
+CASA's Float wavelength grid, angle errors, signed endpoint turns and
+rank test. They accumulate the fit and evaluate the weighted residuals
+directly in double precision. Reversing pixel order left all six
+products unchanged. An independent NumPy least-squares fit on the same
+grid gave reduced chi-squares no larger than 5.37 × 10⁻⁹ and differed
+from the stored native values by at most 3.58 × 10⁻¹⁶. Retain the
+order-independent result. The original eleven task tests are unchanged.
+
+### Masked turn counts
+
+In the same image, lower Q and U to 10⁻⁵ in all but the two endpoint
+channels, retaining only one endpoint in the first column. With
+`maxpaerr=3` degrees that column cannot be fitted. In
+`_findRotationMeasure` the output scalars are reset except for
+`nTurns`. The caller writes the previous fit's turn count into the
+rejected pixel. With `rmfg=200` and `rmmax=300` this left the value 2
+under 19 of the 20 false mask bits. Both readers agreed on all 380
+valid pixels' turns and every mask bit. Native rejected pixels store
+zero for every product, as the CASA source comment specifies.
+
+### R1.1 rotation measure decision
+
+On 2026-12-15 the owner approved fitting each spectrum independently
+and clearing rejected turn counts. A pixel's fit statistic changing
+with the order of unrelated spectra and a masked pixel inheriting a
+previous fit's output are correctness defects. Keep the independent
+weighted fit and the unchanged upstream comparisons in #2699.

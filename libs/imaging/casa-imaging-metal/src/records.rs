@@ -15,7 +15,7 @@ use std::ops::Range;
 
 use casa_imaging_operator::{
     AccumulatorLayout, CellHold, CellLocation, CfKey, ConvolutionFunctionSet, GridEdge,
-    KernelNormalisation, Mode, Reach, SampleBlock, TapLayout, clipped_kernel_sum,
+    KernelNormalisation, Mode, Reach, SampleBlock, TapLayout, TapUse, clipped_kernel_sum,
 };
 use num_complex::{Complex32, Complex64};
 
@@ -52,7 +52,8 @@ pub(crate) struct SampleRecord {
     pub spectral: f32,
     /// Bit 0: gridding `w > 0`; bit 1: prediction `w > 0`; bit 2: the
     /// sample is predicted ([`PREDICTS`]); bit 3 shifts an odd AW
-    /// pointing-gradient origin ([`SHIFT_POINTING_ORIGIN`]).
+    /// pointing-gradient origin ([`SHIFT_POINTING_ORIGIN`]). Bits 4 and 5
+    /// select tap conjugation independently of Mueller routing.
     pub flags: u32,
     /// Pointing phase gradient.
     pub gradient: [f32; 2],
@@ -60,6 +61,11 @@ pub(crate) struct SampleRecord {
     pub clip_low: [i32; 2],
     /// One past the last tile cell a spread may write.
     pub clip_high: [i32; 2],
+    /// The forward cell in a fused residual. Its support can differ
+    /// from the gridding cell around the same integral uv anchor.
+    pub prediction_table: u32,
+    /// Forward fine offsets for the prediction cell's sampling.
+    pub prediction_fine: [u16; 2],
 }
 
 /// [`SampleRecord::flags`] of a sample whose support lies wholly on the
@@ -68,6 +74,8 @@ pub(crate) struct SampleRecord {
 pub(crate) const PREDICTS: u32 = 1 << 2;
 /// CASA's odd AW phase-gradient array starts one fine pixel later.
 pub(crate) const SHIFT_POINTING_ORIGIN: u32 = 1 << 3;
+const CONJUGATE_ADJOINT: u32 = 1 << 4;
+const CONJUGATE_FORWARD: u32 = 1 << 5;
 
 /// Where one kernel cell's taps sit in the device arenas (`Table`);
 /// [`crate::kernel_bytes`] charges its size per cell.
@@ -151,42 +159,9 @@ pub(crate) fn permutation_stride(samples: usize) -> u32 {
     u32::try_from(stride).expect("a dispatch's samples fit u32")
 }
 
-/// Which taps of a cell a dispatch reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum TapsKind {
-    /// [`ConvolutionFunctionSet::taps`].
-    Imaging,
-    /// [`ConvolutionFunctionSet::weight_taps`], placed at the uv origin.
-    Weight,
-}
-
-impl TapsKind {
-    /// The kind a gridding mode reads.
-    pub(crate) const fn of(mode: Mode) -> Self {
-        match mode {
-            Mode::Data | Mode::Psf => Self::Imaging,
-            Mode::Weight => Self::Weight,
-        }
-    }
-
-    /// The cell's taps of this kind, lent through `hold`; `None` when the
-    /// set has no weight taps for it.
-    pub(crate) fn taps<'s>(
-        self,
-        cf: &'s dyn ConvolutionFunctionSet,
-        key: CfKey,
-        hold: &'s mut CellHold,
-    ) -> Option<TapLayout<'s>> {
-        match self {
-            Self::Imaging => Some(cf.taps(key, hold)),
-            Self::Weight => cf.weight_taps(key, hold),
-        }
-    }
-}
-
 /// One kernel cell known to the device: its table index, its shape and the
 /// norm of every fine offset and Mueller plane, so record preparation
-/// never touches the kernel set again.
+/// can reuse the cell without paging in its taps again.
 #[derive(Debug)]
 pub(crate) struct KnownTable {
     /// Index into the device's table list.
@@ -246,7 +221,7 @@ impl KnownTable {
 }
 
 /// The kernel cells a backend has given the device, by cell and kind.
-pub(crate) type KnownTables = HashMap<(CfKey, TapsKind), KnownTable>;
+pub(crate) type KnownTables = HashMap<(CfKey, TapUse), KnownTable>;
 
 const _: () = assert!(
     size_of::<TableRecord>() as u64 == crate::TABLE_RECORD_BYTES,
@@ -294,10 +269,8 @@ impl Routes {
 
 /// What one dispatch reads and writes, for record preparation.
 pub(crate) struct Targets<'a> {
-    /// Which taps the samples use.
-    pub kind: TapsKind,
-    /// Whether the dispatch uses the AW weight-buffer pointing origin.
-    pub weight_origin: bool,
+    /// Gridding mode. A standalone prediction uses the sample coordinates.
+    pub mode: Mode,
     /// The accumulator the adjoint spreads into, with the mode's terms.
     pub adjoint: Option<(&'a AccumulatorLayout, Range<usize>)>,
     /// The model grids the forward transform gathers from.
@@ -305,12 +278,71 @@ pub(crate) struct Targets<'a> {
 }
 
 impl Targets<'_> {
+    pub(crate) fn uses(&self) -> impl Iterator<Item = TapUse> {
+        self.adjoint
+            .as_ref()
+            .map(|_| TapUse::Grid(self.mode))
+            .into_iter()
+            .chain(self.model.map(|_| TapUse::Predict))
+    }
+
+    fn tables<'a>(
+        &self,
+        key: CfKey,
+        cf: &dyn ConvolutionFunctionSet,
+        known: &'a KnownTables,
+    ) -> (&'a KnownTable, &'a KnownTable) {
+        let mut tables = self.uses().map(|usage| &known[&cf.tap_id(key, usage)]);
+        let first = tables.next().expect("a dispatch has a target");
+        (first, tables.next().unwrap_or(first))
+    }
+
     fn geometry(&self) -> &casa_imaging_operator::GridGeometry {
         self.adjoint
             .as_ref()
             .map(|(layout, _)| layout.geometry())
             .or(self.model.map(AccumulatorLayout::geometry))
             .expect("a dispatch has a target")
+    }
+}
+
+/// Bounding box of all taps that can write the tile during one apply.
+/// Merging across samples, sub-blocks, planes and polarizations costs
+/// constant storage. Half-open intervals match the spread kernels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Footprint {
+    pub low: [u32; 2],
+    pub high: [u32; 2],
+}
+
+impl Footprint {
+    pub const EMPTY: Self = Self {
+        low: [u32::MAX; 2],
+        high: [0; 2],
+    };
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        for axis in 0..2 {
+            self.low[axis] = self.low[axis].min(other.low[axis]);
+            self.high[axis] = self.high[axis].max(other.high[axis]);
+        }
+    }
+
+    fn include(&mut self, record: &SampleRecord, half: [u16; 2]) {
+        let mut bounds = Self::EMPTY;
+        for (axis, radius) in half.into_iter().enumerate() {
+            let start = record.origin[axis];
+            let lo = start.max(record.clip_low[axis]);
+            let hi = start
+                .saturating_add(2 * i32::from(radius) + 1)
+                .min(record.clip_high[axis]);
+            if hi <= lo {
+                return;
+            }
+            bounds.low[axis] = lo as u32;
+            bounds.high[axis] = hi as u32;
+        }
+        self.merge(bounds);
     }
 }
 
@@ -340,7 +372,8 @@ pub(crate) fn prepare(
     mut sumwt: Option<&mut [f64]>,
     records: &mut [SampleRecord],
     inverse_norms: Option<&mut [Complex32]>,
-) {
+) -> Footprint {
+    let mut footprint = Footprint::EMPTY;
     let npol = block.npol;
     let mueller = cf.mueller();
     let rule = cf.normalisation();
@@ -368,30 +401,36 @@ pub(crate) fn prepare(
     });
     // Successive samples share a kernel cell almost always (rows run by
     // baseline), so the table found for one serves the next.
-    let mut last: Option<(CfKey, &KnownTable)> = None;
+    let mut last = None;
+    let mode = targets.mode;
     for (local, index) in range.enumerate() {
         let record = &mut records[local];
         let placement = &block.placements[index];
-        let table = match last {
-            Some((key, table)) if key == placement.cf => table,
+        let (table, forward) = match last {
+            Some((key, tables)) if key == placement.cf => tables,
             _ => {
-                let table = &known[&(placement.cf, targets.kind)];
-                last = Some((placement.cf, table));
-                table
+                let tables = targets.tables(placement.cf, cf, known);
+                last = Some((placement.cf, tables));
+                tables
             }
         };
-        let (u, v) = match targets.kind {
-            TapsKind::Imaging => (placement.u, placement.v),
-            TapsKind::Weight => (0.0, 0.0),
+        let (u, v) = match mode {
+            Mode::Data | Mode::Psf => (placement.u, placement.v),
+            Mode::Weight => (0.0, 0.0),
         };
         let location = geometry.locate(u, v, table.oversampling);
+        let prediction = if table.oversampling == forward.oversampling {
+            location
+        } else {
+            geometry.locate(u, v, forward.oversampling)
+        };
         let w_positive = placement.w > 0.0;
         let prediction_w_positive = placement.prediction_w_positive;
-        let predicts = geometry.fits(location, table.half_support);
-        let mode = match targets.kind {
-            TapsKind::Imaging => Mode::Data,
-            TapsKind::Weight => Mode::Weight,
-        };
+        let conjugate =
+            targets.adjoint.is_some() && cf.adjoint_conjugates(placement.cf, mode, w_positive);
+        let prediction_conjugate = targets.model.is_some()
+            && cf.prediction_conjugates(placement.cf, prediction_w_positive);
+        let predicts = targets.model.is_some() && geometry.fits(prediction, forward.half_support);
         let reach = Reach::of(
             cf,
             geometry,
@@ -403,7 +442,7 @@ pub(crate) fn prepare(
             origin_layout,
             location,
             table.half_support,
-            predicts || reach == Reach::Whole,
+            reach == Reach::Whole,
         );
         let tile = origin_layout.tile();
         // A sectioned set weighs a clipped support by the taps it keeps,
@@ -439,12 +478,20 @@ pub(crate) fn prepare(
             plane,
             model_plane,
             table: table.index,
+            prediction_table: forward.index,
+            prediction_fine: [prediction.ox, prediction.oy],
             spectral: placement.spectral,
             flags: u32::from(w_positive)
                 | (u32::from(prediction_w_positive) << 1)
                 | if predicts { PREDICTS } else { 0 }
+                | if conjugate { CONJUGATE_ADJOINT } else { 0 }
+                | if prediction_conjugate {
+                    CONJUGATE_FORWARD
+                } else {
+                    0
+                }
                 | if placement.gradient != [0.0; 2]
-                    && cf.pointing_origin_shift(placement.cf, targets.weight_origin)
+                    && cf.pointing_origin_shift(placement.cf, mode != Mode::Data)
                 {
                     SHIFT_POINTING_ORIGIN
                 } else {
@@ -454,6 +501,9 @@ pub(crate) fn prepare(
             clip_low,
             clip_high,
         };
+        if targets.adjoint.is_some() {
+            footprint.include(record, table.half_support);
+        }
         if let (Some((layout, terms)), Some(sumwt), true) =
             (&targets.adjoint, sumwt.as_deref_mut(), weighs)
         {
@@ -472,13 +522,12 @@ pub(crate) fn prepare(
                 let sum = match kept {
                     Some(cells) => {
                         let mut hold = CellHold::new();
-                        let taps = targets
-                            .kind
+                        let taps = TapUse::Grid(mode)
                             .taps(cf, placement.cf, &mut hold)
                             .expect("a sectioned set lends the taps it grids with");
-                        clipped_kernel_sum(&taps, location, cells, m, w_positive)
+                        clipped_kernel_sum(&taps, location, cells, m, conjugate)
                     }
-                    None => table.norm(location, m, w_positive),
+                    None => table.norm(location, m, conjugate),
                 };
                 let norm = match rule {
                     KernelNormalisation::UnitSum => 1.0,
@@ -497,13 +546,12 @@ pub(crate) fn prepare(
         if let Some(inverse) = inverse_norms.as_deref_mut() {
             let inverse = &mut inverse[local * npol..(local + 1) * npol];
             let mut norms = [Complex64::default(); MAX_POLS];
-            // The forward norm sums the taps the gather multiplies the grid
-            // by, conjugated for w ≤ 0 (`accumulateFromGrid.inc`): the
-            // opposite conjugation from the adjoint's `sumwt` norm above.
+            // The gather takes the adjoint of the selected forward taps.
+            // Their conjugation need not follow the sign used for routing.
             for &Route { vpol, plane: m, .. } in
                 forward_routes[usize::from(prediction_w_positive)].iter()
             {
-                norms[vpol] += table.norm(location, m, !prediction_w_positive);
+                norms[vpol] += forward.norm(prediction, m, !prediction_conjugate);
             }
             for (target, norm) in inverse.iter_mut().zip(&norms) {
                 if *norm != Complex64::default() {
@@ -513,6 +561,7 @@ pub(crate) fn prepare(
             }
         }
     }
+    footprint
 }
 
 /// `powers[t] = spectral^t` in `f64`, as the CPU backend forms them.
@@ -554,7 +603,49 @@ fn tile_origin(
 
 #[cfg(test)]
 mod tests {
-    use super::permutation_stride;
+    use super::{Footprint, SampleRecord, permutation_stride};
+
+    #[test]
+    fn fold_bounds_cover_every_clipped_tap_and_merge_sub_blocks() {
+        let mut footprint = Footprint::EMPTY;
+        // Negative origins and empty support occur along tile boundaries.
+        let mut record = SampleRecord {
+            origin: [-2, 11],
+            clip_low: [0, 12],
+            clip_high: [18, 19],
+            ..SampleRecord::default()
+        };
+        footprint.include(&record, [3, 1]);
+        assert_eq!(
+            footprint,
+            Footprint {
+                low: [0, 12],
+                high: [5, 14]
+            }
+        );
+        record.origin = [11, 2];
+        footprint.include(&record, [3, 1]);
+        assert_eq!(
+            footprint,
+            Footprint {
+                low: [0, 12],
+                high: [5, 14]
+            }
+        );
+        let mut second = Footprint::EMPTY;
+        record.origin = [16, 1];
+        record.clip_low = [0, 0];
+        second.include(&record, [4, 5]);
+        footprint.merge(second);
+        footprint.merge(Footprint::EMPTY);
+        assert_eq!(
+            footprint,
+            Footprint {
+                low: [0, 1],
+                high: [18, 14]
+            }
+        );
+    }
 
     #[test]
     fn the_stride_permutes_every_dispatch_size() {

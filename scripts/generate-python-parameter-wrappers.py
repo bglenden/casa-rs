@@ -199,6 +199,8 @@ def domain_annotation(domain: dict[str, Any]) -> str:
         if not isinstance(states, list) or not all(isinstance(value, str) for value in states):
             raise GenerationError("optional domain states must be strings")
         inner_hint = domain_annotation(inner)
+        if inner.get("kind") == "choice":
+            return literal_annotation([*inner["values"], *states])
         if inner_hint == "str":
             return "str"
         return f"{inner_hint} | {literal_annotation(states)}"
@@ -295,7 +297,7 @@ def casa_parameter(
     concepts: dict[tuple[str, int], dict[str, Any]],
     *,
     stub: bool,
-    distinguish_explicit_string: bool = False,
+    surface_id: str,
 ) -> str:
     """One parameter of a CASA signature: CASA's literal default, or, for a
     keyword-only casa-rs control without one, the unset marker."""
@@ -303,12 +305,17 @@ def casa_parameter(
     default = binding.get("default", {})
     if default.get("kind") == "literal":
         text = "..." if stub else python_literal(default["value"])
-        if distinguish_explicit_string and not stub:
+        if not stub and default["value"]["kind"] in ("array", "table"):
+            text = f"_{surface_id.upper()}_DEFAULTS[{binding['name']!r}]"
+        if not stub and surface_id == "importvla" and binding["name"] == "frequencytol":
             text = f"_ImplicitStringDefault({text})"
         annotation = binding_annotation(binding, concepts)
-    else:
-        text = "..." if stub else "_UNSET"
-        annotation = binding_annotation(binding, concepts) + ("" if stub else " | object")
+        return f"    {binding['name']}: {annotation} = {text},"
+    if default.get("kind") == "required" and not binding["projections"]["python"].get("keyword_only", False):
+        annotation = binding_annotation(binding, concepts)
+        return f"    {binding['name']}: {annotation},"
+    text = "..." if stub else "_UNSET"
+    annotation = binding_annotation(binding, concepts) + ("" if stub else " | object")
     return f"    {binding['name']}: {annotation} = {text},"
 
 
@@ -347,17 +354,25 @@ def casa_signature_lines(
         if binding["projections"]["python"].get("keyword_only", False)
     ]
     positional = [binding for binding in bindings if binding not in keyword_only]
-    lines = [f"def {surface_id}("]
-    lines.extend(
-        casa_parameter(
-            binding, concepts, stub=stub,
-            distinguish_explicit_string=surface_id == "importvla" and binding["name"] == "frequencytol",
-        )
-        for binding in positional
-    )
-    if keyword_only:
-        lines.append("    *,")
-        lines.extend(casa_parameter(binding, concepts, stub=stub) for binding in keyword_only)
+    lines = []
+    if not stub:
+        # Keep a distinct signature object per parameter. The dispatcher
+        # recognizes omission by identity and copies these templates for use.
+        defaults = [
+            (binding["name"], python_literal(default["value"]))
+            for binding in bindings
+            if (default := binding.get("default", {})).get("kind") == "literal"
+            and default["value"]["kind"] in ("array", "table")
+        ]
+        if defaults:
+            lines.append(f"_{surface_id.upper()}_DEFAULTS: dict[str, Any] = {{")
+            lines.extend(f"    {name!r}: {value}," for name, value in defaults)
+            lines.extend(["}", ""])
+    lines.append(f"def {surface_id}(")
+    for binding in positional + keyword_only:
+        if keyword_only and binding is keyword_only[0]:
+            lines.append("    *,")
+        lines.append(casa_parameter(binding, concepts, stub=stub, surface_id=surface_id))
     lines.append(") -> Any:")
     if stub:
         return [*lines, "    ...", ""]
@@ -404,8 +419,7 @@ def render_task_module(
         "Do not edit by hand; run ``scripts/generate-python-parameter-wrappers.py``.",
         '"""',
         "",
-        "from __future__ import annotations",
-        "",
+        *([] if stub else ["from __future__ import annotations", ""]),
         "from collections.abc import Mapping",
         "from os import PathLike",
         "from typing import Any, Literal, TypeAlias",
@@ -463,9 +477,9 @@ def render_task_module(
     names = [str(surface["id"]) for surface in tasks]
     lines.extend(
         [
-            f"TASK_SURFACES = {tuple(names)!r}",
+            "TASK_SURFACES: tuple[str, ...]" if stub else f"TASK_SURFACES = {tuple(names)!r}",
             "",
-            f"__all__ = {['TASK_SURFACES', *names]!r}",
+            f"__all__ = {['TASK_SURFACES', *sorted(names)]!r}",
             "",
         ]
     )
@@ -490,15 +504,15 @@ def update(path: Path, content: str, *, check: bool) -> None:
 
 def render_task_init(surfaces: list[dict[str, Any]]) -> str:
     names = [str(surface["id"]) for surface in surfaces if surface["kind"] == "task"]
+    names.sort()
     imports = "\n".join(f"    {name}," for name in names)
     exports = [
+        "TASK_SURFACES",
         "TaskCompletion",
         "TaskExecutionError",
         "TaskParameterError",
         "TaskResultError",
-        "TASK_SURFACES",
-        "run",
-        *names,
+        *sorted([*names, "run"]),
     ]
     return "\n".join(
         [

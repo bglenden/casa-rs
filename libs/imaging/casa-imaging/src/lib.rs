@@ -15,6 +15,7 @@
 //!
 //! </details>
 
+mod apparentsens;
 pub mod availability;
 #[cfg(test)]
 mod aw_auto_raise_law;
@@ -23,14 +24,18 @@ mod compile;
 mod counting_heap;
 mod deconvolve;
 mod imaging;
+mod joint;
 #[cfg(test)]
 mod mask_image_law;
+pub mod mask_pruning;
 mod mvc;
 #[cfg(test)]
 mod mvc_compile_law;
 #[cfg(test)]
 mod mvc_view_law;
 mod native;
+pub mod normalizer;
+pub mod psf_fit;
 mod request;
 mod restart;
 #[cfg(test)]
@@ -44,16 +49,28 @@ mod source_law;
 mod start_model_law;
 #[cfg(test)]
 mod store_law;
+pub mod synthesis_clean;
+mod synthesis_density;
+pub mod synthesis_imager;
+pub mod synthesis_params;
+pub mod synthesis_store;
 mod tclean;
 mod virtual_model;
+mod widebandpbcor;
 
 #[cfg(test)]
 #[global_allocator]
 static HEAP: counting_heap::CountingHeap = counting_heap::CountingHeap;
 
+pub use apparentsens::{
+    ApparentSensError, ApparentSensOutcome, ApparentSensRequest, apparent_sensitivity,
+    apparent_sensitivity_with_context, default_apparentsens_parameters,
+};
+pub use casa_imaging_deconvolution::iteration;
 pub use casa_imaging_deconvolution::{CleanStop, ResidualStatistics};
 pub use casa_imaging_model::{
     HogbomIterationAccounting, PolarizationCoordinate, ProductNormalization, RestoringBeamPolicy,
+    optimum_image_size,
 };
 pub use casa_imaging_operator::GridPrecision;
 pub use casa_imaging_runtime::PlaneCycleRow;
@@ -73,6 +90,10 @@ pub use request::{
     SpectralMaskRange, UseMask, UserMaskBox, Weighting,
 };
 pub use tclean::{TcleanRefusal, default_tclean_parameters};
+pub use widebandpbcor::{
+    WidebandPbcorAction, WidebandPbcorError, WidebandPbcorOutcome, WidebandPbcorRequest,
+    default_widebandpbcor_parameters, wideband_pbcor, wideband_pbcor_with_context,
+};
 
 use std::{error::Error, fmt, path::PathBuf};
 
@@ -110,6 +131,7 @@ pub struct RunContext {
 /// The host, policy, backend and cancellation of one native run.
 #[derive(Clone, Debug)]
 pub(crate) struct ApplicationRuntime {
+    pub(crate) density: Option<std::sync::Arc<synthesis_imager::SavedDensity>>,
     pub(crate) host: HostResources,
     pub(crate) resource_policy: ResourcePolicy,
     pub(crate) backend: BackendChoice,
@@ -383,7 +405,7 @@ pub fn execute(
     request: &ImagingRequest,
     context: RunContext,
 ) -> Result<ImagingOutcome, ApplicationDispatchError> {
-    execute_with_input(request, context, None)
+    execute_with_input(request, context, None, false)
 }
 
 /// Execute a single-MS v4 request after binding the compiler's actual
@@ -402,13 +424,14 @@ pub fn execute_with_expected_msv4(
             reason: "a bound MSv4 input requires one processing set",
         }));
     }
-    execute_with_input(request, context, Some(expected))
+    execute_with_input(request, context, Some(expected), false)
 }
 
 fn execute_with_input(
     request: &ImagingRequest,
     context: RunContext,
     expected: Option<&std::fs::File>,
+    raw_major: bool,
 ) -> Result<ImagingOutcome, ApplicationDispatchError> {
     // The device is resolved once the problem is compiled; until then the
     // summary names the one asked for, and for `auto` the CPU.
@@ -424,7 +447,7 @@ fn execute_with_input(
         context.policy.memory(&context.host),
         asked,
     );
-    let result = prepare_and_run(request, &context, &mut summary, expected);
+    let result = prepare_and_run(request, &context, &mut summary, expected, raw_major);
     let Some(target) = &context.summary else {
         return result.map(|outcome| outcome(summary));
     };
@@ -468,6 +491,7 @@ fn prepare_and_run(
     context: &RunContext,
     summary: &mut RunSummary,
     expected: Option<&std::fs::File>,
+    raw_major: bool,
 ) -> Result<impl FnOnce(RunSummary) -> ImagingOutcome + use<>, ApplicationDispatchError> {
     // The device the request resolves to, recorded in the summary even when
     // the rest of preparation then fails.
@@ -479,12 +503,16 @@ fn prepare_and_run(
         request.diagnostics,
         summary,
         || {
-            let (problem, input, deployed, resident) = match expected {
+            let (problem, input, mut deployed, resident) = match expected {
                 Some(directory) => {
                     compile_run_with_input(request, context, &resolved, Some(directory))
                 }
                 None => compile_run(request, context, &resolved),
             }?;
+            deployed.runtime.density = request.saved_density.clone();
+            if raw_major {
+                deployed.publication.controls = deployed.publication.controls.raw_major_cycle();
+            }
             let run = native::prepare(&problem, input, deployed)?;
             Ok::<_, ApplicationDispatchError>((problem, run, resident))
         },
@@ -585,6 +613,7 @@ fn compile_run_with_input(
         .deploy(backend)
         .map_err(ApplicationDispatchError::Preparation)?;
     let input = NativeInput {
+        single_dish: request.single_dish.clone(),
         mvc_taylor: prepared.mvc_taylor,
         psf_view,
         observation: prepared.observation,

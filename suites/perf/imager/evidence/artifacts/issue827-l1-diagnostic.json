@@ -1,0 +1,700 @@
+{
+  "diagnostic_changes": {
+    "binary_sha256": "0f2051f4916dc38856baf6749afb6f4a92e622b5bd4061c7ad3db52bc8e9bc77",
+    "common": [
+      "--metal-stage-timing",
+      "--timerange",
+      "<2014/01/01/06:53:58.770",
+      "--nmajor",
+      "0",
+      "--niter",
+      "0"
+    ],
+    "launch_sha256": "d80ca029fc43c1f10cf75357fb14dd4fa076ed6c84aad071a62772586b957dca",
+    "native": {
+      "backend": "metal",
+      "precision": "f32",
+      "workers": 4
+    },
+    "spw": "0:0~{channels}",
+    "width_probe_omits_mask": true
+  },
+  "full": {
+    "completed_waves_seconds": [
+      {
+        "accumulating": 2134.2,
+        "placing": 40.0,
+        "predicting": 0.0,
+        "transforming": 1.5
+      },
+      {
+        "accumulating": 2134.8,
+        "placing": 39.5,
+        "predicting": 0.0,
+        "transforming": 0.9
+      },
+      {
+        "accumulating": 2132.9,
+        "placing": 39.4,
+        "predicting": 0.0,
+        "transforming": 0.9
+      }
+    ],
+    "last_progress": {
+      "completed_units": 2,
+      "elapsed_s": 6987.444360666908,
+      "finish_s": 30507.44436066691,
+      "free_bytes": 55248719872,
+      "major_cycles": 0,
+      "swap_growth_bytes": -100663296,
+      "total_units": 18
+    },
+    "launch": {
+      "arguments": [
+        "--ms",
+        "{ms}",
+        "--mask",
+        "{mask}",
+        "--nmajor",
+        "13",
+        "--datacolumn",
+        "data",
+        "--field",
+        "0",
+        "--phasecenter",
+        "0",
+        "--spw",
+        "0:0~511",
+        "--imsize",
+        "1024",
+        "--cell-arcsec",
+        "0.06",
+        "--stokes",
+        "I",
+        "--specmode",
+        "cube",
+        "--outframe",
+        "LSRK",
+        "--nchan",
+        "512",
+        "--start",
+        "44000000000Hz",
+        "--width",
+        "2000000Hz",
+        "--interpolation",
+        "linear",
+        "--gridder",
+        "standard",
+        "--weighting",
+        "natural",
+        "--perchanweightdensity",
+        "--deconvolver",
+        "clark",
+        "--niter",
+        "10240000",
+        "--cycleniter",
+        "1000",
+        "--gain",
+        "0.1",
+        "--threshold",
+        "0.0005Jy",
+        "--write-pb",
+        "--pblimit",
+        "-0.2",
+        "--no-restart",
+        "--savemodel",
+        "none",
+        "--backend",
+        "gpu",
+        "--gridprecision",
+        "f32",
+        "--parallel",
+        "--stage-timing",
+        "--log-stderr-priority",
+        "INFO"
+      ],
+      "binary_sha256": "0f2051f4916dc38856baf6749afb6f4a92e622b5bd4061c7ad3db52bc8e9bc77",
+      "cache": "No convolution function cache, uncontrolled file cache",
+      "comparison_contract_sha256": "378681de3bf27176f2a3b5937b5366a17e7b57d791bc962fd84952a87e84c955",
+      "expected": {
+        "backend": "metal",
+        "precision": "f32",
+        "workers": 4
+      },
+      "fft": "FFTW NEON, 80 n1fv_ symbols",
+      "host_cpu": "Apple M2 24 GB, external SSD",
+      "input_id": "98da3e55dabe5dc011dd6dca95af244fcfa03a44a51f4b1abf445decc602ecd2",
+      "major_cycles": 14,
+      "mask_id": "4caadeecac630f0c68c8a262cf90e7cf0cd67b683e5f338cad0be58fae0a5e38",
+      "memory_policy": "automatic",
+      "minimum_disk_bytes": 26843545600,
+      "purpose": "final",
+      "reference_id": "1e57b605aba004a3631b6ccc42bd1bf240c443bed5c94eb24bfe7f1d5506f482",
+      "revision": "ff28bb01e89dec89d62a11809593102e7e26305d",
+      "rss_bytes": 20401094656,
+      "source": "spectral-full-20260924-source.ms.tar",
+      "stages": {
+        "comparison": 2850,
+        "first_major": 2700,
+        "preparation": 60,
+        "products": 420,
+        "setup": 120,
+        "subsequent_major": 1350
+      },
+      "swap_growth_bytes": 3221225472,
+      "turnaround_sha256": "05605f3c3e5ec00500c2065429c70248056dd365a4927753a063b8ae2c9dcf8f",
+      "wall_seconds": 30500
+    },
+    "terminal": {
+      "guard": {
+        "attempts": 1,
+        "complete": false,
+        "exit_code": -9,
+        "rss_cap_bytes": 20401094656,
+        "rss_scope": "initial process group plus observed descendants",
+        "sampled_scope_peak_rss_bytes": 11665588224,
+        "stop_reason": "forecast",
+        "total_seconds": 6987.448502833024,
+        "wall_cap_seconds": 30500
+      },
+      "launch_sha256": "d80ca029fc43c1f10cf75357fb14dd4fa076ed6c84aad071a62772586b957dca",
+      "status": "rate-aborted"
+    },
+    "terminal_sha256": "4eddb657940970269b7b612b40d3a08bf9948969bc1f6a9d9e6efbd520636256"
+  },
+  "measurements": [
+    {
+      "applies_per_owner": 4,
+      "blocks_per_wave": [
+        1
+      ],
+      "capacity_bytes": 13460619264,
+      "channels": 16,
+      "completed_waves_seconds": [
+        {
+          "accumulating": 0.1,
+          "placing": 0.0,
+          "predicting": 0.0,
+          "transforming": 0.7
+        }
+      ],
+      "derived_fold_bytes": 9600000000,
+      "guard": {
+        "attempts": 1,
+        "complete": true,
+        "exit_code": 0,
+        "rss_cap_bytes": 20401094656,
+        "rss_scope": "initial process group plus observed descendants",
+        "sampled_scope_peak_rss_bytes": 1633140736,
+        "stop_reason": null,
+        "total_seconds": 7.9786503340583295,
+        "wall_cap_seconds": 300
+      },
+      "host": {
+        "cycles": 12059201929,
+        "footprint_bytes": 1653278568,
+        "instructions": 45232188461,
+        "rss_bytes": 1673068544,
+        "system": 0.91,
+        "user": 2.91,
+        "wall_seconds": 7.95
+      },
+      "major_wall_seconds": 5.7254265,
+      "mask": true,
+      "measured_gpu_seconds_sum": 0.27753899921663105,
+      "owner_samples": 1078272,
+      "owners": [
+        {
+          "applies": 4.0,
+          "gpu_seconds": 0.09362849977333099,
+          "predicted": 0.0,
+          "samples": 336960.0,
+          "wait_seconds": 0.058358834
+        },
+        {
+          "applies": 4.0,
+          "gpu_seconds": 0.0669912917073816,
+          "predicted": 0.0,
+          "samples": 336960.0,
+          "wait_seconds": 0.077242458
+        },
+        {
+          "applies": 4.0,
+          "gpu_seconds": 0.11691920773591846,
+          "predicted": 0.0,
+          "samples": 404352.0,
+          "wait_seconds": 0.118277125
+        }
+      ],
+      "peak_grid_bytes": 1200000000,
+      "peak_reserved_bytes": 2272287738,
+      "pixels": 1024,
+      "plane_counts": [
+        16
+      ],
+      "selected_rows": 33696,
+      "summary_sha256": "bffdeb15792872ebe5a95e8a63f98e7f60ad384023b6ab6098257378ccc63374"
+    },
+    {
+      "applies_per_owner": 6,
+      "blocks_per_wave": [
+        1
+      ],
+      "capacity_bytes": 13391966208,
+      "channels": 32,
+      "completed_waves_seconds": [
+        {
+          "accumulating": 0.4,
+          "placing": 0.0,
+          "predicting": 0.0,
+          "transforming": 0.8
+        }
+      ],
+      "derived_fold_bytes": 28800000000,
+      "guard": {
+        "attempts": 1,
+        "complete": true,
+        "exit_code": 0,
+        "rss_cap_bytes": 20401094656,
+        "rss_scope": "initial process group plus observed descendants",
+        "sampled_scope_peak_rss_bytes": 2940895232,
+        "stop_reason": null,
+        "total_seconds": 9.473145207972266,
+        "wall_cap_seconds": 300
+      },
+      "host": {
+        "cycles": 19489199861,
+        "footprint_bytes": 3059698520,
+        "instructions": 68050701071,
+        "rss_bytes": 3078815744,
+        "system": 1.33,
+        "user": 4.71,
+        "wall_seconds": 9.43
+      },
+      "major_wall_seconds": 6.119486,
+      "mask": true,
+      "measured_gpu_seconds_sum": 0.8058320001000538,
+      "owner_samples": 2156544,
+      "owners": [
+        {
+          "applies": 6.0,
+          "gpu_seconds": 0.19108512462116778,
+          "predicted": 0.0,
+          "samples": 673920.0,
+          "wait_seconds": 0.177106665
+        },
+        {
+          "applies": 6.0,
+          "gpu_seconds": 0.32286208344157785,
+          "predicted": 0.0,
+          "samples": 741312.0,
+          "wait_seconds": 0.3344105
+        },
+        {
+          "applies": 6.0,
+          "gpu_seconds": 0.2918847920373082,
+          "predicted": 0.0,
+          "samples": 741312.0,
+          "wait_seconds": 0.329234757
+        }
+      ],
+      "peak_grid_bytes": 2400000000,
+      "peak_reserved_bytes": 3916476154,
+      "pixels": 1024,
+      "plane_counts": [
+        32
+      ],
+      "selected_rows": 33696,
+      "summary_sha256": "f3d2b4b56d2ff3636d2306936293cf24109ee9837c12ab2d3f338f286171b91f"
+    },
+    {
+      "applies_per_owner": 12,
+      "blocks_per_wave": [
+        1
+      ],
+      "capacity_bytes": 13374640128,
+      "channels": 64,
+      "completed_waves_seconds": [
+        {
+          "accumulating": 1.5,
+          "placing": 0.0,
+          "predicting": 0.0,
+          "transforming": 1.0
+        }
+      ],
+      "derived_fold_bytes": 115200000000,
+      "guard": {
+        "attempts": 1,
+        "complete": true,
+        "exit_code": 0,
+        "rss_cap_bytes": 20401094656,
+        "rss_scope": "initial process group plus observed descendants",
+        "sampled_scope_peak_rss_bytes": 5549948928,
+        "stop_reason": null,
+        "total_seconds": 16.634812792064622,
+        "wall_cap_seconds": 300
+      },
+      "host": {
+        "cycles": 35673713585,
+        "footprint_bytes": 5942924112,
+        "instructions": 114373842465,
+        "rss_bytes": 5960581120,
+        "system": 2.61,
+        "user": 8.49,
+        "wall_seconds": 16.61
+      },
+      "major_wall_seconds": 10.913412749999999,
+      "mask": true,
+      "measured_gpu_seconds_sum": 2.9632961252937093,
+      "owner_samples": 4313088,
+      "owners": [
+        {
+          "applies": 12.0,
+          "gpu_seconds": 1.0429657505592331,
+          "predicted": 0.0,
+          "samples": 1415232.0,
+          "wait_seconds": 1.012956288
+        },
+        {
+          "applies": 12.0,
+          "gpu_seconds": 1.0260310834273696,
+          "predicted": 0.0,
+          "samples": 1415232.0,
+          "wait_seconds": 1.013305829
+        },
+        {
+          "applies": 12.0,
+          "gpu_seconds": 0.8942992913071066,
+          "predicted": 0.0,
+          "samples": 1482624.0,
+          "wait_seconds": 1.409527004
+        }
+      ],
+      "peak_grid_bytes": 4800000000,
+      "peak_reserved_bytes": 7185635826,
+      "pixels": 1024,
+      "plane_counts": [
+        64
+      ],
+      "selected_rows": 33696,
+      "summary_sha256": "74c6e5b6d8f033c0d7e8b2289ce0711348dc27bc5c4434ed529dde1aa4604cd3"
+    },
+    {
+      "applies_per_owner": 24,
+      "blocks_per_wave": [
+        2,
+        2
+      ],
+      "capacity_bytes": 13408210944,
+      "channels": 128,
+      "completed_waves_seconds": [
+        {
+          "accumulating": 5.3,
+          "placing": 0.2,
+          "predicting": 0.0,
+          "transforming": 1.5
+        },
+        {
+          "accumulating": 0.2,
+          "placing": 0.0,
+          "predicting": 0.0,
+          "transforming": 0.0
+        }
+      ],
+      "derived_fold_bytes": 460800000000,
+      "guard": {
+        "attempts": 1,
+        "complete": true,
+        "exit_code": 0,
+        "rss_cap_bytes": 20401094656,
+        "rss_scope": "initial process group plus observed descendants",
+        "sampled_scope_peak_rss_bytes": 8536064000,
+        "stop_reason": null,
+        "total_seconds": 37.320463167037815,
+        "wall_cap_seconds": 300
+      },
+      "host": {
+        "cycles": 69268348251,
+        "footprint_bytes": 10952613064,
+        "instructions": 214722733203,
+        "rss_bytes": 8536752128,
+        "system": 5.6,
+        "user": 16.62,
+        "wall_seconds": 37.29
+      },
+      "major_wall_seconds": 26.550995375,
+      "mask": true,
+      "measured_gpu_seconds_sum": 12.063213207642548,
+      "owner_samples": 8626176,
+      "owners": [
+        {
+          "applies": 24.0,
+          "gpu_seconds": 4.193664166610688,
+          "predicted": 0.0,
+          "samples": 2763072.0,
+          "wait_seconds": 4.670712246
+        },
+        {
+          "applies": 24.0,
+          "gpu_seconds": 3.7953702087979764,
+          "predicted": 0.0,
+          "samples": 2763072.0,
+          "wait_seconds": 4.276975667
+        },
+        {
+          "applies": 24.0,
+          "gpu_seconds": 3.7941145425429568,
+          "predicted": 0.0,
+          "samples": 2830464.0,
+          "wait_seconds": 5.130363248
+        },
+        {
+          "applies": 24.0,
+          "gpu_seconds": 0.08392987470142543,
+          "predicted": 0.0,
+          "samples": 67392.0,
+          "wait_seconds": 0.04275154
+        },
+        {
+          "applies": 24.0,
+          "gpu_seconds": 0.08909904083702713,
+          "predicted": 0.0,
+          "samples": 67392.0,
+          "wait_seconds": 0.04266692
+        },
+        {
+          "applies": 24.0,
+          "gpu_seconds": 0.1070353741524741,
+          "predicted": 0.0,
+          "samples": 134784.0,
+          "wait_seconds": 0.156409874
+        }
+      ],
+      "peak_grid_bytes": 9300000000,
+      "peak_reserved_bytes": 13377694957,
+      "pixels": 1024,
+      "plane_counts": [
+        124,
+        4
+      ],
+      "selected_rows": 33696,
+      "summary_sha256": "47fdf74b9046a5633b4ad91cd1aec7375cdfa7fa25516c00f8949ba0328874b3"
+    },
+    {
+      "applies_per_owner": 12,
+      "blocks_per_wave": [
+        1
+      ],
+      "capacity_bytes": 13218004992,
+      "channels": 64,
+      "completed_waves_seconds": [
+        {
+          "accumulating": 0.2,
+          "placing": 0.0,
+          "predicting": 0.0,
+          "transforming": 0.7
+        }
+      ],
+      "derived_fold_bytes": 7549747200,
+      "guard": {
+        "attempts": 1,
+        "complete": true,
+        "exit_code": 0,
+        "rss_cap_bytes": 20401094656,
+        "rss_scope": "initial process group plus observed descendants",
+        "sampled_scope_peak_rss_bytes": 745488384,
+        "stop_reason": null,
+        "total_seconds": 5.4154569579986855,
+        "wall_cap_seconds": 300
+      },
+      "host": {
+        "cycles": 13625642353,
+        "footprint_bytes": 732136744,
+        "instructions": 49480304216,
+        "rss_bytes": 744521728,
+        "system": 1.02,
+        "user": 3.05,
+        "wall_seconds": 5.37
+      },
+      "major_wall_seconds": 4.334350417,
+      "mask": false,
+      "measured_gpu_seconds_sum": 0.5121502911206335,
+      "owner_samples": 4313088,
+      "owners": [
+        {
+          "applies": 12.0,
+          "gpu_seconds": 0.19315408414695412,
+          "predicted": 0.0,
+          "samples": 1415232.0,
+          "wait_seconds": 0.094915253
+        },
+        {
+          "applies": 12.0,
+          "gpu_seconds": 0.18375191639643162,
+          "predicted": 0.0,
+          "samples": 1415232.0,
+          "wait_seconds": 0.129130001
+        },
+        {
+          "applies": 12.0,
+          "gpu_seconds": 0.13524429057724774,
+          "predicted": 0.0,
+          "samples": 1482624.0,
+          "wait_seconds": 0.191692624
+        }
+      ],
+      "peak_grid_bytes": 314572800,
+      "peak_reserved_bytes": 1150412423,
+      "pixels": 256,
+      "plane_counts": [
+        64
+      ],
+      "selected_rows": 33696,
+      "summary_sha256": "722aaad25903cd78c16481d121313d09b565304b350d1a413e87dd8fa931b01d"
+    },
+    {
+      "applies_per_owner": 12,
+      "blocks_per_wave": [
+        1
+      ],
+      "capacity_bytes": 13159796736,
+      "channels": 64,
+      "completed_waves_seconds": [
+        {
+          "accumulating": 0.5,
+          "placing": 0.1,
+          "predicting": 0.0,
+          "transforming": 1.1
+        }
+      ],
+      "derived_fold_bytes": 30198988800,
+      "guard": {
+        "attempts": 1,
+        "complete": true,
+        "exit_code": 0,
+        "rss_cap_bytes": 20401094656,
+        "rss_scope": "initial process group plus observed descendants",
+        "sampled_scope_peak_rss_bytes": 1749204992,
+        "stop_reason": null,
+        "total_seconds": 5.56270237499848,
+        "wall_cap_seconds": 300
+      },
+      "host": {
+        "cycles": 19985404132,
+        "footprint_bytes": 1755809712,
+        "instructions": 68493401454,
+        "rss_bytes": 1775435776,
+        "system": 1.22,
+        "user": 4.73,
+        "wall_seconds": 5.45
+      },
+      "major_wall_seconds": 3.4063665,
+      "mask": false,
+      "measured_gpu_seconds_sum": 0.9625413754256442,
+      "owner_samples": 4313088,
+      "owners": [
+        {
+          "applies": 12.0,
+          "gpu_seconds": 0.3952737917425111,
+          "predicted": 0.0,
+          "samples": 1415232.0,
+          "wait_seconds": 0.311980707
+        },
+        {
+          "applies": 12.0,
+          "gpu_seconds": 0.30372012546285987,
+          "predicted": 0.0,
+          "samples": 1415232.0,
+          "wait_seconds": 0.311897749
+        },
+        {
+          "applies": 12.0,
+          "gpu_seconds": 0.26354745822027326,
+          "predicted": 0.0,
+          "samples": 1482624.0,
+          "wait_seconds": 0.468556121
+        }
+      ],
+      "peak_grid_bytes": 1258291200,
+      "peak_reserved_bytes": 2320289415,
+      "pixels": 512,
+      "plane_counts": [
+        64
+      ],
+      "selected_rows": 33696,
+      "summary_sha256": "1bcd3a8a10a6da5a9ecf4adf0ad07bbfda8b7b22c6c7274e51b8b6e8ef22125b"
+    },
+    {
+      "applies_per_owner": 12,
+      "blocks_per_wave": [
+        1
+      ],
+      "capacity_bytes": 13188022272,
+      "channels": 64,
+      "completed_waves_seconds": [
+        {
+          "accumulating": 1.5,
+          "placing": 0.1,
+          "predicting": 0.0,
+          "transforming": 1.1
+        }
+      ],
+      "derived_fold_bytes": 115200000000,
+      "guard": {
+        "attempts": 1,
+        "complete": true,
+        "exit_code": 0,
+        "rss_cap_bytes": 20401094656,
+        "rss_scope": "initial process group plus observed descendants",
+        "sampled_scope_peak_rss_bytes": 5549703168,
+        "stop_reason": null,
+        "total_seconds": 11.886611833004281,
+        "wall_cap_seconds": 300
+      },
+      "host": {
+        "cycles": 41193752857,
+        "footprint_bytes": 5925376320,
+        "instructions": 123763588800,
+        "rss_bytes": 5940379648,
+        "system": 2.51,
+        "user": 10.58,
+        "wall_seconds": 11.78
+      },
+      "major_wall_seconds": 4.505422666,
+      "mask": false,
+      "measured_gpu_seconds_sum": 2.7330318342428654,
+      "owner_samples": 4313088,
+      "owners": [
+        {
+          "applies": 12.0,
+          "gpu_seconds": 1.0760310423793271,
+          "predicted": 0.0,
+          "samples": 1415232.0,
+          "wait_seconds": 0.976781125
+        },
+        {
+          "applies": 12.0,
+          "gpu_seconds": 0.7389477499527857,
+          "predicted": 0.0,
+          "samples": 1415232.0,
+          "wait_seconds": 1.095380541
+        },
+        {
+          "applies": 12.0,
+          "gpu_seconds": 0.9180530419107527,
+          "predicted": 0.0,
+          "samples": 1482624.0,
+          "wait_seconds": 1.455658667
+        }
+      ],
+      "peak_grid_bytes": 4800000000,
+      "peak_reserved_bytes": 7184587514,
+      "pixels": 1024,
+      "plane_counts": [
+        64
+      ],
+      "selected_rows": 33696,
+      "summary_sha256": "8d7208bb8a65cfebc5d89f62c3eb474339345a0da2255667787bd04494c6bd7f"
+    }
+  ]
+}

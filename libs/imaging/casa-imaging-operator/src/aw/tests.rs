@@ -538,11 +538,21 @@ fn an_odd_sampled_aw_cell_imports_both_endpoint_tap_rows() {
     assert_eq!(cell.data()[(6 * 7 + 6) * 9 + 4], Complex32::new(15.0, 15.0));
     assert_eq!(cell.bytes() as u64, dense_cell_bytes(1, 5, [1, 1]));
 
-    let mut catalog = catalog_with_groups(Vec::new());
+    let mut catalog = catalog_with_groups(vec![group]);
     catalog.oversampling = 5;
     catalog.cells = vec![files];
     let footprint = catalog.tap_footprint();
     assert_eq!(footprint.cells, 2);
+    assert_eq!(footprint.tap_bytes, 2 * cell.layout().tap_bytes());
+    assert_eq!(catalog.resident_bytes(), 0);
+    assert_eq!(
+        catalog.tap_id(CfKey::new(1, 0), TapUse::Predict),
+        catalog.tap_id(CfKey::new(0, 1), TapUse::Grid(Mode::Data))
+    );
+    assert_eq!(
+        catalog.tap_id(CfKey::new(0, 1), TapUse::Grid(Mode::Psf)),
+        catalog.tap_id(CfKey::new(0, 0), TapUse::Grid(Mode::Weight))
+    );
     assert_eq!(
         footprint.norm_bytes,
         2 * 7 * 7 * size_of::<Complex64>() as u64

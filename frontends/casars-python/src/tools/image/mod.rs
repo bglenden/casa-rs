@@ -95,13 +95,13 @@ pub(crate) struct PyImageTool {
 }
 
 impl PyImageTool {
-    fn attached(image: AttachedImage) -> Self {
+    pub(in crate::tools) fn attached(image: AttachedImage) -> Self {
         Self {
             state: Mutex::new(ImageToolState::attached(image)),
         }
     }
 
-    fn state(&self) -> MutexGuard<'_, ImageToolState> {
+    pub(in crate::tools) fn state(&self) -> MutexGuard<'_, ImageToolState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

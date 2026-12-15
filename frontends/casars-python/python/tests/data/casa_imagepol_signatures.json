@@ -1,0 +1,603 @@
+{
+  "casa_version": "6.7.6-14",
+  "constructor": [
+    {
+      "default": null,
+      "kind": "VAR_POSITIONAL",
+      "name": "args"
+    },
+    {
+      "default": null,
+      "kind": "VAR_KEYWORD",
+      "name": "kwargs"
+    }
+  ],
+  "methods": {
+    "close": [],
+    "complexfraclinpol": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "complexlinpol": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "depolratio": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "infile"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "debias"
+      },
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "done": [],
+    "fourierrotationmeasure": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "complex"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "amp"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "pa"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "real"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "imag"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "zerolag0"
+      }
+    ],
+    "fraclinpol": [
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "debias"
+      },
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "fractotpol": [
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "debias"
+      },
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "imagepoltestimage": [
+      {
+        "default": "'imagepol.iquv'",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      },
+      {
+        "default": "[0.0]",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "rm"
+      },
+      {
+        "default": "0.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "pa0"
+      },
+      {
+        "default": "0.01",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "32",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "nx"
+      },
+      {
+        "default": "32",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "ny"
+      },
+      {
+        "default": "32",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "nf"
+      },
+      {
+        "default": "1400000000.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "f0"
+      },
+      {
+        "default": "128000000.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "bw"
+      }
+    ],
+    "linpolint": [
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "debias"
+      },
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "region"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "mask"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "stretch"
+      }
+    ],
+    "linpolposang": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "region"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "mask"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "stretch"
+      }
+    ],
+    "makecomplex": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "complex"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "real"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "imag"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "amp"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "phase"
+      }
+    ],
+    "open": [
+      {
+        "default": "{}",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "image"
+      }
+    ],
+    "pol": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "which"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "debias"
+      },
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "rotationmeasure": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "rm"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "rmerr"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "pa0"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "pa0err"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "nturns"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "chisq"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "0.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "rmfg"
+      },
+      {
+        "default": "0.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "rmmax"
+      },
+      {
+        "default": "1e+30",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "maxpaerr"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "plotter"
+      },
+      {
+        "default": "5",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "nx"
+      },
+      {
+        "default": "5",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "ny"
+      }
+    ],
+    "sigma": [
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      }
+    ],
+    "sigmadepolratio": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "infile"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "debias"
+      },
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "sigmafraclinpol": [
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "sigmafractotpol": [
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "sigmalinpolint": [
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "sigmalinpolposang": [
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "sigmastokes": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "which"
+      },
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      }
+    ],
+    "sigmastokesi": [
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      }
+    ],
+    "sigmastokesq": [
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      }
+    ],
+    "sigmastokesu": [
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      }
+    ],
+    "sigmastokesv": [
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      }
+    ],
+    "sigmatotpolint": [
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      }
+    ],
+    "stokes": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "which"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "stokesi": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "stokesq": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "stokesu": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "stokesv": [
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      }
+    ],
+    "summary": [],
+    "totpolint": [
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "debias"
+      },
+      {
+        "default": "10.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "clip"
+      },
+      {
+        "default": "-1.0",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "sigma"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "outfile"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "region"
+      },
+      {
+        "default": "''",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "mask"
+      },
+      {
+        "default": "False",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "stretch"
+      }
+    ]
+  },
+  "tool": "imagepol"
+}

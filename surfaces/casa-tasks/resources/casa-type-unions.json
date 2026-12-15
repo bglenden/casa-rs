@@ -5,6 +5,56 @@
       "cInt"
     ]
   },
+  "apparentsens": {
+    "vis": [
+      "cStr",
+      "cStrVec"
+    ],
+    "field": [
+      "cStr",
+      "cStrVec"
+    ],
+    "spw": [
+      "cStr",
+      "cStrVec"
+    ],
+    "intent": [
+      "cStr",
+      "cStrVec"
+    ],
+    "timerange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "uvrange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "antenna": [
+      "cStr",
+      "cStrVec"
+    ],
+    "scan": [
+      "cStr",
+      "cStrVec"
+    ],
+    "observation": [
+      "cStr",
+      "cInt"
+    ],
+    "imsize": [
+      "cInt",
+      "cIntVec"
+    ],
+    "cell": [
+      "cIntVec",
+      "cStr",
+      "cFloat",
+      "cStrVec",
+      "cInt",
+      "cFloatVec"
+    ]
+  },
   "applycal": {
     "observation": [
       "cStr",
@@ -21,6 +71,72 @@
     "observation": [
       "cStr",
       "cInt"
+    ]
+  },
+  "cvel2": {
+    "field": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
+    ],
+    "spw": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
+    ],
+    "scan": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
+    ],
+    "antenna": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
+    ],
+    "correlation": [
+      "cStr",
+      "cStrVec"
+    ],
+    "timerange": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
+    ],
+    "intent": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
+    ],
+    "array": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
+    ],
+    "uvrange": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
+    ],
+    "observation": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
+    ],
+    "feed": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
     ]
   },
   "deconvolve": {
@@ -50,6 +166,16 @@
     "maxpix": [
       "cInt",
       "cFloat"
+    ]
+  },
+  "flagcmd": {
+    "inpfile": [
+      "cStr",
+      "cStrVec"
+    ],
+    "reason": [
+      "cStr",
+      "cStrVec"
     ]
   },
   "flagdata": {
@@ -235,6 +361,45 @@
       "cIntVec"
     ]
   },
+  "imcontsub": {
+    "box": [
+      "cStr",
+      "cIntVec",
+      "cStrVec"
+    ]
+  },
+  "imdev": {
+    "region": [
+      "cStr",
+      "cDict"
+    ],
+    "anchor": [
+      "cStr",
+      "cIntVec"
+    ],
+    "xlength": [
+      "cStr",
+      "cInt"
+    ],
+    "ylength": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "imfit": {
+    "rms": [
+      "cInt",
+      "cFloat",
+      "cDict",
+      "cStr"
+    ],
+    "noisefwhm": [
+      "cInt",
+      "cFloat",
+      "cDict",
+      "cStr"
+    ]
+  },
   "immoments": {
     "axis": [
       "cStr",
@@ -358,6 +523,30 @@
       "cInt"
     ]
   },
+  "listvis": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ]
+  },
+  "makemask": {
+    "inpimage": [
+      "cStr",
+      "cStrVec"
+    ],
+    "inpmask": [
+      "cStr",
+      "cStrVec"
+    ],
+    "inpfreqs": [
+      "cStr",
+      "cIntVec"
+    ],
+    "outfreqs": [
+      "cStr",
+      "cIntVec"
+    ]
+  },
   "mstransform": {
     "numsubms": [
       "cStr",
@@ -434,6 +623,18 @@
     "timespan": [
       "cStr",
       "cStrVec"
+    ]
+  },
+  "msuvbin": {
+    "imsize": [
+      "cInt",
+      "cIntVec"
+    ]
+  },
+  "phaseshift": {
+    "phasecenter": [
+      "cStr",
+      "cDict"
     ]
   },
   "plotbandpass": {
@@ -567,6 +768,85 @@
       "cStrVec"
     ]
   },
+  "sdintimaging": {
+    "sdpsf": [
+      "cStr",
+      "cFloat"
+    ],
+    "field": [
+      "cStr",
+      "cStrVec"
+    ],
+    "spw": [
+      "cStr",
+      "cStrVec"
+    ],
+    "timerange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "uvrange": [
+      "cStr",
+      "cStrVec"
+    ],
+    "antenna": [
+      "cStr",
+      "cStrVec"
+    ],
+    "scan": [
+      "cStr",
+      "cStrVec"
+    ],
+    "observation": [
+      "cStr",
+      "cInt"
+    ],
+    "intent": [
+      "cStr",
+      "cStrVec"
+    ],
+    "imagename": [
+      "cInt",
+      "cStr",
+      "cStrVec"
+    ],
+    "imsize": [
+      "cInt",
+      "cIntVec"
+    ],
+    "cell": [
+      "cIntVec",
+      "cStr",
+      "cFloat",
+      "cStrVec",
+      "cInt",
+      "cFloatVec"
+    ],
+    "phasecenter": [
+      "cInt",
+      "cStr"
+    ],
+    "psfphasecenter": [
+      "cInt",
+      "cStr"
+    ],
+    "pointingoffsetsigdev": [
+      "cIntVec",
+      "cFloatVec"
+    ],
+    "scales": [
+      "cIntVec",
+      "cFloatVec"
+    ],
+    "restoringbeam": [
+      "cStr",
+      "cStrVec"
+    ],
+    "mask": [
+      "cStr",
+      "cStrVec"
+    ]
+  },
   "setjy": {
     "timerange": [
       "cStr",
@@ -594,6 +874,57 @@
     "smoothtime": [
       "cFloat",
       "cInt"
+    ]
+  },
+  "specfit": {
+    "region": [
+      "cPath",
+      "cStr",
+      "cDict"
+    ],
+    "mask": [
+      "cStr",
+      "cStrVec"
+    ],
+    "pampest": [
+      "cFloat",
+      "cFloatVec"
+    ],
+    "pcenterest": [
+      "cFloat",
+      "cFloatVec"
+    ],
+    "pfwhmest": [
+      "cFloat",
+      "cFloatVec"
+    ],
+    "pfix": [
+      "cFloat",
+      "cFloatVec"
+    ],
+    "gmncomps": [
+      "cInt",
+      "cIntVec"
+    ],
+    "gmampcon": [
+      "cFloat",
+      "cFloatVec"
+    ],
+    "gmcentercon": [
+      "cFloat",
+      "cFloatVec"
+    ],
+    "gmfwhmcon": [
+      "cFloat",
+      "cFloatVec"
+    ],
+    "gmfix": [
+      "cStr",
+      "cStrVec"
+    ],
+    "pfunc": [
+      "cStr",
+      "cStrVec"
     ]
   },
   "split": {
@@ -670,6 +1001,14 @@
     "combine": [
       "cStr",
       "cStrVec"
+    ]
+  },
+  "spxfit": {
+    "sigma": [
+      "cStr",
+      "cStrVec",
+      "cFloatVec",
+      "cIntVec"
     ]
   },
   "statwt": {
@@ -813,6 +1152,28 @@
     "restfreq": [
       "cStr",
       "cFloat"
+    ]
+  },
+  "uvcontsub": {
+    "fitspec": [
+      "cStr",
+      "cDict"
+    ]
+  },
+  "visstat": {
+    "observation": [
+      "cStr",
+      "cInt"
+    ],
+    "timespan": [
+      "cStr",
+      "cStrVec"
+    ],
+    "intent": [
+      "cStr",
+      "cStrVec",
+      "cInt",
+      "cIntVec"
     ]
   }
 }

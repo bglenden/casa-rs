@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! CASA's simulation-scoped `concat` task over the observation boundary.
+//! CASA's `concat` task over the observation boundary and physical MSv2 tables.
 //!
 //! Inputs are ordered by their earliest integration across MSv2 and MSv4
 //! stores, their weights travel with them, and an existing destination is the
@@ -8,6 +8,7 @@
 
 #[cfg(all(unix, feature = "msv4"))]
 mod msv4;
+mod physical;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -54,7 +55,7 @@ pub struct ConcatRequest {
     pub copypointing: bool,
     /// Positive per-input weight factors, or empty for all ones.
     pub visweightscale: Vec<f64>,
-    /// Ephemeris-field forcing, outside this simulation subset.
+    /// MSv2 field names or IDs whose ephemerides must be joined.
     pub forcesingleephemfield: Value,
     /// Output MeasurementSet format (`""`, `msv2`, or `msv4`).
     #[serde(default)]
@@ -72,7 +73,7 @@ pub struct ConcatReport {
     pub rows: usize,
     /// Visibility samples read, including padding omitted from the output.
     pub samples: usize,
-    /// Number of bounded batch reads.
+    /// Batches of the primary data group, or input tables for a physical merge.
     pub batches: usize,
     /// Deliberate defaulting and history handling reported by the writer.
     pub notices: Vec<String>,
@@ -89,13 +90,14 @@ pub struct ConcatReport {
 /// unrepresentable inputs, insufficient resources, or a storage/locking/publication
 /// failure.
 pub fn concat(request: &ConcatRequest) -> Result<ConcatReport, ObservationError> {
-    concat_with_memory(request, default_memory_bytes()?)
+    run(request, default_memory_bytes()?, true)
 }
 
 /// As [`concat()`], within the composing application's memory limit in bytes.
 ///
 /// This lets simulation tasks keep concatenation inside their admitted run
-/// policy instead of selecting the standalone task's default limit.
+/// policy. It uses only the budgeted observation writer. Physical MSv2
+/// merges with non-gridded rows require the standalone task.
 ///
 /// # Errors
 /// The validation, admission and publication errors of [`concat()`].
@@ -103,9 +105,26 @@ pub fn concat_with_memory(
     request: &ConcatRequest,
     memory_bytes: usize,
 ) -> Result<ConcatReport, ObservationError> {
+    run(request, memory_bytes, false)
+}
+
+fn run(
+    request: &ConcatRequest,
+    memory_bytes: usize,
+    standalone: bool,
+) -> Result<ConcatReport, ObservationError> {
     validate(request)?;
     let target_format = resolve_format(request)?;
-    let inputs = ordered_inputs(request, memory_bytes)?;
+    let physical = standalone
+        && target_format == ConcatFormat::Msv2
+        && request.vis.iter().all(|path| !is_msv4_store(path));
+    if !physical && request.forcesingleephemfield != "" {
+        return Err(invalid(
+            "forcesingleephemfield requires physical MSv2 inputs and output (#2782)",
+        ));
+    }
+    let mut ranges = std::collections::BTreeMap::new();
+    let inputs = ordered_inputs(request, memory_bytes, physical.then_some(&mut ranges))?;
     let tolerance = MergeTolerance {
         frequency_hz: tolerance(&request.freqtol, "freqtol", "Hz", 1.0)?,
         direction_rad: tolerance(
@@ -116,8 +135,11 @@ pub fn concat_with_memory(
         )?,
         ..MergeTolerance::default()
     };
+    if physical && physical::required(request, &inputs, &ranges)? {
+        return physical::write(request, &inputs, tolerance);
+    }
     match target_format {
-        ConcatFormat::Msv2 => write_msv2(request, inputs, tolerance, memory_bytes),
+        ConcatFormat::Msv2 => write_msv2(request, inputs, tolerance, memory_bytes, physical),
         ConcatFormat::Msv4 => write_msv4_dispatch(request, inputs, tolerance, memory_bytes),
     }
 }
@@ -127,6 +149,7 @@ fn write_msv2(
     inputs: Vec<CreationInput>,
     tolerance: MergeTolerance,
     memory_bytes: usize,
+    physical: bool,
 ) -> Result<ConcatReport, ObservationError> {
     let has_msv4_input = inputs.iter().any(|input| is_msv4_store(&input.path));
     let history = HistoryRow {
@@ -160,7 +183,19 @@ fn write_msv2(
     } else {
         Destination::New(request.concatvis.clone())
     };
-    let plan = CreationPlan::new(&inputs, &options, destination)?;
+    // A physical MSv2 can represent irregular integration intervals, frame
+    // references and receptor products outside the regular observation grid.
+    // Only switch writers at admission, never after a write or an I/O failure.
+    let plan = match CreationPlan::new(&inputs, &options, destination) {
+        Err(ObservationError::Unsupported { .. }) if physical => {
+            return physical::write(request, &inputs, options.tolerance);
+        }
+        result => result?,
+    };
+    if physical && plan.losses().contains(&Loss::FlagCategories) {
+        drop(plan);
+        return physical::write(request, &inputs, options.tolerance);
+    }
     check_concat_losses(plan.losses(), has_msv4_input, false, request.copypointing)?;
     let report = plan.write()?;
     Ok(ConcatReport {
@@ -226,12 +261,9 @@ fn validate(request: &ConcatRequest) -> Result<(), ObservationError> {
     if request.vis.is_empty() || request.concatvis.as_os_str().is_empty() {
         return Err(invalid("vis and concatvis must name MeasurementSets"));
     }
-    if request.respectname
-        || request.timesort
-        || request.forcesingleephemfield != Value::String(String::new())
-    {
+    if request.respectname || request.timesort {
         return Err(invalid(
-            "respectname, timesort and forcesingleephemfield outside the simulation subset (#939)",
+            "respectname and timesort outside the simulation subset (#939)",
         ));
     }
     if !request.visweightscale.is_empty() && request.visweightscale.len() != request.vis.len() {
@@ -240,7 +272,7 @@ fn validate(request: &ConcatRequest) -> Result<(), ObservationError> {
     if request
         .visweightscale
         .iter()
-        .any(|s| !s.is_finite() || *s <= 0.0)
+        .any(|&s| !(s as f32).is_finite() || (s as f32) <= 0.0)
     {
         return Err(invalid(
             "visweightscale factors must be finite and positive; zero has inconsistent CASA behavior (#939)",
@@ -252,12 +284,27 @@ fn validate(request: &ConcatRequest) -> Result<(), ObservationError> {
 fn ordered_inputs(
     request: &ConcatRequest,
     budget: usize,
+    mut ranges: Option<&mut std::collections::BTreeMap<PathBuf, casa_ms::MeasurementSetTimeRange>>,
 ) -> Result<Vec<CreationInput>, ObservationError> {
     let output = if request.concatvis.exists() {
         Some(std::fs::canonicalize(&request.concatvis).map_err(|e| invalid(e.to_string()))?)
     } else {
         None
     };
+    let parent = request
+        .concatvis
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let dest = parent
+        .canonicalize()
+        .map_err(|e| invalid(e.to_string()))?
+        .join(
+            request
+                .concatvis
+                .file_name()
+                .ok_or_else(|| invalid("concatvis must name a MeasurementSet"))?,
+        );
     let mut timed = Vec::with_capacity(request.vis.len());
     for (index, path) in request.vis.iter().enumerate() {
         let path =
@@ -268,7 +315,17 @@ fn ordered_inputs(
         {
             return Err(invalid("vis repeats a MeasurementSet"));
         }
-        let time = earliest(&path, budget)?;
+        if path != dest && (dest.starts_with(&path) || path.starts_with(&dest)) {
+            return Err(invalid("concatvis and vis cannot be nested"));
+        }
+        let time = if let Some(ranges) = ranges.as_deref_mut() {
+            let range = physical::time_range(&path)?;
+            let time = range.min_seconds;
+            ranges.insert(path.clone(), range);
+            time
+        } else {
+            earliest(&path, budget)?
+        };
         timed.push((
             time,
             CreationInput {
@@ -286,6 +343,9 @@ fn ordered_inputs(
                 ));
             }
         } else {
+            if let Some(ranges) = ranges {
+                ranges.insert(output.clone(), physical::time_range(&output)?);
+            }
             timed.insert(0, (f64::NEG_INFINITY, CreationInput::new(output)));
         }
     }

@@ -7,21 +7,22 @@ A Python task call neither loads nor saves Last.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field, replace
-from email.message import Message
 import errno
 import functools
-from http import HTTPStatus
 import inspect
+import os
+import sys
+import tempfile
+from collections.abc import Callable, Iterable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
+from email.message import Message
+from http import HTTPStatus
 from json import JSONDecodeError
 from math import inf, isfinite, isnan, nextafter
 from numbers import Real
-import os
 from os import PathLike
 from pathlib import Path
-import sys
-import tempfile
 from typing import Any, TypeAlias, cast
 from urllib.error import HTTPError, URLError
 
@@ -32,7 +33,12 @@ from ..parameters import (
     _native,
     contract_bundle,
 )
-from ._completion import TaskCompletionProduct, TaskCompletionProjection, completion_projection
+from ._completion import (
+    TaskCompletionProduct,
+    TaskCompletionProjection,
+    completion_projection,
+)
+from ._errors import casa_exception, schema_type_error
 
 StrPath: TypeAlias = str | PathLike[str]
 
@@ -199,7 +205,7 @@ def _run(task: str, values: Mapping[str, ParameterData]) -> TaskCompletion:
     return run(task, **cast(dict[str, Any], values))
 
 
-def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any:
+def _call_casa(wrapper: Callable[..., Any], arguments: dict[str, Any]) -> Any:
     """Run the task of a CASA-signature ``wrapper`` with the ``arguments`` it
     was called with, in the current directory, and return CASA's value.
 
@@ -210,11 +216,14 @@ def _call_casa(wrapper: Callable[..., Any], arguments: Mapping[str, Any]) -> Any
     """
 
     defaults = _signature_defaults(wrapper)
-    values = {
-        name: value
-        for name, value in arguments.items()
-        if not _is_default(value, defaults.get(name, _MISSING))
-    }
+    values = {}
+    for name, value in arguments.items():
+        if not _is_default(value, defaults.get(name, _MISSING)):
+            values[name] = value
+        elif isinstance(value, (list, dict)):
+            # The generated wrapper passes its own locals. Keep the shared
+            # signature template out of task-specific normalization.
+            arguments[name] = deepcopy(value)
     name = wrapper.__name__
     try:
         return _dispatch_casa(name, values, arguments)
@@ -235,10 +244,27 @@ class _NullPath(AssertionError):
     """A required path was null, so other parameter errors can still apply."""
 
 
+def _check_type(name: str, value: Any, accepted: type | tuple[type, ...], kind: str) -> Any:
+    """Validate a single non-null parameter with CASA's schema errors."""
+    if value is None:
+        raise AssertionError(str({name: ["null value not allowed"]}))
+    if not isinstance(value, accepted):
+        raise schema_type_error(name, kind)
+    return value
+
+
+def _check_choice(name: str, value: Any, choices: tuple[str, ...]) -> None:
+    if value is None:
+        raise AssertionError(str({name: ["unallowed value None", "null value not allowed"]}))
+    _check_type(name, value, str, "cStr")
+    if value not in choices:
+        raise AssertionError(str({name: [f"unallowed value {value}"]}))
+
+
 def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
-    if name in ("applycal", "clearcal", "delmod", "ft", "initweights", "statwt", "uvmodelfit", "uvsub"):
+    if name in ("applycal", "clearcal", "delmod", "ft", "hanningsmooth", "initweights", "statwt", "uvmodelfit", "uvsub"):
         _validate_required_path(values, "vis", arguments["vis"])
-    if name == "tclean":
+    if name in ("tclean", "sdintimaging"):
         _validate_path_vector(values, "vis", arguments["vis"], scalar_alternative=True)
     elif name in ("concat", "importvla", "tsdimaging"):
         parameter = {"concat": "vis", "importvla": "archivefiles", "tsdimaging": "infiles"}[name]
@@ -259,6 +285,34 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
         _validate_required_paths(values, arguments, "highres", "lowres", search_data=True)
     if name == "imtrans":
         return _call_imtrans(values, arguments)
+    if name == "imbaseline" and not arguments["imagename"]:
+        raise ValueError("Error: file  is not found.")
+    if name == "imcontsub":
+        try:
+            return run(name, **values).value
+        except (TaskExecutionError, TaskParameterError) as error:
+            message = error.completion.message or str(error)
+            if "already exists" in message:
+                raise ValueError(message) from error
+            raise
+    if name == "imcollapse":
+        try:
+            return run(name, **values).value
+        except (TaskParameterError, ValueError, TypeError) as error:
+            raise RuntimeError(str(error)) from error
+    if name == "imrebin":
+        try:
+            return run(name, **values).value
+        except (TaskParameterError, ValueError, TypeError) as error:
+            if isinstance(error, TaskParameterError) and error.completion.parameter != "factor":
+                raise
+            raise AssertionError(str(error)) from error
+    if name == "specfit":
+        _validate_required_path(values, "imagename", arguments["imagename"], search_data=True)
+        try:
+            return run(name, **values).value
+        except (TaskExecutionError, TaskParameterError, ValueError, TypeError):
+            return None
     if name == "importfits":
         try:
             return run(name, **values).value
@@ -287,10 +341,7 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
     if name == "calstat":
         _validate_required_path(values, "caltable", arguments["caltable"], search_data=True)
         for parameter in ("axis", "datacolumn"):
-            value = arguments[parameter]
-            if not isinstance(value, str):
-                message = "null value not allowed" if value is None else "must be of cStr type"
-                raise AssertionError(str({parameter: [message]}))
+            _check_type(parameter, arguments[parameter], str, "cStr")
         try:
             return run(name, **values).value
         except (TypeError, ValueError) as error:
@@ -347,10 +398,10 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
                 "Applytable name must be specified.",
                 "Spwmap type must be list or dictionary.",
             ) or message.startswith("Table doesn't exist: "):
-                raise Exception(message) from error
+                raise casa_exception(message) from error
             if (message == "Error in Calibrater::setapply."
-                or message.startswith("overwrite is False and output file exists:")
-                or message.startswith("Error in data selection specification: State Expression: ")
+                or message.startswith(("overwrite is False and output file exists:",
+                                       "Error in data selection specification: State Expression: "))
                 or (error.completion.parameter == "fraction" and message.startswith("Invalid fraction value ("))
                 or (message.startswith("Applytable '") and message.endswith("' is not a caltable format"))):
                 raise RuntimeError(message) from error
@@ -372,8 +423,8 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
             return run(name, **values).value
         except TaskExecutionError as error:
             message = error.completion.message or ""
-            if (message.startswith("Error in Calibrater::") or message.endswith(" exists.")
-                    or message.startswith("Double-circle gain needs")
+            if (message.startswith(("Error in Calibrater::", "Double-circle gain needs"))
+                    or message.endswith(" exists.")
                     or message.startswith("Table ") and message.endswith(" does not exist.")):
                 raise RuntimeError(message) from error
             raise
@@ -408,6 +459,16 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
         return _call_sdatmcor(values)
     if name == "sdfit":
         return _call_sdfit(values, arguments)
+    if name == "sdtimeaverage":
+        return _call_sdtimeaverage(values, arguments)
+    if name == "sdpolaverage":
+        return _call_sdpolaverage(values, arguments)
+    if name == "sdfixscan":
+        return _call_sdfixscan(values, arguments)
+    if name == "widebandpbcor":
+        return _call_widebandpbcor(values, arguments)
+    if name == "apparentsens":
+        return _call_apparentsens(values, arguments)
     if name == "sdbaseline":
         _validate_required_path(values, "infile", arguments["infile"], search_data=True)
         choices = {
@@ -436,9 +497,9 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
             for parameter in ("addwn", "rejwn"):
                 value = arguments[parameter]
                 if isinstance(value, tuple):
-                    raise AssertionError(str({parameter: ["must be of cVariant type"]}))
+                    raise schema_type_error(parameter, "cVariant")
                 if isinstance(value, np.ndarray):
-                    raise ValueError("wrong value given for addwn/rejwn")
+                    raise ValueError("wrong value given for addwn/rejwn")  # noqa: TRY004 - CASA rejects NumPy vectors here
         try:
             return run(name, **values).value
         except TaskParameterError as error:
@@ -471,16 +532,22 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
         return _call_predictcomp(values, arguments)
     if name == "plotweather":
         return _call_plotweather(values, arguments)
+    from ._wave2 import WAVE2_TASKS, call_wave2
+
+    if name in WAVE2_TASKS:
+        return call_wave2(name, values, arguments, run)
+    if name == "hanningsmooth":
+        _coerce_ms_channel_parameter("smooth_spw", values)
     if name in ("split", "mstransform"):
         _validate_ms_transform_datacolumn(arguments["datacolumn"])
         _coerce_ms_task_options(name, arguments, values)
         _coerce_ms_transform_selectors(name, values)
-        _coerce_ms_channel_width(name, values)
+        _coerce_ms_channel_parameter("width" if name == "split" else "chanbin", values)
         try:
             return run(name, **values).value
         except TaskExecutionError as error:
             if name == "split" and error.completion.message == "Unable to continue with MMS processing":
-                raise Exception(error.completion.message) from error
+                raise casa_exception(error.completion.message) from error
             raise
         except TaskParameterError as error:
             message = error.completion.message or ""
@@ -489,12 +556,12 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
                 raise FileNotFoundError(2, message, arguments["callib"]) from error
             if (name == "mstransform" and error.completion.parameter == "callib"
                     and message.startswith("Problem parsing cal library line ")):
-                raise Exception(message) from error
+                raise casa_exception(message) from error
             if name == "mstransform" and error.completion.parameter == "separationaxis":
                 if message.startswith("unallowed value "):
                     raise AssertionError(str({"separationaxis": [message]})) from error
                 if message.startswith("Cannot create MMS using separationaxis="):
-                    raise Exception(message) from error
+                    raise casa_exception(message) from error
             if name == "mstransform" and error.completion.parameter == "numsubms":
                 if message == "float division by zero":
                     raise ZeroDivisionError(message) from error
@@ -593,7 +660,7 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
             if completion.parameter == "calibration-agent":
                 raise ValueError(completion.message) from error
             if completion.parameter == "calibration-save-command":
-                raise Exception(completion.message) from error
+                raise casa_exception(completion.message) from error
             if completion.parameter == "flag-list-input":
                 raise ValueError(completion.message) from error
             if completion.parameter == "flag-list-no-report":
@@ -627,7 +694,7 @@ def _dispatch_casa(name: str, values: dict[str, Any], arguments: Mapping[str, An
                     raise ValueError(completion.message) from error
                 if completion.message == "list index out of range":
                     raise IndexError(completion.message) from error
-                raise Exception(completion.message) from error
+                raise casa_exception(completion.message) from error
             if completion.parameter in ("channelavg", "chanbin", "timeavg", "outfile"):
                 raise RuntimeError(completion.message) from error
             if completion.parameter == "outfile.not_found":
@@ -724,7 +791,9 @@ def _call_plotbandpass(values, arguments):
     if caltable is None:
         raise AssertionError("{'caltable': ['null value not allowed']}")
     if not isinstance(caltable, str):
-        raise AssertionError(f"the caltable parameter must be a path that exists ('{caltable}' does not exist)")
+        raise AssertionError(  # noqa: TRY004 - plotbandpass treats nonstrings as missing paths
+            f"the caltable parameter must be a path that exists ('{caltable}' does not exist)"
+        )
     _validate_required_path(values, "caltable", caltable, search_data=True)
     normalize(values, arguments)
     try:
@@ -776,10 +845,14 @@ def _flagdata_saved_argument_text(arguments: Mapping[str, Any]) -> dict[str, str
     if isinstance(width, np.ndarray) and width.ndim == 0:
         text["chanbin"] = str(width)
     clip = arguments["clipminmax"]
-    if isinstance(clip, (list, tuple, np.ndarray)) and not (isinstance(clip, np.ndarray) and clip.ndim != 1) and len(clip) == 2:
-        if all(isinstance(item, (int, float, np.integer, np.floating)) for item in clip):
-            if any(isinstance(item, (float, np.floating)) and not isfinite(item) for item in clip):
-                text["clipminmax"] = str([float(item) for item in clip])
+    if (
+        isinstance(clip, (list, tuple, np.ndarray))
+        and not (isinstance(clip, np.ndarray) and clip.ndim != 1)
+        and len(clip) == 2
+        and all(isinstance(item, (int, float, np.integer, np.floating)) for item in clip)
+        and any(isinstance(item, (float, np.floating)) and not isfinite(item) for item in clip)
+    ):
+        text["clipminmax"] = str([float(item) for item in clip])
     interval = arguments["quackinterval"]
     if isinstance(interval, (float, np.floating)) and not isfinite(interval):
         text["quackinterval"] = str(float(interval))
@@ -1195,8 +1268,8 @@ def _flagdata_clip_range(
         except TypeError as error:
             raise ValueError(f"field 'clipminmax' cannot be coerced: {error}") from error
     else:
-        raise ValueError("must be of cFloatVec type")
-    if not all(isinstance(item, numeric) for item in items):
+        items = None
+    if items is None or not all(isinstance(item, numeric) for item in items):
         raise ValueError("must be of cFloatVec type")
     bounds = [float(item) for item in items]
     # The parameter profile accepts finite values. The clipping agent's
@@ -1312,16 +1385,12 @@ def _call_plotweather(values: dict[str, Any], arguments: Mapping[str, Any]) -> A
 def _call_listcal(values: dict[str, Any], arguments: Mapping[str, Any]) -> None:
     _validate_required_paths(values, arguments, "vis", "caltable", search_data=True)
     for name in ("field", "antenna", "spw", "listfile"):
-        if not isinstance(arguments[name], str):
-            message = "null value not allowed" if arguments[name] is None else "must be of cStr type"
-            raise AssertionError(str({name: [message]}))
+        _check_type(name, arguments[name], str, "cStr")
     pagerows = arguments["pagerows"]
     if not isinstance(pagerows, int):
         import numpy as np
 
-        if not isinstance(pagerows, _classinfo(np.int32, np.int64)):
-            message = "null value not allowed" if pagerows is None else "must be of cInt type"
-            raise AssertionError(str({"pagerows": [message]}))
+        _check_type("pagerows", pagerows, _classinfo(np.int32, np.int64), "cInt")
         values["pagerows"] = int(pagerows)
     elif isinstance(pagerows, bool):
         values["pagerows"] = int(pagerows)
@@ -1381,17 +1450,7 @@ def _raise_sdbaseline_wavenumber_error(value: Any, error: TaskParameterError) ->
 
 def _call_sdatmcor(values: dict[str, Any]) -> None:
     if "datacolumn" in values:
-        column = values["datacolumn"]
-        if column is None:
-            messages = ["unallowed value None", "null value not allowed"]
-        elif not isinstance(column, str):
-            messages = ["must be of cStr type"]
-        elif column not in ("data", "float_data", "corrected"):
-            messages = [f"unallowed value {column}"]
-        else:
-            messages = []
-        if messages:
-            raise AssertionError(str({"datacolumn": messages}))
+        _check_choice("datacolumn", values["datacolumn"], ("data", "float_data", "corrected"))
     if isinstance(values.get("gainfactor"), dict):
         values["gainfactor"] = {str(key): item for key, item in values["gainfactor"].items()}
     try:
@@ -1402,7 +1461,7 @@ def _call_sdatmcor(values: dict[str, Any]) -> None:
         if name == "gainfactor" and message.endswith(" should exist."):
             raise FileNotFoundError(message) from error
         if name in ("infile", "outfile", "atmtype", "humidity", "datacolumn"):
-            raise Exception(message) from error
+            raise casa_exception(message) from error
         if name in ("dtem_dh", "h0", "altitude", "temperature", "pressure", "pwv",
                     "dp", "layerboundaries", "layertemperature"):
             raise ValueError(message) from error
@@ -1458,6 +1517,80 @@ def _call_sdfit(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
         raise AssertionError(str(error)) from error
 
 
+def _call_sdtimeaverage(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
+    _validate_required_path(values, "infile", arguments["infile"], search_data=True)
+    _check_choice("datacolumn", arguments["datacolumn"], ("data", "float_data", "corrected"))
+    try:
+        return run("sdtimeaverage", **values).value
+    except (TypeError, ValueError) as error:
+        raise AssertionError(str(error)) from error
+
+
+def _call_sdpolaverage(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
+    _validate_required_path(values, "infile", arguments["infile"], search_data=True)
+    _check_choice("polaverage", arguments["polaverage"], ("", "stokes", "geometric"))
+    try:
+        return run("sdpolaverage", **values).value
+    except (TypeError, ValueError) as error:
+        raise AssertionError(str(error)) from error
+
+
+def _call_sdfixscan(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
+    _check_choice("mode", arguments["mode"], ("fft_mask", "model"))
+    if "infiles" in values:
+        raw_infiles = values["infiles"]
+        if isinstance(raw_infiles, (str, PathLike)):
+            text = os.fspath(raw_infiles)
+            if text and not _is_literal_path(text) and not os.path.exists(text):
+                values["infiles"] = _resolve_relative_data_path(text)
+        elif isinstance(raw_infiles, (list, tuple)) and all(
+            isinstance(item, (str, PathLike)) for item in raw_infiles
+        ):
+            values["infiles"] = [
+                _resolve_relative_data_path(os.fspath(item))
+                if os.fspath(item)
+                and not _is_literal_path(os.fspath(item))
+                and not os.path.exists(os.fspath(item))
+                else os.fspath(item)
+                for item in raw_infiles
+            ]
+    try:
+        return run("sdfixscan", **values).value
+    except (TypeError, ValueError) as error:
+        raise AssertionError(str(error)) from error
+
+
+def _call_widebandpbcor(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
+    _validate_required_path(values, "vis", arguments["vis"], search_data=True)
+    _check_choice("action", arguments["action"], ("pbcor", "calcalpha"))
+    try:
+        return run("widebandpbcor", **values).value
+    except TaskExecutionError as error:
+        message = error.completion.message or str(error)
+        raise RuntimeError(message) from error
+
+
+def _call_apparentsens(values: dict[str, Any], _arguments: Mapping[str, Any]) -> Any:
+    if "vis" in values:
+        raw_vis = values["vis"]
+        if isinstance(raw_vis, (str, PathLike)):
+            text = os.fspath(raw_vis)
+            if text and not _is_literal_path(text) and not os.path.exists(text):
+                values["vis"] = _resolve_relative_data_path(text)
+        elif isinstance(raw_vis, (list, tuple)) and all(
+            isinstance(item, (str, PathLike)) for item in raw_vis
+        ):
+            values["vis"] = [
+                _resolve_relative_data_path(os.fspath(item))
+                if os.fspath(item)
+                and not _is_literal_path(os.fspath(item))
+                and not os.path.exists(os.fspath(item))
+                else os.fspath(item)
+                for item in raw_vis
+            ]
+    return run("apparentsens", **values).value
+
+
 def _call_initweights(values: dict[str, Any]) -> Any:
     import numpy as np
 
@@ -1486,7 +1619,7 @@ def _call_initweights(values: dict[str, Any]) -> Any:
         return run("initweights", **values).value
     except TaskExecutionError as error:
         if error.completion.parameter == "tsystable.missing":
-            raise Exception(error.completion.message) from error
+            raise casa_exception(error.completion.message) from error
         raise
     except (TypeError, ValueError) as error:
         raise AssertionError(str(error)) from error
@@ -1538,10 +1671,10 @@ def _coerce_ms_transform_selectors(task: str, values: dict[str, Any]) -> None:
             )
 
 
-def _coerce_ms_channel_width(task: str, values: dict[str, Any]) -> None:
+def _coerce_ms_channel_parameter(name: str, values: dict[str, Any]) -> None:
+    """Check CASA's scalar/vector types. Rust parses channel ranges and IDs."""
     import numpy as np
 
-    name = "width" if task == "split" else "chanbin"
     if name not in values:
         return
     value = values[name]
@@ -1551,7 +1684,7 @@ def _coerce_ms_channel_width(task: str, values: dict[str, Any]) -> None:
         return
     if isinstance(value, integers):
         return
-    if name == "width" and isinstance(value, str):
+    if name in ("width", "smooth_spw") and isinstance(value, str):
         return
     if not isinstance(value, (str, bytes)):
         try:
@@ -1568,18 +1701,19 @@ def _coerce_ms_channel_width(task: str, values: dict[str, Any]) -> None:
                 list(map(int, vector))
                 raise TypeError("'>' not supported between instances of 'map' and 'int'")
             raise TypeError("'int' object is not iterable")
-    kinds = ["cStr", "cStrVec"] if name == "width" else []
+    kinds = {"width": ["cStr", "cStrVec"], "smooth_spw": ["cStr"]}.get(name, [])
     kinds.extend(["cInt", "cIntVec"])
     if value is None:
-        raise AssertionError(str({name: ["null value not allowed"] * len(kinds)}))
-    raise AssertionError(str({name: [f"must be of {kind} type" for kind in kinds]}))
+        count = len(kinds) + int(name == "smooth_spw")
+        raise AssertionError(str({name: ["null value not allowed"] * count}))
+    raise schema_type_error(name, *kinds)
 
 
 def _validate_ms_transform_datacolumn(value: Any) -> None:
     if value is None:
         raise AssertionError(str({"datacolumn": ["unallowed value None", "null value not allowed"]}))
     if not isinstance(value, str):
-        raise AssertionError(str({"datacolumn": ["must be of cStr type"]}))
+        raise schema_type_error("datacolumn", "cStr")
     # Retain the original casa-rs aliases and spelling for the two existing layouts.
     if value.strip().lower() in ("data", "corrected", "corrected_data"):
         return
@@ -1610,7 +1744,7 @@ def _ms_transform_selector_variant(name: str, value: Any) -> tuple[Any, str | No
     ):
         return list(value), "unknown"
     types = ("cStr", "cStrVec", "cInt", "cIntVec")
-    raise AssertionError(str({name: [f"must be of {kind} type" for kind in types]}))
+    raise schema_type_error(name, *types)
 
 
 def _coerce_ms_task_options(
@@ -1619,11 +1753,7 @@ def _coerce_ms_task_options(
     import numpy as np
 
     def check(name: str, types: tuple[type, ...], casa_type: str) -> Any:
-        value = arguments[name]
-        if not isinstance(value, types):
-            message = "null value not allowed" if value is None else f"must be of {casa_type} type"
-            raise AssertionError(str({name: [message]}))
-        return value
+        return _check_type(name, arguments[name], types, casa_type)
 
     check("timebin", (str,), "cStr")
     span = "combine" if task == "split" else "timespan"
@@ -1752,7 +1882,7 @@ def _call_getantposalma(values: dict[str, Any]) -> Any:
     if isinstance(values.get("overwrite"), np.bool_):
         values["overwrite"] = bool(values["overwrite"])
     if isinstance(values.get("firstintegration"), np.bool_):
-        raise ValueError("Parameter firstintegration must be a boolean")
+        raise ValueError("Parameter firstintegration must be a boolean")  # noqa: TRY004 - CASA rejects NumPy booleans this way
     try:
         return run("getantposalma", **values).value
     except TaskExecutionError as error:
@@ -1967,7 +2097,7 @@ def _call_wvrgcal(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
         values["caltable"] = output
         return run("wvrgcal", **values).value
     print(f"*** Error ***  {problem}")
-    raise Exception()
+    raise casa_exception()
 
 
 def _call_appendantab(values: dict[str, Any], arguments: Mapping[str, Any]) -> Any:
@@ -2026,14 +2156,10 @@ def _call_polfromgain(values: dict[str, Any], arguments: Mapping[str, Any]) -> A
 
     _validate_required_paths(values, arguments, "vis", "tablein", search_data=True)
     output = arguments["caltable"]
-    if not isinstance(output, (str, PathLike)):
-        message = "null value not allowed" if output is None else "must be of cStr type"
-        raise AssertionError(str({"caltable": [message]}))
+    _check_type("caltable", output, (str, PathLike), "cStr")
     for name in ("paoffset", "minpacov"):
         value = arguments[name]
-        if not isinstance(value, _classinfo(float, int, np.float32, np.float64, np.int32, np.int64)):
-            message = "null value not allowed" if value is None else "must be of cFloat type"
-            raise AssertionError(str({name: [message]}))
+        _check_type(name, value, _classinfo(float, int, np.float32, np.float64, np.int32, np.int64), "cFloat")
         if name in values:
             number = float(value)
             limit = sys.float_info.max
@@ -2116,11 +2242,11 @@ def _check_applycal_selectors(values: Mapping[str, Any], variants=("uvrange", "s
     import numpy as np
 
     if not isinstance(observation, _classinfo(str, int, np.int32, np.int64)):
-        raise AssertionError("{'observation': ['must be of cStr type', 'must be of cInt type']}")
+        raise schema_type_error("observation", "cStr", "cInt")
     accepted_variant = _classinfo(*ordinary_variant, np.int32, np.int64, np.float32, np.float64, np.ndarray)
     for key, value in supplied.items():
         if not isinstance(value, accepted_variant):
-            raise AssertionError(str({key: ["must be of cVariant type"]}))
+            raise schema_type_error(key, "cVariant")
 
 
 _MISSING = object()
@@ -2247,7 +2373,7 @@ def _execute_task(
             raise TaskResultError(f"{task} plot rendering failed: {error}") from error
 
     details = {}
-    if reply.status == "succeeded" and task in {"setjy", "listcal", "plotbandpass", "plotweather", "predictcomp"}:
+    if reply.status == "succeeded" and task in {"setjy", "listcal", "plotbandpass", "plotweather", "predictcomp", "plotants", "flagcmd"}:
         details = reply.details()
     if task == "plotweather" and (plot := details.get("plot")) is not None:
         from ._weather_plot import render_weather
@@ -2257,6 +2383,18 @@ def _execute_task(
         from ._predictcomp_plot import render_prediction
 
         render_prediction(plot, workspace)
+    if task == "plotants" and (
+        plot := (details.get("result") or {}).get("plot") or details.get("plot")
+    ) is not None:
+        from ._plotants_plot import render_plotants
+
+        render_plotants(plot, workspace)
+    if task == "flagcmd" and (
+        plot := (details.get("result") or {}).get("plot") or details.get("plot")
+    ) is not None:
+        from ._flagcmd_plot import render_flagcmd
+
+        render_flagcmd(plot, workspace)
 
     output_values = [
         (name, _display_value(state.value))
@@ -2302,8 +2440,8 @@ def _render_task_plots(plots, payload: Path, workspace: Path, plotms=None) -> No
     if not plots:
         return
     import numpy as np
-
     from matplotlib import pyplot as plt
+
     from .._plot_document import render_document
 
     # NumPy owns the mapping for as long as any view needs it, including
@@ -2329,8 +2467,11 @@ def _render_task_plots(plots, payload: Path, workspace: Path, plotms=None) -> No
                     if plotms is None:
                         _save_figure(figure, output)
                     else:
+                        # Match the pinned PlotMS JPEG quantization tables. Pillow's
+                        # default quality loses isolated one-pixel visibility marks.
+                        jpeg = {"pil_kwargs": {"quality": 99}} if encoding in ("jpg", "jpeg") else {}
                         _save_figure(figure, output, replace_existing=plotms.get("overwrite"),
-                                     format=encoding, dpi=dpi)
+                                     format=encoding, dpi=dpi, **jpeg)
                 if plot["show"]:
                     figure.show()
                 completed = True

@@ -31,6 +31,7 @@ use casa_imaging_model::Projection;
 use crate::ImagingRequest;
 
 mod defaults;
+mod sdint;
 mod sky_polygon;
 mod user_mask;
 
@@ -81,7 +82,14 @@ impl ImagingRequest {
     /// A value casa-rs cannot honour in the request's modes, or one the
     /// request cannot read (`imsize = [0]`), refused at its tclean parameter.
     pub fn from_tclean(values: &Map<String, Value>) -> Result<Self, TcleanRefusal> {
-        let (request, _) = read(values)?;
+        Self::from_imager_values(values, false)
+    }
+
+    fn from_imager_values(
+        values: &Map<String, Value>,
+        explicit_mvc_grid: bool,
+    ) -> Result<Self, TcleanRefusal> {
+        let (request, _) = read(values, explicit_mvc_grid)?;
         let mut request: Self = serde_path_to_error::deserialize(Value::Object(request)).map_err(
             |error: serde_path_to_error::Error<serde_json::Error>| {
                 // A MeasurementSet's selector is its own parameter.
@@ -105,6 +113,7 @@ impl ImagingRequest {
                 )
             },
         )?;
+        request.explicit_mvc_grid = explicit_mvc_grid;
         if values.get("specmode").and_then(Value::as_str) == Some("mvc") {
             // The cube's output depth is independent of the selected input
             // channels. CASA derives it from the selected bandwidth when
@@ -168,6 +177,7 @@ fn tclean_parameter(field: &str) -> &str {
 /// The request's fields from tclean's `values`, and the parameters read.
 fn read(
     values: &Map<String, Value>,
+    explicit_mvc_grid: bool,
 ) -> Result<(Map<String, Value>, BTreeSet<&str>), TcleanRefusal> {
     let mut tclean = Tclean {
         values,
@@ -177,7 +187,7 @@ fn read(
     let modes = tclean.modes()?;
     tclean.selection()?;
     tclean.geometry(&modes)?;
-    tclean.spectral(&modes)?;
+    tclean.spectral(&modes, explicit_mvc_grid)?;
     tclean.gridding(&modes)?;
     tclean.weighting(&modes)?;
     tclean.deconvolution(&modes)?;
@@ -672,7 +682,7 @@ impl<'a> Tclean<'a> {
         Ok(())
     }
 
-    fn spectral(&mut self, modes: &Modes) -> Result<(), TcleanRefusal> {
+    fn spectral(&mut self, modes: &Modes, explicit_mvc_grid: bool) -> Result<(), TcleanRefusal> {
         // CASA reads reffreq in every mode; a cube ignores it after reading.
         self.copy(&["reffreq"])?;
         self.copy(&["channel_start", "perchanweightdensity"])?;
@@ -709,7 +719,7 @@ impl<'a> Tclean<'a> {
         // from these in every mode (`buildCoordinateSystemCore`).
         let frame = output_frame(outframe)?;
         self.set("restfreq", restfreq);
-        if !modes.cube {
+        if !modes.cube && !explicit_mvc_grid {
             // An mfs image's REST axis would grid the data's frequencies
             // unconverted (CASA's `freqFrameValid` is false), which casa-rs's
             // continuum does not.

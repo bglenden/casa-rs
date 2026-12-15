@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib
 import inspect
 import json
 import os
@@ -51,14 +52,22 @@ PINNED_VERSION = "6.7.6.14"
 # its own decision, so its contract is recorded beside the others.
 TASKS: tuple[tuple[str, str], ...] = (
     ("applycal", "casatasks"),
+    ("apparentsens", "casatasks"),
+    ("asdmsummary", "casatasks"),
     ("bandpass", "casatasks"),
     ("calstat", "casatasks"),
     ("clearcal", "casatasks"),
     ("concat", "casatasks"),
+    ("conjugatevis", "casatasks"),
+    ("cvel2", "casatasks"),
     ("deconvolve", "casatasks"),
+    ("defintent", "casatasks"),
     ("delmod", "casatasks"),
     ("exportfits", "casatasks"),
     ("feather", "casatasks"),
+    ("fixplanets", "casatasks"),
+    ("fixvis", "casatasks"),
+    ("flagcmd", "casatasks"),
     ("flagdata", "casatasks"),
     ("flagmanager", "casatasks"),
     ("fluxscale", "casatasks"),
@@ -74,13 +83,25 @@ TASKS: tuple[tuple[str, str], ...] = (
     ("getephemtable", "casatasks"),
     ("getjyperkalma", "casatasks"),
     ("hanningsmooth", "casatasks"),
+    ("imbaseline", "casatasks"),
+    ("imcollapse", "casatasks"),
+    ("imcontsub", "casatasks"),
+    ("imdev", "casatasks"),
+    ("imfit", "casatasks"),
     ("imhead", "casatasks"),
+    ("imhistory", "casatasks"),
     ("immath", "casatasks"),
     ("immoments", "casatasks"),
     ("impbcor", "casatasks"),
     ("importasdm", "casatasks"),
     ("importfits", "casatasks"),
+    ("importfitsidi", "casatasks"),
+    ("importuvfits", "casatasks"),
     ("importvla", "casatasks"),
+    ("imrebin", "casatasks"),
+    ("imreframe", "casatasks"),
+    ("imsmooth", "casatasks"),
+    ("imval", "casatasks"),
     ("initweights", "casatasks"),
     ("impv", "casatasks"),
     ("imregrid", "casatasks"),
@@ -88,29 +109,51 @@ TASKS: tuple[tuple[str, str], ...] = (
     ("imsubimage", "casatasks"),
     ("imtrans", "casatasks"),
     ("listcal", "casatasks"),
+    ("listfits", "casatasks"),
+    ("listhistory", "casatasks"),
     ("listobs", "casatasks"),
+    ("listsdm", "casatasks"),
+    ("listvis", "casatasks"),
+    ("makemask", "casatasks"),
     ("mstransform", "casatasks"),
+    ("msuvbin", "casatasks"),
+    ("msuvbinflag", "casatasks"),
+    ("phaseshift", "casatasks"),
+    ("plotants", "casatasks"),
     ("plotbandpass", "casatasks"),
     ("plotms", "casaplotms"),
     ("plotweather", "casatasks"),
     ("predictcomp", "casatasks"),
     ("rerefant", "casatasks"),
+    ("rmfit", "casatasks"),
     ("sdcal", "casatasks"),
     ("sdgaincal", "casatasks"),
     ("sdsmooth", "casatasks"),
     ("sdatmcor", "casatasks"),
     ("sdbaseline", "casatasks"),
     ("sdfit", "casatasks"),
+    ("sdfixscan", "casatasks"),
+    ("sdintimaging", "casatasks"),
+    ("sdpolaverage", "casatasks"),
+    ("sdtimeaverage", "casatasks"),
     ("setjy", "casatasks"),
     ("simanalyze", "casatasks"),
     ("simalma", "casatasks"),
     ("simobserve", "casatasks"),
     ("smoothcal", "casatasks"),
+    ("specfit", "casatasks"),
+    ("specflux", "casatasks"),
+    ("specsmooth", "casatasks"),
     ("split", "casatasks"),
+    ("spxfit", "casatasks"),
     ("statwt", "casatasks"),
     ("tclean", "casatasks"),
     ("tsdimaging", "casatasks"),
+    ("uvcontsub", "casatasks"),
     ("uvsub", "casatasks"),
+    ("vishead", "casatasks"),
+    ("visstat", "casatasks"),
+    ("widebandpbcor", "casatasks"),
     ("ft", "casatasks"),
     ("uvmodelfit", "casatasks"),
     ("wvrgcal", "casatasks"),
@@ -380,16 +423,76 @@ def unimplemented_casatasks(implemented: set[str]) -> list[str]:
     return sorted(set(casatasks.__all__) - NON_TASK_EXPORTS - implemented)
 
 
+def implemented_casatools() -> list[str]:
+    tools_init = (
+        Path(__file__).resolve().parents[2]
+        / "frontends"
+        / "casars-python"
+        / "python"
+        / "casars"
+        / "tools"
+        / "__init__.py"
+    )
+    tree = ast.parse(tools_init.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in node.targets
+        ):
+            return sorted(ast.literal_eval(node.value))
+    raise ValueError(f"{tools_init} is missing __all__")
+
+
+def casa_tool_classes() -> set[str]:
+    import casatools
+
+    return {
+        name
+        for name in dir(casatools)
+        if not name.startswith("_")
+        and inspect.isclass(getattr(casatools, name))
+        and not issubclass(getattr(casatools, name), BaseException)
+    }
+
+
+def unimplemented_casatools(implemented: list[str]) -> list[str]:
+    return sorted(casa_tool_classes() - set(implemented))
+
+
+def additional_tool_methods() -> dict[str, list[str]]:
+    """Public CASA methods outside the signature fixtures, including omitted tools."""
+    import casatools
+
+    fixtures = Path(__file__).resolve().parents[2] / "frontends/casars-python/python/tests/data"
+    classes = {name: getattr(casatools, name) for name in casa_tool_classes()}
+    classes["msuvbinner"] = importlib.import_module("casatools.msuvbinner").msuvbinner
+    extra = {}
+    for name, cls in sorted(classes.items()):
+        public = {key for key, _ in inspect.getmembers(cls, inspect.isfunction)
+                  if not key.startswith("_")}
+        path = fixtures / f"casa_{name}_signatures.json"
+        recorded = set(json.loads(path.read_text(encoding="utf-8"))["methods"]) if path.is_file() else set()
+        if recorded - public:
+            raise ValueError(f"{name} fixture includes methods absent from CASA: {sorted(recorded - public)}")
+        if public - recorded:
+            extra[name] = sorted(public - recorded)
+    return extra
+
+
 def write(directory: Path, version: str, tasks: dict[str, dict[str, Any]]) -> None:
     (directory / "tasks").mkdir(parents=True, exist_ok=True)
     for name, entry in tasks.items():
         path = directory / "tasks" / f"{name}.json"
         path.write_text(json.dumps(entry, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     casatasks_implemented = {name for name, package in TASKS if package == "casatasks"}
+    tools_implemented = implemented_casatools()
     index = {
+        "additional_tool_methods": additional_tool_methods(),
         "casa_version": version,
         "tasks": sorted(tasks),
+        "tools": tools_implemented,
         "unimplemented_tasks": unimplemented_casatasks(casatasks_implemented),
+        "unimplemented_tools": unimplemented_casatools(tools_implemented),
     }
     (directory / "inventory.json").write_text(
         json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -410,6 +513,13 @@ def differences(directory: Path, version: str, tasks: dict[str, dict[str, Any]])
     expected_unimplemented = unimplemented_casatasks(casatasks_implemented)
     if index.get("unimplemented_tasks") != expected_unimplemented:
         found.append("the fixtures' unimplemented_tasks list differs from the installed CASA")
+    tools_implemented = implemented_casatools()
+    if index.get("tools") != tools_implemented:
+        found.append("the fixtures' tools list differs from casars.tools.__all__")
+    if index.get("unimplemented_tools") != unimplemented_casatools(tools_implemented):
+        found.append("the fixtures' unimplemented_tools list differs from the installed CASA")
+    if index.get("additional_tool_methods") != additional_tool_methods():
+        found.append("the public methods outside the signature fixtures differ from installed CASA")
     for name, entry in tasks.items():
         path = directory / "tasks" / f"{name}.json"
         if not path.is_file():

@@ -66,6 +66,14 @@ pub struct ImagingRequest {
     /// Ask CASA's MVC bandwidth rule to resolve the output cube depth.
     #[serde(skip)]
     pub(crate) mvc_auto_channels: bool,
+    /// SDINT constructs Taylor normals on the requested spectral grid.
+    #[serde(skip)]
+    pub(crate) explicit_mvc_grid: bool,
+    #[serde(skip)]
+    pub(crate) single_dish: Option<crate::joint::Inputs>,
+    /// One immutable snapshot from synthesisimager.setweightdensity.
+    #[serde(skip)]
+    pub(crate) saved_density: Option<std::sync::Arc<crate::synthesis_imager::SavedDensity>>,
     /// The MeasurementSets of tclean's `vis`, in the order it names them,
     /// each with the selection tclean applies to it: its own selectors, or
     /// the one each selector gives every MeasurementSet. Compile images them
@@ -648,6 +656,10 @@ impl ImagingRequest {
     /// Resolve paths inside a tclean outlier file against the task workspace.
     #[must_use]
     pub fn with_task_workspace(mut self, workspace: &std::path::Path) -> Self {
+        if let Some(sd) = &mut self.single_dish {
+            sd.image = workspace.join(&sd.image);
+            sd.psf = sd.psf.as_ref().map(|path| workspace.join(path));
+        }
         self.task_workspace = Some(workspace.to_owned());
         self
     }

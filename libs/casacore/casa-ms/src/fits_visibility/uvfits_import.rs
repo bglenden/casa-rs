@@ -37,7 +37,7 @@ pub struct UvFitsImportOptions {
 pub fn import_uvfits(input: &Path, output: &Path, options: UvFitsImportOptions) -> MsResult<()> {
     if output.try_exists().map_err(invalid)? {
         return Err(invalid(format!(
-            "UVFITS output already exists: {}",
+            "UVFITS output already exists: {} - user does not want to remove it.",
             output.display()
         )));
     }

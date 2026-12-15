@@ -139,6 +139,9 @@ pub(crate) fn alone(name: &str) -> bool {
     );
     let ran = format!("{name} ran alone");
     if std::env::var_os(LAW_VAR).is_some_and(|law| law == name) {
+        // On macOS the first ledger lock allocates its mutex. Initialize it
+        // before the allocator starts querying reservations on every allocation.
+        let _ = casa_imaging_runtime::reserved_memory();
         // Let libtest's initial thread and runner allocations settle in this fresh process.
         std::thread::sleep(std::time::Duration::from_millis(10));
         println!("{ran}");

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::collections::BTreeMap;
-
 use casa_core::{ArrayD, ArrayValue, RecordValue, ScalarValue, Value};
 use ndarray::IxDyn;
 
@@ -9,7 +7,7 @@ use super::axis::ProfileAxis;
 use super::curve::Curve;
 use super::models::{LineKind, ProfileModels, SpectralPolynomial};
 use super::solver::Solution;
-use super::{ProfileLineReport, ProfileReport};
+use super::{ProfileLineReport, ProfileReport, ProfileSpectralReport};
 
 const NAMES: [&str; 8] = [
     "amp",
@@ -35,7 +33,7 @@ pub(super) struct ProfileResults {
     lorentzian: LineResults,
     multiplets: Vec<LineResults>,
     spectral: Option<(SpectralPolynomial, ArrayD<f64>, ArrayD<f64>)>,
-    pub(super) profile_reports: Option<BTreeMap<Vec<usize>, ProfileReport>>,
+    pub(super) profile_reports: Option<Vec<(Vec<usize>, ProfileReport)>>,
 }
 
 impl ProfileResults {
@@ -95,7 +93,7 @@ impl ProfileResults {
             lorentzian,
             multiplets,
             spectral,
-            profile_reports: log_details.then(BTreeMap::new),
+            profile_reports: log_details.then(Vec::new),
         }
     }
 
@@ -103,6 +101,7 @@ impl ProfileResults {
         self.direction[IxDyn(pixel)] = direction;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_fit(
         &mut self,
         pixel: &[usize],
@@ -111,6 +110,7 @@ impl ProfileResults {
         curve: &Curve,
         solution: &Solution,
         valid: bool,
+        divisor: f64,
     ) -> Result<(), casa_images::ImageError> {
         self.succeeded[IxDyn(pixel)] = true;
         self.converged[IxDyn(pixel)] = solution.converged;
@@ -118,7 +118,9 @@ impl ProfileResults {
             && let Some(report) = self
                 .profile_reports
                 .as_mut()
-                .and_then(|reports| reports.get_mut(pixel))
+                .and_then(|reports| reports.last_mut())
+                .filter(|(pos, _)| pos.as_slice() == pixel)
+                .map(|(_, report)| report)
         {
             report.iterations = Some(solution.iterations);
         }
@@ -206,7 +208,9 @@ impl ProfileResults {
         if let Some((report, lines)) = self
             .profile_reports
             .as_mut()
-            .and_then(|reports| reports.get_mut(pixel))
+            .and_then(|reports| reports.last_mut())
+            .filter(|(pos, _)| pos.as_slice() == pixel)
+            .map(|(_, report)| report)
             .zip(report_lines)
         {
             report.lines = lines;
@@ -218,6 +222,21 @@ impl ProfileResults {
                     values[IxDyn(&index)] = solution.values[parameter];
                     errors[IxDyn(&index)] = solution.errors[parameter];
                 }
+            }
+            if let Some(report) = self
+                .profile_reports
+                .as_mut()
+                .and_then(|reports| reports.last_mut())
+                .filter(|(pos, _)| pos.as_slice() == pixel)
+                .map(|(_, report)| report)
+            {
+                report.spectral = Some(ProfileSpectralReport {
+                    is_power_log: matches!(kind, SpectralPolynomial::PowerLog),
+                    divisor,
+                    values: solution.values[range.clone()].to_vec(),
+                    errors: solution.errors[range.clone()].to_vec(),
+                    fixed: curve.fixed[range.clone()].to_vec(),
+                });
             }
             let label = match kind {
                 SpectralPolynomial::PowerLog => "POWER LOGARITHMIC POLYNOMIAL",

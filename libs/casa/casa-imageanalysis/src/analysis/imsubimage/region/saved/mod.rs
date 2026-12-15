@@ -719,7 +719,7 @@ fn ellipsoid_bounds(
                 "invalid saved ellipsoid bounds".into(),
             ));
         }
-        let epsilon = 10.0f32.powi((2.0 * f64::from(radius)).log10() as i32 - 5);
+        let epsilon = super::ellipse_mask::epsilon(radius);
         let lo = ((center - radius + 1.0 - epsilon) as i64).max(0);
         let hi = ((center + radius + epsilon) as i64).min((full_shape[axis] - 1) as i64);
         if center + radius < 0.0 || center - radius > (full_shape[axis] - 1) as f32 || lo > hi {

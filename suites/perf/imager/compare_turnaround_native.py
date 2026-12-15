@@ -6,14 +6,14 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import subprocess
 import time
+from pathlib import Path
 
 import numpy as np
-
-from turnaround_c_array import CHANNELS, read_image
+from perf_harness.continuum_test import continuum_test_command
 from stage_t55_c_array import CELL_ARCSEC, PIXELS, save
+from turnaround_c_array import CHANNELS, read_image
 
 INPUT_STARTS = {0: 0, 256: 256, 511: 510}
 
@@ -66,8 +66,7 @@ def native(args):
                            CASA_RS_C_ARRAY_OUTPUT=str(root),
                            CASA_RS_C_ARRAY_CHANNEL=str(channel),
                            CASA_RS_C_ARRAY_MASK=str(args.outputs / f"turnaround-casa-original/ch{channel:03}.mask"))
-        command = [str(args.binary), "t55_c_array_turnaround::first_middle_last_plane",
-                   "--exact", "--ignored", "--nocapture", "--test-threads=1"]
+        command = continuum_test_command(args.binary, "t55_c_array_turnaround::first_middle_last_plane")
         save(args.records / f"turnaround-ch{channel:03}-native-command.json", dict(
             command=command, environment={k: v for k, v in environment.items() if k.startswith("CASA_RS_C_ARRAY_")}))
         print(f"stage=native-application channel={channel}", flush=True)
@@ -80,10 +79,10 @@ def native(args):
 
 
 def compare(args):
-    from perf_harness.image_compare import compare_products
+    from astropy.io import fits
     from casatasks import casalog
     from casatools import image, regionmanager
-    from astropy.io import fits
+    from perf_harness.image_compare import compare_products
 
     os.chdir(args.outputs / args.native_directory)
     casalog.setlogfile(str(args.outputs / args.native_directory / "comparison-casa.log"))

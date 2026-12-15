@@ -101,6 +101,7 @@ pub(super) fn apply_clip_flags(
             channels: channel_selections,
             correlations,
             options,
+            flag_value: request.action.value(),
             path: &path,
             cancellation: request.cancellation.as_ref(),
         }
@@ -110,108 +111,187 @@ pub(super) fn apply_clip_flags(
     #[cfg(feature = "flagdata-test-hooks")]
     let batch_rows = test_hooks::clip_batch_rows(batch_rows);
     for rows in selected_rows.chunks(batch_rows) {
-        request.check_cancelled()?;
+        clip_selected_row_batch(
+            ms,
+            rows,
+            request,
+            &mut columns,
+            &ddid_to_spw,
+            include_ddid,
+            correlations,
+            average,
+            channel_selections,
+            widths,
+            options,
+            &path,
+            &mut row_changes,
+            &mut changed,
+            &mut total_samples,
+            &mut flagged_samples,
+        )?;
         #[cfg(feature = "flagdata-test-hooks")]
-        test_hooks::observe(test_hooks::Checkpoint::ClipBatchStarted);
-        let table = ms.main_table();
-        let mut updates = BTreeMap::<usize, ArrayD<bool>>::new();
-        let mut touched_rows = std::collections::BTreeSet::<usize>::new();
-        let flag_cells = clip_time::read_flags(table, rows, &path)?;
-        let ddids = if include_ddid {
-            Some(load_i32_cells(table, rows, "DATA_DESC_ID", &path)?)
+        test_hooks::observe(test_hooks::Checkpoint::ClipBatchStaged);
+    }
+    finalize_clip_changes(
+        ms,
+        selected_rows,
+        request,
+        &path,
+        &mut changed,
+        flagged_samples,
+        total_samples,
+    )?;
+    Ok(changed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clip_selected_row_batch(
+    ms: &mut MeasurementSet,
+    rows: &[usize],
+    request: &FlagDataRequest,
+    columns: &mut ClipColumns,
+    ddid_to_spw: &BTreeMap<i32, i32>,
+    include_ddid: bool,
+    correlations: Option<&CorrelationSelection>,
+    average: bool,
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    widths: Option<&[u32]>,
+    options: ClipOptions<'_>,
+    path: &str,
+    row_changes: &mut Vec<(usize, usize)>,
+    changed: &mut ChangeSet,
+    total_samples: &mut usize,
+    flagged_samples: &mut usize,
+) -> Result<(), FlaggingError> {
+    request.check_cancelled()?;
+    #[cfg(feature = "flagdata-test-hooks")]
+    test_hooks::observe(test_hooks::Checkpoint::ClipBatchStarted);
+    let table = ms.main_table();
+    let mut updates = BTreeMap::<usize, ArrayD<bool>>::new();
+    let mut touched_rows = std::collections::BTreeSet::<usize>::new();
+    let flag_cells = clip_time::read_flags(table, rows, path)?;
+    let ddids = if include_ddid {
+        Some(load_i32_cells(table, rows, "DATA_DESC_ID", path)?)
+    } else {
+        None
+    };
+    let data_cells = columns.read(ms, rows, &flag_cells, ddids.as_deref(), ddid_to_spw, path)?;
+    for (row_slot, (&row, flags)) in rows.iter().zip(&flag_cells).enumerate() {
+        *total_samples += flags.len();
+        *flagged_samples += flags.iter().filter(|flag| **flag).count();
+        let ddid = ddids.as_ref().map(|values| values[row_slot]);
+        let projections = correlations
+            .zip(ddid)
+            .map(|(selection, ddid)| selection.clip_projections_for(ddid, path))
+            .transpose()?;
+        if projections.is_some_and(|projections| projections.is_empty()) {
+            continue;
+        }
+        let column = request.data_column.name();
+        if flags.ndim() != 2 {
+            return Err(FlaggingError::MutateFlags {
+                path: path.to_owned(),
+                reason: format!("{column} row {row} is not rank-2"),
+            });
+        }
+        let nchan = flags.shape()[1];
+        let (channels, width) = if average || channel_selections.is_some() {
+            clip_channel_selection(ddid, ddid_to_spw, channel_selections, widths, nchan, path)?
         } else {
-            None
+            (None, 0)
         };
-        let data_cells =
-            columns.read(ms, rows, &flag_cells, ddids.as_deref(), &ddid_to_spw, &path)?;
-        for (row_slot, (&row, flags)) in rows.iter().zip(&flag_cells).enumerate() {
-            total_samples += flags.len();
-            flagged_samples += flags.iter().filter(|flag| **flag).count();
-            let ddid = ddids.as_ref().map(|values| values[row_slot]);
-            let projections = correlations
-                .zip(ddid)
-                .map(|(selection, ddid)| selection.clip_projections_for(ddid, &path))
-                .transpose()?;
-            if projections.is_some_and(|projections| projections.is_empty()) {
-                continue;
-            }
-            let column = request.data_column.name();
-            if flags.ndim() != 2 {
-                return Err(FlaggingError::MutateFlags {
-                    path: path.clone(),
-                    reason: format!("{column} row {row} is not rank-2"),
-                });
-            }
-            let nchan = flags.shape()[1];
-            let (channels, width) = if average || channel_selections.is_some() {
-                clip_channel_selection(
-                    ddid,
-                    &ddid_to_spw,
-                    channel_selections,
-                    widths,
-                    nchan,
-                    &path,
-                )?
+        let bins = channels
+            .as_deref()
+            .and_then(|channels| ChannelBins::new(width, channels, flags));
+        let data_value = data_cells.row(row_slot, flags, bins.as_ref(), row, path)?;
+        let flag_value = request.action.value();
+        let (clip_flags, clip_channels) = bins
+            .as_ref()
+            .map_or((flags, channels.as_deref()), |bins| (bins.flags(), None));
+        let eval_flags: Cow<'_, ArrayD<bool>> = if flag_value {
+            Cow::Borrowed(clip_flags)
+        } else {
+            Cow::Owned(ArrayD::from_elem(clip_flags.shape(), false))
+        };
+        row_changes.clear();
+        apply_clip_array(
+            data_value.as_ref(),
+            eval_flags.as_ref(),
+            clip_channels,
+            ClipOptions {
+                projections,
+                ..options
+            },
+            path,
+            row,
+            row_changes,
+        )?;
+        if !row_changes.is_empty() {
+            let mut updated_flags = flags.clone();
+            let mut flag_planes = updated_flags
+                .view_mut()
+                .into_dimensionality::<Ix2>()
+                .map_err(|source| FlaggingError::MutateFlags {
+                    path: path.to_owned(),
+                    reason: format!("FLAG row {row} must be rank-2: {source}"),
+                })?;
+            let may_overlap = projections.is_some_and(|items| {
+                items.len() > 1
+                    && items
+                        .iter()
+                        .any(|item| matches!(item, ClipProjection::Stokes(..)))
+            });
+            let row_changed = set_clip_coordinates(
+                &mut flag_planes,
+                row_changes,
+                bins.as_ref(),
+                may_overlap,
+                flag_value,
+            );
+            changed.changed_samples += row_changed;
+            if flag_value {
+                *flagged_samples += row_changed;
             } else {
-                (None, 0)
-            };
-            let bins = channels
-                .as_deref()
-                .and_then(|channels| ChannelBins::new(width, channels, flags));
-            let data_value = data_cells.row(row_slot, flags, bins.as_ref(), row, &path)?;
-            let (clip_flags, clip_channels) = bins
-                .as_ref()
-                .map_or((flags, channels.as_deref()), |bins| (bins.flags(), None));
-            row_changes.clear();
-            apply_clip_array(
-                data_value.as_ref(),
-                clip_flags,
-                clip_channels,
-                ClipOptions {
-                    projections,
-                    ..options
-                },
-                &path,
-                row,
-                &mut row_changes,
-            )?;
-            if !row_changes.is_empty() {
-                let mut updated_flags = flags.clone();
-                let mut flag_planes = updated_flags
-                    .view_mut()
-                    .into_dimensionality::<Ix2>()
-                    .map_err(|source| FlaggingError::MutateFlags {
-                        path: path.clone(),
-                        reason: format!("FLAG row {row} must be rank-2: {source}"),
-                    })?;
-                let may_overlap = projections.is_some_and(|items| {
-                    items.len() > 1
-                        && items
-                            .iter()
-                            .any(|item| matches!(item, ClipProjection::Stokes(..)))
-                });
-                let row_changed = set_clip_coordinates(
-                    &mut flag_planes,
-                    &row_changes,
-                    bins.as_ref(),
-                    may_overlap,
-                );
-                changed.changed_samples += row_changed;
-                flagged_samples += row_changed;
+                *flagged_samples = flagged_samples.saturating_sub(row_changed);
+            }
+            if row_changed > 0 {
                 updates.insert(row, updated_flags);
                 touched_rows.insert(row);
             }
         }
-        // CASA's clip agent writes the per-sample FLAG column.
-        write_touched_flag_updates(ms, updates, touched_rows, |_| false, &mut changed)?;
-        #[cfg(feature = "flagdata-test-hooks")]
-        test_hooks::observe(test_hooks::Checkpoint::ClipBatchStaged);
+    }
+    write_touched_flag_updates(
+        ms,
+        updates,
+        touched_rows,
+        |_| !request.action.value(),
+        changed,
+    )
+}
+
+fn finalize_clip_changes(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    request: &FlagDataRequest,
+    path: &str,
+    changed: &mut ChangeSet,
+    flagged_samples: usize,
+    total_samples: usize,
+) -> Result<(), FlaggingError> {
+    if !request.action.value() {
+        clear_flag_row_for_unflag(
+            ms,
+            selected_rows,
+            path,
+            changed,
+            request.cancellation.as_ref(),
+        )?;
     }
     changed.summary = Some(FlagSummary {
         flagged_samples,
         total_samples,
     });
-    Ok(changed)
+    Ok(())
 }
 
 pub(super) fn set_clip_coordinates(
@@ -219,6 +299,7 @@ pub(super) fn set_clip_coordinates(
     row_changes: &[(usize, usize)],
     bins: Option<&ChannelBins<'_>>,
     may_overlap: bool,
+    flag_value: bool,
 ) -> usize {
     if let Some(bins) = bins {
         row_changes
@@ -226,20 +307,27 @@ pub(super) fn set_clip_coordinates(
             .map(|&(corr, bin)| {
                 bins.original_channels(bin)
                     .iter()
-                    .filter(|&&chan| !std::mem::replace(&mut flag_planes[(corr, chan)], true))
+                    .filter(|&&chan| {
+                        std::mem::replace(&mut flag_planes[(corr, chan)], flag_value) != flag_value
+                    })
                     .count()
             })
             .sum()
     } else if may_overlap {
         row_changes
             .iter()
-            .filter(|&&(corr, chan)| !std::mem::replace(&mut flag_planes[(corr, chan)], true))
+            .filter(|&&(corr, chan)| {
+                std::mem::replace(&mut flag_planes[(corr, chan)], flag_value) != flag_value
+            })
             .count()
     } else {
+        let mut changed = 0;
         for &(corr, chan) in row_changes {
-            flag_planes[(corr, chan)] = true;
+            if std::mem::replace(&mut flag_planes[(corr, chan)], flag_value) != flag_value {
+                changed += 1;
+            }
         }
-        row_changes.len()
+        changed
     }
 }
 

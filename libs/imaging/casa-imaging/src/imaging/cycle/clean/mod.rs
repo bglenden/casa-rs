@@ -44,7 +44,11 @@ pub(super) fn run(
     let (read_after_refresh, use_formed_mask) =
         restart_mask_refresh(&run, &mut setup, mvc.is_some());
     let mut controller = Controller::new(&controls);
-    let mut cache = psf_cache(run.forms, &outcome.scientific);
+    let mut cache = if run.single_dish.is_some() {
+        PsfCache::for_reused_single_psf()
+    } else {
+        psf_cache(!run.forms.psf, &outcome.scientific)
+    };
     // What outlives each minor cycle until the run stops cleaning: the masks it
     // forms (the latest, and the one an automatic mask evolves from, every
     // holder sharing a generation's support), the PSF summaries it measures, and
@@ -97,6 +101,7 @@ pub(super) fn run(
                     &mut cache,
                     run.teams.compute(),
                     saved_masks,
+                    mvc.as_ref().map(MvcState::mask_beam),
                 )?;
                 let kept = preparing.split(prepared.retained_bytes());
                 Ok::<_, ImagingError>((prepared, kept, saved_mask_charge))
@@ -264,8 +269,8 @@ fn finish_clean(
     Ok(outcome)
 }
 
-fn psf_cache(forms: Forms, scientific: &MajorCycleCompletion) -> PsfCache {
-    if !forms.psf
+fn psf_cache(image_psf: bool, scientific: &MajorCycleCompletion) -> PsfCache {
+    if image_psf
         && scientific.normal_state().basis() != casa_imaging_deconvolution::NormalBasis::Taylor
     {
         PsfCache::for_reused_single_psf()

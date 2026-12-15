@@ -114,6 +114,57 @@ fn assert_masks_agree(metal: &Products, cpu: &Products) {
     }
 }
 
+#[test]
+fn metal_awp2_cleans_in_image_fields_like_cpu() {
+    let (_, observation, mut controls) = super::awp2::awp2_fields();
+    controls["field"] = json!("0,1,2");
+    controls["niter"] = json!(30);
+    compare_aw_clean(&observation, controls, "awp2");
+}
+
+fn compare_aw_clean(observation: &Observation, controls: Value, label: &str) -> bool {
+    let mut gpu_controls = on_metal(controls.clone());
+    gpu_controls["gridprecision"] = json!("f32");
+    let outcome = observation.try_image(&format!("metal-{label}"), gpu_controls);
+    if no_device(&outcome) {
+        return false;
+    }
+    let (gpu, metal) = outcome.expect("Metal AW");
+    let (host, cpu) = observation.image(&format!("cpu-{label}"), controls);
+    assert!(gpu.actual_minor_iterations > 0);
+    assert_eq!(gpu.actual_minor_iterations, host.actual_minor_iterations);
+    assert_eq!(gpu.major_cycles, host.major_cycles);
+    assert_products_agree(&metal, &cpu, label);
+    assert_masks_agree(&metal, &cpu);
+    true
+}
+
+/// Two windows give prediction and gridding different cells under
+/// conjbeams. The host cache limit is independent of the Metal store.
+#[test]
+fn metal_aw_matches_cpu_for_mfs_and_cube() {
+    use super::aw_projection::{cached_clean, surface_text, two_window_setup};
+    let observation = Observation::synthesise_setup(two_window_setup(), &[("point", POINT)]);
+    let surface = observation.scratch("evla.surface");
+    std::fs::write(&surface, surface_text()).expect("write EVLA surface");
+    for cube in [false, true] {
+        let label = if cube { "aw-cube" } else { "aw-mfs" };
+        let cache = observation.scratch(&format!("{label}-cf"));
+        let mut controls = cached_clean("0,1", &cache, &surface);
+        controls["cf_resident_mb"] = json!(8);
+        if cube {
+            controls["specmode"] = json!("cube");
+            controls["nchan"] = json!(2);
+            controls["start"] = json!("1.4GHz");
+            controls["width"] = json!("200MHz");
+            controls["interpolation"] = json!("nearest");
+        }
+        if !compare_aw_clean(&observation, controls, label) {
+            return;
+        }
+    }
+}
+
 /// #787: the mosaic gridder on Metal, MFS and a two-channel cube, matches
 /// the CPU route product by product, `.weight` and `.pb` included. The
 /// weight image is summed by contribution before it is gridded (#792), so
@@ -147,6 +198,26 @@ fn metal_non_square_image_matches_the_cpu() {
     let (_, metal) = observation.image("metal-non-square", on_metal(controls.clone()));
     let (_, cpu) = observation.image("cpu-non-square", controls);
     assert_products_agree(&metal, &cpu, "non-square");
+}
+
+#[test]
+fn metal_w_projection_matches_cpu_through_clean() {
+    let observation = Observation::synthesise(&[("point", POINT)]);
+    let controls = json!({
+        "gridder": "wproject",
+        "wprojplanes": 16,
+        "weighting": "natural",
+        "deconvolver": "hogbom",
+        "niter": 500,
+        "threshold": "0.005Jy",
+    });
+    let result = observation.try_image("metal-w", on_metal(controls.clone()));
+    if no_device(&result) {
+        return;
+    }
+    let (_, metal) = result.expect("Metal W projection");
+    let (_, cpu) = observation.image("cpu-w", controls);
+    assert_products_agree(&metal, &cpu, "W projection");
 }
 
 #[test]

@@ -18,15 +18,15 @@ except PackageNotFoundError:  # pragma: no cover - editable local builds
     __version__ = "0+unknown"
 
 __all__ = [
-    "imexplore",
     "SurfaceParameters",
     "TaskParameters",
+    "__version__",
     "data",
+    "imexplore",
     "measures",
     "parameters",
     "tasks",
     "tools",
-    "__version__",
 ]
 
 

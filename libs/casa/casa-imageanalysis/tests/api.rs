@@ -7,3 +7,5 @@ mod image_tool;
 mod image_tool_contract;
 #[path = "cases/linear_mosaic.rs"]
 mod linear_mosaic;
+#[path = "cases/new_modules.rs"]
+mod new_modules;

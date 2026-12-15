@@ -1,0 +1,145 @@
+{
+  "casa_version": "6.7.6.14",
+  "categories": {
+    "planned_1_1": {
+      "label": "Planned for 1.1",
+      "summary": "In scope for the 1.1 release and queued for implementation."
+    },
+    "deprecated_superseded": {
+      "label": "Deprecated or superseded in CASA",
+      "summary": "Replaced by newer CASA tasks or deprecated upstream."
+    },
+    "mms_mpi": {
+      "label": "Multi-MS / MPI cluster infrastructure",
+      "summary": "Specific to CASA's legacy Multi-MS/MPI cluster model; casa-rs uses native Rust parallelism on single MeasurementSets."
+    },
+    "shell_lock_utilities": {
+      "label": "CASA shell / lock utilities",
+      "summary": "Workarounds for interactive casacore C++ table-cache and lock-file management in the CASA shell."
+    },
+    "niche_legacy_plumbing": {
+      "label": "Niche, legacy, or internal plumbing",
+      "summary": "Legacy telescope-specific importers/fillers, niche or experimental utilities, or CASA-internal C++ wrappers outside mainstream workflows."
+    }
+  },
+  "tasks": {
+    "clearstat": {
+      "category": "shell_lock_utilities",
+      "reason": "Clears lingering casacore C++ table locks in an interactive CASA session; unnecessary in casa-rs's stateless task execution."
+    },
+    "cvel": {
+      "category": "deprecated_superseded",
+      "reason": "Deprecated CASA predecessor superseded by `cvel2` (and `mstransform`), both implemented in casa-rs."
+    },
+    "exportasdm": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Writes MeasurementSets back into raw ALMA/EVLA ASDM XML+BDF archives; niche archival export outside standard reduction workflows."
+    },
+    "exportuvfits": {
+      "category": "deprecated_superseded",
+      "reason": "Legacy UVFITS visibility exporter; modern interoperability workflows exchange MSv2/MSv4 directories or FITS images (`exportfits`)."
+    },
+    "importasap": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Legacy ASAP/ATNF Scantable single-dish format importer superseded by modern SDM/MSv2/MSv4 workflows."
+    },
+    "importatca": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Telescope-specific importer for legacy ATCA RPFITS raw data."
+    },
+    "importgmrt": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Telescope-specific importer for legacy GMRT LTA/FITS raw correlator files."
+    },
+    "importmiriad": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Telescope-specific importer for legacy MIRIAD visibility datasets (use `importuvfits` for standard UVFITS interchange)."
+    },
+    "importnro": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Telescope-specific importer for Nobeyama 45m NOSTAR single-dish raw format."
+    },
+    "listpartition": {
+      "category": "mms_mpi",
+      "reason": "Summarizes sub-MS partitions inside a CASA Multi-MS container; casa-rs operates natively on single MeasurementSets."
+    },
+    "nrobeamaverage": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Nobeyama 45m on-the-fly multi-beam averaging utility specific to NRO reductions."
+    },
+    "partition": {
+      "category": "mms_mpi",
+      "reason": "Creates CASA Multi-MS (MMS) directory trees for MPI cluster execution; casa-rs parallelizes natively across threads/GPU."
+    },
+    "plotprofilemap": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Specialized multi-panel image profile map plotter outside headless core data-reduction workflows."
+    },
+    "rmtables": {
+      "category": "shell_lock_utilities",
+      "reason": "CASA shell helper for deleting table directories while invalidating casacore's global table cache; use standard filesystem removal (`shutil.rmtree` / `rm -rf`)."
+    },
+    "sdsidebandsplit": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Niche double-sideband Fourier sideband-deconvolution task for legacy DSB single-dish observations."
+    },
+    "slsearch": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Queries local CASA spectral-line Splatalogue tables; external/online line-catalog lookup is outside core reduction."
+    },
+    "splattotable": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Converts exported Splatalogue ASCII dumps into casacore spectral-line tables."
+    },
+    "testconcat": {
+      "category": "mms_mpi",
+      "reason": "Metadata-only Multi-MS concatenation helper for CASA's partitioned MS workflow; use `concat` instead."
+    },
+    "uvcontsub_old": {
+      "category": "deprecated_superseded",
+      "reason": "Deprecated CASA predecessor superseded by `uvcontsub` (implemented in casa-rs)."
+    },
+    "virtualconcat": {
+      "category": "mms_mpi",
+      "reason": "Creates Multi-MS virtual links across sub-MS directories; use `concat` on standard MeasurementSets."
+    }
+  },
+  "tools": {
+    "atcafiller": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Low-level C++ filler backend for legacy ATCA RPFITS data (paired with `importatca`)."
+    },
+    "functional": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Legacy C++ analytic 1D/2D function-evaluation wrapper; standard Python workflows use NumPy/SciPy directly."
+    },
+    "logsink": {
+      "category": "niche_legacy_plumbing",
+      "reason": "CASA C++ logging daemon wrapper; casa-rs uses standard Rust/Python diagnostics."
+    },
+    "miriadfiller": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Low-level C++ filler backend for legacy MIRIAD visibility datasets (paired with `importmiriad`)."
+    },
+    "sakura": {
+      "category": "niche_legacy_plumbing",
+      "reason": "CASA-internal single-dish SIMD C++ helper binding; `casa-rs` implements single-dish array kernels natively in Rust."
+    },
+    "sdm": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Low-level CASA SDM/BDF C++ binding; high-level native tasks `importasdm`, `asdmsummary`, and `listsdm` implement ASDM access in Rust."
+    },
+    "sidebandseparator": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Low-level C++ backend for `sdsidebandsplit` double-sideband deconvolution."
+    },
+    "spectralline": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Low-level C++ backend for local Splatalogue spectral-line table queries (paired with `slsearch` / `splattotable`)."
+    },
+    "vlafiller": {
+      "category": "niche_legacy_plumbing",
+      "reason": "Low-level C++ filler for historical VLA export tapes; high-level native task `importvla` is implemented directly in Rust."
+    }
+  }
+}

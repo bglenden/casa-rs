@@ -10,6 +10,7 @@ pub mod listobs;
 pub mod msconvert;
 pub mod msexplore;
 pub mod task_contract;
+pub mod wave2;
 
 pub use casa_return::*;
 pub use concat::{concat_front_end, concat_task_schema_bundle};
@@ -19,3 +20,4 @@ pub use task_contract::{
     MsTransformTaskRequest, flagdata_task_schema_bundle, flagmanager_task_schema_bundle,
     mstransform_task_schema_bundle,
 };
+pub use wave2::{ms_wave2_front_end, ms_wave2_task_schema_bundle};

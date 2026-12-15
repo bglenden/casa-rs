@@ -102,11 +102,18 @@ pub(super) fn format_summary(
     }
     for row in rows {
         let _ = write!(text, "  {:>6} ", row.channel);
+        let direction_deg = {
+            let mut lon = row.direction[0].to_degrees().rem_euclid(360.0);
+            if lon >= 180.0 {
+                lon -= 360.0;
+            }
+            [lon, row.direction[1].to_degrees()]
+        };
         let values = row
             .flux
             .into_iter()
             .chain(row.peak)
-            .chain(row.direction.map(f64::to_degrees))
+            .chain(direction_deg)
             .chain(row.direction_errors.map(|angle| angle * ARCSEC_PER_RADIAN))
             .chain(shape_values(row.convolved))
             .chain(

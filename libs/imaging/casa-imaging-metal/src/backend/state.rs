@@ -31,17 +31,68 @@ pub(super) struct Usage {
     /// several backends can run at once, so their sums can exceed the
     /// wall time.
     pub(super) gpu: f64,
+    /// Subset of device command time spent on compensated grid folds.
+    fold_gpu: f64,
+    /// Subset of host preparation spent copying gridding inputs into shared memory.
+    pub(super) copy: std::time::Duration,
+    /// Complex cells the device visits in fold commands.
+    pub(super) fold_cells: u64,
     pub(super) gpu_span: Option<(f64, f64)>,
     pub(super) uploaded_cells: u64,
     pub(super) failed: bool,
 }
 
 impl Usage {
+    pub(super) fn log(&self) {
+        let Usage {
+            applies,
+            samples,
+            predicted,
+            sub_blocks,
+            prepare,
+            wait,
+            gpu,
+            gpu_span,
+            uploaded_cells,
+            failed,
+            fold_gpu,
+            copy,
+            fold_cells,
+        } = *self;
+        if applies > 0 {
+            tracing::info!(
+                target: crate::METAL_STAGE_TIMING,
+                completed = !failed && !std::thread::panicking(),
+                applies,
+                samples,
+                predicted,
+                sub_blocks,
+                kernel_cells = uploaded_cells,
+                prepare_seconds = prepare.as_secs_f64(),
+                wait_seconds = wait.as_secs_f64(),
+                copy_seconds = copy.as_secs_f64(),
+                gpu_seconds = gpu,
+                gpu_work_seconds = gpu - fold_gpu,
+                gpu_fold_seconds = fold_gpu,
+                fold_cells,
+                gpu_span_seconds = gpu_span.map_or(0.0, |(first, last)| last - first),
+                "metal backend"
+            );
+        }
+    }
+
     /// Count a completed command's device time.
-    pub(super) fn completed(&mut self, command: &ProtocolObject<dyn MTLCommandBuffer>) {
+    pub(super) fn completed(
+        &mut self,
+        command: &ProtocolObject<dyn MTLCommandBuffer>,
+        is_fold: bool,
+    ) {
         let (start, end) = (command.GPUStartTime(), command.GPUEndTime());
         if start > 0.0 && end >= start {
             self.gpu += end - start;
+            if is_fold {
+                self.fold_gpu += end - start;
+            }
             self.gpu_span = Some(self.gpu_span.map_or((start, end), |(first, last)| {
                 (first.min(start), last.max(end))
             }));

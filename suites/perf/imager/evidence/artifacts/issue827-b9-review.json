@@ -1,0 +1,57 @@
+{
+  "rule": "t55-c-array-deep-clean-science-v3",
+  "assessment_sha256": "451fd6f3c9207e601c7018a63ed2aefbdd331ca2e03da56b8d7846e4bf2a4fb5",
+  "comparisons": [
+    {
+      "identity": {
+        "comparison_sha256": "3dc12dcf73d5c9321a56b5fbc607e2527d03a3b45a56dac936e61df6dad44b55",
+        "global_review_triggers": [],
+        "policy_sha256": "bbd31cce0317d34e09463215e522020bfb7a8432907025234ef259ef614a6715",
+        "products_sha256": "74ee961922e60b0c748b9c31f25d8b178ac52a4e6d32cf7ca8ec1062a4ea4e1c"
+      },
+      "reviews": [
+        {
+          "channels": [
+            200,
+            213,
+            251,
+            298
+          ],
+          "triggers": [
+            "residual_difference_max_over_casa_rms"
+          ],
+          "reviewer": "Repository owner, R1.1 decision 6 on 2026-12-15",
+          "owner_decision": "accept_numerical_sensitivity",
+          "owner_record": "issue827-b9.md#r11-decision",
+          "rationale": "All restored planes meet 0.001 normalized RMS and all hard checks pass. Channel 289 exhibits a reproducible near-tie. Acceptance of the other planes is bounded to the measurements in this assessment.",
+          "evidence": [
+            "issue827-b9.md#deep-clean-assessment",
+            "artifacts/issue827-b9-tie.json"
+          ],
+          "visual_review": "The recorded panels show localized differences at several positions inside the aperture. The maximum absolute restored difference in the eight cutouts was 63.8 microJy/beam. The positive residual tail is retained in the assessment."
+        },
+        {
+          "channels": [
+            280,
+            287,
+            289,
+            300
+          ],
+          "triggers": [
+            "residual_difference_max_over_casa_rms",
+            "restored_component_difference_rms_over_casa"
+          ],
+          "reviewer": "Repository owner, R1.1 decision 6 on 2026-12-15",
+          "owner_decision": "accept_numerical_sensitivity",
+          "owner_record": "issue827-b9.md#r11-decision",
+          "rationale": "All restored planes meet 0.001 normalized RMS and all hard checks pass. Channel 289 exhibits a reproducible near-tie. Acceptance of the other planes is bounded to the measurements in this assessment.",
+          "evidence": [
+            "issue827-b9.md#deep-clean-assessment",
+            "artifacts/issue827-b9-tie.json"
+          ],
+          "visual_review": "The recorded panels show localized differences at several positions inside the aperture. The maximum absolute restored difference in the eight cutouts was 63.8 microJy/beam. The positive residual tail is retained in the assessment."
+        }
+      ]
+    }
+  ]
+}

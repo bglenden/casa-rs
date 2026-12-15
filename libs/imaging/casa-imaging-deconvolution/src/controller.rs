@@ -98,6 +98,12 @@ pub struct ResidualStatistics {
 }
 
 impl ResidualStatistics {
+    pub(crate) fn psf_fraction(&self, rule: CycleThresholdRule) -> f64 {
+        (self.psf_sidelobe * rule.factor)
+            .max(rule.minimum_psf_fraction)
+            .min(rule.maximum_psf_fraction)
+    }
+
     /// Fold one image store (a field with all its channels and
     /// polarizations) into the run's: each plane's statistics with its PSF
     /// sidelobe. The store's peak is its masked peak when its mask sum over
@@ -278,14 +284,27 @@ impl Controller {
             .cycle_iteration_limit()
             .filter(|limit| *limit > 0)
             .map_or(niter, |limit| limit.min(niter));
+        Self::from_limits(niter, cycle_niter, controls.threshold_jy_per_beam())
+            .with_controls(controls)
+    }
+
+    fn with_controls(mut self, controls: &ReconstructionControls) -> Self {
+        self.gain = controls.gain();
+        self.nsigma = controls.noise_sigma().unwrap_or(0.0);
+        self.cycle_rule = controls.cycle_threshold_rule();
+        self.nmajor = controls.maximum_major_cycles();
+        self
+    }
+
+    pub(crate) fn from_limits(niter: usize, cycle_niter: usize, threshold: f64) -> Self {
         Self {
             niter,
             cycle_niter,
-            gain: controls.gain(),
-            threshold: controls.threshold_jy_per_beam(),
-            nsigma: controls.noise_sigma().unwrap_or(0.0),
-            cycle_rule: controls.cycle_threshold_rule(),
-            nmajor: controls.maximum_major_cycles(),
+            gain: 0.1,
+            threshold,
+            nsigma: 0.0,
+            cycle_rule: None,
+            nmajor: None,
             iter_done: 0,
             major_done: 0,
             previous_major_count: 0,
@@ -341,11 +360,20 @@ impl Controller {
         stop
     }
 
+    pub(crate) fn seed_peaks(&mut self, s: &ResidualStatistics) {
+        self.previous_peak.get_or_insert(s.peak);
+        self.previous_peak_no_mask.get_or_insert(s.peak_no_mask);
+    }
+
     /// CASA's `cleanComplete(lastcyclecheck=True)` before a major cycle: whether
     /// the peak the minor cycle reached already ends the run, so the coming
     /// major cycle is the last. Records nothing.
     #[must_use]
     pub fn last_cycle(&self, statistics: &ResidualStatistics) -> bool {
+        self.last_cycle_reason(statistics).is_some()
+    }
+
+    pub(crate) fn last_cycle_reason(&self, statistics: &ResidualStatistics) -> Option<CleanStop> {
         let previous_peak = self.previous_peak.unwrap_or(statistics.peak);
         let previous_no_mask = self
             .previous_peak_no_mask
@@ -356,7 +384,6 @@ impl Controller {
             previous_peak,
             previous_no_mask,
         )
-        .is_some()
     }
 
     fn evaluate(
@@ -427,12 +454,9 @@ impl Controller {
     /// maxpsffraction)`, never below the global threshold.
     #[must_use]
     pub fn cycle_controls(&self, statistics: &ResidualStatistics) -> CycleControls {
-        let automatic = self.cycle_rule.map_or(0.0, |rule| {
-            statistics.peak
-                * (statistics.psf_sidelobe * rule.factor)
-                    .max(rule.minimum_psf_fraction)
-                    .min(rule.maximum_psf_fraction)
-        });
+        let automatic = self
+            .cycle_rule
+            .map_or(0.0, |rule| statistics.peak * statistics.psf_fraction(rule));
         let threshold = automatic.max(self.threshold);
         CycleControls {
             iterations: self.cycle_iterations(),

@@ -18,16 +18,30 @@ pub(crate) mod casacore_path;
 pub(crate) mod componentlist;
 pub(crate) mod coordsys;
 pub(crate) mod image;
+pub(crate) mod imagemetadata;
+pub(crate) mod imagepol;
 pub(crate) mod imager;
+pub(crate) mod iterbotsink;
+pub(crate) mod linearmosaic;
 pub(crate) mod measures;
 pub(crate) mod ms;
 pub(crate) mod msmetadata;
+pub(crate) mod mstransformer;
+pub(crate) mod msuvbinner;
 pub(crate) mod quanta;
+pub(crate) mod regionmanager;
 pub(crate) mod simulator;
 pub(crate) mod simutil;
 pub(crate) mod singledishms;
 pub(crate) mod surface;
+pub(crate) mod synthesisdeconvolver;
+pub(crate) mod synthesisimager;
+pub(crate) mod synthesisimstore;
+pub(crate) mod synthesismaskhandler;
+pub(crate) mod synthesisnormalizer;
+pub(crate) mod synthesisutils;
 pub(crate) mod table;
+pub(crate) mod vpmanager;
 pub(crate) mod wvr;
 
 use std::collections::BTreeMap;
@@ -40,7 +54,7 @@ use pyo3::prelude::*;
 /// bundle builds every tool entry from this one list
 /// (`crate::object_contract`). `casars.simutil` is not a CASA tool and is
 /// not listed.
-pub(crate) const TOOLS: [&surface::ToolSurface; 16] = [
+pub(crate) const TOOLS: [&surface::ToolSurface; 29] = [
     &simulator::surface::SURFACE,
     &measures::surface::SURFACE,
     &quanta::surface::SURFACE,
@@ -57,6 +71,19 @@ pub(crate) const TOOLS: [&surface::ToolSurface; 16] = [
     &singledishms::surface::SURFACE,
     &calanalysis::surface::SURFACE,
     &atmosphere::surface::SURFACE,
+    &regionmanager::surface::SURFACE,
+    &imagemetadata::surface::SURFACE,
+    &imagepol::surface::SURFACE,
+    &linearmosaic::surface::SURFACE,
+    &vpmanager::surface::SURFACE,
+    &mstransformer::surface::SURFACE,
+    &synthesismaskhandler::surface::SURFACE,
+    &iterbotsink::surface::SURFACE,
+    &synthesisutils::surface::SURFACE,
+    &synthesisimstore::surface::SURFACE,
+    &synthesisnormalizer::surface::SURFACE,
+    &synthesisdeconvolver::surface::SURFACE,
+    &synthesisimager::surface::SURFACE,
 ];
 
 /// A Python logging level for a CASA log message.

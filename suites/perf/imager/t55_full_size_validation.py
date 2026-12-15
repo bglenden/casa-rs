@@ -6,10 +6,12 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import time
+from pathlib import Path
+
+from perf_harness.continuum_test import continuum_test_command
 
 REPO = Path(__file__).resolve().parents[3]
 FULL_ROWS = 4_094_064
@@ -96,8 +98,7 @@ def native(args):
                        CASA_RS_T55_PUBLICATION_PROBE="1")
     test = ("t55_full_dataset_clark_timing" if args.rows == FULL_ROWS
             else "t55_q_band_rebaseline_preflight")
-    command = [str(args.binary), f"t55_real_cube::{test}", "--exact", "--ignored",
-               "--nocapture", "--test-threads=1"]
+    command = continuum_test_command(args.binary, f"t55_real_cube::{test}")
     save(args.records / f"{args.label}-binary.json",
          dict(binary=str(args.binary), sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest(),
               command=command, workers=args.workers, rows=args.rows,
@@ -117,7 +118,7 @@ def native(args):
 def casa(args):
     assert args.config and args.casarc
     os.environ["CASARCFILES"] = str(args.casarc)
-    from casatasks import tclean, casalog, version_string
+    from casatasks import casalog, tclean, version_string
     from casatools.utils import utils
 
     assert float(utils().getrc("system.resources.memory")) == 16384
