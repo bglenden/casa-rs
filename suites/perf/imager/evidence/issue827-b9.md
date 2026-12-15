@@ -1,7 +1,7 @@
 # B9 Q-band Clark cube
 
 Truth class: current descriptive
-Last reality check: 2026-12-14
+Last reality check: 2026-12-15
 Verification: just docs-check
 
 [Issue 827](https://github.com/bglenden/casa-rs/issues/827) ·
@@ -107,3 +107,61 @@ RMS difference is 8.14e-8. The uncapped Metal run above used the
 same number of components but touched 5,632 pixels. It is therefore
 unsafe to infer that Metal consistently matches the standalone
 reference more closely from a single successful run.
+
+## Fixed-model control around channel 97
+
+Repeat the comparison on a seven-plane window, using the same
+4,094,064-row MS, SPW selection, grid, normalization, visibility column
+and 2 MHz spacing. The native spectral window has `MEAS_FREQ_REF=1`
+(LSRK). Input channel 289 is at 44,578,000,000 Hz. This is exactly full
+output channel 97 and corresponds to plane 3 below.
+
+1. Use CASA `imsubimage(chans="94~100", dropdeg=False)` on each of the
+   two retained full-cube models. Verify all seven extracted planes
+   against the original pixels before use.
+2. Start a fresh `tclean` with each seed on CASA 6.7.6.14, native CPU
+   and native Metal. Change the original CASA request to
+   `start="44572000000Hz"`, `nchan=7`, `startmodel=<seed>`, `niter=0`,
+   `mask=""`, `restoration=False`, `restart=False`, `calcres=True` and
+   `calcpsf=True`. Keep `parallel=False` and request `backend="cpu"`
+   or `backend="gpu"` on the native side. This diagnostic does one
+   major cycle and no new CLEAN iterations.
+3. Compare the returned central model and PSF with the corresponding
+   original plane. Compare each residual both with the retained
+   full-cube residual of the seed's producer and with the independent
+   CASA replay of that seed. Use all pixels in float64 and count mask
+   differences separately.
+
+| Seed | Replay | Residual NRMS vs seed producer | Residual NRMS vs CASA replay |
+| --- | --- | ---: | ---: |
+| CASA | CASA | 0 | 0 |
+| CASA | CPU | 3.245e-6 | 3.245e-6 |
+| CASA | Metal | 3.827e-6 | 3.827e-6 |
+| Metal W4 | CASA | 4.089e-6 | 0 |
+| Metal W4 | CPU | 3.999e-6 | 2.834e-6 |
+| Metal W4 | Metal | 3.269e-6 | 3.946e-6 |
+
+The central output model was unchanged in all six runs. The PSF
+matched the full CASA plane exactly on CASA and within 3.093e-6 on
+both native backends. The CASA peak residuals on the CASA and Metal
+models were 0.499772 and 0.499802 mJy/beam, respectively. Both were
+below the 0.5 mJy/beam threshold.
+
+For channel 97, let `D` be the original Metal residual minus the
+original CASA residual. Insert the Metal replay of the CASA model
+between those two terms. The change of operator at fixed model is
+3.827e-6 relative to the CASA residual norm. The change of model on
+Metal is 0.043148548, against 0.043148615 for `D`. The cosine between
+the model term and `D` is 0.999999996. CASA's own replay of the Metal
+model also recovers the original Metal residual to 4.103e-6 on that
+same denominator. The corresponding fixed-model operator term is below
+4.52e-6 on channels 95, 98 and 99, where the original differences are
+0.03959, 0.02822 and 0.02943.
+
+The model choice accounts for the large residual difference on these
+planes. This control does not identify the first differing component
+or establish equivalence of the full-cube models. The original model
+and residual failures remain open. A follow-up comparison must retain
+the cube-wide cycle thresholds and per-plane iteration limits. The
+one-plane control changes the threshold calculation and interpolation
+path.
