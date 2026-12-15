@@ -2,8 +2,11 @@
 
 The [release workflow](https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml)
 publishes Python wheels on [GitHub releases](https://github.com/bglenden/casa-rs/releases)
-for CPython 3.10–3.12 on macOS arm64 and Linux x86_64. The Linux wheels
-require glibc 2.17 or newer. Use a native interpreter with `venv` support.
+for CPython 3.10–3.12 on macOS 11 or newer on Apple silicon and on
+Linux x86_64 with glibc 2.17 or newer. Use a native interpreter with
+`venv` support. We recommend Python 3.12 for new environments. Python
+3.10 wheels support existing environments, but upstream Python
+[security updates ended on 1 October 2026](https://peps.python.org/pep-0619/).
 
 ## Choose an installation
 
@@ -19,21 +22,32 @@ Tasks that perform astronomical conversions also need a measures data tree; see
 
 ## Install a Python wheel
 
-To install [RC2](https://github.com/bglenden/casa-rs/releases/tag/v1.0.0-rc2),
-paste these commands into your terminal. Pip selects the matching
-wheel. You can use `python3.10` or `python3.11` in place of `python3.12`.
+These commands install the published
+[1.0 RC2](https://github.com/bglenden/casa-rs/releases/tag/v1.0.0-rc2)
+wheel in a new environment. For the additional tasks and tools on the
+1.1 development branch, [build from source](#build-from-source).
 
 ```bash
-python3.12 -m venv ~/venvs/casars-rc
-source ~/venvs/casars-rc/bin/activate
+python3.12 -m venv ~/venvs/casars-1.0-rc2
+source ~/venvs/casars-1.0-rc2/bin/activate
 python -m pip install --prefer-binary --only-binary=casa-rs-python \
   --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.0.0-rc2 \
   'casa-rs-python==1.0.0rc2'
 python -c 'import casars; print(casars.__version__)'
 ```
 
-The separate environment lets you try RC2 alongside an existing install.
-Run `deactivate` when finished, then reactivate your usual environment.
+### Switch versions and roll back
+
+Keep your previous environment and data. Use a separate environment
+for each version and try tasks on copies of your data. To switch back,
+run `deactivate`, reactivate your previous environment and verify the
+loaded package with `python -c 'import casars; print(casars.__version__, casars.__file__)'`.
+Switching Python environments leaves changes to on-disk data in place.
+
+Keep a copy of saved [task profiles](task-parameters.md#sparse-toml-format)
+with the version that created them. If a command rejects a profile version,
+start from its current template and copy over the settings you need.
+
 See the [Python guide](python/index.md) for plotting extras and examples.
 
 ## Use the Rust libraries in your own project

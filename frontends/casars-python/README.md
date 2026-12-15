@@ -21,15 +21,16 @@ finally:
 The Python package exposes 107 of 127 `casatasks` and 30 of 39 top-level
 `casatools` classes from CASA 6.7.6.14. It also provides `plotms` from
 `casaplotms`, the local tasks `calibrate`, `msconvert` and `msexplore`, and
-the `casars.tools.msuvbinner` submodule. See the compatibility reference
-for supported modes and measured behavior.
+the `casars.tools.msuvbinner` submodule. Check the
+[coverage tables](https://github.com/bglenden/casa-rs/blob/main/docs/casa-coverage.md)
+for partial implementations and restrictions on individual parameters.
+The package targets headless use and excludes MPI, HPG and interactive viewers.
 
 Tasks run in the Python process. Run `casars-update-measures` to download or
 refresh CASA measures data (unless `~/.casa/data` is already populated), and
 install the `plot` extra for Matplotlib rendering.
 
 - [Install a Python wheel](https://bglenden.github.io/casa-rs/install/)
-- [Complete CASA task and tool tables](https://github.com/bglenden/casa-rs/blob/main/docs/casa-coverage.md)
 - [CASA task and tool compatibility](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
 - [Python API](https://bglenden.github.io/casa-rs/python/api/)
 
