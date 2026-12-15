@@ -32,7 +32,9 @@ with CASA 6.7.6.14. Run them with the native package and CASA installed.
 python3 -m pytest -q frontends/casars-python/python/tests/test_imagemetadata.py
 ```
 
-The [release record](../upstream-plot-imaging-tests/README.md#verifying-the-staged-casa-tests)
+The [paired counts](../upstream-image-tests/README.md#wave-1-qualification)
+include all 19 upstream modules. The
+[release record](../upstream-plot-imaging-tests/README.md#verifying-the-staged-casa-tests)
 lists the original assertions that failed after restoring the upstream
 files. A local pass does not replace a failed upstream assertion.
 
