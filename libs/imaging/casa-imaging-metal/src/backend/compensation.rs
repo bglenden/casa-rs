@@ -179,6 +179,9 @@ mod tests {
                 },
             )
             .unwrap();
+        // The 100,000 samples span four ring slots but touch the same 7x7
+        // support. Only PSF is active in this DATA_PSF accumulator.
+        assert_eq!(backend.usage.fold_cells, 49);
         let slot = &backend.ring[(backend.next + RING - 1) % RING];
         let spread = slot.command.clone().unwrap();
         let fold = slot.fold_command.clone().unwrap();

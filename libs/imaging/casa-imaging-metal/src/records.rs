@@ -603,7 +603,49 @@ fn tile_origin(
 
 #[cfg(test)]
 mod tests {
-    use super::permutation_stride;
+    use super::{Footprint, SampleRecord, permutation_stride};
+
+    #[test]
+    fn fold_bounds_cover_every_clipped_tap_and_merge_sub_blocks() {
+        let mut footprint = Footprint::EMPTY;
+        // Negative origins and empty support occur along tile boundaries.
+        let mut record = SampleRecord {
+            origin: [-2, 11],
+            clip_low: [0, 12],
+            clip_high: [18, 19],
+            ..SampleRecord::default()
+        };
+        footprint.include(&record, [3, 1]);
+        assert_eq!(
+            footprint,
+            Footprint {
+                low: [0, 12],
+                high: [5, 14]
+            }
+        );
+        record.origin = [11, 2];
+        footprint.include(&record, [3, 1]);
+        assert_eq!(
+            footprint,
+            Footprint {
+                low: [0, 12],
+                high: [5, 14]
+            }
+        );
+        let mut second = Footprint::EMPTY;
+        record.origin = [16, 1];
+        record.clip_low = [0, 0];
+        second.include(&record, [4, 5]);
+        footprint.merge(second);
+        footprint.merge(Footprint::EMPTY);
+        assert_eq!(
+            footprint,
+            Footprint {
+                low: [0, 1],
+                high: [18, 14]
+            }
+        );
+    }
 
     #[test]
     fn the_stride_permutes_every_dispatch_size() {
