@@ -110,3 +110,8 @@ The wall limit and sampled resource limits apply through comparison.
 `execution.json` records native wall time separately. Preserve the launch
 and terminal receipts and follow the [long-run rules](../../../TESTING.md#long-performance-runs)
 after an abort or failed comparison.
+
+Issue 827 records the [matched cube and Wave3 controls](evidence/issue827-cube-controls.md),
+[nine-field cache measurements](evidence/issue827-nine-fields.md) and
+[full-band VLASS comparison](evidence/issue827-vlass.md). Each record
+links the exact arguments, input identities and product checks.
