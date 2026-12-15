@@ -68,11 +68,11 @@ build and CASA for the reference measurements.
 | --- | --- | --- |
 | #2750 sdintimaging | [test_sdintimaging.py](../../../frontends/casars-python/python/tests/test_sdintimaging.py) | The 21 upstream cases exercise standard and mosaic cubes, Taylor terms, joint and separate inputs, flagged channels, automatic PSFs, polarization and major-cycle limits. Focused comparisons cover CASA and tclean, channel beams, coordinates, masks, PSF, residual, model, restored image, primary beam, iteration summaries and invalid inputs. |
 | #2751 synthesisimager | [test_synthesisimager.py](../../../frontends/casars-python/python/tests/test_synthesisimager.py) | Standard Stokes I continuum and cube. Cross-read density grids, selected prediction and unchanged unselected cells. See the [standard grid edge exception](../../../docs/CASA%20%28C%2B%2B%29%20bugs.md#standard-gridft-loses-boundary-taps-in-the-psf-2751). |
-| #2752 synthesisutils | [selection](../../../frontends/casars-python/python/tests/test_synthesisutils.py), [cube conversion](../../../frontends/casars-python/python/tests/test_synthesisutils_cube.py), [parameters](../../../frontends/casars-python/python/tests/test_synthesis_params.py), [partitions](../../../frontends/casars-python/python/tests/test_synthesis_partitions.py) | Includes grid completeness and measured frequency differences. The upstream exact frequency assertion remains open. |
-| #2753 synthesisimstore and #2756 synthesisnormalizer | [test_synthesisnormalizer.py](../../../frontends/casars-python/python/tests/test_synthesisnormalizer.py) | Handle lifetime, partition gathering and single-term continuum normalization. |
+| #2752 synthesisutils | [selection](../../../frontends/casars-python/python/tests/test_synthesisutils.py), [cube conversion](../../../frontends/casars-python/python/tests/test_synthesisutils_cube.py), [parameters](../../../frontends/casars-python/python/tests/test_synthesis_params.py), [partitions](../../../frontends/casars-python/python/tests/test_synthesis_partitions.py) | Checks grid completeness and frequency selection. The unchanged exact-frequency assertion still fails under the [approved one-step exception](#r11-evidence-index). |
+| #2753 synthesisimstore and #2756 synthesisnormalizer | [test_synthesisnormalizer.py](../../../frontends/casars-python/python/tests/test_synthesisnormalizer.py) | Handle lifetime, partition gathering and single-term continuum normalization. These comparisons exclude facets, multi-term stores and specialized Briggs density metadata. |
 | #2754 synthesismaskhandler | [test_synthesismaskhandler.py](../../../frontends/casars-python/python/tests/test_synthesismaskhandler.py) | Single-polarization mask pruning and returned counts and persisted pixels. |
 | #2755 synthesisdeconvolver | [test_synthesisdeconvolver.py](../../../frontends/casars-python/python/tests/test_synthesisdeconvolver.py) | Högbom, Clark and two-term point-scale MT-MFS. Includes cycle records, restored images, spectral index and error, and PB correction. |
-| #2757 iterbotsink | [test_iterbotsink.py](../../../frontends/casars-python/python/tests/test_iterbotsink.py) | Cycle limits, stopping decisions and reset. Interactive viewer control remains open. |
+| #2757 iterbotsink | [test_iterbotsink.py](../../../frontends/casars-python/python/tests/test_iterbotsink.py) | Cycle limits, stopping decisions, reset and idle pause. The headless implementation rejects a pause that needs an active viewer. |
 | #2758 combined workflow | [test_synthesis_cycle.py](../../../frontends/casars-python/python/tests/test_synthesis_cycle.py) and [example](../../../frontends/casars-python/examples/synthesis_cycle.py) | Two stop conditions, prediction, further major cycle, restored products, lock release and repeat execution. |
 
 Use `unittest/vishead/ngc5921.ms` for the modular workflow,
@@ -143,7 +143,11 @@ done
 ```
 
 The [parity record](https://github.com/bglenden/casa-rs/issues/2759)
-distinguishes the two unconditional msuvbinflag skips from executed tests.
+records 27 passing phaseshift cases after the ephemeris fix. For msuvbinflag,
+only the two radial cases passed. Both upstream skips remain visible. See
+[the updated MS timings](https://github.com/bglenden/casa-rs/issues/2761)
+for fixvis, vishead and flagcmd, including the remaining slower cases.
+
 The exact-frequency synthesisutils assertion and the msuvbinner fixed mean
 remain visible upstream failures. The owner accepted those precision
 differences on 2026-12-13, subject to passing independent
