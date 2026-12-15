@@ -69,7 +69,7 @@ impl fmt::Display for Unsupported {
             }
             Self::F64GridsOnMetal => formatter.write_str("the Metal backend grids in f32 only"),
             Self::KernelSetOnMetal => formatter.write_str(
-                "the Metal backend supports standard, non-conjugate mosaic and single-domain W projection (#653)",
+                "the Metal backend supports standard, non-conjugate mosaic and single-domain W or AW projection (#653)",
             ),
             Self::FacetedBasis => formatter.write_str(
                 "facets image single-term MFS, standard two-term MT-MFS in Stokes I with natural \
@@ -171,13 +171,7 @@ fn gpu_checked(problem: &CompiledProblem) -> bool {
         .observation_transaction()
         .write_set()
         .visibility_columns();
-    // Explicit W projection is qualified separately from automatic routing (#653).
-    if problem
-        .science()
-        .measurement_equation()
-        .w_projection()
-        .is_some()
-    {
+    if !crate::imaging::metal_kernel_set(problem, BackendRequest::Auto) {
         return false;
     }
     if domains == 1 && coordinates == [StokesI] && writes.is_empty() {
@@ -371,7 +365,7 @@ pub fn check(
         if precision == Some(GridPrecision::F64) {
             unsupported.push(Unsupported::F64GridsOnMetal);
         }
-        if !crate::imaging::metal_kernel_set(problem) {
+        if !crate::imaging::metal_kernel_set(problem, BackendRequest::Gpu) {
             unsupported.push(Unsupported::KernelSetOnMetal);
         }
     }

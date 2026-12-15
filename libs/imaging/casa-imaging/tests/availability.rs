@@ -208,7 +208,7 @@ fn single_domain_w_projection_accepts_an_explicit_metal_request() {
 }
 
 #[test]
-fn aw_projection_runs_on_the_cpu_pass() {
+fn aw_projection_runs_on_cpu_and_explicit_metal() {
     let mut fixture =
         ProblemFixture::standard().with_primary_beam(InstrumentModel::CasaEvlaWidebandAwV1);
     fixture.measurement_equation = fixture.measurement_equation.with_aw_projection(
@@ -267,15 +267,22 @@ fn aw_projection_runs_on_the_cpu_pass() {
         products: fixture.products.clone(),
         ..ProblemFixture::standard().with_primary_beam(InstrumentModel::CasaVlaAwplpg)
     });
-    on_cpu(&fixture.compile()).expect("AW projection runs with its catalog and weight image");
-    on_cpu(&aw_taylor.compile()).expect("polarized Taylor families run with AW catalogs");
+    let awp2 = ProblemFixture::standard().with_primary_beam(InstrumentModel::CasaVlaAwplpg);
+    for case in [fixture, aw_taylor, cube, awp2] {
+        let problem = case.compile();
+        on_cpu(&problem).expect("AW projection runs with its catalog and sensitivity");
+        check(&problem, BackendChoice::Metal, None, &host(true))
+            .expect("single-domain AW on Metal");
+        assert_eq!(
+            resolve_backend(&problem, BackendRequest::Auto, None, &host(true)),
+            BackendChoice::Cpu
+        );
+    }
     assert_exactly_unsupported(
         on_cpu(&awp2_taylor.compile()),
         [Unsupported::PolarizedTaylorKernelSet],
     );
 
-    // An AW cube keeps each plane's weight image as its sensitivity (#719).
-    on_cpu(&cube.compile()).expect("AW projection runs per plane of a cube");
     // Its convolution functions are laid out on one axis (#841 Phase 6b).
     for problem in [non_square, unequal_cells] {
         assert_exactly_unsupported(

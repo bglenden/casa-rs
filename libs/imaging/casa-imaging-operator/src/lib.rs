@@ -83,7 +83,7 @@ pub use continuum::{
 };
 pub use convolution::{
     CellHold, ConvolutionFunctionSet, DenseCell, GridEdge, HermitianSymmetry, ImageCorrection,
-    KernelNormalisation, MuellerRouting, RowContext, TapFootprint, TapLayout,
+    KernelNormalisation, MuellerRouting, RowContext, TapFootprint, TapLayout, TapUse,
 };
 pub use cpu::CpuBackend;
 pub use edge::{CellBox, Reach, clipped_kernel_sum};

@@ -38,7 +38,7 @@ use screen::{
 
 use crate::convolution::{
     CellHold, ConvolutionFunctionSet, DenseCell, GridEdge, ImageCorrection, KernelNormalisation,
-    MuellerRouting, RowContext, TapFootprint, TapLayout,
+    MuellerRouting, RowContext, TapFootprint, TapLayout, TapUse,
 };
 use crate::dense::{OversampledPlane, dense_cell, dense_cell_bytes};
 use crate::error::OperatorError;
@@ -1016,6 +1016,14 @@ impl ConvolutionFunctionSet for MosaicPb {
             .get(self.index(key))
             .unwrap_or(&self.imaging[self.index(key)])
             .layout()
+    }
+
+    fn tap_id(&self, key: CfKey, usage: TapUse) -> (CfKey, TapUse) {
+        match usage {
+            TapUse::Predict if !self.conjugate.is_empty() => (key, usage),
+            TapUse::Grid(crate::Mode::Weight) => (key, usage),
+            _ => (key, TapUse::Grid(crate::Mode::Data)),
+        }
     }
 
     /// The imaging cell at the beam frequency: `MosaicFT` predicts with it

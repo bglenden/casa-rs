@@ -7,11 +7,11 @@ use std::ops::Range;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use casa_imaging_operator::{
-    CellHold, ConvolutionFunctionSet, OperatorError, SampleBlock, TapLayout,
+    CellHold, ConvolutionFunctionSet, OperatorError, SampleBlock, TapLayout, TapUse,
 };
 
 use crate::device::{Buffer, Device};
-use crate::records::{KnownTable, KnownTables, TableRecord, TapsKind};
+use crate::records::{KnownTable, KnownTables, TableRecord, Targets};
 
 /// A growing device array of kernel values.
 pub(super) struct Arena {
@@ -139,7 +139,7 @@ impl<'cf> DeviceKernels<'cf> {
             .map(KnownTable::norm_bytes)
             .sum::<usize>();
         let map = state.known.capacity()
-            * (size_of::<((casa_imaging_operator::CfKey, TapsKind), KnownTable)>() + 1);
+            * (size_of::<((casa_imaging_operator::CfKey, TapUse), KnownTable)>() + 1);
         let records = state.tables.capacity() * size_of::<TableRecord>();
         (device + norms + map + records) as u64
     }
@@ -164,30 +164,28 @@ impl<'cf> DeviceKernels<'cf> {
         f(&state.known)
     }
 
-    /// Upload the taps of every cell of `kind` in samples `range` of `block`
+    /// Upload all distinct cells the dispatch reads from this sample range
     /// that the store does not hold yet; returns the number of cells this call
     /// uploaded.
     pub(super) fn learn(
         &self,
         block: &SampleBlock<'_>,
         range: Range<usize>,
-        kind: TapsKind,
+        targets: &Targets<'_>,
     ) -> Result<u64, OperatorError> {
         {
             let state = self.read_state();
             let mut last = None;
-            let mut missing = false;
-            for placement in &block.placements[range.clone()] {
+            let missing = block.placements[range.clone()].iter().any(|placement| {
                 let key = placement.cf;
                 if last == Some(key) {
-                    continue;
+                    return false;
                 }
                 last = Some(key);
-                if !state.known.contains_key(&(key, kind)) {
-                    missing = true;
-                    break;
-                }
-            }
+                targets
+                    .uses()
+                    .any(|usage| !state.known.contains_key(&self.cf().tap_id(key, usage)))
+            });
             if !missing {
                 return Ok(0);
             }
@@ -204,54 +202,57 @@ impl<'cf> DeviceKernels<'cf> {
         let reserve = self.inner.reserve;
         for placement in &block.placements[range] {
             let key = placement.cf;
-            if last == Some(key) || state.known.contains_key(&(key, kind)) {
-                last = Some(key);
+            if last == Some(key) {
                 continue;
             }
             last = Some(key);
-            let mut hold = CellHold::new();
-            let taps = kind
-                .taps(self.inner.kernels, key, &mut hold)
-                .ok_or(OperatorError::WeightKernelUnavailable { key })?;
-            let index = u32::try_from(state.tables.len()).expect("kernel tables fit u32");
-            let table = match taps {
-                TapLayout::SeparableReal {
-                    rows,
-                    support,
-                    oversampling,
-                } => TableRecord {
-                    offset: state.rows.append(device, rows, reserve.taps)?,
-                    support: [support, support],
-                    oversampling,
-                    mueller_planes: 1,
-                    dense: 0,
-                },
-                TapLayout::Dense {
-                    data,
-                    support,
-                    oversampling,
-                    mueller_planes,
-                    ..
-                } => TableRecord {
-                    offset: state.dense.append(device, data, reserve.taps)?,
-                    support,
-                    oversampling,
-                    mueller_planes: u16::from(mueller_planes),
-                    dense: 1,
-                },
-            };
-            state.widest = state
-                .widest
-                .max(usize::from(table.support[0]) * usize::from(table.support[1]));
-            if table.dense != 0 {
-                state.ramp_stride = state
-                    .ramp_stride
-                    .max(usize::from(table.support[0]) + usize::from(table.support[1]));
+            for usage in targets.uses() {
+                let id = self.cf().tap_id(key, usage);
+                if state.known.contains_key(&id) {
+                    continue;
+                }
+                let mut hold = CellHold::new();
+                let taps = usage
+                    .taps(self.cf(), key, &mut hold)
+                    .ok_or(OperatorError::WeightKernelUnavailable { key })?;
+                let index = u32::try_from(state.tables.len()).expect("kernel tables fit u32");
+                let table = match taps {
+                    TapLayout::SeparableReal {
+                        rows,
+                        support,
+                        oversampling,
+                    } => TableRecord {
+                        offset: state.rows.append(device, rows, reserve.taps)?,
+                        support: [support, support],
+                        oversampling,
+                        mueller_planes: 1,
+                        dense: 0,
+                    },
+                    TapLayout::Dense {
+                        data,
+                        support,
+                        oversampling,
+                        mueller_planes,
+                        ..
+                    } => TableRecord {
+                        offset: state.dense.append(device, data, reserve.taps)?,
+                        support,
+                        oversampling,
+                        mueller_planes: u16::from(mueller_planes),
+                        dense: 1,
+                    },
+                };
+                state.widest = state
+                    .widest
+                    .max(usize::from(table.support[0]) * usize::from(table.support[1]));
+                if table.dense != 0 {
+                    state.ramp_stride = state
+                        .ramp_stride
+                        .max(usize::from(table.support[0]) + usize::from(table.support[1]));
+                }
+                state.tables.push(table);
+                state.known.insert(id, KnownTable::new(index, &taps));
             }
-            state.tables.push(table);
-            state
-                .known
-                .insert((key, kind), KnownTable::new(index, &taps));
         }
         let uploaded = (state.tables.len() - known_before) as u64;
         if uploaded > 0 {
@@ -261,7 +262,7 @@ impl<'cf> DeviceKernels<'cf> {
             // and the current one gains records only after them.
             let bytes = state.tables.len() * size_of::<TableRecord>();
             let from = if state.table_buffer.bytes < bytes {
-                state.table_buffer = device.buffer((2 * bytes).max(reserve.tables))?;
+                state.table_buffer = device.buffer(bytes.max(reserve.tables))?;
                 0
             } else {
                 known_before

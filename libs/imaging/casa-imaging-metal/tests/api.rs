@@ -3,6 +3,7 @@
 mod common;
 
 mod accumulation;
+mod aw;
 mod cell_noise;
 mod metal_versus_cpu;
 mod r2_measurement;

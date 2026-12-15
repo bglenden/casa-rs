@@ -26,7 +26,7 @@ use self::state::{Slot, Usage};
 
 use crate::device::{Buffer, Device, Pipeline};
 use crate::records::{
-    MAX_POLS, MAX_TERMS, Params, SampleRecord, TapsKind, Targets, permutation_stride, prepare,
+    MAX_POLS, MAX_TERMS, Params, SampleRecord, Targets, permutation_stride, prepare,
 };
 use crate::{MAX_SUB, RING, SPLIT};
 
@@ -510,8 +510,7 @@ impl<'cf> MetalBackend<'cf> {
                 let started = std::time::Instant::now();
                 for (part, range) in &segments {
                     self.usage.uploaded_cells +=
-                        self.kernels
-                            .learn(&parts[*part], range.clone(), targets.kind)?;
+                        self.kernels.learn(&parts[*part], range.clone(), targets)?;
                 }
                 let filled = self.fill(
                     slot,
@@ -1059,14 +1058,12 @@ impl MetalBackend<'_> {
         mode: Mode,
         acc: &mut GridAccumulator,
     ) -> Result<(), OperatorError> {
-        let kind = TapsKind::of(mode);
         let (layout, storage, sumwt) = acc.backend_parts();
         let terms = layout
             .term_range(mode)
             .unwrap_or_else(|| panic!("accumulator holds no {mode:?} terms"));
         let targets = Targets {
-            kind,
-            weight_origin: mode != Mode::Data,
+            mode,
             adjoint: Some((layout, terms)),
             model: None,
         };
@@ -1099,8 +1096,7 @@ impl MetalBackend<'_> {
         );
         let buffer = self.model_copy(model)?;
         let targets = Targets {
-            kind: TapsKind::Imaging,
-            weight_origin: false,
+            mode: Mode::Data,
             adjoint: None,
             model: Some(model.layout()),
         };
@@ -1144,8 +1140,7 @@ impl MetalBackend<'_> {
             self.batch = self.device.buffer(bytes)?;
         }
         let targets = Targets {
-            kind: TapsKind::Imaging,
-            weight_origin: false,
+            mode: Mode::Data,
             adjoint: None,
             model: Some(grids.layout()),
         };
@@ -1216,8 +1211,7 @@ impl MetalBackend<'_> {
             .term_range(Mode::Data)
             .expect("residual gridding needs the data terms");
         let targets = Targets {
-            kind: TapsKind::Imaging,
-            weight_origin: false,
+            mode: Mode::Data,
             adjoint: Some((layout, terms)),
             model: None,
         };
@@ -1251,8 +1245,7 @@ impl MetalBackend<'_> {
             .term_range(Mode::Data)
             .expect("residual gridding needs the data terms");
         let targets = Targets {
-            kind: TapsKind::Imaging,
-            weight_origin: false,
+            mode: Mode::Data,
             adjoint: Some((layout, terms)),
             model: Some(model.layout()),
         };

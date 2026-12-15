@@ -4,10 +4,53 @@
 use super::{assert_close, assert_same_grids};
 use casa_imaging_metal::MetalBackend;
 use casa_imaging_operator::{
-    CpuBackend, GridBackend, MeasurementOperator, ModeSet, PlaneRange, PreparedModelGrids,
+    CpuBackend, GridBackend, MeasurementOperator, Mode, ModeSet, PlaneRange, PreparedModelGrids,
     SampleBuffer, Tile, Work,
 };
 use num_complex::Complex32;
+
+/// Grid `buffer` in every mode of `modes` with both backends into
+/// accumulators over `tile` and compare them.
+pub fn grid_both(
+    operator: &MeasurementOperator,
+    metal: &mut MetalBackend<'_>,
+    buffer: &SampleBuffer,
+    tile: Tile,
+    modes: ModeSet,
+    label: &str,
+) {
+    let planes = PlaneRange::new(0, operator.basis().planes());
+    let tile = Some(tile).filter(|tile| *tile != Tile::full(operator.geometry().grid_shape()));
+    let mut cpu = operator.accumulator(planes, tile, modes);
+    let mut device = MetalBackend::accumulator(operator.accumulator_layout(planes, tile, modes))
+        .expect("device");
+    for mode in [Mode::Data, Mode::Psf, Mode::Weight] {
+        if !modes.contains(mode) {
+            continue;
+        }
+        CpuBackend::new()
+            .apply(
+                &buffer.block(),
+                operator.cf(),
+                Work::Grid {
+                    mode,
+                    acc: &mut cpu,
+                },
+            )
+            .expect("cpu grid");
+        metal
+            .apply(
+                &buffer.block(),
+                operator.cf(),
+                Work::Grid {
+                    mode,
+                    acc: &mut device,
+                },
+            )
+            .expect("metal grid");
+    }
+    assert_same_grids(&device, &cpu, label);
+}
 
 pub fn predict(
     operator: &MeasurementOperator,

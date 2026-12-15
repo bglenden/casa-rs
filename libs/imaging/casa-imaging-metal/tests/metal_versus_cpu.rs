@@ -21,6 +21,7 @@ use casa_imaging_operator::{
     MeasurementOperator, Mode, ModeSet, ModelPrescale, NO_CELL, NativeModel, NativeSource,
     NativeTarget, NativeTerm, PlaneRange, STENCIL, SampleBlock, SampleBuffer, Tile, Work,
 };
+use common::comparison::grid_both;
 use common::{
     ALL_KERNELS, Kernels, MOSAIC_DISHES_M, MOSAIC_FREQUENCIES_HZ, Rng, assert_close,
     assert_same_grids, block, edge_placements, metal, model, operator, placements,
@@ -48,56 +49,11 @@ fn region(operator: &MeasurementOperator) -> Tile {
     }
 }
 
-/// Grid `buffer` in every mode of `modes` with both backends into
-/// accumulators over `tile` and compare them.
-fn grid_both(
-    operator: &MeasurementOperator,
-    metal: &mut MetalBackend<'_>,
-    buffer: &SampleBuffer,
-    tile: Tile,
-    modes: ModeSet,
-    label: &str,
-) {
-    let planes = PlaneRange::new(0, operator.basis().planes());
-    let tile = Some(tile).filter(|tile| *tile != full(operator));
-    let mut cpu = operator.accumulator(planes, tile, modes);
-    let mut device = MetalBackend::accumulator(operator.accumulator_layout(planes, tile, modes))
-        .expect("device");
-    for mode in [Mode::Data, Mode::Psf, Mode::Weight] {
-        if !modes.contains(mode) {
-            continue;
-        }
-        CpuBackend::new()
-            .apply(
-                &buffer.block(),
-                operator.cf(),
-                Work::Grid {
-                    mode,
-                    acc: &mut cpu,
-                },
-            )
-            .expect("cpu grid");
-        metal
-            .apply(
-                &buffer.block(),
-                operator.cf(),
-                Work::Grid {
-                    mode,
-                    acc: &mut device,
-                },
-            )
-            .expect("metal grid");
-    }
-    assert_same_grids(&device, &cpu, label);
-}
-
 /// #787 (#653's mosaic rows): on every key of the mosaic set, every pair
 /// plane of the two dish classes at every frequency cell, the cells each
 /// mode lends share the imaging cell's support: the PSF and prediction
 /// cells are the imaging taps, and the weight cell is built at the same
-/// support. So the Metal records' one support test per sample holds for
-/// every mode on the mosaic set. AW's PSF and prediction cells differ, so
-/// it waits for a per-mode test (#653). Across keys the supports differ
+/// support. Across keys the supports differ
 /// (#793 review): the 7 m beams are wider than the 12 m ones, and the lower
 /// frequency cell's wider still (half supports 9, 7 and 6), so the laws
 /// over `ALL_KERNELS` put three supports, and three pair planes, in one

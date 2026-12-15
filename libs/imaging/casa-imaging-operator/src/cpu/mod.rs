@@ -14,6 +14,7 @@ use crate::accumulator::{
 use crate::backend::{GridBackend, PreparedModelGrids, Work};
 use crate::convolution::{
     CellHold, ConvolutionFunctionSet, GridEdge, HermitianSymmetry, KernelNormalisation, TapLayout,
+    TapUse,
 };
 use crate::edge::{CellBox, Reach};
 use crate::error::OperatorError;
@@ -173,13 +174,9 @@ impl CpuBackend {
         // largest half support `h`, allocated only when one is needed.
         let mut scratch = Vec::new();
         for (index, placement) in block.placements.iter().enumerate() {
-            let taps = match mode {
-                Mode::Weight => cf
-                    .weight_taps(placement.cf, hold)
-                    .ok_or(OperatorError::WeightKernelUnavailable { key: placement.cf })?,
-                Mode::Psf => cf.psf_taps(placement.cf, hold),
-                Mode::Data => cf.taps(placement.cf, hold),
-            };
+            let taps = TapUse::Grid(mode)
+                .taps(cf, placement.cf, hold)
+                .ok_or(OperatorError::WeightKernelUnavailable { key: placement.cf })?;
             let (u, v) = match mode {
                 Mode::Weight => (0.0, 0.0),
                 Mode::Data | Mode::Psf => (placement.u, placement.v),

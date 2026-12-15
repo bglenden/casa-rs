@@ -62,17 +62,14 @@ fn awp2_dirty_continuum_recovers_a_phase_centred_point() {
     }
 }
 
-/// The two in-image fields share one clean. A third field whose beam
-/// overlaps the image has no CASA mosaic convolution function.
-#[test]
-fn awp2_cleans_and_predicts_the_in_image_fields() {
+pub(super) fn awp2_fields() -> (Geometry, Observation, serde_json::Value) {
     let geometry = Geometry::square(512, 10.0);
     let cell_rad = geometry.cell_rad()[0];
     let fields = [0.0, 72.0, 270.0]
         .map(|cells| Setup::pointing([cells * cell_rad, 0.0]))
         .to_vec();
     let (observation, surface) = l_band_point("EVLA", geometry, fields);
-    let mut controls = json!({
+    let controls = json!({
         "gridder": "awp2",
         "evla_surface": surface,
         "field": "0,1",
@@ -80,6 +77,14 @@ fn awp2_cleans_and_predicts_the_in_image_fields() {
         "niter": 0,
         "write_pb": true,
     });
+    (geometry, observation, controls)
+}
+
+/// The two in-image fields share one clean. A third field whose beam
+/// overlaps the image has no CASA mosaic convolution function.
+#[test]
+fn awp2_cleans_and_predicts_the_in_image_fields() {
+    let (geometry, observation, mut controls) = awp2_fields();
     let (_, dirty) = observation.image("awp2-two-fields", controls.clone());
     controls["field"] = json!("0,1,2");
     controls["niter"] = json!(30);

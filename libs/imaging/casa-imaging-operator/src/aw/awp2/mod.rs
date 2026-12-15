@@ -14,7 +14,7 @@ use super::{EvlaApertureGrid, EvlaApertureModel, native::sky_jones_normalization
 use crate::accumulator::Mode;
 use crate::convolution::{
     CellHold, ConvolutionFunctionSet, DenseCell, GridEdge, ImageCorrection, KernelNormalisation,
-    MuellerRouting, RowContext, TapFootprint, TapLayout, mosaic_pointing_on_image,
+    MuellerRouting, RowContext, TapFootprint, TapLayout, TapUse, mosaic_pointing_on_image,
 };
 use crate::dense::{OversampledPlane, dense_cell, dense_cell_bytes};
 use crate::error::OperatorError;
@@ -736,6 +736,11 @@ pub struct Awp2 {
 }
 
 impl Awp2 {
+    fn zero_w_group(&self, key: CfKey) -> usize {
+        let group = usize::from(key.group);
+        group - group % self.w_planes.len()
+    }
+
     fn prediction_group(&self, key: CfKey) -> usize {
         let pa = usize::from(key.cube) / self.frequencies_hz.len();
         pa * self.w_planes.len() + usize::from(key.group) % self.w_planes.len()
@@ -810,7 +815,7 @@ impl ConvolutionFunctionSet for Awp2 {
     }
 
     fn psf_taps<'s>(&'s self, mut key: CfKey, hold: &'s mut CellHold) -> TapLayout<'s> {
-        key.group -= (usize::from(key.group) % self.w_planes.len()) as u16;
+        key.group = self.zero_w_group(key) as u16;
         self.taps(key, hold)
     }
 
@@ -865,16 +870,30 @@ impl ConvolutionFunctionSet for Awp2 {
         false
     }
 
+    fn tap_id(&self, key: CfKey, usage: TapUse) -> (CfKey, TapUse) {
+        let group = match usage {
+            TapUse::Predict => self.prediction_group(key),
+            TapUse::Grid(Mode::Data) => usize::from(key.group),
+            TapUse::Grid(Mode::Psf | Mode::Weight) => self.zero_w_group(key),
+        };
+        let frequency = usize::from(key.cube) % self.frequencies_hz.len();
+        let mode = if usage == TapUse::Grid(Mode::Weight) {
+            Mode::Weight
+        } else {
+            Mode::Data
+        };
+        (
+            CfKey::new(group as u16, frequency as u16),
+            TapUse::Grid(mode),
+        )
+    }
+
     fn tap_footprint(&self) -> TapFootprint {
-        // The device tables use the placement key for each kind.
         TapFootprint::of(
-            self.imaging.iter().map(DenseCell::layout).chain(
-                self.weight
-                    .iter()
-                    .cycle()
-                    .take(self.imaging.len())
-                    .map(DenseCell::layout),
-            ),
+            self.imaging
+                .iter()
+                .chain(&self.weight)
+                .map(DenseCell::layout),
         )
     }
 

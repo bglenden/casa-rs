@@ -22,7 +22,7 @@ use casa_imaging_runtime::{
 
 use super::ImagingError;
 use super::observation_source::StoreKeys;
-use crate::{AwCatalogDeployment, Awp2Deployment};
+use crate::{AwCatalogDeployment, Awp2Deployment, BackendRequest};
 
 /// The operator of one image domain and the resampler that places rows on
 /// its planes.
@@ -269,19 +269,19 @@ pub(crate) fn polarized_taylor_kernel_set(problem: &CompiledProblem) -> bool {
     })
 }
 
-/// Whether the Metal backend grids the problem's kernel sets across all
-/// domains, including a single W-projection domain (#653).
-pub(crate) fn metal_kernel_set(problem: &CompiledProblem) -> bool {
-    problem.geometry().domains().iter().all(|domain| {
-        match domain_kernel_set_kind(problem, domain) {
+/// Keep explicit wide-field requests separate from automatic selection
+/// until the representative timing rows qualify them.
+pub(crate) fn metal_kernel_set(problem: &CompiledProblem, request: BackendRequest) -> bool {
+    let domains = problem.geometry().domains();
+    domains
+        .iter()
+        .all(|domain| match domain_kernel_set_kind(problem, domain) {
             KernelSetKind::Standard => true,
-            // Metal predicts with the cells it grids with, which a mosaic's
-            // conjugate beams part.
             KernelSetKind::Mosaic => !mosaic_conjugate_beams(problem),
-            KernelSetKind::WPlanes => problem.geometry().domains().len() == 1,
-            KernelSetKind::Aw | KernelSetKind::Awp2 => false,
-        }
-    })
+            KernelSetKind::WPlanes | KernelSetKind::Aw | KernelSetKind::Awp2 => {
+                request == BackendRequest::Gpu && domains.len() == 1
+            }
+        })
 }
 
 /// Whether the problem's mosaic grids with its conjugate beams.

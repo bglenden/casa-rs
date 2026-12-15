@@ -307,7 +307,7 @@ const TWO_WINDOW_GEOMETRY: Geometry = Geometry::square(512, 10.0);
 
 /// [`setup`] observing two L-band windows, 1.4 and 1.6 GHz, on the
 /// smaller [`TWO_WINDOW_GEOMETRY`].
-fn two_window_setup() -> Setup {
+pub(super) fn two_window_setup() -> Setup {
     Setup {
         spectral_windows: vec![
             lband_window("t1-lband-low", 1.4e9),

@@ -44,11 +44,12 @@ mod legacy_pbw;
 mod pa;
 mod rotation;
 
+use crate::accumulator::Mode;
 use crate::error::OperatorError;
 
 use crate::convolution::{
     CellHold, ConvolutionFunctionSet, DenseCell, ImageCorrection, KernelNormalisation,
-    MuellerRouting, RowContext, TapFootprint, TapLayout,
+    MuellerRouting, RowContext, TapFootprint, TapLayout, TapUse,
 };
 use crate::dense::dense_cell_bytes;
 use crate::geometry::GridGeometry;
@@ -187,6 +188,11 @@ struct Group {
 }
 
 impl Group {
+    fn bytes(&self, elements: usize, oversampling: u16) -> u64 {
+        dense_cell_bytes(elements, oversampling, self.imaging_half_support)
+            + dense_cell_bytes(elements, oversampling, self.weight_half_support)
+    }
+
     fn new(cells: &[CellFiles], odd_pointing_origin: [bool; 2]) -> Self {
         let largest = |select: fn(&CellFiles) -> &CellHeader| {
             cells.iter().map(select).fold([0_u16; 2], |half, header| {
@@ -865,10 +871,7 @@ impl AwCatalog {
             + lru.slots.capacity() * size_of::<Slot>();
         let opening = (self.cells.len() * size_of::<f64>()).max(self.header_opening_bytes) as u64;
         let elements = self.mueller_elements.len();
-        let group = |group: &Group| {
-            dense_cell_bytes(elements, self.oversampling, group.imaging_half_support)
-                + dense_cell_bytes(elements, self.oversampling, group.weight_half_support)
-        };
+        let group = |group: &Group| group.bytes(elements, self.oversampling);
         let read = |cells: &[CellFiles]| {
             let plane = |header: &CellHeader| header.shape[0] * header.shape[1];
             let imaging = cells.iter().map(|cell| plane(&cell.imaging)).sum::<usize>();
@@ -1233,20 +1236,29 @@ impl ConvolutionFunctionSet for AwCatalog {
             [usize::from(weight)]
     }
 
-    /// The catalog pages its cells, so its taps are its cache's bound; the
-    /// norms and the count are every cell's, imaging and weight.
+    fn tap_id(&self, key: CfKey, usage: TapUse) -> (CfKey, TapUse) {
+        // A placement pairs two groups. The same native cell may serve
+        // predictions for many gridding groups and vice versa.
+        let (group, mode) = match usage {
+            TapUse::Predict => (key.cube, Mode::Data),
+            TapUse::Grid(Mode::Data) => (key.group, Mode::Data),
+            TapUse::Grid(Mode::Psf | Mode::Weight) => (key.group, Mode::Weight),
+        };
+        (CfKey::new(group, 0), TapUse::Grid(mode))
+    }
+
     fn tap_footprint(&self) -> TapFootprint {
         let rows = crate::geometry::CellLocation::fine_rows(self.oversampling) as u64;
-        let planes = self.mueller_elements.len() as u64;
-        let rotated = self.groups() - self.groups.len();
-        let cells = 2 * (self.cells.len() + rotated * self.mueller_elements.len());
+        let planes = self.mueller_elements.len();
+        let cells = 2 * self.groups();
+        let norm_bytes =
+            cells as u64 * rows * rows * planes as u64 * size_of::<num_complex::Complex64>() as u64;
+        let total: u64 = (0..self.groups())
+            .map(|id| self.groups[self.source_group(id)].bytes(planes, self.oversampling))
+            .sum();
         TapFootprint {
-            tap_bytes: self.bound.bytes() as u64,
-            norm_bytes: cells as u64
-                * rows
-                * rows
-                * planes
-                * size_of::<num_complex::Complex64>() as u64,
+            tap_bytes: total - norm_bytes,
+            norm_bytes,
             cells,
         }
     }
