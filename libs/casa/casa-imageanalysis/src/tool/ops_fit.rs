@@ -932,7 +932,11 @@ fn compute_profile_fit(
         .destinations()
         .map(|name| request.outputs.spectra.contains(&name) || request.outputs.sigma == name)
         .collect();
-    let stages = NamedImageStages::with_replacements(fit.destinations().map(|name| (name, true)))?;
+    // CASA creates new model and residual spectra, but replaces solution and sigma images.
+    let stages = NamedImageStages::with_replacements(
+        fit.destinations()
+            .map(|name| (name, !request.outputs.spectra.contains(&name))),
+    )?;
     let paths = stages.paths();
     let fit = fit.fit(&paths)?;
     {

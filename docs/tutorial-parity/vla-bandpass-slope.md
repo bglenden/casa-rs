@@ -11,7 +11,7 @@ Verification: just docs-check
 Use two fresh copies of `G192-BP.ms`. The 3,556,577,469-byte archive
 has SHA-256 `40a27f81c5cfaa7b8499447524bd5a712b0348052594ea361a9845a29d33cb61`.
 The VLA `3C147_A.im` model has 11 files and 1,190,441 bytes excluding
-table locks. Its [tree hash](../../suites/perf/imager/perf_harness/tree_identity.py)
+table locks. Its [tree hash](https://github.com/bglenden/casa-rs/blob/main/suites/perf/imager/perf_harness/tree_identity.py)
 is `2a9822d30c51d72f261a45f83a2aa368f07dcdd6923556f8c849728b30439a3d`.
 Keep the MS and model outside routine tests.
 

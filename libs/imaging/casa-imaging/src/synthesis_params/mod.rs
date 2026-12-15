@@ -282,7 +282,7 @@ fn grid_record(p: Input<'_>) -> Result<Record, String> {
     Ok(out)
 }
 
-/// Update saved image parameters from an explicit CASA [x,y,pol,chan] shape.
+/// Update saved image parameters from an explicit CASA `[x, y, pol, chan]` shape.
 /// CASA's wrapper does not initialize its shape before indexing it.
 pub fn update(mut record: Record) -> Result<Record, String> {
     if record.get("csys").is_none() {

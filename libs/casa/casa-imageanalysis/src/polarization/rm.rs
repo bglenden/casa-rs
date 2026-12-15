@@ -20,7 +20,7 @@ use super::stokes::{
 };
 use casa_images::{ImageError, ImageInfo};
 
-/// Options for [`run_rotation_measure`].
+/// Options for [`ImagePolTool::rotation_measure`](crate::ImagePolTool::rotation_measure).
 #[derive(Debug, Clone)]
 pub struct RotationMeasureOptions {
     /// Output Rotation Measure image path (`rad/m^2`). Empty skips writing.

@@ -102,7 +102,7 @@ the dependency checker. They are numbered so that code can cite them.
      Antenna configuration discovery using `CASADATA`, `CASAPATH` or
      `CASA_RS_SIMOBSERVE_CONFIG_ROOT` belongs in frontends.
 
-   The [dependency policy](../resources/imaging-architecture/dependency-policy.json)
+   The [dependency policy](https://github.com/bglenden/casa-rs/blob/main/resources/imaging-architecture/dependency-policy.json)
    lists the permitted calls by file.
 10. **No narration.** Comments say why, not what: no step numbering,
     restated signatures or history. Rustdoc on public items states the

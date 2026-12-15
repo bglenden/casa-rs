@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! High-level `visstat` task wrapper over [`tool_statistics`](super::tool_statistics).
+//! The `visstat` task computes visibility statistics with [`tool_statistics`].
 
 use std::path::Path;
 

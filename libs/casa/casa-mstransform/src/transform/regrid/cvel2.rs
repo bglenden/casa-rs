@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! High-level `cvel2` task driver over [`mstransform_task`](crate::transform::mstransform_task).
+//! The `cvel2` task regrids spectral channels with [`mstransform_task`].
 
 use std::collections::BTreeSet;
 use std::fs;

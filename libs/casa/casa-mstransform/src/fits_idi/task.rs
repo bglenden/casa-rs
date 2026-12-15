@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! High-level `importfitsidi` task over [`stage_fits_idi`](super::stage_fits_idi)
-//! and [`concatenate`](crate::tool_concatenate::concatenate).
+//! The `importfitsidi` task stages inputs with [`stage_fits_idi`] and combines
+//! them with [`concatenate`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -180,6 +180,35 @@ def test_native_product_matrix_and_minimum_masked_points(casa, tmp_path):
             assert history[-1] == "Number valid             = 4"
 
 
+@pytest.mark.parametrize("reader", ["casars", "casa"])
+def test_fully_fixed_gaussian_evaluates_the_selected_channel(request, tmp_path, reader):
+    # CASA 6.7.6.14 on Linux crashes as the fitter with zero free parameters.
+    # Both readers can still check the native products.
+    api = request.getfixturevalue("casa") if reader == "casa" else tools
+    pixels = np.full((3, 2, 31), 7., dtype=np.float32)
+    source = tools.image()
+    try:
+        assert source.fromarray(pixels=pixels)
+        frequency = source.toworld([0, 0, 4])["numeric"][2]
+        result = source.fitprofile(
+            axis=2, multifit=True, logresults=False, chans="4",
+            pampest=7., pcenterest=0., pfwhmest=4., pfix="pcf",
+            amp=str(tmp_path / "amp"), amperr=str(tmp_path / "error"),
+            model=str(tmp_path / "model"), residual=str(tmp_path / "residual"),
+        )
+    finally:
+        source.done()
+    assert result["valid"].all()
+    for key in ("ampErr", "centerErr", "fwhmErr"):
+        np.testing.assert_array_equal(result["gs"][key], 0.)
+    for name, expected in [("amp_0", 7.), ("error_0", 0.), ("model", 7.), ("residual", 0.)]:
+        values, mask, _, world, _ = _read(api, tmp_path / name)
+        assert world[2] == frequency
+        assert values.shape == (3, 2, 1)
+        np.testing.assert_array_equal(values, expected)
+        assert mask.all()
+
+
 @pytest.mark.parametrize("first,last", [(2, 22), (4, 4)])
 def test_profile_solution_images_use_the_collapsed_spectral_grid(casa, tmp_path, first, last):
     if first == last:
@@ -520,6 +549,32 @@ def test_fit_log_uses_source_location_and_reports_rejected_iterations(casa, tmp_
         source_location = re.search(r"Pixel\s*:\s*\[\s*1,\s*1,\s*\*\s*\]", report)
         iterations = re.search(r"Iterations\s*:\s*[1-9]\d*", report)
         assert (source_location is not None, iterations is not None) == (True, True)
+
+
+@pytest.mark.parametrize("output", ["model", "residual", "amp", "outsigma"])
+def test_profile_replacement_depends_on_product(casa, tmp_path, output):
+    data = _cube(_line(np.arange(31.), 7., 15.2, 6.))
+    for api in (casa, tools):
+        prefix = tmp_path / api.__name__
+        target = str(prefix) + ("_0" if output == "amp" else "")
+        old = api.image()
+        try:
+            assert old.fromarray(target, np.full((2, 2), 8., dtype=np.float32))
+        finally:
+            old.done()
+        options = dict(pampest=6., pcenterest=15., pfwhmest=5., sigma=np.ones(31))
+        options[output] = str(prefix)
+        if output in ("model", "residual"):
+            with pytest.raises(RuntimeError, match="already exists"):
+                _fit(api, data, **options)
+            np.testing.assert_array_equal(_read(api, target)[0], 8.)
+        else:
+            _fit(api, data, **options)
+            values = _read(api, target)[0]
+            if output == "amp":
+                np.testing.assert_allclose(values, np.full((2, 2, 1), 7.), atol=1e-5)
+            else:
+                np.testing.assert_array_equal(values, np.ones_like(data))
 
 
 def test_output_failure_preserves_inputs_and_existing_image(tmp_path):

@@ -19,7 +19,7 @@ use super::stokes::{
 };
 use casa_images::{ImageError, ImageInfo};
 
-/// Options for [`run_fourier_rm`].
+/// Options for [`ImagePolTool::fourier_rotation_measure`](crate::ImagePolTool::fourier_rotation_measure).
 #[derive(Debug, Clone, Default)]
 pub struct FourierRmOptions {
     /// Output complex (`Q + i U` transformed) image path.

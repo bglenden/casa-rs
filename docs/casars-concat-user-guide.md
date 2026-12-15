@@ -87,7 +87,7 @@ factors remain unsupported (#939).
 
 ## Verification
 
-The [copied upstream tests](../resources/casa-compat/upstream-ms-tests/README.md#concat)
+The [copied upstream tests](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-ms-tests/README.md#concat)
 cover all 22 task cases. Additional checks reopen the Neptune and
 different-processor outputs with both CASA and casa-rs, compare visibilities,
 flags, weights, sigma, UVW, row identifiers and all ephemeris columns,

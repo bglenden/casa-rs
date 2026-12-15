@@ -7207,7 +7207,7 @@ casa-rs adds valid contributions directly on the common grid, exposes
 the combined weights and preserves Jy/beam on signal and Sault images.
 All 15 arrays match independent double-precision sums within 5.84e-8
 normalized RMS, with identical nonzero support. The
-[reproducer](../tools/casa-compat/linearmosaic_oracle.py) records the raw
+[reproducer](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/linearmosaic_oracle.py) records the raw
 CASA comparisons and the longitude control for
 [#1517](https://github.com/bglenden/casa-rs/issues/1517).
 
@@ -9894,6 +9894,43 @@ selected at pixel 1 shows the same mismatch. The output write position is
 initialized to zero and only the spectral position is updated. Casa-rs
 writes the fitted result to the selected polarization and ancillary position.
 The input grid and validity mask remain present in both requested images.
+
+### `image.fitprofile` can leave a model after refusing the residual
+
+Fit a Gaussian to a 2 × 2 × 31 Float cube with `multifit=True`, a new
+model name and an existing residual image. CASA 6.7.6.14 raises
+`already exists` and leaves the new model on disk. The original residual
+is intact. `ImageProfileFitter::fit` writes the model before attempting
+the residual. Both use the default `overwrite=false`. The separate
+solution and normalized sigma writers allow replacement.
+
+The shared casa-rs fitter checks both spectrum paths before publishing
+any images. A collision preserves the input and existing residual and
+leaves no partial model. This also protects callers of `specfit` and
+`spxfit`. [The regression tests](https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_image_fitprofile.py)
+check rollback and the distinct replacement rules.
+
+### A fully fixed Gaussian can crash `image.fitprofile` on Linux
+
+Start with a 3 × 2 × 31 Float cube filled with 7. Call CASA 6.7.6.14
+with `axis=2, multifit=True, chans="4", pampest=7, pcenterest=0,`
+`pfwhmest=4, pfix="pcf", logresults=False`. The Linux x86-64 wheel
+segfaults with or without an amplitude output. Selecting channels
+`4~5` also crashes. With those two channels and `pfix="cf"`, both
+engines fit amplitude 7.54860507. Both reject fitting a free amplitude
+to a single sample.
+
+With no free parameters, `GenericL2Fit<double>::buildMatrix` still
+calls `LSQFit::makeNorm`. It requests row zero before looping over the
+unknowns. The Linux trace at `buildMatrix+0x1ee` showed zero unknowns,
+a null matrix and a load from address `0x20`. This happens before
+writing an image. Earlier [paired checks](https://github.com/bglenden/casa-rs/pull/2098)
+completed on another build.
+
+Casa-rs evaluates the supplied Gaussian and reports zero parameter
+errors. In `test_fully_fixed_gaussian_evaluates_the_selected_channel`,
+both readers recover the six valid amplitudes and model values of 7,
+zero errors and residuals, and the selected frequency of 1,414,989,000 Hz.
 
 ### `image.fitprofile` can mislabel or leave part of a fitted spectrum
 
@@ -12603,7 +12640,7 @@ planes, leaving an empty/incomplete directory behind when the call raises an
 exception. `casa-rs` checks restoring-beam equality across the required Stokes
 planes before creating the output image directory so failed calls leave no
 filesystem artifact. Both original tests fail at `shutil.rmtree('hh')`.
-The [independent checks](../tools/casa-compat/test_r11_native_outputs.py)
+The [independent checks](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/test_r11_native_outputs.py)
 require the equal-beam product and verify that unequal beams cause an
 exception and leave no output or open tables.
 
@@ -12718,7 +12755,7 @@ latitude difference is 1.49e-11 rad and both ICRS latitude differences
 are one binary64 step. FIELD_ID, TIME and FLAG agree exactly for all
 15,344 Galactic and 11,536 ICRS rows. DATA and UVW normalized RMS are
 1.15e-7 and 6.89e-12 for Galactic, 2.42e-11 and 1.88e-16 for ICRS
-(upper bounds). See the [separate checks](../tools/casa-compat/test_r11_native_outputs.py).
+(upper bounds). See the [separate checks](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/test_r11_native_outputs.py).
 
 ## `sdpolaverage` inverts `keepflags` in `sdutil.do_mst`
 
@@ -13183,7 +13220,7 @@ is tracked in [#2765](https://github.com/bglenden/casa-rs/issues/2765).
 ### Donor loss in the upstream concat fixtures (#2782)
 
 The same missing merge occurs in the [CASA 6.7.6.14 concat
-tests](../resources/casa-compat/upstream-ms-tests/6.7.6.14/test_task_concat.py).
+tests](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-ms-tests/6.7.6.14/test_task_concat.py).
 Case 18 concatenates three Neptune inputs with a joint ephemeris. Case 19
 combines `X1127a.smaller.ms` and `Xd21.smaller.ms` with different processors.
 
@@ -13193,7 +13230,7 @@ combines `X1127a.smaller.ms` and `Xd21.smaller.ms` with different processors.
 | 19 | CALDEVICE | 50,757 | 26,928 | 50,757 |
 | 19 | FLAG_CMD | 8,153 | 4,482 | 8,153 |
 
-The [independent comparison](../tools/casa-compat/test_concat_outputs.py)
+The [independent comparison](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/test_concat_outputs.py)
 uses the inputs as the row-count reference for these tables. Both readers
 agree on all 6,895,680 visibility samples and their flags across the two
 outputs. The native output for case 18 also keeps all 24 raw ASDM tables
@@ -13204,7 +13241,7 @@ metadata to reproduce CASA's visibility data.
 
 These are rounding and selection effects. Neither establishes a CASA defect.
 
-- [Wave 4 large mosaic](../suites/perf/imager/evidence/issue791-mosaics.md)
+- [Wave 4 large mosaic](https://github.com/bglenden/casa-rs/blob/main/suites/perf/imager/evidence/issue791-mosaics.md)
   (#791). At (1735, 1634) in 32 channels CASA masks a beam of 0.199999950
   and casa-rs retains 0.200000121. Both apply the 0.2 cutoff to their own
   weights. Preserve that rule and the strict mismatch counts.
@@ -13406,7 +13443,7 @@ the same name replaces its predecessor when Python imports the module.
 Even an unfiltered pytest run only sees the final definition. This
 affects discovery on both CASA and casa-rs.
 
-- [imrebin](../resources/casa-compat/upstream-image-tests/6.7.6.14/test_task_imrebin.py)
+- [imrebin](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-image-tests/6.7.6.14/test_task_imrebin.py)
   defines `test_crop` at lines 307 and 520 and `test_box` at lines 367 and
   550. The first pair uses the generated 10×10×10 `gen.im`. The crop
   test compares the two output shapes for factors [3, 3]. The box test
@@ -13414,12 +13451,12 @@ affects discovery on both CASA and casa-rs.
   `0,0,2,2` with factors [2, 2]. The four values 1, 1, 2 and 2 average
   to 1.5 in every plane. The later tests check shapes on other images.
   The 21 distinct names omit both earlier bodies.
-- [statwt](../resources/casa-compat/upstream-calibration-tests/6.7.6.14/test_task_statwt.py)
+- [statwt](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-calibration-tests/6.7.6.14/test_task_statwt.py)
   defines `test_sliding_window_timebin_int` at lines 704 and 777.
   The first body constructs a list without calling statwt or asserting
   a result. The second runs both five- and six-integration windows
   against reference data. There are 23 distinct names.
-- [setjy](../resources/casa-compat/upstream-calibration-tests/6.7.6.14/test_task_setjy.py)
+- [setjy](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-calibration-tests/6.7.6.14/test_task_setjy.py)
   redefines `test_inputs`, `test_conesearch` and `test_fluxscaleStandard`,
   replacing four earlier methods. The first input tests read the old
   exception `.message` attribute and require a truthy listmodels result.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! High-level `listvis` task wrapper over [`write_visibility_listing`](super::write_visibility_listing).
+//! The `listvis` task writes its output with [`write_visibility_listing`].
 
 use std::io::{BufRead, BufWriter, Write};
 use std::path::Path;
