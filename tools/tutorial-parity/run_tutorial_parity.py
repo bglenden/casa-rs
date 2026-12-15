@@ -183,6 +183,8 @@ def stage_datasets(entry: dict[str, Any], data_dir: Path, *, allow_download: boo
 def _copy_inputs(data_dir: Path, work_dir: Path, entry: dict[str, Any]) -> None:
     work_dir.mkdir(parents=True, exist_ok=True)
     for item in entry.get("datasets", []):
+        if item.get("copy", True) is False:
+            continue
         kind = item["kind"]
         if kind == "repo_file":
             shutil.copy2(data_dir / item["filename"], work_dir / item["filename"])

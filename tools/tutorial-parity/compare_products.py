@@ -36,6 +36,11 @@ from compare_tranche3 import (  # noqa: E402
     compare_vla_g192_bandpass_slope,
     compare_vla_w49a_data_combination,
 )
+from compare_tranche4 import (  # noqa: E402
+    compare_alma_m100_band3_combine,
+    compare_alma_m100_band3_singledish,
+    compare_alma_m100_data_weights,
+)
 from plot_compare import compare_png_pairs  # noqa: E402
 
 REPO_ROOT = _THIS_DIR.parents[1]
@@ -657,6 +662,9 @@ COMPARATORS = {
     "alma_first_look_selfcal": compare_alma_first_look_selfcal,
     "alma_automasking_twhya": compare_alma_automasking_twhya,
     "alma_sunspot_band6_feathering": compare_alma_sunspot_band6_feathering,
+    "alma_m100_band3_singledish": compare_alma_m100_band3_singledish,
+    "alma_m100_data_weights": compare_alma_m100_data_weights,
+    "alma_m100_band3_combine": compare_alma_m100_band3_combine,
     "vla_3c391_continuum_mosaic": compare_vla_3c391_continuum_mosaic,
     "vla_w49a_data_combination": compare_vla_w49a_data_combination,
     "vla_g192_bandpass_slope": compare_vla_g192_bandpass_slope,

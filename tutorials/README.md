@@ -94,7 +94,15 @@ The report starts with an **Overview** KPI strip and summary table, followed by 
 | `vla_g192_bandpass_slope` | 321.77 | 309.76 | **Known `#2779` disposition** | `listobs` matched; 1.77M-row MS `MODEL_DATA` `6.86e-7` NRMS / `0` flags; 9/9 caltables `<= 4.59e-6` NRMS (`0` flag diffs); `fluxscale` exact across all 64 spws; 21/22 PNGs; `G192-BP_3C147_model.png` missing (`plotms coloraxis='ant2'`, `#2779`) |
 | `vla_g55_flagging` | 564.11 | 152.08 | **Known `#2780` / `#2781` / `#1032` / `#2699` disposition** | 2.73M-row `SNR_G55_10s.ms` `0.0` NRMS / `0` flags (619.3M samples); `SNR_G55_10s-hanning.ms` `DATA`/`WEIGHT`/`SIGMA` `0.0` NRMS (395.1M samples); 9/11 PNGs; full-MS `tfcrop`/`rflag`/`extend` gated (`#2780` 28-84 GB `Sample` OOM; standalone `scan='190', spw='0'` `tfcrop`+`extend` passes `0` flags / `0.0` NRMS); same-MS `initBP` passes `2.56e-4` NRMS (`0` flags) while `initPh` diverges when `ea24` flagged (`#2781`); `flagcmd` `#2699`, `Elevation_vs_Time.png` `#1032` |
 
-## Tutorial inventory (Tranches 1-3 and remaining tranches)
+## Tranche 4 verified parity results (2026-12-14, CASA 6.7.6.14 vs. `casa-rs`)
+
+| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
+| --- | ---: | ---: | --- | --- |
+| `alma_m100_band3_singledish` | 394.25 | 0.13 | **Known `#644` / `#2783` / `#2776` / `#2699` disposition** | `importasdm` blocks on `asis`/`bdfflags`/`flagbackup` (`#644`); standalone probes from CASA intermediates pass `gencal(tsys)` (`0.0` NRMS, `0` flags), `plotbandpass` (`3/3` PNGs), `sdbaseline` `DATA` (`8.24e-13` NRMS, `186.3M` samples), `immoments` (`6.04e-10` NRMS); `sdcal` fails on cross-corr rows (`#2783`), `tsdimaging` rejects `field`/`outframe`/`mode` (`#2776`), `imcontsub` (`#2699`) |
+| `alma_m100_data_weights` | 246.63 | 44.62 | **Known `#939` / `#2784` / `#1032` disposition** | `listobs`, `M100_12m_CO.ms` (`506.9M` samples), `M100_7m_CO.ms` (`191.0M` samples), and both `statwt` MSs (`16 GB` 12m `1.97B` samples, `11 GB` 7m `635.4M` samples) strictly pass at `0.0` NRMS and `0` flag disagreements (`5.5x` faster than CASA); `concat` (`#939`), MS `plotms` (`#1032`), full-MS `avgtime='1e8'` `plotms` OOM (`#2784`) |
+| `alma_m100_band3_combine` | 488.00 | 7.38 | **Known `#2785` / `#2786` / `#2750` disposition** | `listobs`, `M100_12m_CO.ms` (`506.9M` samples), `M100_7m_CO.ms` (`191.0M` samples), and `imhead` TP restfreq strictly pass (`0.0` NRMS, `0` flags); `tclean` hits `RestFrequencyConflict` despite explicit `restfreq=` (`#2785`); standalone post-`tclean` `immoments`/`imsubimage`/`impbcor`/`imregrid`/`immath`/5 `exportfits` pass `0.0`–`2.12e-10` NRMS (`0` mask diffs); `feather` fails on `2.2 kHz` CO restfreq diff (`#2786`); `sdintimaging` deferred (`#2750`) |
+
+## Tutorial inventory (Tranches 1-4 and remaining tranches)
 
 Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials marked **1.1** require tasks/tools tracked for `1.1` (such as `uvcontsub`, `imfit`, `imcontsub`, `widebandpbcor`, or `sdintimaging`).
 
@@ -107,9 +115,9 @@ Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials mark
 | `alma_first_look_selfcal` | [alma_first_look_selfcal.py](alma_first_look_selfcal.py) | 1.0 | Tranche 2 | Implemented |
 | `alma_automasking_twhya` | [alma_automasking_twhya.py](alma_automasking_twhya.py) | 1.0 | Tranche 2 | Implemented |
 | `alma_sunspot_band6_feathering` | [alma_sunspot_band6_feathering.py](alma_sunspot_band6_feathering.py) | 1.0 | Tranche 3 | Implemented |
-| `alma_m100_data_weights` | `alma_m100_data_weights.py` | 1.0 | Remaining 1.0 | Pending |
-| `alma_m100_band3_combine` | `alma_m100_band3_combine.py` | 1.0 / 1.1 | Remaining 1.0 | Pending |
-| `alma_m100_band3_singledish` | `alma_m100_band3_singledish.py` | 1.0 / 1.1 | Remaining 1.0 | Pending |
+| `alma_m100_data_weights` | [alma_m100_data_weights.py](alma_m100_data_weights.py) | 1.0 | Tranche 4 | Implemented |
+| `alma_m100_band3_combine` | [alma_m100_band3_combine.py](alma_m100_band3_combine.py) | 1.0 / 1.1 | Tranche 4 | Implemented |
+| `alma_m100_band3_singledish` | [alma_m100_band3_singledish.py](alma_m100_band3_singledish.py) | 1.0 / 1.1 | Tranche 4 | Implemented |
 | `vla_self_calibration` | `vla_self_calibration.py` | 1.0 | Remaining 1.0 | Pending |
 | `vla_3c75_polarization` | `vla_3c75_polarization.py` | 1.0 | Remaining 1.0 | Pending |
 | `vla_w49a_data_combination` | [vla_w49a_data_combination.py](vla_w49a_data_combination.py) | 1.0 | Tranche 3 | Implemented |

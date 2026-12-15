@@ -288,6 +288,10 @@ def compare_deterministic_ms(
         if c_rows != n_rows or set(c_cols_present) != set(n_cols_present):
             return {"rows": c_rows, "native_rows": n_rows, "passed": False}
 
+        if c_rows > 0:
+            cell_elems = int(np.asarray(tb_c.getcell("FLAG", 0)).size)
+            chunk_rows = max(256, min(chunk_rows, 2_000_000 // max(1, cell_elems)))
+
         flag_diff = 0
         rflag_diff = 0
         common_unflagged = 0
