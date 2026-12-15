@@ -57,6 +57,10 @@ against CASA 6.7.6.14. Run them with `CASA_RS_TESTDATA_ROOT` pointing to
 the directory containing `unittest/`. They require an importable casa-rs
 build and CASA for the reference measurements.
 
+The [paired timing report](../../../suites/perf/imager/evidence/issue2699-synthesis.md)
+covers the integrated tool workflow and a joint SDINT cube, including the
+extra cost of the short prediction and regridding case.
+
 | Item | Evidence under the Python test directory | Scope or outstanding limitation |
 | --- | --- | --- |
 | #2750 sdintimaging | [test_sdintimaging.py](../../../frontends/casars-python/python/tests/test_sdintimaging.py) | The 21 upstream cases exercise standard and mosaic cubes, Taylor terms, joint and separate inputs, flagged channels, automatic PSFs, polarization and major-cycle limits. Focused comparisons cover CASA and tclean, channel beams, coordinates, masks, PSF, residual, model, restored image, primary beam, iteration summaries and invalid inputs. |

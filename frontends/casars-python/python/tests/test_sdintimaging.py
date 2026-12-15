@@ -139,31 +139,41 @@ def test_joint_cube_response(tmp_path, monkeypatch):
     directory = Path(root) / "unittest/sdintimaging"
     shutil.copytree(directory / "papersky_standard.ms", "input.ms")
     results = [
-        api.sdintimaging(
-            usedata="sdint",
-            sdimage=str(directory / "papersky_standard.sdimage"),
-            sdpsf=str(directory / "papersky_standard.sdpsf"),
-            vis="input.ms",
-            imagename=name,
-            imsize=800,
-            cell="9.0arcsec",
-            phasecenter="J2000 19:59:28.500 +40.44.01.50",
-            specmode="cube",
-            gridder="standard",
-            nchan=3,
-            reffreq="1.5GHz",
-            pblimit=-0.1,
-            interpolation="nearest",
-            deconvolver="multiscale",
-            scales=[0, 12, 20, 40, 60, 80, 100],
-            niter=100,
-            cycleniter=50,
-            mask=str(directory / "papersky_standard.true.im.masklist"),
-            pbmask=0.0,
-            dishdia=100.0,
-        )
+        run_joint_cube(api, directory, name)
         for api, name in [(casa, "oracle"), (tasks, "native")]
     ]
+    check_joint_cube(tools, results)
+
+
+def run_joint_cube(api, directory, name, vis="input.ms"):
+    """Run the joint three-channel papersky fixture on a staged MS."""
+    return api.sdintimaging(
+        usedata="sdint",
+        sdimage=str(directory / "papersky_standard.sdimage"),
+        sdpsf=str(directory / "papersky_standard.sdpsf"),
+        vis=vis,
+        imagename=name,
+        imsize=800,
+        cell="9.0arcsec",
+        phasecenter="J2000 19:59:28.500 +40.44.01.50",
+        specmode="cube",
+        gridder="standard",
+        nchan=3,
+        reffreq="1.5GHz",
+        pblimit=-0.1,
+        interpolation="nearest",
+        deconvolver="multiscale",
+        scales=[0, 12, 20, 40, 60, 80, 100],
+        niter=100,
+        cycleniter=50,
+        mask=str(directory / "papersky_standard.true.im.masklist"),
+        pbmask=0.0,
+        dishdia=100.0,
+    )
+
+
+def check_joint_cube(tools, results):
+    """Check both return records and all five joint cube products."""
     for key in (
         "iterdone",
         "nmajordone",

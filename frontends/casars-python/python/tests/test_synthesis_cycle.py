@@ -72,25 +72,7 @@ def test_modular_cycle(tmp_path, fixture_ms, threshold, stop):
     reference = run(casa, fixture_ms, tmp_path / "casa", threshold)
     native = run(tools, fixture_ms, tmp_path / "native", threshold)
     check_unlocked(tmp_path / "native")
-    assert native["stop"] == reference["stop"] == stop
-    compare_records(reference, native)
-    members = [
-        "psf",
-        "sumwt",
-        "pb",
-        "mask",
-        "mask.pruned",
-        "residual",
-        "image",
-        "image.pbcor",
-    ]
-    if stop == 1:
-        members.append("model")
-        predicted = predictions(casa, tmp_path / "native/input.ms")
-        expected = predictions(casa, tmp_path / "casa/input.ms")
-        assert np.linalg.norm(expected) > 0
-        assert np.linalg.norm(predicted - expected) / np.linalg.norm(expected) < 0.001
-    compare_products(casa, tmp_path / "casa/sky", tmp_path / "native/sky", members)
+    check_modular_cycle(casa, tmp_path, reference, native, stop)
     task = tmp_path / "task"
     tasks.tclean(
         vis=str(tmp_path / "native/input.ms"),
@@ -113,6 +95,29 @@ def test_modular_cycle(tmp_path, fixture_ms, threshold, stop):
         tmp_path / "native/sky",
         ["psf", "pb", "residual", "image", "image.pbcor"],
     )
+
+
+def check_modular_cycle(casa, tmp_path, reference, native, stop):
+    """Check the example against CASA, including the selected predicted data."""
+    assert native["stop"] == reference["stop"] == stop
+    compare_records(reference, native)
+    members = [
+        "psf",
+        "sumwt",
+        "pb",
+        "mask",
+        "mask.pruned",
+        "residual",
+        "image",
+        "image.pbcor",
+    ]
+    if stop == 1:
+        members.append("model")
+        predicted = predictions(casa, tmp_path / "native/input.ms")
+        expected = predictions(casa, tmp_path / "casa/input.ms")
+        assert np.linalg.norm(expected) > 0
+        assert np.linalg.norm(predicted - expected) / np.linalg.norm(expected) < 0.001
+    compare_products(casa, tmp_path / "casa/sky", tmp_path / "native/sky", members)
 
 
 def test_without_casa(tmp_path, fixture_ms):
