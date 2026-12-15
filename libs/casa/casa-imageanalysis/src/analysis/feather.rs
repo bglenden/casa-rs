@@ -15,7 +15,9 @@ use super::image_output::Destination;
 use super::selected_image::{check, publish};
 use super::{SPEED_OF_LIGHT_M_S, ensure_outfile_does_not_alias_input, patch_saved_coords_keyword};
 use crate::plane::PlaneIndex;
-use crate::regrid::{RegridTemplate, Regridded, regrid_direction};
+use crate::regrid::{
+    RegridTemplate, Regridded, regrid_direction, regrid_direction_and_frequency,
+};
 use crate::{FeatherRequest, FeatherSummary};
 use casa_images::resample::RegridMethod;
 use casa_images::{
@@ -79,7 +81,7 @@ fn feather_typed(
         let paired = SubImage::new(low, vec![0; low.ndim()], paired_shape)?;
         regrid_direction(&paired, &template, RegridMethod::Linear, cancellation)?
     } else {
-        regrid_direction(low, &template, RegridMethod::Linear, cancellation)?
+        regrid_low_single_beam(low, &mut template, cancellation)?
     };
     let Regridded {
         data: mut low_data,
@@ -282,6 +284,55 @@ fn require_image(entry: &Path, destination: &Path) -> Result<(), ImageError> {
 
 fn output_io(error: io::Error) -> ImageError {
     ImageError::Io(error.to_string())
+}
+
+fn regrid_low_single_beam(
+    low: &PagedImage<f32>,
+    template: &mut RegridTemplate,
+    cancellation: Option<&Cancellation>,
+) -> Result<Regridded<f32>, ImageError> {
+    // CASA Feather::setSDImage linearly regrids across (dir_x, dir_y, spectral),
+    // so rest-frequency differences must not block feathering matching cubes or
+    // 1-channel continuum planes.
+    if let (Some(target), Some(source)) = (
+        template.coordinates.find_coordinate(CoordinateType::Spectral),
+        low.coordinates().find_coordinate(CoordinateType::Spectral),
+    ) && let [Some(out_axis), Some(in_axis)] = [
+        template
+            .coordinates
+            .coordinate_pixel_axes(target)
+            .and_then(|axes| axes.first().copied().flatten()),
+        low.coordinates()
+            .coordinate_pixel_axes(source)
+            .and_then(|axes| axes.first().copied().flatten()),
+    ] {
+        let low_nchan = low.shape()[in_axis];
+        let high_nchan = template.shape[out_axis];
+        if low_nchan >= 2 && high_nchan >= 2 {
+            return regrid_direction_and_frequency(
+                low,
+                template,
+                RegridMethod::Linear,
+                cancellation,
+            );
+        }
+        if low_nchan == 1
+            && high_nchan == 1
+            && let (CoordinateModel::Spectral(high_spec), CoordinateModel::Spectral(low_spec)) = (
+                template.coordinates.coordinate(target),
+                low.coordinates().coordinate(source),
+            )
+            && high_spec.world_frequency_ref() == low_spec.world_frequency_ref()
+            && let Ok(patched) = high_spec
+                .clone()
+                .with_replaced_rest_frequency(low_spec.rest_frequency())
+        {
+            template
+                .coordinates
+                .replace_coordinate(target, CoordinateModel::Spectral(Box::new(patched)));
+        }
+    }
+    regrid_direction(low, template, RegridMethod::Linear, cancellation)
 }
 
 fn pair_nonspatial_axes(
@@ -719,4 +770,121 @@ fn shifted_plane(
         }
     }
     Ok(Array2::from_shape_vec((nx, ny), shifted).expect("valid FFT shape"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_coordinates::{
+        DirectionCoordinate, Projection, ProjectionType, SpectralCoordinate, StokesCoordinate,
+        StokesType,
+    };
+    use casa_core::measures::{direction::DirectionRef, frequency::FrequencyRef};
+    use casa_images::ImageInfo;
+
+    fn make_feather_test_image(
+        path: &Path,
+        nchan: usize,
+        rest_freq_hz: f64,
+        beam_arcsec: f64,
+        amplitude: f32,
+    ) {
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [1.0, 0.5],
+            [-1.0e-5, 1.0e-5],
+            [8.0, 8.0],
+        ));
+        coords.add_coordinate(StokesCoordinate::new(vec![StokesType::I]));
+        coords.add_coordinate(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            115.2712e9,
+            2.5e5,
+            0.0,
+            rest_freq_hz,
+        ));
+        let shape = [16, 16, 1, nchan];
+        let mut img = PagedImage::<f32>::create(shape.to_vec(), coords, path).unwrap();
+        let rad = beam_arcsec * std::f64::consts::PI / (180.0 * 3600.0);
+        img.set_image_info(&ImageInfo {
+            beam_set: ImageBeamSet::new(GaussianBeam::new(rad, rad, 0.0)),
+            ..ImageInfo::default()
+        })
+        .unwrap();
+        img.set_units("Jy/beam").unwrap();
+        let data = ArrayD::from_shape_fn(IxDyn(&shape).f(), |idx| {
+            let dx = idx[0] as f32 - 8.0;
+            let dy = idx[1] as f32 - 8.0;
+            let chan = idx[3] as f32 + 1.0;
+            amplitude * chan * (-0.5 * (dx * dx + dy * dy) / 6.0).exp()
+        });
+        img.put_slice(&data, &[0, 0, 0, 0]).unwrap();
+        img.save().unwrap();
+    }
+
+    fn assert_close_outputs(a: &Path, b: &Path) {
+        let ia = PagedImage::<f32>::open(a).unwrap();
+        let ib = PagedImage::<f32>::open(b).unwrap();
+        let da = ia.get().unwrap();
+        let db = ib.get().unwrap();
+        let max_diff = da
+            .iter()
+            .zip(db.iter())
+            .map(|(&x, &y)| (x - y).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-5, "max_diff={max_diff}");
+    }
+
+    fn run_feather(out: &Path, high: &Path, low: &Path) {
+        feather(&FeatherRequest {
+            imagename: out.to_path_buf(),
+            highres: high.to_path_buf(),
+            lowres: low.to_path_buf(),
+            sdfactor: 1.0,
+            effdishdiam: -1.0,
+            lowpassfiltersd: false,
+            overwrite: true,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn feather_accepts_small_rest_frequency_difference_on_spectral_cube() {
+        let dir = tempfile::tempdir().unwrap();
+        let high = dir.path().join("high.image");
+        let low_same = dir.path().join("low_same.image");
+        let low_diff = dir.path().join("low_diff.image");
+        let out_same = dir.path().join("out_same.image");
+        let out_diff = dir.path().join("out_diff.image");
+
+        make_feather_test_image(&high, 3, 115.271_201_8e9, 4.0, 1.0);
+        make_feather_test_image(&low_same, 3, 115.271_201_8e9, 12.0, 0.8);
+        make_feather_test_image(&low_diff, 3, 115.271_204_0e9, 12.0, 0.8);
+
+        run_feather(&out_same, &high, &low_same);
+        run_feather(&out_diff, &high, &low_diff);
+
+        assert_close_outputs(&out_same, &out_diff);
+    }
+
+    #[test]
+    fn feather_accepts_rest_frequency_difference_on_single_channel_continuum() {
+        let dir = tempfile::tempdir().unwrap();
+        let high = dir.path().join("high1.image");
+        let low_same = dir.path().join("low1_same.image");
+        let low_diff = dir.path().join("low1_diff.image");
+        let out_same = dir.path().join("out1_same.image");
+        let out_diff = dir.path().join("out1_diff.image");
+
+        make_feather_test_image(&high, 1, 115.271_201_8e9, 4.0, 1.0);
+        make_feather_test_image(&low_same, 1, 115.271_201_8e9, 12.0, 0.8);
+        make_feather_test_image(&low_diff, 1, 115.271_204_0e9, 12.0, 0.8);
+
+        run_feather(&out_same, &high, &low_same);
+        run_feather(&out_diff, &high, &low_diff);
+
+        assert_close_outputs(&out_same, &out_diff);
+    }
 }

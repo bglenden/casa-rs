@@ -689,7 +689,7 @@ pub(super) fn build_generic_visibility_scatter(
 
         let mut row_contributed = false;
         let mut row_panels = std::collections::BTreeSet::<String>::new();
-        let group_for = |slot: usize, correlation: Option<&str>| {
+        let group_for = |slot: usize, correlation: Option<&str>, channel: Option<usize>| {
             visibility_group(
                 spec.color_by,
                 field_id_value,
@@ -700,6 +700,7 @@ pub(super) fn build_generic_visibility_scatter(
                 selected_antenna1[slot],
                 selected_antenna2[slot],
                 correlation,
+                channel,
             )
         };
         let correlation_visits = if antenna_horizontal {
@@ -728,7 +729,7 @@ pub(super) fn build_generic_visibility_scatter(
             let row_sigma = statistics
                 .as_ref()
                 .map_or(sigma_values[*corr_index], |statistics| statistics.sigma);
-            let (group_key, group_label) = group_for(row_slot, Some(corr_label));
+            let (group_key, group_label) = group_for(row_slot, Some(corr_label), None);
             let (panel_key, panel_label, iteration_rank) = iteration_group(
                 iteraxis,
                 field_id_value,
@@ -947,13 +948,26 @@ pub(super) fn build_generic_visibility_scatter(
                             .iter()
                             .find(|(slot, _)| *slot == point_correlation)
                             .map(|(_, label)| label.as_str());
-                        let (key, label) = group_for(point_row_slot, correlation);
+                        let (key, label) = group_for(
+                            point_row_slot,
+                            correlation,
+                            Some(point_bin.display_channel()),
+                        );
+                        visibility_columns.series_identity(spec, *y_index, &key, &label)
+                    });
+                    let channel_series = (spec.color_by == MsColorAxis::Channel).then(|| {
+                        let (key, label) = group_for(
+                            point_row_slot,
+                            Some(corr_label),
+                            Some(point_bin.display_channel()),
+                        );
                         visibility_columns.series_identity(spec, *y_index, &key, &label)
                     });
                     let display_series = flagged_series
                         .as_ref()
                         .filter(|_| displayed_flagged)
-                        .or(projected_series.as_ref());
+                        .or(projected_series.as_ref())
+                        .or(channel_series.as_ref());
                     let (series_key, series_label, color_group) = display_series.map_or(
                         (series_key, series_label, color_group),
                         |(key, label, color)| (key, label, color),

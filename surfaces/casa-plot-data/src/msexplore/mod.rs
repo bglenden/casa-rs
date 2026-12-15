@@ -612,6 +612,7 @@ fn visibility_group(
     antenna1: i32,
     antenna2: i32,
     correlation_label: Option<&str>,
+    channel: Option<usize>,
 ) -> (String, String) {
     match color_by {
         MsColorAxis::None => ("all".to_string(), "All data".to_string()),
@@ -651,6 +652,10 @@ fn visibility_group(
         MsColorAxis::Correlation => {
             let label = correlation_label.unwrap_or("corr").to_string();
             (format!("corr-{label}"), label)
+        }
+        MsColorAxis::Channel => {
+            let channel = channel.unwrap_or(0);
+            (format!("channel-{channel}"), format!("Channel {channel}"))
         }
     }
 }

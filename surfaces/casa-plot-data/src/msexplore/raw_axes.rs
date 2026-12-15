@@ -70,7 +70,8 @@ impl Axes {
         let metadata_pair = if calibration.is_some_and(|input| input.pointing.is_some()) {
             Some(plotms_ordinates::PointDimensions {
                 channel: spec.x_axis.uses_channel_bins()
-                    || spec.y_axes.iter().any(|axis| axis.uses_channel_bins()),
+                    || spec.y_axes.iter().any(|axis| axis.uses_channel_bins())
+                    || spec.color_by == MsColorAxis::Channel,
                 baseline: true,
             })
         } else if array_horizontal || ephemeris_ordinate {

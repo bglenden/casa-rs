@@ -220,7 +220,9 @@ pub(super) fn plot_channel_bins(
     chan_count: usize,
     spec: &MsPlotSpec,
 ) -> Result<Vec<ChannelBin>, String> {
-    if spec.x_axis.uses_channel_bins() || spec.y_axes.iter().copied().any(MsAxis::uses_channel_bins)
+    if spec.x_axis.uses_channel_bins()
+        || spec.y_axes.iter().copied().any(MsAxis::uses_channel_bins)
+        || spec.color_by == MsColorAxis::Channel
     {
         channel_bins(chan_count, spec.averaging.avgchannel)
     } else if chan_count == 0 {

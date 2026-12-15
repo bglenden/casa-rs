@@ -113,6 +113,82 @@ fn immath_preserves_the_beams_of_selected_channels_and_stokes() {
 }
 
 #[test]
+fn immath_pol_modes_reduce_multi_stokes_perplanebeams_to_single_stokes() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("iquv.image");
+    let mut coordinates = CoordinateSystem::new();
+    coordinates.add_coordinate(DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::SIN),
+        [1.2, -0.4],
+        [-2.0e-6, 2.0e-6],
+        [1.0, 0.0],
+    ));
+    coordinates.add_coordinate(StokesCoordinate::new(vec![
+        StokesType::I,
+        StokesType::Q,
+        StokesType::U,
+        StokesType::V,
+    ]));
+    coordinates.add_coordinate(SpectralCoordinate::new(
+        FrequencyRef::LSRK,
+        230.0e9,
+        2.0e6,
+        0.0,
+        230.0e9,
+    ));
+    let beams = ImageBeamSet::from_grid(
+        (0..3)
+            .map(|chan| {
+                (0..4)
+                    .map(|pol| GaussianBeam::new((2 + 4 * chan + pol) as f64 * 1e-6, 1e-6, 0.0))
+                    .collect()
+            })
+            .collect(),
+    );
+    let mut image = PagedImage::<f32>::create(vec![3, 2, 4, 3], coordinates, &source).unwrap();
+    let data = casa_core::ArrayD::from_shape_vec(
+        ndarray::IxDyn(&[3, 2, 4, 3]).f(),
+        (0..(3 * 2 * 4 * 3)).map(|v| (v as f32 + 1.0) * 0.1).collect(),
+    )
+    .unwrap();
+    image.put_slice(&data, &[0, 0, 0, 0]).unwrap();
+    image
+        .set_image_info(&ImageInfo {
+            beam_set: beams.clone(),
+            ..ImageInfo::default()
+        })
+        .unwrap();
+    image.save().unwrap();
+    drop(image);
+
+    for mode in ["poli", "pola", "lpoli", "tpoli"] {
+        let output = root.path().join(format!("{mode}.image"));
+        let result = immath(&ImmathRequest {
+            imagename: vec![source.clone()],
+            mode: mode.into(),
+            outfile: output.clone(),
+            ..ImmathRequest::default()
+        })
+        .unwrap();
+        assert_eq!(result.shape, [3, 2, 1, 3], "mode={mode}");
+        let out_image = PagedImage::<f32>::open(&output).unwrap();
+        let out_beams = out_image.image_info().unwrap().beam_set;
+        assert_eq!(out_beams.shape(), (3, 1), "mode={mode}");
+        for chan in 0..3 {
+            let got = out_beams.beam(chan, 0);
+            let expected = beams.beam(chan, 1);
+            assert!(
+                (got.major - expected.major).abs() <= 1e-18
+                    && (got.minor - expected.minor).abs() <= 1e-18
+                    && (got.position_angle - expected.position_angle).abs() <= 1e-18,
+                "mode={mode} chan={chan} got={got:?} expected={expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn image_analysis_task_dispatch_roundtrips_real_image_products() {
     let temp = tempfile::tempdir().unwrap();
     let source_path = temp.path().join("source.image");

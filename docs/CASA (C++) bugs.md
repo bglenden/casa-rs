@@ -13570,3 +13570,29 @@ and clearing rejected turn counts. A pixel's fit statistic changing
 with the order of unrelated spectra and a masked pixel inheriting a
 previous fit's output are correctness defects. Keep the independent
 weighted fit and the unchanged upstream comparisons in #2699.
+
+## simanalyze nondeterministic glob skymodel selection during simalma (#2773)
+
+In upstream CASA `casatasks/src/private/task_simanalyze.py` (`lines 217,
+244–257`), automatic skymodel discovery strips only `".ms"` from the MS file
+name (`skymodel_searchstring = tmpstring.replace(".ms", "")`) without stripping
+`".noisy"`, and initializes `skymodel_index = 0` over unsorted
+`glob.glob(fileroot + "/" + project + "*.skymodel")` results. On multi-array
+`simalma` runs with thermal noise (`pwv > 0`, e.g., the M51 `sim_alma_simalma`
+tutorial), both `m51.aca.cycle12.noisy.ms`, `m51.alma.cycle12.3.noisy.ms`, and
+`m51.concat.ms` fail to match any `*.skymodel` filename and fall back to
+`skymodels[0]` in OS `readdir` order. When filesystem directory iteration
+places `m51.aca.tp.skymodel` first, CASA's interferometric `simanalyze` step
+overwrites `m51.aca.tp.skymodel.flat.regrid` and
+`m51.aca.tp.skymodel.flat.regrid.conv` (already produced during the TP analysis
+step) with the interferometric cell size (`-4.848e-7` rad ≈ `0.1"` instead of
+the TP cell `-9.512e-6` rad ≈ `1.96"`). Comparing CASA's overwritten
+`m51.aca.tp.skymodel.flat.regrid` against `casa-rs`'s interferometric
+`m51.aca.cycle12.skymodel.flat.regrid` measured NRMS = `1.87 × 10⁻¹¹`.
+
+`casa-rs` (`casa-simulation::simanalyze::plan`) strips `".noisy"` after the
+visibility suffix when matching MS names to skymodels and sorts non-TP
+skymodels ahead of `*.tp.skymodel` when imaging interferometric MS inputs
+(including `*.concat.ms`), keeping deterministic array skymodel pairing and
+preserving the TP `.regrid{.conv}` analysis products.
+

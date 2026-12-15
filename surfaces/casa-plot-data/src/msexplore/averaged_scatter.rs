@@ -1072,6 +1072,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
                         antenna1_value,
                         antenna2_value,
                         Some(color_correlation),
+                        Some(bin.display_channel()),
                     );
                     let point_key = build_averaging_point_key(
                         AveragingPointKeyInputs {
