@@ -291,6 +291,19 @@ fn aw_pa_tolerance_rounds_the_requested_degrees_before_radians() {
 }
 
 #[test]
+fn awp2_accepts_explicit_f32_only_on_the_gpu() {
+    let mut controls = json!({
+        "gridder": "awp2", "gridprecision": "f32", "backend": "gpu",
+    });
+    request(controls.clone()).validate().expect("Metal f32");
+    for backend in ["cpu", "auto"] {
+        controls["backend"] = json!(backend);
+        let error = read(controls.clone()).expect_err("AWP2 CPU requires f64");
+        assert_eq!(error.parameter, "gridder");
+    }
+}
+
+#[test]
 fn aw_projection_refuses_multiple_facets_at_any_w_plane_count() {
     for planes in [1, 16] {
         let mut values = json!({

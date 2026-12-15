@@ -123,7 +123,9 @@ fn metal_awp2_cleans_in_image_fields_like_cpu() {
 }
 
 fn compare_aw_clean(observation: &Observation, controls: Value, label: &str) -> bool {
-    let outcome = observation.try_image(&format!("metal-{label}"), on_metal(controls.clone()));
+    let mut gpu_controls = on_metal(controls.clone());
+    gpu_controls["gridprecision"] = json!("f32");
+    let outcome = observation.try_image(&format!("metal-{label}"), gpu_controls);
     if no_device(&outcome) {
         return false;
     }
