@@ -112,7 +112,17 @@ pub(super) fn apply_tfcrop_flags(
             .map(|group| (None, group))
             .collect()
     };
-    if let Some(options) = &options {
+    if !request.action.value() {
+        for (idx, sample) in samples.iter().enumerate() {
+            let fully_flagged = loaded
+                .flags_by_row
+                .get(&sample.row)
+                .is_some_and(|flags| flags.iter().all(|&f| f));
+            if !fully_flagged {
+                modified[idx] = true;
+            }
+        }
+    } else if let Some(options) = &options {
         let fit_groups = time_selected_autoflag_groups(&groups, &loaded.axes);
         fit_tfcrop_groups(
             &fit_groups,
@@ -128,7 +138,7 @@ pub(super) fn apply_tfcrop_flags(
             },
         )?;
     }
-    if request.extendflags && view.is_none() {
+    if request.extendflags && view.is_none() && request.action.value() {
         let fit_flags = loaded
             .axes
             .flags_by_bin
@@ -167,15 +177,25 @@ pub(super) fn apply_tfcrop_flags(
     let mut changes = if let Some(view) = view {
         view.stage(&samples, &modified, request.action.value())
     } else {
-        apply_tfcrop_mask(
+        let mut out = apply_tfcrop_mask(
             &samples,
             &modified,
             loaded.flags_by_row,
             &loaded.axes,
             ms,
-            !request.casa_row_selection,
+            !request.casa_row_selection || !request.action.value(),
             request.action.value(),
-        )?
+        )?;
+        if !request.action.value() {
+            clear_flag_row_for_unflag(
+                ms,
+                selected_rows,
+                &display_ms_path(ms),
+                &mut out,
+                request.cancellation.as_ref(),
+            )?;
+        }
+        out
     };
     changes.selected_rows = loaded.axes.time_selected_rows(averaged_time);
     let applied_ms = started.elapsed().as_millis();

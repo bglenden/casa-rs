@@ -3,9 +3,12 @@
 
 pub mod atmosphere;
 pub mod baseline;
+pub mod fix_scan;
 pub mod import;
 pub mod line_fit;
+pub mod polarization_average;
 mod smoothing;
+pub mod time_average;
 
 use std::path::{Path, PathBuf};
 

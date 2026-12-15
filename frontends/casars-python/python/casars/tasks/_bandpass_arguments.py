@@ -2,7 +2,6 @@
 
 import numpy as np
 
-
 _TYPES = {
     **dict.fromkeys(("antenna", "field", "spw"), ("cStr", "cInt", "cStrVec", "cIntVec")),
     **dict.fromkeys(("basebands", "scans"), ("cInt", "cStr", "cIntVec")),

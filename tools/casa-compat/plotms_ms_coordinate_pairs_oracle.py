@@ -159,25 +159,55 @@ def compare_uv(root, native):
                     assert np.any(mark[:, :310]) and np.any(mark[:, 310:])
         print(f"{label}: {len(points)} matching selected coordinates and rendered PNG", flush=True)
 
+    request = base | {
+        "xaxis": "uvdist", "yaxis": "amp", "averagedata": True,
+        "avgchannel": "3", "avgscan": True, "coloraxis": "spw",
+    }
+    for engine, plot in (("casa", reference), ("native", native)):
+        plot(**request, expformat="txt", plotfile=str(work / f"chan-scan-{engine}.txt"))
+    expected, actual = (np.asarray(rows(work / f"chan-scan-{name}.txt"), dtype=float)
+                        for name in ("casa", "native"))
+    assert len(expected)
+    np.testing.assert_allclose(actual[np.lexsort(actual.T)], expected[np.lexsort(expected.T)],
+                               rtol=1.2e-5, atol=1e-7)
+    request = base | {"xaxis": "time", "yaxis": "amp", "avgtime": "120", "avgscan": True}
+    for engine, plot in (("casa", reference), ("native", native)):
+        for ext in ("txt", "jpg"):
+            plot(**request, highres=True, plotfile=str(work / f"time-scan-{engine}.{ext}"))
+    with Image.open(work / "time-scan-casa.jpg") as casa_jpeg, Image.open(
+        work / "time-scan-native.jpg"
+    ) as native_jpeg:
+        assert casa_jpeg.quantization == native_jpeg.quantization
+    expected, actual = (np.asarray(rows(work / f"time-scan-{name}.txt"), dtype=float)
+                        for name in ("casa", "native"))
+    assert len(expected)
+    for points in (expected, actual):
+        points[:, 0] -= time.min()
+    np.testing.assert_allclose(actual[np.lexsort(actual.T)], expected[np.lexsort(expected.T)],
+                               rtol=1.2e-5, atol=1e-7)
     compare_uv_correlation_pages(work, native, base)
-    compare_uv_weight_figure(work, native, base)
+    for axis, label in (("uvwave", "UVwave (λ)"), ("uvdist", "UV Distance (m)")):
+        compare_uv_weight_figure(work, native, base, axis, label)
 
 
-def compare_uv_weight_figure(root, native, base):
+def compare_uv_weight_figure(root, native, base, xaxis, label):
     from casars.tasks import _plotms_plot
 
-    request = base | dict(xaxis="uvwave", yaxis="wt", coloraxis="antenna1",
-                          correlation="XX,YY", spw="0:2", customsymbol=False,
-                          verbose=True)
-    expected = root / "uv-weight-casa.txt"
+    request = base | dict(xaxis=xaxis, yaxis="wt", coloraxis="antenna1",
+                          correlation="XX,YY", spw="0:1~4" if xaxis == "uvdist" else "0:2",
+                          customsymbol=False, verbose=True)
+    expected = root / f"{xaxis}-weight-casa.txt"
     reference(**request, expformat="txt", plotfile=str(expected))
+    actual_txt = root / f"{xaxis}-weight-native.txt"
+    native(**(request | dict(coloraxis="ant1")), expformat="txt", plotfile=str(actual_txt))
+    assert compare_text(actual_txt, expected) == (240 if xaxis == "uvdist" else 180)
     groups = {}
     for row in rows(expected):
         groups.setdefault(f"Antenna {row[5]}", []).append([float(item) for item in row[:2]])
     assert set(groups) == {"Antenna 0", "Antenna 1"}
 
     render = request | dict(expformat="png", width=620, height=480, dpi=100)
-    reference_png, native_png = (root / f"uv-weight-{engine}.png" for engine in ("casa", "native"))
+    reference_png, native_png = (root / f"{xaxis}-weight-{engine}.png" for engine in ("casa", "native"))
     reference(**render, plotfile=str(reference_png))
     configure = _plotms_plot.configure
     captured = []
@@ -189,7 +219,7 @@ def compare_uv_weight_figure(root, native, base):
     with patch.object(_plotms_plot, "configure", record):
         native(**(render | dict(coloraxis="ant1")), plotfile=str(native_png))
     [axis] = captured
-    assert (axis.get_xlabel(), axis.get_ylabel()) == ("UVwave (λ)", "Weight")
+    assert (axis.get_xlabel(), axis.get_ylabel()) == (label, "Weight")
     assert {line.get_label() for line in axis.lines} == set(groups)
     for line in axis.lines:
         actual = line.get_xydata()
@@ -200,7 +230,7 @@ def compare_uv_weight_figure(root, native, base):
     for path in (reference_png, native_png):
         with Image.open(path) as image:
             assert image.size == (620, 480)
-    print(f"uv-weight: {sum(map(len, groups.values()))} matching plotted points in antenna groups",
+    print(f"{xaxis}-weight: {sum(map(len, groups.values()))} matching plotted points in antenna groups",
           flush=True)
 
 

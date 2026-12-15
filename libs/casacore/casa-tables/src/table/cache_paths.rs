@@ -146,6 +146,33 @@ impl PlainReferenceRead {
 }
 
 impl Table {
+    /// Read the public keywords of a plain table under a waiting read lock.
+    /// The callback runs while the descriptor is protected. No row or
+    /// storage-manager metadata is loaded. For references and concatenations
+    /// return None so the caller can use the ordinary composite open.
+    ///
+    /// # Errors
+    /// Fails if locking or reading the descriptor fails.
+    pub fn with_plain_keywords<T>(
+        path: &Path,
+        read: impl FnOnce(&casa_core::RecordValue) -> T,
+    ) -> Result<Option<T>, TableError> {
+        let control = path.join(TABLE_CONTROL_FILE);
+        if !matches!(read_table_link(&control)?, TableLink::Plain) {
+            return Ok(None);
+        }
+        let guard = crate::TableUseLock::hold_read_waiting(path)?;
+        if !guard.matches_directory(path) {
+            return Err(TableError::Storage(
+                "table directory changed while acquiring the read lock".into(),
+            ));
+        }
+        match read_table_dat_dispatch(&control)? {
+            TableDatResult::Plain(dat) => Ok(Some(read(&dat.table_desc.table_keywords))),
+            _ => Ok(None),
+        }
+    }
+
     /// Repoint the immediate member links of a privately staged RefTable or
     /// ConcatTable before publication. The row projection and order stay intact.
     ///
@@ -218,6 +245,22 @@ impl Table {
                 subtable_names: concat.sub_table_names,
             }),
         }
+    }
+
+    /// Resolve immediate parts for an open, persisted table. A retained
+    /// plain descriptor already identifies the table as its only part.
+    /// References and concatenations still resolve their on-disk links.
+    ///
+    /// # Errors
+    /// Returns an error for a transient table or unreadable descriptor.
+    pub fn opened_part_names(&self) -> Result<TablePartNames, TableError> {
+        let path = self
+            .path()
+            .ok_or_else(|| TableError::Storage("table has no path".into()))?;
+        if self.inner.retained_plain_table_dat().is_some() {
+            return Ok(TablePartNames::Plain(table_cache_name(path)?));
+        }
+        Self::immediate_part_names(path, path)
     }
 
     /// Read a concatenation's immediate table paths in its stored row order.

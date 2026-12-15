@@ -291,6 +291,18 @@ pub(crate) fn write_iposition(io: &mut AipsIo, values: &[i32]) -> Result<(), Sto
     Ok(())
 }
 
+/// Write a standalone casacore `TableRecord` file, such as a saved image region.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be created or the record cannot be encoded.
+pub fn write_table_record_file(path: &Path, record: &RecordValue) -> Result<(), StorageError> {
+    let mut io = AipsIo::open(path, AipsOpenOption::New)?;
+    write_table_record(&mut io, record)?;
+    io.close()?;
+    Ok(())
+}
+
 pub(super) fn write_table_record(
     io: &mut AipsIo,
     record: &RecordValue,

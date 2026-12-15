@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use num_complex::{Complex32, Complex64};
 
+use crate::accumulator::Mode;
 use crate::error::OperatorError;
 use crate::geometry::{CellLocation, GridGeometry};
 use crate::sample::CfKey;
@@ -614,6 +615,34 @@ pub enum HermitianSymmetry {
     General,
 }
 
+/// Which transform reads a placement's convolution cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TapUse {
+    /// Adjoint transform at the sample, or at the origin for sensitivity.
+    Grid(Mode),
+    /// Forward transform at the sample.
+    Predict,
+}
+
+impl TapUse {
+    /// Borrow the same cell the CPU uses for this transform. Only a
+    /// sensitivity request can lack a matching cell.
+    #[inline]
+    pub fn taps<'a>(
+        self,
+        cf: &'a dyn ConvolutionFunctionSet,
+        key: CfKey,
+        hold: &'a mut CellHold,
+    ) -> Option<TapLayout<'a>> {
+        match self {
+            Self::Grid(Mode::Data) => Some(cf.taps(key, hold)),
+            Self::Grid(Mode::Psf) => Some(cf.psf_taps(key, hold)),
+            Self::Grid(Mode::Weight) => cf.weight_taps(key, hold),
+            Self::Predict => Some(cf.prediction_taps(key, hold)),
+        }
+    }
+}
+
 /// A kernel set: pure cell selection plus the taps, routing and correction
 /// the kernels read. Implementations: the standard spheroidal set, W-planes,
 /// the AW catalog and the mosaic primary beam.
@@ -716,7 +745,7 @@ pub trait ConvolutionFunctionSet: Send + Sync {
         w_lambda
     }
 
-    /// Whether the CPU adjoint conjugates its selected cell before applying
+    /// Whether the adjoint conjugates its selected cell before applying
     /// the pointing phase. AWPLPG's signed row map also depends on the mode.
     fn adjoint_conjugates(
         &self,
@@ -727,7 +756,7 @@ pub trait ConvolutionFunctionSet: Send + Sync {
         w_positive
     }
 
-    /// Whether the CPU forward transform conjugates the selected cell
+    /// Whether the forward transform conjugates the selected cell
     /// before applying the pointing phase and taking the tap's adjoint.
     fn prediction_conjugates(&self, _key: CfKey, w_positive: bool) -> bool {
         w_positive
@@ -765,14 +794,19 @@ pub trait ConvolutionFunctionSet: Send + Sync {
         false
     }
 
-    /// The taps of every cell the set can lend, imaging and weight: their
-    /// bytes, the bytes of the norms a backend tabulates for each, and
-    /// their count ([`TapFootprint`]). A device backend copies each cell it
-    /// meets once per kind and holds the copies for its life, so a pass
-    /// admits this much for every backend it makes (the Metal crate's
-    /// `kernel_bytes`, #793 review). Every kind a key lends counts a cell,
-    /// even when two kinds lend one storage. A set that pages its cells
-    /// answers for the most it keeps resident.
+    /// Identity of the cell lent for this placement and transform. Equal
+    /// identities share one upload, including its support and norm table.
+    /// Sets with distinct PSF or prediction cells must identify them here.
+    fn tap_id(&self, key: CfKey, usage: TapUse) -> (CfKey, TapUse) {
+        match usage {
+            TapUse::Grid(Mode::Weight) => (key, usage),
+            _ => (key, TapUse::Grid(Mode::Data)),
+        }
+    }
+
+    /// All distinct cells a device store may encounter in a pass, including
+    /// cells evicted from a paged host cache. Count every [`Self::tap_id`]
+    /// once, with all its Mueller planes and fine offsets.
     fn tap_footprint(&self) -> TapFootprint;
 
     /// The taps `Mode::Psf` grids a sample with at its uv position: the

@@ -1,0 +1,529 @@
+{
+  "casa": "6.7.6.14",
+  "python": "3.12.4",
+  "machine": "arm64",
+  "macos": "27.2.1",
+  "inputs_sha256": {
+    "papersky_standard.ms": "21b62f651cc2469f8efa0044466461c65df0843f5b1962c242a0a5de722af318",
+    "papersky_standard.sdimage": "c292102214a0ecfd14896a87d7f02cb39b9b8c3b5c9eb5f0f62023d96f35653c",
+    "papersky_standard.sdpsf": "ffc0da201657a9740767fff935158f56b524968da588ec4beb721e2cd6c2a3ce",
+    "papersky_standard.true.im.masklist": "2524b14a6eac8a8d4234b2483453c1eeb614e4c16f582faa1f6afca29f58ad43",
+    "ngc5921.ms": "0f0a98320aa7238ed5cc2f3ab9018eb19d50686f351d9ca1684cb6937fc23e5f"
+  },
+  "thread_limits": {
+    "OMP_NUM_THREADS": null,
+    "VECLIB_MAXIMUM_THREADS": null,
+    "RAYON_NUM_THREADS": null,
+    "CASA_RS_IMAGING_MEMORY_MB": null
+  },
+  "host": "Apple M2, 24 GB, external SSD",
+  "timing": "ABBA per process. A = CASA, B = native. Clean, threshold, then joint. No warmup. Timings in nanoseconds, CPU in seconds, cycles and instructions per call.",
+  "baseline": {
+    "source": "bc0a5c08c80e1c3a376d39c9259d8edc8ffaf938",
+    "extension_sha256": "440ef5c4adce1b63f22b8d25a047995e5e85c149f225701901947a5119888bbf",
+    "runs": [
+      {
+        "clean": [
+          {
+            "engine": "casa",
+            "wall_ns": 453437417,
+            "user_s": 0.12578599999999973,
+            "system_s": 0.127251,
+            "instructions": 2913368696,
+            "cycles": 855505733,
+            "stop": 1
+          },
+          {
+            "engine": "native",
+            "wall_ns": 731043375,
+            "user_s": 0.11172000000000004,
+            "system_s": 0.22577099999999994,
+            "instructions": 3731974732,
+            "cycles": 1108558318,
+            "stop": 1
+          },
+          {
+            "engine": "native",
+            "wall_ns": 622835375,
+            "user_s": 0.09174300000000013,
+            "system_s": 0.21382600000000007,
+            "instructions": 3445818738,
+            "cycles": 1009186199,
+            "stop": 1
+          },
+          {
+            "engine": "casa",
+            "wall_ns": 422301875,
+            "user_s": 0.12473000000000045,
+            "system_s": 0.12595199999999995,
+            "instructions": 2909590919,
+            "cycles": 849894765,
+            "stop": 1
+          }
+        ],
+        "threshold": [
+          {
+            "engine": "casa",
+            "wall_ns": 360754666,
+            "user_s": 0.09020000000000028,
+            "system_s": 0.10192899999999994,
+            "instructions": 2177206082,
+            "cycles": 649167990,
+            "stop": 2
+          },
+          {
+            "engine": "native",
+            "wall_ns": 376999875,
+            "user_s": 0.055903999999999954,
+            "system_s": 0.136822,
+            "instructions": 2134727215,
+            "cycles": 639155124,
+            "stop": 2
+          },
+          {
+            "engine": "native",
+            "wall_ns": 362818250,
+            "user_s": 0.05585100000000054,
+            "system_s": 0.13520299999999996,
+            "instructions": 2141205197,
+            "cycles": 632624994,
+            "stop": 2
+          },
+          {
+            "engine": "casa",
+            "wall_ns": 365365375,
+            "user_s": 0.09042399999999962,
+            "system_s": 0.10533400000000004,
+            "instructions": 2189260775,
+            "cycles": 660541284,
+            "stop": 2
+          }
+        ],
+        "joint": [
+          {
+            "engine": "oracle",
+            "wall_ns": 8924512208,
+            "user_s": 6.543338,
+            "system_s": 1.479917,
+            "instructions": 101133203540,
+            "cycles": 26354736224,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "native",
+            "wall_ns": 5695428584,
+            "user_s": 5.210349000000003,
+            "system_s": 0.24331900000000006,
+            "instructions": 97111366637,
+            "cycles": 18644754964,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "native",
+            "wall_ns": 3268283333,
+            "user_s": 2.8411940000000016,
+            "system_s": 0.20056699999999994,
+            "instructions": 47191405741,
+            "cycles": 10455532069,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "oracle",
+            "wall_ns": 8864745833,
+            "user_s": 6.548862,
+            "system_s": 1.616091,
+            "instructions": 103476867384,
+            "cycles": 26777568999,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          }
+        ]
+      }
+    ]
+  },
+  "candidate": {
+    "source": "1d5c22b558f425f45d9781a8194da367f91a1b68",
+    "extension_sha256": "fc0ab5ccd4da2b9c681390b8d0a894fc361b7f370e596bc2730b61cb2e7587e9",
+    "runs": [
+      {
+        "clean": [
+          {
+            "engine": "casa",
+            "wall_ns": 459055583,
+            "user_s": 0.1340469999999998,
+            "system_s": 0.11935799999999996,
+            "instructions": 2910468623,
+            "cycles": 826917152,
+            "stop": 1
+          },
+          {
+            "engine": "native",
+            "wall_ns": 2551603917,
+            "user_s": 0.12427300000000052,
+            "system_s": 0.267938,
+            "instructions": 3723385728,
+            "cycles": 1092884695,
+            "stop": 1
+          },
+          {
+            "engine": "native",
+            "wall_ns": 531563542,
+            "user_s": 0.08926699999999954,
+            "system_s": 0.208646,
+            "instructions": 3461201917,
+            "cycles": 965141340,
+            "stop": 1
+          },
+          {
+            "engine": "casa",
+            "wall_ns": 418817000,
+            "user_s": 0.13140600000000013,
+            "system_s": 0.11856100000000003,
+            "instructions": 2895943296,
+            "cycles": 820965579,
+            "stop": 1
+          }
+        ],
+        "threshold": [
+          {
+            "engine": "casa",
+            "wall_ns": 357638959,
+            "user_s": 0.09440700000000035,
+            "system_s": 0.09491200000000011,
+            "instructions": 2178526396,
+            "cycles": 626827313,
+            "stop": 2
+          },
+          {
+            "engine": "native",
+            "wall_ns": 312427125,
+            "user_s": 0.054514999999999425,
+            "system_s": 0.1314820000000001,
+            "instructions": 2137610956,
+            "cycles": 600305759,
+            "stop": 2
+          },
+          {
+            "engine": "native",
+            "wall_ns": 310129125,
+            "user_s": 0.05441399999999952,
+            "system_s": 0.13077499999999986,
+            "instructions": 2147816315,
+            "cycles": 600592006,
+            "stop": 2
+          },
+          {
+            "engine": "casa",
+            "wall_ns": 359951917,
+            "user_s": 0.0956980000000005,
+            "system_s": 0.09523899999999985,
+            "instructions": 2179505917,
+            "cycles": 627826391,
+            "stop": 2
+          }
+        ],
+        "joint": [
+          {
+            "engine": "oracle",
+            "wall_ns": 8750429459,
+            "user_s": 6.719771,
+            "system_s": 1.327493,
+            "instructions": 100514598218,
+            "cycles": 25837022267,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "native",
+            "wall_ns": 5770138250,
+            "user_s": 5.347872000000001,
+            "system_s": 0.21276600000000023,
+            "instructions": 96823032541,
+            "cycles": 18504529268,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "native",
+            "wall_ns": 3335421583,
+            "user_s": 2.912200000000002,
+            "system_s": 0.20158999999999994,
+            "instructions": 47632205498,
+            "cycles": 10368603131,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "oracle",
+            "wall_ns": 8912591083,
+            "user_s": 6.700538999999999,
+            "system_s": 1.5815710000000003,
+            "instructions": 104620449753,
+            "cycles": 26635007764,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          }
+        ]
+      },
+      {
+        "clean": [
+          {
+            "engine": "casa",
+            "wall_ns": 459903042,
+            "user_s": 0.13446300000000022,
+            "system_s": 0.12234400000000001,
+            "instructions": 2912515237,
+            "cycles": 838227016,
+            "stop": 1
+          },
+          {
+            "engine": "native",
+            "wall_ns": 715302375,
+            "user_s": 0.1153770000000005,
+            "system_s": 0.229746,
+            "instructions": 3745337503,
+            "cycles": 1111875989,
+            "stop": 1
+          },
+          {
+            "engine": "native",
+            "wall_ns": 622525959,
+            "user_s": 0.09194699999999933,
+            "system_s": 0.21950200000000009,
+            "instructions": 3465339364,
+            "cycles": 1024894383,
+            "stop": 1
+          },
+          {
+            "engine": "casa",
+            "wall_ns": 419730583,
+            "user_s": 0.12539699999999954,
+            "system_s": 0.12576600000000016,
+            "instructions": 2914605416,
+            "cycles": 843450198,
+            "stop": 1
+          }
+        ],
+        "threshold": [
+          {
+            "engine": "casa",
+            "wall_ns": 357675625,
+            "user_s": 0.0905509999999996,
+            "system_s": 0.10150400000000004,
+            "instructions": 2184859483,
+            "cycles": 640091733,
+            "stop": 2
+          },
+          {
+            "engine": "native",
+            "wall_ns": 392684208,
+            "user_s": 0.05650900000000014,
+            "system_s": 0.13720599999999994,
+            "instructions": 2139119938,
+            "cycles": 632852644,
+            "stop": 2
+          },
+          {
+            "engine": "native",
+            "wall_ns": 358283917,
+            "user_s": 0.05570699999999995,
+            "system_s": 0.1365139999999998,
+            "instructions": 2151585680,
+            "cycles": 636037498,
+            "stop": 2
+          },
+          {
+            "engine": "casa",
+            "wall_ns": 357631459,
+            "user_s": 0.09115900000000021,
+            "system_s": 0.10138399999999992,
+            "instructions": 2183278848,
+            "cycles": 641260952,
+            "stop": 2
+          }
+        ],
+        "joint": [
+          {
+            "engine": "oracle",
+            "wall_ns": 8719051917,
+            "user_s": 6.537153000000001,
+            "system_s": 1.419606,
+            "instructions": 101272935227,
+            "cycles": 26019606994,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "native",
+            "wall_ns": 5716228209,
+            "user_s": 5.2819,
+            "system_s": 0.226858,
+            "instructions": 97090996379,
+            "cycles": 18602555913,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "native",
+            "wall_ns": 3274306167,
+            "user_s": 2.8652869999999986,
+            "system_s": 0.179821,
+            "instructions": 47278661406,
+            "cycles": 10355157665,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "oracle",
+            "wall_ns": 8732952750,
+            "user_s": 6.561522,
+            "system_s": 1.493201,
+            "instructions": 103348957837,
+            "cycles": 26312919163,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          }
+        ]
+      },
+      {
+        "clean": [
+          {
+            "engine": "casa",
+            "wall_ns": 426058833,
+            "user_s": 0.12481899999999957,
+            "system_s": 0.12696599999999997,
+            "instructions": 2929312592,
+            "cycles": 841943966,
+            "stop": 1
+          },
+          {
+            "engine": "native",
+            "wall_ns": 743893833,
+            "user_s": 0.10830899999999932,
+            "system_s": 0.23112099999999997,
+            "instructions": 3752070118,
+            "cycles": 1086526987,
+            "stop": 1
+          },
+          {
+            "engine": "native",
+            "wall_ns": 605468084,
+            "user_s": 0.08562599999999954,
+            "system_s": 0.21686299999999992,
+            "instructions": 3461436401,
+            "cycles": 994187413,
+            "stop": 1
+          },
+          {
+            "engine": "casa",
+            "wall_ns": 418238667,
+            "user_s": 0.12344199999999983,
+            "system_s": 0.12558099999999994,
+            "instructions": 2920029986,
+            "cycles": 835594412,
+            "stop": 1
+          }
+        ],
+        "threshold": [
+          {
+            "engine": "casa",
+            "wall_ns": 354218084,
+            "user_s": 0.09091900000000042,
+            "system_s": 0.09935999999999989,
+            "instructions": 2186202138,
+            "cycles": 633125999,
+            "stop": 2
+          },
+          {
+            "engine": "native",
+            "wall_ns": 354607667,
+            "user_s": 0.05307499999999976,
+            "system_s": 0.13430000000000009,
+            "instructions": 2134412187,
+            "cycles": 618104756,
+            "stop": 2
+          },
+          {
+            "engine": "native",
+            "wall_ns": 345755709,
+            "user_s": 0.05210199999999965,
+            "system_s": 0.13250200000000012,
+            "instructions": 2144872140,
+            "cycles": 610786834,
+            "stop": 2
+          },
+          {
+            "engine": "casa",
+            "wall_ns": 355930208,
+            "user_s": 0.08953800000000012,
+            "system_s": 0.10086800000000018,
+            "instructions": 2193980839,
+            "cycles": 634454877,
+            "stop": 2
+          }
+        ],
+        "joint": [
+          {
+            "engine": "oracle",
+            "wall_ns": 8588218750,
+            "user_s": 6.536880999999999,
+            "system_s": 1.397287,
+            "instructions": 101189307242,
+            "cycles": 25963743008,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "native",
+            "wall_ns": 5717251625,
+            "user_s": 5.255177999999999,
+            "system_s": 0.2245969999999997,
+            "instructions": 96931383458,
+            "cycles": 18529414351,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "native",
+            "wall_ns": 3297212250,
+            "user_s": 2.8862280000000027,
+            "system_s": 0.20712900000000012,
+            "instructions": 47530021005,
+            "cycles": 10387653295,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          },
+          {
+            "engine": "oracle",
+            "wall_ns": 8900211833,
+            "user_s": 6.6149200000000015,
+            "system_s": 1.6454680000000002,
+            "instructions": 105406907527,
+            "cycles": 26797902030,
+            "iterations": 150,
+            "majors": 2,
+            "stop": 0
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -6,8 +6,16 @@ whitespace was removed. See the shared
 
 - [CASA 6.7.6.14](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse?at=refs%2Ftags%2F6.7.6.14)
   at `9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2` supplies the public
-  `casatasks/tests/tasks/test_task_tclean.py` and the tclean-only regression
-  and performance modules under `casatests/`.
+  `casatasks/tests/tasks/test_task_tclean.py`,
+  `casatasks/tests/tasks/test_task_sdintimaging.py`,
+  `casatools/tests/tools/synthesisutils/test_tool_synthesisutils.py`,
+  `casatools/tests/tools/vpmanager/test_tool_vpmanager.py`, and the
+  tclean-only regression and performance modules under `casatests/`. There
+  are no standalone upstream test modules for `widebandpbcor`,
+  `apparentsens`, `synthesisdeconvolver`, `synthesisimager`,
+  `synthesismaskhandler`, `synthesisnormalizer`, `synthesisimstore`, or
+  `iterbotsink` in CASA 6.7.6.14 (`test_task_tclean.py` exercises
+  `widebandpbcor` and `synthesisimager`).
   Use [the accepted case scope](../tclean-case-scope.json) and #980 for
   the casa-rs imaging checks. The upstream modules require CASA fixtures
   and include MPI and performance configurations.
@@ -35,3 +43,173 @@ python3 -I tools/casa-compat/classify_tclean_test_cases.py \\
 
 Pass the generated matrix to `tclean_case_matrix.py --cases` for a CASA
 comparison. That comparison needs the pinned CASA runtime and casatestdata.
+
+The original `vpmanager` class cleanup removes scratch files left by
+CASA's ALMA aperture calculation and response-table creation. A separate
+test checks the native output records, the table and absence of scratch
+files. Keep the original cleanup error visible.
+
+## R1.1 synthesis coverage
+
+The inventory counts exposed names. The table records the narrower scope
+exercised by [paired tests](../../../frontends/casars-python/python/tests/)
+against CASA 6.7.6.14. Run them with `CASA_RS_TESTDATA_ROOT` pointing to
+the directory containing `unittest/`. They require an importable casa-rs
+build and CASA for the reference measurements.
+
+The [paired timing report](../../../suites/perf/imager/evidence/issue2699-synthesis.md)
+covers the integrated tool workflow and a joint SDINT cube, including the
+extra cost of the short prediction and regridding case.
+
+| Item | Evidence under the Python test directory | Scope or outstanding limitation |
+| --- | --- | --- |
+| #2750 sdintimaging | [test_sdintimaging.py](../../../frontends/casars-python/python/tests/test_sdintimaging.py) | The 21 upstream cases exercise standard and mosaic cubes, Taylor terms, joint and separate inputs, flagged channels, automatic PSFs, polarization and major-cycle limits. Focused comparisons cover CASA and tclean, channel beams, coordinates, masks, PSF, residual, model, restored image, primary beam, iteration summaries and invalid inputs. |
+| #2751 synthesisimager | [test_synthesisimager.py](../../../frontends/casars-python/python/tests/test_synthesisimager.py) | Standard Stokes I continuum and cube. Cross-read density grids, selected prediction and unchanged unselected cells. See the [standard grid edge exception](../../../docs/CASA%20%28C%2B%2B%29%20bugs.md#standard-gridft-loses-boundary-taps-in-the-psf-2751). |
+| #2752 synthesisutils | [selection](../../../frontends/casars-python/python/tests/test_synthesisutils.py), [cube conversion](../../../frontends/casars-python/python/tests/test_synthesisutils_cube.py), [parameters](../../../frontends/casars-python/python/tests/test_synthesis_params.py), [partitions](../../../frontends/casars-python/python/tests/test_synthesis_partitions.py) | Checks grid completeness and frequency selection. The unchanged exact-frequency assertion still fails under the [approved one-step exception](#r11-evidence-index). |
+| #2753 synthesisimstore and #2756 synthesisnormalizer | [Store operations](../../../frontends/casars-python/python/tests/test_synthesisnormalizer.py) and [partition density exchange](../../../frontends/casars-python/python/tests/test_synthesisimager.py) | Handle lifetime, single-term continuum normalization, uniform and normalized Briggs gathering on unequal baseline partitions, scattering and PSF readback with the other engine. Facets, multi-term normalization and multiple density maps remain outside this profile. |
+| #2754 synthesismaskhandler | [test_synthesismaskhandler.py](../../../frontends/casars-python/python/tests/test_synthesismaskhandler.py) | Single-polarization mask pruning and returned counts and persisted pixels. |
+| #2755 synthesisdeconvolver | [test_synthesisdeconvolver.py](../../../frontends/casars-python/python/tests/test_synthesisdeconvolver.py) | Högbom, Clark and two-term point-scale MT-MFS. Includes cycle records, restored images, spectral index and error, and PB correction. |
+| #2757 iterbotsink | [test_iterbotsink.py](../../../frontends/casars-python/python/tests/test_iterbotsink.py) | Cycle limits, stopping decisions, reset and idle pause. The headless implementation rejects a pause that needs an active viewer. |
+| #2758 combined workflow | [test_synthesis_cycle.py](../../../frontends/casars-python/python/tests/test_synthesis_cycle.py) and [example](../../../frontends/casars-python/examples/synthesis_cycle.py) | Two stop conditions, prediction, further major cycle, restored products, lock release and repeat execution. |
+
+Use `unittest/vishead/ngc5921.ms` for the modular workflow,
+`unittest/synthesisutils/` for frequency selection and
+`unittest/tclean/refim_point.ms` for the small SDINT comparisons.
+The full SDINT suite also needs `unittest/sdintimaging/`.
+
+Both standalone suites run by default in release qualification. For focused checks from the repository
+root, run each with the pinned CASA interpreter and the native package on
+its import path.
+
+```sh
+for suite in synthesisutils sdintimaging; do
+    "$CASA_RS_CASA_PYTHON" tools/casa-compat/run_upstream_release_suites.py \
+        --suite "$suite" --implementation both --unfiltered \
+        --casatestdata "$CASA_RS_TESTDATA_ROOT" --out "target/upstream-$suite"
+done
+```
+
+SHA-256 checksums of the staged copies after whitespace normalization follow.
+
+```text
+beea344a522b82a5a215921308565382819d1ac654d579b4c6e1c1e4368eb2ed  casa-6.7.6.14/test_task_sdintimaging.py
+f3d5904205799c59a90147583feee3e9bb410bf02c45fc2553248567881ae67f  casa-6.7.6.14/test_tool_synthesisutils.py
+24361c87fdd4304417541f0a4612a0be9d8e56a712092ba0084ed4b426b79ad4  casa-6.7.6.14/test_tool_vpmanager.py
+```
+
+### Shared widebandpbcor cases
+
+The `test_mosaic_mtmfs` class in the pinned `test_task_tclean.py`
+calls `widebandpbcor` twice in each of `test_mtmfs_standard_onefield`
+and `test_mtmfs_standard_twofield`. Both runs use CASA to generate the
+input images so that the comparison isolates PB correction.
+
+```sh
+"$CASA_RS_CASA_PYTHON" tools/casa-compat/upstream_plot_imaging_suite.py widebandpbcor \
+    --casatestdata "$CASA_RS_TESTDATA_ROOT" --fixture refim_oneshiftpoint.mosaic.ms \
+    --out target/upstream-widebandpbcor --implementation both
+```
+
+### Verifying the staged CASA tests
+
+The [R1.1 checksum list](../upstream-r11.sha256) covers the 45 modules
+added for [#2699](https://github.com/bglenden/casa-rs/issues/2699), the
+shared tclean module, nine earlier task modules from
+[#644](https://github.com/bglenden/casa-rs/issues/644) and the MS statwt
+tool module. From the repository root, run
+`shasum -a 256 -c resources/casa-compat/upstream-r11.sha256` on macOS or
+`sha256sum -c resources/casa-compat/upstream-r11.sha256` on Linux.
+All 56 files match CASA commit
+`9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2` after stripping trailing
+whitespace and blank lines at EOF. Source paths are
+`casatasks/tests/tasks/test_task_<name>.py` and
+`casatools/tests/tools/<tool>/test_tool_<name>.py`. For `ms_statwt`
+the tool directory is `ms`. Both implementations run the same assertions.
+Compare JUnit IDs and skip status with the release runner's
+`--unfiltered --implementation both`. The JSON report records each
+outcome and the runner fails on missing, duplicate or mismatched cases.
+
+Run the [supplemental checks](../../../tools/casa-compat/test_r11_native_outputs.py)
+separately with the CASA interpreter, installed native package, measures
+and `CASA_RS_TESTDATA_ROOT` set.
+
+```sh
+"$CASA_RS_CASA_PYTHON" -m pytest -q -s tools/casa-compat/test_r11_native_outputs.py
+```
+
+The paired replay on Apple M2 used CASA 6.7.6.14. All IDs matched and
+neither implementation skipped any cases in this table. CASA passed each
+case. Times are single-run pytest seconds including setup and teardown.
+Failed runs can end early.
+
+| Suite | IDs | Native passes | Failures | Errors | CASA s | Native s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| conjugatevis | 10 | 10 | 0 | 0 | 23.080 | 4.413 |
+| hanningsmooth | 21 | 21 | 0 | 0 | 54.144 | 48.064 |
+| imagepol | 17 | 15 | 2 | 0 | 0.262 | 0.224 |
+| imval | 31 | 30 | 1 | 0 | 0.808 | 0.408 |
+| phaseshift | 27 | 25 | 2 | 0 | 97.340 | 88.335 |
+| spxfit | 5 | 4 | 1 | 0 | 4.257 | 1.207 |
+| uvcontsub | 40 | 38 | 2 | 0 | 10.641 | 7.274 |
+| vpmanager | 17 | 16 | 0 | 1 | 1.338 | 0.275 |
+
+The `vpmanager` error occurred during class cleanup after all 17 bodies.
+The two shadowed `imrebin` methods also passed on both sides when only
+their names were made distinct in a temporary copy. These extra runs and
+the supplemental cases are excluded from the upstream totals.
+
+The owner accepted these nine results on 2026-12-15 under
+[#2699](https://github.com/bglenden/casa-rs/issues/2699), conditional on
+retaining the original failures and passing the supplemental checks.
+All nine supplemental cases passed. The [separate concat replay](../upstream-ms-tests/README.md#concat)
+covers the 22 cases for [#2782](https://github.com/bglenden/casa-rs/issues/2782).
+
+The regionmanager suite also exercises imagemetadata. The runner
+substitutes both tools for that suite. The two widebandpbcor cases use
+the shared tclean module as described above. The paired checks below
+cover apparentsens, msuvbin and mstransformer. Six modular tools without
+standalone upstream tests use the focused comparisons in the synthesis
+table.
+
+### R1.1 evidence index
+
+The [initial implementation PR](https://github.com/bglenden/casa-rs/pull/2731)
+records the tested revisions, counts and three-trial timings below. For
+later changes see [the release tracker](https://github.com/bglenden/casa-rs/issues/2699)
+and the synthesis table above. Signature inventory alone does not establish
+behavioral parity.
+
+| PR evidence | Items |
+| --- | --- |
+| Wave 1, [image suites](../upstream-image-tests/) | makemask, imfit, imcontsub, imcollapse, imsmooth, imval, imrebin, imreframe, imhistory, specflux, specfit, specsmooth, spxfit, rmfit, imdev, imbaseline |
+| Wave 1, [image tool suites](../upstream-image-tool-tests/) | regionmanager, imagemetadata, imagepol, linearmosaic |
+| Wave 2, [MS cases](../upstream-ms-tests/) | asdmsummary, conjugatevis, cvel2, defintent, fixplanets, fixvis, flagcmd, importfitsidi, importuvfits, listfits, listhistory, listsdm, listvis, msuvbinflag, phaseshift, plotants, uvcontsub, vishead, visstat, msuvbinner |
+| Wave 2, paired MS checks | [msuvbin](../../../tools/casa-compat/msuvbin_oracle.py), [mstransformer](../../../tools/casa-compat/mstransformer_oracle.py) |
+| Wave 2, standalone tool | [vpmanager](casa-6.7.6.14/test_tool_vpmanager.py) |
+| Wave 3a, [single dish](../upstream-calibration-tests/) | [sdtimeaverage, sdpolaverage and sdfixscan](../../../frontends/casars-python/python/tests/test_sdaverage_fixscan.py) |
+| Wave 3b, imaging | [apparentsens and widebandpbcor](../../../tools/casa-compat/sensitivity_pb_oracle.py) |
+
+The paired scripts run both implementations in the same Python environment.
+Set `CASA_RS_TESTDATA_ROOT` to the parent of `unittest/vishead/ngc5921.ms`
+and `unittest/msuvbinner/refim_point.ms`. Use the following from the
+repository root with the native package on the Python path.
+
+```sh
+for suite in msuvbin mstransformer sensitivity_pb; do
+    "$CASA_RS_CASA_PYTHON" "tools/casa-compat/${suite}_oracle.py" || exit 1
+done
+```
+
+The [parity record](https://github.com/bglenden/casa-rs/issues/2759)
+used a tolerance for phaseshift after the ephemeris fix. The original
+assertions give the results above. For msuvbinflag,
+only the two radial cases passed. Both upstream skips remain visible. See
+[the updated MS timings](https://github.com/bglenden/casa-rs/issues/2761)
+for fixvis, vishead and flagcmd, including the remaining slower cases.
+
+The exact-frequency synthesisutils assertion and the msuvbinner fixed mean
+remain visible upstream failures. The owner accepted those precision
+differences on 2026-12-13, subject to passing independent
+[frequency](../../../frontends/casars-python/python/tests/test_synthesisutils.py)
+and [weighted mean](../../../frontends/casars-python/python/tests/test_msuvbinner.py)
+checks. See [the measured differences](../../../docs/CASA%20%28C%2B%2B%29%20bugs.md).

@@ -82,6 +82,8 @@ pub(crate) struct StoreRoute {
     /// which the store refuses no query for its size; zero when geometry
     /// reads no pointing.
     pub(crate) pointing_budget: usize,
+    /// All partitions query one physical pointing table.
+    pub(crate) shared_pointing_table: bool,
 }
 
 /// What a store's route reads from: an observation, or the update session
@@ -538,13 +540,30 @@ impl<'a> ObservationSource<'a> {
             let survey_bytes = self.route.batching.survey_bytes();
             let linear = self.packer.problem.science().spectral().sampling().kernel()
                 == SpectralKernel::Linear;
-            self.surveys = Some(
-                self.route
-                    .stores
-                    .iter()
-                    .map(|store| survey(store, survey_bytes, factors, linear))
-                    .collect::<Result<_, _>>()?,
-            );
+            let surveys = self
+                .route
+                .stores
+                .iter()
+                .map(|store| survey(store, survey_bytes, factors, linear))
+                .collect::<Result<Vec<_>, _>>()?;
+            for ((store, entries), cache) in self
+                .route
+                .stores
+                .iter()
+                .zip(&surveys)
+                .zip(&mut self.pointing)
+            {
+                if store.shared_pointing_table && store.plan.reads_aw_pointing() {
+                    let spans = store
+                        .selection
+                        .partitions
+                        .iter()
+                        .zip(entries)
+                        .filter_map(|(part, entry)| Some((part.id, entry.span?)));
+                    cache.share_span(store.observation(), spans);
+                }
+            }
+            self.surveys = Some(surveys);
         }
         Ok(self.surveys.as_deref().expect("partitions surveyed"))
     }

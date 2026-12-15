@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+use casa_numerics::baseline::basis::{
+    ChebyshevQr, chebyshev_conditioned_x, evaluate_chebyshev, evaluate_monomial,
+};
 use casa_numerics::solve_symmetric_positive_definite;
 
 use casa_images::ImageError;
@@ -161,109 +164,50 @@ impl Prediction {
                 coefficients,
                 lower,
                 upper,
-            } => {
-                let x = conditioned(channel, *lower, *upper);
-                let mut previous = 1.0;
-                let mut current = x;
-                let mut value = 0.0;
-                for &coefficient in coefficients {
-                    value += coefficient * previous;
-                    (previous, current) = (current, 2.0 * x * current - previous);
-                }
-                value
-            }
+            } => evaluate_chebyshev(
+                chebyshev_conditioned_x(channel, *lower, *upper),
+                coefficients,
+            ),
             Self::ScaledPowers {
                 coefficients,
                 divisor,
-            } => {
-                let x = channel as f64 / divisor;
-                coefficients
-                    .iter()
-                    .rev()
-                    .fold(0.0, |value, coefficient| value * x + coefficient)
-            }
+            } => evaluate_monomial(channel as f64 / divisor, coefficients),
         }
     }
-}
-
-fn conditioned(channel: usize, lower: usize, upper: usize) -> f64 {
-    2.0 * (channel as f64 - lower as f64) / (upper - lower) as f64 - 1.0
 }
 
 // Update the QR factorization one row at a time in a basis conditioned on
 // the actual fit interval. The unique polynomial is unchanged by this basis.
 pub(super) struct Qr {
-    size: usize,
     lower: usize,
     upper: usize,
-    matrix: Vec<f64>,
-    rhs: Vec<f64>,
-    row: Vec<f64>,
+    inner: ChebyshevQr,
 }
 
 impl Qr {
     fn new(size: usize, lower: usize, upper: usize) -> Result<Self, ImageError> {
-        let count = checked_matrix(size)?;
+        checked_matrix(size)?;
+        let inner = ChebyshevQr::new(size, lower, upper)
+            .ok_or_else(|| invalid("Polynomial matrix exceeds the fit workspace"))?;
         Ok(Self {
-            size,
             lower,
             upper,
-            matrix: vec![0.0; count],
-            rhs: vec![0.0; size],
-            row: vec![0.0; size],
+            inner,
         })
     }
 
-    fn add(&mut self, channel: usize, mut value: f64) {
-        let x = conditioned(channel, self.lower, self.upper);
-        let mut previous = 1.0;
-        let mut current = x;
-        for element in &mut self.row {
-            *element = previous;
-            (previous, current) = (current, 2.0 * x * current - previous);
-        }
-        for index in 0..self.size {
-            let pivot = index * self.size + index;
-            let norm = self.matrix[pivot].hypot(self.row[index]);
-            if norm == 0.0 {
-                continue;
-            }
-            let cosine = self.matrix[pivot] / norm;
-            let sine = self.row[index] / norm;
-            self.matrix[pivot] = norm;
-            for (a, b) in self.matrix[pivot + 1..(index + 1) * self.size]
-                .iter_mut()
-                .zip(&mut self.row[index + 1..])
-            {
-                (*a, *b) = (cosine * *a + sine * *b, -sine * *a + cosine * *b);
-            }
-            let rhs = &mut self.rhs[index];
-            (*rhs, value) = (cosine * *rhs + sine * value, -sine * *rhs + cosine * value);
-        }
+    fn add(&mut self, channel: usize, value: f64) {
+        self.inner.add(channel, value);
     }
 
-    fn solve(mut self) -> Prediction {
-        for row in (0..self.size).rev() {
-            let pivot = row * self.size + row;
-            let diagonal = self.matrix[pivot];
-            if diagonal == 0.0 || !diagonal.is_finite() {
-                return Prediction::Invalid;
-            }
-            let tail: f64 = self.rhs[row + 1..]
-                .iter()
-                .zip(&self.matrix[pivot + 1..])
-                .map(|(&coefficient, &matrix)| coefficient * matrix)
-                .sum();
-            self.rhs[row] = (self.rhs[row] - tail) / diagonal;
-            if !self.rhs[row].is_finite() {
-                return Prediction::Invalid;
-            }
-        }
-        Prediction::Chebyshev {
-            coefficients: self.rhs,
-            lower: self.lower,
-            upper: self.upper,
-        }
+    fn solve(self) -> Prediction {
+        self.inner
+            .solve()
+            .map_or(Prediction::Invalid, |coefficients| Prediction::Chebyshev {
+                coefficients,
+                lower: self.lower,
+                upper: self.upper,
+            })
     }
 }
 

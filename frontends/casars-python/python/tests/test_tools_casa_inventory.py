@@ -13,24 +13,40 @@ from __future__ import annotations
 
 import inspect
 
-import pytest
-
 import casars
-from casars import tools
-
+import pytest
 from _casa_tools import (
     assert_bundle_describes,
     assert_casa_signatures,
     assert_live_signatures,
     casa_signatures,
 )
+from casars import tools
 
 #: Each tool, and the issue its refused methods name.
 ISSUES = {"image": 1027, "coordsys": 1027, "table": 1028, "msmetadata": 1029, "ms": 1030,
-          "calibrater": 1528, "calanalysis": 1529, "agentflagger": 1527, "wvr": 1531, "singledishms": 1532, "atmosphere": 1533}
+          "calibrater": 1528, "calanalysis": 1529, "agentflagger": 1527, "wvr": 1531, "singledishms": 1532, "atmosphere": 1533,
+          "regionmanager": 2699, "imagemetadata": 2699, "imagepol": 2699, "linearmosaic": 2699,
+          "vpmanager": 2699, "mstransformer": 2699, "synthesismaskhandler": 2754, "iterbotsink": 2757, "synthesisutils": 2752, "synthesisimstore": 2753, "synthesisnormalizer": 2756, "synthesisdeconvolver": 2755, "synthesisimager": 2751}
 
 #: The methods each tool implements.
 IMPLEMENTED: dict[str, set[str]] = {tool: set() for tool in ISSUES}
+for _wave1_tool in (
+    "regionmanager",
+    "imagemetadata",
+    "imagepol",
+    "linearmosaic",
+    "vpmanager",
+    "mstransformer",
+    "synthesismaskhandler",
+    "iterbotsink",
+    "synthesisutils",
+    "synthesisimstore",
+    "synthesisnormalizer",
+    "synthesisdeconvolver",
+    "synthesisimager",
+):
+    IMPLEMENTED[_wave1_tool] = set(casa_signatures(_wave1_tool)["methods"])
 IMPLEMENTED["calanalysis"] = {
     "antenna", "antenna1", "antenna2", "calname", "close", "feed", "field", "fit", "freq", "get",
     "msname", "numantenna", "numantenna1", "numantenna2", "numchannel", "numfeed",
@@ -94,7 +110,19 @@ IMPLEMENTED["calibrater"] = {
     "accumulate", "createcaltable", "updatecaltable", "smooth", "rerefant", "listcal", "plotcal",
     "linpolcor", "parsecallibfile", "validatecallib", "setcorrdepflags", "fluxscale", "specifycal", "state",
 }
+IMPLEMENTED["iterbotsink"].remove("pauseforinteraction")
+IMPLEMENTED["synthesisutils"] = {"getOptimumSize", "done"}
+IMPLEMENTED["synthesisnormalizer"] = {"done", "getimstore", "setimstore", "unlockimages"}
+IMPLEMENTED["synthesisdeconvolver"] = {"done"}
+IMPLEMENTED["synthesisimager"] = {"done", "hpg_enabled"}
 PARTIAL = {
+    "synthesisimager": {"selectdata", "defineimage", "getcsys", "updatenchan", "getimstore", "unlockimages", "getImageName", "apparentsens", "getweightdensity", "setweightdensity", "setweighting", "normalizerinfo", "predictmodel", "makepsf", "makepb", "executemajorcycle"},
+    "synthesisdeconvolver": set(casa_signatures("synthesisdeconvolver")["methods"]) - {"done","interactivegui"},
+    "synthesisnormalizer": set(casa_signatures("synthesisnormalizer")["methods"]) - IMPLEMENTED["synthesisnormalizer"],
+    "iterbotsink": {"pauseforinteraction"},
+    "synthesisutils": {"fitPsfBeam", "advisechansel", "checkselectionparams", "checkgridparams", "checkimageparams", "updateimpars",
+                       "contdatapartition", "cubedatapartition", "cubedataimagepartition", "cubeimagepartition",
+                       "apply_freq_dep_pb", "remove_freq_dep_pb", "cube_to_taylor_sum", "taylor_coeffs_to_cube"},
     "calibrater": {"setmodel", "setsolve", "posangcal", "setapply", "setcallib", "returndict",
                    "correct", "corrupt", "activityrec", "solve"},
 }

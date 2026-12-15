@@ -127,11 +127,17 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         #[cfg(feature = "calibration")]
         "mstransform" | "split" | "hanningsmooth" => crate::calibration::run_mstransform(task),
         #[cfg(feature = "calibration")]
+        "sdtimeaverage" => crate::calibration::single_dish::time_average::run(task),
+        #[cfg(feature = "calibration")]
+        "sdpolaverage" => crate::calibration::single_dish::polarization_average::run(task),
+        #[cfg(feature = "calibration")]
+        "sdfixscan" => crate::calibration::single_dish::fix_scan::run(task),
+        #[cfg(feature = "calibration")]
         id if crate::calibration::CALIBRATION_SURFACES.contains(&id) => {
             crate::calibration::cli::run_task(task)
         }
         #[cfg(feature = "imaging")]
-        "tclean" | "deconvolve" => {
+        "tclean" | "deconvolve" | "sdintimaging" => {
             let cancel = task.native_options().unwrap().cancel.clone();
             crate::imaging::run_task_with_options(
                 task,
@@ -142,12 +148,32 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         "tsdimaging" => {
             crate::imaging::single_dish::run(task, task.native_options().unwrap().cancel.clone())
         }
+        #[cfg(feature = "imaging")]
+        "apparentsens" => {
+            crate::imaging::apparentsens::run(task, task.native_options().unwrap().cancel.clone())
+        }
+        #[cfg(feature = "imaging")]
+        "widebandpbcor" => {
+            crate::imaging::widebandpbcor::run(task, task.native_options().unwrap().cancel.clone())
+        }
         #[cfg(feature = "images")]
         "imhead" | "imstat" => crate::images::imexplore::run(task, task.default_stderr_logs()),
         #[cfg(feature = "images")]
         "exportfits" => crate::images::exportfits::run(task),
         #[cfg(feature = "images")]
         "feather" => crate::images::feather::run(task),
+        #[cfg(feature = "images")]
+        "imbaseline" => crate::images::imbaseline::run(task),
+        #[cfg(feature = "images")]
+        "imcollapse" => crate::images::imcollapse::run(task),
+        #[cfg(feature = "images")]
+        "imcontsub" => crate::images::imcontsub::run(task),
+        #[cfg(feature = "images")]
+        "imdev" => crate::images::imdev::run(task),
+        #[cfg(feature = "images")]
+        "imfit" => crate::images::imfit::run(task),
+        #[cfg(feature = "images")]
+        "imhistory" => crate::images::imhistory::run(task),
         #[cfg(feature = "images")]
         "immath" => crate::images::immath::run(task),
         #[cfg(feature = "images")]
@@ -159,11 +185,31 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
         #[cfg(feature = "images")]
         "impv" => crate::images::impv::run(task),
         #[cfg(feature = "images")]
+        "imrebin" => crate::images::imrebin::run(task),
+        #[cfg(feature = "images")]
+        "imreframe" => crate::images::imreframe::run(task),
+        #[cfg(feature = "images")]
         "imregrid" => crate::images::imregrid::run(task),
+        #[cfg(feature = "images")]
+        "imsmooth" => crate::images::imsmooth::run(task),
         #[cfg(feature = "images")]
         "imsubimage" => crate::images::imsubimage::run(task),
         #[cfg(feature = "images")]
         "imtrans" => crate::images::imtrans::run(task),
+        #[cfg(feature = "images")]
+        "imval" => crate::images::imval::run(task),
+        #[cfg(feature = "images")]
+        "makemask" => crate::images::makemask::run(task),
+        #[cfg(feature = "images")]
+        "rmfit" => crate::images::rmfit::run(task),
+        #[cfg(feature = "images")]
+        "specfit" => crate::images::specfit::run(task),
+        #[cfg(feature = "images")]
+        "specflux" => crate::images::specflux::run(task),
+        #[cfg(feature = "images")]
+        "specsmooth" => crate::images::specsmooth::run(task),
+        #[cfg(feature = "images")]
+        "spxfit" => crate::images::spxfit::run(task),
         #[cfg(feature = "ms")]
         "concat" => crate::ms::concat::run(task),
         #[cfg(feature = "ms")]
@@ -189,6 +235,46 @@ fn execute(task: &TaskInvocation<'_>) -> Result<TaskSuccess, TaskFailure> {
             #[cfg(not(feature = "calibration"))]
             crate::ms::msexplore::cli::run_task(task, payload, None, None)
         }
+        #[cfg(feature = "ms")]
+        "uvcontsub" => crate::ms::wave2::uvcontsub::run(task),
+        #[cfg(feature = "ms")]
+        "phaseshift" => crate::ms::wave2::phaseshift::run(task),
+        #[cfg(feature = "ms")]
+        "fixvis" => crate::ms::wave2::fixvis::run(task),
+        #[cfg(feature = "ms")]
+        "fixplanets" => crate::ms::wave2::fixplanets::run(task),
+        #[cfg(feature = "ms")]
+        "cvel2" => crate::ms::wave2::cvel2::run(task),
+        #[cfg(feature = "ms")]
+        "conjugatevis" => crate::ms::wave2::conjugatevis::run(task),
+        #[cfg(feature = "ms")]
+        "visstat" => crate::ms::wave2::visstat::run(task),
+        #[cfg(feature = "ms")]
+        "vishead" => crate::ms::wave2::vishead::run(task),
+        #[cfg(feature = "ms")]
+        "listvis" => crate::ms::wave2::listvis::run(task),
+        #[cfg(feature = "ms")]
+        "listhistory" => crate::ms::wave2::listhistory::run(task),
+        #[cfg(feature = "ms")]
+        "flagcmd" => crate::ms::wave2::flagcmd::run(task),
+        #[cfg(feature = "ms")]
+        "defintent" => crate::ms::wave2::defintent::run(task),
+        #[cfg(feature = "ms")]
+        "asdmsummary" => crate::ms::wave2::asdmsummary::run(task),
+        #[cfg(feature = "ms")]
+        "listsdm" => crate::ms::wave2::listsdm::run(task),
+        #[cfg(feature = "ms")]
+        "plotants" => crate::ms::wave2::plotants::run(task),
+        #[cfg(feature = "ms")]
+        "importuvfits" => crate::ms::wave2::importuvfits::run(task),
+        #[cfg(feature = "ms")]
+        "importfitsidi" => crate::ms::wave2::importfitsidi::run(task),
+        #[cfg(feature = "ms")]
+        "listfits" => crate::ms::wave2::listfits::run(task),
+        #[cfg(feature = "ms")]
+        "msuvbin" => crate::ms::wave2::msuvbin::run(task),
+        #[cfg(feature = "ms")]
+        "msuvbinflag" => crate::ms::wave2::msuvbinflag::run(task),
         #[cfg(feature = "simulation")]
         "simobserve" => crate::simulation::run_task(task),
         #[cfg(feature = "simulation")]

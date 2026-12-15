@@ -513,9 +513,12 @@ fn stage_ms_program_request(
         antint::apply_affected(
             ms,
             affected,
-            selection.channels.as_ref(),
-            selection.correlations.as_ref(),
-            request.cancellation.as_ref(),
+            super::geometry::GeometricFlagTarget {
+                channels: selection.channels.as_ref(),
+                correlations: selection.correlations.as_ref(),
+                flag_value: request.action.value(),
+                cancellation: request.cancellation.as_ref(),
+            },
         )?
     } else {
         stage_selected_ms_request(
@@ -684,28 +687,37 @@ fn stage_selected_ms_request(
             ms,
             selected_rows,
             request.elevation_limits_deg,
-            channel_selections,
-            correlations,
+            super::geometry::GeometricFlagTarget {
+                channels: channel_selections,
+                correlations,
+                flag_value: request.action.value(),
+                cancellation: request.cancellation.as_ref(),
+            },
             &ms_path,
-            request.cancellation.as_ref(),
         ),
         FlagDataMode::Shadow => shadow::apply(
             ms,
             selected_rows,
             &request.shadow,
-            channel_selections,
-            correlations,
+            super::geometry::GeometricFlagTarget {
+                channels: channel_selections,
+                correlations,
+                flag_value: request.action.value(),
+                cancellation: request.cancellation.as_ref(),
+            },
             &ms_path,
-            request.cancellation.as_ref(),
         ),
         FlagDataMode::Antint => antint::apply(
             ms,
             selected_rows,
             &request.antint,
-            channel_selections,
-            correlations,
+            super::geometry::GeometricFlagTarget {
+                channels: channel_selections,
+                correlations,
+                flag_value: request.action.value(),
+                cancellation: request.cancellation.as_ref(),
+            },
             &ms_path,
-            request.cancellation.as_ref(),
         ),
         FlagDataMode::Tfcrop => apply_tfcrop_flags(
             ms,

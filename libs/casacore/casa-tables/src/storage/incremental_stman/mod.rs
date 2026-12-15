@@ -48,6 +48,8 @@ mod cells;
 mod check_layout;
 mod replace_ints;
 mod selected_scalars_cache;
+mod vector_updates;
+pub(crate) use vector_updates::patch_vectors;
 mod write_columns;
 pub(super) use append_records::stage_scalar_append;
 pub(super) use replace_ints::stage_int32_replacement;

@@ -11,11 +11,14 @@
 //! [`ImagerRunTaskResult`], and returns CASA's summary record
 //! ([`tclean_record`]).
 
+pub mod apparentsens;
 mod casa_return;
 mod deconvolve;
 mod history;
+mod sdint;
 pub mod single_dish;
 mod task_contract;
+pub mod widebandpbcor;
 
 use std::{path::PathBuf, time::Instant};
 
@@ -81,10 +84,16 @@ fn workspace() -> Result<PathBuf, String> {
 /// the request's own read refuses (`stokes = "IX"`), is refused at its
 /// parameter.
 fn request_from(
+    surface: &str,
     resolved: Map<String, Value>,
     evla_surface_fallback: Option<&PathBuf>,
 ) -> Result<(ImagingParameters, ImagingRequest), TaskFailure> {
-    let mut request = ImagingRequest::from_tclean(&resolved).map_err(|refusal| {
+    let mut request = if surface == "sdintimaging" {
+        ImagingRequest::from_sdintimaging(&resolved)
+    } else {
+        ImagingRequest::from_tclean(&resolved)
+    }
+    .map_err(|refusal| {
         let failure = TaskFailure::validation(refusal.message);
         if refusal.parameter.is_empty() {
             failure
@@ -110,7 +119,7 @@ pub fn resolve_request(
     let resolved = resolve_plain_values(imager_surface()?, workspace()?, &parameters.0)
         .map_err(|error| format!("resolve tclean parameters: {error}"))?;
     let default_surface = default_evla_surface();
-    request_from(resolved, default_surface.as_ref()).map_err(|failure| failure.message)
+    request_from("tclean", resolved, default_surface.as_ref()).map_err(|failure| failure.message)
 }
 
 /// The environment variable that asks the `casars-imager` binary for its
@@ -178,7 +187,7 @@ pub fn task_front_end_with_options(
     TaskFrontEnd::new_with_deferred_schema(
         "casars-imager",
         imager_task_schema_bundle(),
-        &["tclean", "deconvolve"],
+        &["tclean", "deconvolve", "sdintimaging"],
         move |task| run_task_with_options(task, &options),
     )
     .expect("the imager contract carries its surface")
@@ -206,7 +215,7 @@ fn task_request_with_surface(
 ) -> Result<(ImagingParameters, ImagingRequest), TaskFailure> {
     let raw = task.plain_values();
     if task.native_options().is_none() {
-        return request_from(raw, evla_surface);
+        return request_from(task.surface(), raw, evla_surface);
     }
     let mut resolved = raw.clone();
     task.resolve_file_values(
@@ -240,7 +249,7 @@ fn task_request_with_surface(
             }
         }
     }
-    let (_, request) = request_from(resolved, evla_surface)?;
+    let (_, request) = request_from(task.surface(), resolved, evla_surface)?;
     Ok((
         ImagingParameters(raw),
         request.with_task_workspace(task.workspace()),
@@ -261,6 +270,18 @@ pub fn run_task_with_options(
 ) -> Result<TaskSuccess, TaskFailure> {
     if task.surface() == "deconvolve" {
         return deconvolve::run_task_with_options(task, options);
+    }
+    if task.surface() == "sdintimaging"
+        && let Some(reason) = sdint::input_warning(task)
+    {
+        return Ok(TaskSuccess::new(
+            casa_contracts::CasaValue::None,
+            &serde_json::json!({
+                "run": {"gridded_samples": 0, "major_cycles": 0, "minor_iterations": 0, "warnings": [reason]},
+                "artifacts": []
+            }),
+        )?
+        .with_text(format!("sdintimaging: {reason}\n")));
     }
     let (parameters, request) = task_request_with_surface(task, options.evla_surface.as_ref())?;
     // The record echoes some of tclean's values: a dirty run's threshold as
@@ -290,8 +311,12 @@ pub fn run_task_with_options(
         result.run.actual_minor_iterations,
         result.run.clean_stop_reason,
     );
-    let value = tclean_record(&request, &result.run, &values, &held);
-    history::write_tclean_history(&request.imagename, task);
+    let value = if task.surface() == "sdintimaging" && result.run.minor_cycles.is_empty() {
+        casa_contracts::CasaValue::dict::<String>([])
+    } else {
+        tclean_record(&request, &result.run, &values, &held)
+    };
+    history::write_imaging_history(task.surface(), &request.imagename, task);
     Ok(TaskSuccess::imaging(value, result)?.with_text(text))
 }
 

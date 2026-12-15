@@ -179,7 +179,9 @@ mod tests {
                 .iter()
                 .filter(|binding| binding.name == "imsize")
             {
-                if surface.id() == "tsdimaging" {
+                // sdintimaging shares the empty single-dish size default,
+                // but uses tclean's array-valued cell, unlike tsdimaging.
+                if matches!(surface.id(), "tsdimaging" | "sdintimaging") {
                     assert_eq!(
                         binding.concept.id.as_str(),
                         format!("single_dish.{}", binding.name)
@@ -243,11 +245,19 @@ mod tests {
                     continue;
                 }
                 assert_eq!(binding.concept, cell.reference());
+                if surface.id() == "sdintimaging" {
+                    assert_eq!(
+                        binding.default,
+                        crate::DefaultSpec::Literal {
+                            value: ParameterValue::Array(Vec::new()),
+                        }
+                    );
+                }
                 cell_bindings += 1;
             }
         }
-        assert_eq!(imsize_bindings, 1);
-        assert_eq!(cell_bindings, 1);
+        assert_eq!(imsize_bindings, 3);
+        assert_eq!(cell_bindings, 4);
     }
 
     #[test]
@@ -332,18 +342,25 @@ mod tests {
         // exposing an overwrite parameter.
         let casa = BTreeMap::from([
             ("appendantab", false),
+            ("conjugatevis", false),
             ("exportfits", false),
             ("feather", true),
             ("getantposalma", false),
             ("getcalmodvla", false),
             ("getephemtable", false),
+            ("imcollapse", false),
+            ("imdev", false),
+            ("imfit", false),
             ("importasdm", false),
             ("importfits", false),
             ("impbcor", false),
             ("impv", false),
+            ("imrebin", false),
             ("imregrid", false),
+            ("imsmooth", false),
             ("imsubimage", false),
             ("listobs", false),
+            ("makemask", false),
             ("simobserve", true),
             ("simalma", false),
             ("sdcal", false),
@@ -352,6 +369,9 @@ mod tests {
             ("sdbaseline", false),
             ("sdfit", false),
             ("sdatmcor", false),
+            ("sdfixscan", false),
+            ("specflux", false),
+            ("specsmooth", false),
             ("tsdimaging", false),
             ("simanalyze", true),
         ]);
@@ -769,7 +789,8 @@ mod tests {
                 "plotms.width",
                 "regridms.width",
                 "single_dish.sky.width",
-                "single_dish.width"
+                "single_dish.width",
+                "specsmooth.width",
             ]
             .into_iter()
             .map(str::to_string)
@@ -782,11 +803,16 @@ mod tests {
                 "flagdata.mode",
                 "flagmanager.mode",
                 "imhead.mode",
+                "imhistory.mode",
                 "immath.mode",
                 "impbcor.mode",
                 "impv.mode",
+                "makemask.mode",
+                "msuvbin.mode",
                 "regridms.mode",
                 "single_dish.mode",
+                "single_dish.sdfixscan.mode",
+                "vishead.mode",
             ]
             .into_iter()
             .map(str::to_string)
@@ -875,6 +901,7 @@ mod tests {
                             surface.id(),
                             "tclean"
                                 | "deconvolve"
+                                | "sdintimaging"
                                 | "simobserve"
                                 | "simanalyze"
                                 | "simalma"
@@ -882,6 +909,7 @@ mod tests {
                                 | "plotms"
                                 | "immoments"
                                 | "predictcomp"
+                                | "widebandpbcor"
                         ),
                         "{} product sources",
                         surface.id()

@@ -16,23 +16,39 @@ the module path.
 
 from __future__ import annotations
 
+import importlib
+from typing import Any
+
 from .._core import (
     agentflagger,
     atmosphere,
     calanalysis,
     calibrater,
-    imager,
     componentlist,
     coordsys,
     image,
+    imagemetadata,
+    imagepol,
+    imager,
+    iterbotsink,
+    linearmosaic,
     measures,
     ms,
     msmetadata,
+    mstransformer,
     quanta,
-    singledishms,
+    regionmanager,
     simulator,
+    singledishms,
+    synthesisdeconvolver,
+    synthesisimager,
+    synthesisimstore,
+    synthesismaskhandler,
+    synthesisnormalizer,
+    synthesisutils,
     table,
     tablerow,
+    vpmanager,
     wvr,
 )
 
@@ -41,17 +57,36 @@ __all__ = [
     "atmosphere",
     "calanalysis",
     "calibrater",
-    "imager",
     "componentlist",
     "coordsys",
     "image",
+    "imagemetadata",
+    "imagepol",
+    "imager",
+    "iterbotsink",
+    "linearmosaic",
     "measures",
     "ms",
     "msmetadata",
+    "mstransformer",
     "quanta",
-    "singledishms",
+    "regionmanager",
     "simulator",
+    "singledishms",
+    "synthesisdeconvolver",
+    "synthesisimager",
+    "synthesisimstore",
+    "synthesismaskhandler",
+    "synthesisnormalizer",
+    "synthesisutils",
     "table",
     "tablerow",
+    "vpmanager",
     "wvr",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "msuvbinner":
+        return importlib.import_module(".msuvbinner", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

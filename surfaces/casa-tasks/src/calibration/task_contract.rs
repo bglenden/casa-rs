@@ -40,7 +40,7 @@ pub const CALIBRATION_TASK_PROTOCOL_NAME: &str = "casa_calibration_task";
 pub const CALIBRATION_TASK_PROTOCOL_VERSION: u32 = 2;
 
 /// The surfaces `calibrate` hosts, with the default surface first.
-pub const CALIBRATION_SURFACES: [&str; 38] = [
+pub const CALIBRATION_SURFACES: [&str; 41] = [
     "calibrate",
     "applycal",
     "gaincal",
@@ -79,6 +79,9 @@ pub const CALIBRATION_SURFACES: [&str; 38] = [
     "sdbaseline",
     "sdfit",
     "sdatmcor",
+    "sdtimeaverage",
+    "sdpolaverage",
+    "sdfixscan",
 ];
 
 /// Build the current shared calibration protocol descriptor.
@@ -1005,6 +1008,9 @@ mod tests {
                 "sdbaseline",
                 "sdfit",
                 "sdatmcor",
+                "sdtimeaverage",
+                "sdpolaverage",
+                "sdfixscan",
             ]
         );
         assert!(

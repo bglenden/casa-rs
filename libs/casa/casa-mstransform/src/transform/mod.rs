@@ -49,6 +49,8 @@ use casa_ms::{measurement_set_main_table_bindings, measurement_set_table_options
 mod baseline;
 mod channel_average;
 mod combine;
+mod conjugate;
+pub use conjugate::{ConjugateVisOptions, ConjugateVisReport, conjugate_vis};
 mod continuum;
 mod convolution;
 mod correlation_metadata;
@@ -64,8 +66,14 @@ mod model_references;
 mod multi_ms;
 mod observation;
 mod output_layout;
+mod phase_geometry;
+pub use phase_geometry::{
+    FixVisOptions, PhaseCenterTarget, PhaseShiftOptions, fix_vis, phase_shift,
+};
 mod regrid;
 pub mod selection_metadata;
+mod session;
+pub use session::{MsTransformerConfig, MsTransformerSession};
 mod single_dish_polarization;
 mod spectral_metadata;
 mod subtable_copy;
@@ -74,6 +82,8 @@ pub mod time_average;
 mod time_projection;
 mod time_work;
 use time_work::TimeWork;
+mod uvbin;
+pub use uvbin::{MsUvBinMode, MsUvBinOptions, MsUvBinReport, MsUvBinner, msuvbin};
 mod visibility_columns;
 
 pub use baseline::{SpectrumBaseline, SpectrumRow, SpectrumWeights};
@@ -84,6 +94,9 @@ pub use channel_average::{
 };
 use continuum::ContinuumFit;
 pub use continuum::ContinuumFitOptions;
+pub use continuum::uvcontsub::{
+    FieldFitRule, FieldFitSpec, FitSpec, SpwFitRule, UvContSubOptions, uvcontsub,
+};
 use convolution::{SpectralOperation, SpectrumOperator};
 pub use convolution::{SpectrumConvolution, convolve_spectra, transform_baseline_spectra};
 use correlation_metadata::{CorrelationSelection, select_visibility_axes};
@@ -91,9 +104,9 @@ pub use input_view::{PreparedTransformInputView, TransformInputColumns, Transfor
 use main_arrays::MainArrayBlock;
 pub use model_references::{PlotMsModelReferences, PlotMsModelSpwSelection};
 pub use regrid::{
-    LegacySpectralGrid, ToolGridFrameTables, ToolGridPhaseCentre, ToolSpectralWindow,
-    reframe_staged_ms, stage_frame_only_ms, tool_channel_frequencies, tool_grid_frame_at_epoch,
-    tool_grid_reference_epoch,
+    Cvel2Options, LegacySpectralGrid, ToolGridFrameTables, ToolGridPhaseCentre, ToolSpectralWindow,
+    cvel2, reframe_staged_ms, stage_frame_only_ms, tool_channel_frequencies,
+    tool_grid_frame_at_epoch, tool_grid_reference_epoch,
 };
 pub use selection_metadata::selected_plotms_integration_order;
 use single_dish_polarization::PolarizationProjection;

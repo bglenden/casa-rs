@@ -26,6 +26,7 @@ use thiserror::Error;
 pub use auto_multithresh::{
     AUTO_MULTITHRESH_BYTES_PER_CELL, AutoMaskBeam, AutoMaskCycle, AutoMaskThreshold,
     AutoMultithreshControls, AutoMultithreshEvidence, auto_multithresh, auto_multithresh_bytes,
+    prune_mask_plane,
 };
 pub use auto_planes::{
     AutoMaskChannel, AutoMaskEvidence, AutoMaskOpenChannel, AutoMaskPlane, AutoMaskPsf,

@@ -2,6 +2,9 @@
 
 use std::ops::RangeInclusive;
 
+use super::imsubimage::region::{
+    SpatialShape, parse_crtf_shape, shape_candidate_bounds, shape_contains,
+};
 use super::*;
 
 #[derive(Debug, Clone)]
@@ -134,7 +137,7 @@ pub(crate) fn parse_stokes_selection<T: ImagePixel>(
     parse_stokes_names(image.coordinates(), axis, text)
 }
 
-pub(super) fn parse_stokes_names(
+pub(crate) fn parse_stokes_names(
     coordinates: &CoordinateSystem,
     axis: usize,
     text: &str,
@@ -230,6 +233,10 @@ pub(crate) enum PixelRegion {
     /// One or more rectangular boxes: CASA's task `box` parameter takes
     /// comma-separated quadruplets, and CRTF strings name one box.
     Boxes(Vec<[usize; 4]>),
+    Circle {
+        bounds: [usize; 4],
+        shape: SpatialShape,
+    },
     Polygon {
         bounds: [usize; 4],
         vertices: Vec<[f64; 2]>,
@@ -237,6 +244,16 @@ pub(crate) enum PixelRegion {
 }
 
 impl PixelRegion {
+    pub(super) fn contains(&self, x: usize, y: usize) -> bool {
+        match self {
+            Self::Boxes(boxes) => boxes
+                .iter()
+                .any(|&[a, b, c, d]| (a..=c).contains(&x) && (b..=d).contains(&y)),
+            Self::Polygon { vertices, .. } => crtf_polygon_contains(vertices, x, y),
+            Self::Circle { shape, .. } => shape_contains(shape, x, y),
+        }
+    }
+
     pub(super) fn bounding_box(&self) -> [usize; 4] {
         match self {
             Self::Boxes(boxes) => {
@@ -246,7 +263,7 @@ impl PixelRegion {
                 let max_y = boxes.iter().map(|b| b[3]).max().unwrap_or(min_y);
                 [min_x, min_y, max_x, max_y]
             }
-            Self::Polygon { bounds, .. } => *bounds,
+            Self::Polygon { bounds, .. } | Self::Circle { bounds, .. } => *bounds,
         }
     }
 }
@@ -261,8 +278,8 @@ pub(crate) fn region_pixels<T: ImagePixel>(
     if let Some(parsed) = crtf_box_pixels(image, region)? {
         return Ok(Some(PixelRegion::Boxes(vec![parse_box(&parsed)?])));
     }
-    if let Some(polygon) = crtf_polygon_region(image, region)? {
-        return Ok(Some(polygon));
+    if let Some(shape) = crtf_shape_region(image, region)? {
+        return Ok(Some(shape));
     }
     if let Some(box_text) = region.strip_prefix("box:") {
         let parsed = parse_box(box_text.trim())?;
@@ -290,13 +307,13 @@ pub(crate) fn region_pixels<T: ImagePixel>(
     if let Some(box_pixels) = crtf_box_pixels(image, &contents)? {
         return Ok(Some(PixelRegion::Boxes(vec![parse_box(&box_pixels)?])));
     }
-    if let Some(polygon) = crtf_polygon_region(image, &contents)? {
-        return Ok(Some(polygon));
+    if let Some(shape) = crtf_shape_region(image, &contents)? {
+        return Ok(Some(shape));
     }
     let format = if contents.trim_start().starts_with('{') {
         "casa-rs JSON region files are not a persistent interchange format; use CASA CRTF"
     } else {
-        "expected CASA CRTF box or polygon, for example box[[100pix,100pix],[150pix,150pix]] or poly [[100pix,100pix],...]"
+        "expected CASA CRTF box, circle or polygon, for example box[[100pix,100pix],[150pix,150pix]] or poly [[100pix,100pix],...]"
     };
     Err(ImageError::InvalidMetadata(format!(
         "unsupported region file {}: {format}",
@@ -308,33 +325,15 @@ pub(crate) fn region_pixel_mask(
     region: &PixelRegion,
     selection: &Selection,
 ) -> Result<ArrayD<bool>, ImageError> {
-    let mask = match region {
-        PixelRegion::Boxes(boxes) => {
-            if boxes.len() < 2 {
-                // One box is the selection itself; every pixel is in it.
-                ArrayD::from_elem(IxDyn(&selection.shape).f(), true)
-            } else {
-                // Several boxes: the selection is their bounding box, and
-                // a pixel is in the region when some box holds it.
-                let [x_axis, y_axis] = selection.plane;
-                ArrayD::from_shape_fn(IxDyn(&selection.shape).f(), |idx| {
-                    let x = selection.start[x_axis] + idx[x_axis];
-                    let y = selection.start[y_axis] + idx[y_axis];
-                    boxes
-                        .iter()
-                        .any(|b| b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3])
-                })
-            }
-        }
-        PixelRegion::Polygon { vertices, .. } => {
-            let [x_axis, y_axis] = selection.plane;
-            ArrayD::from_shape_fn(IxDyn(&selection.shape).f(), |idx| {
-                let x = selection.start[x_axis] + idx[x_axis];
-                let y = selection.start[y_axis] + idx[y_axis];
-                crtf_polygon_contains(vertices, x, y)
-            })
-        }
-    };
+    if matches!(region, PixelRegion::Boxes(boxes) if boxes.len() == 1) {
+        return Ok(ArrayD::from_elem(IxDyn(&selection.shape).f(), true));
+    }
+    let [x_axis, y_axis] = selection.plane;
+    let mask = ArrayD::from_shape_fn(IxDyn(&selection.shape).f(), |idx| {
+        let x = selection.start[x_axis] + idx[x_axis];
+        let y = selection.start[y_axis] + idx[y_axis];
+        region.contains(x, y)
+    });
     Ok(mask)
 }
 
@@ -372,10 +371,40 @@ pub(super) fn crtf_box_pixels<T: ImagePixel>(
     )?))
 }
 
-fn crtf_polygon_region<T: ImagePixel>(
+fn crtf_shape_region<T: ImagePixel>(
     image: &impl ImageInterface<T>,
     text: &str,
 ) -> Result<Option<PixelRegion>, ImageError> {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    if let Some(stmt) = lines.next()
+        && stmt
+            .split_once('[')
+            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("circle"))
+    {
+        if lines.next().is_some() {
+            return Err(ImageError::InvalidMetadata(
+                "expected a single CRTF circle".into(),
+            ));
+        }
+        let plane = direction_plane_axes(image)?;
+        let shape = parse_crtf_shape(image.coordinates(), stmt, plane, true)?;
+        let [nx, ny] = plane.map(|axis| image.shape()[axis]);
+        let (x0, y0, x1, y1) = shape_candidate_bounds(&shape, nx, ny);
+        let empty = || {
+            ImageError::InvalidMetadata("CRTF circle contains no pixel centres in the image".into())
+        };
+        let [a, c] = occupied_axis(x0..=x1, &(y0..=y1), |x, y| shape_contains(&shape, x, y))
+            .ok_or_else(empty)?;
+        let [b, d] = occupied_axis(y0..=y1, &(a..=c), |y, x| shape_contains(&shape, x, y))
+            .ok_or_else(empty)?;
+        return Ok(Some(PixelRegion::Circle {
+            bounds: [a, b, c, d],
+            shape,
+        }));
+    }
     let Some(pairs) = crtf_polygon_parts(text)? else {
         return Ok(None);
     };
@@ -423,19 +452,18 @@ fn crtf_polygon_bounds<T: ImagePixel>(
     let no_centres = || {
         ImageError::InvalidMetadata("CRTF polygon contains no pixel centres in the image".into())
     };
-    let [x0, x1] = occupied_polygon_axis(xs.clone(), &ys, |x, y| {
+    let [x0, x1] = occupied_axis(xs.clone(), &ys, |x, y| {
         crtf_polygon_contains(vertices, x, y)
     })
     .ok_or_else(no_centres)?;
-    let [y0, y1] =
-        occupied_polygon_axis(ys, &(x0..=x1), |y, x| crtf_polygon_contains(vertices, x, y))
-            .ok_or_else(no_centres)?;
+    let [y0, y1] = occupied_axis(ys, &(x0..=x1), |y, x| crtf_polygon_contains(vertices, x, y))
+        .ok_or_else(no_centres)?;
     Ok([x0, y0, x1, y1])
 }
 
 /// Inspect only as far into each end of an axis as needed to find an
 /// occupied row or column. Interior pixels are evaluated when masking.
-fn occupied_polygon_axis(
+fn occupied_axis(
     axis: RangeInclusive<usize>,
     cross_axis: &RangeInclusive<usize>,
     contains: impl Fn(usize, usize) -> bool,

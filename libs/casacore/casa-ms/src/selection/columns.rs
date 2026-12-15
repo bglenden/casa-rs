@@ -137,7 +137,7 @@ pub fn load_uvw_column(table: &Table, rows: &[usize]) -> MsResult<Vec<[f64; 3]>>
         .collect()
 }
 
-pub(super) fn load_i32_column(table: &Table, column: &str, rows: &[usize]) -> MsResult<Vec<i32>> {
+pub(crate) fn load_i32_column(table: &Table, column: &str, rows: &[usize]) -> MsResult<Vec<i32>> {
     table
         .column_accessor(column)?
         .scalar_cells_owned_for_rows(rows)?
@@ -159,7 +159,7 @@ pub(super) fn load_i32_column(table: &Table, column: &str, rows: &[usize]) -> Ms
         .collect()
 }
 
-pub(super) fn load_f64_column(table: &Table, column: &str, rows: &[usize]) -> MsResult<Vec<f64>> {
+pub(crate) fn load_f64_column(table: &Table, column: &str, rows: &[usize]) -> MsResult<Vec<f64>> {
     let mut values = Vec::new();
     let mut destinations = [RequiredScalarColumnDestination::new(
         column,
@@ -190,7 +190,7 @@ pub(super) fn load_f64_column(table: &Table, column: &str, rows: &[usize]) -> Ms
         .collect()
 }
 
-fn load_bool_column(table: &Table, column: &str, rows: &[usize]) -> MsResult<Vec<bool>> {
+pub(crate) fn load_bool_column(table: &Table, column: &str, rows: &[usize]) -> MsResult<Vec<bool>> {
     table
         .column_accessor(column)?
         .scalar_cells_owned_for_rows(rows)?

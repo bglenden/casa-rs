@@ -1,0 +1,432 @@
+{
+  "issue": 827,
+  "row": "B6",
+  "host": "Apple M2",
+  "storage": "external SSD",
+  "filesystem_cache": "uncontrolled, overlapping cube comparison reads",
+  "cf_cache": "fresh processes and output directories",
+  "input": {
+    "tree_sha256": "037db124913cdf66de670698536f1bb38c9dbac3725a561fd79eee8bb055fd91",
+    "file_count": 117,
+    "size_bytes": 2707239817,
+    "excluded_names": [],
+    "excluded_count": 0
+  },
+  "products": {
+    "probe.alpha": {
+      "nrms": 1.0028508946877545e-07,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "3ff655bf60125307664fc0f94aba818e3e92384c26c99507a899bbb7070293f8",
+        "file_count": 11,
+        "size_bytes": 69316597,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 3
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {
+        "beam": [
+          0.0,
+          2.384185791015625e-07,
+          0.0
+        ]
+      }
+    },
+    "probe.alpha.error": {
+      "nrms": 1.0380707865583012e-07,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "01871d082ba6d6797b942737a9bb9b93b0c4eb10afd5cb45195620e3788415cd",
+        "file_count": 11,
+        "size_bytes": 69316597,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 3
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {
+        "beam": [
+          0.0,
+          2.384185791015625e-07,
+          0.0
+        ]
+      }
+    },
+    "probe.image.tt0": {
+      "nrms": 1.584785372039587e-07,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "6e4358ae43c6ca17691d8fe94cb65f4c1564a4c767a159aa0706f837ed9e9047",
+        "file_count": 11,
+        "size_bytes": 69316625,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 3
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {
+        "beam": [
+          0.0,
+          2.384185791015625e-07,
+          0.0
+        ]
+      }
+    },
+    "probe.image.tt1": {
+      "nrms": 1.7078017591644904e-07,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "5cbe9389662741951c3a1c324439ceb4f33504197645136a5b5155d50ff4f7dd",
+        "file_count": 11,
+        "size_bytes": 69316625,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 3
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {
+        "beam": [
+          0.0,
+          2.384185791015625e-07,
+          0.0
+        ]
+      }
+    },
+    "probe.model.tt0": {
+      "nrms": 0.0,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "c986e188acddab44939866d96e4085e6c87cd1ab95b04e60d5d02ef098ed23d1",
+        "file_count": 7,
+        "size_bytes": 67216935,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 2
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {}
+    },
+    "probe.model.tt1": {
+      "nrms": 0.0,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "7040d12e21d46a319a402b6416893b51b872d933f8d508c107d391755024525d",
+        "file_count": 7,
+        "size_bytes": 67216935,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 2
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {}
+    },
+    "probe.pb.tt0": {
+      "nrms": 0.0,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "e66effc828c164afd4e5a68e2a3bc29c2e7695bfcdb752f6dad60c53a88720b8",
+        "file_count": 11,
+        "size_bytes": 69316020,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 3
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {}
+    },
+    "probe.psf.tt0": {
+      "nrms": 3.3033936053481733e-07,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "4dbc41bd7fa1674d06b1b8e4564a65c6b9fce7e0c0594353e8985cf31e39dfac",
+        "file_count": 7,
+        "size_bytes": 67217429,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 2
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {
+        "beam": [
+          0.0,
+          2.384185791015625e-07,
+          0.0
+        ]
+      }
+    },
+    "probe.psf.tt1": {
+      "nrms": 4.1041131519202283e-07,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "16da182ca97a3c731742e718de423686dfe1d972e46e8767dfcec230e99fa332",
+        "file_count": 7,
+        "size_bytes": 67216879,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 2
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {}
+    },
+    "probe.psf.tt2": {
+      "nrms": 3.572004660625698e-07,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "44043a5f86e1b15424b7a90c95812e656f9f1ca2d3666eeba95b3bf1565b60ee",
+        "file_count": 7,
+        "size_bytes": 67216879,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 2
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {}
+    },
+    "probe.residual.tt0": {
+      "nrms": 1.6033366578802065e-07,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "0ae75e15cb20f64b3515d06145a8ead351c33a6c4c38fedef54aa31f613a00fe",
+        "file_count": 11,
+        "size_bytes": 69316020,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 3
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {}
+    },
+    "probe.residual.tt1": {
+      "nrms": 1.616174598490684e-07,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "62824e27ab431f6b58b673d5418aa286dde55348be1387625ca0d452fe67fee3",
+        "file_count": 11,
+        "size_bytes": 69316020,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 3
+      },
+      "shape": [
+        4096,
+        4096,
+        1,
+        1
+      ],
+      "metadata_difference": {}
+    },
+    "probe.sumwt.tt0": {
+      "nrms": 7.561774594237066e-08,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "397d5f8c981e07cf56f0303fa7d8c7c0d4890610a215290c4eb94c3482993baf",
+        "file_count": 7,
+        "size_bytes": 108046,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 2
+      },
+      "shape": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metadata_difference": {}
+    },
+    "probe.sumwt.tt1": {
+      "nrms": 0.0,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "c6553f55766f9e038262dc378a9403b050d92fa9bfd8c0e56dadb446a9ef9524",
+        "file_count": 7,
+        "size_bytes": 108046,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 2
+      },
+      "shape": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metadata_difference": {}
+    },
+    "probe.sumwt.tt2": {
+      "nrms": 6.735957213199781e-08,
+      "mask_mismatch": 0,
+      "reference": {
+        "tree_sha256": "b76a8931b4e583c6132f4ba65405f8ea75576e51c5bd68fa43314652ee9d5ace",
+        "file_count": 7,
+        "size_bytes": 108046,
+        "excluded_names": [
+          "table.lock"
+        ],
+        "excluded_count": 2
+      },
+      "shape": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metadata_difference": {}
+    }
+  },
+  "casa": {
+    "request": {
+      "vis": "VLASS1.2.sb36484946.eb36542800.58574.4235612037_ptgfix_split_bright_source.ms",
+      "imagename": "probe",
+      "field": "1525",
+      "phasecenter": 1525,
+      "spw": "2~17",
+      "uvrange": "<12km",
+      "intent": "OBSERVE_TARGET#UNSPECIFIED",
+      "datacolumn": "data",
+      "stokes": "I",
+      "imsize": 4096,
+      "cell": "0.6arcsec",
+      "specmode": "mfs",
+      "gridder": "wproject",
+      "wprojplanes": 32,
+      "weighting": "briggs",
+      "robust": 1.0,
+      "perchanweightdensity": true,
+      "normtype": "flatnoise",
+      "pblimit": 0.0001,
+      "mosweight": false,
+      "deconvolver": "mtmfs",
+      "nterms": 2,
+      "scales": [
+        0,
+        5,
+        12
+      ],
+      "smallscalebias": 0.0,
+      "restoringbeam": "common",
+      "niter": 0,
+      "interactive": false,
+      "savemodel": "none",
+      "parallel": false
+    },
+    "seconds": 66.07526950002648,
+    "peak_rss_bytes": 4120838144,
+    "workers": 1,
+    "version": "6.7.6.14"
+  },
+  "cpu": {
+    "request": {
+      "vis": "VLASS1.2.sb36484946.eb36542800.58574.4235612037_ptgfix_split_bright_source.ms",
+      "imagename": "probe",
+      "field": "1525",
+      "phasecenter": 1525,
+      "spw": "2~17",
+      "uvrange": "<12km",
+      "intent": "OBSERVE_TARGET#UNSPECIFIED",
+      "datacolumn": "data",
+      "stokes": "I",
+      "imsize": 4096,
+      "cell": "0.6arcsec",
+      "specmode": "mfs",
+      "gridder": "wproject",
+      "wprojplanes": 32,
+      "weighting": "briggs",
+      "robust": 1.0,
+      "perchanweightdensity": true,
+      "normtype": "flatnoise",
+      "pblimit": 0.0001,
+      "mosweight": false,
+      "deconvolver": "mtmfs",
+      "nterms": 2,
+      "scales": [
+        0,
+        5,
+        12
+      ],
+      "smallscalebias": 0.0,
+      "restoringbeam": "common",
+      "niter": 0,
+      "interactive": false,
+      "savemodel": "none",
+      "parallel": false,
+      "backend": "cpu",
+      "gridprecision": "f64",
+      "stage_timing": true
+    },
+    "seconds": 38.87816350010689,
+    "peak_rss_bytes": 4974100480,
+    "workers": 1,
+    "extension_sha256": "ef1a17684842074d2f22afcdda7120a6d7d40717011b35b4868e592977937961"
+  }
+}

@@ -3,19 +3,26 @@
 #![doc = include_str!("../README.md")]
 
 mod annular_aperture;
+pub mod baseline;
 pub mod cell_noise;
 pub mod continuum;
+pub mod cubic_spline;
 mod elliptical_gaussian;
 mod legacy_polynomial;
+pub mod levenberg_marquardt;
 mod primary_beam;
 mod vla_beams;
 
 pub use annular_aperture::AnnularApertureVoltageTable;
+pub use cubic_spline::{CubicSpline, SplineBoundary, SplineReal, SplineRealOps, solve_tridiagonal};
 pub use elliptical_gaussian::{
     EllipticalGaussian, EllipticalGaussianError, common_enclosing_gaussian, deconvolving_gaussian,
     gaussian_covariance, normalize_position_angle,
 };
 pub use legacy_polynomial::{legacy_bpoly_chebyshev_value, legacy_cubic_spline};
+pub use levenberg_marquardt::{
+    DampingUpdate, LinearSolveBackend, LmConfig, LmOutcome, NormalSystem, solve_levenberg_marquardt,
+};
 pub use primary_beam::{BeamPattern, DefaultRadial, FrequencyPattern, PrimaryBeam};
 pub use vla_beams::{EvlaBand, EvlaPowerPattern, VlaBand};
 

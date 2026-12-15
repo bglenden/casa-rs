@@ -1420,6 +1420,15 @@ real 1.145408
             plan["command"]["env"]["IMAGER_BENCH_REUSE_CASA_PREFIX"],
         )
 
+    def test_mosaic_workloads_record_their_pointing_basis(self) -> None:
+        for path in run_workload.WORKLOAD_DIR.glob("*.json"):
+            imaging = json.loads(path.read_text()).get("imaging", {})
+            if imaging.get("gridder") == "mosaic":
+                with self.subTest(workload=path.name):
+                    self.assertIsInstance(imaging.get("usepointing"), bool)
+                    if path.name.startswith(("t53-", "wave4-")):
+                        self.assertIs(imaging["usepointing"], False)
+
     def test_mosaic_uses_field_directions_unless_pointing_is_requested(self) -> None:
         manifest_path = (
             run_workload.WORKLOAD_DIR / "t53-mosaic-mfs-alma-representative.json"

@@ -493,6 +493,35 @@ fn imstat_accepts_crtf_world_box_regions() {
 }
 
 #[test]
+fn imstat_accepts_crtf_pixel_circles() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("sun.image");
+    let file = temp.path().join("disk.crtf");
+    let mut coordinates = CoordinateSystem::new();
+    coordinates.add_coordinate(DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::SIN),
+        [1.2, -0.4],
+        [-2e-6, 2e-6],
+        [0., 0.],
+    ));
+    let mut image = PagedImage::<f32>::create(vec![5, 5], coordinates, &path).unwrap();
+    let data = ArrayD::from_shape_fn(IxDyn(&[5, 5]).f(), |i| (i[0] * i[0] + i[1] * i[1]) as f32);
+    image.put_slice(&data, &[0, 0]).unwrap();
+    image.save().unwrap();
+    drop(image);
+    let circle = "circle[[2pix,2pix],1pix]";
+    fs::write(&file, format!("#CRTFv0\n{circle}\n")).unwrap();
+    for text in [circle, file.to_str().unwrap()] {
+        let stats = imstat_global(&imstat_request(&path, None, Some(text)));
+        assert_eq!(stats.blc, vec![1, 1]);
+        assert_eq!(stats.trc, vec![3, 3]);
+        assert_eq!(stats.npts, 5.);
+        assert_eq!(stats.sum, 44.);
+    }
+}
+
+#[test]
 fn imstat_accepts_crtf_pixel_polygon_regions() {
     let temp = tempfile::tempdir().unwrap();
     let image_path = temp.path().join("real.image");

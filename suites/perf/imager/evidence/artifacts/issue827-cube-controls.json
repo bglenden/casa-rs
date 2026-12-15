@@ -1,0 +1,1657 @@
+{
+  "l1-small": {
+    "casa": {
+      "iterations": 552,
+      "majors": 3,
+      "seconds": 65.32782954210415,
+      "stopcode": 1,
+      "version": "6.7.6.14"
+    },
+    "comparison": {
+      "beam_checks": [
+        {
+          "actual": 9.483586310254273e-08,
+          "ceiling": 0.001,
+          "name": ".image.beam_kernel_nrmse",
+          "status": "passed"
+        },
+        {
+          "actual": 1.0889409973735553e-07,
+          "ceiling": 0.001,
+          "name": ".image.beam_area_relative",
+          "status": "passed"
+        }
+      ],
+      "beam_only_mismatch": [
+        ".image",
+        ".psf"
+      ],
+      "checks": 9,
+      "disagreements": [],
+      "products": {
+        ".image": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 5.102422597322551e-07,
+          "elements_visited": 3145728,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".mask": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 3145728,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".model": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 1.5083259166767842e-07,
+          "elements_visited": 3145728,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".pb": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 3145728,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".psf": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 2.6543467176197563e-06,
+          "elements_visited": 3145728,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".residual": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 1.7919315655342887e-06,
+          "elements_visited": 3145728,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".sumwt": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 3,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        }
+      },
+      "status": "completed",
+      "verdict": "passed"
+    },
+    "launch": {
+      "arguments": [
+        "--ms",
+        "{ms}",
+        "--mask",
+        "{mask}",
+        "--nmajor",
+        "2",
+        "--datacolumn",
+        "data",
+        "--field",
+        "0",
+        "--phasecenter",
+        "0",
+        "--spw",
+        "0:0~3",
+        "--imsize",
+        "1024",
+        "--cell-arcsec",
+        "0.06",
+        "--stokes",
+        "I",
+        "--specmode",
+        "cube",
+        "--outframe",
+        "LSRK",
+        "--nchan",
+        "3",
+        "--start",
+        "44000000000Hz",
+        "--width",
+        "2000000Hz",
+        "--interpolation",
+        "linear",
+        "--gridder",
+        "standard",
+        "--weighting",
+        "natural",
+        "--perchanweightdensity",
+        "--deconvolver",
+        "clark",
+        "--niter",
+        "240",
+        "--cycleniter",
+        "1000",
+        "--gain",
+        "0.1",
+        "--threshold",
+        "0.0005Jy",
+        "--write-pb",
+        "--pblimit",
+        "-0.2",
+        "--no-restart",
+        "--savemodel",
+        "none",
+        "--backend",
+        "gpu",
+        "--gridprecision",
+        "f32",
+        "--parallel",
+        "--stage-timing",
+        "--log-stderr-priority",
+        "INFO"
+      ],
+      "binary_sha256": "0f2051f4916dc38856baf6749afb6f4a92e622b5bd4061c7ad3db52bc8e9bc77",
+      "cache": "No convolution function cache, uncontrolled file cache",
+      "comparison_contract_sha256": "378681de3bf27176f2a3b5937b5366a17e7b57d791bc962fd84952a87e84c955",
+      "fft": "FFTW NEON, 80 n1fv_ symbols",
+      "host_cpu": "Apple M2 24 GB, external SSD",
+      "input_id": "98da3e55dabe5dc011dd6dca95af244fcfa03a44a51f4b1abf445decc602ecd2",
+      "major_cycles": 3,
+      "mask_id": "4caadeecac630f0c68c8a262cf90e7cf0cd67b683e5f338cad0be58fae0a5e38",
+      "memory_policy": "automatic",
+      "minimum_disk_bytes": 26843545600,
+      "purpose": "turnaround",
+      "reference_id": "b59ad07a695b7c7139e465771999d82d1c3052a9a2cff0ba535d41c841b99e7e",
+      "revision": "ff28bb01e89dec89d62a11809593102e7e26305d",
+      "rss_bytes": 20401094656,
+      "stages": {
+        "comparison": 80,
+        "first_major": 42,
+        "preparation": 5,
+        "products": 18,
+        "setup": 5,
+        "subsequent_major": 46
+      },
+      "swap_growth_bytes": 3221225472,
+      "turnaround_sha256": null,
+      "wall_seconds": 900
+    },
+    "native": {
+      "backend": "metal",
+      "cycles": 67303888872,
+      "footprint_bytes": 1102333416,
+      "instructions": 244121453220,
+      "minor_cycles": 2,
+      "minor_iterations": 552,
+      "minor_totals": [
+        84,
+        552
+      ],
+      "peak_reserved_bytes": 1420193280,
+      "phase_peak_rss_bytes": 1107361792,
+      "phase_seconds": {
+        "major cycle 1": 1.858729,
+        "major cycle 2": 1.738053,
+        "major cycle 3": 1.768263,
+        "minor cycle 1": 2.804841,
+        "minor cycle 2": 0.058568,
+        "minor-cycle preparation 1": 0.026173,
+        "minor-cycle preparation 2": 0.018355,
+        "minor-cycle preparation 3": 0.019036,
+        "preparation": 0.346093,
+        "products": 1.588927,
+        "setup": 0.000639
+      },
+      "precision": "f32",
+      "rss_bytes": 1107361792,
+      "stop": {
+        "reason": "iterations",
+        "stopcode": 1
+      },
+      "system_seconds": 1.38,
+      "user_seconds": 19.49,
+      "workers": 4,
+      "workers_policy": 4
+    },
+    "terminal": {
+      "comparison_sha256": "8c93f8dda790be735dca285470a431b204e6b53f56fd9895cb0c536f750acaab",
+      "execution": {
+        "major_cycles": 3,
+        "seconds": 10.334891916951165,
+        "summary_sha256": "4cb6735b7097487389dc87d5250d7782d85c489d30b077366e9cc40f1898a4d1",
+        "wall_per_major_s": 3.444963972317055
+      },
+      "guard": {
+        "complete": true,
+        "exit_code": 0,
+        "sampled_scope_peak_rss_bytes": 1134755840,
+        "stop_reason": null,
+        "total_seconds": 24.430870999931358
+      },
+      "launch_sha256": "63d39317c8264aad04cbfa8dc9ff07eac2297eb1e684b0b799907eb00d3c8d77",
+      "progress": {
+        "completed_units": 7,
+        "elapsed_s": 24.430870999931358,
+        "finish_s": 24.430870999931358,
+        "major_cycles": 3,
+        "total_units": 7
+      },
+      "status": "passed"
+    }
+  },
+  "l1-w4-probe": {
+    "comparison": {
+      "beam_checks": [
+        {
+          "actual": 0.0,
+          "ceiling": 0.001,
+          "name": ".image.beam_kernel_nrmse",
+          "status": "passed"
+        },
+        {
+          "actual": 0.0,
+          "ceiling": 0.001,
+          "name": ".image.beam_area_relative",
+          "status": "passed"
+        }
+      ],
+      "beam_only_mismatch": [],
+      "checks": 9,
+      "disagreements": [
+        {
+          "actual": 0.0031810582174177453,
+          "ceiling": 0.001,
+          "name": ".model.diff_rms_over_right_rms",
+          "reason": "hard numerical ceiling exceeded",
+          "status": "failed"
+        },
+        {
+          "actual": 0.01848009124378278,
+          "ceiling": 0.001,
+          "name": ".residual.diff_rms_over_right_rms",
+          "reason": "hard numerical ceiling exceeded",
+          "status": "failed"
+        }
+      ],
+      "products": {
+        ".image": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.00036046568949816876,
+          "elements_visited": 1048576,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".mask": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 1048576,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".model": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0031810582174177453,
+          "elements_visited": 1048576,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".pb": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 1048576,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".psf": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 2.549475577983298e-06,
+          "elements_visited": 1048576,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".residual": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.01848009124378278,
+          "elements_visited": 1048576,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".sumwt": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 1,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        }
+      },
+      "status": "out_of_tolerance",
+      "verdict": "failed"
+    },
+    "launch": {
+      "arguments": [
+        "--ms",
+        "{ms}",
+        "--mask",
+        "{mask}",
+        "--nmajor",
+        "10",
+        "--datacolumn",
+        "data",
+        "--field",
+        "0",
+        "--phasecenter",
+        "0",
+        "--spw",
+        "0:192~320",
+        "--imsize",
+        "1024",
+        "--cell-arcsec",
+        "0.06",
+        "--stokes",
+        "I",
+        "--specmode",
+        "cube",
+        "--outframe",
+        "LSRK",
+        "--nchan",
+        "1",
+        "--start",
+        "44578000000Hz",
+        "--width",
+        "2000000Hz",
+        "--interpolation",
+        "linear",
+        "--gridder",
+        "standard",
+        "--weighting",
+        "natural",
+        "--perchanweightdensity",
+        "--deconvolver",
+        "clark",
+        "--niter",
+        "20000",
+        "--cycleniter",
+        "1000",
+        "--gain",
+        "0.1",
+        "--threshold",
+        "0.0005Jy",
+        "--write-pb",
+        "--pblimit",
+        "-0.2",
+        "--no-restart",
+        "--savemodel",
+        "none",
+        "--backend",
+        "gpu",
+        "--gridprecision",
+        "f32",
+        "--parallel",
+        "--stage-timing",
+        "--log-stderr-priority",
+        "INFO"
+      ],
+      "binary_sha256": "0f2051f4916dc38856baf6749afb6f4a92e622b5bd4061c7ad3db52bc8e9bc77",
+      "cache": "No convolution function cache, uncontrolled file cache",
+      "comparison_contract_sha256": "378681de3bf27176f2a3b5937b5366a17e7b57d791bc962fd84952a87e84c955",
+      "fft": "FFTW NEON, 80 n1fv_ symbols",
+      "host_cpu": "Apple M2 24 GB, external SSD",
+      "input_id": "98da3e55dabe5dc011dd6dca95af244fcfa03a44a51f4b1abf445decc602ecd2",
+      "major_cycles": 10,
+      "mask_id": "4caadeecac630f0c68c8a262cf90e7cf0cd67b683e5f338cad0be58fae0a5e38",
+      "memory_policy": "automatic",
+      "minimum_disk_bytes": 26843545600,
+      "purpose": "turnaround",
+      "reference_id": "d3d771870221eb4aa8cffa49e457946089b056f21cbfae0d06b9cde52c612964",
+      "revision": "ff28bb01e89dec89d62a11809593102e7e26305d",
+      "rss_bytes": 20401094656,
+      "stages": {
+        "comparison": 180,
+        "first_major": 90,
+        "preparation": 15,
+        "products": 30,
+        "setup": 5,
+        "subsequent_major": 61
+      },
+      "swap_growth_bytes": 3221225472,
+      "turnaround_sha256": null,
+      "wall_seconds": 1660
+    },
+    "native": {
+      "backend": "metal",
+      "cycles": 99769492064,
+      "footprint_bytes": 609289368,
+      "instructions": 307700456540,
+      "minor_cycles": 9,
+      "minor_iterations": 6354,
+      "minor_totals": [
+        29,
+        497,
+        1497,
+        2497,
+        3497,
+        4497,
+        5497,
+        6303,
+        6354
+      ],
+      "peak_reserved_bytes": 1264727843,
+      "phase_peak_rss_bytes": 626851840,
+      "phase_seconds": {
+        "major cycle 1": 5.794341,
+        "major cycle 10": 1.248519,
+        "major cycle 2": 1.251737,
+        "major cycle 3": 1.267345,
+        "major cycle 4": 1.265025,
+        "major cycle 5": 1.253483,
+        "major cycle 6": 1.245312,
+        "major cycle 7": 1.265125,
+        "major cycle 8": 1.251463,
+        "major cycle 9": 1.247341,
+        "minor cycle 1": 2.78761,
+        "minor cycle 2": 0.045055,
+        "minor cycle 3": 0.070265,
+        "minor cycle 4": 0.077458,
+        "minor cycle 5": 0.069387,
+        "minor cycle 6": 0.063026,
+        "minor cycle 7": 0.058148,
+        "minor cycle 8": 0.051427,
+        "minor cycle 9": 0.012907,
+        "minor-cycle preparation 1": 0.020514,
+        "minor-cycle preparation 10": 0.013994,
+        "minor-cycle preparation 2": 0.013951,
+        "minor-cycle preparation 3": 0.01336,
+        "minor-cycle preparation 4": 0.013495,
+        "minor-cycle preparation 5": 0.01343,
+        "minor-cycle preparation 6": 0.014204,
+        "minor-cycle preparation 7": 0.013595,
+        "minor-cycle preparation 8": 0.013513,
+        "minor-cycle preparation 9": 0.013864,
+        "preparation": 0.509688,
+        "products": 0.333086,
+        "setup": 0.000563
+      },
+      "precision": "f32",
+      "rss_bytes": 626851840,
+      "stop": {
+        "reason": "threshold",
+        "stopcode": 2
+      },
+      "system_seconds": 2.94,
+      "user_seconds": 27.78,
+      "workers": 4,
+      "workers_policy": 4
+    },
+    "terminal": {
+      "comparison_sha256": "03e5816a7982bc2383878e562970df6eaf52793673e8956677a6df4a69a1668c",
+      "execution": {
+        "major_cycles": 10,
+        "seconds": 21.404514166992158,
+        "summary_sha256": "9c3fef96fed17f2d52dca35f9321d6fd9a0b0856018399ce1773d6a3fa174195",
+        "wall_per_major_s": 2.1404514166992157
+      },
+      "guard": {
+        "complete": true,
+        "exit_code": 0,
+        "sampled_scope_peak_rss_bytes": 704118784,
+        "stop_reason": null,
+        "total_seconds": 34.61258420802187
+      },
+      "launch_sha256": "59be2033fcb0d5f5c54e09b583d77eddcb546f5a920593654c334a3eb5421383",
+      "progress": {
+        "completed_units": 14,
+        "elapsed_s": 34.61258420802187,
+        "finish_s": 34.61258420802187,
+        "major_cycles": 10,
+        "total_units": 14
+      },
+      "status": "scientifically-failed"
+    }
+  },
+  "l4-b8-matched": {
+    "comparison": {
+      "beam_checks": [
+        {
+          "actual": 7.438446182315548e-08,
+          "ceiling": 0.001,
+          "name": ".image.beam_kernel_nrmse",
+          "status": "passed"
+        },
+        {
+          "actual": 8.387766436968036e-08,
+          "ceiling": 0.001,
+          "name": ".image.beam_area_relative",
+          "status": "passed"
+        }
+      ],
+      "beam_only_mismatch": [
+        ".image",
+        ".psf"
+      ],
+      "checks": 9,
+      "disagreements": [],
+      "products": {
+        ".image": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 2.491650858610864e-07,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".mask": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".model": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 1.6093211417106462e-07,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".pb": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".psf": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 3.939440355900936e-06,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".residual": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 3.099307416428416e-07,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".sumwt": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 1,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        }
+      },
+      "status": "completed",
+      "verdict": "passed"
+    },
+    "launch": {
+      "arguments": [
+        "--ms",
+        "{ms}",
+        "--imsize",
+        "4096",
+        "--cell-arcsec",
+        "0.8",
+        "--datacolumn",
+        "data",
+        "--field",
+        "0",
+        "--spw",
+        "0:0~63",
+        "--phasecenter",
+        "0",
+        "--stokes",
+        "I",
+        "--specmode",
+        "mfs",
+        "--nterms",
+        "1",
+        "--outframe",
+        "LSRK",
+        "--gridder",
+        "standard",
+        "--weighting",
+        "uniform",
+        "--deconvolver",
+        "clark",
+        "--niter",
+        "10000",
+        "--minor-cycle-length",
+        "10000",
+        "--gain",
+        "0.1",
+        "--threshold-jy",
+        "0.005",
+        "--cyclefactor",
+        "1.0",
+        "--minpsffraction",
+        "0.05",
+        "--maxpsffraction",
+        "0.8",
+        "--usemask",
+        "user",
+        "--pblimit",
+        "0.2",
+        "--write-pb",
+        "--no-restart",
+        "--savemodel",
+        "none",
+        "--nmajor",
+        "3",
+        "--backend",
+        "gpu",
+        "--gridprecision",
+        "f32",
+        "--parallel",
+        "--stage-timing",
+        "--log-stderr-priority",
+        "INFO"
+      ],
+      "binary_sha256": "0f2051f4916dc38856baf6749afb6f4a92e622b5bd4061c7ad3db52bc8e9bc77",
+      "cache": "No convolution function cache, uncontrolled file cache",
+      "comparison_contract_sha256": "378681de3bf27176f2a3b5937b5366a17e7b57d791bc962fd84952a87e84c955",
+      "fft": "FFTW NEON, 80 n1fv_ symbols",
+      "host_cpu": "Apple M2 24 GB, external SSD",
+      "input_id": "41548f529679229038760b870ab9211f13a92773f8256ee39e520d8c1244de05",
+      "major_cycles": 4,
+      "memory_policy": "automatic",
+      "minimum_disk_bytes": 26843545600,
+      "purpose": "turnaround",
+      "reference_id": "fdf02cce3a6cb63fc61ec638488b85d666803c4c03cf868ca698fc11743f5aef",
+      "revision": "ff28bb01e89dec89d62a11809593102e7e26305d",
+      "rss_bytes": 16106127360,
+      "stages": {
+        "comparison": 200,
+        "first_major": 120,
+        "preparation": 12,
+        "products": 55,
+        "setup": 90,
+        "subsequent_major": 115
+      },
+      "swap_growth_bytes": 3221225472,
+      "turnaround_sha256": null,
+      "wall_seconds": 1500
+    },
+    "native": {
+      "backend": "metal",
+      "cycles": 521323910550,
+      "footprint_bytes": 3337424208,
+      "instructions": 2447775621640,
+      "minor_cycles": 3,
+      "minor_iterations": 10000,
+      "minor_totals": [
+        81,
+        6513,
+        10000
+      ],
+      "peak_reserved_bytes": 4770496840,
+      "phase_peak_rss_bytes": 3350626304,
+      "phase_seconds": {
+        "major cycle 1": 46.64311,
+        "major cycle 2": 26.690369,
+        "major cycle 3": 26.650153,
+        "major cycle 4": 26.776993,
+        "minor cycle 1": 7.395198,
+        "minor cycle 2": 4.7574,
+        "minor cycle 3": 1.492147,
+        "minor-cycle preparation 1": 0.399825,
+        "minor-cycle preparation 2": 0.298193,
+        "minor-cycle preparation 3": 0.300214,
+        "minor-cycle preparation 4": 0.298466,
+        "preparation": 0.639238,
+        "products": 4.638085,
+        "setup": 3.981721
+      },
+      "precision": "f32",
+      "rss_bytes": 3350626304,
+      "stop": {
+        "reason": "iterations",
+        "stopcode": 1
+      },
+      "system_seconds": 9.27,
+      "user_seconds": 179.09,
+      "workers": 4,
+      "workers_policy": 4
+    },
+    "terminal": {
+      "comparison_sha256": "21e3831fdd980a99938337cb55bb361a0cd8eada3db8c25c20f86ed7bf5ea4dc",
+      "execution": {
+        "major_cycles": 4,
+        "seconds": 151.08214870793745,
+        "summary_sha256": "64ecf31f7f0793a8b70f7217ec7e2227ae488ac33d202b3116633f78ee1379ec",
+        "wall_per_major_s": 37.77053717698436
+      },
+      "guard": {
+        "complete": true,
+        "exit_code": 0,
+        "sampled_scope_peak_rss_bytes": 3380051968,
+        "stop_reason": null,
+        "total_seconds": 198.88853570900392
+      },
+      "launch_sha256": "633c6c982b39e827c2f6dc3096255a425e7d8adb298f6cedf23f2ec3876603cb",
+      "progress": {
+        "completed_units": 8,
+        "elapsed_s": 198.88853570900392,
+        "finish_s": 198.88853570900392,
+        "major_cycles": 4,
+        "total_units": 8
+      },
+      "status": "passed"
+    }
+  },
+  "l4-matched": {
+    "comparison": {
+      "beam_checks": [
+        {
+          "actual": 0.0001483688329951296,
+          "ceiling": 0.001,
+          "name": ".image.beam_kernel_nrmse",
+          "status": "passed"
+        },
+        {
+          "actual": 0.00020965515418724934,
+          "ceiling": 0.001,
+          "name": ".image.beam_area_relative",
+          "status": "passed"
+        }
+      ],
+      "beam_only_mismatch": [],
+      "checks": 9,
+      "disagreements": [
+        {
+          "actual": "metadata_mismatch",
+          "ceiling": "compared",
+          "name": ".image.status",
+          "reason": "product comparison is incomplete",
+          "status": "incomplete"
+        },
+        {
+          "actual": "metadata_mismatch",
+          "ceiling": "compared",
+          "name": ".mask.status",
+          "reason": "product comparison is incomplete",
+          "status": "incomplete"
+        },
+        {
+          "actual": "metadata_mismatch",
+          "ceiling": "compared",
+          "name": ".model.status",
+          "reason": "product comparison is incomplete",
+          "status": "incomplete"
+        },
+        {
+          "actual": "topology_mismatch",
+          "ceiling": "compared",
+          "name": ".pb.status",
+          "reason": "product comparison is incomplete",
+          "status": "incomplete"
+        },
+        {
+          "actual": "metadata_mismatch",
+          "ceiling": "compared",
+          "name": ".psf.status",
+          "reason": "product comparison is incomplete",
+          "status": "incomplete"
+        },
+        {
+          "actual": "metadata_mismatch",
+          "ceiling": "compared",
+          "name": ".residual.status",
+          "reason": "product comparison is incomplete",
+          "status": "incomplete"
+        },
+        {
+          "actual": "metadata_mismatch",
+          "ceiling": "compared",
+          "name": ".sumwt.status",
+          "reason": "product comparison is incomplete",
+          "status": "incomplete"
+        }
+      ],
+      "products": {
+        ".image": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.032641040701563,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "metadata_mismatch",
+          "topology_parity": true
+        },
+        ".mask": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "metadata_mismatch",
+          "topology_parity": true
+        },
+        ".model": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.6515910150147356,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "metadata_mismatch",
+          "topology_parity": true
+        },
+        ".pb": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0001742543317766905,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 1076,
+          "metadata_parity": false,
+          "status": "topology_mismatch",
+          "topology_parity": false
+        },
+        ".psf": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.07214802272166132,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "metadata_mismatch",
+          "topology_parity": true
+        },
+        ".residual": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.026848545339568954,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "metadata_mismatch",
+          "topology_parity": true
+        },
+        ".sumwt": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.00018613432072136973,
+          "elements_visited": 1,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "metadata_mismatch",
+          "topology_parity": true
+        }
+      },
+      "status": "comparison_incomplete",
+      "verdict": "incomplete"
+    },
+    "launch": {
+      "arguments": [
+        "--ms",
+        "{ms}",
+        "--imsize",
+        "4096",
+        "--cell-arcsec",
+        "0.8",
+        "--datacolumn",
+        "data",
+        "--field",
+        "0",
+        "--spw",
+        "0:0~511",
+        "--phasecenter",
+        "0",
+        "--stokes",
+        "I",
+        "--specmode",
+        "mfs",
+        "--nterms",
+        "1",
+        "--outframe",
+        "LSRK",
+        "--gridder",
+        "standard",
+        "--weighting",
+        "uniform",
+        "--deconvolver",
+        "clark",
+        "--niter",
+        "10000",
+        "--minor-cycle-length",
+        "1000",
+        "--gain",
+        "0.1",
+        "--threshold-jy",
+        "0.005",
+        "--cyclefactor",
+        "1.0",
+        "--minpsffraction",
+        "0.05",
+        "--maxpsffraction",
+        "0.8",
+        "--usemask",
+        "user",
+        "--pblimit",
+        "-0.2",
+        "--write-pb",
+        "--no-restart",
+        "--savemodel",
+        "none",
+        "--nmajor",
+        "14",
+        "--backend",
+        "gpu",
+        "--gridprecision",
+        "f32",
+        "--parallel",
+        "--stage-timing",
+        "--log-stderr-priority",
+        "INFO"
+      ],
+      "binary_sha256": "0f2051f4916dc38856baf6749afb6f4a92e622b5bd4061c7ad3db52bc8e9bc77",
+      "cache": "No convolution function cache, uncontrolled file cache",
+      "comparison_contract_sha256": "378681de3bf27176f2a3b5937b5366a17e7b57d791bc962fd84952a87e84c955",
+      "fft": "FFTW NEON, 80 n1fv_ symbols",
+      "host_cpu": "Apple M2 24 GB, external SSD",
+      "input_id": "41548f529679229038760b870ab9211f13a92773f8256ee39e520d8c1244de05",
+      "major_cycles": 15,
+      "memory_policy": "automatic",
+      "minimum_disk_bytes": 26843545600,
+      "purpose": "final",
+      "reference_id": "250285a96c24400ee06bed6f3bf189fa3888e8a82d748fdb34ffe8a7575cddaa",
+      "revision": "ff28bb01e89dec89d62a11809593102e7e26305d",
+      "rss_bytes": 16106127360,
+      "stages": {
+        "comparison": 300,
+        "first_major": 385,
+        "preparation": 40,
+        "products": 130,
+        "setup": 320,
+        "subsequent_major": 350
+      },
+      "swap_growth_bytes": 3221225472,
+      "turnaround_sha256": "09e2b69a18b958648797c54c844670f0fbcf49fde3571ae9d278e211ec07f867",
+      "wall_seconds": 8500
+    },
+    "native": {
+      "backend": "metal",
+      "cycles": 9157610134949,
+      "footprint_bytes": 3387313512,
+      "instructions": 43808807761405,
+      "minor_cycles": 12,
+      "minor_iterations": 10000,
+      "minor_totals": [
+        82,
+        1082,
+        2082,
+        3082,
+        4082,
+        5082,
+        6082,
+        7082,
+        7164,
+        8164,
+        9164,
+        10000
+      ],
+      "peak_reserved_bytes": 4788782694,
+      "phase_peak_rss_bytes": 3399680000,
+      "phase_seconds": {
+        "major cycle 1": 345.017504,
+        "major cycle 10": 201.803223,
+        "major cycle 11": 200.934908,
+        "major cycle 12": 201.602248,
+        "major cycle 13": 201.928072,
+        "major cycle 2": 202.214335,
+        "major cycle 3": 203.888517,
+        "major cycle 4": 202.132182,
+        "major cycle 5": 202.708136,
+        "major cycle 6": 202.019679,
+        "major cycle 7": 201.572998,
+        "major cycle 8": 201.537411,
+        "major cycle 9": 202.35991,
+        "minor cycle 1": 7.326967,
+        "minor cycle 10": 0.902263,
+        "minor cycle 11": 1.109084,
+        "minor cycle 12": 0.955482,
+        "minor cycle 2": 0.97819,
+        "minor cycle 3": 1.110078,
+        "minor cycle 4": 1.171688,
+        "minor cycle 5": 0.964816,
+        "minor cycle 6": 1.107884,
+        "minor cycle 7": 1.114326,
+        "minor cycle 8": 1.102393,
+        "minor cycle 9": 0.363284,
+        "minor-cycle preparation 1": 0.334387,
+        "minor-cycle preparation 10": 0.230135,
+        "minor-cycle preparation 11": 0.228262,
+        "minor-cycle preparation 12": 0.229973,
+        "minor-cycle preparation 13": 0.228407,
+        "minor-cycle preparation 2": 0.232015,
+        "minor-cycle preparation 3": 0.228312,
+        "minor-cycle preparation 4": 0.236027,
+        "minor-cycle preparation 5": 0.229728,
+        "minor-cycle preparation 6": 0.229082,
+        "minor-cycle preparation 7": 0.230989,
+        "minor-cycle preparation 8": 0.22892,
+        "minor-cycle preparation 9": 0.229472,
+        "preparation": 0.609405,
+        "products": 4.234674,
+        "setup": 34.005504
+      },
+      "precision": "f32",
+      "rss_bytes": 3399680000,
+      "stop": {
+        "reason": "iterations",
+        "stopcode": 1
+      },
+      "system_seconds": 228.86,
+      "user_seconds": 2811.01,
+      "workers": 4,
+      "workers_policy": 4
+    },
+    "terminal": {
+      "comparison_sha256": "38f4dcf380ddfb54692fc865c81b9fb13b0943253de148bab4a73eac71eff9bf",
+      "execution": {
+        "major_cycles": 13,
+        "seconds": 2830.0150041660527,
+        "summary_sha256": "f3a3c2cbb4154c708f24890d805a477ec6f9fdae50858eb44ecaedee369bf9c1",
+        "wall_per_major_s": 217.69346185892712
+      },
+      "guard": {
+        "complete": true,
+        "exit_code": 0,
+        "sampled_scope_peak_rss_bytes": 3430498304,
+        "stop_reason": null,
+        "total_seconds": 2880.2473389159422
+      },
+      "launch_sha256": "a66e5ee27bc7cb2831ab8a3772fa98db2c568bf9804f01a54e774c2a0d0d4483",
+      "progress": {
+        "completed_units": 17,
+        "elapsed_s": 2880.2473389159422,
+        "finish_s": 2880.2473389159422,
+        "major_cycles": 13,
+        "total_units": 17
+      },
+      "status": "execution-failed"
+    }
+  },
+  "l4-small": {
+    "casa": {
+      "iterations": 2000,
+      "majors": 3,
+      "seconds": 127.61819375003688,
+      "stopcode": 1,
+      "version": "6.7.6.14"
+    },
+    "comparison": {
+      "beam_checks": [
+        {
+          "actual": 1.2943928871748364e-07,
+          "ceiling": 0.001,
+          "name": ".image.beam_kernel_nrmse",
+          "status": "passed"
+        },
+        {
+          "actual": 1.3033029766518212e-07,
+          "ceiling": 0.001,
+          "name": ".image.beam_area_relative",
+          "status": "passed"
+        }
+      ],
+      "beam_only_mismatch": [
+        ".image",
+        ".psf"
+      ],
+      "checks": 9,
+      "disagreements": [],
+      "products": {
+        ".image": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 1.0087458982927588e-06,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".mask": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".model": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 1.4859187403678146e-07,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".pb": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".psf": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 3.1733688376447965e-06,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".residual": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 2.0926367612710716e-06,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".sumwt": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 1,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        }
+      },
+      "status": "completed",
+      "verdict": "passed"
+    },
+    "launch": {
+      "arguments": [
+        "--ms",
+        "{ms}",
+        "--imsize",
+        "4096",
+        "--cell-arcsec",
+        "0.8",
+        "--datacolumn",
+        "data",
+        "--field",
+        "0",
+        "--spw",
+        "0:0~7",
+        "--phasecenter",
+        "0",
+        "--stokes",
+        "I",
+        "--specmode",
+        "mfs",
+        "--nterms",
+        "1",
+        "--outframe",
+        "LSRK",
+        "--gridder",
+        "standard",
+        "--weighting",
+        "uniform",
+        "--deconvolver",
+        "clark",
+        "--niter",
+        "2000",
+        "--minor-cycle-length",
+        "1000",
+        "--gain",
+        "0.1",
+        "--threshold-jy",
+        "0.005",
+        "--cyclefactor",
+        "1.0",
+        "--minpsffraction",
+        "0.05",
+        "--maxpsffraction",
+        "0.8",
+        "--usemask",
+        "user",
+        "--pblimit",
+        "-0.2",
+        "--write-pb",
+        "--no-restart",
+        "--savemodel",
+        "none",
+        "--nmajor",
+        "2",
+        "--backend",
+        "gpu",
+        "--gridprecision",
+        "f32",
+        "--parallel",
+        "--stage-timing",
+        "--log-stderr-priority",
+        "INFO"
+      ],
+      "binary_sha256": "0f2051f4916dc38856baf6749afb6f4a92e622b5bd4061c7ad3db52bc8e9bc77",
+      "cache": "No convolution function cache, uncontrolled file cache",
+      "comparison_contract_sha256": "378681de3bf27176f2a3b5937b5366a17e7b57d791bc962fd84952a87e84c955",
+      "fft": "FFTW NEON, 80 n1fv_ symbols",
+      "host_cpu": "Apple M2 24 GB, external SSD",
+      "input_id": "41548f529679229038760b870ab9211f13a92773f8256ee39e520d8c1244de05",
+      "major_cycles": 3,
+      "memory_policy": "automatic",
+      "minimum_disk_bytes": 26843545600,
+      "purpose": "turnaround",
+      "reference_id": "dc7d05012a306cb58ea95d87ea6c2c7bed56c5d5b6ff8997d2487346a5cc99df",
+      "revision": "ff28bb01e89dec89d62a11809593102e7e26305d",
+      "rss_bytes": 16106127360,
+      "stages": {
+        "comparison": 116,
+        "first_major": 30,
+        "preparation": 5,
+        "products": 22,
+        "setup": 6,
+        "subsequent_major": 35
+      },
+      "swap_growth_bytes": 3221225472,
+      "turnaround_sha256": null,
+      "wall_seconds": 900
+    },
+    "native": {
+      "backend": "metal",
+      "cycles": 128255929891,
+      "footprint_bytes": 3263810704,
+      "instructions": 495313614652,
+      "minor_cycles": 2,
+      "minor_iterations": 2000,
+      "minor_totals": [
+        1000,
+        2000
+      ],
+      "peak_reserved_bytes": 4405302588,
+      "phase_peak_rss_bytes": 3277094912,
+      "phase_seconds": {
+        "major cycle 1": 7.197869,
+        "major cycle 2": 4.214934,
+        "major cycle 3": 4.154336,
+        "minor cycle 1": 8.149031,
+        "minor cycle 2": 0.968593,
+        "minor-cycle preparation 1": 0.331764,
+        "minor-cycle preparation 2": 0.229759,
+        "minor-cycle preparation 3": 0.231584,
+        "preparation": 0.603808,
+        "products": 4.221932,
+        "setup": 1.211077
+      },
+      "precision": "f32",
+      "rss_bytes": 3277094912,
+      "stop": {
+        "reason": "iterations",
+        "stopcode": 1
+      },
+      "system_seconds": 2.56,
+      "user_seconds": 37.93,
+      "workers": 4,
+      "workers_policy": 4
+    },
+    "terminal": {
+      "comparison_sha256": "f69bf70b23b41f5f1690e3fdaedeb125446a45b7997f89c9701945cba0a8fb3d",
+      "execution": {
+        "major_cycles": 3,
+        "seconds": 31.613409541081637,
+        "summary_sha256": "336bb72c9ec1ee1997ed687439a26c82d404d29f4d3d99eb5073e5a3bedfbcdd",
+        "wall_per_major_s": 10.537803180360546
+      },
+      "guard": {
+        "complete": true,
+        "exit_code": 0,
+        "sampled_scope_peak_rss_bytes": 3306520576,
+        "stop_reason": null,
+        "total_seconds": 80.18804474989884
+      },
+      "launch_sha256": "c54ccdef1693dc4646e7b51fee958536fe91f34dafffc47b933c26e7d6f024e6",
+      "progress": {
+        "completed_units": 7,
+        "elapsed_s": 80.18804474989884,
+        "finish_s": 80.18804474989884,
+        "major_cycles": 3,
+        "total_units": 7
+      },
+      "status": "passed"
+    }
+  },
+  "l4-w4-probe": {
+    "comparison": {
+      "beam_checks": [
+        {
+          "actual": 7.438446182315548e-08,
+          "ceiling": 0.001,
+          "name": ".image.beam_kernel_nrmse",
+          "status": "passed"
+        },
+        {
+          "actual": 8.387766436968036e-08,
+          "ceiling": 0.001,
+          "name": ".image.beam_area_relative",
+          "status": "passed"
+        }
+      ],
+      "beam_only_mismatch": [
+        ".psf"
+      ],
+      "checks": 9,
+      "disagreements": [
+        {
+          "actual": "topology_mismatch",
+          "ceiling": "compared",
+          "name": ".image.status",
+          "reason": "product comparison is incomplete",
+          "status": "incomplete"
+        },
+        {
+          "actual": "topology_mismatch",
+          "ceiling": "compared",
+          "name": ".residual.status",
+          "reason": "product comparison is incomplete",
+          "status": "incomplete"
+        }
+      ],
+      "products": {
+        ".image": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 2.50676841884054e-07,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 9466619,
+          "metadata_parity": false,
+          "status": "topology_mismatch",
+          "topology_parity": false
+        },
+        ".mask": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".model": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 1.5921977589342666e-07,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".pb": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".psf": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 3.939440355900936e-06,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": false,
+          "status": "compared",
+          "topology_parity": true
+        },
+        ".residual": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 3.0612464557500605e-07,
+          "elements_visited": 16777216,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 9466619,
+          "metadata_parity": false,
+          "status": "topology_mismatch",
+          "topology_parity": false
+        },
+        ".sumwt": {
+          "coverage_complete": true,
+          "diff_rms_over_right_rms": 0.0,
+          "elements_visited": 1,
+          "finite_topology_mismatch_count": 0,
+          "mask_mismatch_count": 0,
+          "metadata_parity": true,
+          "status": "compared",
+          "topology_parity": true
+        }
+      },
+      "status": "comparison_incomplete",
+      "verdict": "incomplete"
+    },
+    "launch": {
+      "arguments": [
+        "--ms",
+        "{ms}",
+        "--imsize",
+        "4096",
+        "--cell-arcsec",
+        "0.8",
+        "--datacolumn",
+        "data",
+        "--field",
+        "0",
+        "--spw",
+        "0:0~63",
+        "--phasecenter",
+        "0",
+        "--stokes",
+        "I",
+        "--specmode",
+        "mfs",
+        "--nterms",
+        "1",
+        "--outframe",
+        "LSRK",
+        "--gridder",
+        "standard",
+        "--weighting",
+        "uniform",
+        "--deconvolver",
+        "clark",
+        "--niter",
+        "10000",
+        "--minor-cycle-length",
+        "10000",
+        "--gain",
+        "0.1",
+        "--threshold-jy",
+        "0.005",
+        "--cyclefactor",
+        "1.0",
+        "--minpsffraction",
+        "0.05",
+        "--maxpsffraction",
+        "0.8",
+        "--usemask",
+        "user",
+        "--pblimit",
+        "-0.2",
+        "--write-pb",
+        "--no-restart",
+        "--savemodel",
+        "none",
+        "--nmajor",
+        "4",
+        "--backend",
+        "gpu",
+        "--gridprecision",
+        "f32",
+        "--parallel",
+        "--stage-timing",
+        "--log-stderr-priority",
+        "INFO"
+      ],
+      "binary_sha256": "0f2051f4916dc38856baf6749afb6f4a92e622b5bd4061c7ad3db52bc8e9bc77",
+      "cache": "No convolution function cache, uncontrolled file cache",
+      "comparison_contract_sha256": "378681de3bf27176f2a3b5937b5366a17e7b57d791bc962fd84952a87e84c955",
+      "fft": "FFTW NEON, 80 n1fv_ symbols",
+      "host_cpu": "Apple M2 24 GB, external SSD",
+      "input_id": "41548f529679229038760b870ab9211f13a92773f8256ee39e520d8c1244de05",
+      "major_cycles": 4,
+      "memory_policy": "automatic",
+      "minimum_disk_bytes": 26843545600,
+      "purpose": "turnaround",
+      "reference_id": "fdf02cce3a6cb63fc61ec638488b85d666803c4c03cf868ca698fc11743f5aef",
+      "revision": "ff28bb01e89dec89d62a11809593102e7e26305d",
+      "rss_bytes": 16106127360,
+      "stages": {
+        "comparison": 200,
+        "first_major": 120,
+        "preparation": 12,
+        "products": 55,
+        "setup": 90,
+        "subsequent_major": 115
+      },
+      "swap_growth_bytes": 3221225472,
+      "turnaround_sha256": null,
+      "wall_seconds": 1500
+    },
+    "native": {
+      "backend": "metal",
+      "cycles": 521520602739,
+      "footprint_bytes": 3342929232,
+      "instructions": 2439370537248,
+      "minor_cycles": 3,
+      "minor_iterations": 10000,
+      "minor_totals": [
+        81,
+        6513,
+        10000
+      ],
+      "peak_reserved_bytes": 4770496840,
+      "phase_peak_rss_bytes": 3355541504,
+      "phase_seconds": {
+        "major cycle 1": 47.226022,
+        "major cycle 2": 26.693281,
+        "major cycle 3": 26.708749,
+        "major cycle 4": 26.623359,
+        "minor cycle 1": 7.303434,
+        "minor cycle 2": 4.709721,
+        "minor cycle 3": 1.415701,
+        "minor-cycle preparation 1": 0.333825,
+        "minor-cycle preparation 2": 0.227561,
+        "minor-cycle preparation 3": 0.22591,
+        "minor-cycle preparation 4": 0.226883,
+        "preparation": 0.78682,
+        "products": 4.335827,
+        "setup": 3.993664
+      },
+      "precision": "f32",
+      "rss_bytes": 3355541504,
+      "stop": {
+        "reason": "iterations",
+        "stopcode": 1
+      },
+      "system_seconds": 10.28,
+      "user_seconds": 172.15,
+      "workers": 4,
+      "workers_policy": 4
+    },
+    "terminal": {
+      "comparison_sha256": "e4ee29879ed346cbb511ff02c22a7ad1f5adbe5927e1b982dc17453055f2ee86",
+      "execution": {
+        "major_cycles": 4,
+        "seconds": 150.92235633300152,
+        "summary_sha256": "dbd59b984c87dd56ed2dda215d6b4c5e6291d192d147fb1ef2ec0ab2697dbc46",
+        "wall_per_major_s": 37.73058908325038
+      },
+      "guard": {
+        "complete": true,
+        "exit_code": 0,
+        "sampled_scope_peak_rss_bytes": 3386048512,
+        "stop_reason": null,
+        "total_seconds": 201.31747783289757
+      },
+      "launch_sha256": "a58455141834025a60fa9892fb43b5fad1c399475795e25cdecff519782579de",
+      "progress": {
+        "completed_units": 8,
+        "elapsed_s": 201.31747783289757,
+        "finish_s": 201.31747783289757,
+        "major_cycles": 4,
+        "total_units": 8
+      },
+      "status": "execution-failed"
+    }
+  }
+}

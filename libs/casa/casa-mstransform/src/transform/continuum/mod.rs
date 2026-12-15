@@ -430,7 +430,7 @@ pub(super) fn mean_noise(
     *scalar = ArrayValue::Float32(means.into_dyn());
 }
 
-fn evaluate(coefficients: &[f64], x: f64) -> f64 {
+pub(super) fn evaluate(coefficients: &[f64], x: f64) -> f64 {
     coefficients
         .iter()
         .rev()
@@ -440,6 +440,8 @@ fn evaluate(coefficients: &[f64], x: f64) -> f64 {
 fn spectrum_error(error: impl std::fmt::Display) -> MsTransformError {
     MsTransformError::Spectrum(error.to_string())
 }
+
+pub mod uvcontsub;
 
 #[cfg(test)]
 mod memory;

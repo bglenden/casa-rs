@@ -761,6 +761,7 @@ fn validate_science(science: &ScientificContract) -> Result<(), CompileProblemEr
                     InstrumentModel::CasaAca7mInterferometricDirectPbV1
                         | InstrumentModel::CasaAlmaAcaHeterogeneousInterferometricResponseV1
                         | InstrumentModel::CasaEvlaCommonInterferometricResponseV1
+                        | InstrumentModel::CasaVlaCommon { .. }
                         | InstrumentModel::CasaAiryHeterogeneousInterferometricResponseV1
                         | InstrumentModel::CasaEvlaWidebandAwV1
                         | InstrumentModel::CasaVlaAwplpg
@@ -792,6 +793,7 @@ fn validate_science(science: &ScientificContract) -> Result<(), CompileProblemEr
             Some(
                 InstrumentModel::CasaAlmaAcaHeterogeneousInterferometricResponseV1
                     | InstrumentModel::CasaEvlaCommonInterferometricResponseV1
+                    | InstrumentModel::CasaVlaCommon { .. }
                     | InstrumentModel::CasaAiryHeterogeneousInterferometricResponseV1
             )
         )

@@ -36,6 +36,7 @@ mod clark;
 mod controller;
 mod driver;
 mod hogbom;
+pub mod iteration;
 mod major_cycle;
 mod mask;
 mod mem;
@@ -65,7 +66,8 @@ pub use mask::{
     ImageDomainMaskMaterialization, ImageDomainReconstructionMaskPlans,
     ImageDomainReconstructionMasks, MaskBeamRead, MaskBox, MaskError, MaskPlaneKey, MaskPlanes,
     MaskReprojection, MaskSources, NoiseMaskExclusion, ReconstructionMask, ReconstructionMaskPlan,
-    ReconstructionMaskSet, auto_multithresh, auto_multithresh_bytes, reproject_mask_support,
+    ReconstructionMaskSet, auto_multithresh, auto_multithresh_bytes, prune_mask_plane,
+    reproject_mask_support,
 };
 pub(crate) use model_lifecycle::validate_model_value;
 pub use model_lifecycle::{

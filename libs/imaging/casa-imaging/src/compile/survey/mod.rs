@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-//! Compile's survey of the selected observation: one traversal of the
-//! partitions the request selects ([`super::partitions::candidates`]) that
-//! reads no visibilities, for the facts the later stages need.
+//! Compile's survey of the selected observation: traverse the
+//! partitions the request selects ([`super::partitions::candidates`])
+//! without reading visibilities. See [`padding`] for the MSv4 weight probe.
 //!
 //! The traversal reads each partition's selected fields' times and, when a
 //! UV-distance interval or a W-projecting gridder needs them, the samples'
@@ -13,6 +13,8 @@
 //! from the batches' coordinates. The epochs (time, field) of each window's
 //! selected samples are what its frequency conversions are later evaluated
 //! at ([`super::envelope`]).
+
+mod padding;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,6 +31,7 @@ use casa_observation::{
     VisibilityBatch, WeightRequest,
 };
 
+use self::padding::stored_padding;
 use super::PrepareError;
 use super::partitions::{Candidate, Candidates, field_selection};
 use super::selection::{SourceSpectralWindow, WindowChannels, WindowRanges};
@@ -551,7 +554,7 @@ pub(super) fn survey(
             .map(|(window, bound)| (window, Vec::with_capacity(bound)))
             .collect(),
     };
-    let mut buffers = BatchBuffers::default();
+    let mut buffers = BatchBuffers::with_envelope(batch_plan.batch_bytes);
     let team = (batch_plan.decode_lanes > 1)
         .then(|| WorkerTeam::new(batch_plan.decode_lanes).ok())
         .flatten();
@@ -702,15 +705,16 @@ fn survey_partition(
         || plan.times_tested();
     // A partition of several arrays reads each selected time's rows.
     let array = plan.partition_array(candidate);
+    let (mut traversal, check_weights) =
+        padding::bind(plan.observation, request, buffers, executor)?;
     let per_sample = plan.reads_uvw()
         || plan.track_pb_antennas
         || plan.track_aw_pa_epochs
-        || plan.stored_padding()
+        || check_weights
         || array.is_none();
-    let counted = tested || plan.stored_padding() || array.is_none();
+    let counted = tested || check_weights || array.is_none();
     let description = plan.description(candidate);
     let (mut rows, mut arrays) = (Vec::new(), Vec::new());
-    let mut traversal = plan.observation.bind_read(request)?;
     let estimate = traversal_samples(&traversal.estimate);
     let mut samples = if counted { 0 } else { estimate };
     let epochs = facts
@@ -888,21 +892,6 @@ fn observe_time(
         held += 1;
     }
     Ok((held, first_row, has_unflagged_cross))
-}
-
-/// Whether sample `sample` of `batch` is padding its store holds: every
-/// weight across its native channels not finite. A NaN weight is
-/// padding's one mark in both stores, and XRADIO's converter and
-/// casa-rs's writer put it on every channel and product of a cell no
-/// acquisition filled.
-fn stored_padding(batch: &VisibilityBatch<'_>, sample: usize) -> bool {
-    batch
-        .group
-        .weights
-        .expect("the survey reads a store's own padding's weights")
-        .slice(ndarray::s![sample, .., ..])
-        .iter()
-        .all(|weight| !weight.is_finite())
 }
 
 /// Whether `scans` holds the scan number of time `time` of `batch`. A batch

@@ -6,7 +6,6 @@ from typing import Any, cast
 
 import numpy as np
 
-
 _TYPES = {
     "clearcal": {"addmodel": "cBool"},
     "delmod": {"otf": "cBool", "scr": "cBool"},

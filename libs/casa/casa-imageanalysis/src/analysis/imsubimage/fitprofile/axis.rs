@@ -90,6 +90,10 @@ impl<'a> ProfileAxis<'a> {
         Ok(self.coordinates.to_world(&self.pixels(position, center))?[self.world_axis])
     }
 
+    pub(super) fn is_independent_spectral(&self) -> bool {
+        self.spectral.is_some()
+    }
+
     pub(super) fn world(&self, position: &[f64], center: f64) -> Result<f64, ImageError> {
         if self.rest_hz > 0. {
             let spectral = self

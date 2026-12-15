@@ -120,6 +120,7 @@ impl ImageComponentFit {
     /// Fitted component estimates from the last converged plane, in the
     /// original input pixel grid.
     pub fn estimates_text(&self) -> String {
+        use casa_core::quanta::casacore::stream_double;
         use std::fmt::Write;
 
         let Some(last) = self.summary.last() else {
@@ -146,11 +147,13 @@ impl ImageComponentFit {
             let [major, minor, angle, ..] = row.convolved;
             let _ = writeln!(
                 output,
-                "{}, {x}, {y}, {} arcsec, {} arcsec, {} deg",
-                row.peak[0],
-                major.to_degrees() * 3600.,
-                minor.to_degrees() * 3600.,
-                angle.to_degrees()
+                "{}, {}, {}, {} arcsec, {} arcsec, {} deg",
+                stream_double(row.peak[0]),
+                stream_double(x),
+                stream_double(y),
+                stream_double(major.to_degrees() * 3600.),
+                stream_double(minor.to_degrees() * 3600.),
+                stream_double(angle.to_degrees())
             );
         }
         output
@@ -304,16 +307,40 @@ pub fn fit_image_components<T: ComponentFitPixel>(
                 })
         })
         .transpose()?;
+    let mask = match PreparedMask::new_for_outputs(
+        options.mask,
+        image.shape(),
+        image.coordinates(),
+        options.stretch,
+        options.destinations.iter().copied(),
+    ) {
+        Ok(mask) => mask,
+        Err(err) if !options.stretch && err.to_string().contains("should not be extended") => {
+            let mut progress = FitProgress::default();
+            for &channel in &selection.channels {
+                progress.planes.push(ModelPlane {
+                    channel,
+                    model: None,
+                    statistics: None,
+                });
+            }
+            return Ok(progress.finish(
+                selection,
+                pixel_per_arcsec,
+                options.zero_level.is_some(),
+                direction.conversion_direction_ref().as_str(),
+                brightness,
+                spectral.is_some(),
+                !beams.is_empty(),
+                input_estimates.map_or_else(String::new, |estimates| estimates.text),
+            ));
+        }
+        Err(err) => return Err(err),
+    };
     let reader = PixelSections {
         image,
         selection: &selection.region,
-        mask: PreparedMask::new_for_outputs(
-            options.mask,
-            image.shape(),
-            image.coordinates(),
-            options.stretch,
-            options.destinations.iter().copied(),
-        )?,
+        mask,
     };
     let mut progress = FitProgress::default();
     let mut zero_level = options.zero_level;
@@ -578,5 +605,117 @@ fn noise_value(
                 .map(Some)
                 .map_err(|error| ImageError::CasaSelection(error.to_string()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summary::{SummaryRow, format_summary};
+    use casa_core::{ArrayValue, Value};
+
+    #[test]
+    fn summary_wraps_right_ascension_into_signed_degrees() {
+        let text = format_summary(
+            [SummaryRow {
+                channel: 0,
+                flux: [10.0, 0.5],
+                peak: [1.0, 0.05],
+                direction: [359.5_f64.to_radians(), -0.5_f64.to_radians()],
+                direction_errors: [1e-5, 1e-5],
+                convolved: [1e-3, 5e-4, 0.5, 1e-5, 1e-5, 0.01],
+                deconvolved: [0.0; 6],
+                frequency_hz: 1.415e9,
+            }],
+            "J2000",
+            "I",
+            "Jy",
+            "Jy/pixel",
+            false,
+            true,
+        );
+        assert!(
+            text.contains("-5.000000000e-01"),
+            "unexpected summary:\n{text}"
+        );
+        assert!(!text.contains("3.595"), "summary did not wrap RA:\n{text}");
+    }
+
+    #[test]
+    fn stretch_false_mask_shape_mismatch_returns_unconverged() {
+        use casa_coordinates::{
+            CoordinateSystem, DirectionCoordinate, Projection, ProjectionType, SpectralCoordinate,
+        };
+        use casa_core::measures::direction::DirectionRef;
+        use casa_core::measures::frequency::FrequencyRef;
+        use casa_images::PagedImage;
+        use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("cube.im");
+        let mask_path = dir.path().join("mask.im");
+
+        let mut coords = CoordinateSystem::new();
+        let arcsec = std::f64::consts::PI / 648_000.0;
+        coords.add_coordinate(DirectionCoordinate::new(
+            DirectionRef::J2000,
+            Projection::new(ProjectionType::SIN),
+            [0.0, 0.0],
+            [-arcsec, arcsec],
+            [8.0, 8.0],
+        ));
+        coords.add_coordinate(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            1.42e9,
+            1e6,
+            0.0,
+            1.42e9,
+        ));
+
+        let mut cube =
+            PagedImage::<f32>::create(vec![16, 16, 3], coords.clone(), &img_path).unwrap();
+        cube.put_slice(
+            &ArrayD::from_elem(IxDyn(&[16, 16, 3]).f(), 1.0_f32),
+            &[0, 0, 0],
+        )
+        .unwrap();
+        cube.set_units("Jy/pixel").unwrap();
+        cube.save().unwrap();
+
+        let mut mask_img = PagedImage::<f32>::create(vec![16, 16, 1], coords, &mask_path).unwrap();
+        mask_img
+            .put_slice(
+                &ArrayD::from_elem(IxDyn(&[16, 16, 1]).f(), 1.0_f32),
+                &[0, 0, 0],
+            )
+            .unwrap();
+        mask_img.save().unwrap();
+
+        let expr = format!("\"{}\">0", mask_path.display());
+        let fit = super::fit_image_components(
+            &cube,
+            super::FitComponentsOptions {
+                pixel_box: None,
+                region: None,
+                channels: None,
+                stokes: None,
+                mask: Some(&expr),
+                destinations: &[],
+                stretch: false,
+                include_pixels: &[-1.0],
+                exclude_pixels: &[-1.0],
+                estimates: None,
+                zero_level: None,
+                beams: None,
+                rms: None,
+                report_log: false,
+                noise_fwhm: None,
+            },
+        )
+        .unwrap();
+        assert!(fit.components.is_empty());
+        let Some(Value::Array(ArrayValue::Bool(conv))) = fit.record.get("converged") else {
+            panic!("missing converged array");
+        };
+        assert_eq!(conv.as_slice().unwrap(), &[false, false, false]);
     }
 }

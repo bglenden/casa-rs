@@ -7,6 +7,7 @@
     "image-tool",
     "ms"
   ],
+  "imaging_suites": ["vpmanager", "sdintimaging", "synthesisutils"],
   "suite_filters": {
     "agentflagger": "test_tsys or test_bpass",
     "image_statistics": "not test_CAS_11460"
@@ -17,12 +18,18 @@
       "scope_manifest": "resources/casa-compat/tclean-case-scope.json",
       "notes": "Qualified via the tclean case-scope harness and imaging acceptance gates."
     },
+    "widebandpbcor": {
+      "test_file": "resources/casa-compat/upstream-plot-imaging-tests/casa-6.7.6.14/test_task_tclean.py",
+      "notes": "Run upstream_plot_imaging_suite.py widebandpbcor with the refim_oneshiftpoint.mosaic.ms fixture. CASA prepares the tclean inputs in both runs."
+    },
     "plotms": {
       "test_file": "resources/casa-compat/upstream-plot-imaging-tests/casaplotms-2.9.1/test_task_plotms.py",
       "notes": "Requires casaplotms test fixtures and an offscreen/desktop Qt display."
     }
   },
   "no_upstream_module": [
+    "apparentsens",
+    "msuvbin",
     "simalma",
     "uvsub"
   ]

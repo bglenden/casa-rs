@@ -486,9 +486,7 @@ class _ProcTaskInfo(ctypes.Structure):
     ]
 
 
-def read_darwin_process_snapshot(pid: int) -> dict[str, int | None]:
-    """Read low-overhead, cumulative process counters from Darwin libproc."""
-
+def _darwin_rusage(pid: int) -> tuple[ctypes.CDLL, _RusageInfoV4]:
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         raise ValueError("process PID must be a positive integer")
     library_name = ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib"
@@ -508,7 +506,20 @@ def read_darwin_process_snapshot(pid: int) -> dict[str, int | None]:
     if proc_pid_rusage(pid, 4, ctypes.byref(usage)) != 0:
         error_number = ctypes.get_errno()
         raise OSError(error_number, os.strerror(error_number), pid)
+    return libproc, usage
 
+
+def read_darwin_cpu_counters(pid: int) -> dict[str, int]:
+    """Return cumulative instructions and cycles outside the host sample schema."""
+
+    _, usage = _darwin_rusage(pid)
+    return {"instructions": int(usage.ri_instructions), "cycles": int(usage.ri_cycles)}
+
+
+def read_darwin_process_snapshot(pid: int) -> dict[str, int | None]:
+    """Read low-overhead, cumulative process counters from Darwin libproc."""
+
+    libproc, usage = _darwin_rusage(pid)
     proc_pidinfo = libproc.proc_pidinfo
     proc_pidinfo.argtypes = [
         ctypes.c_int,

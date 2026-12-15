@@ -13,12 +13,6 @@ use super::imager_task_schema_bundle;
 /// Add the task's name, casa-rs's version and every parameter to the images
 /// of prefix `imagename`. As in CASA's task, a failure is a warning: the run
 /// has published its products.
-pub(crate) fn write_tclean_history(imagename: &Path, task: &TaskInvocation<'_>) {
-    write_imaging_history("tclean", imagename, task);
-}
-
-/// Write CASA task history to images matching prefix `imagename` for `task_name`
-/// (`tclean` or `deconvolve`).
 pub(crate) fn write_imaging_history(task_name: &str, imagename: &Path, task: &TaskInvocation<'_>) {
     let history = history_lines(task_name, |name| task.session().given(name).cloned());
     for path in image_paths(imagename) {

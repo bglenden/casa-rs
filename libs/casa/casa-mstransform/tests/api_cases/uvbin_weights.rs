@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! Integration tests for `msuvbin` `WEIGHT_SPECTRUM` undefined-cell fallback to `WEIGHT`.
+
+use casa_core::{ArrayValue, Complex32, PrimitiveType, ScalarValue, Value};
+use casa_ms::MeasurementSet;
+use casa_mstransform::{MsUvBinOptions, msuvbin};
+use casa_tables::ColumnSchema;
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+use tempfile::tempdir;
+
+use crate::common::{NUM_CHAN, NUM_CORR, create_msexplore_fixture_ms};
+
+#[test]
+fn msuvbin_falls_back_to_weight_when_weight_spectrum_is_undefined() {
+    let dir = tempdir().expect("tempdir");
+    let all_undef = create_msexplore_fixture_ms(dir.path());
+    let ws_def = ColumnSchema::array_variable("WEIGHT_SPECTRUM", PrimitiveType::Float32, Some(2));
+    {
+        let mut ms = MeasurementSet::open(&all_undef).unwrap();
+        ms.main_table_mut()
+            .add_column(ws_def.clone(), None)
+            .expect("add empty WEIGHT_SPECTRUM");
+        ms.save().unwrap();
+    }
+
+    // All WEIGHT_SPECTRUM cells are undefined (None), matching mssel_test_small.ms.
+    let grid_undef = dir.path().join("grid_all_undef.ms");
+    let rep = msuvbin(&MsUvBinOptions {
+        input_ms: all_undef,
+        output_ms: grid_undef,
+        imsize: [16, 16],
+        cell: ["10arcsec".to_owned(), "10arcsec".to_owned()],
+        ncorr: 1,
+        nchan: 4,
+        ..MsUvBinOptions::default()
+    })
+    .expect("msuvbin with all-undefined WEIGHT_SPECTRUM");
+    assert!(rep.affected_cells > 0);
+
+    // Mixed MS: row 0 undefined WEIGHT_SPECTRUM (uses WEIGHT[0]=100), row 1 defined (=12.5).
+    let mixed_src_dir = dir.path().join("mixed_src");
+    std::fs::create_dir_all(&mixed_src_dir).unwrap();
+    let mixed = create_msexplore_fixture_ms(&mixed_src_dir);
+    {
+        let mut ms = MeasurementSet::open(&mixed).unwrap();
+        let uvw0 = ArrayD::from_shape_vec(vec![3], vec![30.0_f64, 40.0, 0.0]).unwrap();
+        let vis = |re: f32| {
+            ArrayValue::Complex32(
+                ArrayD::from_shape_vec(
+                    IxDyn(&[NUM_CORR, NUM_CHAN]).f(),
+                    vec![Complex32::new(re, 0.0); NUM_CORR * NUM_CHAN],
+                )
+                .unwrap(),
+            )
+        };
+        ms.main_table_mut()
+            .add_column(ws_def, None)
+            .expect("add WEIGHT_SPECTRUM");
+        for row in 0..4usize {
+            let table = ms.main_table_mut();
+            table
+                .row_accessor_mut()
+                .set_cell(row, "UVW", Value::Array(ArrayValue::Float64(uvw0.clone())))
+                .unwrap();
+            table
+                .row_accessor_mut()
+                .set_cell(
+                    row,
+                    "DATA",
+                    Value::Array(vis(if row == 0 { 2.0 } else { 5.0 })),
+                )
+                .unwrap();
+            if row >= 2 {
+                table
+                    .row_accessor_mut()
+                    .set_cell(row, "FLAG_ROW", Value::Scalar(ScalarValue::Bool(true)))
+                    .unwrap();
+            }
+        }
+        let ws_row1 = ArrayD::from_elem(IxDyn(&[NUM_CORR, NUM_CHAN]).f(), 12.5_f32);
+        ms.main_table_mut()
+            .cell_accessor_mut(1, "WEIGHT_SPECTRUM")
+            .and_then(|mut cell| cell.set(Value::Array(ArrayValue::Float32(ws_row1))))
+            .unwrap();
+        ms.save().unwrap();
+    }
+
+    let grid_mixed = dir.path().join("grid_mixed.ms");
+    msuvbin(&MsUvBinOptions {
+        input_ms: mixed,
+        output_ms: grid_mixed.clone(),
+        imsize: [16, 16],
+        cell: ["10arcsec".to_owned(), "10arcsec".to_owned()],
+        ncorr: 1,
+        nchan: 1,
+        ..MsUvBinOptions::default()
+    })
+    .expect("msuvbin with mixed WEIGHT_SPECTRUM");
+
+    let gm = MeasurementSet::open(&grid_mixed).unwrap();
+    let dcol = gm
+        .main_table()
+        .column_accessor("DATA")
+        .unwrap()
+        .array_cells_owned(&(0..gm.row_count()).collect::<Vec<_>>())
+        .unwrap();
+    let wcol = gm
+        .main_table()
+        .column_accessor("WEIGHT_SPECTRUM")
+        .unwrap()
+        .array_cells_owned(&(0..gm.row_count()).collect::<Vec<_>>())
+        .unwrap();
+    let mut found = None;
+    for (dc, wc) in dcol.into_iter().zip(wcol) {
+        if let (Some(ArrayValue::Complex32(da)), Some(ArrayValue::Float32(wa))) = (dc, wc)
+            && wa[[0, 0]] > 0.0
+        {
+            found = Some((da[[0, 0]].re, wa[[0, 0]]));
+        }
+    }
+    let (vis_re, weight_sum) = found.expect("non-empty binned cell");
+    // ncorr=1 bins both RR (corr 0, WEIGHT=100) and LL (corr 3, WEIGHT=103): 16 ch * (203 + 25) = 3648.
+    assert!(
+        (weight_sum - 3648.0).abs() < 1e-4,
+        "weight_sum={weight_sum}"
+    );
+    let expected_re = (203.0 * 2.0 + 25.0 * 5.0) / 228.0;
+    assert!(
+        (vis_re - expected_re).abs() < 1e-5,
+        "got vis_re={vis_re} expected {expected_re}"
+    );
+}

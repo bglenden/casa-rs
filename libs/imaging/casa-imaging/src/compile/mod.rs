@@ -1076,6 +1076,9 @@ pub(crate) fn override_automatic_cell_cache_floor(bytes: usize) -> AutomaticCell
 }
 
 impl Deployment {
+    pub(crate) fn main_coordinates(&self) -> &casa_coordinates::CoordinateSystem {
+        self.publication.writer.main_coordinates()
+    }
     /// Create every domain's output directory, settle the spill directory
     /// beside the main image, bring a native AW cache to the request's
     /// policy and grid on `backend`, the device the request resolved to on
@@ -1105,6 +1108,7 @@ impl Deployment {
                 })?;
         Ok(ApplicationNative {
             runtime: ApplicationRuntime {
+                density: None,
                 host,
                 resource_policy,
                 backend,
@@ -1256,6 +1260,13 @@ fn deployment(
             psfcutoff: request.psfcutoff,
         }
     })?;
+    if request.explicit_mvc_grid {
+        controls = match request.gridder {
+            crate::Gridder::Standard { .. } => controls.with_direct_taylor_sum(),
+            crate::Gridder::Mosaic { .. } => controls.with_common_beam_taylor_sum(),
+            _ => controls,
+        };
+    }
     if let Some(model) = primary_beam {
         controls = controls.with_primary_beam_model(model);
     }

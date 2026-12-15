@@ -287,7 +287,7 @@ pub use schema::{
 pub use sorting::{TableGroup, TableIterator};
 pub mod asdm_bdf;
 pub use storage::asdm_stman::AsdmBdfIndex;
-pub use storage::table_control::read_table_record_file;
+pub use storage::table_control::{read_table_record_file, write_table_record_file};
 #[doc(hidden)]
 pub use storage::virtual_compress::{ComplexCompression, ComplexScale};
 pub use storage::{

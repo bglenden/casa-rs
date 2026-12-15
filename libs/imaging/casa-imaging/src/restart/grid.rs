@@ -114,7 +114,7 @@ fn use_saved_psf_reference(
     requested.replace_coordinate(0, direction.coordinate());
 }
 
-fn check_coordinates(
+pub(crate) fn check_coordinates(
     actual: &CoordinateSystem,
     requested: &CoordinateSystem,
 ) -> Result<(), String> {

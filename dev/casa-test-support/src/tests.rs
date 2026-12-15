@@ -388,9 +388,8 @@ fn casa_python_discovery_uses_env_candidates_and_callable_probes() {
 #[test]
 fn git_head_commit_reports_only_successful_nonempty_revisions() {
     let dir = tempdir().unwrap();
-    assert_eq!(git_head_commit(dir.path()), None);
-
     let repo = dir.path().join("repo");
+    assert_eq!(git_head_commit(&repo), None);
     std::fs::create_dir(&repo).unwrap();
     assert!(
         Command::new("git")
@@ -401,6 +400,8 @@ fn git_head_commit_reports_only_successful_nonempty_revisions() {
             .unwrap()
             .success()
     );
+    // An empty repository has no HEAD even when TMPDIR is inside a checkout.
+    assert_eq!(git_head_commit(&repo), None);
     assert!(
         Command::new("git")
             .arg("-C")

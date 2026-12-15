@@ -385,6 +385,7 @@ dependencies = [
  "fitsio",
  "ndarray",
  "num-complex",
+ "rayon",
  "schemars",
  "serde",
  "tempfile",
@@ -476,6 +477,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-metal",
+ "tempfile",
  "tracing",
 ]
 
@@ -648,6 +650,7 @@ dependencies = [
  "casa-test-support",
  "fitsio",
  "flate2",
+ "fs2",
  "ndarray",
  "num-complex",
  "rayon",
@@ -994,6 +997,7 @@ dependencies = [
  "casa-flagging",
  "casa-imageanalysis",
  "casa-images",
+ "casa-imaging",
  "casa-measures",
  "casa-ms",
  "casa-mstransform",

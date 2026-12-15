@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from perf_harness.host_telemetry import (
     DarwinHostTelemetrySampler,
@@ -17,6 +19,7 @@ from perf_harness.host_telemetry import (
     LEGACY_SCOPE,
     SAMPLE_FIELDS,
     build_host_telemetry_result,
+    read_darwin_cpu_counters,
     read_darwin_host_snapshot,
     read_process_pid_receipt,
     read_darwin_volume_snapshot,
@@ -72,6 +75,17 @@ IOREG = """+-o IOBlockStorageDriver  <class IOBlockStorageDriver>
 
 
 class HostTelemetryTests(unittest.TestCase):
+    def test_cpu_counters_preserve_wide_values(self) -> None:
+        usage = SimpleNamespace(ri_instructions=2**43 + 1, ri_cycles=2**41 + 7)
+        with patch("perf_harness.host_telemetry._darwin_rusage", return_value=(None, usage)) as read:
+            self.assertEqual(
+                read_darwin_cpu_counters(123),
+                {"instructions": 2**43 + 1, "cycles": 2**41 + 7},
+            )
+            read.assert_called_once_with(123)
+        with self.assertRaises(ValueError):
+            read_darwin_cpu_counters(0)
+
     def test_darwin_snapshot_parses_required_pressure_and_swap_counters(self) -> None:
         outputs = iter((VM_STAT, MEMORY_PRESSURE, SWAP_USAGE))
 

@@ -186,7 +186,7 @@ fn raw_plane(
             plane,
             domain_ordinal: 0,
             polarization: 0,
-            reuses_single_psf: false,
+            reuses_single_psf: planned.reuses_single_psf,
             saved_weighted_residual: false,
             saved_cube_model_plane: None,
             fitted_beam: None,

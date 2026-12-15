@@ -71,6 +71,10 @@ impl TableUseLock {
         Self::open(path, true, 1, true)
     }
 
+    pub(crate) fn hold_read_waiting(path: &Path) -> Result<Self, TableError> {
+        Self::open(path, true, 0, true)
+    }
+
     /// The modification counter of the table held by this guard.
     ///
     /// # Errors

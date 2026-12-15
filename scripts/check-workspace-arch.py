@@ -557,14 +557,23 @@ def declared_file(declaring: Path, inline: tuple[str, ...], name: str, path: str
     return None
 
 
+def _crate_roots_for(directory: Path) -> list[Path]:
+    roots = [path for path in (directory / "lib.rs", directory / "main.rs") if path.is_file()]
+    roots += sorted((directory / "bin").glob("*.rs")) + sorted((directory / "bin").glob("*/main.rs"))
+    return roots
+
+
 def test_only_files(root: Path) -> set[Path]:
     """Files under `root` that only `#[cfg(test)]` module declarations bring
     into their crate: test code kept out of line, like an inline test
-    module. Each crate root under `root` (`lib.rs`, `main.rs`, `bin/`) is
-    walked through its declarations; a file that production declarations
+    module. Each crate root under or enclosing `root` (`lib.rs`, `main.rs`, `bin/`)
+    is walked through its declarations; a file that production declarations
     reach, or that none reaches, is production."""
-    crate_roots = [path for path in (root / "lib.rs", root / "main.rs") if path.is_file()]
-    crate_roots += sorted((root / "bin").glob("*.rs")) + sorted((root / "bin").glob("*/main.rs"))
+    crate_dir = root
+    crate_roots = _crate_roots_for(crate_dir)
+    while not crate_roots and crate_dir != REPO_ROOT and crate_dir.parent != crate_dir:
+        crate_dir = crate_dir.parent
+        crate_roots = _crate_roots_for(crate_dir)
     reached = {True: set(), False: set()}
     pending = [(path, True) for path in crate_roots]
     while pending:

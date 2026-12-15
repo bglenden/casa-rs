@@ -5,7 +5,7 @@ use std::path::Path;
 use casa_coordinates::{CoordinateSystem, CoordinateType};
 use casa_core::{ArrayD, ArrayValue, RecordValue, Value};
 use casa_lattices::TiledShape;
-use ndarray::{Axis, IxDyn};
+use ndarray::{Axis, IxDyn, ShapeBuilder};
 
 use casa_images::{Image, ImageError, MutableImageInterface};
 
@@ -223,7 +223,11 @@ impl ProfileProducts {
                     info.beam_set.set_all(beam);
                 }
                 image.set_image_info(&info)?;
-                let spectrum = Some(SpectrumProduct { image, mask: None });
+                let spectrum = Some(SpectrumProduct::new(
+                    image,
+                    output.shape.clone(),
+                    fit.selection.axis,
+                ));
                 if matches!(product.kind, Kind::Model) {
                     output.model = spectrum;
                 } else {
@@ -244,53 +248,42 @@ impl ProfileProducts {
         if self.model.is_none() && self.residual.is_none() {
             return Ok(());
         }
-        let mut shape = vec![1; self.shape.len()];
-        shape[axis] = data.values.len();
-        let dims = IxDyn(&shape);
         if outcome.is_none() {
-            let values = array(dims.clone(), data.values.clone());
-            let mask = array(dims, data.valid.clone());
             for output in [&mut self.model, &mut self.residual].into_iter().flatten() {
-                output.put(&values, &mask, position)?;
+                output.put_lane(position, axis, &data.values, &data.valid)?;
             }
             return Ok(());
         }
         let fit = outcome.filter(|outcome| outcome.valid);
-        let solution = fit.and_then(|fit| {
-            fit.solution.as_ref().map(|(curve, solution)| {
-                fit.x
-                    .iter()
-                    .map(|&x| curve.fitted_value(&solution.values, x))
-                    .collect::<Vec<_>>()
+        let values: Vec<f64> = fit
+            .and_then(|fit| {
+                fit.solution.as_ref().map(|(curve, solution)| {
+                    fit.x
+                        .iter()
+                        .map(|&x| curve.fitted_value(&solution.values, x))
+                        .collect::<Vec<_>>()
+                })
             })
-        });
-        let values = solution.unwrap_or_else(|| vec![f64::NAN; data.values.len()]);
-        let mask = array(
-            dims.clone(),
-            fit.map_or_else(|| vec![false; data.values.len()], |fit| fit.mask.clone()),
-        );
+            .unwrap_or_else(|| vec![f64::NAN; data.values.len()]);
+        let valid: Vec<bool> =
+            fit.map_or_else(|| vec![false; data.values.len()], |fit| fit.mask.clone());
         if let Some(output) = &mut self.model {
-            let model = array(
-                dims.clone(),
-                values.iter().map(|&value| value as f32).collect(),
-            );
-            output.put(&model, &mask, position)?;
+            let model: Vec<f32> = values.iter().map(|&value| value as f32).collect();
+            output.put_lane(position, axis, &model, &valid)?;
         }
         if let Some(output) = &mut self.residual {
             let log = fit.is_some_and(|fit| fit.logarithmic);
-            let residual = array(
-                dims,
-                data.values
-                    .iter()
-                    .zip(&values)
-                    .map(|(&datum, &prediction)| {
-                        let datum = f64::from(datum);
-                        let ordinate = if log { datum.ln() } else { datum };
-                        (ordinate - prediction) as f32
-                    })
-                    .collect(),
-            );
-            output.put(&residual, &mask, position)?;
+            let residual: Vec<f32> = data
+                .values
+                .iter()
+                .zip(&values)
+                .map(|(&datum, &prediction)| {
+                    let datum = f64::from(datum);
+                    let ordinate = if log { datum.ln() } else { datum };
+                    (ordinate - prediction) as f32
+                })
+                .collect();
+            output.put_lane(position, axis, &residual, &valid)?;
         }
         Ok(())
     }
@@ -305,6 +298,7 @@ impl ProfileProducts {
         axis_unit: &str,
     ) -> Result<(), ImageError> {
         for mut spectrum in [self.model, self.residual].into_iter().flatten() {
+            spectrum.flush()?;
             spectrum.image.save()?;
         }
         let mut shape = self.shape;
@@ -376,12 +370,131 @@ impl ProfileProducts {
     }
 }
 
+struct ProductBlock {
+    origin: Vec<usize>,
+    shape: Vec<usize>,
+    values: ArrayD<f32>,
+    mask: ArrayD<bool>,
+    has_masked: bool,
+}
+
 struct SpectrumProduct {
     image: Image,
     mask: Option<String>,
+    full_shape: Vec<usize>,
+    geometry: Vec<usize>,
+    block: Option<ProductBlock>,
 }
 
 impl SpectrumProduct {
+    fn new(image: Image, full_shape: Vec<usize>, axis: usize) -> Self {
+        let mut geometry = vec![1; full_shape.len()];
+        let length = full_shape[axis];
+        geometry[axis] = length;
+        let mut budget = (1_048_576 / length.max(1)).max(1);
+        for (dim, size) in geometry.iter_mut().enumerate() {
+            if dim != axis {
+                *size = full_shape[dim].min(budget);
+                budget /= *size;
+            }
+        }
+        Self {
+            image,
+            mask: None,
+            full_shape,
+            geometry,
+            block: None,
+        }
+    }
+
+    fn put_lane(
+        &mut self,
+        position: &[usize],
+        axis: usize,
+        values: &[f32],
+        valid: &[bool],
+    ) -> Result<(), ImageError> {
+        let needs_new = self.block.as_ref().is_none_or(|b| {
+            position
+                .iter()
+                .zip(&b.origin)
+                .zip(&b.shape)
+                .enumerate()
+                .any(|(dim, ((&p, &o), &s))| dim != axis && (p < o || p - o >= s))
+        });
+        if needs_new {
+            self.flush()?;
+            let origin: Vec<usize> = position
+                .iter()
+                .zip(&self.geometry)
+                .enumerate()
+                .map(|(dim, (&p, &g))| if dim == axis { 0 } else { p / g * g })
+                .collect();
+            let shape: Vec<usize> = self
+                .full_shape
+                .iter()
+                .zip(&origin)
+                .zip(&self.geometry)
+                .map(|((&full, &start), &g)| g.min(full - start))
+                .collect();
+            let dims = IxDyn(&shape).f();
+            self.block = Some(ProductBlock {
+                origin,
+                shape,
+                values: ArrayD::zeros(dims.clone()),
+                mask: ArrayD::from_elem(dims, true),
+                has_masked: false,
+            });
+        }
+        let block = self.block.as_mut().expect("block allocated");
+        let mut base = 0usize;
+        let mut stride = 1usize;
+        let mut axis_stride = 1usize;
+        for (dim, (&p, &o)) in position.iter().zip(&block.origin).enumerate() {
+            let dim_len = block.shape[dim];
+            if dim == axis {
+                axis_stride = stride;
+            } else {
+                base += (p - o) * stride;
+            }
+            stride *= dim_len;
+        }
+        let val_slice = block
+            .values
+            .as_slice_memory_order_mut()
+            .expect("f-order block values");
+        let mask_slice = block
+            .mask
+            .as_slice_memory_order_mut()
+            .expect("f-order block mask");
+        for (c, (&v, &m)) in values.iter().zip(valid).enumerate() {
+            let idx = base + c * axis_stride;
+            val_slice[idx] = v;
+            mask_slice[idx] = m;
+            if !m {
+                block.has_masked = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), ImageError> {
+        let Some(block) = self.block.take() else {
+            return Ok(());
+        };
+        self.image.put_slice(&block.values, &block.origin)?;
+        if block.has_masked {
+            if self.mask.is_none() {
+                self.mask = Some(self.image.create_filled_pixel_mask(true)?);
+            }
+            if let Some(name) = self.mask.as_deref() {
+                self.image
+                    .put_mask_slice(name, &block.mask, &block.origin)?;
+            }
+        }
+        Ok(())
+    }
+
     fn put(
         &mut self,
         pixels: &ArrayD<f32>,
@@ -442,10 +555,11 @@ fn write_sigma(
     let shape = fit.source.shape().to_vec();
     let rank = shape.len();
     let axis = fit.selection.axis;
-    let mut output = SpectrumProduct {
-        image: create(shape.clone(), &fit.original_coordinates, path)?,
-        mask: None,
-    };
+    let mut output = SpectrumProduct::new(
+        create(shape.clone(), &fit.original_coordinates, path)?,
+        shape.clone(),
+        axis,
+    );
     if let Some(image) = sigma.full_size_image() {
         output.image.set_units(image.units())?;
         output.image.set_misc_info(image.misc_info())?;

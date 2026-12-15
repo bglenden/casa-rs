@@ -48,6 +48,7 @@ pub(crate) struct OpenedObservation {
 
 /// What the native run needs besides the compiled problem and its runtime.
 pub(crate) struct NativeInput {
+    pub(crate) single_dish: Option<crate::joint::Inputs>,
     /// Prepared MVC Taylor view for this cube run, when requested.
     pub(crate) mvc_taylor: Option<crate::compile::TaylorView>,
     pub(crate) psf_view: Option<CompiledProblem>,
@@ -144,6 +145,7 @@ impl From<std::io::Error> for NativeError {
 /// A native run ready to start: its admitted source and what its passes,
 /// cycles and products need. Its setup chooses and forms its worker teams.
 pub(crate) struct NativeRun {
+    single_dish: Option<Box<crate::joint::Cube>>,
     mvc_taylor: Option<crate::compile::CompiledTaylorView>,
     psf_view: Option<psf::PsfRoute>,
     runtime: ApplicationRuntime,
@@ -237,6 +239,7 @@ pub(crate) fn batch_route(
     let stores = routes
         .into_iter()
         .map(|(opened, selection, plan, pointing_budget)| {
+            let shared_pointing_table = opened.msv2().is_some();
             let store = match &write_back {
                 Some(write_back) => imaging::RouteStore::Write(Box::new(
                     write_back
@@ -250,6 +253,7 @@ pub(crate) fn batch_route(
                 selection,
                 plan,
                 pointing_budget,
+                shared_pointing_table,
             })
         })
         .collect::<Result<Vec<_>, NativeError>>()?;
@@ -378,7 +382,23 @@ pub(crate) fn prepare(
         .zip(measures)
         .map(|(view, measures)| psf::PsfRoute::new(view, measures, (problem, &route), &runtime))
         .transpose()?;
+    let single_dish = input
+        .single_dish
+        .map(|input| {
+            crate::joint::Cube::prepare(
+                input,
+                problem,
+                publication.writer.main_coordinates(),
+                &runtime,
+            )
+        })
+        .transpose()
+        .map_err(NativeError::Other)?;
+    if single_dish.is_some() {
+        publication.controls = publication.controls.with_reused_single_psf();
+    }
     Ok(NativeRun {
+        single_dish,
         mvc_taylor,
         psf_view,
         runtime,
@@ -472,6 +492,7 @@ pub(crate) fn run(
     summary: &mut RunSummary,
 ) -> Result<impl FnOnce(RunSummary) -> ImagingOutcome + use<>, NativeError> {
     let NativeRun {
+        single_dish,
         mvc_taylor,
         psf_view,
         runtime,
@@ -533,6 +554,7 @@ pub(crate) fn run(
     let saved_fields = saved_field_mask_bytes(existing.as_ref(), &outlier_psfs);
     let outcome = imaging::run(
         imaging::ImagingInputs {
+            single_dish,
             problem,
             mvc: mvc_taylor.as_ref().and_then(|view| {
                 (view
@@ -573,6 +595,7 @@ pub(crate) fn run(
             policy: runtime.resource_policy,
             teams: &teams,
             cancel: runtime.cancel.clone(),
+            density: runtime.density.as_deref(),
             spill_directory: &runtime.spill_directory,
             aw_catalog,
             awp2,
@@ -955,8 +978,15 @@ fn publish_products(
     if let Some(alpha) = source.mem_alpha {
         publication.writer.set_mem_alpha(alpha)?;
     }
-    let (products, held) =
-        stage_products(problem, source, runtime, &publication, team, lanes, false)?;
+    let (products, held) = stage_products(
+        problem,
+        source,
+        runtime,
+        &mut publication,
+        team,
+        lanes,
+        false,
+    )?;
     if runtime.cancel.is_cancelled() {
         // The staged members are removed when the writer drops.
         return Err(Cancelled.into());
@@ -1009,7 +1039,7 @@ struct MvcProducts {
 fn publish_mvc_products(
     source: MvcProductSource<'_>,
     runtime: &ApplicationRuntime,
-    publication: ApplicationPublication,
+    mut publication: ApplicationPublication,
     team: &WorkerTeam,
     published: &mut Vec<String>,
     lanes: &mut (usize, Option<String>),
@@ -1032,6 +1062,7 @@ fn publish_mvc_products(
             crate::mvc::TaylorCompletion {
                 scientific: taylor_science,
                 primary_beam,
+                mosaic_beam,
             },
         reservation: taylor_reservation,
     } = taylor;
@@ -1045,7 +1076,7 @@ fn publish_mvc_products(
         vla_selection_hz,
         primary_beam: _,
     } = cube;
-    let taylor_publication = ApplicationPublication {
+    let mut taylor_publication = ApplicationPublication {
         controls: saved_residual_mask_bytes.map_or(publication.controls, |bytes| {
             publication.controls.preserving_weighted_residuals(bytes)
         }),
@@ -1072,7 +1103,7 @@ fn publish_mvc_products(
             )),
         },
         runtime,
-        &publication,
+        &mut publication,
         team,
         lanes,
         !cube_model_created,
@@ -1087,10 +1118,13 @@ fn publish_mvc_products(
             saved_psf_beams: saved.and_then(|saved| saved.taylor.psf_beams()),
             outlier_psf_beams: Vec::new(),
             vla_selection_hz: None,
-            primary_beam: Some(ProductPrimaryBeam::MvcTaylor(&primary_beam, saved)),
+            primary_beam: Some(ProductPrimaryBeam::MvcTaylor(
+                mosaic_beam.as_deref().unwrap_or(&primary_beam),
+                saved,
+            )),
         },
         runtime,
-        &taylor_publication,
+        &mut taylor_publication,
         team,
         lanes,
         false,
@@ -1143,7 +1177,7 @@ fn stage_products(
     problem: &CompiledProblem,
     source: ProductSource<'_>,
     runtime: &ApplicationRuntime,
-    publication: &ApplicationPublication,
+    publication: &mut ApplicationPublication,
     team: &WorkerTeam,
     lanes: &mut (usize, Option<String>),
     omit_uncreated_mvc_cube_model: bool,
@@ -1165,15 +1199,16 @@ fn stage_products(
         let saved = match beam {
             ProductPrimaryBeam::MvcCube(beam, saved, preserve_residual) => {
                 preserve_cube_residual = preserve_residual;
-                if !preserve_residual {
+                if !preserve_residual && !controls.direct_taylor_sum() {
                     inputs = inputs.with_cube_taylor_primary_beam(beam)?;
                 }
                 saved.map(|beam| (beam, false))
             }
             ProductPrimaryBeam::MvcTaylor(beam, saved) => {
-                inputs = inputs
-                    .with_taylor_primary_beam(beam)?
-                    .with_taylor_residual_sum_weight(1.0)?;
+                if !controls.direct_taylor_sum() {
+                    inputs = inputs.with_taylor_primary_beam(beam)?;
+                }
+                inputs = inputs.with_taylor_residual_sum_weight(1.0)?;
                 saved.map(|saved| (&saved.taylor_pb, saved.taylor.has_higher_primary_beam()))
             }
             ProductPrimaryBeam::SavedMosaic(beam) => {
@@ -1287,6 +1322,9 @@ fn stage_products(
             ..Default::default()
         },
     )?;
+    publication
+        .writer
+        .set_product_memory(demand.peak_residency_bytes(), free);
     let generation =
         produce_continuum_members(&planned, &inputs, window, team, &publication.writer)?;
     Ok((

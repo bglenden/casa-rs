@@ -399,7 +399,7 @@ fn sky_states(ms: &MeasurementSet) -> Result<Vec<i32>, WvrError> {
         let ScalarValue::String(mode) = cell else {
             continue;
         };
-        if sky_mode(&mode) {
+        if sky_mode(mode) {
             ids.push(row as i32);
         }
     }

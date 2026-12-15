@@ -467,11 +467,7 @@ impl ArrayTransform {
             None
         };
         let reverse = row.reverse && channel_axis(name);
-        let scale = match name {
-            "WEIGHT" | "WEIGHT_SPECTRUM" => self.scale,
-            "SIGMA" | "SIGMA_SPECTRUM" => self.scale.sqrt().recip(),
-            _ => 1.0,
-        };
+        let scale = weight_factor(name, self.scale);
         if permute.is_none() && !reverse && scale == 1.0 {
             return Ok(value);
         }
@@ -524,6 +520,14 @@ fn reorder<T: Clone>(
 
 fn channel_axis(name: &str) -> bool {
     !matches!(name, "UVW" | "WEIGHT" | "SIGMA")
+}
+
+pub(crate) fn weight_factor(name: &str, scale: f32) -> f32 {
+    match name {
+        "WEIGHT" | "WEIGHT_SPECTRUM" => scale,
+        "SIGMA" | "SIGMA_SPECTRUM" => scale.sqrt().recip(),
+        _ => 1.0,
+    }
 }
 
 fn weight_column(name: &str) -> bool {

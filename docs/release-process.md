@@ -53,6 +53,13 @@ Before qualifying the candidate, review the release-facing documentation.
 - Check the root `README.md` and `docs/install.md` against the release scope.
   Verify the install commands, supported platforms and Python versions,
   runtime data requirements, known limitations, and upgrade and rollback links.
+- Review and refresh the complete CASA task and tool compatibility inventory
+  (`resources/casa-compat/casa-6.7.6.14/inventory.json` and
+  `resources/casa-compat/casa-6.7.6.14/unimplemented.json`) using
+  `scripts/test-casa-inventory.sh` and `python3 scripts/check-casa-inventory.py`.
+  Verify that newly implemented tasks and tools move out of the unimplemented
+  lists, remaining unimplemented items have accurate categories and reasons,
+  and `README.md` matches the release scope.
 - Review `frontends/casars-python/README.md` separately. It supplies the Python
   package description used by the distribution metadata.
 - Edit `AGENTS.md` when its standing contributor rules change.
@@ -197,8 +204,9 @@ workflows when qualifying a final release or patch.
 ## Finalize the release before tagging
 
 1. Resolve findings from rehearsal and finish the release-facing
-   documentation, including the README, install guide, limitations, and
-   upgrade and rollback instructions. For every release and release
+   documentation, including the README, install guide, limitations, the CASA
+   task/tool compatibility inventory (`inventory.json` and `unimplemented.json`),
+   and upgrade and rollback instructions. For every release and release
    candidate, update the copy-and-paste commands in the [install guide](install.md)
    and release notes with the new GitHub tag and Python package version.
    Before tagging, check the version pins against the rehearsal wheel

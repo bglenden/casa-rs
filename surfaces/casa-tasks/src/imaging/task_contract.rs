@@ -63,6 +63,8 @@ pub fn imager_task_schema_bundle() -> TaskProviderContract {
         parameter_surfaces: vec![
             builtin_surface_bundle("tclean")
                 .expect("built-in tclean parameter surface must remain valid"),
+            builtin_surface_bundle("sdintimaging")
+                .expect("built-in sdintimaging parameter surface must remain valid"),
             builtin_surface_bundle("deconvolve")
                 .expect("built-in deconvolve parameter surface must remain valid"),
         ],
@@ -566,7 +568,14 @@ mod tests {
         );
         assert_eq!(bundle.protocol.surface_kind, ProviderSurfaceKind::Task);
         assert_eq!(bundle.semantic.operations[0].request_kind, "run");
-        assert_eq!(bundle.parameter_surfaces.len(), 2);
+        assert_eq!(
+            bundle
+                .parameter_surfaces
+                .iter()
+                .map(|b| b.surface.id())
+                .collect::<Vec<_>>(),
+            ["tclean", "sdintimaging", "deconvolve"]
+        );
     }
 
     #[test]

@@ -4,6 +4,7 @@
 from collections import defaultdict
 from datetime import datetime, timedelta
 from functools import lru_cache
+from itertools import pairwise
 from math import ceil, floor, isfinite, log10
 
 _MJD_EPOCH = datetime(1858, 11, 17)
@@ -402,8 +403,8 @@ def _mesh_marker(marker, fill):
     xs = np.linspace(bounds.xmin, bounds.xmax, 17)
     ys = np.linspace(bounds.ymin, bounds.ymax, 17)
     regions = []
-    for row, (bottom, top) in enumerate(zip(ys, ys[1:])):
-        for column, (left, right) in enumerate(zip(xs, xs[1:])):
+    for row, (bottom, top) in enumerate(pairwise(ys)):
+        for column, (left, right) in enumerate(pairwise(xs)):
             if fill == "mesh2":
                 filled = (row + column) % 2 == 0
             else:

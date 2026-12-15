@@ -838,3 +838,16 @@ fn selected_scalar_rows_handle_multi_bucket_missing_column_and_oob() {
         "{malformed_err}"
     );
 }
+
+#[test]
+fn serialize_ism_bucket_writes_index_right_after_data() {
+    let raw = write::serialize_ism_bucket(8192, &[0x01], &[(vec![0], vec![0])], false)
+        .expect("serialize succeeds")
+        .expect("bucket fits");
+    assert_eq!(u32::from_le_bytes(raw[0..4].try_into().unwrap()), 5);
+    assert_eq!(raw[4], 0x01);
+    assert_eq!(u32::from_le_bytes(raw[5..9].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(raw[9..13].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(raw[13..17].try_into().unwrap()), 0);
+    assert!(raw[17..].iter().all(|&b| b == 0));
+}

@@ -345,7 +345,7 @@ fn phase_direction_varies(coefficients: &casa_core::ArrayValue) -> bool {
 /// direction coordinate `coordinate`, or `None` when it lies 90° or more
 /// from the coordinate's reference direction. The SIN projection would
 /// otherwise mirror such a pointing onto the near hemisphere.
-fn pointing_pixel(
+pub(crate) fn pointing_pixel(
     coordinate: &casa_coordinates::CoordinateModel,
     pointing: [f64; 2],
 ) -> Result<Option<[f64; 2]>, casa_coordinates::CoordinateError> {

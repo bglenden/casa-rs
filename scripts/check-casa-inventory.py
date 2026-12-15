@@ -35,6 +35,7 @@ import casa_compat_semantics
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CASA_VERSION = "6.7.6.14"
 INVENTORY = REPO_ROOT / "resources" / "casa-compat" / f"casa-{CASA_VERSION}"
+UNIMPLEMENTED = INVENTORY / "unimplemented.json"
 SURFACES = REPO_ROOT / "surfaces" / "casa-contracts" / "resources" / "parameter-surfaces.json"
 DIRECT_TYPES = REPO_ROOT / "surfaces" / "casa-tasks" / "resources" / "casa-direct-types.json"
 VALUE_RULES = DIRECT_TYPES.with_name("casa-value-rules.json")
@@ -42,6 +43,9 @@ TYPE_UNIONS = DIRECT_TYPES.with_name("casa-type-unions.json")
 SINGLE_REQUIRED_PATHS = REPO_ROOT / "surfaces" / "casa-tasks" / "resources" / "casa-single-required-paths.json"
 SEMANTICS = REPO_ROOT / "resources" / "casa-compat" / "semantics"
 TOOL_SIGNATURES = REPO_ROOT / "frontends" / "casars-python" / "python" / "tests" / "data"
+CASARS_TOOLS_INIT = (
+    REPO_ROOT / "frontends" / "casars-python" / "python" / "casars" / "tools" / "__init__.py"
+)
 # The CASA classes casa-rs presents outside `casars.tools`: `simutil` is a
 # Python helper class of CASA's tasks, not a tool.
 TOOL_MODULES = {"simutil": "casars.simutil"}
@@ -55,6 +59,109 @@ PENDING: dict[str, str] = {}
 
 class InventoryError(RuntimeError):
     """The inventory is incomplete or malformed."""
+
+
+def _validate_string_list(index: dict[str, Any], key: str, path: Path) -> list[str]:
+    values = index.get(key)
+    if not isinstance(values, list) or not all(isinstance(item, str) and item for item in values):
+        raise InventoryError(f"{path} lacks a valid {key} list")
+    if sorted(values) != values or len(set(values)) != len(values):
+        raise InventoryError(f"{path} {key} must be sorted and unique")
+    return values
+
+
+def load_implemented_tools(tools_init_path: Path | None = None) -> list[str]:
+    """Return the sorted CASA tool names exported in `casars.tools.__all__`."""
+    path = CASARS_TOOLS_INIT if tools_init_path is None else tools_init_path
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "__all__" for target in node.targets
+        ):
+            values = ast.literal_eval(node.value)
+            if not isinstance(values, list) or not all(isinstance(item, str) and item for item in values):
+                raise InventoryError(f"{path} __all__ must be a list of non-empty strings")
+            if sorted(values) != values or len(set(values)) != len(values):
+                raise InventoryError(f"{path} __all__ must be sorted and unique")
+            return values
+    raise InventoryError(f"{path} lacks __all__")
+
+
+def load_inventory_lists(
+    index_path: Path | None = None,
+    tools_init_path: Path | None = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Validate and return `(unimplemented_tasks, tools, unimplemented_tools)` from `inventory.json`."""
+    path = (INVENTORY / "inventory.json") if index_path is None else index_path
+    index = json.loads(path.read_text(encoding="utf-8"))
+    if index.get("casa_version") != CASA_VERSION:
+        raise InventoryError(f"{path} records CASA {index.get('casa_version')}, not {CASA_VERSION}")
+    tasks = _validate_string_list(index, "tasks", path)
+    unimplemented_tasks = _validate_string_list(index, "unimplemented_tasks", path)
+    overlap_tasks = sorted(set(tasks) & set(unimplemented_tasks))
+    if overlap_tasks:
+        raise InventoryError(f"{path} lists implemented tasks as unimplemented: {overlap_tasks}")
+    tools = _validate_string_list(index, "tools", path)
+    unimplemented_tools = _validate_string_list(index, "unimplemented_tools", path)
+    overlap_tools = sorted(set(tools) & set(unimplemented_tools))
+    if overlap_tools:
+        raise InventoryError(f"{path} lists implemented tools as unimplemented: {overlap_tools}")
+    exposed_tools = load_implemented_tools(tools_init_path)
+    if tools != exposed_tools:
+        raise InventoryError(
+            f"{path} tools list {tools} differs from casars.tools.__all__ {exposed_tools}"
+        )
+    return unimplemented_tasks, tools, unimplemented_tools
+
+
+def load_unimplemented_reasons(
+    unimplemented_tasks: list[str],
+    unimplemented_tools: list[str],
+    reasons_path: Path | None = None,
+) -> dict[str, Any]:
+    """Validate and load `unimplemented.json` against the inventory's unimplemented lists."""
+    path = UNIMPLEMENTED if reasons_path is None else reasons_path
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("casa_version") != CASA_VERSION:
+        raise InventoryError(f"{path} records CASA {data.get('casa_version')}, not {CASA_VERSION}")
+    categories = data.get("categories")
+    if not isinstance(categories, dict) or not categories:
+        raise InventoryError(f"{path} lacks categories")
+    for slug, info in categories.items():
+        if not isinstance(slug, str) or not slug or not isinstance(info, dict):
+            raise InventoryError(f"{path} has malformed category {slug!r}")
+        for field in ("label", "summary"):
+            value = info.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise InventoryError(f"{path} category {slug!r} lacks non-empty {field!r}")
+    for section, expected in (("tasks", unimplemented_tasks), ("tools", unimplemented_tools)):
+        entries = data.get(section)
+        if not isinstance(entries, dict):
+            raise InventoryError(f"{path} lacks {section!r} mapping")
+        missing = sorted(set(expected) - set(entries))
+        extra = sorted(set(entries) - set(expected))
+        if missing or extra:
+            raise InventoryError(
+                f"{path} {section} keys do not match inventory.json (missing={missing}, extra={extra})"
+            )
+        for name, entry in entries.items():
+            if not isinstance(entry, dict):
+                raise InventoryError(f"{path} {section}.{name} must be an object")
+            category = entry.get("category")
+            if category not in categories:
+                raise InventoryError(f"{path} {section}.{name} has unknown category {category!r}")
+            reason = entry.get("reason")
+            if not isinstance(reason, str) or not reason.strip():
+                raise InventoryError(f"{path} {section}.{name} lacks non-empty reason")
+            if "issues" in entry:
+                issues = entry["issues"]
+                if (
+                    not isinstance(issues, list)
+                    or not issues
+                    or not all(isinstance(num, int) and not isinstance(num, bool) and num > 0 for num in issues)
+                ):
+                    raise InventoryError(f"{path} {section}.{name} has invalid issues list {issues!r}")
+    return data
 
 
 def load_inventory() -> dict[str, dict[str, Any]]:
@@ -252,13 +359,22 @@ def load_tool_signatures() -> dict[str, dict[str, Any]]:
     return tools
 
 
-def render_tools(tools: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+def render_tools(
+    tools: dict[str, dict[str, Any]],
+    implemented_tools: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
     """The summary rows and the reviewed sections of the CASA classes."""
+    if implemented_tools is None:
+        implemented_tools = load_implemented_tools()
     statuses = casa_compat_semantics.TOOL_STATUSES
     rows, sections = [], []
-    for tool, record in sorted(tools.items()):
-        data = casa_compat_semantics.load_tool(REPO_ROOT, tool)
+    for tool in sorted(set(implemented_tools) | set(TOOL_MODULES)):
+        record = tools.get(tool)
         module = TOOL_MODULES.get(tool, "casars.tools")
+        if record is None:
+            rows.append(f"| {tool} | `{module}` | — | no |" + " |" * len(statuses))
+            continue
+        data = casa_compat_semantics.load_tool(REPO_ROOT, tool)
         if data is None:
             rows.append(f"| {tool} | `{module}` | {len(record['methods'])} | no |" + " |" * len(statuses))
             continue
@@ -272,12 +388,72 @@ def render_tools(tools: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]
     return rows, sections
 
 
+def render_unimplemented(
+    heading: str,
+    column: str,
+    intro: str,
+    items: list[str],
+    entries: dict[str, dict[str, Any]],
+    categories: dict[str, dict[str, str]],
+) -> list[str]:
+    """Render an unimplemented CASA tasks or tools section with categories and reasons."""
+    counts: dict[str, int] = {}
+    for name in items:
+        slug = entries[name]["category"]
+        counts[slug] = counts.get(slug, 0) + 1
+    bullets = [
+        f"- **{info['label']}** ({counts[slug]}): {info['summary']}"
+        for slug, info in categories.items()
+        if slug in counts
+    ]
+    table_rows = []
+    for name in sorted(items):
+        entry = entries[name]
+        label = categories[entry["category"]]["label"].replace("|", "\\|")
+        reason = entry["reason"].replace("|", "\\|")
+        issues = entry.get("issues") or []
+        if issues:
+            links = ", ".join(
+                f"[#{issue}](https://github.com/bglenden/casa-rs/issues/{issue})"
+                for issue in issues
+            )
+            reason = f"{reason} ({links})"
+        table_rows.append(f"| `{name}` | {label} | {reason} |")
+    return [
+        f"## {heading}",
+        "",
+        intro,
+        "",
+        *bullets,
+        "",
+        f"| {column} | Category | Reason |",
+        "|---|---|---|",
+        *table_rows,
+        "",
+    ]
+
+
 def render(
     tasks: dict[str, dict[str, Any]],
     surfaces: dict[str, dict[str, Any]],
     tools: dict[str, dict[str, Any]],
     unimplemented_tasks: list[str] | None = None,
+    implemented_tools: list[str] | None = None,
+    unimplemented_tools: list[str] | None = None,
+    unimplemented_reasons: dict[str, Any] | None = None,
 ) -> str:
+    if unimplemented_tasks is None or implemented_tools is None or unimplemented_tools is None:
+        loaded_unimpl_tasks, loaded_impl_tools, loaded_unimpl_tools = load_inventory_lists()
+        if unimplemented_tasks is None:
+            unimplemented_tasks = loaded_unimpl_tasks
+        if implemented_tools is None:
+            implemented_tools = loaded_impl_tools
+        if unimplemented_tools is None:
+            unimplemented_tools = loaded_unimpl_tools
+    if unimplemented_reasons is None:
+        unimplemented_reasons = load_unimplemented_reasons(unimplemented_tasks, unimplemented_tools)
+    categories = unimplemented_reasons["categories"]
+
     rows, sections = [], []
     covered = set()
     for surface_id in sorted(surfaces):
@@ -306,28 +482,29 @@ def render(
     unused = sorted(set(tasks) - covered)
     if unused:
         raise InventoryError(f"the inventory records tasks no surface mimics: {unused}")
-    if unimplemented_tasks is None:
-        unimplemented_tasks = load_unimplemented_tasks()
-    unimplemented_rows = [
-        f"| `{name}` | unimplemented ([#2699](https://github.com/bglenden/casa-rs/issues/2699)) |"
-        for name in unimplemented_tasks
-    ]
-    unimplemented_part = [
-        "## Unimplemented CASA tasks",
-        "",
-        f"CASA {CASA_VERSION} defines {len(tasks) - 1 + len(unimplemented_tasks)} tasks in "
-        "`casatasks` (excluding `plotms`, which lives in `casaplotms`). "
-        f"`casa-rs` implements {len(tasks) - 1} of those `casatasks` (plus `plotms` and the "
-        "`casa-rs`-only tasks `calibrate`, `msconvert` and `msexplore`); the remaining "
-        f"{len(unimplemented_tasks)} `casatasks` are not implemented yet. "
-        "Valuable missing tasks are tracked in [#2699](https://github.com/bglenden/casa-rs/issues/2699).",
-        "",
-        "| CASA task | Status |",
-        "|---|---|",
-        *unimplemented_rows,
-        "",
-    ]
-    tool_rows, tool_sections = render_tools(tools)
+
+    casatasks_count = sum(1 for record in tasks.values() if record.get("package", "casatasks") == "casatasks")
+    total_casatasks = casatasks_count + len(unimplemented_tasks)
+    tasks_intro = (
+        f"CASA {CASA_VERSION} defines {total_casatasks} tasks in `casatasks` "
+        "(excluding `plotms`, which lives in `casaplotms`). "
+        f"`casa-rs` implements {casatasks_count} of those `casatasks` (plus `plotms` and the "
+        "`casa-rs`-only tasks `calibrate`, `msconvert` and `msexplore`); "
+        f"{len(unimplemented_tasks)} `casatasks` are not implemented on this branch. "
+        "We believe this covers the generally useful set while leaving deprecated, Multi-MS/MPI, "
+        "shell-lock, and niche tasks unimplemented — if you need one of these tasks, please "
+        "[open an issue](https://github.com/bglenden/casa-rs/issues)."
+    )
+    unimplemented_tasks_part = render_unimplemented(
+        "Unimplemented CASA tasks",
+        "CASA task",
+        tasks_intro,
+        unimplemented_tasks,
+        unimplemented_reasons["tasks"],
+        categories,
+    )
+
+    tool_rows, tool_sections = render_tools(tools, implemented_tools)
     statuses = casa_compat_semantics.TOOL_STATUSES
     tool_part = [
         "## Tools",
@@ -338,7 +515,14 @@ def render(
         "`resources/casa-compat/semantics/tools/` giving each method's status, scope and "
         "evidence; the others are not reviewed yet. The simulation classes (`simulator`, "
         "`componentlist`, `measures`, `quanta` and `simutil`) are reviewed in #1053, and "
-        "`image`, `coordsys`, `table`, `msmetadata` and `ms` in #1025.",
+        "`image`, `coordsys`, `table`, `msmetadata` and `ms` in #1025. Classes with no recorded "
+        "signature fixture yet show `—` for method count; see "
+        "[Unimplemented CASA tools](#unimplemented-casa-tools) for omitted tools.",
+        "",
+        "CASA exports `msuvbinner` as a submodule. Use "
+        "`from casars.tools.msuvbinner import msuvbinner` to import the class. "
+        "The top-level class count excludes submodules. See "
+        "[#2759](https://github.com/bglenden/casa-rs/issues/2759) for parity results.",
         "",
         "| Class | Python | CASA methods | Reviewed | " + " | ".join(statuses) + " |",
         "|---|---|---:|---|" + "---:|" * len(statuses),
@@ -346,16 +530,34 @@ def render(
         "",
         *tool_sections,
     ]
+    total_casatools = len(implemented_tools) + len(unimplemented_tools)
+    tools_intro = (
+        f"CASA {CASA_VERSION} defines {total_casatools} tool classes in `casatools` "
+        "(excluding exception types and module metadata). "
+        f"`casa-rs` exposes {len(implemented_tools)} of those classes in `casars.tools` "
+        f"(plus the helper `casars.simutil`); {len(unimplemented_tools)} classes are not implemented "
+        "on this branch. If you need one of these tools, please "
+        "[open an issue](https://github.com/bglenden/casa-rs/issues)."
+    )
+    unimplemented_tools_part = render_unimplemented(
+        "Unimplemented CASA tools",
+        "CASA tool",
+        tools_intro,
+        unimplemented_tools,
+        unimplemented_reasons["tools"],
+        categories,
+    )
     header = [
         "# casa-rs and CASA 6.7.6.14 tasks and tools",
         "",
         "Truth class: generated reference",
         "Generated by: `scripts/check-casa-inventory.py --report`",
-        f"Sources: `resources/casa-compat/casa-{CASA_VERSION}/` (read from CASA by "
-        "`tools/casa-compat/dump_casa_task_inventory.py`), "
+        f"Sources: `resources/casa-compat/casa-{CASA_VERSION}/` (`inventory.json` and "
+        "`unimplemented.json`, read from CASA by `tools/casa-compat/dump_casa_task_inventory.py`), "
         "`surfaces/casa-contracts/resources/parameter-surfaces.json`, "
-        "`parameter-catalog.json`, the CASA class signatures in "
-        "`frontends/casars-python/python/tests/data/`, and reviewed `resources/casa-compat/semantics/`",
+        "`parameter-catalog.json`, `frontends/casars-python/python/casars/tools/__init__.py`, "
+        "the CASA class signatures in `frontends/casars-python/python/tests/data/`, and "
+        "reviewed `resources/casa-compat/semantics/`",
         "",
         "> This reference is built from the current inventory, task surfaces, "
         "recorded class signatures and reviewed semantics.",
@@ -387,6 +589,12 @@ def render(
         "CASA accepts booleans as integers and coerces them to floats; where casa-rs refuses "
         "one, it keeps its own message. Exception classes follow the casa-rs Python contract.",
         "",
+        "Sections: [Implemented tasks](#summary) · "
+        "[Unimplemented CASA tasks](#unimplemented-casa-tasks) · "
+        "[Task details](#tasks) · "
+        "[Implemented tools](#tools) · "
+        "[Unimplemented CASA tools](#unimplemented-casa-tools)",
+        "",
         "## Summary",
         "",
         "| Surface | CASA task | CASA's signature | CASA parameters | Shared | CASA's casa-rs lacks "
@@ -397,7 +605,9 @@ def render(
         "## Tasks",
         "",
     ]
-    return "\n".join([*header, *sections, *unimplemented_part, *tool_part]).rstrip() + "\n"
+    return "\n".join(
+        [*header, *sections, *unimplemented_tasks_part, *tool_part, *unimplemented_tools_part]
+    ).rstrip() + "\n"
 
 
 def type_unions(tasks: dict[str, Any], supported: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
@@ -431,6 +641,8 @@ def main() -> int:
     args = parser.parse_args()
     try:
         tasks = load_inventory()
+        unimplemented_tasks, implemented_tools, unimplemented_tools = load_inventory_lists()
+        unimplemented_reasons = load_unimplemented_reasons(unimplemented_tasks, unimplemented_tools)
         # Only the direct validators and coercions the runtime knows.
         # Required paths have a separate validator.
         supported = {"cDict": None, "cVariant": ["to_variant"], "cInt": None, "cBool": None, "cFloat": "to_float",
@@ -497,8 +709,15 @@ def main() -> int:
             or SINGLE_REQUIRED_PATHS.read_text(encoding="utf-8") != required_text
         ):
             raise InventoryError(f"{SINGLE_REQUIRED_PATHS.relative_to(REPO_ROOT)} is stale; run scripts/check-casa-inventory.py --write")
-        unimplemented_tasks = load_unimplemented_tasks()
-        text = render(tasks, load_surfaces(), load_tool_signatures(), unimplemented_tasks)
+        text = render(
+            tasks,
+            load_surfaces(),
+            load_tool_signatures(),
+            unimplemented_tasks=unimplemented_tasks,
+            implemented_tools=implemented_tools,
+            unimplemented_tools=unimplemented_tools,
+            unimplemented_reasons=unimplemented_reasons,
+        )
         if args.write:
             DIRECT_TYPES.write_text(direct_text, encoding="utf-8")
             VALUE_RULES.write_text(rules_text, encoding="utf-8")

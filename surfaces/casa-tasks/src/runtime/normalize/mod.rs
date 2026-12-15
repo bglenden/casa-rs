@@ -1175,14 +1175,13 @@ mod tests {
                 .iter()
                 .filter(|binding| binding.name == "imsize")
             {
-                let expected_concept = if surface.id() == "tsdimaging" {
-                    "single_dish.imsize"
-                } else if matches!(surface.id(), "simanalyze" | "simalma") {
-                    "simulation.analysis.imsize"
-                } else {
-                    IMSIZE_CONCEPT_ID
+                let id = surface.id();
+                let expected = match id {
+                    "sdintimaging" | "tsdimaging" => "single_dish.imsize",
+                    "simanalyze" | "simalma" => "simulation.analysis.imsize",
+                    _ => IMSIZE_CONCEPT_ID,
                 };
-                assert_eq!(binding.concept.id.as_str(), expected_concept);
+                assert_eq!(binding.concept.id.as_str(), expected, "{id}");
                 let concept = catalog.catalog.concept(&binding.concept).unwrap();
                 // tclean's `imsize=1024` is its one-element list, and both
                 // mean a square image.
@@ -1197,11 +1196,23 @@ mod tests {
                     ParameterValue::Integer(128),
                 ]);
                 assert_eq!(normalize_value(&pair, concept).unwrap(), pair);
-                surfaces.push(surface.id().to_string());
+                validate_value(&pair, concept, &binding.refinements).unwrap();
+                surfaces.push(id);
             }
         }
         surfaces.sort();
-        assert_eq!(surfaces, ["simalma", "simanalyze", "tclean", "tsdimaging"]);
+        assert_eq!(
+            surfaces,
+            [
+                "apparentsens",
+                "msuvbin",
+                "sdintimaging",
+                "simalma",
+                "simanalyze",
+                "tclean",
+                "tsdimaging"
+            ]
+        );
     }
 
     #[test]

@@ -3,8 +3,6 @@
 Do not edit by hand; run ``scripts/generate-python-parameter-wrappers.py``.
 """
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 from os import PathLike
 from typing import Any, Literal, TypeAlias
@@ -159,7 +157,7 @@ def calibrate(
     array: str = ...,
     timerange: str = ...,
     msselect: str = ...,
-    caltype: Literal['antpos', 'gceff', 'opac'] | Literal['none'] = ...,
+    caltype: Literal['antpos', 'gceff', 'opac', 'none'] = ...,
     parameter: str = ...,
     gaincurve_table: StrPath = ...,
     flagbackup: bool = ...,
@@ -173,7 +171,7 @@ def importvla(
     archivefiles: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
     bandname: Literal['', '4', 'C', 'K', 'Ka', 'L', 'P', 'Q', 'S', 'U', 'X'] = ...,
-    frequencytol: str | int | float = ...,
+    frequencytol: str | float = ...,
     project: str = ...,
     starttime: str = ...,
     stoptime: str = ...,
@@ -424,7 +422,7 @@ def imhead(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
     mode: Literal['add', 'del', 'get', 'history', 'list', 'put', 'summary'] = ...,
     hdkey: str = ...,
-    hdvalue: str | bool | int | float | dict[str, ParameterData] | list[ParameterData] = ...,
+    hdvalue: str | bool | float | dict[str, ParameterData] | list[ParameterData] = ...,
     verbose: bool = ...,
 ) -> Any:
     ...
@@ -603,7 +601,7 @@ def applycal(
     intent: str = ...,
     selectdata: bool = ...,
     timerange: str = ...,
-    uvrange: str | int | float | list[str] = ...,
+    uvrange: str | float | list[str] = ...,
     antenna: str = ...,
     scan: str = ...,
     observation: str | int = ...,
@@ -634,12 +632,12 @@ def gaincal(
     intent: str = ...,
     selectdata: bool = ...,
     timerange: str = ...,
-    uvrange: str | int | float | list[str] = ...,
+    uvrange: str | float | list[str] = ...,
     antenna: str = ...,
     scan: str = ...,
     observation: str | int = ...,
     msselect: str = ...,
-    solint: str | int | float = ...,
+    solint: str | float = ...,
     combine: str = ...,
     preavg: float = ...,
     refant: str = ...,
@@ -685,7 +683,7 @@ def accor(
     scan: str = ...,
     observation: str | int = ...,
     msselect: str = ...,
-    solint: str | int | float = ...,
+    solint: str | float = ...,
     combine: str = ...,
     corrdepflags: bool = ...,
     append: bool = ...,
@@ -710,12 +708,12 @@ def blcal(
     intent: str = ...,
     selectdata: bool = ...,
     timerange: str = ...,
-    uvrange: str | int | float | list[str] = ...,
+    uvrange: str | float | list[str] = ...,
     antenna: str = ...,
     scan: str = ...,
     observation: str | int = ...,
     msselect: str = ...,
-    solint: str | int | float = ...,
+    solint: str | float = ...,
     combine: str = ...,
     freqdep: bool = ...,
     calmode: Literal['a', 'ap', 'p'] = ...,
@@ -740,12 +738,12 @@ def fringefit(
     intent: str = ...,
     selectdata: bool = ...,
     timerange: str = ...,
-    uvrange: str | int | float | list[str] = ...,
+    uvrange: str | float | list[str] = ...,
     antenna: str = ...,
     scan: str = ...,
     observation: str | int = ...,
     msselect: str = ...,
-    solint: str | int | float = ...,
+    solint: str | float = ...,
     combine: str = ...,
     refant: str = ...,
     minsnr: float = ...,
@@ -805,12 +803,12 @@ def bandpass(
     intent: str = ...,
     selectdata: bool = ...,
     timerange: str = ...,
-    uvrange: str | int | float | list[str] = ...,
+    uvrange: str | float | list[str] = ...,
     antenna: str = ...,
     scan: str = ...,
     observation: str | int = ...,
     msselect: str = ...,
-    solint: str | int | float = ...,
+    solint: str | float = ...,
     combine: str = ...,
     refant: str = ...,
     minblperant: int = ...,
@@ -922,7 +920,7 @@ def uvmodelfit(
     spw: str = ...,
     selectdata: bool = ...,
     timerange: str = ...,
-    uvrange: str | int | float | list[str] = ...,
+    uvrange: str | float | list[str] = ...,
     antenna: str = ...,
     scan: str = ...,
     msselect: str = ...,
@@ -1368,9 +1366,9 @@ def tsdimaging(
     stokes: str = ...,
     gridfunction: str = ...,
     convsupport: int = ...,
-    truncate: int | float | str = ...,
-    gwidth: int | float | str = ...,
-    jwidth: int | float | str = ...,
+    truncate: float | str = ...,
+    gwidth: float | str = ...,
+    jwidth: float | str = ...,
     clipminmax: bool = ...,
     minweight: float = ...,
     brightnessunit: Literal['', 'K', 'Jy/beam'] = ...,
@@ -1381,13 +1379,13 @@ def tsdimaging(
 def concat(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
     concatvis: StrPath = ...,
-    freqtol: int | float | str | dict[str, object] = ...,
-    dirtol: int | float | str | dict[str, object] = ...,
+    freqtol: float | str | dict[str, object] = ...,
+    dirtol: float | str | dict[str, object] = ...,
     respectname: bool = ...,
     timesort: bool = ...,
     copypointing: bool = ...,
     visweightscale: float | list[float] | tuple[float, ...] = ...,
-    forcesingleephemfield: int | float | str | dict[str, object] = ...,
+    forcesingleephemfield: int | str | list[int | str] | tuple[int | str, ...] = ...,
     *,
     outformat: Literal['', 'msv2', 'msv4'] = ...,
 ) -> Any:
@@ -1465,8 +1463,8 @@ def getcalmodvla(
     source: str = ...,
     direction: str = ...,
     band: str = ...,
-    obsdate: int | float | str = ...,
-    refdate: int | float | str = ...,
+    obsdate: float | str = ...,
+    refdate: float | str = ...,
     hosts: str | list[str] | tuple[str, ...] = ...,
 ) -> Any:
     ...
@@ -1476,7 +1474,7 @@ def getantposalma(
     overwrite: bool = ...,
     asdm: str = ...,
     tw: str = ...,
-    snr: Literal['default'] | int | float = ...,
+    snr: Literal['default'] | float = ...,
     search: str = ...,
     hosts: str | list[str] | tuple[str, ...] = ...,
     firstintegration: bool = ...,
@@ -1679,12 +1677,12 @@ def polcal(
     intent: str = ...,
     selectdata: bool = ...,
     timerange: str = ...,
-    uvrange: str | int | float | list[str] = ...,
+    uvrange: str | float | list[str] = ...,
     antenna: str = ...,
     scan: str = ...,
     observation: str | int = ...,
     msselect: str = ...,
-    solint: str | int | float = ...,
+    solint: str | float = ...,
     combine: str = ...,
     preavg: float = ...,
     refant: str = ...,
@@ -1714,7 +1712,7 @@ def polfromgain(
 def sdcal(
     infile: StrPath = ...,
     calmode: Literal['ps', 'otfraster', 'otf', 'tsys', 'apply', 'ps,apply', 'tsys,apply', 'ps,tsys,apply', 'otfraster,apply', 'otfraster,tsys,apply', 'otf,apply', 'otf,tsys,apply'] = ...,
-    fraction: str | int | float = ...,
+    fraction: str | float = ...,
     noff: int = ...,
     width: float = ...,
     elongated: bool = ...,
@@ -1734,7 +1732,7 @@ def sdcal(
 def sdgaincal(
     infile: StrPath = ...,
     calmode: Literal['doublecircle'] = ...,
-    radius: str | int | float = ...,
+    radius: str | float = ...,
     smooth: bool = ...,
     antenna: str = ...,
     field: str = ...,
@@ -1793,7 +1791,7 @@ def sdbaseline(
     npiece: int = ...,
     applyfft: bool = ...,
     fftmethod: str = ...,
-    fftthresh: float | int | str = ...,
+    fftthresh: float | str = ...,
     addwn: int | str | list[int] = ...,
     rejwn: int | str | list[int] = ...,
     clipthresh: float = ...,
@@ -1867,6 +1865,749 @@ def sdatmcor(
 ) -> Any:
     ...
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor')
+def makemask(
+    mode: Literal['list', 'copy', 'expand', 'delete', 'setdefaultmask'] = ...,
+    inpimage: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    inpmask: str | list[str] | tuple[str, ...] = ...,
+    output: StrPath = ...,
+    overwrite: bool = ...,
+    inpfreqs: str | list[int] = ...,
+    outfreqs: str | list[int] = ...,
+) -> Any:
+    ...
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor']
+def imfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    box: str = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    chans: str | int | list[int] = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    includepix: float | list[float] | tuple[float, ...] = ...,
+    excludepix: float | list[float] | tuple[float, ...] = ...,
+    residual: StrPath = ...,
+    model: StrPath = ...,
+    estimates: StrPath = ...,
+    logfile: StrPath = ...,
+    append: bool = ...,
+    newestimates: StrPath = ...,
+    complist: StrPath = ...,
+    overwrite: bool = ...,
+    dooff: bool = ...,
+    offset: float = ...,
+    fixoffset: bool = ...,
+    stretch: bool = ...,
+    rms: float | str | Mapping[str, ParameterData] = ...,
+    noisefwhm: float | str | Mapping[str, ParameterData] = ...,
+    summary: StrPath = ...,
+) -> Any:
+    ...
+
+def imcontsub(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    linefile: StrPath = ...,
+    contfile: StrPath = ...,
+    fitorder: int = ...,
+    region: str = ...,
+    box: str | list[int] | list[str] = ...,
+    chans: str = ...,
+    stokes: str = ...,
+) -> Any:
+    ...
+
+def imcollapse(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    function: str = ...,
+    axes: int | str | list[int] | list[str] = ...,
+    outfile: StrPath = ...,
+    box: str = ...,
+    region: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    overwrite: bool = ...,
+    stretch: bool = ...,
+) -> Any:
+    ...
+
+def imsmooth(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    kernel: str = ...,
+    major: str | float | Mapping[str, ParameterData] = ...,
+    minor: str | float | Mapping[str, ParameterData] = ...,
+    pa: str | float | Mapping[str, ParameterData] = ...,
+    targetres: bool = ...,
+    kimage: StrPath = ...,
+    scale: float = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    outfile: StrPath = ...,
+    stretch: bool = ...,
+    overwrite: bool = ...,
+    beam: str | Mapping[str, ParameterData] = ...,
+) -> Any:
+    ...
+
+def imval(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+) -> Any:
+    ...
+
+def imrebin(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    outfile: StrPath = ...,
+    factor: int | list[int] | tuple[int, ...] = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    dropdeg: bool = ...,
+    overwrite: bool = ...,
+    stretch: bool = ...,
+    crop: bool = ...,
+) -> Any:
+    ...
+
+def imreframe(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    output: StrPath = ...,
+    outframe: str = ...,
+    epoch: str = ...,
+    restfreq: str = ...,
+) -> Any:
+    ...
+
+def imhistory(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    mode: str = ...,
+    verbose: bool = ...,
+    origin: str = ...,
+    message: str = ...,
+) -> Any:
+    ...
+
+def specflux(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    stretch: bool = ...,
+    function: str = ...,
+    unit: str = ...,
+    major: str | float | Mapping[str, ParameterData] = ...,
+    minor: str | float | Mapping[str, ParameterData] = ...,
+    logfile: StrPath = ...,
+    overwrite: bool = ...,
+) -> Any:
+    ...
+
+def specfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    box: str = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    axis: int = ...,
+    mask: str | list[str] = ...,
+    ngauss: int = ...,
+    poly: int = ...,
+    estimates: StrPath = ...,
+    minpts: int = ...,
+    multifit: bool = ...,
+    model: StrPath = ...,
+    residual: StrPath = ...,
+    amp: StrPath = ...,
+    amperr: StrPath = ...,
+    center: StrPath = ...,
+    centererr: StrPath = ...,
+    fwhm: StrPath = ...,
+    fwhmerr: StrPath = ...,
+    integral: StrPath = ...,
+    integralerr: StrPath = ...,
+    wantreturn: bool = ...,
+    stretch: bool = ...,
+    logresults: bool = ...,
+    pampest: float | list[float] | tuple[float, ...] = ...,
+    pcenterest: float | list[float] | tuple[float, ...] = ...,
+    pfwhmest: float | list[float] | tuple[float, ...] = ...,
+    pfix: float | list[float] | tuple[float, ...] = ...,
+    gmncomps: int | list[int] | tuple[int, ...] = ...,
+    gmampcon: float | list[float] | tuple[float, ...] = ...,
+    gmcentercon: float | list[float] | tuple[float, ...] = ...,
+    gmfwhmcon: float | list[float] | tuple[float, ...] = ...,
+    gmampest: list[float] | tuple[float, ...] = ...,
+    gmcenterest: list[float] | tuple[float, ...] = ...,
+    gmfwhmest: list[float] | tuple[float, ...] = ...,
+    gmfix: str | list[str] | tuple[str, ...] = ...,
+    logfile: StrPath = ...,
+    append: bool = ...,
+    pfunc: str | list[str] | tuple[str, ...] = ...,
+    goodamprange: list[float] | tuple[float, ...] = ...,
+    goodcenterrange: list[float] | tuple[float, ...] = ...,
+    goodfwhmrange: list[float] | tuple[float, ...] = ...,
+    sigma: StrPath | float | NDArray[Any] | list[ParameterData] | tuple[ParameterData, ...] = ...,
+    outsigma: StrPath = ...,
+) -> Any:
+    ...
+
+def specsmooth(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    outfile: StrPath = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    mask: str = ...,
+    overwrite: bool = ...,
+    stretch: bool = ...,
+    axis: int = ...,
+    function: str = ...,
+    width: int = ...,
+    dmethod: str = ...,
+) -> Any:
+    ...
+
+def spxfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    box: str = ...,
+    region: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    axis: int = ...,
+    mask: str = ...,
+    minpts: int = ...,
+    multifit: bool = ...,
+    spxtype: str = ...,
+    spxest: list[float] | tuple[float, ...] = ...,
+    spxfix: list[bool] | tuple[bool, ...] = ...,
+    div: str | float | list[ParameterData] = ...,
+    spxsol: StrPath = ...,
+    spxerr: StrPath = ...,
+    model: StrPath = ...,
+    residual: StrPath = ...,
+    wantreturn: bool = ...,
+    stretch: bool = ...,
+    logresults: bool = ...,
+    logfile: StrPath = ...,
+    append: bool = ...,
+    sigma: StrPath | float | NDArray[Any] | list[ParameterData] | tuple[ParameterData, ...] = ...,
+    outsigma: StrPath = ...,
+) -> Any:
+    ...
+
+def rmfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    rm: StrPath = ...,
+    rmerr: StrPath = ...,
+    pa0: StrPath = ...,
+    pa0err: StrPath = ...,
+    nturns: StrPath = ...,
+    chisq: StrPath = ...,
+    sigma: float = ...,
+    rmfg: float = ...,
+    rmmax: float = ...,
+    maxpaerr: float = ...,
+) -> Any:
+    ...
+
+def imdev(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    outfile: StrPath = ...,
+    region: StrPath | Mapping[str, ParameterData] = ...,
+    box: str = ...,
+    chans: str = ...,
+    stokes: str = ...,
+    mask: str = ...,
+    overwrite: bool = ...,
+    stretch: bool = ...,
+    grid: list[int] | tuple[int, ...] = ...,
+    anchor: str | list[int] = ...,
+    xlength: str | int = ...,
+    ylength: str | int = ...,
+    interp: str = ...,
+    stattype: str = ...,
+    statalg: str = ...,
+    zscore: float = ...,
+    maxiter: int = ...,
+) -> Any:
+    ...
+
+def imbaseline(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    linefile: StrPath = ...,
+    output_cont: bool = ...,
+    bloutput: StrPath = ...,
+    maskmode: str = ...,
+    chans: str = ...,
+    thresh: float = ...,
+    avg_limit: int = ...,
+    minwidth: int = ...,
+    edge: int | list[int] | tuple[int, ...] = ...,
+    blfunc: str = ...,
+    order: int = ...,
+    npiece: int = ...,
+    applyfft: bool = ...,
+    fftthresh: float | str = ...,
+    addwn: int | list[int] | tuple[int, ...] = ...,
+    rejwn: int | list[int] | tuple[int, ...] = ...,
+    blparam: str = ...,
+    clipniter: int = ...,
+    clipthresh: float = ...,
+    dirkernel: Literal['none', 'gaussian', 'boxcar', 'image'] = ...,
+    major: str | float | Mapping[str, ParameterData] = ...,
+    minor: str | float | Mapping[str, ParameterData] = ...,
+    pa: str | float | Mapping[str, ParameterData] = ...,
+    kimage: StrPath = ...,
+    scale: float = ...,
+    spkernel: Literal['none', 'gaussian', 'boxcar'] = ...,
+    kwidth: int = ...,
+) -> Any:
+    ...
+
+def uvcontsub(
+    vis: StrPath = ...,
+    outputvis: StrPath = ...,
+    field: str = ...,
+    spw: str = ...,
+    scan: str = ...,
+    intent: str = ...,
+    array: str = ...,
+    observation: str = ...,
+    datacolumn: str = ...,
+    fitspec: str | Mapping[str, ParameterData] = ...,
+    fitmethod: Literal['gsl', 'casacore', 'GSL', 'CASACORE'] = ...,
+    fitorder: int = ...,
+    writemodel: bool = ...,
+) -> Any:
+    ...
+
+def phaseshift(
+    vis: StrPath = ...,
+    outputvis: StrPath = ...,
+    keepmms: bool = ...,
+    field: str = ...,
+    spw: str = ...,
+    scan: str = ...,
+    intent: str = ...,
+    array: str = ...,
+    observation: str = ...,
+    datacolumn: str = ...,
+    phasecenter: str | Mapping[str, ParameterData] = ...,
+) -> Any:
+    ...
+
+def fixvis(
+    vis: StrPath = ...,
+    outputvis: StrPath = ...,
+    field: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    refcode: str = ...,
+    reuse: bool = ...,
+    phasecenter: str = ...,
+    distances: str | list[str] | tuple[str, ...] = ...,
+    datacolumn: str = ...,
+) -> Any:
+    ...
+
+def fixplanets(
+    vis: StrPath = ...,
+    field: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    fixuvw: bool = ...,
+    direction: StrPath = ...,
+    refant: str | int = ...,
+    reftime: str = ...,
+) -> Any:
+    ...
+
+def cvel2(
+    vis: StrPath = ...,
+    outputvis: StrPath = ...,
+    keepmms: bool = ...,
+    passall: bool = ...,
+    field: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    spw: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    scan: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    antenna: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    correlation: str | list[str] | tuple[str, ...] = ...,
+    timerange: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    intent: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    array: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    uvrange: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    observation: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    feed: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    datacolumn: str = ...,
+    mode: str = ...,
+    nchan: int = ...,
+    start: str | float = ...,
+    width: str | float = ...,
+    interpolation: str = ...,
+    phasecenter: str | int = ...,
+    restfreq: str = ...,
+    outframe: str = ...,
+    veltype: str = ...,
+    hanning: bool = ...,
+) -> Any:
+    ...
+
+def conjugatevis(
+    vis: StrPath = ...,
+    spwlist: int | list[int] | tuple[int, ...] = ...,
+    outputvis: StrPath = ...,
+    overwrite: bool = ...,
+) -> Any:
+    ...
+
+def visstat(
+    vis: StrPath = ...,
+    axis: Literal['data_desc_id', 'field_id', 'flag', 'imaginary', 'feed1', 'flag_row', 'interval', 'imag', 'phase', 'array_id', 'amp', 'real', 'antenna2', 'weight_spectrum', 'scan_number', 'amplitude', 'uvrange', 'antenna1', 'feed2', 'time', 'scan'] = ...,
+    datacolumn: str = ...,
+    useflags: bool = ...,
+    spw: str = ...,
+    field: str = ...,
+    selectdata: bool = ...,
+    antenna: str = ...,
+    uvrange: str = ...,
+    timerange: str = ...,
+    correlation: str = ...,
+    scan: str = ...,
+    array: str = ...,
+    observation: str | int = ...,
+    timeaverage: bool = ...,
+    timebin: str = ...,
+    timespan: str | list[str] | tuple[str, ...] = ...,
+    maxuvwdistance: float = ...,
+    disableparallel: bool = ...,
+    ddistart: int = ...,
+    taql: str = ...,
+    monolithic_processing: bool = ...,
+    intent: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = ...,
+    reportingaxes: Literal['ddid', 'field', 'integration'] = ...,
+    doquantiles: bool = ...,
+) -> Any:
+    ...
+
+def vishead(
+    vis: StrPath = ...,
+    mode: Literal['put', 'get', 'summary', 'list', ''] = ...,
+    listitems: str | list[str] | tuple[str, ...] = ...,
+    hdkey: str = ...,
+    hdindex: str = ...,
+    hdvalue: str | bool | float | list[ParameterData] | tuple[ParameterData, ...] | NDArray[Any] = ...,
+) -> Any:
+    ...
+
+def listvis(
+    vis: StrPath = ...,
+    options: str = ...,
+    datacolumn: str = ...,
+    field: str = ...,
+    spw: str = ...,
+    selectdata: bool = ...,
+    antenna: str = ...,
+    timerange: str = ...,
+    correlation: str = ...,
+    scan: str = ...,
+    feed: str = ...,
+    array: str = ...,
+    observation: str | int = ...,
+    uvrange: str = ...,
+    average: Literal['', 'none', 'chan', 'both', 'time'] = ...,
+    showflags: bool = ...,
+    pagerows: int = ...,
+    listfile: StrPath = ...,
+) -> Any:
+    ...
+
+def listhistory(
+    vis: StrPath = ...,
+) -> Any:
+    ...
+
+def flagcmd(
+    vis: StrPath = ...,
+    inpmode: Literal['table', 'list', 'xml'] = ...,
+    inpfile: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    tablerows: int | list[int] | tuple[int, ...] = ...,
+    reason: str | list[str] | tuple[str, ...] = ...,
+    useapplied: bool = ...,
+    tbuff: float | list[float] | tuple[float, ...] = ...,
+    ants: str = ...,
+    action: Literal['apply', 'clear', 'plot', 'list', 'extract', 'unapply'] = ...,
+    flagbackup: bool = ...,
+    clearall: bool = ...,
+    rowlist: int | list[int] | tuple[int, ...] = ...,
+    plotfile: StrPath = ...,
+    savepars: bool = ...,
+    outfile: str = ...,
+    overwrite: bool = ...,
+) -> Any:
+    ...
+
+def defintent(
+    vis: StrPath = ...,
+    intent: str = ...,
+    mode: str = ...,
+    outputvis: StrPath = ...,
+    scan: str = ...,
+    field: str = ...,
+    obsid: str = ...,
+) -> Any:
+    ...
+
+def asdmsummary(
+    asdm: StrPath = ...,
+) -> Any:
+    ...
+
+def listsdm(
+    sdm: StrPath = ...,
+) -> Any:
+    ...
+
+def plotants(
+    vis: StrPath = ...,
+    figfile: StrPath = ...,
+    antindex: bool = ...,
+    logpos: bool = ...,
+    exclude: str = ...,
+    checkbaselines: bool = ...,
+    title: str = ...,
+    showgui: bool = ...,
+) -> Any:
+    ...
+
+def importuvfits(
+    fitsfile: StrPath = ...,
+    vis: StrPath = ...,
+    antnamescheme: Literal['new', 'old'] = ...,
+) -> Any:
+    ...
+
+def importfitsidi(
+    fitsidifile: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    vis: StrPath = ...,
+    constobsid: bool = ...,
+    scanreindexgap_s: float = ...,
+    specframe: str = ...,
+    coordframe: str = ...,
+) -> Any:
+    ...
+
+def listfits(
+    fitsfile: StrPath = ...,
+) -> Any:
+    ...
+
+def msuvbin(
+    vis: StrPath = ...,
+    field: str = ...,
+    spw: str = ...,
+    taql: str = ...,
+    outputvis: StrPath = ...,
+    phasecenter: str = ...,
+    imsize: int | list[int] | tuple[int, ...] = ...,
+    cell: str | list[str] | tuple[str, ...] = ...,
+    ncorr: int = ...,
+    nchan: int = ...,
+    start: str = ...,
+    width: str = ...,
+    wproject: bool = ...,
+    memfrac: float = ...,
+    mode: Literal['bin', 'write_flags_back'] = ...,
+    flagbackup: bool = ...,
+) -> Any:
+    ...
+
+def msuvbinflag(
+    binnedvis: StrPath,
+    method: str = ...,
+    nsigma: float = ...,
+    doplot: bool = ...,
+) -> Any:
+    ...
+
+def sdtimeaverage(
+    infile: StrPath = ...,
+    datacolumn: str = ...,
+    field: str = ...,
+    spw: str = ...,
+    timerange: str = ...,
+    scan: str = ...,
+    antenna: str = ...,
+    timebin: str = ...,
+    timespan: str = ...,
+    outfile: StrPath = ...,
+) -> Any:
+    ...
+
+def sdpolaverage(
+    infile: StrPath = ...,
+    datacolumn: str = ...,
+    antenna: str = ...,
+    field: str = ...,
+    spw: str = ...,
+    timerange: str = ...,
+    scan: str = ...,
+    intent: str = ...,
+    polaverage: str = ...,
+    outfile: StrPath = ...,
+) -> Any:
+    ...
+
+def sdfixscan(
+    infiles: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    mode: str = ...,
+    numpoly: int = ...,
+    beamsize: float = ...,
+    smoothsize: float | str = ...,
+    direction: float | list[float] = ...,
+    maskwidth: float | list[float] = ...,
+    tmax: float = ...,
+    tmin: float = ...,
+    outfile: StrPath = ...,
+    overwrite: bool = ...,
+) -> Any:
+    ...
+
+def widebandpbcor(
+    vis: StrPath = ...,
+    imagename: StrPath = ...,
+    nterms: int = ...,
+    threshold: str = ...,
+    action: Literal['calcalpha', 'pbcor'] = ...,
+    reffreq: str = ...,
+    pbmin: float = ...,
+    field: str = ...,
+    spwlist: int | list[int] | tuple[int, ...] = ...,
+    chanlist: int | list[int] | tuple[int, ...] = ...,
+    weightlist: float | list[float] | tuple[float, ...] = ...,
+) -> Any:
+    ...
+
+def apparentsens(
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    field: str | list[str] | tuple[str, ...] = ...,
+    spw: str | list[str] | tuple[str, ...] = ...,
+    intent: str | list[str] | tuple[str, ...] = ...,
+    selectdata: bool = ...,
+    timerange: str | list[str] | tuple[str, ...] = ...,
+    uvrange: str | list[str] | tuple[str, ...] = ...,
+    antenna: str | list[str] | tuple[str, ...] = ...,
+    scan: str | list[str] | tuple[str, ...] = ...,
+    observation: str | int = ...,
+    imsize: int | list[int] | tuple[int, ...] = ...,
+    cell: str | list[str] | tuple[str, ...] = ...,
+    stokes: str = ...,
+    specmode: Literal['cont', 'cube', 'cubedata', 'cubesource', 'mfs', 'mvc'] = ...,
+    weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = ...,
+    robust: float = ...,
+    npixels: int = ...,
+    uvtaper: str | list[str] | tuple[str, ...] = ...,
+) -> Any:
+    ...
+
+def sdintimaging(
+    usedata: Literal['int', 'sd', 'sdint'] = ...,
+    sdimage: str = ...,
+    sdpsf: StrPath | float = ...,
+    sdgain: float = ...,
+    dishdia: float = ...,
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    selectdata: bool = ...,
+    field: str | list[str] | tuple[str, ...] = ...,
+    spw: str | list[str] | tuple[str, ...] = ...,
+    timerange: str | list[str] | tuple[str, ...] = ...,
+    uvrange: str | list[str] | tuple[str, ...] = ...,
+    antenna: str | list[str] | tuple[str, ...] = ...,
+    scan: str | list[str] | tuple[str, ...] = ...,
+    observation: str = ...,
+    intent: str | list[str] | tuple[str, ...] = ...,
+    datacolumn: str = ...,
+    imagename: StrPath = ...,
+    imsize: int | list[int] | tuple[int, ...] = ...,
+    cell: str | list[str] | tuple[str, ...] = ...,
+    phasecenter: str = ...,
+    stokes: str = ...,
+    projection: str = ...,
+    startmodel: StrPath | list[StrPath] | tuple[StrPath, ...] = ...,
+    specmode: Literal['cont', 'cube', 'cubedata', 'cubesource', 'mfs', 'mvc'] = ...,
+    reffreq: str = ...,
+    nchan: int = ...,
+    start: str = ...,
+    width: str = ...,
+    outframe: str = ...,
+    veltype: str = ...,
+    restfreq: str | list[str] | tuple[str, ...] = ...,
+    interpolation: Literal['cubic', 'linear', 'nearest'] = ...,
+    perchanweightdensity: bool = ...,
+    gridder: Literal['awp2', 'awphpg', 'awproject', 'awprojectft', 'ft', 'ftmosaic', 'gridft', 'imagemosaic', 'mosaic', 'mosaicft', 'standard', 'widefield', 'wproject', 'wprojectft'] = ...,
+    facets: int = ...,
+    psfphasecenter: str = ...,
+    wprojplanes: int = ...,
+    vptable: str = ...,
+    mosweight: bool = ...,
+    aterm: bool = ...,
+    psterm: bool = ...,
+    wbawp: bool = ...,
+    cfcache: StrPath = ...,
+    usepointing: bool = ...,
+    computepastep: float = ...,
+    rotatepastep: float = ...,
+    pointingoffsetsigdev: float | list[float] | tuple[float, ...] = ...,
+    pblimit: float = ...,
+    deconvolver: Literal['asp', 'clark', 'clark_exp', 'clarkstokes', 'clarkstokes_exp', 'hogbom', 'mem', 'mtmfs', 'multiscale'] = ...,
+    scales: float | list[float] | tuple[float, ...] = ...,
+    nterms: int = ...,
+    smallscalebias: float = ...,
+    restoration: bool = ...,
+    restoringbeam: str | list[str] | tuple[str, ...] = ...,
+    pbcor: bool = ...,
+    weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = ...,
+    robust: float = ...,
+    noise: str = ...,
+    npixels: int = ...,
+    uvtaper: str | list[str] | tuple[str, ...] = ...,
+    niter: int = ...,
+    gain: float = ...,
+    threshold: str | float = ...,
+    nsigma: float = ...,
+    cycleniter: int = ...,
+    cyclefactor: float = ...,
+    minpsffraction: float = ...,
+    maxpsffraction: float = ...,
+    interactive: bool = ...,
+    fullsummary: bool = ...,
+    nmajor: int = ...,
+    usemask: Literal['auto-multithresh', 'pb', 'user'] = ...,
+    mask: str | list[str] | tuple[str, ...] = ...,
+    pbmask: float = ...,
+    sidelobethreshold: float = ...,
+    noisethreshold: float = ...,
+    lownoisethreshold: float = ...,
+    negativethreshold: float = ...,
+    smoothfactor: float = ...,
+    minbeamfrac: float = ...,
+    cutthreshold: float = ...,
+    growiterations: int = ...,
+    dogrowprune: bool = ...,
+    minpercentchange: float = ...,
+    verbose: bool = ...,
+    fastnoise: bool = ...,
+    restart: bool = ...,
+    calcres: bool = ...,
+    calcpsf: bool = ...,
+) -> Any:
+    ...
+
+TASK_SURFACES: tuple[str, ...]
+
+__all__ = ['TASK_SURFACES', 'accor', 'apparentsens', 'appendantab', 'applycal', 'asdmsummary', 'bandpass', 'blcal', 'calibrate', 'calstat', 'clearcal', 'concat', 'conjugatevis', 'cvel2', 'deconvolve', 'defintent', 'delmod', 'exportfits', 'feather', 'fixplanets', 'fixvis', 'flagcmd', 'flagdata', 'flagmanager', 'fluxscale', 'fringefit', 'ft', 'gaincal', 'gencal', 'getantposalma', 'getcalmodvla', 'getephemtable', 'getjyperkalma', 'hanningsmooth', 'imbaseline', 'imcollapse', 'imcontsub', 'imdev', 'imfit', 'imhead', 'imhistory', 'immath', 'immoments', 'impbcor', 'importasdm', 'importfits', 'importfitsidi', 'importuvfits', 'importvla', 'impv', 'imrebin', 'imreframe', 'imregrid', 'imsmooth', 'imstat', 'imsubimage', 'imtrans', 'imval', 'initweights', 'listcal', 'listfits', 'listhistory', 'listobs', 'listsdm', 'listvis', 'makemask', 'msconvert', 'msexplore', 'mstransform', 'msuvbin', 'msuvbinflag', 'pccor', 'phaseshift', 'plotants', 'plotbandpass', 'plotms', 'plotweather', 'polcal', 'polfromgain', 'predictcomp', 'rerefant', 'rmfit', 'sdatmcor', 'sdbaseline', 'sdcal', 'sdfit', 'sdfixscan', 'sdgaincal', 'sdintimaging', 'sdpolaverage', 'sdsmooth', 'sdtimeaverage', 'setjy', 'simalma', 'simanalyze', 'simobserve', 'smoothcal', 'specfit', 'specflux', 'specsmooth', 'split', 'spxfit', 'statwt', 'tclean', 'tsdimaging', 'uvcontsub', 'uvmodelfit', 'uvsub', 'vishead', 'visstat', 'widebandpbcor', 'wvrgcal']

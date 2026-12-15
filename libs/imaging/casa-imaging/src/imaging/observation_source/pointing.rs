@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! The pointing samples batch geometry reads: one query a partition, over
-//! the span of its selected times. An antenna's pointing is a property of
-//! the antenna and the time ([`Observation::pointing`]), so partitions that
-//! ask for the same antennas over the same span in the same time system
-//! share an answer, whatever their spectral windows or intents. The source
-//! keeps the answers across partitions and passes, so a store whose query
-//! reads a whole table (the MSv2 adapter scans `POINTING`) reads it once a
-//! distinct query, not once a partition read. A new query may hold what
-//! the answers kept leave of the pointing charge; when the store refuses it
-//! that, the answers kept go and it is asked again with all of it.
+//! Pointing samples used by batch geometry. The source caches answers
+//! across partitions and passes. On a shared AW pointing table the survey
+//! can combine the time spans, avoiding a full table scan per field.
+//! Stores with partition-local pointing retain the individual spans.
 
 use casa_core::measures::EpochRef;
 use casa_imaging_model::{CompiledProblem, PointingCentreLaw, PointingDirectionColumn};
@@ -46,6 +40,8 @@ pub(super) struct PointingCache {
     /// Whether the last kept answer is the partition being read's: not
     /// after [`Self::release`].
     active: bool,
+    /// Time range for compatible partitions of one store, in their common scale.
+    shared_span: Option<[f64; 2]>,
 }
 
 impl PointingCache {
@@ -63,13 +59,69 @@ impl PointingCache {
         self.active = false;
     }
 
-    /// Hold `partition`'s samples in `direction` over `span` from
-    /// `observation`, the answers kept within `budget` bytes: the answer
-    /// kept already when its query was the same. A new query may hold what
-    /// the answers kept leave of `budget`; if the store refuses it that
-    /// ([`ObservationError::OverBudget`]), they go and it is asked again
-    /// with the whole budget, under which no query is refused for its size.
+    /// One AW scan suffices for compatible partitions. The store derives
+    /// intervals in physical row order before filtering to a span and
+    /// includes the nearest endpoints. Every time inside the union thus
+    /// keeps its covering row and both neighbours. Identical baselines
+    /// guarantee identical antennas without allocating a second index.
+    pub(super) fn share_span(
+        &mut self,
+        observation: &dyn Observation,
+        mut spans: impl Iterator<Item = (PartitionId, [f64; 2])>,
+    ) {
+        self.shared_span = None;
+        let Some((first, mut span)) = spans.next() else {
+            return;
+        };
+        let catalogue = observation.catalogue();
+        let base = catalogue.partition(first);
+        for (partition, [start, end]) in spans {
+            let entry = catalogue.partition(partition);
+            if entry.time_origin != base.time_origin
+                || entry.time_scale != base.time_scale
+                || entry.baselines != base.baselines
+            {
+                return;
+            }
+            span = [span[0].min(start), span[1].max(end)];
+        }
+        self.shared_span = Some(span);
+    }
+
+    /// A wider scan can encounter an unsupported direction in a gap
+    /// between fields. In that case revert to the individual requests,
+    /// which still report any failure affecting a requested sample.
     pub(super) fn hold(
+        &mut self,
+        observation: &dyn Observation,
+        budget: usize,
+        aw_coverage: bool,
+        (direction, partition, span): (PointingDirection, PartitionId, [f64; 2]),
+    ) -> Result<(), SourceError> {
+        if aw_coverage
+            && let Some(shared) = self.shared_span
+            && shared != span
+        {
+            match self.read(observation, budget, true, (direction, partition, shared)) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    tracing::debug!(%error, "reading POINTING separately for each field");
+                    self.shared_span = None;
+                }
+            }
+        }
+        self.read(
+            observation,
+            budget,
+            aw_coverage,
+            (direction, partition, span),
+        )
+    }
+
+    /// Read once per distinct query, within the charge remaining after
+    /// cached answers. On a budget refusal clear the cache and retry
+    /// with the whole store budget.
+    fn read(
         &mut self,
         observation: &dyn Observation,
         budget: usize,
@@ -185,6 +237,7 @@ mod tests {
         catalogue: Arc<Catalogue>,
         need: usize,
         fail: bool,
+        refuse_span: Option<[f64; 2]>,
         budgets: Mutex<Vec<usize>>,
     }
 
@@ -215,7 +268,8 @@ mod tests {
                 .lock()
                 .expect("budgets")
                 .push(request.budget_bytes);
-            if self.fail {
+            if self.fail || self.refuse_span == Some([*request.times.start(), *request.times.end()])
+            {
                 return Err(ObservationError::InvalidStore {
                     reason: "unreadable POINTING".to_string(),
                 });
@@ -281,6 +335,7 @@ mod tests {
             }),
             need,
             fail,
+            refuse_span: None,
             budgets: Mutex::new(Vec::new()),
         }
     }
@@ -316,6 +371,85 @@ mod tests {
         assert_eq!(observation.budgets.lock().expect("budgets").len(), 3);
         assert!(cache.series().is_some());
         assert!(cache.held_bytes() <= budget);
+    }
+
+    #[test]
+    fn one_aw_query_covers_compatible_fields_and_repeated_passes() {
+        let observation = observation(1, false);
+        let mut cache = PointingCache::default();
+        let spans = [(PartitionId(0), [20., 30.]), (PartitionId(1), [0., 5.])];
+        cache.share_span(&observation, spans.into_iter());
+        assert_eq!(cache.shared_span, Some([0., 30.]));
+        for (id, span) in spans.into_iter().cycle().take(6) {
+            cache
+                .hold(
+                    &observation,
+                    1 << 20,
+                    true,
+                    (PointingDirection::Beam, id, span),
+                )
+                .unwrap();
+            assert_eq!(
+                cache.series().unwrap().antennas[&AntennaId(0)].times_s(),
+                &[0.]
+            );
+        }
+        assert_eq!(observation.budgets.lock().unwrap().len(), 1);
+        assert!(cache.held_bytes() <= 1 << 20);
+    }
+
+    #[test]
+    fn separate_scans_preserve_field_errors_and_ignore_unsupported_gaps() {
+        let mut observation = observation(1, false);
+        let mut cache = PointingCache::default();
+        let spans = [(PartitionId(0), [0., 5.]), (PartitionId(1), [20., 30.])];
+        observation.refuse_span = Some([0., 30.]);
+        cache.share_span(&observation, spans.into_iter());
+        for (id, span) in spans {
+            cache
+                .hold(
+                    &observation,
+                    1 << 20,
+                    true,
+                    (PointingDirection::Beam, id, span),
+                )
+                .unwrap();
+            assert_eq!(
+                cache.series().unwrap().antennas[&AntennaId(0)].times_s(),
+                &[span[0]]
+            );
+        }
+        assert_eq!(observation.budgets.lock().unwrap().len(), 3);
+        assert_eq!(cache.shared_span, None);
+        observation.fail = true;
+        assert!(
+            cache
+                .hold(
+                    &observation,
+                    1 << 20,
+                    true,
+                    (PointingDirection::Beam, PartitionId(0), [40., 45.])
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn incompatible_time_systems_or_antennas_keep_individual_spans() {
+        let mut observation = observation(1, false);
+        let mut cache = PointingCache::default();
+        let spans = |id| [(PartitionId(0), [0., 5.]), (PartitionId(id), [20., 30.])].into_iter();
+        cache.share_span(&observation, spans(2));
+        assert_eq!(cache.shared_span, None);
+        Arc::get_mut(&mut observation.catalogue).unwrap().partitions[1].baselines[0].antenna2 =
+            AntennaId(2);
+        cache.share_span(&observation, spans(1));
+        assert_eq!(cache.shared_span, None);
+        let entry = &mut Arc::get_mut(&mut observation.catalogue).unwrap().partitions[1];
+        entry.baselines[0].antenna2 = AntennaId(1);
+        entry.time_scale = EpochRef::TAI;
+        cache.share_span(&observation, spans(1));
+        assert_eq!(cache.shared_span, None);
     }
 
     /// A query the answers kept leave too little for is refused, and asked

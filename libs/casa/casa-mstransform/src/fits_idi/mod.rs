@@ -6,6 +6,9 @@ mod calibration;
 mod digital;
 mod metadata;
 mod rows;
+pub mod task;
+
+pub use task::{ImportFitsIdiOptions, ImportFitsIdiReport, import_fits_idi};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

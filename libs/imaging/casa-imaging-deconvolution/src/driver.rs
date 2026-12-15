@@ -281,7 +281,16 @@ pub fn run_plane_prepared<S: Solver>(
         .is_some_and(|existing| solver.prepared_matches(existing, view));
     if !matches {
         *prepared = None;
-        *prepared = Some(solver.prepare(view)?);
+        match solver.prepare(view) {
+            Ok(products) => *prepared = Some(products),
+            // MatrixCleaner::clean returns before the first iteration on
+            // this plane. Do not inherit a previous channel's count (#2750).
+            Err(Error::NegativeScalePeak) => {
+                outcome.stop = PlaneStop::ZeroIterations;
+                return Ok(outcome);
+            }
+            Err(error) => return Err(error),
+        }
     }
     let prepared = prepared.as_mut().expect("prepared above");
     let mut residual = view.residual.to_vec();

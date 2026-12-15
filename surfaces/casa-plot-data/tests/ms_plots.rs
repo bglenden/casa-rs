@@ -373,7 +373,7 @@ fn mixed_uvw_time_and_channel_average_keeps_one_geometric_pair_per_baseline() {
     for ((u, _), pair) in geometry
         .points
         .iter()
-        .zip(amplitudes.points.chunks_exact(2))
+        .zip(amplitudes.points.as_chunks::<2>().0)
     {
         assert_eq!((*u, *u), (pair[0].0, pair[1].0));
     }

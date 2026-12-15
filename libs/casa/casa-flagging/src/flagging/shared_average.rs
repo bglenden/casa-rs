@@ -807,9 +807,17 @@ impl SharedFlagView {
             }
             let channels = group.select_channels(selections, path)?;
             coordinates.clear();
+            let eval_flags = if request.action.value() {
+                std::borrow::Cow::Borrowed(&group.current_flags)
+            } else {
+                std::borrow::Cow::Owned(ndarray::ArrayD::from_elem(
+                    group.current_flags.shape(),
+                    false,
+                ))
+            };
             apply_clip_array(
                 &values[index].data,
-                &group.current_flags,
+                eval_flags.as_ref(),
                 Some(&channels),
                 ClipOptions {
                     projections,
@@ -833,7 +841,7 @@ impl SharedFlagView {
             }
         }
         let matched = vec![true; samples.len()];
-        Ok(self.stage(&samples, &matched, true))
+        Ok(self.stage(&samples, &matched, request.action.value()))
     }
 }
 
@@ -909,6 +917,6 @@ impl SharedFlagView {
             .iter()
             .map(|sample| affected.binary_search(&sample.row).is_ok())
             .collect::<Vec<_>>();
-        Ok(self.stage(&loaded.samples, &mask, true))
+        Ok(self.stage(&loaded.samples, &mask, request.action.value()))
     }
 }

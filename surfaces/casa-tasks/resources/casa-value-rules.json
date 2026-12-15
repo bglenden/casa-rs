@@ -1,4 +1,39 @@
 {
+  "apparentsens": {
+    "stokes": {
+      "allowed": [
+        "I",
+        "IQUV",
+        "UV",
+        "RRLL",
+        "IQ",
+        "V",
+        "pseudoI",
+        "QU",
+        "YY",
+        "RR",
+        "Q",
+        "U",
+        "IV",
+        "XX",
+        "XXYY",
+        "LL"
+      ]
+    },
+    "weighting": {
+      "allowed": [
+        "briggs",
+        "natural",
+        "radial",
+        "superuniform",
+        "uniform"
+      ]
+    },
+    "robust": {
+      "min": -2.0,
+      "max": 2.0
+    }
+  },
   "applycal": {
     "applymode": {
       "allowed": [
@@ -29,6 +64,78 @@
       ]
     }
   },
+  "cvel2": {
+    "datacolumn": {
+      "allowed": [
+        "DATA",
+        "model",
+        "corrected",
+        "LAG_DATA",
+        "lag_data",
+        "FLOAT_DATA,DATA",
+        "FLOAT_DATA",
+        "CORRECTED",
+        "lag_data,data",
+        "float_data",
+        "float_data,data",
+        "DATA,MODEL,CORRECTED",
+        "ALL",
+        "MODEL",
+        "all",
+        "data,model,corrected",
+        "LAG_DATA,DATA",
+        "data"
+      ]
+    },
+    "mode": {
+      "allowed": [
+        "channel",
+        "velocity",
+        "frequency",
+        "channel_b"
+      ]
+    },
+    "interpolation": {
+      "allowed": [
+        "nearest",
+        "linear",
+        "spline",
+        "fftshift",
+        "cubic"
+      ]
+    },
+    "outframe": {
+      "allowed": [
+        "SOURCE",
+        "LSRK",
+        "CMB",
+        "geo",
+        "source",
+        "bary",
+        "GALACTO",
+        "GEO",
+        "TOPO",
+        "LSRD",
+        "lsrk",
+        "topo",
+        "LGROUP",
+        "BARY",
+        "lsrd",
+        "cmb",
+        "galacto",
+        "lgroup",
+        ""
+      ]
+    },
+    "veltype": {
+      "allowed": [
+        "optical",
+        "radio",
+        "OPTICAL",
+        "RADIO"
+      ]
+    }
+  },
   "deconvolve": {
     "deconvolver": {
       "allowed": [
@@ -56,6 +163,25 @@
       "allowed": [
         -32,
         16
+      ]
+    }
+  },
+  "flagcmd": {
+    "inpmode": {
+      "allowed": [
+        "table",
+        "list",
+        "xml"
+      ]
+    },
+    "action": {
+      "allowed": [
+        "apply",
+        "clear",
+        "plot",
+        "list",
+        "extract",
+        "unapply"
       ]
     }
   },
@@ -195,6 +321,50 @@
       ]
     }
   },
+  "imbaseline": {
+    "maskmode": {
+      "allowed": [
+        "auto",
+        "list",
+        "AUTO",
+        "LIST"
+      ]
+    },
+    "blfunc": {
+      "allowed": [
+        "variable",
+        "cspline",
+        "SINUSOID",
+        "CSPLINE",
+        "sinusoid",
+        "VARIABLE",
+        "POLY",
+        "poly",
+        "chebyshev",
+        "CHEBYSHEV"
+      ]
+    },
+    "dirkernel": {
+      "allowed": [
+        "none",
+        "gaussian",
+        "boxcar",
+        "image"
+      ]
+    },
+    "spkernel": {
+      "allowed": [
+        "none",
+        "gaussian",
+        "boxcar"
+      ]
+    }
+  },
+  "imcontsub": {
+    "fitorder": {
+      "min": 0
+    }
+  },
   "imhead": {
     "mode": {
       "allowed": [
@@ -248,6 +418,14 @@
       ]
     }
   },
+  "importuvfits": {
+    "antnamescheme": {
+      "allowed": [
+        "old",
+        "new"
+      ]
+    }
+  },
   "importvla": {
     "bandname": {
       "allowed": [
@@ -271,6 +449,46 @@
       ]
     }
   },
+  "imreframe": {
+    "outframe": {
+      "allowed": [
+        "LSRK",
+        "CMB",
+        "geo",
+        "bary",
+        "GALACTO",
+        "GEO",
+        "TOPO",
+        "LSRD",
+        "lsrk",
+        "topo",
+        "LGROUP",
+        "BARY",
+        "lsrd",
+        "cmb",
+        "galacto",
+        "lgroup",
+        ""
+      ]
+    }
+  },
+  "imsmooth": {
+    "kernel": {
+      "allowed": [
+        "b",
+        "image",
+        "g",
+        "boxcar",
+        "c",
+        "commonbeam",
+        "gauss",
+        "box",
+        "i",
+        "common",
+        "gaussian"
+      ]
+    }
+  },
   "initweights": {
     "wtmode": {
       "allowed": [
@@ -282,6 +500,37 @@
         "tinttsys",
         "sigma",
         "delsigsp"
+      ]
+    }
+  },
+  "listvis": {
+    "datacolumn": {
+      "allowed": [
+        "model",
+        "corrected",
+        "residual",
+        "float_data",
+        "data"
+      ]
+    },
+    "average": {
+      "allowed": [
+        "none",
+        "chan",
+        "both",
+        "",
+        "time"
+      ]
+    }
+  },
+  "makemask": {
+    "mode": {
+      "allowed": [
+        "delete",
+        "copy",
+        "expand",
+        "list",
+        "setdefaultmask"
       ]
     }
   },
@@ -366,6 +615,49 @@
         "radio",
         "OPTICAL",
         "RADIO"
+      ]
+    }
+  },
+  "msuvbin": {
+    "ncorr": {
+      "allowed": [
+        1,
+        2,
+        4
+      ]
+    },
+    "memfrac": {
+      "min": 0.01,
+      "max": 0.99
+    },
+    "mode": {
+      "allowed": [
+        "bin",
+        "write_flags_back"
+      ]
+    }
+  },
+  "phaseshift": {
+    "datacolumn": {
+      "allowed": [
+        "DATA",
+        "model",
+        "corrected",
+        "LAG_DATA",
+        "lag_data",
+        "FLOAT_DATA,DATA",
+        "FLOAT_DATA",
+        "CORRECTED",
+        "lag_data,data",
+        "float_data",
+        "float_data,data",
+        "DATA,MODEL,CORRECTED",
+        "ALL",
+        "MODEL",
+        "all",
+        "data,model,corrected",
+        "LAG_DATA,DATA",
+        "data"
       ]
     }
   },
@@ -900,10 +1192,107 @@
       ]
     }
   },
+  "sdfixscan": {
+    "mode": {
+      "allowed": [
+        "fft_mask",
+        "model"
+      ]
+    }
+  },
   "sdgaincal": {
     "calmode": {
       "allowed": [
         "doublecircle"
+      ]
+    }
+  },
+  "sdintimaging": {
+    "stokes": {
+      "allowed": [
+        "I",
+        "IQUV",
+        "UV",
+        "RRLL",
+        "IQ",
+        "V",
+        "pseudoI",
+        "QU",
+        "YY",
+        "RR",
+        "Q",
+        "U",
+        "IV",
+        "XX",
+        "XXYY",
+        "LL"
+      ]
+    },
+    "interpolation": {
+      "allowed": [
+        "nearest",
+        "linear",
+        "cubic"
+      ]
+    },
+    "gridder": {
+      "allowed": [
+        "widefield",
+        "wproject",
+        "imagemosaic",
+        "standard",
+        "awproject",
+        "wprojectft",
+        "mosaicft",
+        "ft",
+        "ftmosaic",
+        "mosaic",
+        "awprojectft",
+        "gridft"
+      ]
+    },
+    "deconvolver": {
+      "allowed": [
+        "clarkstokes_exp",
+        "mtmfs",
+        "mem",
+        "clarkstokes",
+        "hogbom",
+        "clark_exp",
+        "clark",
+        "asp",
+        "multiscale"
+      ]
+    },
+    "weighting": {
+      "allowed": [
+        "briggsabs",
+        "briggs",
+        "briggsbwtaper",
+        "natural",
+        "radial",
+        "superuniform",
+        "uniform"
+      ]
+    },
+    "robust": {
+      "min": -2.0,
+      "max": 2.0
+    },
+    "usemask": {
+      "allowed": [
+        "user",
+        "pb",
+        "auto-multithresh"
+      ]
+    }
+  },
+  "sdpolaverage": {
+    "polaverage": {
+      "allowed": [
+        "",
+        "stokes",
+        "geometric"
       ]
     }
   },
@@ -922,6 +1311,15 @@
       "allowed": [
         "gaussian",
         "boxcar"
+      ]
+    }
+  },
+  "sdtimeaverage": {
+    "datacolumn": {
+      "allowed": [
+        "data",
+        "float_data",
+        "corrected"
       ]
     }
   },
@@ -1327,12 +1725,97 @@
       ]
     }
   },
+  "uvcontsub": {
+    "datacolumn": {
+      "allowed": [
+        "DATA",
+        "model",
+        "corrected",
+        "LAG_DATA",
+        "lag_data",
+        "FLOAT_DATA",
+        "CORRECTED",
+        "float_data",
+        "MODEL",
+        "data"
+      ]
+    },
+    "fitmethod": {
+      "allowed": [
+        "gsl",
+        "casacore",
+        "GSL",
+        "CASACORE"
+      ]
+    }
+  },
   "uvmodelfit": {
     "comptype": {
       "allowed": [
         "P",
         "G",
         "D"
+      ]
+    }
+  },
+  "vishead": {
+    "mode": {
+      "allowed": [
+        "put",
+        "get",
+        "summary",
+        "list",
+        ""
+      ]
+    }
+  },
+  "visstat": {
+    "axis": {
+      "allowed": [
+        "data_desc_id",
+        "field_id",
+        "flag",
+        "imaginary",
+        "feed1",
+        "flag_row",
+        "interval",
+        "imag",
+        "phase",
+        "array_id",
+        "amp",
+        "real",
+        "antenna2",
+        "weight_spectrum",
+        "scan_number",
+        "amplitude",
+        "uvrange",
+        "antenna1",
+        "feed2",
+        "time",
+        "scan"
+      ]
+    },
+    "datacolumn": {
+      "allowed": [
+        "data",
+        "corrected",
+        "model",
+        "float_data"
+      ]
+    },
+    "reportingaxes": {
+      "allowed": [
+        "ddid",
+        "field",
+        "integration"
+      ]
+    }
+  },
+  "widebandpbcor": {
+    "action": {
+      "allowed": [
+        "pbcor",
+        "calcalpha"
       ]
     }
   },

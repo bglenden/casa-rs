@@ -12,7 +12,6 @@ import signal
 import subprocess
 import time
 
-
 WALL_SECONDS = 900
 RSS_BYTES = 32 << 30
 
@@ -37,16 +36,22 @@ def process_scope(listing, root_pid, retained):
     return owned, sum(rows[pid][2] for pid in owned)
 
 
-def run_guarded(argv, *, cwd, environment, log, wall_seconds=WALL_SECONDS):
+def run_guarded(argv, *, cwd, environment, log, wall_seconds=WALL_SECONDS,
+                rss_bytes=None, monitor=None):
     """Run one already-authorized pipeline under one nonrenewable deadline.
 
     The timer begins before process launch. Errors in the guardian fail closed;
     all observed descendants and the original process group are terminated.
     The caller persists the small returned receipt without additional workload
-    setup, validation, or hashing outside this boundary.
+    setup, validation, or hashing outside this boundary. A campaign may
+    supply a smaller RSS bound and a monitor returning an early stop reason.
     """
     if isinstance(wall_seconds, bool) or not isinstance(wall_seconds, int) or wall_seconds <= 0:
         raise ValueError("wall_seconds must be a positive integer")
+    if rss_bytes is None:
+        rss_bytes = RSS_BYTES
+    if type(rss_bytes) is not int or not 0 < rss_bytes <= RSS_BYTES:
+        raise ValueError("rss_bytes must be positive and within the process guard limit")
     started = time.monotonic()
     deadline = started + wall_seconds
     peak = 0
@@ -66,6 +71,7 @@ def run_guarded(argv, *, cwd, environment, log, wall_seconds=WALL_SECONDS):
             except ProcessLookupError:
                 pass
 
+    confirming_exit = False
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -78,13 +84,25 @@ def run_guarded(argv, *, cwd, environment, log, wall_seconds=WALL_SECONDS):
             )
             owned, rss = process_scope(listing, proc.pid, owned)
             peak = max(peak, rss)
-            if rss >= RSS_BYTES:
+            if rss >= rss_bytes:
                 reason = "rss_cap"
                 break
-            if proc.poll() is not None:
+            if confirming_exit:
                 if owned - {proc.pid}:
                     reason = "pipeline_exited_with_live_descendants"
                 break
+            if proc.poll() is not None:
+                if not owned - {proc.pid}:
+                    break
+                # ps sampled before poll. A wrapper may have reaped its
+                # child in between. Confirm once after exit, retaining
+                # escaped descendants and the original time and RSS caps.
+                confirming_exit = True
+                continue
+            if monitor is not None:
+                reason = monitor()
+                if reason:
+                    break
             time.sleep(max(0.0, min(0.1, deadline - time.monotonic())))
     except BaseException:
         kill_scope()
@@ -98,7 +116,7 @@ def run_guarded(argv, *, cwd, environment, log, wall_seconds=WALL_SECONDS):
         reason = "wall_cap"
     return {"exit_code": proc.returncode, "stop_reason": reason,
             "total_seconds": elapsed, "wall_cap_seconds": wall_seconds,
-            "rss_cap_bytes": RSS_BYTES, "sampled_scope_peak_rss_bytes": peak,
+            "rss_cap_bytes": rss_bytes, "sampled_scope_peak_rss_bytes": peak,
             "rss_scope": "initial process group plus observed descendants",
             "complete": reason is None and proc.returncode == 0,
             "attempts": 1}

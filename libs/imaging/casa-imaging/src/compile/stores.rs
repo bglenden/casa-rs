@@ -64,7 +64,7 @@ impl SurveyedStore {
 impl OpenedStore {
     /// The earliest time of any of the store's samples, in seconds since
     /// MJD 0 in its time scale; `None` when it holds none.
-    fn earliest_time_mjd_seconds(&self) -> Option<f64> {
+    pub(crate) fn earliest_time_mjd_seconds(&self) -> Option<f64> {
         match self {
             Self::V2(observation) => observation.earliest_time_s(),
             Self::V4(observation) => observation.earliest_time_mjd_s(),

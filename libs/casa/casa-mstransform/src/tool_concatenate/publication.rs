@@ -19,7 +19,8 @@ use rayon::prelude::*;
 use tempfile::TempDir;
 
 use super::{
-    MetadataPlan, PhysicalConcatenation, TableRowsChange, TestConcatenation, VirtualConcatenation,
+    MainRowMap, MetadataPlan, PhysicalConcatenation, TableRowsChange, TestConcatenation,
+    VirtualConcatenation,
     auxiliary::ScanFile,
     locking::{InputTables, WriteGuards},
     main_rows::{self, MainAppend},
@@ -36,7 +37,7 @@ pub(super) fn metadata_only(
     request: &TestConcatenation<'_>,
     retained: &mut BTreeMap<PathBuf, TableWriteLock>,
 ) -> MsResult<()> {
-    concatenate(target, donor, request, Mode::Metadata, retained)
+    concatenate(target, donor, request, Mode::Metadata, retained).map(drop)
 }
 
 pub(super) fn physical(
@@ -45,6 +46,16 @@ pub(super) fn physical(
     request: &PhysicalConcatenation<'_>,
     retained: &mut BTreeMap<PathBuf, TableWriteLock>,
 ) -> MsResult<()> {
+    append_physical(target, donor, request, retained).map(drop)
+}
+
+/// Expose the actual destination IDs to the task's ancillary-table writer.
+pub(crate) fn append_physical(
+    target: &Path,
+    donor: &Path,
+    request: &PhysicalConcatenation<'_>,
+    retained: &mut BTreeMap<PathBuf, TableWriteLock>,
+) -> MsResult<MainRowMap> {
     concatenate(
         target,
         donor,
@@ -67,6 +78,7 @@ pub(super) fn virtual_concat(
         Mode::Virtual(request),
         retained,
     )
+    .map(drop)
 }
 
 #[derive(Clone, Copy)]
@@ -82,7 +94,7 @@ fn concatenate(
     request: &TestConcatenation<'_>,
     mode: Mode<'_>,
     retained: &mut BTreeMap<PathBuf, TableWriteLock>,
-) -> MsResult<()> {
+) -> MsResult<MainRowMap> {
     let physical = if let Mode::Physical(mode) = mode {
         Some(mode)
     } else {
@@ -285,7 +297,8 @@ fn concatenate(
             scan_file.publish()?;
         }
         Ok(())
-    })
+    })?;
+    Ok(plan.row_map)
 }
 
 fn validate_inputs(attached: &InputTables, incoming: &InputTables) -> MsResult<()> {

@@ -220,6 +220,7 @@ impl CreationPlan {
                 what: "writing MSv2 pointing of inputs in different frames",
             });
         }
+        super::msv2_ancillary::plan(&inputs, &mut found, &mut ledger)?;
         found.sort();
         found.dedup();
         losses::refuse_unaccepted(&found, &options.accept)?;
@@ -455,6 +456,7 @@ impl CreationPlan {
             &self.combined.intents,
         )?;
         super::msv2_feed::preserve(&mut ms, &self.inputs, &self.combined, &layout)?;
+        super::msv2_ancillary::write(&mut ms, staging, &self.inputs, &self.combined, &layout)?;
         msv2_ephemeris::mark_fields(&mut ms, catalogue)?;
         let pointed: Vec<Pointed<'_>> = self
             .inputs

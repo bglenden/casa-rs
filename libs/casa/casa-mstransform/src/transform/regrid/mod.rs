@@ -3,6 +3,8 @@
 
 mod axis;
 pub use axis::LegacySpectralGrid;
+mod cvel2;
+pub use cvel2::{Cvel2Options, cvel2};
 mod frame_only;
 pub use frame_only::{reframe_staged_ms, stage_frame_only_ms};
 mod interpolate;
@@ -561,6 +563,14 @@ impl Window {
             .collect::<Vec<_>>();
         let channel_bounds = matches!(legacy, Some(LegacySpectralGrid::CenteredChannels { .. }))
             || (matches!(legacy, Some(LegacySpectralGrid::Cvel)) && options.mode == "channel_b");
+        if method == Method::FftShift
+            && options.mode == "velocity"
+            && options.veltype.eq_ignore_ascii_case("optical")
+        {
+            return Err(invalid(
+                "FFT shift interpolation does not support optical velocity regridding.".into(),
+            ));
+        }
         if channel_bounds
             && method == Method::FftShift
             && !legacy_fft_channel_spacing(&converted, &converted_widths)

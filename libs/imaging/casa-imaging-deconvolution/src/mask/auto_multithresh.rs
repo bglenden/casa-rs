@@ -624,13 +624,34 @@ pub(super) fn validate_beam(beam: &AutoMaskBeam) -> Result<(), MaskError> {
 /// `SDMaskHandler::YAPruneRegions`: remove the four-connected regions
 /// smaller than `size` pixels; the region and pruned-region counts.
 fn prune_regions(mask: &mut [bool], shape: [usize; 2], size: f64) -> (usize, usize) {
+    prune_components(mask, shape, size, true)
+}
+
+/// Prune an x-major plane of absolute mask values in CASA scan order.
+/// Any nonzero pixel can seed a region. Only unit-valued neighbors can
+/// extend it (SDMaskHandler::depthFirstSearch2). Returns the total and
+/// removed component counts. Zero size bypasses labeling.
+///
+/// # Panics
+/// Panics if the plane length differs from the area of the supplied shape.
+pub fn prune_mask_plane(mask: &mut [f32], shape: [usize; 2], size: f64) -> (usize, usize) {
+    prune_components(mask, shape, size, 1.0)
+}
+
+fn prune_components<T: Default + PartialEq>(
+    mask: &mut [T],
+    shape: [usize; 2],
+    size: f64,
+    unit: T,
+) -> (usize, usize) {
+    assert_eq!(shape[0].checked_mul(shape[1]), Some(mask.len()));
     if size == 0.0 {
         return (0, 0);
     }
     let mut seen = vec![false; mask.len()];
     let (mut regions, mut pruned) = (0, 0);
     for seed in 0..mask.len() {
-        if !mask[seed] || seen[seed] {
+        if mask[seed] == T::default() || seen[seed] {
             continue;
         }
         let mut queue = VecDeque::from([seed]);
@@ -642,7 +663,7 @@ fn prune_regions(mask: &mut [bool], shape: [usize; 2], size: f64) -> (usize, usi
             for offset in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
                 if let Some(neighbor) = offset_mask_pixel(pixel, offset, shape) {
                     let flat = neighbor[0] * shape[1] + neighbor[1];
-                    if mask[flat] && !seen[flat] {
+                    if mask[flat] == unit && !seen[flat] {
                         seen[flat] = true;
                         queue.push_back(flat);
                     }
@@ -653,7 +674,7 @@ fn prune_regions(mask: &mut [bool], shape: [usize; 2], size: f64) -> (usize, usi
         if (component.len() as f64) < size {
             pruned += 1;
             for index in component {
-                mask[index] = false;
+                mask[index] = T::default();
             }
         }
     }
@@ -1103,6 +1124,13 @@ mod tests {
         let residual = [-2.0, -0.5, 0.5, 2.0];
         assert_eq!(threshold_mask(&residual, 1.0), [false, false, false, true]);
         assert_eq!(threshold_mask(&residual, -1.0), [true, false, false, false]);
+    }
+
+    #[test]
+    fn fractional_pixels_seed_but_do_not_extend_regions() {
+        let mut plane = [1.0, 0.25, 0.0, 0.25, 1.0];
+        assert_eq!(prune_mask_plane(&mut plane, [5, 1], 2.0), (3, 2));
+        assert_eq!(plane, [0.0, 0.0, 0.0, 0.25, 1.0]);
     }
 
     #[test]

@@ -1286,6 +1286,72 @@ fn insert_row_validates_against_schema() {
 }
 
 #[test]
+fn save_selected_rows_preserves_record_columns() {
+    let schema = TableSchema::new(vec![
+        ColumnSchema::scalar("NAME", PrimitiveType::String),
+        ColumnSchema::array_fixed("DIRECTION", PrimitiveType::Float64, vec![2]),
+        ColumnSchema::record("SOURCE_MODEL"),
+    ])
+    .expect("schema");
+    let model = RecordValue::new(vec![RecordField::new(
+        "flux",
+        Value::Scalar(ScalarValue::Float64(3.5)),
+    )]);
+    let mut table = Table::with_schema(schema);
+    table
+        .add_row(RecordValue::new(vec![
+            RecordField::new("NAME", Value::Scalar(ScalarValue::String("Planet".into()))),
+            RecordField::new(
+                "DIRECTION",
+                Value::Array(ArrayValue::Float64(
+                    ndarray::arr1(&[0.0_f64, 0.0]).into_dyn(),
+                )),
+            ),
+            RecordField::new("SOURCE_MODEL", Value::Record(model.clone())),
+        ]))
+        .expect("add row");
+
+    let root = unique_test_dir("partial_save_record_col");
+    std::fs::create_dir_all(&root).expect("mkdir");
+    table.save(TableOptions::new(&root)).expect("initial save");
+
+    let mut lock = crate::TableWriteLock::acquire_to_reread(&root, 0).expect("lock");
+    let mut reopened = lock.open_table(TableOptions::new(&root)).expect("open");
+    reopened
+        .cell_accessor_mut(0, "DIRECTION")
+        .expect("cell")
+        .set(Value::Array(ArrayValue::Float64(
+            ndarray::arr1(&[1.25_f64, -0.5]).into_dyn(),
+        )))
+        .expect("set direction");
+    lock.record_write();
+    reopened
+        .prepare_patch()
+        .expect("row-stable patch")
+        .using_write_lock(Some(&lock))
+        .save_selected_rows(&["DIRECTION"], &[0])
+        .expect("partial save with record column");
+    lock.release().expect("release");
+
+    let final_tbl = Table::open(TableOptions::new(&root)).expect("reopen final");
+    assert_eq!(
+        final_tbl.cell(0, "NAME").unwrap(),
+        Some(&Value::Scalar(ScalarValue::String("Planet".into())))
+    );
+    assert_eq!(final_tbl.record_cell(0, "SOURCE_MODEL").unwrap(), model);
+    let ArrayValue::Float64(dir) = final_tbl
+        .cell_accessor(0, "DIRECTION")
+        .unwrap()
+        .array()
+        .unwrap()
+    else {
+        panic!("expected Float64 array");
+    };
+    assert!((dir[0] - 1.25).abs() < 1e-12 && (dir[1] + 0.5).abs() < 1e-12);
+    std::fs::remove_dir_all(&root).expect("cleanup");
+}
+
+#[test]
 fn mixed_overrides_replace_existing_values() {
     for manager in [
         DataManagerKind::IncrementalStMan,

@@ -9,6 +9,7 @@ pub(in crate::imaging::cycle) struct MvcState<'a> {
     spec: MvcCycleSpec<'a>,
     cube: Option<MajorCycleCompletion>,
     mean_pb: Vec<f32>,
+    mosaic_beam: Option<Vec<f32>>,
     taylor_reservation: Reservation,
 }
 
@@ -40,10 +41,15 @@ impl<'a> MvcState<'a> {
                 spec,
                 cube: Some(cube),
                 mean_pb: taylor.value.primary_beam,
+                mosaic_beam: taylor.value.mosaic_beam,
                 taylor_reservation: taylor.reservation,
             },
             taylor.value.scientific,
         ))
+    }
+
+    pub(super) fn mask_beam(&self) -> &[f32] {
+        self.mosaic_beam.as_deref().unwrap_or(&self.mean_pb)
     }
 
     pub(super) fn saved_taylor(&self) -> Option<&ExistingProducts> {
@@ -126,6 +132,7 @@ impl<'a> MvcState<'a> {
         drop(results);
         self.cube = Some(major.completion);
         self.mean_pb = taylor.value.primary_beam;
+        self.mosaic_beam = taylor.value.mosaic_beam;
         self.taylor_reservation = taylor.reservation;
         Ok(taylor.value.scientific)
     }
@@ -143,6 +150,7 @@ impl<'a> MvcState<'a> {
                 value: crate::mvc::TaylorCompletion {
                     scientific: taylor,
                     primary_beam: self.mean_pb,
+                    mosaic_beam: self.mosaic_beam,
                 },
                 reservation: self.taylor_reservation,
             },

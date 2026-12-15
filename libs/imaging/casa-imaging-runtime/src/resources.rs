@@ -10,6 +10,7 @@
 
 #[cfg(target_os = "macos")]
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// The host's capacity, detected once per process by
@@ -372,6 +373,7 @@ impl Reservation {
                 .zip(self.owners.take(released), u64::strict_sub);
             ledger.live.total -= released;
             ledger.live.extra -= extra;
+            ledger.publish_total();
             self.extra -= extra;
         }
         self.memory = memory;
@@ -458,6 +460,11 @@ static WINDOWS: Mutex<Windows> = Mutex::new(Windows {
     open: Vec::new(),
 });
 
+// Allocation counters sample the total even when growing Windows::open
+// under WINDOWS. Re-entering that mutex from the allocator deadlocks.
+// Only the two writers of live.total publish, both while holding WINDOWS.
+static PUBLISHED_TOTAL: AtomicU64 = AtomicU64::new(0);
+
 struct Windows {
     next: u64,
     live: Usage,
@@ -465,6 +472,11 @@ struct Windows {
 }
 
 impl Windows {
+    fn publish_total(&self) {
+        debug_assert_eq!(self.live.owners.total(), self.live.total);
+        PUBLISHED_TOTAL.store(self.live.total, Ordering::Release);
+    }
+
     fn record_peaks(&mut self) {
         let held = self.live;
         debug_assert_eq!(held.owners.total(), held.total);
@@ -538,10 +550,11 @@ pub fn free_memory(host: &HostResources, policy: &ResourcePolicy) -> u64 {
     policy.memory(host).saturating_sub(reserved_memory())
 }
 
-/// Bytes the live reservations of this process hold.
+/// Bytes the live reservations of this process hold. Allocation observers
+/// can sample this counter without taking the reservation lock.
 #[must_use]
 pub fn reserved_memory() -> u64 {
-    windows().live.total
+    PUBLISHED_TOTAL.load(Ordering::Acquire)
 }
 
 /// Admit `demand` if it fits what `policy` leaves free on `host`, and raise
@@ -616,6 +629,7 @@ pub fn admit_owned(
     windows.live.extra += extra;
     windows.live.owners = windows.live.owners.zip(owners, u64::strict_add);
     windows.record_peaks();
+    windows.publish_total();
     Ok(Reservation {
         owners,
         extra,
@@ -932,6 +946,26 @@ mod tests {
             },
         )
         .expect("fits")
+    }
+
+    #[test]
+    fn an_allocator_can_sample_committed_totals_while_a_window_grows() {
+        let mut held = admit_bytes(1024);
+        let (send, receive) = std::sync::mpsc::channel();
+        let ledger = windows();
+        let expected = ledger.live.total;
+        let reader = std::thread::spawn(move || send.send(reserved_memory()));
+        let sample = receive.recv_timeout(std::time::Duration::from_secs(5));
+        drop(ledger);
+        reader.join().unwrap().unwrap();
+        assert_eq!(sample.unwrap(), expected);
+        held.retain(512);
+        let ledger = windows();
+        assert_eq!(reserved_memory(), ledger.live.total);
+        drop(ledger);
+        drop(held);
+        let ledger = windows();
+        assert_eq!(reserved_memory(), ledger.live.total);
     }
 
     // Other tests of this process may hold reservations too, so these laws

@@ -16,32 +16,37 @@ use super::{
     selected_flag_row_policy, set_selected_flags,
 };
 
+pub(super) struct GeometricFlagTarget<'a> {
+    pub(super) channels: Option<&'a BTreeMap<i32, ChannelSelection>>,
+    pub(super) correlations: Option<&'a CorrelationSelection>,
+    pub(super) flag_value: bool,
+    pub(super) cancellation: Option<&'a Cancellation>,
+}
+
 pub(super) fn apply_geometric_flags(
     ms: &mut MeasurementSet,
     rows: &[usize],
-    channels: Option<&BTreeMap<i32, ChannelSelection>>,
-    correlations: Option<&CorrelationSelection>,
-    cancellation: Option<&Cancellation>,
+    target: GeometricFlagTarget<'_>,
 ) -> Result<ChangeSet, FlaggingError> {
     let mut changed = ChangeSet::default();
     if rows.is_empty() {
         return Ok(changed);
     }
     let plan = flag_read_plan(ms, rows.len(), size_of::<Sample>(), true)?;
-    let row_policy = if channels.is_some() {
+    let row_policy = if target.channels.is_some() {
         SelectedFlagRowPolicy::Preserve
     } else {
-        selected_flag_row_policy(correlations, SelectedFlagRowPolicy::AllSelectedRows)
+        selected_flag_row_policy(target.correlations, SelectedFlagRowPolicy::AllSelectedRows)
     };
     for rows in rows.chunks(plan.rows_per_block.max(1)) {
         let block = set_selected_flags(
             ms,
             rows,
-            channels,
-            correlations,
-            true,
+            target.channels,
+            target.correlations,
+            target.flag_value,
             row_policy,
-            cancellation,
+            target.cancellation,
         )?;
         changed.changed_rows += block.changed_rows;
         changed.changed_samples += block.changed_samples;

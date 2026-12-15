@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -9,12 +9,11 @@ use casa_core::measures::{EpochRef, MEpoch, MPosition, MeasFrame, MeasuresProvid
 use casa_core::{ArrayValue, ScalarValue};
 
 use casa_ms::derived::engine::MsCalEngine;
-use casa_ms::selection::syntax::ChannelSelection;
 use casa_ms::{MeasurementSet, MsReadPlan, MsResult, MsSelectionIoBudget, open_measures_runtime};
 
 use super::clip_time::{ClipTimedRow, integration_blocks, read_clip_times, sort_iterator_rows};
-use super::geometry::{apply_geometric_flags, phase_center};
-use super::{Cancellation, ChangeSet, CorrelationSelection, FlaggingError, check_cancelled};
+use super::geometry::{GeometricFlagTarget, apply_geometric_flags, phase_center};
+use super::{Cancellation, ChangeSet, FlaggingError, check_cancelled};
 
 /// A dish used for flagging shadows. Additional dishes do not become MS rows.
 #[derive(Clone, Copy, Debug)]
@@ -50,10 +49,8 @@ pub(super) fn apply(
     ms: &mut MeasurementSet,
     selected: &[usize],
     options: &ShadowOptions,
-    channels: Option<&BTreeMap<i32, ChannelSelection>>,
-    correlations: Option<&CorrelationSelection>,
+    target: GeometricFlagTarget<'_>,
     path: &str,
-    cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
     if !options.enabled {
         return Ok(ChangeSet {
@@ -64,8 +61,8 @@ pub(super) fn apply(
     if selected.is_empty() {
         return Ok(ChangeSet::default());
     }
-    let affected = shadowed_rows(ms, selected, options, path, cancellation)?;
-    apply_geometric_flags(ms, &affected, channels, correlations, cancellation)
+    let affected = shadowed_rows(ms, selected, options, path, target.cancellation)?;
+    apply_geometric_flags(ms, &affected, target)
 }
 
 pub(crate) struct Baseline {
@@ -119,6 +116,7 @@ fn shadowed_rows(
     let mut field_start = 0.0;
     let mut center = None;
     let mut time = None;
+    let mut cached_projection: Option<(usize, u64, Vec<[f64; 3]>)> = None;
     let mut shadowed = vec![false; antennas.len()];
     for block in integration_blocks(&ordered, batch_rows) {
         // Physical I/O is bounded even when one logical integration is large.
@@ -145,12 +143,23 @@ fn shadowed_rows(
                     let rows = baselines[index..]
                         .iter()
                         .take_while(|candidate| candidate.centroid <= baseline.centroid);
+                    let centroid_bits = baseline.centroid.to_bits();
                     shadowed = shadowed_antennas(&antennas, rows, options.tolerance_m, || {
+                        if let Some((cached_field, cached_time, positions)) = &cached_projection
+                            && *cached_field == next_field
+                            && *cached_time == centroid_bits
+                        {
+                            return Ok(positions.clone());
+                        }
                         if engine.is_none() {
                             // CASA's visibility-buffer phase center also
                             // accepts legacy geocentric apparent ephemerides.
-                            engine = Some(MsCalEngine::for_calibration(ms)?);
-                            measures = Some(open_measures_runtime()?);
+                            let cal_engine = MsCalEngine::for_calibration(ms)?;
+                            measures = Some(match cal_engine.measures_provider() {
+                                Some(provider) => Arc::clone(provider),
+                                None => open_measures_runtime()?,
+                            });
+                            engine = Some(cal_engine);
                         }
                         if center.is_none() {
                             center = Some(phase_center(
@@ -161,12 +170,14 @@ fn shadowed_rows(
                             )?);
                         }
                         let direction = center.as_ref().expect("the field has a phase center");
-                        project_positions(
+                        let projected = project_positions(
                             &antennas,
                             direction,
                             baseline.centroid,
                             Arc::clone(measures.as_ref().expect("shadow measures are initialized")),
-                        )
+                        )?;
+                        cached_projection = Some((next_field, centroid_bits, projected.clone()));
+                        Ok(projected)
                     })
                     .map_err(|error| fail(error.to_string()))?;
                 }

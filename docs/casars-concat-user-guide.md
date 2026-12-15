@@ -1,9 +1,10 @@
-# Concatenating simulated MeasurementSets
+# Concatenating MeasurementSets
 
-`casars.tasks.concat` and the `concat` binary combine simulated interferometric
-MeasurementSets through the existing observation creation plan. The task has
-CASA 6.7.6's nine parameters, in its order and with its defaults, and returns
-`None` in Python.
+`casars.tasks.concat` and the `concat` binary combine MeasurementSets.
+The Python task takes CASA 6.7.6's nine parameters in their original order
+with their original defaults. The optional trailing `outformat` argument
+selects `msv2` or `msv4`. An empty value keeps the format of an existing
+output and defaults to MSv2 for new outputs. The task returns `None`.
 
 ```python
 from casars.tasks import concat
@@ -11,34 +12,86 @@ concat(vis=["simulation.12m.ms", "simulation.7m.ms"],
        concatvis="combined.ms", visweightscale=[1.0, 0.34])
 ```
 
-The simulation subset sorts inputs by their earliest integration, keeps each
-weight factor with its input, merges the standard catalogues, offsets scans,
+The task orders inputs by their earliest integration and keeps each weight
+factor with its input. An existing `concatvis` is the first input. If also
+listed in `vis`, it must be the chronologically first input. Keep inputs
+and output in separate directories, with neither inside the other. The
+task reads inputs without altering their data or HISTORY. It prepares a
+private output, invalidates the old sort index and records the invocation
+in HISTORY before publishing. A failed append leaves the original intact.
+
+## Physical MSv2 data
+
+For MSv2 inputs that need individual rows, the task uses the same physical
+merge as `ms.concatenate`. This covers simultaneous observations of
+different fields, differing integration intervals, ephemerides, missing
+scratch columns, optional pointing columns and single-dish `FLOAT_DATA`.
+Channel reversal and changed baseline order also transform the associated
+flags and spectra. The first MS supplies the initial HISTORY. The task
+creates private copies to avoid writing to donor inputs. Allow working
+space for the output and a donor copy. The physical merge may hold a
+donor's transformed columns in memory.
+
+If one input has `CORRECTED_DATA` or `MODEL_DATA`, missing scratch columns
+are created on the private copies. Corrected values start with the raw
+visibilities. Initial model values depend on correlation type. Existing
+scratch values are retained. Incompatible visibility types or a donor
+spectrum that cannot be represented cause an error before publication.
+
+For ephemerides, matching normally requires time coverage. To join a
+regular series for one field across inputs, specify its name or numeric
+ID, or a list of fields.
+
+```python
+concat(vis=["nep2-shrunk.ms", "nep1-shrunk.ms", "nep3-shrunk.ms"],
+       concatvis="neptune.ms", copypointing=False,
+       forcesingleephemfield=["Neptune"])
+```
+
+Each field must have compatible, regularly sampled, seven-column CASA
+ephemerides in all inputs. The earlier table supplies samples during
+overlap. Whole missing time steps get CASA's zero-valued placeholder
+rows with the appropriate MJD. Fractional offsets and inconsistent
+grids are rejected. This option requires physical MSv2 input and output.
+
+The writer remaps antenna and spectral-window identifiers and streams
+POINTING, FLAG_CMD, SYSPOWER and CALDEVICE rows in blocks. Set
+`copypointing=False` to leave POINTING empty. Raw ASDM tags remain local to
+each observation. [ASDM provenance](tutorial-parity/w49a.md#raw-asdm-tables)
+records the input and output table names and observation IDs. Further
+appends to an already separated ASDM namespace are unsupported (#2765).
+
+## Simulations and format conversion
+
+The observation creation plan handles compatible grids and format
+conversion. For simulations it merges standard catalogues, offsets scans
 and writes every stored MAIN row, including flagged rows with NaN weights.
 It preserves pointing names, targets and
 tracking flags, static feed validity, unused antennas' feeds, source-model
 records, separate row/element flags, stored sigma and uncertainty spectra.
-Weights multiply by their factor; sigma divides by its square root. Stored
+Weights multiply by their factor and sigma divides by its square root. Stored
 spectra may vary by channel. Matching static feeds combine validity as CASA
-does. Both sigma representations scale for every input; CASA omits the first
-input's SIGMA_SPECTRUM scaling, a documented correction.
+does. Both sigma representations scale for every input. CASA omits the
+first input's SIGMA_SPECTRUM scaling, a documented correction.
 
-An existing `concatvis` is the first input and is replaced atomically after
-the complete result is prepared. If it is also in `vis`, it must be the
-chronologically first input. Input MeasurementSets are read-only. The output
-records the native task and its parameters in HISTORY; it does not copy input
-HISTORY or a stale SORTED_TABLE cache.
+The creation plan accounts for input metadata, catalogue merging,
+bounded batches, original uncertainty and flag columns, and output writers
+before allocation. It writes task HISTORY without copying input HISTORY.
+The memory-limited Rust entry point `concat_with_memory` uses only this
+plan. If a physical merge is required, use the standalone MSv2 task.
 
-Matching uses the simulation defaults, 1 Hz and 1 mas. Equivalent quantity
-strings or scalar quantity records are accepted. Non-default tolerances,
-`respectname=True`, `timesort=True`, nonempty `forcesingleephemfield`, and
-zero weight factors are refused with issue #939. The task also refuses
-unrepresentable scientific columns/subtables before publication. General
-ephemeris, reversed-channel, antenna-order conjugation, FLOAT_DATA and
-ancillary calibration/weather concatenation remain outside this subset.
+Both paths use the default matching tolerances of 1 Hz and 1 mas.
+Equivalent quantity strings or scalar quantity records are accepted.
+Non-default tolerances, `respectname=True`, `timesort=True` and zero weight
+factors remain unsupported (#939).
 
-The creation plan admits input metadata, catalogue merging, bounded batches,
-original uncertainty/flag columns and output writers before allocation. A
-failed preparation or write leaves an existing output intact.
+## Verification
+
+The [copied upstream tests](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-ms-tests/README.md#concat)
+cover all 22 task cases. Additional checks reopen the Neptune and
+different-processor outputs with both CASA and casa-rs, compare visibilities,
+flags, weights, sigma, UVW, row identifiers and all ephemeris columns,
+and count donor rows against the inputs.
 
 The committed CASA fixtures exercise the public task and compare MAIN and
 every standard subtable, including independently changed sigma, raw row flags,

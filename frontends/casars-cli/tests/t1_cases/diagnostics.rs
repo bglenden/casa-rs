@@ -322,7 +322,7 @@ fn metal_stage_timing_logs_each_metal_backend() {
 
 /// `backend = auto` grids standard imaging on the GPU where the host has
 /// one and on the CPU where it has not, and the run summary names the
-/// device. W projection, which the GPU does not grid, and an explicit
+/// device. W projection under automatic selection and an explicit
 /// `gridprecision = f64`, which it cannot, stay on the CPU.
 #[test]
 fn auto_grids_on_the_gpu_where_it_can_and_the_summary_says_which() {

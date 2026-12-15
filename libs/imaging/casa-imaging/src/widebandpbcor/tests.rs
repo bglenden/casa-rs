@@ -1,0 +1,522 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
+use std::path::{Path, PathBuf};
+
+use casa_coordinates::{
+    CoordinateSystem, DirectionCoordinate, Projection, ProjectionType, SpectralCoordinate,
+    StokesCoordinate, StokesType,
+};
+use casa_core::measures::{direction::DirectionRef, frequency::FrequencyRef};
+use casa_images::{GaussianBeam, ImageBeamSet, ImageInfo, PagedImage};
+use ndarray::{ArrayD, IxDyn};
+use serde_json::{Map, Value, json};
+
+use crate::{
+    ImagingRequest, RunContext, WidebandPbcorError, WidebandPbcorRequest,
+    default_widebandpbcor_parameters, execute, wideband_pbcor,
+};
+
+fn params_with(overrides: Value) -> Map<String, Value> {
+    let mut map = default_widebandpbcor_parameters();
+    if let Some(obj) = overrides.as_object() {
+        for (k, v) in obj {
+            map.insert(k.clone(), v.clone());
+        }
+    }
+    map
+}
+
+fn refim_point_ms() -> Option<PathBuf> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let candidate = manifest.join("../../../target/casatestdata/measurementset/vla/refim_point.ms");
+    candidate.exists().then_some(candidate)
+}
+
+fn write_taylor_images(
+    prefix: &Path,
+    shape: [usize; 2],
+    ref_dir_rad: [f64; 2],
+    cell_rad: f64,
+    reffreq_hz: f64,
+    images: &[Vec<f32>],
+    residuals: &[Vec<f32>],
+) {
+    let [nx, ny] = shape;
+    let mut coords = CoordinateSystem::new();
+    coords.add_coordinate(DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::SIN),
+        ref_dir_rad,
+        [-cell_rad, cell_rad],
+        [(nx / 2) as f64, (ny / 2) as f64],
+    ));
+    coords.add_coordinate(StokesCoordinate::new(vec![StokesType::I]));
+    coords.add_coordinate(SpectralCoordinate::new(
+        FrequencyRef::LSRK,
+        reffreq_hz,
+        1.0e8,
+        0.0,
+        reffreq_hz,
+    ));
+    let info = ImageInfo {
+        beam_set: ImageBeamSet::from_grid(vec![vec![GaussianBeam {
+            major: cell_rad * 3.0,
+            minor: cell_rad * 2.5,
+            position_angle: 0.0,
+        }]]),
+        ..ImageInfo::default()
+    };
+
+    for (term, plane) in images.iter().enumerate() {
+        let path = format!("{}.image.tt{term}", prefix.display());
+        let mut data = ArrayD::zeros(IxDyn(&[nx, ny, 1, 1]));
+        for x in 0..nx {
+            for y in 0..ny {
+                data[[x, y, 0, 0]] = plane[x * ny + y];
+            }
+        }
+        let mut img = PagedImage::<f32>::create(vec![nx, ny, 1, 1], coords.clone(), path).unwrap();
+        img.put_slice(&data, &[0; 4]).unwrap();
+        img.set_units("Jy/beam").unwrap();
+        img.set_image_info(&info).unwrap();
+        img.save().unwrap();
+    }
+
+    for (term, plane) in residuals.iter().enumerate() {
+        let path = format!("{}.residual.tt{term}", prefix.display());
+        let mut data = ArrayD::zeros(IxDyn(&[nx, ny, 1, 1]));
+        for x in 0..nx {
+            for y in 0..ny {
+                data[[x, y, 0, 0]] = plane[x * ny + y];
+            }
+        }
+        let mut img = PagedImage::<f32>::create(vec![nx, ny, 1, 1], coords.clone(), path).unwrap();
+        img.put_slice(&data, &[0; 4]).unwrap();
+        img.set_units("Jy/beam").unwrap();
+        img.set_image_info(&info).unwrap();
+        img.save().unwrap();
+    }
+}
+
+fn read_plane_and_mask(path: &Path, nx: usize, ny: usize) -> (Vec<f32>, Vec<bool>) {
+    let img = PagedImage::<f32>::open(path).unwrap();
+    let arr = img.get_slice(&[0; 4], &[nx, ny, 1, 1]).unwrap();
+    let mask_arr = img
+        .get_mask_slice(&[0; 4], &[nx, ny, 1, 1], &[1; 4])
+        .unwrap();
+    let mut vals = vec![0.0_f32; nx * ny];
+    let mut mask = vec![true; nx * ny];
+    for x in 0..nx {
+        for y in 0..ny {
+            vals[x * ny + y] = arr[&[x, y, 0, 0][..]];
+            if let Some(m) = &mask_arr {
+                mask[x * ny + y] = m[&[x, y, 0, 0][..]];
+            }
+        }
+    }
+    (vals, mask)
+}
+
+#[test]
+fn request_validation_checks_inputs_and_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let ms_path = crate::counting_heap::synthetic_observation::observation(dir.path(), 4);
+
+    assert_eq!(
+        WidebandPbcorRequest::from_parameters(&params_with(json!({ "imagename": "mt" })))
+            .unwrap_err()
+            .parameter,
+        "vis"
+    );
+    assert_eq!(
+        WidebandPbcorRequest::from_parameters(&params_with(json!({
+            "vis": ms_path.display().to_string(),
+            "imagename": ""
+        })))
+        .unwrap_err()
+        .parameter,
+        "imagename"
+    );
+    assert_eq!(
+        WidebandPbcorRequest::from_parameters(&params_with(json!({
+            "vis": ms_path.display().to_string(),
+            "imagename": "mt",
+            "nterms": 0
+        })))
+        .unwrap_err()
+        .parameter,
+        "nterms"
+    );
+    assert_eq!(
+        WidebandPbcorRequest::from_parameters(&params_with(json!({
+            "vis": ms_path.display().to_string(),
+            "imagename": "mt",
+            "nterms": 2,
+            "spwlist": [0],
+            "chanlist": [0],
+            "weightlist": [1.0]
+        })))
+        .unwrap_err()
+        .parameter,
+        "spwlist"
+    );
+    assert_eq!(
+        WidebandPbcorRequest::from_parameters(&params_with(json!({
+            "vis": ms_path.display().to_string(),
+            "imagename": "mt",
+            "nterms": 2,
+            "threshold": "0.1",
+            "spwlist": [0, 0],
+            "chanlist": [0, 1],
+            "weightlist": [1.0, 1.0]
+        })))
+        .unwrap_err()
+        .parameter,
+        "threshold"
+    );
+    assert_eq!(
+        WidebandPbcorRequest::from_parameters(&params_with(json!({
+            "vis": ms_path.display().to_string(),
+            "imagename": "mt",
+            "nterms": 2,
+            "spwlist": [0, 0],
+            "chanlist": [0, 1],
+            "weightlist": [0.0, 0.0]
+        })))
+        .unwrap_err()
+        .parameter,
+        "weightlist"
+    );
+}
+
+#[test]
+fn synthetic_mtmfs_and_calcalpha_verify_polynomial_division_and_alpha_beta() {
+    let dir = tempfile::tempdir().unwrap();
+    let ms_path = crate::counting_heap::synthetic_observation::observation(dir.path(), 4);
+    let prefix = dir.path().join("synth");
+
+    // Extract phase centre and reference frequency from the synthetic MS (Q-band VLA).
+    let opened = crate::compile::opening::open_observation(
+        &ms_path,
+        casa_ms::observation_io::PartitionScheme::default(),
+        (
+            &casa_imaging_runtime::HostResources::detect().unwrap(),
+            &casa_imaging_runtime::ResourcePolicy::Explicit {
+                workers: 1,
+                memory: u64::MAX,
+            },
+        ),
+    )
+    .unwrap();
+    let cat = opened.value.catalogue();
+    let (lon, lat) = cat.fields[0].phase_centre.as_angles();
+    let freqs = &cat.partitions[0].frequencies_hz;
+    let reffreq_hz = 0.5 * (freqs[0] + freqs[3]);
+    drop(opened);
+
+    // 32x32 image with 1.5 arcsec pixels (Q-band PB FWHM ~ 60 arcsec, so corners ~ 34 arcsec).
+    let (nx, ny) = (32, 32);
+    let cell_rad = (1.5_f64 / 3600.0).to_radians();
+    let alpha_true = -0.7_f32;
+    let beta_true = 0.25_f32;
+
+    let mut img0 = vec![0.0_f32; nx * ny];
+    let mut img1 = vec![0.0_f32; nx * ny];
+    let mut img2 = vec![0.0_f32; nx * ny];
+    let mut res0 = vec![0.01_f32; nx * ny];
+    let mut res1 = vec![0.005_f32; nx * ny];
+    let res2 = vec![0.002_f32; nx * ny];
+
+    for x in 0..nx {
+        for y in 0..ny {
+            let idx = x * ny + y;
+            let dx = x as f32 - 16.0;
+            let dy = y as f32 - 16.0;
+            let i0 = 0.05 + 1.95 * (-(dx * dx + dy * dy) / 36.0).exp();
+            img0[idx] = i0;
+            img1[idx] = alpha_true * i0;
+            img2[idx] = (beta_true + 0.5 * alpha_true * (alpha_true - 1.0)) * i0;
+            res0[idx] = 0.02;
+            res1[idx] = 0.01;
+        }
+    }
+
+    write_taylor_images(
+        &prefix,
+        [nx, ny],
+        [lon, lat],
+        cell_rad,
+        reffreq_hz,
+        &[img0.clone(), img1.clone(), img2.clone()],
+        &[res0.clone(), res1.clone(), res2],
+    );
+
+    let req3 = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": ms_path.display().to_string(),
+        "imagename": prefix.display().to_string(),
+        "nterms": 3,
+        "threshold": "0.5Jy",
+        "action": "pbcor",
+        "pbmin": 0.2,
+        "spwlist": [0, 0, 0],
+        "chanlist": [0, 1, 3],
+        "weightlist": [1.0, 1.0, 1.0],
+    })))
+    .unwrap();
+    let out3 = wideband_pbcor(&req3).unwrap();
+    assert_eq!(out3.pbcor_images.len(), 3);
+    assert!(out3.workdirectory.as_ref().unwrap().exists());
+    assert!(out3.pb_cube_image.as_ref().unwrap().exists());
+    assert!(out3.pb_alpha_image.as_ref().unwrap().exists());
+
+    let (pb0, _) = read_plane_and_mask(&out3.pb_taylor_images[0], nx, ny);
+    let (pb1, _) = read_plane_and_mask(&out3.pb_taylor_images[1], nx, ny);
+    let (pb2, _) = read_plane_and_mask(&out3.pb_taylor_images[2], nx, ny);
+    let (c0, c0_mask) = read_plane_and_mask(&out3.pbcor_images[0], nx, ny);
+    let (c1, _) = read_plane_and_mask(&out3.pbcor_images[1], nx, ny);
+    let (c2, _) = read_plane_and_mask(&out3.pbcor_images[2], nx, ny);
+    let (a, a_mask) = read_plane_and_mask(out3.alpha_image.as_ref().unwrap(), nx, ny);
+    let (ae, _) = read_plane_and_mask(out3.alpha_error_image.as_ref().unwrap(), nx, ny);
+    let (b, _) = read_plane_and_mask(out3.beta_image.as_ref().unwrap(), nx, ny);
+
+    let center = 16 * ny + 16;
+    assert!((pb0[center] - 1.0).abs() < 1e-6);
+    assert!(pb1[center].abs() < 1e-6);
+    assert!((c0[center] - img0[center]).abs() < 1e-5);
+    assert!((a[center] - alpha_true).abs() < 1e-5);
+    assert!((b[center] - beta_true).abs() < 1e-5);
+    let expected_err = alpha_true.abs()
+        * ((res0[center] / c0[center]).powi(2) + (res1[center] / c1[center]).powi(2)).sqrt();
+    assert!((ae[center] - expected_err).abs() < 1e-5);
+    assert!(a_mask[center]);
+
+    // Off-center check: Taylor product P(x) * I_cor(x) recovers I(x) through O(x^2).
+    let off = 24 * ny + 24;
+    assert!(pb0[off] > 0.2 && pb0[off] < 0.99);
+    assert!(pb1[off] < 0.0, "PB shrinks with frequency off-axis");
+    assert!(c0_mask[off]);
+    assert!((pb0[off] * c0[off] - img0[off]).abs() < 1e-5);
+    assert!((pb0[off] * c1[off] + pb1[off] * c0[off] - img1[off]).abs() < 1e-5);
+    assert!(
+        (pb0[off] * c2[off] + pb1[off] * c1[off] + pb2[off] * c0[off] - img2[off]).abs() < 1e-5
+    );
+
+    // Check units on alpha image are empty string.
+    let alpha_img = PagedImage::<f32>::open(out3.alpha_image.as_ref().unwrap()).unwrap();
+    assert_eq!(alpha_img.units(), "");
+    drop(alpha_img);
+
+    // Action = calcalpha with tighter threshold reduces masked true count.
+    let req_ca = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": ms_path.display().to_string(),
+        "imagename": prefix.display().to_string(),
+        "nterms": 3,
+        "threshold": "1.5Jy",
+        "action": "calcalpha",
+    })))
+    .unwrap();
+    let out_ca = wideband_pbcor(&req_ca).unwrap();
+    assert!(out_ca.pbcor_images.is_empty());
+    let (ca_vals, ca_mask) = read_plane_and_mask(out_ca.alpha_image.as_ref().unwrap(), nx, ny);
+    let true_count = ca_mask.iter().filter(|&&m| m).count();
+    assert!(true_count > 0 && true_count < a_mask.iter().filter(|&&m| m).count());
+    assert!((ca_vals[center] - alpha_true).abs() < 1e-5);
+
+    // Action = calcalpha on <prefix>.pbcor also resolves <prefix>.residual.tt*.
+    let req_ca_pbcor = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": ms_path.display().to_string(),
+        "imagename": format!("{}.pbcor", prefix.display()),
+        "nterms": 3,
+        "threshold": "1.5Jy",
+        "action": "calcalpha",
+    })))
+    .unwrap();
+    let out_ca_pbcor = wideband_pbcor(&req_ca_pbcor).unwrap();
+    let (_, ca_pbcor_mask) =
+        read_plane_and_mask(out_ca_pbcor.alpha_image.as_ref().unwrap(), nx, ny);
+    let pbcor_true_count = ca_pbcor_mask.iter().filter(|&&m| m).count();
+    assert!(pbcor_true_count > 0 && pbcor_true_count < a_mask.iter().filter(|&&m| m).count());
+
+    // nterms = 1 check: no alpha/error/beta images generated.
+    let p1 = dir.path().join("nt1");
+    write_taylor_images(
+        &p1,
+        [nx, ny],
+        [lon, lat],
+        cell_rad,
+        reffreq_hz,
+        &[img0],
+        &[res0],
+    );
+    let req1 = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": ms_path.display().to_string(),
+        "imagename": p1.display().to_string(),
+        "nterms": 1,
+        "action": "pbcor",
+        "pbmin": 0.2,
+        "spwlist": [0],
+        "chanlist": [1],
+        "weightlist": [1.0],
+    })))
+    .unwrap();
+    let out1 = wideband_pbcor(&req1).unwrap();
+    assert_eq!(out1.pbcor_images.len(), 1);
+    assert!(out1.alpha_image.is_none());
+    assert!(out1.alpha_error_image.is_none());
+    assert!(out1.beta_image.is_none());
+
+    // Missing input image error check.
+    let mut bad = req_ca;
+    bad.imagename = dir.path().join("does_not_exist");
+    assert!(matches!(
+        wideband_pbcor(&bad),
+        Err(WidebandPbcorError::MissingInputImage { .. })
+    ));
+}
+
+#[test]
+fn parity_against_casa_6_7_6_14_on_refim_point_ms() {
+    let Some(ms_path) = refim_point_ms() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let im_prefix = dir.path().join("mt");
+
+    let mut clean_map = Map::new();
+    clean_map.insert("vis".into(), json!(ms_path.display().to_string()));
+    clean_map.insert("imagename".into(), json!(im_prefix.display().to_string()));
+    clean_map.insert("imsize".into(), json!(64));
+    clean_map.insert("cell".into(), json!("40arcsec"));
+    clean_map.insert("stokes".into(), json!("I"));
+    clean_map.insert("specmode".into(), json!("mfs"));
+    clean_map.insert("deconvolver".into(), json!("mtmfs"));
+    clean_map.insert("nterms".into(), json!(3));
+    clean_map.insert("niter".into(), json!(5));
+    clean_map.insert("calcres".into(), json!(true));
+    clean_map.insert("calcpsf".into(), json!(true));
+    clean_map.insert("gridder".into(), json!("standard"));
+    let clean_req = ImagingRequest::from_tclean_with_defaults(&clean_map).unwrap();
+    let ctx = RunContext {
+        host: casa_imaging_runtime::HostResources::detect().unwrap(),
+        policy: casa_imaging_runtime::ResourcePolicy::Explicit {
+            workers: 1,
+            memory: u64::MAX,
+        },
+        cancel: crate::Cancel::new(),
+        summary: None,
+    };
+    execute(&clean_req, ctx).unwrap();
+
+    let req = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": ms_path.display().to_string(),
+        "imagename": im_prefix.display().to_string(),
+        "nterms": 3,
+        "threshold": "0.1Jy",
+        "action": "pbcor",
+        "reffreq": "",
+        "pbmin": 0.2,
+        "field": "",
+        "spwlist": [0, 0, 0],
+        "chanlist": [2, 9, 16],
+        "weightlist": [1.0, 1.0, 1.0],
+    })))
+    .unwrap();
+    let out = wideband_pbcor(&req).unwrap();
+    assert_eq!(out.pbcor_images.len(), 3);
+
+    // Compare against CASA 6.7.6.14 reference numbers for uniformly spaced chanlist=[2, 9, 16].
+    let (_, c0_mask) = read_plane_and_mask(&out.pbcor_images[0], 64, 64);
+    let c0_true = c0_mask.iter().filter(|&&m| m).count();
+    assert_eq!(
+        c0_true, 3149,
+        "pb.tt0 > 0.2 mask count matches CASA 6.7.6.14"
+    );
+
+    let (pb1, _) = read_plane_and_mask(&out.pb_taylor_images[1], 64, 64);
+    let pb1_min = pb1.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(
+        (pb1_min - (-0.807_013)).abs() < 1e-3,
+        "pb.tt1 min {pb1_min} vs -0.807013"
+    );
+
+    let (pb2, _) = read_plane_and_mask(&out.pb_taylor_images[2], 64, 64);
+    let pb2_max = pb2.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        (pb2_max - 0.717_467).abs() < 1e-3,
+        "pb.tt2 max {pb2_max} vs 0.717467"
+    );
+
+    let (pb_alpha, pb_alpha_mask) =
+        read_plane_and_mask(out.pb_alpha_image.as_ref().unwrap(), 64, 64);
+    assert_eq!(pb_alpha_mask.iter().filter(|&&m| m).count(), 3149);
+    let pb_alpha_min = pb_alpha.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(
+        (pb_alpha_min - (-3.750_291)).abs() < 5e-3,
+        "pb.alpha min {pb_alpha_min} vs -3.750291"
+    );
+
+    let (c0, _) = read_plane_and_mask(&out.pbcor_images[0], 64, 64);
+    let center = 32 * 64 + 32;
+    assert!(
+        (c0[center] - 1.014_543).abs() < 5e-3,
+        "pbcor.image.tt0 center {} vs 1.014543",
+        c0[center]
+    );
+
+    let (alpha, alpha_mask) = read_plane_and_mask(out.alpha_image.as_ref().unwrap(), 64, 64);
+    let alpha_true_count = alpha_mask.iter().filter(|&&m| m).count();
+    assert_eq!(
+        alpha_true_count, 9,
+        "alpha mask count matches CASA 6.7.6.14"
+    );
+    assert!(
+        (alpha[center] - (-1.076_747)).abs() < 5e-3,
+        "pbcor.image.alpha center {} vs -1.076747",
+        alpha[center]
+    );
+
+    let (alpha_err, _) = read_plane_and_mask(out.alpha_error_image.as_ref().unwrap(), 64, 64);
+    assert!(
+        (alpha_err[center] - 0.687_929).abs() < 5e-3,
+        "pbcor.image.alpha.error center {} vs 0.687929",
+        alpha_err[center]
+    );
+
+    let (beta, _) = read_plane_and_mask(out.beta_image.as_ref().unwrap(), 64, 64);
+    assert!(
+        (beta[center] - 0.020_680).abs() < 5e-3,
+        "pbcor.image.beta center {} vs 0.020680",
+        beta[center]
+    );
+
+    // Non-uniformly spaced chanlist=[2, 10, 17] uses true channel frequencies (1.10, 1.50, 1.85 GHz)
+    // rather than CASA's dead-Tabular-branch uniform step, so pb.tt0 still recovers the 1.475 GHz beam.
+    let req_nonuniform = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": ms_path.display().to_string(),
+        "imagename": im_prefix.display().to_string(),
+        "nterms": 3,
+        "threshold": "0.1Jy",
+        "action": "pbcor",
+        "pbmin": 0.2,
+        "spwlist": [0, 0, 0],
+        "chanlist": [2, 10, 17],
+        "weightlist": [1.0, 1.0, 1.0],
+    })))
+    .unwrap();
+    let out_nonuniform = wideband_pbcor(&req_nonuniform).unwrap();
+    let (_, nonunif_mask) = read_plane_and_mask(&out_nonuniform.pbcor_images[0], 64, 64);
+    assert_eq!(nonunif_mask.iter().filter(|&&m| m).count(), 3149);
+
+    // Check action="calcalpha" with threshold='0.5Jy' gives mask_true == 1 (center pixel only).
+    let req_ca = WidebandPbcorRequest::from_parameters(&params_with(json!({
+        "vis": ms_path.display().to_string(),
+        "imagename": im_prefix.display().to_string(),
+        "nterms": 3,
+        "threshold": "0.5Jy",
+        "action": "calcalpha",
+    })))
+    .unwrap();
+    let out_ca = wideband_pbcor(&req_ca).unwrap();
+    let (_, ca_mask) = read_plane_and_mask(out_ca.alpha_image.as_ref().unwrap(), 64, 64);
+    assert_eq!(ca_mask.iter().filter(|&&m| m).count(), 1);
+}

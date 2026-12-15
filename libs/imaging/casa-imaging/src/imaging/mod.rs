@@ -20,14 +20,15 @@ pub(crate) use images::prepare_model;
 pub(crate) use measurement::{
     KernelAdmission, domain_operator, faceted_standard_kernel_set, image_extent, metal_kernel_set,
     multi_store_kernel_set, polarized_taylor_kernel_set, reference_frequency_hz, row_samples,
-    selected_correlations, standard_kernel_set,
-};
-pub(crate) use observation_source::{
-    BatchRoute, Batching, PartitionSelection, RouteStore, SelectedPartition, StoreBatches,
-    StoreKeys, StoreRoute, TeamReadExecutor, WriteBack, admit_batches,
+    selected_correlations, standard_density_operator, standard_kernel_set,
 };
 #[cfg(test)]
-pub(crate) use observation_source::{ObservationSource, pointing_direction};
+pub(crate) use observation_source::pointing_direction;
+pub(crate) use observation_source::{
+    BatchRoute, Batching, ObservationSource, PartitionSelection, RouteStore, SelectedPartition,
+    StoreBatches, StoreKeys, StoreRoute, TeamReadExecutor, WriteBack, admit_batches,
+};
+pub(crate) use setup::{weighting, weighting_domain_index};
 pub(crate) use visibility_write::VisibilityWriteTarget;
 
 use casa_imaging_deconvolution::{

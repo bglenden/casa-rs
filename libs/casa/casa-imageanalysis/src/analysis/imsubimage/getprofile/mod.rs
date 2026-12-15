@@ -105,6 +105,7 @@ pub fn read_image_profile<T: CollapsePixel>(
     let coordinate = ProfileCoordinate::new(source.coordinates(), &plan.coordinates, axis)?;
     let (coordinates, x_unit, axis_name) = coordinate.evaluate(
         &planes,
+        false,
         options.unit,
         spec,
         options.rest_frequency,
@@ -123,6 +124,54 @@ pub fn read_image_profile<T: CollapsePixel>(
     })
 }
 
+/// Evaluate 1D world coordinates along `axis` at original pixel `planes` in `unit`.
+///
+/// # Errors
+/// Returns an error if the axis or target unit conversion is invalid.
+pub fn profile_coordinates_for_planes(
+    coordinates: &casa_coordinates::CoordinateSystem,
+    axis: usize,
+    planes: &[f64],
+    unit: &str,
+    rest_frequency: Option<&Quantity>,
+    spectral_frame: Option<ProfileFrequencyFrame>,
+) -> Result<(Vec<f64>, String), ImageError> {
+    let profile_coord = ProfileCoordinate::new(coordinates, coordinates, axis)?;
+    let (coords, x_unit, _) = profile_coord.evaluate(
+        planes,
+        true,
+        unit,
+        SpectralDisplay::Default,
+        rest_frequency,
+        spectral_frame,
+    )?;
+    Ok((coords, x_unit))
+}
+
 fn invalid(message: impl Into<String>) -> ImageError {
     ImageError::CasaSelection(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_coordinates::{CoordinateSystem, SpectralCoordinate};
+    use casa_core::measures::frequency::FrequencyRef;
+
+    #[test]
+    fn profile_coordinates_for_planes_uses_plane_indices() {
+        let mut coords = CoordinateSystem::new();
+        coords.add_coordinate(SpectralCoordinate::new(
+            FrequencyRef::LSRK,
+            1.42e9,
+            1e6,
+            0.0,
+            1.42e9,
+        ));
+        let (vals, unit) =
+            profile_coordinates_for_planes(&coords, 0, &[2.0, 3.0], "MHz", None, None).unwrap();
+        assert_eq!(unit, "MHz");
+        assert!((vals[0] - 1422.0).abs() < 1e-9);
+        assert!((vals[1] - 1423.0).abs() < 1e-9);
+    }
 }

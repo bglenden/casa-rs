@@ -13,7 +13,7 @@ use casa_contracts::{
 
 fn vector_parameter(surface: &str) -> Option<&'static str> {
     Some(match surface {
-        "tclean" | "concat" => "vis",
+        "tclean" | "sdintimaging" | "concat" => "vis",
         "importvla" => "archivefiles",
         "tsdimaging" => "infiles",
         _ => return None,
@@ -23,21 +23,25 @@ fn vector_parameter(surface: &str) -> Option<&'static str> {
 /// Number of alternative validators for a known required path.
 pub(super) fn alternatives(surface: &str, name: &str) -> Option<usize> {
     if vector_parameter(surface) == Some(name) {
-        return Some(if surface == "tclean" { 2 } else { 0 });
+        return Some(if matches!(surface, "tclean" | "sdintimaging") {
+            2
+        } else {
+            0
+        });
     }
     (required_path_name(surface) == Some(name)
         || required_pair(surface).is_some_and(|names| names.contains(&name)))
     .then_some(0)
 }
 
-/// Check explicit path vectors before other task values. Only tclean also
-/// checks a scalar path alternative and has an empty scalar default.
+/// Check explicit path vectors before other task values. Both imaging tasks also
+/// check a scalar path alternative and has an empty scalar default.
 pub(super) fn json_vector_refusal(
     bundle: &SurfaceContractBundle,
     request: &TaskRunRequest,
 ) -> Option<(&'static str, String)> {
     let name = vector_parameter(&request.surface)?;
-    let scalar_alternative = request.surface == "tclean";
+    let scalar_alternative = matches!(request.surface.as_str(), "tclean" | "sdintimaging");
     let bindings = bundle.surface.bindings();
     let binding = bindings.iter().find(|binding| binding.name == name)?;
     let value = match request.values.get(name) {
@@ -145,7 +149,7 @@ fn vector_overrides(
             None
         }
         Some(_) => spelling.as_ref(),
-        None if bundle.surface.id() == "tclean"
+        None if matches!(bundle.surface.id(), "tclean" | "sdintimaging")
             && (matches!(source, BaseSource::Defaults) || patch.unset.contains(name)) =>
         {
             bundle
@@ -161,7 +165,13 @@ fn vector_overrides(
         None => None,
     };
     if let Some(message) = paths
-        .and_then(|value| vector_refusal(value, workspace, bundle.surface.id() == "tclean"))
+        .and_then(|value| {
+            vector_refusal(
+                value,
+                workspace,
+                matches!(bundle.surface.id(), "tclean" | "sdintimaging"),
+            )
+        })
         .or(first_error)
     {
         return Err(message);

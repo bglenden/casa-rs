@@ -4,14 +4,17 @@
 //!
 //! ```text
 //! ms_trial_convert to-msv4|to-msv2 SOURCE DESTINATION [--workers N]
-//!     [--batch-mib M] [--chunk-times T] [--codec blosc|zstd|none]
+//!     [--batch-mib M] [--chunk-times T] [--chunk-channels C]
+//!     [--codec blosc|zstd|none]
 //!     [--padding flagged|omitted] [--accept KIND,...]
 //! ```
 //!
 //! `KIND` is a [`LossKind`]'s name: `sigma`, `rowflags`, `flagcategories`,
 //! `datagroups`, `tables`, `columns` or `defaulted`. MSv4 chunks hold `T`
-//! times (default 10, the measurements' chunk) and every baseline, channel
-//! and correlation. The `msconvert` task (`casars-msconvert`) is the
+//! times (default 10) and `C` channels (default 0 for the whole frequency
+//! axis), with every baseline and correlation. Use the channel option to
+//! measure the read cost of narrow selections without changing the data.
+//! The `msconvert` task (`casars-msconvert`) is the
 //! supported surface; this example keeps the trial's measurement settings.
 //! Prints one JSON object: elapsed seconds and the conversion report.
 
@@ -46,6 +49,7 @@ fn main() -> Result<(), Error> {
             "--workers" => options.workers = value.parse()?,
             "--batch-mib" => options.batch_bytes = value.parse::<usize>()? << 20,
             "--chunk-times" => options.chunks[0] = value.parse()?,
+            "--chunk-channels" => options.chunks[2] = value.parse()?,
             "--codec" => {
                 options.codec = match value.as_str() {
                     "blosc" => Msv4Codec::BloscLz4,
@@ -85,6 +89,7 @@ fn main() -> Result<(), Error> {
             "workers": options.workers,
             "batch_mib": options.batch_bytes >> 20,
             "chunk_times": options.chunks[0],
+            "chunk_channels": options.chunks[2],
             "partitions": report.partitions,
             "batches": report.batches,
             "samples": report.samples,

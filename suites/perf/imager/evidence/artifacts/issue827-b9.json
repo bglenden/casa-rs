@@ -1,0 +1,384 @@
+{
+  "issue": 827,
+  "row": "B9",
+  "input_archive": "spectral-full-20260924-source.ms.tar",
+  "input_sha256": "c91a7cc89869935b197ca7aad0fcebda8168c61bad4d453b2536af3221436c42",
+  "request": {
+    "vis": "source.ms",
+    "imagename": "image",
+    "datacolumn": "data",
+    "field": "0",
+    "spw": "0:192~320",
+    "imsize": 1024,
+    "cell": "0.06arcsec",
+    "stokes": "I",
+    "specmode": "cube",
+    "outframe": "LSRK",
+    "nchan": 128,
+    "start": "44384000000Hz",
+    "width": "2000000Hz",
+    "interpolation": "linear",
+    "gridder": "standard",
+    "weighting": "natural",
+    "perchanweightdensity": true,
+    "deconvolver": "clark",
+    "niter": 2560000,
+    "cycleniter": 1000,
+    "gain": 0.1,
+    "threshold": "0.0005Jy",
+    "usemask": "user",
+    "mask": "circle[[512pix,512pix],27.5arcsec]",
+    "interactive": false,
+    "calcres": true,
+    "calcpsf": true,
+    "restoration": true,
+    "pbcor": false,
+    "savemodel": "none",
+    "parallel": false,
+    "pblimit": -0.2,
+    "restart": false,
+    "fullsummary": true
+  },
+  "result": {
+    "seconds": 7623.577722624992,
+    "workers": 1,
+    "first_channel": 192,
+    "channels": 128,
+    "input_channels": 129,
+    "iterations": 742378,
+    "majors": 14,
+    "stopcode": 2,
+    "casa_version": "6.7.6.14",
+    "timing_boundary": "tclean through publication; excludes input preparation and comparison"
+  },
+  "guard": {
+    "exit_code": 0,
+    "stop_reason": null,
+    "total_seconds": 7630.569123417023,
+    "wall_cap_seconds": 21600,
+    "rss_cap_bytes": 17179869184,
+    "sampled_scope_peak_rss_bytes": 7831027712,
+    "rss_scope": "initial process group plus observed descendants",
+    "complete": true,
+    "attempts": 1
+  },
+  "products": {
+    "image": {
+      "tree_sha256": "1cfca9050bc76bb48516ebf8ef79b8841db73efc47bc5c12d7f885b9fb69b5f4",
+      "file_count": 7,
+      "size_bytes": 537048262,
+      "excluded_names": [
+        "table.lock"
+      ],
+      "excluded_count": 2
+    },
+    "mask": {
+      "tree_sha256": "35e978948d078631ce6b0aff63c9cdff1a779ab8dadcf31c8b832c77d2ffa181",
+      "file_count": 7,
+      "size_bytes": 536978944,
+      "excluded_names": [
+        "table.lock"
+      ],
+      "excluded_count": 2
+    },
+    "residual": {
+      "tree_sha256": "5c2a6775cd183ad418eb71b84cbf56c8a998c5e46edf1ac059d0aef42c6f9981",
+      "file_count": 7,
+      "size_bytes": 536978917,
+      "excluded_names": [
+        "table.lock"
+      ],
+      "excluded_count": 2
+    },
+    "psf": {
+      "tree_sha256": "12e7a87f21e39e34b32343dcececddc0ca65ea5f1155b5afe023990cdcf8d494",
+      "file_count": 7,
+      "size_bytes": 537048207,
+      "excluded_names": [
+        "table.lock"
+      ],
+      "excluded_count": 2
+    },
+    "model": {
+      "tree_sha256": "56e3d68c14036861cf8801fb5e96d1074277a40884bac53289c08ec080624026",
+      "file_count": 7,
+      "size_bytes": 536978973,
+      "excluded_names": [
+        "table.lock"
+      ],
+      "excluded_count": 2
+    },
+    "pb": {
+      "tree_sha256": "97ecd2a457ab095a85b66bdab9ef39cee06d6a9bd690d9c4f9b3968cd85ad9fa",
+      "file_count": 11,
+      "size_bytes": 553758122,
+      "excluded_names": [
+        "table.lock"
+      ],
+      "excluded_count": 3
+    },
+    "sumwt": {
+      "tree_sha256": "f09b91081c110c66cc0c1580fada6cff1617a1db0b50cc7da9734774bf023305",
+      "file_count": 7,
+      "size_bytes": 108544,
+      "excluded_names": [
+        "table.lock"
+      ],
+      "excluded_count": 2
+    }
+  },
+  "native_guard": {
+    "exit_code": 0,
+    "stop_reason": null,
+    "total_seconds": 3827.616747583961,
+    "wall_cap_seconds": 14400,
+    "rss_cap_bytes": 17179869184,
+    "sampled_scope_peak_rss_bytes": 8405303296,
+    "rss_scope": "initial process group plus observed descendants",
+    "complete": true,
+    "attempts": 1
+  },
+  "native_command": [
+    "casars-imager",
+    "--ms",
+    "native.ms",
+    "--imagename",
+    "outputs/native-w4/image",
+    "--mask",
+    "outputs/casa-mask-single.image",
+    "--nmajor",
+    "14",
+    "--datacolumn",
+    "data",
+    "--field",
+    "0",
+    "--phasecenter",
+    "0",
+    "--spw",
+    "0:192~320",
+    "--imsize",
+    "1024",
+    "--cell-arcsec",
+    "0.06",
+    "--stokes",
+    "I",
+    "--specmode",
+    "cube",
+    "--outframe",
+    "LSRK",
+    "--nchan",
+    "128",
+    "--start",
+    "44384000000Hz",
+    "--width",
+    "2000000Hz",
+    "--interpolation",
+    "linear",
+    "--gridder",
+    "standard",
+    "--weighting",
+    "natural",
+    "--perchanweightdensity",
+    "--deconvolver",
+    "clark",
+    "--niter",
+    "2560000",
+    "--cycleniter",
+    "1000",
+    "--gain",
+    "0.1",
+    "--threshold",
+    "0.0005Jy",
+    "--write-pb",
+    "--pblimit",
+    "-0.2",
+    "--no-restart",
+    "--savemodel",
+    "none",
+    "--backend",
+    "gpu",
+    "--gridprecision",
+    "f32",
+    "--parallel",
+    "--stage-timing",
+    "--log-stderr-priority",
+    "INFO"
+  ],
+  "native_result": "524040192 gridded samples, 14 major cycles, 742406 reported minor iterations, 742406 actual components, stop=Some(GlobalThresholdReached))",
+  "comparison": {
+    "status": "out_of_tolerance",
+    "reason": "frozen tolerance evaluation failed: .model.diff_rms_over_right_rms, .residual.diff_rms_over_right_rms",
+    "tolerances": [
+      {
+        "name": ".image.diff_rms_over_right_rms",
+        "status": "passed",
+        "actual": 0.0003331900737399264,
+        "ceiling": 0.001,
+        "reason": null
+      },
+      {
+        "name": ".mask.diff_rms_over_right_rms",
+        "status": "passed",
+        "actual": 0.0,
+        "ceiling": 0.001,
+        "reason": null
+      },
+      {
+        "name": ".model.diff_rms_over_right_rms",
+        "status": "failed",
+        "actual": 0.01895588095637356,
+        "ceiling": 0.001,
+        "reason": "hard numerical ceiling exceeded"
+      },
+      {
+        "name": ".pb.diff_rms_over_right_rms",
+        "status": "passed",
+        "actual": 0.0,
+        "ceiling": 0.001,
+        "reason": null
+      },
+      {
+        "name": ".psf.diff_rms_over_right_rms",
+        "status": "passed",
+        "actual": 3.1009420280634426e-06,
+        "ceiling": 0.001,
+        "reason": null
+      },
+      {
+        "name": ".residual.diff_rms_over_right_rms",
+        "status": "failed",
+        "actual": 0.016967441847835312,
+        "ceiling": 0.001,
+        "reason": "hard numerical ceiling exceeded"
+      },
+      {
+        "name": ".sumwt.diff_rms_over_right_rms",
+        "status": "passed",
+        "actual": 0.0,
+        "ceiling": 0.001,
+        "reason": null
+      },
+      {
+        "name": ".image.beam_kernel_nrmse",
+        "status": "passed",
+        "actual": 2.3189498557947377e-07,
+        "ceiling": 0.001,
+        "reason": null
+      },
+      {
+        "name": ".image.beam_area_relative",
+        "status": "passed",
+        "actual": 3.1410664536046795e-07,
+        "ceiling": 0.001,
+        "reason": null
+      }
+    ],
+    "products": {
+      ".image": {
+        "shape": [
+          1024,
+          1024,
+          1,
+          128
+        ],
+        "coverage_complete": true,
+        "elements_visited": 134217728,
+        "diff_rms_over_right_rms": 0.0003331900737399264,
+        "diff_abs_max": 6.379559636116028e-05,
+        "diff_abs_max_over_right_peak": 7.995070647945737e-05,
+        "mask_equal": true,
+        "finite_equal": true
+      },
+      ".mask": {
+        "shape": [
+          1024,
+          1024,
+          1,
+          128
+        ],
+        "coverage_complete": true,
+        "elements_visited": 134217728,
+        "diff_rms_over_right_rms": 0.0,
+        "diff_abs_max": 0.0,
+        "diff_abs_max_over_right_peak": 0.0,
+        "mask_equal": true,
+        "finite_equal": true
+      },
+      ".model": {
+        "shape": [
+          1024,
+          1024,
+          1,
+          128
+        ],
+        "coverage_complete": true,
+        "elements_visited": 134217728,
+        "diff_rms_over_right_rms": 0.01895588095637356,
+        "diff_abs_max": 0.005317038390785456,
+        "diff_abs_max_over_right_peak": 0.012679374866168821,
+        "mask_equal": true,
+        "finite_equal": true
+      },
+      ".pb": {
+        "shape": [
+          1024,
+          1024,
+          1,
+          128
+        ],
+        "coverage_complete": true,
+        "elements_visited": 134217728,
+        "diff_rms_over_right_rms": 0.0,
+        "diff_abs_max": 0.0,
+        "diff_abs_max_over_right_peak": 0.0,
+        "mask_equal": true,
+        "finite_equal": true
+      },
+      ".psf": {
+        "shape": [
+          1024,
+          1024,
+          1,
+          128
+        ],
+        "coverage_complete": true,
+        "elements_visited": 134217728,
+        "diff_rms_over_right_rms": 3.1009420280634426e-06,
+        "diff_abs_max": 2.77557410299778e-06,
+        "diff_abs_max_over_right_peak": 2.77557410299778e-06,
+        "mask_equal": true,
+        "finite_equal": true
+      },
+      ".residual": {
+        "shape": [
+          1024,
+          1024,
+          1,
+          128
+        ],
+        "coverage_complete": true,
+        "elements_visited": 134217728,
+        "diff_rms_over_right_rms": 0.016967441847835312,
+        "diff_abs_max": 0.00023760968178976327,
+        "diff_abs_max_over_right_peak": 0.47497632159807684,
+        "mask_equal": true,
+        "finite_equal": true
+      },
+      ".sumwt": {
+        "shape": [
+          1,
+          1,
+          1,
+          128
+        ],
+        "coverage_complete": true,
+        "elements_visited": 128,
+        "diff_rms_over_right_rms": 0.0,
+        "diff_abs_max": 0.0,
+        "diff_abs_max_over_right_peak": 0.0,
+        "mask_equal": true,
+        "finite_equal": true
+      }
+    }
+  }
+}

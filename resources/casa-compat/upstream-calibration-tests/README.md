@@ -22,7 +22,7 @@ The Multi-MS shares its POINTING subtable through links between partitions.
 ## Source inventory
 
 [The source manifest](upstream-sources.json) records the upstream path and SHA-256
-for 38 task modules (including `tsdimaging`) and the `calanalysis` and `calibrater`
+for 41 task modules (including `tsdimaging`) and the `calanalysis` and `calibrater`
 tool modules. The copies normalize trailing whitespace and add a final newline
 where needed. They preserve all original assertions. The
 shared `agentflagger`, `ms_statwt`, flagging, split and mstransform suites are in

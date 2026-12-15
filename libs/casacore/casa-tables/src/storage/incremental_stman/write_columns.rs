@@ -351,7 +351,7 @@ fn write_bucket(
     }
     let mut raw = vec![0u8; bucket_size as usize];
     raw[4..4 + data_len].copy_from_slice(&bucket.data);
-    let index_start = raw.len() - index_len;
+    let index_start = 4 + data_len;
     let index_offset = index_start as u32;
     if big_endian {
         raw[0..4].copy_from_slice(&index_offset.to_be_bytes());

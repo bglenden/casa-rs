@@ -52,6 +52,7 @@ mod clip_columns;
 mod clip_models;
 mod clip_time;
 mod command;
+pub mod commands;
 pub(crate) mod correlation;
 mod elevation;
 pub(crate) mod extend;
@@ -63,6 +64,7 @@ mod shared_average;
 pub(crate) mod summary;
 #[cfg(feature = "flagdata-test-hooks")]
 pub mod test_hooks;
+pub mod uvbinflag;
 
 pub use antint::AntennaIntegrationOptions;
 use clip::{ClipOptions, apply_clip_array};
@@ -70,6 +72,10 @@ use clip_average::{ChannelBins, bin_members, check_channel_bins};
 use clip_columns::ClipColumns;
 use clip_time::{TimeClip, time_bin_seconds};
 pub use command::{append_flag_command, append_flag_commands};
+pub use commands::{
+    FlagCmdAction, FlagCmdEntry, FlagCmdInputMode, FlagCmdListInput, FlagCmdOptions,
+    FlagCmdOutcome, FlagCmdParam, FlagCmdPlotData, flag_cmd,
+};
 use correlation::{ClipMetric, ClipProjection, CorrelationSelection, TfcropCorrelations};
 pub use initial_version::save_initial_flag_version;
 pub use program::{
@@ -77,6 +83,7 @@ pub use program::{
 };
 pub use shadow::{ShadowAntenna, ShadowOptions};
 use shared_average::{SharedAgentSelection, SharedFlagView};
+pub use uvbinflag::{MsUvBinFlagMethod, MsUvBinFlagOptions, MsUvBinFlagReport, msuvbinflag};
 mod version_backup;
 mod version_storage;
 pub use clip_models::{FlagDataModelFactory, FlagDataModelPredictor};
@@ -492,6 +499,10 @@ pub enum FlaggingError {
         reason: String,
     },
 
+    /// Invalid `flagcmd` option combination or argument.
+    #[error("{0}")]
+    InvalidFlagCmd(String),
+
     /// The correlation selector resolved to no polarization setup for a summary.
     #[error("no flagdata summary report for the selected correlations")]
     MissingCorrelationSummary,
@@ -648,7 +659,12 @@ fn persist_changed_flags(
     let mut maximum_flag_bytes = 0usize;
     for &row in &changes.changed_row_indices {
         check_cancelled(cancellation)?;
-        maximum_flag_bytes = maximum_flag_bytes.max(clone_flag_matrix(ms, row)?.len());
+        maximum_flag_bytes = maximum_flag_bytes.max(samples::table_flag_len(
+            ms.main_table(),
+            row,
+            FLAG_COLUMN,
+            ms.path(),
+        )?);
     }
     let mut columns = vec![MeasurementSetWriteColumnPlan {
         name: FLAG_COLUMN.to_string(),
@@ -926,15 +942,33 @@ fn summarize_flags(
 ) -> Result<FlagSummary, FlaggingError> {
     let mut flagged_samples = 0usize;
     let mut total_samples = 0usize;
-    for &row in selected_rows {
+    // Reuse the staged overrides, and read each tiled batch once.
+    // At most FLAG_BATCH_ROWS cells are live outside the table.
+    for batch in selected_rows.chunks(FLAG_BATCH_ROWS) {
         check_cancelled(cancellation)?;
-        #[cfg(feature = "flagdata-test-hooks")]
-        test_hooks::observe(test_hooks::Checkpoint::ReportRowStarted);
-        let flags = clone_flag_matrix(ms, row)?;
-        flagged_samples += flags.iter().filter(|flag| **flag).count();
-        total_samples += flags.len();
-        #[cfg(feature = "flagdata-test-hooks")]
-        test_hooks::observe(test_hooks::Checkpoint::ReportRowFinished);
+        let cells = ms
+            .main_table()
+            .column_accessor(FLAG_COLUMN)
+            .and_then(|column| column.array_cells_owned_uncached(batch))
+            .map_err(|source| FlaggingError::MutateFlags {
+                path: display_ms_path(ms),
+                reason: format!("read FLAG rows: {source}"),
+            })?;
+        for (&row, cell) in batch.iter().zip(cells) {
+            check_cancelled(cancellation)?;
+            #[cfg(feature = "flagdata-test-hooks")]
+            test_hooks::observe(test_hooks::Checkpoint::ReportRowStarted);
+            let Some(ArrayValue::Bool(flags)) = cell else {
+                return Err(FlaggingError::MutateFlags {
+                    path: display_ms_path(ms),
+                    reason: format!("FLAG row {row} must be a Boolean array"),
+                });
+            };
+            flagged_samples += flags.iter().filter(|flag| **flag).count();
+            total_samples += flags.len();
+            #[cfg(feature = "flagdata-test-hooks")]
+            test_hooks::observe(test_hooks::Checkpoint::ReportRowFinished);
+        }
     }
     Ok(FlagSummary {
         flagged_samples,

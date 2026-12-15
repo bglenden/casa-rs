@@ -73,6 +73,7 @@ pub(crate) fn form(
     let teams = OnceCell::new();
     let mut run = Run::open(
         ImagingInputs {
+            single_dish: None,
             problem,
             mvc: None,
             psf_cutoff: casa_imaging_deconvolution::DEFAULT_PSF_FIT_CUTOFF,
@@ -100,6 +101,7 @@ pub(crate) fn form(
             policy: runtime.resource_policy,
             teams: &teams,
             cancel: runtime.cancel.clone(),
+            density: runtime.density.as_deref(),
             spill_directory: &runtime.spill_directory,
             aw_catalog: None,
             awp2: None,

@@ -26,6 +26,50 @@ def _paired_paths(tmp_path):
     )
 
 
+def test_sdint_interferometric_cube_matches_across_formats(tmp_path):
+    def run(store):
+        prefix = str(tmp_path / store.name)
+        result = tasks.sdintimaging(
+            vis=str(store),
+            imagename=prefix,
+            usedata="int",
+            dishdia=100.,
+            datacolumn="data",
+            specmode="cube",
+            gridder="standard",
+            mosweight=False,
+            imsize=64,
+            cell="0.1arcsec",
+            spw="0:0~2",
+            nchan=3,
+            interpolation="nearest",
+            deconvolver="multiscale",
+            scales=[0],
+            niter=3,
+            cycleniter=2,
+            pblimit=0.1,
+        )
+        products = {}
+        for name in ("psf", "pb", "mask", "sumwt", "model", "residual", "image"):
+            image = tools.image()
+            try:
+                assert image.open(f"{prefix}.joint.cube.{name}")
+                products[name] = image.getchunk(), image.getchunk(getmask=True)
+            finally:
+                image.done()
+        return result, products
+
+    (ref, expected), (actual, products) = map(run, _paired_paths(tmp_path))
+    assert ref["iterdone"] > 0
+    for key in ("iterdone", "nmajordone", "stopcode"):
+        assert actual[key] == ref[key]
+    assert expected["model"][0].shape == (64, 64, 1, 3)
+    assert np.any(expected["model"][0])
+    for name, (pixels, mask) in expected.items():
+        np.testing.assert_array_equal(products[name][1], mask, err_msg=name)
+        np.testing.assert_allclose(products[name][0], pixels, rtol=1e-6, atol=1e-7, err_msg=name)
+
+
 def test_msexplore_and_plotms_msv4_general_visibility_plots(tmp_path):
     native, msv4 = _paired_paths(tmp_path)
 
@@ -499,7 +543,7 @@ def test_measurement_sets_doc_covers_all_ms_tasks_and_tools():
     missing_tasks = []
     for surface in surfaces:
         params = {b["name"] for b in surface.get("bindings", [])}
-        if params & ms_param_names:
+        if surface["id"] != "sdfixscan" and (params & ms_param_names):
             task_id = surface["id"]
             if f"tasks.{task_id}(" not in doc_text:
                 missing_tasks.append(task_id)

@@ -11,8 +11,15 @@ use casa_core::{
 use casa_numerics::PrimaryBeam;
 use casa_tables::{Table, TableOptions};
 
+mod antresp;
 mod curves;
+mod manager;
+pub use antresp::{
+    AntennaFunctionType, AntennaResponseRow, create_antenna_responses, lookup_response_image,
+    observatory_antenna_responses_path, read_antenna_responses,
+};
 pub use curves::{radial_curve_storage, radial_lookup};
+pub use manager::{VpManager, VpRadialOptions};
 
 /// Failure to read a saved voltage-pattern table or interpret its record.
 #[derive(Debug, thiserror::Error)]

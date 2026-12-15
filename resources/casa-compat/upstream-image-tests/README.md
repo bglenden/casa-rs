@@ -6,10 +6,12 @@ at commit `9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2`. Trailing whitespace
 is removed. The imported assertions and copyright notices are retained.
 See the [upstream license](6.7.6.14/LICENSE).
 
-`tools/casa-compat/upstream_image_suite.py` runs each of the 13 imported image
-task modules (`deconvolve`, `exportfits`, `feather`, `imhead`, `immath`,
-`immoments`, `impbcor`, `importfits`, `impv`, `imregrid`, `imstat`,
-`imsubimage`, `imtrans`) under installed CASA 6.7.6.14 and the casa-rs Python
+`tools/casa-compat/upstream_image_suite.py` runs each of the 29 imported image
+task modules (`deconvolve`, `exportfits`, `feather`, `imbaseline`, `imcollapse`,
+`imcontsub`, `imdev`, `imfit`, `imhead`, `imhistory`, `immath`, `immoments`,
+`impbcor`, `importfits`, `impv`, `imrebin`, `imreframe`, `imregrid`, `imsmooth`,
+`imstat`, `imsubimage`, `imtrans`, `imval`, `makemask`, `rmfit`, `specfit`,
+`specflux`, `specsmooth`, `spxfit`) under installed CASA 6.7.6.14 and the casa-rs Python
 task interface (or standalone with `--no-casa` via `run_upstream_release_suites.py`).
 It stages the matching `casatestdata/unittest` fixture directory separately for each run,
 retains pytest logs and JUnit results, and uses CASA's tools as independent
@@ -27,3 +29,9 @@ check the same beam values and precision.
 The invalid-interpolation `imregrid` case checks CASA's `RuntimeError`
 in the control run and the native task's interpolation-specific
 `ValueError` from parameter validation.
+
+The copied `imval` and `spxfit` modules retain CASA's original assertions.
+[Separate checks](../../../tools/casa-compat/test_r11_native_outputs.py)
+compare `imval` with the high-precision SIN projection and constrain
+`spxfit` rounding and zero-degree-of-freedom log differences to the
+measured pixels. See [the diagnosis](../../../docs/CASA%20%28C%2B%2B%29%20bugs.md).

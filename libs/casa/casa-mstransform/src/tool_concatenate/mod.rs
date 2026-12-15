@@ -9,8 +9,9 @@ mod identity;
 mod layout;
 pub(crate) mod locking;
 mod main_rows;
+pub(crate) use main_rows::weight_factor;
 mod named_output;
-mod publication;
+pub(crate) mod publication;
 mod scan;
 mod source;
 mod spectral;
@@ -138,14 +139,15 @@ struct MetadataPlan<'a> {
     add_ephemeris_column: bool,
 }
 
-struct MainRowMap {
-    antennas: Vec<usize>,
+pub(crate) struct MainRowMap {
+    pub(crate) windows: Vec<usize>,
+    pub(crate) antennas: Vec<usize>,
     descriptions: Vec<spectral::DonorDescription>,
     fields: Vec<i32>,
     states: Vec<usize>,
     attached_has_state: bool,
     donor_has_state: bool,
-    observations: Vec<usize>,
+    pub(crate) observations: Vec<usize>,
     processors: Vec<usize>,
     attached_observations: Vec<usize>,
     attached_processors: Vec<usize>,
@@ -206,6 +208,7 @@ impl<'a> MetadataPlan<'a> {
         let mut plan = Self {
             changes: Vec::new(),
             row_map: MainRowMap {
+                windows: spectral.window_ids,
                 antennas: antennas.antenna_ids,
                 descriptions: spectral.donor_descriptions,
                 fields: fields.ids,

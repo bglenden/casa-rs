@@ -151,15 +151,30 @@
       "sha256": "9b9836631f4c5d9e88fd0c20a7421a147091cfd908a26f866aa3a0a1263c0d51",
       "size": 61587
     },
+    "test_task_sdfixscan.py": {
+      "upstream_path": "casatasks/tests/tasks/test_task_sdfixscan.py",
+      "sha256": "7a65295d48bc7022803c0499455e04f996050b10e7c3e7f815b7208e2b5b4f99",
+      "size": 31580
+    },
     "test_task_sdgaincal.py": {
       "upstream_path": "casatasks/tests/tasks/test_task_sdgaincal.py",
       "sha256": "0188941e9f3e25fcc27517843fe2c1b8ef17846347e95120bedc30aeea6ad351",
       "size": 21538
     },
+    "test_task_sdpolaverage.py": {
+      "upstream_path": "casatasks/tests/tasks/test_task_sdpolaverage.py",
+      "sha256": "c27f6d023a4f93a7c3e4eb4afb077fcb35c253ef7591e4274db019bd74f588d3",
+      "size": 5772
+    },
     "test_task_sdsmooth.py": {
       "upstream_path": "casatasks/tests/tasks/test_task_sdsmooth.py",
       "sha256": "867fb57db74be0d373405cf30c7d5e73f78b148045eec93fd5404d98fa34647c",
       "size": 26157
+    },
+    "test_task_sdtimeaverage.py": {
+      "upstream_path": "casatasks/tests/tasks/test_task_sdtimeaverage.py",
+      "sha256": "f1549755e9f10a7b83ebe5ce6c0a7dbba95f8738af3ae2441221f7c5ad58f9da",
+      "size": 34737
     },
     "test_task_setjy.py": {
       "upstream_path": "casatasks/tests/tasks/test_task_setjy.py",

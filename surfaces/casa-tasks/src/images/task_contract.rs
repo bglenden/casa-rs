@@ -48,6 +48,38 @@ pub enum ImageAnalysisTaskRequest {
     Exportfits(ExportFitsRequest),
     /// CASA `importfits` style FITS image import.
     Importfits(ImportFitsRequest),
+    /// CASA `makemask` image mask creation and manipulation.
+    Makemask(ImageTaskParameters),
+    /// CASA `imfit` 2D component fitting.
+    Imfit(ImageTaskParameters),
+    /// CASA `imcontsub` image continuum subtraction.
+    Imcontsub(ImageTaskParameters),
+    /// CASA `imcollapse` axis collapse.
+    Imcollapse(ImageTaskParameters),
+    /// CASA `imsmooth` spatial image smoothing.
+    Imsmooth(ImageTaskParameters),
+    /// CASA `imval` pixel value extraction.
+    Imval(ImageTaskParameters),
+    /// CASA `imrebin` integer-factor image rebinning.
+    Imrebin(ImageTaskParameters),
+    /// CASA `imreframe` spectral reference frame conversion.
+    Imreframe(ImageTaskParameters),
+    /// CASA `imhistory` image history inspection and appending.
+    Imhistory(ImageTaskParameters),
+    /// CASA `specflux` 1D spectral flux profile computation.
+    Specflux(ImageTaskParameters),
+    /// CASA `specfit` 1D spectral profile fitting.
+    Specfit(ImageTaskParameters),
+    /// CASA `specsmooth` 1D spectral smoothing.
+    Specsmooth(ImageTaskParameters),
+    /// CASA `spxfit` spectral index fitting.
+    Spxfit(ImageTaskParameters),
+    /// CASA `rmfit` rotation measure fitting.
+    Rmfit(ImageTaskParameters),
+    /// CASA `imdev` local image statistics deviation map.
+    Imdev(ImageTaskParameters),
+    /// CASA `imbaseline` spectral baseline subtraction.
+    Imbaseline(ImageTaskParameters),
 }
 
 /// Top-level image-analysis JSON task result.
@@ -78,7 +110,49 @@ pub enum ImageAnalysisTaskResult {
     Exportfits(FitsExportSummary),
     /// Result for [`ImageAnalysisTaskRequest::Importfits`].
     Importfits(FitsImportSummary),
+    /// Result for [`ImageAnalysisTaskRequest::Makemask`].
+    Makemask(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Imfit`].
+    Imfit(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Imcontsub`].
+    Imcontsub(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Imcollapse`].
+    Imcollapse(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Imsmooth`].
+    Imsmooth(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Imval`].
+    Imval(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Imrebin`].
+    Imrebin(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Imreframe`].
+    Imreframe(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Imhistory`].
+    Imhistory(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Specflux`].
+    Specflux(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Specfit`].
+    Specfit(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Specsmooth`].
+    Specsmooth(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Spxfit`].
+    Spxfit(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Rmfit`].
+    Rmfit(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Imdev`].
+    Imdev(ImageTaskOutcome),
+    /// Result for [`ImageAnalysisTaskRequest::Imbaseline`].
+    Imbaseline(ImageTaskOutcome),
 }
+
+/// Catalog-named image-analysis task parameters carried as a JSON map.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct ImageTaskParameters(pub serde_json::Map<String, serde_json::Value>);
+
+/// Structured outcome payload for an image-analysis task.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct ImageTaskOutcome(pub serde_json::Value);
 
 /// JSON/schema wire request for `imtrans`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -317,7 +391,7 @@ pub const IMAGE_ANALYSIS_TASK_PROTOCOL_NAME: &str = "casa_image_analysis_task";
 /// Stable protocol version advertised by the image-analysis task binaries.
 pub const IMAGE_ANALYSIS_TASK_PROTOCOL_VERSION: u32 = 1;
 
-pub(crate) const IMAGE_ANALYSIS_TASK_SURFACES: [&str; 12] = [
+pub(crate) const IMAGE_ANALYSIS_TASK_SURFACES: [&str; 28] = [
     "imhead",
     "imstat",
     "immoments",
@@ -330,6 +404,22 @@ pub(crate) const IMAGE_ANALYSIS_TASK_SURFACES: [&str; 12] = [
     "feather",
     "exportfits",
     "importfits",
+    "makemask",
+    "imfit",
+    "imcontsub",
+    "imcollapse",
+    "imsmooth",
+    "imval",
+    "imrebin",
+    "imreframe",
+    "imhistory",
+    "specflux",
+    "specfit",
+    "specsmooth",
+    "spxfit",
+    "rmfit",
+    "imdev",
+    "imbaseline",
 ];
 
 /// Build the current image-analysis protocol descriptor.
@@ -350,73 +440,20 @@ pub fn image_analysis_task_schema_bundle() -> TaskProviderContract {
 pub(super) fn try_image_analysis_task_schema_bundle() -> Result<TaskProviderContract, String> {
     let request_schema = schema_for!(ImageAnalysisTaskRequest);
     let result_schema = schema_for!(ImageAnalysisTaskResult);
+    let operations = IMAGE_ANALYSIS_TASK_SURFACES
+        .iter()
+        .map(|&name| TaskOperationDescriptor {
+            name: name.to_string(),
+            request_kind: name.to_string(),
+            result_kind: Some(name.to_string()),
+        })
+        .collect();
     Ok(TaskProviderContract {
         protocol: image_analysis_protocol_descriptor(),
         semantic: TaskSemanticContract {
             request_schema: request_schema.clone(),
             result_schema: result_schema.clone(),
-            operations: vec![
-                TaskOperationDescriptor {
-                    name: "imhead".to_string(),
-                    request_kind: "imhead".to_string(),
-                    result_kind: Some("imhead".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "imstat".to_string(),
-                    request_kind: "imstat".to_string(),
-                    result_kind: Some("imstat".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "immoments".to_string(),
-                    request_kind: "immoments".to_string(),
-                    result_kind: Some("immoments".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "impv".to_string(),
-                    request_kind: "impv".to_string(),
-                    result_kind: Some("impv".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "imsubimage".to_string(),
-                    request_kind: "imsubimage".to_string(),
-                    result_kind: Some("imsubimage".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "imtrans".to_string(),
-                    request_kind: "imtrans".to_string(),
-                    result_kind: Some("imtrans".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "immath".to_string(),
-                    request_kind: "immath".to_string(),
-                    result_kind: Some("immath".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "impbcor".to_string(),
-                    request_kind: "impbcor".to_string(),
-                    result_kind: Some("impbcor".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "imregrid".to_string(),
-                    request_kind: "imregrid".to_string(),
-                    result_kind: Some("imregrid".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "feather".to_string(),
-                    request_kind: "feather".to_string(),
-                    result_kind: Some("feather".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "exportfits".to_string(),
-                    request_kind: "exportfits".to_string(),
-                    result_kind: Some("exportfits".to_string()),
-                },
-                TaskOperationDescriptor {
-                    name: "importfits".to_string(),
-                    request_kind: "importfits".to_string(),
-                    result_kind: Some("importfits".to_string()),
-                },
-            ],
+            operations,
             front_end: None,
         },
         components: merged_components([&request_schema, &result_schema]),
@@ -431,20 +468,7 @@ pub(super) fn try_image_analysis_task_schema_bundle() -> Result<TaskProviderCont
             }),
             python: Some(serde_json::json!({
                 "module": "casars.tasks.image_analysis",
-                "functions": [
-                    "imhead",
-                    "imstat",
-                    "immoments",
-                    "impv",
-                    "imsubimage",
-                    "imtrans",
-                    "immath",
-                    "impbcor",
-                    "imregrid",
-                    "feather",
-                    "exportfits",
-                    "importfits"
-                ],
+                "functions": IMAGE_ANALYSIS_TASK_SURFACES,
             })),
         },
         parameter_surfaces: IMAGE_ANALYSIS_TASK_SURFACES
@@ -469,7 +493,7 @@ mod tests {
     use casa_imageanalysis::analysis::ImheadRequest;
 
     use super::{
-        IMAGE_ANALYSIS_TASK_PROTOCOL_NAME, ImageAnalysisTaskRequest,
+        IMAGE_ANALYSIS_TASK_PROTOCOL_NAME, IMAGE_ANALYSIS_TASK_SURFACES, ImageAnalysisTaskRequest,
         image_analysis_task_schema_bundle,
     };
 
@@ -481,20 +505,7 @@ mod tests {
             bundle.protocol.protocol_name,
             IMAGE_ANALYSIS_TASK_PROTOCOL_NAME
         );
-        let expected = [
-            "imhead",
-            "imstat",
-            "immoments",
-            "impv",
-            "imsubimage",
-            "imtrans",
-            "immath",
-            "impbcor",
-            "imregrid",
-            "feather",
-            "exportfits",
-            "importfits",
-        ];
+        let expected = IMAGE_ANALYSIS_TASK_SURFACES;
         assert_eq!(
             bundle
                 .semantic

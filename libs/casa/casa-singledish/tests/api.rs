@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#[path = "wave3_cases/mod.rs"]
+mod wave3_cases;
+
 use casa_ms::{MeasurementSet, MeasurementSetBuilder};
 use casa_singledish::{import_asap, import_nro};
 

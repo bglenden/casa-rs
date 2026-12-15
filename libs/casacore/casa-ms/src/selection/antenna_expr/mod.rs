@@ -268,14 +268,23 @@ pub fn resolve_antenna_lists(
 }
 
 #[derive(Default)]
-pub(super) struct AntennaSelectionIndices {
-    pub(super) first: Vec<i32>,
-    pub(super) second: Vec<i32>,
-    pub(super) baselines: Vec<[i32; 2]>,
+pub(crate) struct AntennaSelectionIndices {
+    pub(crate) first: Vec<i32>,
+    pub(crate) second: Vec<i32>,
+    pub(crate) baselines: Vec<[i32; 2]>,
 }
 
 impl MeasurementSet {
-    pub(super) fn antenna_selection_indices(
+    /// Resolve a CASA baseline/antenna selector expression to its `antenna1` IDs.
+    ///
+    /// # Errors
+    /// Returns an error if the antenna expression is invalid or names unknown antennas.
+    pub fn resolve_antenna_ids(&self, text: &str) -> MsResult<Vec<i32>> {
+        self.antenna_selection_indices(text)
+            .map(|indices| indices.first)
+    }
+
+    pub(crate) fn antenna_selection_indices(
         &self,
         text: &str,
     ) -> MsResult<AntennaSelectionIndices> {

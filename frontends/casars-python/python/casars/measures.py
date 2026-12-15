@@ -16,8 +16,8 @@ StrPath = str | os.PathLike[str]
 __all__ = [
     "MeasuresUpdateResult",
     "default_measures_path",
-    "update_measures",
     "main",
+    "update_measures",
 ]
 
 

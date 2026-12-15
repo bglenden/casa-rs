@@ -308,7 +308,7 @@ def calibrate(
     array: str | object = _UNSET,
     timerange: str | object = _UNSET,
     msselect: str | object = _UNSET,
-    caltype: Literal['antpos', 'gceff', 'opac'] | Literal['none'] | object = _UNSET,
+    caltype: Literal['antpos', 'gceff', 'opac', 'none'] | object = _UNSET,
     parameter: str | object = _UNSET,
     gaincurve_table: StrPath | object = _UNSET,
     flagbackup: bool | object = _UNSET,
@@ -404,11 +404,15 @@ def calibrate(
     """
     return _run("calibrate", _explicit(locals(), ('mode', 'vis', 'outputvis', 'summary_paths', 'gaintables', 'table_path', 'callib', 'gainfield', 'interp', 'spwmap', 'apply_mode', 'calwt', 'output', 'overwrite', 'parang', 'format', 'stats_axis', 'stats_datacolumn', 'use_flags', 'out_table', 'refant', 'gain_type', 'solve_mode', 'solint', 'gain_combine', 'gain_model_source', 'smodel', 'min_snr', 'bandpass_combine', 'bandtype', 'solnorm', 'fluxscale_input', 'reference_fields', 'transfer_fields', 'refspwmap', 'gainthreshold', 'incremental', 'selectdata', 'field', 'spw', 'antenna', 'scan', 'observation', 'array', 'timerange', 'msselect', 'caltype', 'parameter', 'gaincurve_table', 'flagbackup', 'minblperant', 'degamp', 'degphase')))
 
+_IMPORTVLA_DEFAULTS: dict[str, Any] = {
+    'archivefiles': [],
+}
+
 def importvla(
-    archivefiles: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
+    archivefiles: StrPath | list[StrPath] | tuple[StrPath, ...] = _IMPORTVLA_DEFAULTS['archivefiles'],
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     bandname: Literal['', '4', 'C', 'K', 'Ka', 'L', 'P', 'Q', 'S', 'U', 'X'] = '',
-    frequencytol: str | int | float = _ImplicitStringDefault('150000.0Hz'),
+    frequencytol: str | float = _ImplicitStringDefault('150000.0Hz'),
     project: str = '',
     starttime: str = '',
     stoptime: str = '',
@@ -539,6 +543,16 @@ def importasdm(
     """
     return _call_casa(importasdm, locals())
 
+_TCLEAN_DEFAULTS: dict[str, Any] = {
+    'imsize': [100],
+    'cell': [],
+    'restfreq': [],
+    'pointingoffsetsigdev': [],
+    'scales': [],
+    'restoringbeam': [],
+    'uvtaper': [''],
+}
+
 def tclean(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     selectdata: bool = True,
@@ -552,8 +566,8 @@ def tclean(
     intent: str | list[str] | tuple[str, ...] = '',
     datacolumn: str = 'corrected',
     imagename: StrPath = '',
-    imsize: int | list[int] | tuple[int, ...] = [100],
-    cell: str | list[str] | tuple[str, ...] = [],
+    imsize: int | list[int] | tuple[int, ...] = _TCLEAN_DEFAULTS['imsize'],
+    cell: str | list[str] | tuple[str, ...] = _TCLEAN_DEFAULTS['cell'],
     phasecenter: str = '',
     stokes: str = 'I',
     projection: str = 'SIN',
@@ -565,7 +579,7 @@ def tclean(
     width: str = '',
     outframe: str = 'LSRK',
     veltype: str = 'radio',
-    restfreq: str | list[str] | tuple[str, ...] = [],
+    restfreq: str | list[str] | tuple[str, ...] = _TCLEAN_DEFAULTS['restfreq'],
     interpolation: Literal['cubic', 'linear', 'nearest'] = 'linear',
     perchanweightdensity: bool = True,
     gridder: Literal['awp2', 'awphpg', 'awproject', 'awprojectft', 'ft', 'ftmosaic', 'gridft', 'imagemosaic', 'mosaic', 'mosaicft', 'standard', 'widefield', 'wproject', 'wprojectft'] = 'standard',
@@ -582,24 +596,24 @@ def tclean(
     usepointing: bool = False,
     computepastep: float = 360.0,
     rotatepastep: float = 360.0,
-    pointingoffsetsigdev: float | list[float] | tuple[float, ...] = [],
+    pointingoffsetsigdev: float | list[float] | tuple[float, ...] = _TCLEAN_DEFAULTS['pointingoffsetsigdev'],
     pblimit: float = 0.2,
     normtype: Literal['flatnoise', 'flatsky', 'pbsquare'] = 'flatnoise',
     deconvolver: Literal['asp', 'clark', 'clark_exp', 'clarkstokes', 'clarkstokes_exp', 'hogbom', 'mem', 'mtmfs', 'multiscale'] = 'hogbom',
-    scales: float | list[float] | tuple[float, ...] = [],
+    scales: float | list[float] | tuple[float, ...] = _TCLEAN_DEFAULTS['scales'],
     nterms: int = 2,
     smallscalebias: float = 0.0,
     fusedthreshold: float = 0.0,
     largestscale: int = -1,
     restoration: bool = True,
-    restoringbeam: str | list[str] | tuple[str, ...] = [],
+    restoringbeam: str | list[str] | tuple[str, ...] = _TCLEAN_DEFAULTS['restoringbeam'],
     pbcor: bool = False,
     outlierfile: StrPath = '',
     weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = 'natural',
     robust: float = 0.5,
     noise: str = '1.0Jy',
     npixels: int = 0,
-    uvtaper: str | list[str] | tuple[str, ...] = [''],
+    uvtaper: str | list[str] | tuple[str, ...] = _TCLEAN_DEFAULTS['uvtaper'],
     niter: int = 0,
     gain: float = 0.1,
     threshold: str | float = 0.0,
@@ -879,17 +893,22 @@ def tclean(
     """
     return _call_casa(tclean, locals())
 
+_DECONVOLVE_DEFAULTS: dict[str, Any] = {
+    'scales': [],
+    'restoringbeam': [],
+}
+
 def deconvolve(
     imagename: StrPath = '',
     startmodel: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     deconvolver: Literal['asp', 'clark', 'clark_exp', 'clarkstokes', 'clarkstokes_exp', 'hogbom', 'mem', 'mtmfs', 'multiscale'] = 'hogbom',
-    scales: float | list[float] | tuple[float, ...] = [],
+    scales: float | list[float] | tuple[float, ...] = _DECONVOLVE_DEFAULTS['scales'],
     nterms: int = 2,
     smallscalebias: float = 0.0,
     fusedthreshold: float = 0.0,
     largestscale: int = -1,
     restoration: bool = True,
-    restoringbeam: str | list[str] | tuple[str, ...] = [],
+    restoringbeam: str | list[str] | tuple[str, ...] = _DECONVOLVE_DEFAULTS['restoringbeam'],
     niter: int = 100,
     gain: float = 0.1,
     threshold: str | float = 0.0,
@@ -980,6 +999,11 @@ def deconvolve(
     """
     return _call_casa(deconvolve, locals())
 
+_SIMOBSERVE_DEFAULTS: dict[str, Any] = {
+    'direction': [],
+    'mapsize': ['', ''],
+}
+
 def simobserve(
     project: str = 'sim',
     skymodel: StrPath = '',
@@ -994,8 +1018,8 @@ def simobserve(
     setpointings: bool = True,
     ptgfile: StrPath = '$project.ptg.txt',
     integration: str = '10s',
-    direction: str | list[str] | tuple[str, ...] = [],
-    mapsize: str | list[str] | tuple[str, ...] = ['', ''],
+    direction: str | list[str] | tuple[str, ...] = _SIMOBSERVE_DEFAULTS['direction'],
+    mapsize: str | list[str] | tuple[str, ...] = _SIMOBSERVE_DEFAULTS['mapsize'],
     maptype: Literal['ALMA', 'ALMA-OT', 'ALMA2012', 'alma', 'hex', 'hexagonal', 'square'] = 'hexagonal',
     pointingspacing: str = '',
     caldirection: str = '',
@@ -1107,7 +1131,7 @@ def imhead(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     mode: Literal['add', 'del', 'get', 'history', 'list', 'put', 'summary'] = 'summary',
     hdkey: str = '',
-    hdvalue: str | bool | int | float | dict[str, ParameterData] | list[ParameterData] = '',
+    hdvalue: str | bool | float | dict[str, ParameterData] | list[ParameterData] = '',
     verbose: bool = False,
 ) -> Any:
     """Inspect or update CASA image header metadata.
@@ -1126,9 +1150,13 @@ def imhead(
     """
     return _call_casa(imhead, locals())
 
+_IMSTAT_DEFAULTS: dict[str, Any] = {
+    'axes': [],
+}
+
 def imstat(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
-    axes: int | list[int] | tuple[int, ...] = [],
+    axes: int | list[int] | tuple[int, ...] = _IMSTAT_DEFAULTS['axes'],
     region: str = '',
     box: str = '',
     chans: str = '',
@@ -1195,9 +1223,13 @@ def imstat(
     """
     return _call_casa(imstat, locals())
 
+_IMMOMENTS_DEFAULTS: dict[str, Any] = {
+    'moments': [0],
+}
+
 def immoments(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
-    moments: int | list[int] | tuple[int, ...] = [0],
+    moments: int | list[int] | tuple[int, ...] = _IMMOMENTS_DEFAULTS['moments'],
     axis: int | str = 'spectral',
     region: str = '',
     box: str = '',
@@ -1290,13 +1322,17 @@ def exportfits(
     """
     return _call_casa(exportfits, locals())
 
+_MSTRANSFORM_DEFAULTS: dict[str, Any] = {
+    'tileshape': [0],
+}
+
 def mstransform(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     outputvis: StrPath = '',
     createmms: bool = False,
     separationaxis: str = 'auto',
     numsubms: str | int = 'auto',
-    tileshape: list[int] | tuple[int, ...] = [0],
+    tileshape: list[int] | tuple[int, ...] = _MSTRANSFORM_DEFAULTS['tileshape'],
     field: str = '',
     spw: str = '',
     scan: str = '',
@@ -1588,6 +1624,14 @@ def hanningsmooth(
     """
     return _call_casa(hanningsmooth, locals())
 
+_APPLYCAL_DEFAULTS: dict[str, Any] = {
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+    'calwt': [True],
+}
+
 def applycal(
     vis: StrPath = '',
     field: str = '',
@@ -1595,18 +1639,18 @@ def applycal(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
     docallib: bool = False,
     callib: str = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[int] | list[list[int]] = [],
-    calwt: bool | list[bool] | tuple[bool, ...] = [True],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _APPLYCAL_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _APPLYCAL_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _APPLYCAL_DEFAULTS['interp'],
+    spwmap: list[int] | list[list[int]] = _APPLYCAL_DEFAULTS['spwmap'],
+    calwt: bool | list[bool] | tuple[bool, ...] = _APPLYCAL_DEFAULTS['calwt'],
     parang: bool = False,
     applymode: Literal['', 'calflag', 'calflagstrict', 'calonly', 'flagonly', 'flagonlystrict', 'trial'] = '',
     flagbackup: bool = True,
@@ -1667,6 +1711,15 @@ def applycal(
     """
     return _call_casa(applycal, locals())
 
+_GAINCAL_DEFAULTS: dict[str, Any] = {
+    'smodel': [],
+    'rmsthresh': [],
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+}
+
 def gaincal(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -1675,12 +1728,12 @@ def gaincal(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = '',
     preavg: float = -1.0,
     refant: str = '',
@@ -1690,10 +1743,10 @@ def gaincal(
     solnorm: bool = False,
     normtype: Literal['mean', 'median'] = 'mean',
     gaintype: Literal['G', 'GSPLINE', 'K', 'KCROSS', 'T', 'XY+QU', 'XYf+QU'] = 'G',
-    smodel: float | list[float] | tuple[float, ...] = [],
+    smodel: float | list[float] | tuple[float, ...] = _GAINCAL_DEFAULTS['smodel'],
     calmode: Literal['a', 'ap', 'p'] = 'ap',
     solmode: Literal['', 'L1', 'L1R', 'R'] = '',
-    rmsthresh: float | list[float] | tuple[float, ...] = [],
+    rmsthresh: float | list[float] | tuple[float, ...] = _GAINCAL_DEFAULTS['rmsthresh'],
     corrdepflags: bool = False,
     append: bool = False,
     splinetime: float = 3600.0,
@@ -1701,10 +1754,10 @@ def gaincal(
     phasewrap: float = 180.0,
     docallib: bool = False,
     callib: StrPath = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _GAINCAL_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _GAINCAL_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _GAINCAL_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _GAINCAL_DEFAULTS['spwmap'],
     parang: bool = False,
     *,
     output: StrPath = '',
@@ -1796,6 +1849,13 @@ def gaincal(
     """
     return _call_casa(gaincal, locals())
 
+_ACCOR_DEFAULTS: dict[str, Any] = {
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+}
+
 def accor(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -1808,16 +1868,16 @@ def accor(
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = '',
     corrdepflags: bool = False,
     append: bool = False,
     docallib: bool = False,
     callib: StrPath = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _ACCOR_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _ACCOR_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _ACCOR_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _ACCOR_DEFAULTS['spwmap'],
     *,
     output: StrPath = '',
     overwrite: bool = False,
@@ -1873,6 +1933,13 @@ def accor(
     """
     return _call_casa(accor, locals())
 
+_BLCAL_DEFAULTS: dict[str, Any] = {
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+}
+
 def blcal(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -1881,20 +1948,20 @@ def blcal(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = 'scan',
     freqdep: bool = False,
     calmode: Literal['a', 'ap', 'p'] = 'ap',
     solnorm: bool = False,
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _BLCAL_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _BLCAL_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _BLCAL_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _BLCAL_DEFAULTS['spwmap'],
     parang: bool = False,
     *,
     output: StrPath = '',
@@ -1954,6 +2021,16 @@ def blcal(
     """
     return _call_casa(blcal, locals())
 
+_FRINGEFIT_DEFAULTS: dict[str, Any] = {
+    'delaywindow': [],
+    'ratewindow': [],
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+    'paramactive': [],
+}
+
 def fringefit(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -1962,30 +2039,30 @@ def fringefit(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = '',
     refant: str = '',
     minsnr: float = 3.0,
     zerorates: bool = False,
     globalsolve: bool = True,
     niter: int = 100,
-    delaywindow: float | list[float] | tuple[float, ...] = [],
-    ratewindow: float | list[float] | tuple[float, ...] = [],
+    delaywindow: float | list[float] | tuple[float, ...] = _FRINGEFIT_DEFAULTS['delaywindow'],
+    ratewindow: float | list[float] | tuple[float, ...] = _FRINGEFIT_DEFAULTS['ratewindow'],
     append: bool = False,
     corrdepflags: bool = False,
     corrcomb: Literal['none', 'stokes', 'parallel'] = 'none',
     docallib: bool = False,
     callib: StrPath = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
-    paramactive: bool | list[bool] | tuple[bool, ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _FRINGEFIT_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _FRINGEFIT_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _FRINGEFIT_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _FRINGEFIT_DEFAULTS['spwmap'],
+    paramactive: bool | list[bool] | tuple[bool, ...] = _FRINGEFIT_DEFAULTS['paramactive'],
     concatspws: bool = True,
     parang: bool = False,
     *,
@@ -2115,6 +2192,14 @@ def appendantab(
     """
     return _call_casa(appendantab, locals())
 
+_BANDPASS_DEFAULTS: dict[str, Any] = {
+    'smodel': [],
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+}
+
 def bandpass(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -2123,19 +2208,19 @@ def bandpass(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = 'scan',
     refant: str = '',
     minblperant: int = 4,
     minsnr: float = 3.0,
     solnorm: bool = False,
     bandtype: Literal['B', 'BPOLY'] = 'B',
-    smodel: float | list[float] | tuple[float, ...] = [],
+    smodel: float | list[float] | tuple[float, ...] = _BANDPASS_DEFAULTS['smodel'],
     corrdepflags: bool = False,
     append: bool = False,
     fillgaps: int = 0,
@@ -2146,10 +2231,10 @@ def bandpass(
     maskedge: int = 5,
     docallib: bool = False,
     callib: StrPath = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _BANDPASS_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _BANDPASS_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _BANDPASS_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _BANDPASS_DEFAULTS['spwmap'],
     parang: bool = False,
     *,
     output: StrPath = '',
@@ -2235,15 +2320,21 @@ def bandpass(
     """
     return _call_casa(bandpass, locals())
 
+_FLUXSCALE_DEFAULTS: dict[str, Any] = {
+    'reference': [],
+    'transfer': [],
+    'refspwmap': [-1],
+}
+
 def fluxscale(
     vis: StrPath = '',
     caltable: StrPath = '',
     fluxtable: StrPath = '',
-    reference: str | list[str] | tuple[str, ...] = [],
-    transfer: str | list[str] | tuple[str, ...] = [],
+    reference: str | list[str] | tuple[str, ...] = _FLUXSCALE_DEFAULTS['reference'],
+    transfer: str | list[str] | tuple[str, ...] = _FLUXSCALE_DEFAULTS['transfer'],
     listfile: str = '',
     append: bool = False,
-    refspwmap: int | list[int] | tuple[int, ...] = [-1],
+    refspwmap: int | list[int] | tuple[int, ...] = _FLUXSCALE_DEFAULTS['refspwmap'],
     gainthreshold: float = -1.0,
     antenna: str = '',
     timerange: str = '',
@@ -2363,6 +2454,12 @@ def ft(
     """
     return _call_casa(ft, locals())
 
+_SETJY_DEFAULTS: dict[str, Any] = {
+    'polindex': [],
+    'polangle': [],
+    'fluxdict': {},
+}
+
 def setjy(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     field: str = '',
@@ -2379,10 +2476,10 @@ def setjy(
     fluxdensity: float | list[float] | tuple[float, ...] = -1,
     spix: float | list[float] | tuple[float, ...] = 0.0,
     reffreq: str = '1GHz',
-    polindex: list[float] | tuple[float, ...] = [],
-    polangle: list[float] | tuple[float, ...] = [],
+    polindex: list[float] | tuple[float, ...] = _SETJY_DEFAULTS['polindex'],
+    polangle: list[float] | tuple[float, ...] = _SETJY_DEFAULTS['polangle'],
     rotmeas: float = 0.0,
-    fluxdict: Mapping[str, ParameterData] = {},
+    fluxdict: Mapping[str, ParameterData] = _SETJY_DEFAULTS['fluxdict'],
     useephemdir: bool = False,
     interpolation: Literal['nearest', 'linear', 'spline', '', 'cubic'] = 'nearest',
     usescratch: bool = True,
@@ -2426,20 +2523,25 @@ def setjy(
     """
     return _call_casa(setjy, locals())
 
+_UVMODELFIT_DEFAULTS: dict[str, Any] = {
+    'sourcepar': [1.0, 0.0, 0.0],
+    'varypar': [],
+}
+
 def uvmodelfit(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     field: str = '',
     spw: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     msselect: str = '',
     niter: int = 5,
     comptype: Literal['P', 'G', 'D'] = 'P',
-    sourcepar: float | list[float] | tuple[float, ...] = [1.0, 0.0, 0.0],
-    varypar: bool | list[bool] | tuple[bool, ...] = [],
+    sourcepar: float | list[float] | tuple[float, ...] = _UVMODELFIT_DEFAULTS['sourcepar'],
+    varypar: bool | list[bool] | tuple[bool, ...] = _UVMODELFIT_DEFAULTS['varypar'],
     outfile: StrPath = '',
 ) -> Any:
     """Fit a single sky component to selected visibilities.
@@ -2517,6 +2619,10 @@ def delmod(
     """
     return _call_casa(delmod, locals())
 
+_GENCAL_DEFAULTS: dict[str, Any] = {
+    'parameter': [],
+}
+
 def gencal(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -2530,7 +2636,7 @@ def gencal(
     spw: str = '',
     antenna: str = '',
     pol: str = '',
-    parameter: float | list[float] | tuple[float, ...] = [],
+    parameter: float | list[float] | tuple[float, ...] = _GENCAL_DEFAULTS['parameter'],
     uniform: bool = True,
     *,
     output: StrPath = '',
@@ -2578,6 +2684,12 @@ def gencal(
         gaincurve_table: Optional gaincurve input table for gceff.
     """
     return _call_casa(gencal, locals())
+
+_PLOTMS_DEFAULTS: dict[str, Any] = {
+    'customsymbol': [],
+    'plotrange': [],
+    'callib': [],
+}
 
 def plotms(
     vis: StrPath = '',
@@ -2633,7 +2745,7 @@ def plotms(
     yselfscale: bool = False,
     xsharedaxis: bool = False,
     ysharedaxis: bool = False,
-    customsymbol: bool | list[bool] | tuple[bool, ...] = [],
+    customsymbol: bool | list[bool] | tuple[bool, ...] = _PLOTMS_DEFAULTS['customsymbol'],
     symbolshape: str | list[str] | tuple[str, ...] = 'autoscaling',
     symbolsize: int | list[int] | tuple[int, ...] = 2,
     symbolcolor: str | list[str] | tuple[str, ...] = '0000ff',
@@ -2648,7 +2760,7 @@ def plotms(
     flaggedsymboloutline: bool | list[bool] | tuple[bool, ...] = False,
     xconnector: Literal['', 'none', 'line', 'step'] = '',
     timeconnector: bool = False,
-    plotrange: float | list[float] | tuple[float, ...] = [],
+    plotrange: float | list[float] | tuple[float, ...] = _PLOTMS_DEFAULTS['plotrange'],
     title: str = '',
     titlefont: int = 0,
     xlabel: str = '',
@@ -2676,7 +2788,7 @@ def plotms(
     overwrite: bool = False,
     showgui: bool = True,
     clearplots: bool = True,
-    callib: str | list[str] | tuple[str, ...] = [],
+    callib: str | list[str] | tuple[str, ...] = _PLOTMS_DEFAULTS['callib'],
     headeritems: str = '',
     showatm: bool = False,
     showtsky: bool = False,
@@ -2814,6 +2926,10 @@ def plotms(
     """
     return _call_casa(plotms, locals())
 
+_FLAGDATA_DEFAULTS: dict[str, Any] = {
+    'clipminmax': [],
+}
+
 def flagdata(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     mode: Literal['antint', 'clip', 'elevation', 'extend', 'list', 'manual', 'manualflag', 'quack', 'rflag', 'shadow', 'summary', 'tfcrop', 'unflag'] = 'manual',
@@ -2832,7 +2948,7 @@ def flagdata(
     array: str | list[str] = '',
     observation: str | int = '',
     feed: str | list[str] = '',
-    clipminmax: float | list[float] | tuple[float, ...] = [],
+    clipminmax: float | list[float] | tuple[float, ...] = _FLAGDATA_DEFAULTS['clipminmax'],
     datacolumn: ParameterData = 'DATA',
     clipoutside: bool | list[bool] = True,
     channelavg: bool | list[bool] = False,
@@ -3072,9 +3188,13 @@ def flagmanager(
     """
     return _call_casa(flagmanager, locals())
 
+_IMPBCOR_DEFAULTS: dict[str, Any] = {
+    'pbimage': [],
+}
+
 def impbcor(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
-    pbimage: StrPath | NDArray[floating] | list[ParameterData] | tuple[ParameterData, ...] = [],
+    pbimage: StrPath | NDArray[floating] | list[ParameterData] | tuple[ParameterData, ...] = _IMPBCOR_DEFAULTS['pbimage'],
     outfile: StrPath = '',
     overwrite: bool = False,
     box: str = '',
@@ -3173,6 +3293,10 @@ def impv(
     """
     return _call_casa(impv, locals())
 
+_IMSUBIMAGE_DEFAULTS: dict[str, Any] = {
+    'keepaxes': [],
+}
+
 def imsubimage(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     outfile: StrPath = '',
@@ -3185,7 +3309,7 @@ def imsubimage(
     overwrite: bool = False,
     verbose: bool = True,
     stretch: bool = False,
-    keepaxes: int | list[int] | tuple[int, ...] = [],
+    keepaxes: int | list[int] | tuple[int, ...] = _IMSUBIMAGE_DEFAULTS['keepaxes'],
 ) -> Any:
     """Extract a CASA-style image section
 
@@ -3296,13 +3420,18 @@ def immath(
     """
     return _call_casa(immath, locals())
 
+_IMREGRID_DEFAULTS: dict[str, Any] = {
+    'axes': [-1],
+    'shape': [-1],
+}
+
 def imregrid(
     imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     template: StrPath | Mapping[str, ParameterData] = 'get',
     output: StrPath = '',
     asvelocity: bool = True,
-    axes: int | list[int] | tuple[int, ...] = [-1],
-    shape: int | list[int] | tuple[int, ...] = [-1],
+    axes: int | list[int] | tuple[int, ...] = _IMREGRID_DEFAULTS['axes'],
+    shape: int | list[int] | tuple[int, ...] = _IMREGRID_DEFAULTS['shape'],
     interpolation: Literal['linear', 'nearest', 'cubic'] = 'linear',
     decimate: int = 10,
     replicate: bool = False,
@@ -3364,6 +3493,11 @@ def feather(
     """
     return _call_casa(feather, locals())
 
+_IMPORTFITS_DEFAULTS: dict[str, Any] = {
+    'defaultaxesvalues': [],
+    'beam': [],
+}
+
 def importfits(
     fitsimage: StrPath = '',
     imagename: StrPath = '',
@@ -3372,8 +3506,8 @@ def importfits(
     zeroblanks: bool = True,
     overwrite: bool = False,
     defaultaxes: bool = False,
-    defaultaxesvalues: ParameterData | list[ParameterData] | tuple[ParameterData, ...] = [],
-    beam: str | list[str] | tuple[str, ...] = [],
+    defaultaxesvalues: ParameterData | list[ParameterData] | tuple[ParameterData, ...] = _IMPORTFITS_DEFAULTS['defaultaxesvalues'],
+    beam: str | list[str] | tuple[str, ...] = _IMPORTFITS_DEFAULTS['beam'],
 ) -> Any:
     """Import a FITS image into a CASA image
 
@@ -3441,6 +3575,12 @@ def msconvert(
     """
     return _run("msconvert", _explicit(locals(), ('vis', 'outputvis', 'outformat', 'datagroups', 'partitionscheme', 'withpointing', 'padding', 'chunks', 'codec', 'nthreads', 'overwrite')))
 
+_SIMANALYZE_DEFAULTS: dict[str, Any] = {
+    'imsize': [0, 0],
+    'mask': [],
+    'outertaper': [],
+}
+
 def simanalyze(
     project: str = 'sim',
     image: bool = True,
@@ -3448,15 +3588,15 @@ def simanalyze(
     skymodel: StrPath = '',
     vis: str = 'default',
     modelimage: str = '',
-    imsize: int | list[int] | tuple[int, ...] = [0, 0],
+    imsize: int | list[int] | tuple[int, ...] = _SIMANALYZE_DEFAULTS['imsize'],
     imdirection: str = '',
     cell: str | list[str] | tuple[str, ...] = '',
     interactive: bool = False,
     niter: int = 0,
     threshold: str = '0.1mJy',
     weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = 'natural',
-    mask: str | list[str] | tuple[str, ...] = [],
-    outertaper: str | list[str] | tuple[str, ...] = [],
+    mask: str | list[str] | tuple[str, ...] = _SIMANALYZE_DEFAULTS['mask'],
+    outertaper: str | list[str] | tuple[str, ...] = _SIMANALYZE_DEFAULTS['outertaper'],
     pbcor: bool = True,
     stokes: str = 'I',
     featherimage: str = '',
@@ -3531,8 +3671,13 @@ def simanalyze(
     """
     return _call_casa(simanalyze, locals())
 
+_TSDIMAGING_DEFAULTS: dict[str, Any] = {
+    'infiles': [],
+    'imsize': [],
+}
+
 def tsdimaging(
-    infiles: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
+    infiles: StrPath | list[StrPath] | tuple[StrPath, ...] = _TSDIMAGING_DEFAULTS['infiles'],
     outfile: StrPath = '',
     overwrite: bool = False,
     field: str | list[str] | tuple[str, ...] = '',
@@ -3552,15 +3697,15 @@ def tsdimaging(
     pointingcolumn: str = 'direction',
     convertfirst: str = 'never',
     projection: str = 'SIN',
-    imsize: int | list[int] | tuple[int, ...] = [],
+    imsize: int | list[int] | tuple[int, ...] = _TSDIMAGING_DEFAULTS['imsize'],
     cell: str | list[str] | tuple[str, ...] = '',
     phasecenter: str = '',
     stokes: str = 'I',
     gridfunction: str = 'BOX',
     convsupport: int = -1,
-    truncate: int | float | str = -1,
-    gwidth: int | float | str = -1,
-    jwidth: int | float | str = -1,
+    truncate: float | str = -1,
+    gwidth: float | str = -1,
+    jwidth: float | str = -1,
     clipminmax: bool = False,
     minweight: float = 0.1,
     brightnessunit: Literal['', 'K', 'Jy/beam'] = '',
@@ -3627,24 +3772,29 @@ def tsdimaging(
     """
     return _call_casa(tsdimaging, locals())
 
+_CONCAT_DEFAULTS: dict[str, Any] = {
+    'vis': [],
+    'visweightscale': [],
+}
+
 def concat(
-    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = _CONCAT_DEFAULTS['vis'],
     concatvis: StrPath = '',
-    freqtol: int | float | str | dict[str, object] = '',
-    dirtol: int | float | str | dict[str, object] = '',
+    freqtol: float | str | dict[str, object] = '',
+    dirtol: float | str | dict[str, object] = '',
     respectname: bool = False,
     timesort: bool = False,
     copypointing: bool = True,
-    visweightscale: float | list[float] | tuple[float, ...] = [],
-    forcesingleephemfield: int | float | str | dict[str, object] = '',
+    visweightscale: float | list[float] | tuple[float, ...] = _CONCAT_DEFAULTS['visweightscale'],
+    forcesingleephemfield: int | str | list[int | str] | tuple[int | str, ...] = '',
     *,
     outformat: Literal['', 'msv2', 'msv4'] = '',
 ) -> Any:
-    """Concatenate simulated interferometric MeasurementSets with per-input weights.
+    """Concatenate MeasurementSets with per-input weights.
 
     CASA's ``concat``: its parameters, defaults and return value.
-    Only CASA's defaults are accepted for ``respectname``, ``timesort``,
-    ``forcesingleephemfield`` where CASA reads them (see #939).
+    Only CASA's defaults are accepted for ``respectname``, ``timesort``
+    where CASA reads them (see #939).
 
     Parameters:
         vis: Input MeasurementSet path or paths.
@@ -3666,6 +3816,15 @@ def concat(
     """
     return _call_casa(concat, locals())
 
+_SIMALMA_DEFAULTS: dict[str, Any] = {
+    'direction': [],
+    'mapsize': ['', ''],
+    'antennalist': ['alma.cycle1.1.cfg', 'aca.cycle1.cfg'],
+    'correlator': ['BLC', 'BLC', 'ACASpec'],
+    'totaltime': ['20min', '1h'],
+    'imsize': [128, 128],
+}
+
 def simalma(
     project: str = 'sim',
     dryrun: bool = True,
@@ -3680,17 +3839,17 @@ def simalma(
     setpointings: bool = True,
     ptgfile: StrPath = '$project.ptg.txt',
     integration: str = '10s',
-    direction: str | list[str] | tuple[str, ...] = [],
-    mapsize: str | list[str] | tuple[str, ...] = ['', ''],
-    antennalist: str | list[str] | tuple[str, ...] = ['alma.cycle1.1.cfg', 'aca.cycle1.cfg'],
-    correlator: str | list[str] | tuple[str, ...] = ['BLC', 'BLC', 'ACASpec'],
+    direction: str | list[str] | tuple[str, ...] = _SIMALMA_DEFAULTS['direction'],
+    mapsize: str | list[str] | tuple[str, ...] = _SIMALMA_DEFAULTS['mapsize'],
+    antennalist: str | list[str] | tuple[str, ...] = _SIMALMA_DEFAULTS['antennalist'],
+    correlator: str | list[str] | tuple[str, ...] = _SIMALMA_DEFAULTS['correlator'],
     hourangle: str = 'transit',
-    totaltime: str | list[str] | tuple[str, ...] = ['20min', '1h'],
+    totaltime: str | list[str] | tuple[str, ...] = _SIMALMA_DEFAULTS['totaltime'],
     tpnant: int = 0,
     tptime: str = '0s',
     pwv: float = 0.5,
     image: bool = True,
-    imsize: int | list[int] | tuple[int, ...] = [128, 128],
+    imsize: int | list[int] | tuple[int, ...] = _SIMALMA_DEFAULTS['imsize'],
     imdirection: str = '',
     cell: str = '',
     niter: int = 0,
@@ -3757,6 +3916,10 @@ def simalma(
     """
     return _call_casa(simalma, locals())
 
+_GETJYPERKALMA_DEFAULTS: dict[str, Any] = {
+    'backup_hosts': [],
+}
+
 def getjyperkalma(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     caltable: StrPath = '',
@@ -3767,7 +3930,7 @@ def getjyperkalma(
     retry_wait_time: int = 5,
     spw: str = '',
     pol: str = '',
-    backup_hosts: str | list[str] | tuple[str, ...] = [],
+    backup_hosts: str | list[str] | tuple[str, ...] = _GETJYPERKALMA_DEFAULTS['backup_hosts'],
     *,
     output: StrPath = '',
     overwrite: bool = False,
@@ -3832,15 +3995,19 @@ def getephemtable(
     """
     return _call_casa(getephemtable, locals())
 
+_GETCALMODVLA_DEFAULTS: dict[str, Any] = {
+    'hosts': ['http://obs.vla.nrao.edu/calmodvla'],
+}
+
 def getcalmodvla(
     outfile: StrPath = '',
     overwrite: bool = False,
     source: str = '',
     direction: str = '',
     band: str = '',
-    obsdate: int | float | str = 0,
-    refdate: int | float | str = 0,
-    hosts: str | list[str] | tuple[str, ...] = ['http://obs.vla.nrao.edu/calmodvla'],
+    obsdate: float | str = 0,
+    refdate: float | str = 0,
+    hosts: str | list[str] | tuple[str, ...] = _GETCALMODVLA_DEFAULTS['hosts'],
 ) -> Any:
     """Retrieve a calibrator brightness model from the VLA service.
 
@@ -3860,14 +4027,18 @@ def getcalmodvla(
     """
     return _call_casa(getcalmodvla, locals())
 
+_GETANTPOSALMA_DEFAULTS: dict[str, Any] = {
+    'hosts': ['https://asa.alma.cl/uncertainties-service/uncertainties/versions/last/measurements/casa/'],
+}
+
 def getantposalma(
     outfile: StrPath = '',
     overwrite: bool = False,
     asdm: str = '',
     tw: str = '',
-    snr: Literal['default'] | int | float = 'default',
+    snr: Literal['default'] | float = 'default',
     search: str = 'both_latest',
-    hosts: str | list[str] | tuple[str, ...] = ['https://asa.alma.cl/uncertainties-service/uncertainties/versions/last/measurements/casa/'],
+    hosts: str | list[str] | tuple[str, ...] = _GETANTPOSALMA_DEFAULTS['hosts'],
     firstintegration: bool = True,
     nretry: int = 0,
     rdelay: float = 3.0,
@@ -3892,11 +4063,15 @@ def getantposalma(
     """
     return _call_casa(getantposalma, locals())
 
+_SMOOTHCAL_DEFAULTS: dict[str, Any] = {
+    'field': [],
+}
+
 def smoothcal(
     vis: StrPath = '',
     tablein: StrPath = '',
     caltable: StrPath = '',
-    field: str | list[str] | tuple[str, ...] = [],
+    field: str | list[str] | tuple[str, ...] = _SMOOTHCAL_DEFAULTS['field'],
     smoothtype: str = 'median',
     smoothtime: float = 60.0,
     ratesmooth: bool = False,
@@ -3961,13 +4136,17 @@ def plotweather(
     """
     return _call_casa(plotweather, locals())
 
+_INITWEIGHTS_DEFAULTS: dict[str, Any] = {
+    'spwmap': [],
+}
+
 def initweights(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     wtmode: Literal['delwtsp', 'nyq', 'ones', 'tsys', 'weight', 'tinttsys', 'sigma', 'delsigsp'] = 'nyq',
     tsystable: StrPath = '',
     gainfield: str = '',
     interp: str = '',
-    spwmap: int | list[int] | tuple[int, ...] = [],
+    spwmap: int | list[int] | tuple[int, ...] = _INITWEIGHTS_DEFAULTS['spwmap'],
     dowtsp: bool = False,
 ) -> Any:
     """Initialize MeasurementSet weights and their channel spectra.
@@ -3985,6 +4164,10 @@ def initweights(
         dowtsp: Create WEIGHT_SPECTRUM when it is absent.
     """
     return _call_casa(initweights, locals())
+
+_STATWT_DEFAULTS: dict[str, Any] = {
+    'wtrange': [],
+}
 
 def statwt(
     vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
@@ -4008,7 +4191,7 @@ def statwt(
     maxiter: int = -1,
     fitspw: str = '',
     excludechans: bool = False,
-    wtrange: float | list[float] | tuple[float, ...] = [],
+    wtrange: float | list[float] | tuple[float, ...] = _STATWT_DEFAULTS['wtrange'],
     flagbackup: bool = True,
     preview: bool = False,
     datacolumn: str = 'corrected',
@@ -4099,6 +4282,10 @@ def listcal(
     """
     return _call_casa(listcal, locals())
 
+_PLOTBANDPASS_DEFAULTS: dict[str, Any] = {
+    'plotrange': [0.0, 0.0, 0.0, 0.0],
+}
+
 def plotbandpass(
     caltable: str = '',
     antenna: str | int | list[str] | tuple[str, ...] | list[int] | tuple[int, ...] = '',
@@ -4107,7 +4294,7 @@ def plotbandpass(
     yaxis: str = 'amp',
     xaxis: str = 'chan',
     figfile: str = '',
-    plotrange: float | list[float] | tuple[float, ...] = [0.0, 0.0, 0.0, 0.0],
+    plotrange: float | list[float] | tuple[float, ...] = _PLOTBANDPASS_DEFAULTS['plotrange'],
     caltable2: str = '',
     overlay: str = '',
     showflagged: bool = False,
@@ -4252,29 +4439,38 @@ def predictcomp(
     """
     return _call_casa(predictcomp, locals())
 
+_WVRGCAL_DEFAULTS: dict[str, Any] = {
+    'sourceflag': [],
+    'tie': [],
+    'wvrflag': [],
+    'spw': [],
+    'wvrspw': [],
+    'refant': [],
+}
+
 def wvrgcal(
     vis: StrPath = '',
     caltable: StrPath = '',
     toffset: float = 0.0,
     segsource: bool = True,
-    sourceflag: str | list[str] | tuple[str, ...] = [],
-    tie: str | list[str] | tuple[str, ...] = [],
+    sourceflag: str | list[str] | tuple[str, ...] = _WVRGCAL_DEFAULTS['sourceflag'],
+    tie: str | list[str] | tuple[str, ...] = _WVRGCAL_DEFAULTS['tie'],
     nsol: int = 1,
     disperse: bool = False,
-    wvrflag: str | list[str] | tuple[str, ...] = [],
+    wvrflag: str | list[str] | tuple[str, ...] = _WVRGCAL_DEFAULTS['wvrflag'],
     statfield: str = '',
     statsource: str = '',
     smooth: str = '',
     scale: float = 1.0,
-    spw: int | list[int] | tuple[int, ...] = [],
-    wvrspw: int | list[int] | tuple[int, ...] = [],
+    spw: int | list[int] | tuple[int, ...] = _WVRGCAL_DEFAULTS['spw'],
+    wvrspw: int | list[int] | tuple[int, ...] = _WVRGCAL_DEFAULTS['wvrspw'],
     reversespw: str = '',
     cont: bool = False,
     maxdistm: float = 500.0,
     minnumants: int = 2,
     mingoodfrac: float = 0.8,
     usefieldtab: bool = False,
-    refant: str | list[str] | tuple[str, ...] = [],
+    refant: str | list[str] | tuple[str, ...] = _WVRGCAL_DEFAULTS['refant'],
     offsetstable: StrPath = '',
     rseed: int = 0,
 ) -> Any:
@@ -4313,6 +4509,14 @@ def wvrgcal(
     """
     return _call_casa(wvrgcal, locals())
 
+_POLCAL_DEFAULTS: dict[str, Any] = {
+    'smodel': [],
+    'gaintable': [],
+    'gainfield': [],
+    'interp': [],
+    'spwmap': [],
+}
+
 def polcal(
     vis: StrPath = '',
     caltable: StrPath = '',
@@ -4321,26 +4525,26 @@ def polcal(
     intent: str = '',
     selectdata: bool = True,
     timerange: str = '',
-    uvrange: str | int | float | list[str] = '',
+    uvrange: str | float | list[str] = '',
     antenna: str = '',
     scan: str = '',
     observation: str | int = '',
     msselect: str = '',
-    solint: str | int | float = 'inf',
+    solint: str | float = 'inf',
     combine: str = 'obs,scan',
     preavg: float = 300.0,
     refant: str = '',
     minblperant: int = 4,
     minsnr: float = 3.0,
     poltype: Literal['Dflls', 'D', 'Dlls', 'D+QU', 'D+X', 'PosAng', 'X', 'Dfgen', 'Dfgen+X', 'Df+X', 'Df', 'Dgen+X', 'Dgen+QU', 'Df+QU', 'Dgen', 'Xfparang+QU', 'Xf', 'Dfgen+QU', 'Xj', 'Xparang+QU'] = 'D+QU',
-    smodel: float | list[float] | tuple[float, ...] = [],
+    smodel: float | list[float] | tuple[float, ...] = _POLCAL_DEFAULTS['smodel'],
     append: bool = False,
     docallib: bool = False,
     callib: StrPath = '',
-    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = [],
-    gainfield: str | list[str] | tuple[str, ...] = [],
-    interp: str | list[str] | tuple[str, ...] = [],
-    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = [],
+    gaintable: StrPath | list[StrPath] | tuple[StrPath, ...] = _POLCAL_DEFAULTS['gaintable'],
+    gainfield: str | list[str] | tuple[str, ...] = _POLCAL_DEFAULTS['gainfield'],
+    interp: str | list[str] | tuple[str, ...] = _POLCAL_DEFAULTS['interp'],
+    spwmap: list[list[int] | tuple[int, ...]] | tuple[list[int] | tuple[int, ...], ...] = _POLCAL_DEFAULTS['spwmap'],
 ) -> Any:
     """Solve polarization leakage and cross-hand calibration.
 
@@ -4420,16 +4624,20 @@ def polfromgain(
     """
     return _call_casa(polfromgain, locals())
 
+_SDCAL_DEFAULTS: dict[str, Any] = {
+    'spwmap': {},
+}
+
 def sdcal(
     infile: StrPath = '',
     calmode: Literal['ps', 'otfraster', 'otf', 'tsys', 'apply', 'ps,apply', 'tsys,apply', 'ps,tsys,apply', 'otfraster,apply', 'otfraster,tsys,apply', 'otf,apply', 'otf,tsys,apply'] = 'ps',
-    fraction: str | int | float = '10%',
+    fraction: str | float = '10%',
     noff: int = -1,
     width: float = 0.5,
     elongated: bool = False,
     applytable: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     interp: str = '',
-    spwmap: list[int] | dict[int | str, list[int]] = {},
+    spwmap: list[int] | dict[int | str, list[int]] = _SDCAL_DEFAULTS['spwmap'],
     outfile: StrPath = '',
     overwrite: bool = False,
     field: str = '',
@@ -4444,6 +4652,7 @@ def sdcal(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         calmode: Single-dish sky calibration mode.
         fraction: Fraction of reference integrations selected for an edge.
         noff: Number of edge integrations in each raster row.
@@ -4465,10 +4674,14 @@ def sdcal(
     """
     return _call_casa(sdcal, locals())
 
+_SDGAINCAL_DEFAULTS: dict[str, Any] = {
+    'spwmap': [],
+}
+
 def sdgaincal(
     infile: StrPath = '',
     calmode: Literal['doublecircle'] = 'doublecircle',
-    radius: str | int | float = '',
+    radius: str | float = '',
     smooth: bool = True,
     antenna: str = '',
     field: str = '',
@@ -4477,7 +4690,7 @@ def sdgaincal(
     intent: str = '',
     applytable: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
     interp: str | list[str] | tuple[str, ...] = '',
-    spwmap: list[int] | list[list[int]] | tuple[int, ...] | tuple[tuple[int, ...], ...] | dict[int, list[int]] = [],
+    spwmap: list[int] | list[list[int]] | tuple[int, ...] | tuple[tuple[int, ...], ...] | dict[int, list[int]] = _SDGAINCAL_DEFAULTS['spwmap'],
     outfile: StrPath = '',
     overwrite: bool = False,
 ) -> Any:
@@ -4487,6 +4700,7 @@ def sdgaincal(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         calmode: Single-dish gain calibration mode.
         radius: Central-region angular radius or the default half-primary-beam radius.
         smooth: Smooth reference powers before normalizing gain.
@@ -4529,6 +4743,7 @@ def sdsmooth(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         datacolumn: Visibility data column used by the surface.
             Example value: data
         antenna: Applycal antenna selector text.
@@ -4553,6 +4768,12 @@ def sdsmooth(
     """
     return _call_casa(sdsmooth, locals())
 
+_SDBASELINE_DEFAULTS: dict[str, Any] = {
+    'edge': [0, 0],
+    'addwn': [0],
+    'rejwn': [],
+}
+
 def sdbaseline(
     infile: StrPath = '',
     datacolumn: str = 'data',
@@ -4568,7 +4789,7 @@ def sdbaseline(
     thresh: float = 5.0,
     avg_limit: int = 4,
     minwidth: int = 4,
-    edge: list[int] = [0, 0],
+    edge: list[int] = _SDBASELINE_DEFAULTS['edge'],
     blmode: str = 'fit',
     dosubtract: bool = True,
     blformat: str | list[str] = 'text',
@@ -4579,9 +4800,9 @@ def sdbaseline(
     npiece: int = 2,
     applyfft: bool = True,
     fftmethod: str = 'fft',
-    fftthresh: float | int | str = 3.0,
-    addwn: int | str | list[int] = [0],
-    rejwn: int | str | list[int] = [],
+    fftthresh: float | str = 3.0,
+    addwn: int | str | list[int] = _SDBASELINE_DEFAULTS['addwn'],
+    rejwn: int | str | list[int] = _SDBASELINE_DEFAULTS['rejwn'],
     clipthresh: float = 3.0,
     clipniter: int = 0,
     blparam: str = '',
@@ -4599,6 +4820,7 @@ def sdbaseline(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         datacolumn: Visibility data column used by the surface.
             Example value: data
         antenna: Applycal antenna selector text.
@@ -4648,6 +4870,11 @@ def sdbaseline(
     """
     return _call_casa(sdbaseline, locals())
 
+_SDFIT_DEFAULTS: dict[str, Any] = {
+    'nfit': [0],
+    'edge': [0, 0],
+}
+
 def sdfit(
     infile: StrPath = '',
     datacolumn: str = 'data',
@@ -4663,11 +4890,11 @@ def sdfit(
     polaverage: Literal['', 'stokes', 'geometric'] = '',
     fitfunc: Literal['gaussian', 'lorentzian'] = 'gaussian',
     fitmode: Literal['list', 'auto'] = 'list',
-    nfit: int | list[int] = [0],
+    nfit: int | list[int] = _SDFIT_DEFAULTS['nfit'],
     thresh: float = 5.0,
     avg_limit: int = 4,
     minwidth: int = 4,
-    edge: list[int] = [0, 0],
+    edge: list[int] = _SDFIT_DEFAULTS['edge'],
     outfile: str = '',
     overwrite: bool = False,
 ) -> Any:
@@ -4677,6 +4904,7 @@ def sdfit(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         datacolumn: Visibility data column used by the surface.
             Example value: data
         antenna: Applycal antenna selector text.
@@ -4693,7 +4921,9 @@ def sdfit(
         timebin: Averaging time bin, a time quantity as CASA writes it.
             Example value: '0s'
         timespan: Scan, state and field boundaries allowed within an averaging interval.
+            Example value: scan
         polaverage: Polarization averaging mode.
+            Example value: stokes
         fitfunc: Spectral line profile family.
         fitmode: Use explicit ranges or automatic line detection.
         nfit: Number of line components for each specified channel range.
@@ -4745,6 +4975,7 @@ def sdatmcor(
 
     Parameters:
         infile: Input MeasurementSet.
+            Example value: input.ms
         datacolumn: Visibility data column used by the surface.
             Example value: data
         outfile: Output smoothed MeasurementSet.
@@ -4785,6 +5016,2028 @@ def sdatmcor(
     """
     return _call_casa(sdatmcor, locals())
 
-TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor')
+_MAKEMASK_DEFAULTS: dict[str, Any] = {
+    'inpfreqs': [],
+    'outfreqs': [],
+}
 
-__all__ = ['TASK_SURFACES', 'msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor']
+def makemask(
+    mode: Literal['list', 'copy', 'expand', 'delete', 'setdefaultmask'] = 'list',
+    inpimage: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    inpmask: str | list[str] | tuple[str, ...] = '',
+    output: StrPath = '',
+    overwrite: bool = False,
+    inpfreqs: str | list[int] = _MAKEMASK_DEFAULTS['inpfreqs'],
+    outfreqs: str | list[int] = _MAKEMASK_DEFAULTS['outfreqs'],
+) -> Any:
+    """Create, copy, expand, delete, or set default image masks
+
+    CASA's ``makemask``: its parameters, defaults and return value.
+
+    Parameters:
+        mode: Mask manipulation mode.
+            Example value: 'list'
+        inpimage: Input image or list of images.
+        inpmask: Input mask(s), internal masks, or CRTF regions.
+        output: Output CASA image path
+        overwrite: Replace an existing output file
+            Example value: false
+        inpfreqs: Input channel or frequency range to read masks from.
+        outfreqs: Output channel or frequency range onto which to expand masks.
+    """
+    return _call_casa(makemask, locals())
+
+_IMFIT_DEFAULTS: dict[str, Any] = {
+    'includepix': [],
+    'excludepix': [],
+}
+
+def imfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    box: str = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    chans: str | int | list[int] = '',
+    stokes: str = '',
+    mask: str = '',
+    includepix: float | list[float] | tuple[float, ...] = _IMFIT_DEFAULTS['includepix'],
+    excludepix: float | list[float] | tuple[float, ...] = _IMFIT_DEFAULTS['excludepix'],
+    residual: StrPath = '',
+    model: StrPath = '',
+    estimates: StrPath = '',
+    logfile: StrPath = '',
+    append: bool = True,
+    newestimates: StrPath = '',
+    complist: StrPath = '',
+    overwrite: bool = False,
+    dooff: bool = False,
+    offset: float = 0.0,
+    fixoffset: bool = False,
+    stretch: bool = False,
+    rms: float | str | Mapping[str, ParameterData] = 0,
+    noisefwhm: float | str | Mapping[str, ParameterData] = '',
+    summary: StrPath = '',
+) -> Any:
+    """Fit two-dimensional Gaussian components to an image
+
+    CASA's ``imfit``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        box: Select a rectangular pixel range with the two corner coordinates.
+            Example value: 10,15,60,75
+        region: CRTF text, region file, or casacore region record.
+            Example value: target.crtf
+        chans: Channel selection for component fitting.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+        mask: Keep pixels where the image mask expression is true.
+            Example value: "cube.image" > 0.002
+        includepix: Inclusive range of pixel values to include: [min, max] in either order; one value b is [-|b|, |b|]; -1 includes all.
+            Example value: [0.002, 100.0]
+        excludepix: Range of pixel values to exclude, [min, max]; -1 excludes none.
+            Example value: [-0.1, 0.1]
+        residual: Residual output image.
+        model: Model output image.
+        estimates: Input estimates file.
+        logfile: Fit log output.
+        append: Append to logfile.
+            Example value: true
+        newestimates: Updated estimates output.
+        complist: Component list.
+        overwrite: Replace an existing output file
+            Example value: false
+        dooff: Fit zero-level offset.
+            Example value: false
+        offset: Initial offset.
+            Example value: 0.0
+        fixoffset: Hold offset fixed.
+            Example value: false
+        stretch: Stretch the mask along the image's other axes if necessary and possible.
+            Example value: false
+        rms: RMS noise estimate used in uncertainty calculation.
+        noisefwhm: Noise correlation beam FWHM.
+        summary: Summary output.
+    """
+    return _call_casa(imfit, locals())
+
+def imcontsub(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    linefile: StrPath = '',
+    contfile: StrPath = '',
+    fitorder: int = 0,
+    region: str = '',
+    box: str | list[int] | list[str] = '',
+    chans: str = '',
+    stokes: str = '',
+) -> Any:
+    """Subtract polynomial continuum from an image cube
+
+    CASA's ``imcontsub``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        linefile: Line output image.
+        contfile: Continuum output image.
+        fitorder: Polynomial fit order.
+            Example value: 0
+        region: Restrict the image to a region file or region expression.
+            Example value: target.crtf
+        box: Direction pixel box selection.
+            Example value: 10,15,60,75
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+    """
+    return _call_casa(imcontsub, locals())
+
+_IMCOLLAPSE_DEFAULTS: dict[str, Any] = {
+    'axes': [],
+}
+
+def imcollapse(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    function: str = '',
+    axes: int | str | list[int] | list[str] = _IMCOLLAPSE_DEFAULTS['axes'],
+    outfile: StrPath = '',
+    box: str = '',
+    region: str = '',
+    chans: str = '',
+    stokes: str = '',
+    mask: str = '',
+    overwrite: bool = False,
+    stretch: bool = False,
+) -> Any:
+    """Collapse an image along specified axes
+
+    CASA's ``imcollapse``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        function: Collapse aggregation function.
+        axes: Axes to collapse, as integer indices or axis names.
+        outfile: Write the output image to this path.
+            Example value: result.image
+        box: Select a rectangular pixel range with the two corner coordinates.
+            Example value: 10,15,60,75
+        region: Restrict the image to a region file or region expression.
+            Example value: target.crtf
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+        mask: Keep pixels where the image mask expression is true.
+            Example value: "cube.image" > 0.002
+        overwrite: Replace an existing output file
+            Example value: false
+        stretch: Stretch the mask along the image's other axes if necessary and possible.
+            Example value: false
+    """
+    return _call_casa(imcollapse, locals())
+
+def imsmooth(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    kernel: str = 'gauss',
+    major: str | float | Mapping[str, ParameterData] = '',
+    minor: str | float | Mapping[str, ParameterData] = '',
+    pa: str | float | Mapping[str, ParameterData] = '',
+    targetres: bool = False,
+    kimage: StrPath = '',
+    scale: float = -1.0,
+    region: StrPath | Mapping[str, ParameterData] = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+    mask: str = '',
+    outfile: StrPath = '',
+    stretch: bool = False,
+    overwrite: bool = False,
+    beam: str | Mapping[str, ParameterData] = '',
+) -> Any:
+    """Smooth an image with a Gaussian, boxcar, or image kernel
+
+    CASA's ``imsmooth``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        kernel: Image spatial smoothing kernel.
+        major: Major axis size or kernel width.
+        minor: Minor axis size or kernel width.
+        pa: Smoothing kernel position angle.
+        targetres: Interpret major/minor/pa as target beam resolution.
+        kimage: Kernel image path for image convolution.
+        scale: Kernel normalization scale factor.
+        region: CRTF text, region file, or casacore region record.
+            Example value: target.crtf
+        box: Select a rectangular pixel range with the two corner coordinates.
+            Example value: 10,15,60,75
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+        mask: Keep pixels where the image mask expression is true.
+            Example value: "cube.image" > 0.002
+        outfile: Write the output image to this path.
+            Example value: result.image
+        stretch: Stretch the mask along the image's other axes if necessary and possible.
+            Example value: false
+        overwrite: Replace an existing output file
+            Example value: false
+        beam: Target or kernel restoring beam record.
+    """
+    return _call_casa(imsmooth, locals())
+
+def imval(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+) -> Any:
+    """Extract pixel values and mask from an image region
+
+    CASA's ``imval``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        region: CRTF text, region file, or casacore region record.
+            Example value: target.crtf
+        box: Select a rectangular pixel range with the two corner coordinates.
+            Example value: 10,15,60,75
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+    """
+    return _call_casa(imval, locals())
+
+_IMREBIN_DEFAULTS: dict[str, Any] = {
+    'factor': [],
+}
+
+def imrebin(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    outfile: StrPath = '',
+    factor: int | list[int] | tuple[int, ...] = _IMREBIN_DEFAULTS['factor'],
+    region: StrPath | Mapping[str, ParameterData] = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+    mask: str = '',
+    dropdeg: bool = False,
+    overwrite: bool = False,
+    stretch: bool = False,
+    crop: bool = True,
+) -> Any:
+    """Rebin an image by integer factors along selected axes
+
+    CASA's ``imrebin``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        outfile: Write the output image to this path.
+            Example value: result.image
+        factor: Integer binning factors per axis.
+        region: CRTF text, region file, or casacore region record.
+            Example value: target.crtf
+        box: Select a rectangular pixel range with the two corner coordinates.
+            Example value: 10,15,60,75
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+        mask: Keep pixels where the image mask expression is true.
+            Example value: "cube.image" > 0.002
+        dropdeg: Drop the degenerate axes from the output.
+            Example value: false
+        overwrite: Replace an existing output file
+            Example value: false
+        stretch: Stretch the mask along the image's other axes if necessary and possible.
+            Example value: false
+        crop: Crop trailing pixels that do not form a full bin.
+    """
+    return _call_casa(imrebin, locals())
+
+def imreframe(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    output: StrPath = '',
+    outframe: str = 'lsrk',
+    epoch: str = '',
+    restfreq: str = '',
+) -> Any:
+    """Change the spectral reference frame or rest frequency of an image
+
+    CASA's ``imreframe``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        output: Output CASA image path
+        outframe: Spectral frame of a cube's output axis
+            Example value: LSRK
+        epoch: Observation epoch string for spectral frame conversion.
+        restfreq: Rest frequency used for velocity-style cube axes
+    """
+    return _call_casa(imreframe, locals())
+
+def imhistory(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    mode: str = 'list',
+    verbose: bool = True,
+    origin: str = 'imhistory',
+    message: str = '',
+) -> Any:
+    """List or append CASA image history entries
+
+    CASA's ``imhistory``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        mode: Image history operation mode (list or append).
+        verbose: Verbose logging.
+            Example value: false
+        origin: Origin string recorded with appended history entries.
+        message: History message or messages to append.
+    """
+    return _call_casa(imhistory, locals())
+
+def specflux(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+    mask: str = '',
+    stretch: bool = False,
+    function: str = 'flux density',
+    unit: str = 'km/s',
+    major: str | float | Mapping[str, ParameterData] = '',
+    minor: str | float | Mapping[str, ParameterData] = '',
+    logfile: StrPath = '',
+    overwrite: bool = False,
+) -> Any:
+    """Compute and log a 1D spectral profile from an image
+
+    CASA's ``specflux``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        region: CRTF text, region file, or casacore region record.
+            Example value: target.crtf
+        box: Select a rectangular pixel range with the two corner coordinates.
+            Example value: 10,15,60,75
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+        mask: Keep pixels where the image mask expression is true.
+            Example value: "cube.image" > 0.002
+        stretch: Stretch the mask along the image's other axes if necessary and possible.
+            Example value: false
+        function: Spectral flux profile aggregation function.
+        unit: Angular unit of the output's offset axis.
+            Example value: arcsec
+        major: Major axis size or kernel width.
+        minor: Minor axis size or kernel width.
+        logfile: Fit log output.
+        overwrite: Replace an existing output file
+            Example value: false
+    """
+    return _call_casa(specflux, locals())
+
+_SPECFIT_DEFAULTS: dict[str, Any] = {
+    'pampest': [],
+    'pcenterest': [],
+    'pfwhmest': [],
+    'pfix': [],
+    'gmampcon': [],
+    'gmcentercon': [],
+    'gmfwhmcon': [],
+    'gmampest': [0.0],
+    'gmcenterest': [0.0],
+    'gmfwhmest': [0.0],
+    'goodamprange': [0.0],
+    'goodcenterrange': [0.0],
+    'goodfwhmrange': [0.0],
+}
+
+def specfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    box: str = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    chans: str = '',
+    stokes: str = '',
+    axis: int = -1,
+    mask: str | list[str] = '',
+    ngauss: int = 1,
+    poly: int = -1,
+    estimates: StrPath = '',
+    minpts: int = 1,
+    multifit: bool = False,
+    model: StrPath = '',
+    residual: StrPath = '',
+    amp: StrPath = '',
+    amperr: StrPath = '',
+    center: StrPath = '',
+    centererr: StrPath = '',
+    fwhm: StrPath = '',
+    fwhmerr: StrPath = '',
+    integral: StrPath = '',
+    integralerr: StrPath = '',
+    wantreturn: bool = True,
+    stretch: bool = False,
+    logresults: bool = True,
+    pampest: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['pampest'],
+    pcenterest: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['pcenterest'],
+    pfwhmest: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['pfwhmest'],
+    pfix: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['pfix'],
+    gmncomps: int | list[int] | tuple[int, ...] = 0,
+    gmampcon: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmampcon'],
+    gmcentercon: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmcentercon'],
+    gmfwhmcon: float | list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmfwhmcon'],
+    gmampest: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmampest'],
+    gmcenterest: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmcenterest'],
+    gmfwhmest: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['gmfwhmest'],
+    gmfix: str | list[str] | tuple[str, ...] = '',
+    logfile: StrPath = '',
+    append: bool = True,
+    pfunc: str | list[str] | tuple[str, ...] = '',
+    goodamprange: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['goodamprange'],
+    goodcenterrange: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['goodcenterrange'],
+    goodfwhmrange: list[float] | tuple[float, ...] = _SPECFIT_DEFAULTS['goodfwhmrange'],
+    sigma: StrPath | float | NDArray[Any] | list[ParameterData] | tuple[ParameterData, ...] = '',
+    outsigma: StrPath = '',
+) -> Any:
+    """Fit 1D Gaussian, Lorentzian, and polynomial models along a spectral axis
+
+    CASA's ``specfit``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        box: Select a rectangular pixel range with the two corner coordinates.
+            Example value: 10,15,60,75
+        region: CRTF text, region file, or casacore region record.
+            Example value: target.crtf
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+        axis: Axis index along which to operate.
+        mask: Clean mask of usemask='user': a mask image, CRTF regions, or a list of them; empty to clean everywhere.
+            Example value: 'box[[100pix,100pix],[150pix,150pix]]'
+        ngauss: Number of Gaussian components to fit.
+        poly: Degree of baseline polynomial to fit simultaneously (-1 to disable).
+        estimates: Input estimates file.
+        minpts: Minimum unmasked points required to fit a spectrum.
+        multifit: Fit each spatial pixel individually.
+        model: Model output image.
+        residual: Residual output image.
+        amp: Output image name prefix for fitted amplitudes.
+        amperr: Output image name prefix for fitted amplitude errors.
+        center: Output image name prefix for fitted centers.
+        centererr: Output image name prefix for fitted center errors.
+        fwhm: Output image name prefix for fitted FWHMs.
+        fwhmerr: Output image name prefix for fitted FWHM errors.
+        integral: Output image name prefix for fitted integrals.
+        integralerr: Output image name prefix for fitted integral errors.
+        wantreturn: Return fit results dictionary to Python.
+        stretch: Stretch the mask along the image's other axes if necessary and possible.
+            Example value: false
+        logresults: Log fit results to the CASA logger.
+        pampest: Initial polynomial/Gaussian amplitude estimates.
+        pcenterest: Initial Gaussian center estimates.
+        pfwhmest: Initial Gaussian FWHM estimates.
+        pfix: Fixed parameter flags for profile components.
+        gmncomps: Number of components per Gaussian multiplet.
+        gmampcon: Amplitude ratio constraints for Gaussian multiplets.
+        gmcentercon: Center offset constraints for Gaussian multiplets.
+        gmfwhmcon: FWHM ratio constraints for Gaussian multiplets.
+        gmampest: Initial amplitude estimates for Gaussian multiplets.
+        gmcenterest: Initial center estimates for Gaussian multiplets.
+        gmfwhmest: Initial FWHM estimates for Gaussian multiplets.
+        gmfix: Fixed parameter specifications for Gaussian multiplets.
+        logfile: Fit log output.
+        append: Append to logfile.
+            Example value: true
+        pfunc: Profile component function types (gaussian or lorentzian).
+        goodamprange: Valid amplitude range for accepted fits.
+        goodcenterrange: Valid center range for accepted fits.
+        goodfwhmrange: Valid FWHM range for accepted fits.
+        sigma: Noise / standard deviation weights for spectral fitting.
+        outsigma: Output noise image written during fitting.
+    """
+    return _call_casa(specfit, locals())
+
+def specsmooth(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    outfile: StrPath = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    mask: str = '',
+    overwrite: bool = False,
+    stretch: bool = False,
+    axis: int = -1,
+    function: str = 'hanning',
+    width: int = 2,
+    dmethod: str = 'copy',
+) -> Any:
+    """Hanning or boxcar smooth an image along a spectral axis
+
+    CASA's ``specsmooth``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        outfile: Write the output image to this path.
+            Example value: result.image
+        box: Select a rectangular pixel range with the two corner coordinates.
+            Example value: 10,15,60,75
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+        region: CRTF text, region file, or casacore region record.
+            Example value: target.crtf
+        mask: Keep pixels where the image mask expression is true.
+            Example value: "cube.image" > 0.002
+        overwrite: Replace an existing output file
+            Example value: false
+        stretch: Stretch the mask along the image's other axes if necessary and possible.
+            Example value: false
+        axis: Axis index along which to operate.
+        function: Spectral smoothing kernel function.
+        width: Boxcar kernel width in channels.
+        dmethod: Decimation method for spectral smoothing.
+    """
+    return _call_casa(specsmooth, locals())
+
+_SPXFIT_DEFAULTS: dict[str, Any] = {
+    'spxest': [],
+    'spxfix': [],
+    'div': [],
+}
+
+def spxfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    box: str = '',
+    region: str = '',
+    chans: str = '',
+    stokes: str = '',
+    axis: int = -1,
+    mask: str = '',
+    minpts: int = 1,
+    multifit: bool = False,
+    spxtype: str = 'plp',
+    spxest: list[float] | tuple[float, ...] = _SPXFIT_DEFAULTS['spxest'],
+    spxfix: list[bool] | tuple[bool, ...] = _SPXFIT_DEFAULTS['spxfix'],
+    div: str | float | list[ParameterData] = _SPXFIT_DEFAULTS['div'],
+    spxsol: StrPath = '',
+    spxerr: StrPath = '',
+    model: StrPath = '',
+    residual: StrPath = '',
+    wantreturn: bool = True,
+    stretch: bool = False,
+    logresults: bool = True,
+    logfile: StrPath = '',
+    append: bool = True,
+    sigma: StrPath | float | NDArray[Any] | list[ParameterData] | tuple[ParameterData, ...] = '',
+    outsigma: StrPath = '',
+) -> Any:
+    """Fit power-law or logarithmic spectral models across frequency planes or images
+
+    CASA's ``spxfit``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        box: Select a rectangular pixel range with the two corner coordinates.
+            Example value: 10,15,60,75
+        region: Restrict the image to a region file or region expression.
+            Example value: target.crtf
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+        axis: Axis index along which to operate.
+        mask: Keep pixels where the image mask expression is true.
+            Example value: "cube.image" > 0.002
+        minpts: Minimum unmasked points required to fit a spectrum.
+        multifit: Fit each spatial pixel individually.
+        spxtype: Spectral model type (plp or ltp).
+        spxest: Initial parameter estimates for spectral index fit.
+        spxfix: Flags fixing spectral index parameters during fit.
+        div: Frequency divisor for spectral index fitting.
+        spxsol: Output image name prefix for fitted spectral index parameters.
+        spxerr: Output image name prefix for spectral index parameter errors.
+        model: Model output image.
+        residual: Residual output image.
+        wantreturn: Return fit results dictionary to Python.
+        stretch: Stretch the mask along the image's other axes if necessary and possible.
+            Example value: false
+        logresults: Log fit results to the CASA logger.
+        logfile: Fit log output.
+        append: Append to logfile.
+            Example value: true
+        sigma: Noise / standard deviation weights for spectral fitting.
+        outsigma: Output noise image written during fitting.
+    """
+    return _call_casa(spxfit, locals())
+
+def rmfit(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    rm: StrPath = '',
+    rmerr: StrPath = '',
+    pa0: StrPath = '',
+    pa0err: StrPath = '',
+    nturns: StrPath = '',
+    chisq: StrPath = '',
+    sigma: float = -1.0,
+    rmfg: float = 0.0,
+    rmmax: float = 0.0,
+    maxpaerr: float = 1e+30,
+) -> Any:
+    """Solve for Faraday rotation measure and intrinsic polarization angle
+
+    CASA's ``rmfit``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        rm: Output rotation measure image.
+        rmerr: Output rotation measure error image.
+        pa0: Output intrinsic polarization angle image.
+        pa0err: Output intrinsic polarization angle error image.
+        nturns: Output image of 180-degree phase ambiguity turns.
+        chisq: Output reduced chi-squared image.
+        sigma: Thermal noise in Stokes Q and U.
+        rmfg: Foreground rotation measure removed prior to fitting.
+        rmmax: Maximum rotation measure magnitude to solve for.
+        maxpaerr: Maximum allowed polarization angle error in degrees.
+    """
+    return _call_casa(rmfit, locals())
+
+_IMDEV_DEFAULTS: dict[str, Any] = {
+    'grid': [1, 1],
+}
+
+def imdev(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    outfile: StrPath = '',
+    region: StrPath | Mapping[str, ParameterData] = '',
+    box: str = '',
+    chans: str = '',
+    stokes: str = '',
+    mask: str = '',
+    overwrite: bool = False,
+    stretch: bool = False,
+    grid: list[int] | tuple[int, ...] = _IMDEV_DEFAULTS['grid'],
+    anchor: str | list[int] = 'ref',
+    xlength: str | int = '1pix',
+    ylength: str | int = '1pix',
+    interp: str = 'cubic',
+    stattype: str = 'sigma',
+    statalg: str = 'classic',
+    zscore: float = -1.0,
+    maxiter: int = -1,
+) -> Any:
+    """Compute local statistical deviation images across a grid
+
+    CASA's ``imdev``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        outfile: Write the output image to this path.
+            Example value: result.image
+        region: CRTF text, region file, or casacore region record.
+            Example value: target.crtf
+        box: Select a rectangular pixel range with the two corner coordinates.
+            Example value: 10,15,60,75
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        stokes: Stokes selector.
+            Example value: I
+        mask: Keep pixels where the image mask expression is true.
+            Example value: "cube.image" > 0.002
+        overwrite: Replace an existing output file
+            Example value: false
+        stretch: Stretch the mask along the image's other axes if necessary and possible.
+            Example value: false
+        grid: Grid spacing in pixels for local deviation estimation.
+        anchor: Grid anchor pixel coordinate or 'ref'.
+        xlength: Box/circle x-length in pixels or angular units.
+        ylength: Box y-length in pixels or angular units.
+        interp: Semicolon-separated interpolation modes aligned to --gaintables: linear, nearest, nearest,linear
+        stattype: Statistic computed in each local region.
+        statalg: Statistics algorithm to use for computing variances. Supported values are "chauvenet", "classic", "fit-half", and "hinges-fences". Minimum match is supported, although the full string must be specified for the subparameters to appear in the inputs list.
+        zscore: Z-score cutoff.
+            Example value: -1.0
+        maxiter: Maximum iterations.
+            Example value: -1
+    """
+    return _call_casa(imdev, locals())
+
+_IMBASELINE_DEFAULTS: dict[str, Any] = {
+    'edge': [0, 0],
+    'addwn': [0],
+    'rejwn': [],
+}
+
+def imbaseline(
+    imagename: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    linefile: StrPath = '',
+    output_cont: bool = False,
+    bloutput: StrPath = '',
+    maskmode: str = 'list',
+    chans: str = '',
+    thresh: float = 5.0,
+    avg_limit: int = 4,
+    minwidth: int = 4,
+    edge: int | list[int] | tuple[int, ...] = _IMBASELINE_DEFAULTS['edge'],
+    blfunc: str = 'poly',
+    order: int = 5,
+    npiece: int = 3,
+    applyfft: bool = True,
+    fftthresh: float | str = 3.0,
+    addwn: int | list[int] | tuple[int, ...] = _IMBASELINE_DEFAULTS['addwn'],
+    rejwn: int | list[int] | tuple[int, ...] = _IMBASELINE_DEFAULTS['rejwn'],
+    blparam: str = '',
+    clipniter: int = 0,
+    clipthresh: float = 3.0,
+    dirkernel: Literal['none', 'gaussian', 'boxcar', 'image'] = 'none',
+    major: str | float | Mapping[str, ParameterData] = '',
+    minor: str | float | Mapping[str, ParameterData] = '',
+    pa: str | float | Mapping[str, ParameterData] = '',
+    kimage: StrPath = '',
+    scale: float = -1.0,
+    spkernel: Literal['none', 'gaussian', 'boxcar'] = 'none',
+    kwidth: int = 5,
+) -> Any:
+    """Fit and subtract spectral baselines across an image cube
+
+    CASA's ``imbaseline``: its parameters, defaults and return value.
+
+    Parameters:
+        imagename: Input CASA image path
+            Example value: cube.image
+        linefile: Line output image.
+        output_cont: Write fitted continuum image instead of continuum-subtracted line image.
+        bloutput: name(s) of file(s) in which best-fit parameters are written
+        maskmode: mode of setting additional channel masks. "list" and "auto" are available now.
+        chans: Select channels by index or inclusive range.
+            Example value: 5~12
+        thresh: S/N threshold for linefinder
+        avg_limit: channel averaging for broad lines
+        minwidth: the minimum channel width to detect as a line
+        edge: channels to drop at beginning and end of spectrum
+        blfunc: baseline model function ["poly", "chebyshev", "cspline", "sinusoid", or "variable"(expert mode)]
+        order: order of baseline model function
+        npiece: number of element polynomials for cubic spline curve
+        applyfft: automatically set wave numbers of sinusoids
+        fftthresh: threshold to select wave numbers of sinusoids
+        addwn: additional wave numbers to use
+        rejwn: wave numbers NOT to use
+        blparam: text file that stores per spectrum fit parameters
+        clipniter: maximum iteration number for iterative fitting
+        clipthresh: clipping threshold for iterative fitting
+        dirkernel: Directional spatial smoothing kernel before baseline fitting.
+        major: Major axis size or kernel width.
+        minor: Minor axis size or kernel width.
+        pa: Smoothing kernel position angle.
+        kimage: Kernel image path for image convolution.
+        scale: Kernel normalization scale factor.
+        spkernel: Spectral smoothing kernel before baseline fitting.
+        kwidth: Kernel width in channels. Gaussian width is its FWHM.
+    """
+    return _call_casa(imbaseline, locals())
+
+def uvcontsub(
+    vis: StrPath = '',
+    outputvis: StrPath = '',
+    field: str = '',
+    spw: str = '',
+    scan: str = '',
+    intent: str = '',
+    array: str = '',
+    observation: str = '',
+    datacolumn: str = 'data',
+    fitspec: str | Mapping[str, ParameterData] = '',
+    fitmethod: Literal['gsl', 'casacore', 'GSL', 'CASACORE'] = 'gsl',
+    fitorder: int = 0,
+    writemodel: bool = False,
+) -> Any:
+    """Subtract continuum from visibility data and write output MeasurementSet.
+
+    CASA's ``uvcontsub``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        outputvis: Output MeasurementSet path.
+        field: CASA flagdata field selector.
+            Example value: 0
+        spw: CASA flagdata spw selector.
+            Example value: 0:5~12
+        scan: CASA flagdata scan selector.
+        intent: CASA flagdata intent selector.
+        array: CASA subarray selection by ARRAY_ID.
+            Example value: 0
+        observation: Accepts selector text or an observation ID. Preserve the input type for HISTORY.
+            Example value: 0
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        fitspec: Line-free spectral window/channel specification for continuum fitting
+        fitmethod: Continuum polynomial fitting solver
+        fitorder: Polynomial fit order.
+            Example value: 0
+        writemodel: Write fitted continuum model into MODEL_DATA column of input MS
+    """
+    return _call_casa(uvcontsub, locals())
+
+def phaseshift(
+    vis: StrPath = '',
+    outputvis: StrPath = '',
+    keepmms: bool = True,
+    field: str = '',
+    spw: str = '',
+    scan: str = '',
+    intent: str = '',
+    array: str = '',
+    observation: str = '',
+    datacolumn: str = 'all',
+    phasecenter: str | Mapping[str, ParameterData] = '',
+) -> Any:
+    """Shift the phase center of a MeasurementSet.
+
+    CASA's ``phaseshift``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        outputvis: Output MeasurementSet path.
+        keepmms: Preserve MMS structure.
+            Example value: true
+        field: CASA flagdata field selector.
+            Example value: 0
+        spw: CASA flagdata spw selector.
+            Example value: 0:5~12
+        scan: CASA flagdata scan selector.
+        intent: CASA flagdata intent selector.
+        array: CASA subarray selection by ARRAY_ID.
+            Example value: 0
+        observation: Accepts selector text or an observation ID. Preserve the input type for HISTORY.
+            Example value: 0
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        phasecenter: FIELD row number or CASA direction measure for the output spectral frame.
+    """
+    return _call_casa(phaseshift, locals())
+
+_FIXVIS_DEFAULTS: dict[str, Any] = {
+    'field': [],
+    'distances': [],
+}
+
+def fixvis(
+    vis: StrPath = '',
+    outputvis: StrPath = '',
+    field: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = _FIXVIS_DEFAULTS['field'],
+    refcode: str = '',
+    reuse: bool = True,
+    phasecenter: str = '',
+    distances: str | list[str] | tuple[str, ...] = _FIXVIS_DEFAULTS['distances'],
+    datacolumn: str = 'all',
+) -> Any:
+    """Recalculate UVW coordinates and optionally shift phase center.
+
+    CASA's ``fixvis``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        outputvis: Output MeasurementSet path.
+        field: CASA flagdata field selector.
+            Example value: 0
+        refcode: Target direction reference frame
+        reuse: Reuse existing UVW coordinates as a starting point
+        phasecenter: FIELD row number or CASA direction measure for the output spectral frame.
+        distances: List of object distances for refocusing
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+    """
+    return _call_casa(fixvis, locals())
+
+_FIXPLANETS_DEFAULTS: dict[str, Any] = {
+    'field': [],
+}
+
+def fixplanets(
+    vis: StrPath = '',
+    field: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = _FIXPLANETS_DEFAULTS['field'],
+    fixuvw: bool = False,
+    direction: StrPath = '',
+    refant: str | int = 0,
+    reftime: str = 'first',
+) -> Any:
+    """Attach ephemerides or fix moving-target directions and UVW coordinates.
+
+    CASA's ``fixplanets``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        field: CASA flagdata field selector.
+            Example value: 0
+        fixuvw: Recalculate UVW coordinates after changing planet/field direction
+        direction: Target direction or ephemeris table name
+        refant: Reference antenna name or index for UVW computation
+        reftime: Reference timestamp for POINTING lookup
+    """
+    return _call_casa(fixplanets, locals())
+
+def cvel2(
+    vis: StrPath = '',
+    outputvis: StrPath = '',
+    keepmms: bool = True,
+    passall: bool = False,
+    field: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    spw: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    scan: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    antenna: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    correlation: str | list[str] | tuple[str, ...] = '',
+    timerange: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    intent: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    array: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    uvrange: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    observation: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    feed: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    datacolumn: str = 'all',
+    mode: str = 'channel',
+    nchan: int = -1,
+    start: str | float = 0,
+    width: str | float = 1,
+    interpolation: str = 'linear',
+    phasecenter: str | int = '',
+    restfreq: str = '',
+    outframe: str = '',
+    veltype: str = 'radio',
+    hanning: bool = False,
+) -> Any:
+    """Regrid a MeasurementSet onto a uniform spectral coordinate system.
+
+    CASA's ``cvel2``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        outputvis: Output MeasurementSet path.
+        keepmms: Preserve MMS structure.
+            Example value: true
+        passall: Pass through unselected data unmodified
+        field: CASA flagdata field selector.
+            Example value: 0
+        spw: CASA flagdata spw selector.
+            Example value: 0:5~12
+        scan: CASA flagdata scan selector.
+        antenna: CASA flagdata antenna selector.
+        correlation: CASA flagging agent correlation selection.
+            Example value: XX
+        timerange: CASA flagdata timerange selector.
+            Example value: 09:00:00~09:30:00
+        intent: CASA flagdata intent selector.
+        array: CASA subarray selection by ARRAY_ID.
+            Example value: 0
+        uvrange: Accepts a CASA variant and converts it to selector text during MeasurementSet selection.
+            Example value: 0
+        observation: Accepts selector text or an observation ID. Preserve the input type for HISTORY.
+            Example value: 0
+        feed: CASA feed IDs and feed pair selection.
+            Example value: 0
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        mode: How the regridded spectral axis is given: 'channel', 'velocity', 'frequency' or 'channel_b'.
+            Example value: 'channel'
+        nchan: Number of channels of the regridded spectral axis; -1 for all.
+            Example value: -1
+        start: First channel number, frequency, or velocity of the regridded spectral axis.
+            Example value: 0
+        width: Channel width in input channels, frequency, or velocity units.
+            Example value: 1
+        interpolation: Interpolation the spectral regridding uses.
+            Example value: 'linear'
+        phasecenter: FIELD row number or CASA direction measure for the output spectral frame.
+        restfreq: Rest frequency used for velocity-style cube axes
+        outframe: Reference frame of the regridded spectral axis; empty keeps the input's.
+            Example value: ''
+        veltype: Velocity definition: 'radio' or 'optical'.
+            Example value: 'radio'
+        hanning: Hanning-smooth the spectra.
+            Example value: false
+    """
+    return _call_casa(cvel2, locals())
+
+_CONJUGATEVIS_DEFAULTS: dict[str, Any] = {
+    'spwlist': [],
+}
+
+def conjugatevis(
+    vis: StrPath = '',
+    spwlist: int | list[int] | tuple[int, ...] = _CONJUGATEVIS_DEFAULTS['spwlist'],
+    outputvis: StrPath = '',
+    overwrite: bool = False,
+) -> Any:
+    """Conjugate complex visibility columns in a MeasurementSet.
+
+    CASA's ``conjugatevis``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        spwlist: Spectral window IDs whose visibilities should be conjugated
+        outputvis: Output MeasurementSet path.
+        overwrite: Replace an existing output file
+            Example value: false
+    """
+    return _call_casa(conjugatevis, locals())
+
+def visstat(
+    vis: StrPath = '',
+    axis: Literal['data_desc_id', 'field_id', 'flag', 'imaginary', 'feed1', 'flag_row', 'interval', 'imag', 'phase', 'array_id', 'amp', 'real', 'antenna2', 'weight_spectrum', 'scan_number', 'amplitude', 'uvrange', 'antenna1', 'feed2', 'time', 'scan'] = 'amplitude',
+    datacolumn: str = 'data',
+    useflags: bool = True,
+    spw: str = '',
+    field: str = '',
+    selectdata: bool = True,
+    antenna: str = '',
+    uvrange: str = '',
+    timerange: str = '',
+    correlation: str = '',
+    scan: str = '',
+    array: str = '',
+    observation: str | int = '',
+    timeaverage: bool = False,
+    timebin: str = '0s',
+    timespan: str | list[str] | tuple[str, ...] = '',
+    maxuvwdistance: float = 0.0,
+    disableparallel: bool = False,
+    ddistart: int = -1,
+    taql: str = '',
+    monolithic_processing: bool = False,
+    intent: str | int | list[str] | list[int] | tuple[str, ...] | tuple[int, ...] = '',
+    reportingaxes: Literal['ddid', 'field', 'integration'] = 'ddid',
+    doquantiles: bool = True,
+) -> Any:
+    """Compute descriptive statistics over MeasurementSet columns.
+
+    CASA's ``visstat``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        axis: MeasurementSet quantity over which statistics are computed
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        useflags: Exclude flagged data from visibility statistics
+        spw: CASA flagdata spw selector.
+            Example value: 0:5~12
+        field: CASA flagdata field selector.
+            Example value: 0
+        selectdata: Whether detailed data-selection controls are enabled.
+            Example value: true
+        antenna: CASA flagdata antenna selector.
+        uvrange: Accepts a CASA variant and converts it to selector text during MeasurementSet selection.
+            Example value: 0
+        timerange: CASA flagdata timerange selector.
+            Example value: 09:00:00~09:30:00
+        correlation: CASA flagging agent correlation selection.
+            Example value: XX
+        scan: CASA flagdata scan selector.
+        array: CASA subarray selection by ARRAY_ID.
+            Example value: 0
+        observation: Accepts selector text or an observation ID. Preserve the input type for HISTORY.
+            Example value: 0
+        timeaverage: Average in time over timebin.
+            Example value: false
+        timebin: Averaging time bin, a time quantity as CASA writes it.
+            Example value: '0s'
+        timespan: Let time averages span 'scan', 'state' or both.
+            Example value: ''
+        maxuvwdistance: Largest UVW change, in metres, a time average may span.
+            Example value: 0.0
+        disableparallel: CASA's internal control of parallel processing.
+            Example value: false
+        ddistart: CASA's internal first data-description id.
+            Example value: -1
+        taql: TaQL expression that selects rows.
+            Example value: ''
+        monolithic_processing: CASA's internal control of multi-MS processing.
+            Example value: false
+        intent: CASA flagdata intent selector.
+        reportingaxes: Axis over which statistics are partitioned
+        doquantiles: Compute median, quartiles, and median absolute deviation
+    """
+    return _call_casa(visstat, locals())
+
+_VISHEAD_DEFAULTS: dict[str, Any] = {
+    'listitems': ['telescope', 'observer', 'project', 'field', 'freq_group_name', 'spw_name', 'schedule', 'schedule_type', 'release_date'],
+}
+
+def vishead(
+    vis: StrPath = '',
+    mode: Literal['put', 'get', 'summary', 'list', ''] = 'summary',
+    listitems: str | list[str] | tuple[str, ...] = _VISHEAD_DEFAULTS['listitems'],
+    hdkey: str = '',
+    hdindex: str = '',
+    hdvalue: str | bool | float | list[ParameterData] | tuple[ParameterData, ...] | NDArray[Any] = '',
+) -> Any:
+    """Inspect or edit MeasurementSet header keywords.
+
+    CASA's ``vishead``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        mode: vishead inspection or editing mode
+        listitems: Keyword names to list in list mode
+        hdkey: Header keyword to update when mode is put.
+        hdindex: Zero-based index when accessing array header keywords
+        hdvalue: Header value to write for add or put.
+    """
+    return _call_casa(vishead, locals())
+
+def listvis(
+    vis: StrPath = '',
+    options: str = 'ap',
+    datacolumn: str = 'data',
+    field: str = '',
+    spw: str = '*',
+    selectdata: bool = False,
+    antenna: str = '',
+    timerange: str = '',
+    correlation: str = '',
+    scan: str = '',
+    feed: str = '',
+    array: str = '',
+    observation: str | int = '',
+    uvrange: str = '',
+    average: Literal['', 'none', 'chan', 'both', 'time'] = '',
+    showflags: bool = False,
+    pagerows: int = 50,
+    listfile: StrPath = '',
+) -> Any:
+    """List visibility records from a MeasurementSet.
+
+    CASA's ``listvis``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        options: Display options such as ap or ri
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        field: CASA flagdata field selector.
+            Example value: 0
+        spw: CASA flagdata spw selector.
+            Example value: 0:5~12
+        selectdata: Whether detailed data-selection controls are enabled.
+            Example value: true
+        antenna: CASA flagdata antenna selector.
+        timerange: CASA flagdata timerange selector.
+            Example value: 09:00:00~09:30:00
+        correlation: CASA flagging agent correlation selection.
+            Example value: XX
+        scan: CASA flagdata scan selector.
+        feed: CASA feed IDs and feed pair selection.
+            Example value: 0
+        array: CASA subarray selection by ARRAY_ID.
+            Example value: 0
+        observation: Accepts selector text or an observation ID. Preserve the input type for HISTORY.
+            Example value: 0
+        uvrange: Accepts a CASA variant and converts it to selector text during MeasurementSet selection.
+            Example value: 0
+        average: Averaging mode for visibility listing
+        showflags: Display flag state beside listed visibilities
+        pagerows: Maximum rows per page. Zero or a negative value prints a continuous listing.
+            Example value: 50
+        listfile: Write the task's listing to a new text file. Empty writes to the terminal.
+            Example value: solutions.txt
+    """
+    return _call_casa(listvis, locals())
+
+def listhistory(
+    vis: StrPath = '',
+) -> Any:
+    """List HISTORY subtable entries of a MeasurementSet.
+
+    CASA's ``listhistory``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+    """
+    return _call_casa(listhistory, locals())
+
+_FLAGCMD_DEFAULTS: dict[str, Any] = {
+    'tablerows': [],
+    'rowlist': [],
+}
+
+def flagcmd(
+    vis: StrPath = '',
+    inpmode: Literal['table', 'list', 'xml'] = 'table',
+    inpfile: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    tablerows: int | list[int] | tuple[int, ...] = _FLAGCMD_DEFAULTS['tablerows'],
+    reason: str | list[str] | tuple[str, ...] = 'any',
+    useapplied: bool = False,
+    tbuff: float | list[float] | tuple[float, ...] = 0.0,
+    ants: str = '',
+    action: Literal['apply', 'clear', 'plot', 'list', 'extract', 'unapply'] = 'apply',
+    flagbackup: bool = True,
+    clearall: bool = False,
+    rowlist: int | list[int] | tuple[int, ...] = _FLAGCMD_DEFAULTS['rowlist'],
+    plotfile: StrPath = '',
+    savepars: bool = False,
+    outfile: str = '',
+    overwrite: bool = True,
+) -> Any:
+    """Manipulate and apply FLAG_CMD flagging commands.
+
+    CASA's ``flagcmd``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        inpmode: Source mode for input flag commands
+        inpfile: File, files or list of flag commands to apply in list mode.
+            Example value: ''
+        tablerows: Row indices of FLAG_CMD table to process
+        reason: Select list-mode flag commands by their reason.
+            Example value: 'any'
+        useapplied: Select commands already marked as APPLIED
+        tbuff: Time buffer in seconds that pads each flag command's time range.
+            Example value: 0.0
+        ants: Antennas to select for plotting flag commands
+        action: Operation to perform on flag commands
+        flagbackup: Create a flagmanager backup before mutating flags.
+            Example value: true
+        clearall: Clear all rows from FLAG_CMD when action is clear
+        rowlist: Selected FLAG_CMD row indices
+        plotfile: Name of plot file to save automatically
+        savepars: Save the flag commands to FLAG_CMD or to outfile.
+            Example value: false
+        outfile: File that receives the saved flag commands; empty for the FLAG_CMD table.
+            Example value: flags.txt
+        overwrite: Let savepars replace an existing command file.
+            Example value: true
+    """
+    return _call_casa(flagcmd, locals())
+
+def defintent(
+    vis: StrPath = '',
+    intent: str = '',
+    mode: str = '',
+    outputvis: StrPath = '',
+    scan: str = '',
+    field: str = '',
+    obsid: str = '',
+) -> Any:
+    """Add or replace scan observing intents in STATE and MAIN.
+
+    CASA's ``defintent``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        intent: Observing intent string to assign in STATE
+        mode: How the regridded spectral axis is given: 'channel', 'velocity', 'frequency' or 'channel_b'.
+            Example value: 'channel'
+        outputvis: Output MeasurementSet path.
+        scan: CASA flagdata scan selector.
+        field: CASA flagdata field selector.
+            Example value: 0
+        obsid: Observation ID selection
+    """
+    return _call_casa(defintent, locals())
+
+def asdmsummary(
+    asdm: StrPath = '',
+) -> Any:
+    """Summarize an ASDM/SDM dataset structure.
+
+    CASA's ``asdmsummary``: its parameters, defaults and return value.
+
+    Parameters:
+        asdm: Name of input ASDM file (directory)
+    """
+    return _call_casa(asdmsummary, locals())
+
+def listsdm(
+    sdm: StrPath = '',
+) -> Any:
+    """Inspect SDM observation metadata and return scan summary.
+
+    CASA's ``listsdm``: its parameters, defaults and return value.
+
+    Parameters:
+        sdm: Input Science Data Model (SDM/ASDM) directory
+    """
+    return _call_casa(listsdm, locals())
+
+def plotants(
+    vis: StrPath = '',
+    figfile: StrPath = '',
+    antindex: bool = False,
+    logpos: bool = False,
+    exclude: str = '',
+    checkbaselines: bool = False,
+    title: str = '',
+    showgui: bool = True,
+) -> Any:
+    """Plot antenna positions of a MeasurementSet.
+
+    CASA's ``plotants``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        figfile: Output figure filename
+        antindex: Label antennas with both name and ID
+        logpos: Use logarithmic radial coordinates for antenna positions
+        exclude: Antenna IDs or names to exclude from plotting
+        checkbaselines: Only plot antennas present in the MAIN table
+        title: Override the plot title
+        showgui: Request an interactive plot display in addition to any file output.
+    """
+    return _call_casa(plotants, locals())
+
+def importuvfits(
+    fitsfile: StrPath = '',
+    vis: StrPath = '',
+    antnamescheme: Literal['new', 'old'] = 'old',
+) -> Any:
+    """Convert a UVFITS file into a MeasurementSet.
+
+    CASA's ``importuvfits``: its parameters, defaults and return value.
+
+    Parameters:
+        fitsfile: Input FITS file path
+        vis: Output MeasurementSet path for FITS import
+            Example value: imported.ms
+        antnamescheme: Use CASA `new` or `old` antenna names
+            Example value: new
+    """
+    return _call_casa(importuvfits, locals())
+
+_IMPORTFITSIDI_DEFAULTS: dict[str, Any] = {
+    'fitsidifile': [],
+}
+
+def importfitsidi(
+    fitsidifile: StrPath | list[StrPath] | tuple[StrPath, ...] = _IMPORTFITSIDI_DEFAULTS['fitsidifile'],
+    vis: StrPath = '',
+    constobsid: bool = False,
+    scanreindexgap_s: float = 0.0,
+    specframe: str = 'GEO',
+    coordframe: str = '',
+) -> Any:
+    """Convert FITS-IDI file(s) into a MeasurementSet.
+
+    CASA's ``importfitsidi``: its parameters, defaults and return value.
+
+    Parameters:
+        fitsidifile: Input FITS-IDI file path or list of paths
+        vis: Output MeasurementSet path for FITS import
+            Example value: imported.ms
+        constobsid: Use constant OBSERVATION_ID across FITS-IDI files
+        scanreindexgap_s: Time gap threshold in seconds for scan re-indexing
+        specframe: Spectral reference frame for FITS-IDI import
+        coordframe: Coordinate frame override for FITS-IDI import
+    """
+    return _call_casa(importfitsidi, locals())
+
+def listfits(
+    fitsfile: StrPath = '',
+) -> Any:
+    """List FITS HDU headers and summary information.
+
+    CASA's ``listfits``: its parameters, defaults and return value.
+
+    Parameters:
+        fitsfile: Input FITS file path
+    """
+    return _call_casa(listfits, locals())
+
+_MSUVBIN_DEFAULTS: dict[str, Any] = {
+    'imsize': [100],
+}
+
+def msuvbin(
+    vis: StrPath = '',
+    field: str = '',
+    spw: str = '',
+    taql: str = '',
+    outputvis: StrPath = '',
+    phasecenter: str = '',
+    imsize: int | list[int] | tuple[int, ...] = _MSUVBIN_DEFAULTS['imsize'],
+    cell: str | list[str] | tuple[str, ...] = '1arcsec',
+    ncorr: int = 1,
+    nchan: int = 1,
+    start: str = '',
+    width: str = '',
+    wproject: bool = False,
+    memfrac: float = 0.5,
+    mode: Literal['bin', 'write_flags_back'] = 'bin',
+    flagbackup: bool = False,
+) -> Any:
+    """Grid visibility data onto a regular UVW plane MeasurementSet.
+
+    CASA's ``msuvbin``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        field: CASA flagdata field selector.
+            Example value: 0
+        spw: CASA flagdata spw selector.
+            Example value: 0:5~12
+        taql: TaQL expression that selects rows.
+            Example value: ''
+        outputvis: Output MeasurementSet path.
+        phasecenter: FIELD row number or CASA direction measure for the output spectral frame.
+        imsize: Image dimensions in pixels
+            Example value: 512
+        cell: Image cell size
+            Example value: '1arcsec'
+        ncorr: Number of output correlation products (1, 2, or 4)
+        nchan: Number of channels of the regridded spectral axis; -1 for all.
+            Example value: -1
+        start: First channel number, frequency, or velocity of the regridded spectral axis.
+            Example value: 0
+        width: Channel width in input channels, frequency, or velocity units.
+            Example value: 1
+        wproject: Apply W-projection gridding when binning visibilities
+        memfrac: Fraction of available memory to allocate for UV grid
+        mode: msuvbin binning or flag-backpropagation mode
+        flagbackup: Create a flagmanager backup before mutating flags.
+            Example value: true
+    """
+    return _call_casa(msuvbin, locals())
+
+def msuvbinflag(
+    binnedvis: StrPath,
+    method: str = 'radial_per_plane',
+    nsigma: float = 5.0,
+    doplot: bool = False,
+) -> Any:
+    """Flag outlier binned visibilities in an msuvbin MeasurementSet.
+
+    CASA's ``msuvbinflag``: its parameters, defaults and return value.
+
+    Parameters:
+        binnedvis: Input UV-binned MeasurementSet from msuvbin
+        method: Outlier flagging method over the UV grid
+        nsigma: Robust-RMS stopping multiplier
+            Example value: 0.0
+        doplot: Generate diagnostic radial profile plots
+    """
+    return _call_casa(msuvbinflag, locals())
+
+def sdtimeaverage(
+    infile: StrPath = '',
+    datacolumn: str = 'float_data',
+    field: str = '',
+    spw: str = '',
+    timerange: str = '',
+    scan: str = '',
+    antenna: str = '',
+    timebin: str = 'all',
+    timespan: str = 'scan',
+    outfile: StrPath = '',
+) -> Any:
+    """Average single-dish spectra over time bins
+
+    CASA's ``sdtimeaverage``: its parameters, defaults and return value.
+
+    Parameters:
+        infile: Input MeasurementSet.
+            Example value: input.ms
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        field: CASA field selector text. Empty selects every field.
+            Example value: 0
+        spw: Applycal spw selector text.
+            Example value: 0:5~12
+        timerange: CASA time selection passed to the MeasurementSet parser as literal text.
+            Example value: 09:00:00~09:30:00
+        scan: Applycal scan selector text.
+        antenna: Applycal antenna selector text.
+        timebin: Averaging time bin, a time quantity as CASA writes it.
+            Example value: '0s'
+        timespan: Scan, state and field boundaries allowed within an averaging interval.
+            Example value: scan
+        outfile: Output smoothed MeasurementSet.
+            Example value: smooth.ms
+    """
+    return _call_casa(sdtimeaverage, locals())
+
+def sdpolaverage(
+    infile: StrPath = '',
+    datacolumn: str = 'data',
+    antenna: str = '',
+    field: str = '',
+    spw: str = '',
+    timerange: str = '',
+    scan: str = '',
+    intent: str = '',
+    polaverage: str = '',
+    outfile: StrPath = '',
+) -> Any:
+    """Average single-dish spectra over orthogonal polarization pairs
+
+    CASA's ``sdpolaverage``: its parameters, defaults and return value.
+
+    Parameters:
+        infile: Input MeasurementSet.
+            Example value: input.ms
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        antenna: Applycal antenna selector text.
+        field: CASA field selector text. Empty selects every field.
+            Example value: 0
+        spw: Applycal spw selector text.
+            Example value: 0:5~12
+        timerange: CASA time selection passed to the MeasurementSet parser as literal text.
+            Example value: 09:00:00~09:30:00
+        scan: Applycal scan selector text.
+        intent: Intent selector.
+        polaverage: Polarization averaging mode.
+            Example value: stokes
+        outfile: Output smoothed MeasurementSet.
+            Example value: smooth.ms
+    """
+    return _call_casa(sdpolaverage, locals())
+
+_SDFIXSCAN_DEFAULTS: dict[str, Any] = {
+    'infiles': [],
+    'direction': [],
+}
+
+def sdfixscan(
+    infiles: StrPath | list[StrPath] | tuple[StrPath, ...] = _SDFIXSCAN_DEFAULTS['infiles'],
+    mode: str = 'fft_mask',
+    numpoly: int = 2,
+    beamsize: float = 0.0,
+    smoothsize: float | str = 2.0,
+    direction: float | list[float] = _SDFIXSCAN_DEFAULTS['direction'],
+    maskwidth: float | list[float] = 1.0,
+    tmax: float = 0.0,
+    tmin: float = 0.0,
+    outfile: StrPath = '',
+    overwrite: bool = False,
+) -> Any:
+    """Remove scanning stripes from single-dish images using basket-weaving or pressed-out subtraction
+
+    CASA's ``sdfixscan``: its parameters, defaults and return value.
+
+    Parameters:
+        infiles: Input single-dish image path or list of image paths.
+            Example value: ['scan_x.im', 'scan_y.im']
+        mode: Scanning-noise removal mode ('fft_mask' for basket-weaving or 'model' for pressed-out).
+            Example value: fft_mask
+        numpoly: Polynomial order fitted along the scan direction in pressed-out mode.
+            Example value: 2
+        beamsize: Beam FWHM size in arcseconds for pressed-out smoothing.
+            Example value: 300.0
+        smoothsize: Smoothing beam size as a scale factor of beamsize or an angular quantity string.
+            Example value: 2.0
+        direction: Scan position angle(s) in degrees counterclockwise from the horizontal axis.
+            Example value: [0.0, 90.0]
+        maskwidth: Half-width percentage(s) of the Fourier-space scan mask in basket-weaving mode.
+            Example value: 20.0
+        tmax: Upper pixel-value threshold (0.0 with tmin=0.0 disables thresholding).
+            Example value: 0.5
+        tmin: Lower pixel-value threshold (0.0 with tmax=0.0 disables thresholding).
+            Example value: -0.1
+        outfile: Write the output image to this path.
+            Example value: result.image
+        overwrite: Replace an existing output file
+            Example value: false
+    """
+    return _call_casa(sdfixscan, locals())
+
+_WIDEBANDPBCOR_DEFAULTS: dict[str, Any] = {
+    'spwlist': [0],
+    'chanlist': [0],
+    'weightlist': [0.0],
+}
+
+def widebandpbcor(
+    vis: StrPath = '',
+    imagename: StrPath = '',
+    nterms: int = 2,
+    threshold: str = '',
+    action: Literal['calcalpha', 'pbcor'] = 'pbcor',
+    reffreq: str = '',
+    pbmin: float = 0.2,
+    field: str = '',
+    spwlist: int | list[int] | tuple[int, ...] = _WIDEBANDPBCOR_DEFAULTS['spwlist'],
+    chanlist: int | list[int] | tuple[int, ...] = _WIDEBANDPBCOR_DEFAULTS['chanlist'],
+    weightlist: float | list[float] | tuple[float, ...] = _WIDEBANDPBCOR_DEFAULTS['weightlist'],
+) -> Any:
+    """Perform wideband primary-beam correction and compute spectral index and curvature on MT-MFS images.
+
+    CASA's ``widebandpbcor``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: One input MeasurementSet path.
+            Example value: 'observation.ms'
+        imagename: Output CASA image prefix
+            Example value: result.image
+        nterms: Number of Taylor terms.
+            Example value: 1
+        threshold: Intensity threshold with units (e.g. '1mJy') above which spectral index and curvature are calculated.
+            Example value: 1mJy
+        action: Wideband PB action.
+            Example value: pbcor
+        reffreq: Reference frequency.
+        pbmin: Minimum PB.
+            Example value: 0.2
+        field: CASA field selector text. Empty selects every field.
+            Example value: 0
+        spwlist: List of spectral window IDs at which to evaluate the primary beam.
+            Example value: [0, 0]
+        chanlist: List of channel indices paired with spwlist at which to evaluate the primary beam.
+            Example value: [2, 9, 16]
+        weightlist: List of relative weights paired with spwlist and chanlist for fitting the PB Taylor spectrum.
+            Example value: [1.0, 1.0]
+    """
+    return _call_casa(widebandpbcor, locals())
+
+_APPARENTSENS_DEFAULTS: dict[str, Any] = {
+    'imsize': [100],
+    'cell': [],
+    'uvtaper': [''],
+}
+
+def apparentsens(
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    field: str | list[str] | tuple[str, ...] = '',
+    spw: str | list[str] | tuple[str, ...] = '',
+    intent: str | list[str] | tuple[str, ...] = '',
+    selectdata: bool = True,
+    timerange: str | list[str] | tuple[str, ...] = '',
+    uvrange: str | list[str] | tuple[str, ...] = '',
+    antenna: str | list[str] | tuple[str, ...] = '',
+    scan: str | list[str] | tuple[str, ...] = '',
+    observation: str | int = '',
+    imsize: int | list[int] | tuple[int, ...] = _APPARENTSENS_DEFAULTS['imsize'],
+    cell: str | list[str] | tuple[str, ...] = _APPARENTSENS_DEFAULTS['cell'],
+    stokes: str = 'I',
+    specmode: Literal['cont', 'cube', 'cubedata', 'cubesource', 'mfs', 'mvc'] = 'mfs',
+    weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = 'natural',
+    robust: float = 0.5,
+    npixels: int = 0,
+    uvtaper: str | list[str] | tuple[str, ...] = _APPARENTSENS_DEFAULTS['uvtaper'],
+) -> Any:
+    """Calculate apparent point-source sensitivity and its ratio relative to natural weighting.
+
+    CASA's ``apparentsens``: its parameters, defaults and return value.
+
+    Parameters:
+        vis: Input MeasurementSet path or paths.
+            Example value: input.ms
+        field: CASA field selector, one per MeasurementSet or one for all
+            Example value: 0
+        spw: Comma-separated SPECTRAL_WINDOW_ID integers, one per MeasurementSet or one for all
+            Example value: 0,2
+        intent: Intent selector, one per MeasurementSet or one for all
+        selectdata: Whether detailed data-selection controls are enabled.
+            Example value: true
+        timerange: CASA time selection, exact text, one per MeasurementSet or one for all
+            Example value: 09:00:00~09:30:00
+        uvrange: UV range selector, one per MeasurementSet or one for all
+        antenna: CASA antenna (baseline) selection, exact text, one per MeasurementSet or one for all
+            Example value: ea05
+        scan: Syntax-preserving numeric scan selection, one per MeasurementSet or one for all
+            Example value: 1
+        observation: Accepts selector text or an observation ID. Preserve the input type for HISTORY.
+            Example value: 0
+        imsize: Image dimensions in pixels
+            Example value: 512
+        cell: Image cell size
+            Example value: '1arcsec'
+        stokes: Stokes selector.
+            Example value: I
+        specmode: MFS continuum imaging; cube with CASA Doppler/frame handling; cubedata in the native data frame; or cubesource tracked in the source rest frame
+            Example value: mfs
+        weighting: Visibility weighting policy
+            Example value: natural
+        robust: Briggs robust parameter when weighting=briggs or briggsbwtaper
+            Example value: 0.5
+        npixels: Size, in pixels, of the uv cell of super-uniform and Briggs weighting; 0 for the default.
+            Example value: 0
+        uvtaper: Gaussian taper of the imaging weights: [bmaj], [bmaj, bmin] or [bmaj, bmin, bpa]; [''] is none.
+            Example value: ['10arcsec']
+    """
+    return _call_casa(apparentsens, locals())
+
+_SDINTIMAGING_DEFAULTS: dict[str, Any] = {
+    'imsize': [],
+    'cell': [],
+    'restfreq': [],
+    'pointingoffsetsigdev': [],
+    'scales': [],
+    'restoringbeam': [],
+    'uvtaper': [''],
+}
+
+def sdintimaging(
+    usedata: Literal['int', 'sd', 'sdint'] = 'sdint',
+    sdimage: str = '',
+    sdpsf: StrPath | float = '',
+    sdgain: float = 1.0,
+    dishdia: float = 0.0,
+    vis: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    selectdata: bool = True,
+    field: str | list[str] | tuple[str, ...] = '',
+    spw: str | list[str] | tuple[str, ...] = '',
+    timerange: str | list[str] | tuple[str, ...] = '',
+    uvrange: str | list[str] | tuple[str, ...] = '',
+    antenna: str | list[str] | tuple[str, ...] = '',
+    scan: str | list[str] | tuple[str, ...] = '',
+    observation: str = '',
+    intent: str | list[str] | tuple[str, ...] = '',
+    datacolumn: str = 'corrected',
+    imagename: StrPath = '',
+    imsize: int | list[int] | tuple[int, ...] = _SDINTIMAGING_DEFAULTS['imsize'],
+    cell: str | list[str] | tuple[str, ...] = _SDINTIMAGING_DEFAULTS['cell'],
+    phasecenter: str = '',
+    stokes: str = 'I',
+    projection: str = 'SIN',
+    startmodel: StrPath | list[StrPath] | tuple[StrPath, ...] = '',
+    specmode: Literal['cont', 'cube', 'cubedata', 'cubesource', 'mfs', 'mvc'] = 'mfs',
+    reffreq: str = '',
+    nchan: int = -1,
+    start: str = '',
+    width: str = '',
+    outframe: str = 'LSRK',
+    veltype: str = 'radio',
+    restfreq: str | list[str] | tuple[str, ...] = _SDINTIMAGING_DEFAULTS['restfreq'],
+    interpolation: Literal['cubic', 'linear', 'nearest'] = 'linear',
+    perchanweightdensity: bool = True,
+    gridder: Literal['awp2', 'awphpg', 'awproject', 'awprojectft', 'ft', 'ftmosaic', 'gridft', 'imagemosaic', 'mosaic', 'mosaicft', 'standard', 'widefield', 'wproject', 'wprojectft'] = 'standard',
+    facets: int = 1,
+    psfphasecenter: str = '',
+    wprojplanes: int = 1,
+    vptable: str = '',
+    mosweight: bool = True,
+    aterm: bool = True,
+    psterm: bool = False,
+    wbawp: bool = True,
+    cfcache: StrPath = '',
+    usepointing: bool = False,
+    computepastep: float = 360.0,
+    rotatepastep: float = 360.0,
+    pointingoffsetsigdev: float | list[float] | tuple[float, ...] = _SDINTIMAGING_DEFAULTS['pointingoffsetsigdev'],
+    pblimit: float = 0.2,
+    deconvolver: Literal['asp', 'clark', 'clark_exp', 'clarkstokes', 'clarkstokes_exp', 'hogbom', 'mem', 'mtmfs', 'multiscale'] = 'hogbom',
+    scales: float | list[float] | tuple[float, ...] = _SDINTIMAGING_DEFAULTS['scales'],
+    nterms: int = 2,
+    smallscalebias: float = 0.0,
+    restoration: bool = True,
+    restoringbeam: str | list[str] | tuple[str, ...] = _SDINTIMAGING_DEFAULTS['restoringbeam'],
+    pbcor: bool = False,
+    weighting: Literal['briggs', 'briggsabs', 'briggsbwtaper', 'natural', 'radial', 'superuniform', 'uniform'] = 'natural',
+    robust: float = 0.5,
+    noise: str = '1.0Jy',
+    npixels: int = 0,
+    uvtaper: str | list[str] | tuple[str, ...] = _SDINTIMAGING_DEFAULTS['uvtaper'],
+    niter: int = 0,
+    gain: float = 0.1,
+    threshold: str | float = 0.0,
+    nsigma: float = 0.0,
+    cycleniter: int = -1,
+    cyclefactor: float = 1.0,
+    minpsffraction: float = 0.05,
+    maxpsffraction: float = 0.8,
+    interactive: bool = False,
+    fullsummary: bool = False,
+    nmajor: int = -1,
+    usemask: Literal['auto-multithresh', 'pb', 'user'] = 'user',
+    mask: str | list[str] | tuple[str, ...] = '',
+    pbmask: float = 0.0,
+    sidelobethreshold: float = 3.0,
+    noisethreshold: float = 5.0,
+    lownoisethreshold: float = 1.5,
+    negativethreshold: float = 0.0,
+    smoothfactor: float = 1.0,
+    minbeamfrac: float = 0.3,
+    cutthreshold: float = 0.01,
+    growiterations: int = 75,
+    dogrowprune: bool = True,
+    minpercentchange: float = -1.0,
+    verbose: bool = False,
+    fastnoise: bool = True,
+    restart: bool = True,
+    calcres: bool = True,
+    calcpsf: bool = True,
+) -> Any:
+    """Image interferometer data on the joint cube or multi-term grid. Single-dish combination is tracked in #2750.
+
+    CASA's ``sdintimaging``: its parameters, defaults and return value.
+    Only CASA's defaults are accepted for ``interactive`` where CASA reads
+    them (see #980).
+    Only CASA's defaults are accepted for ``computepastep``,
+    ``rotatepastep`` where CASA reads them (see #1070).
+
+    Parameters:
+        usedata: Choose interferometer, single-dish or joint imaging.
+            Example value: 'sdint'
+        sdimage: Single-dish input image cube.
+            Example value: ''
+        sdpsf: Single-dish point spread function.
+            Example value: ''
+        sdgain: Relative weight of the single-dish contribution.
+            Example value: 1.0
+        dishdia: Effective single-dish diameter in metres.
+            Example value: 0.0
+        vis: Input MeasurementSet path or paths.
+            Example value: input.ms
+        selectdata: Whether detailed data-selection controls are enabled.
+            Example value: true
+        field: CASA field selector, one per MeasurementSet or one for all
+            Example value: 0
+        spw: Comma-separated SPECTRAL_WINDOW_ID integers, one per MeasurementSet or one for all
+            Example value: 0,2
+        timerange: CASA time selection, exact text, one per MeasurementSet or one for all
+            Example value: 09:00:00~09:30:00
+        uvrange: UV range selector, one per MeasurementSet or one for all
+        antenna: CASA antenna (baseline) selection, exact text, one per MeasurementSet or one for all
+            Example value: ea05
+        scan: Syntax-preserving numeric scan selection, one per MeasurementSet or one for all
+            Example value: 1
+        observation: Observation selection applied to every MeasurementSet
+            Example value: 1
+        intent: Intent selector, one per MeasurementSet or one for all
+        datacolumn: Visibility data column used by the surface.
+            Example value: data
+        imagename: Output CASA image prefix
+            Example value: result.image
+        imsize: CASA tsdimaging's imsize.
+        cell: Image cell size
+            Example value: '1arcsec'
+        phasecenter: Image centre: a direction, 'TRACKFIELD', an ephemeris, or a field id; empty for the first selected field.
+            Example value: 'J2000 19h59m28.5s +40d44m01.5s'
+        stokes: Stokes selector.
+            Example value: I
+        projection: Spherical projection of the image's direction axes.
+            Example value: 'SIN'
+        startmodel: CASA image in Jy/pixel that the model starts from, or one per Taylor term
+            Example value: deep.model
+        specmode: MFS continuum imaging; cube with CASA Doppler/frame handling; cubedata in the native data frame; or cubesource tracked in the source rest frame
+            Example value: mfs
+        reffreq: Reference frequency.
+        nchan: Number of channels of the regridded spectral axis; -1 for all.
+            Example value: -1
+        start: First channel of a cube: a channel number, a frequency or a velocity; empty for the first selected channel.
+            Example value: '1.4GHz'
+        width: Cube-axis width as channels, frequency, or velocity
+            Example value: 1
+        outframe: Spectral frame of a cube's output axis
+            Example value: LSRK
+        veltype: Velocity convention of a cube's velocity start and axis
+            Example value: RADIO
+        restfreq: Rest frequencies of a cube's velocity axis; empty for the source's.
+            Example value: ['1.420405752GHz']
+        interpolation: Spectral interpolation mode for cube gridding
+            Example value: linear
+        perchanweightdensity: Use per-output-channel density estimates for cube weighting; CASA defaults this on for specmode=cube and off for cubedata
+            Example value: cube:true,cubedata:false
+        gridder: CASA tclean gridder family
+            Example value: standard
+        facets: Number of wide-field image facets
+            Example value: 1
+        psfphasecenter: Phase centre the mosaic PSF is made at; empty for phasecenter.
+            Example value: ''
+        wprojplanes: Explicit wproject plane budget
+        vptable: Voltage-pattern table of the primary beams; empty for the built-in models.
+            Example value: ''
+        mosweight: Weigh the visibility density of each mosaic field on its own.
+            Example value: true
+        aterm: Include the antenna aperture illumination in the AW-projection kernels.
+            Example value: true
+        psterm: Include the prolate-spheroidal anti-aliasing function in the AW-projection kernels.
+            Example value: false
+        wbawp: Use frequency-dependent A-terms in wideband AW projection.
+            Example value: true
+        cfcache: Read-only CASA AW convolution-function cache input
+            Example value: /data/cf-cache
+        usepointing: Use POINTING-table directions instead of FIELD phase centers
+            Example value: false
+        computepastep: Parallactic-angle step, in degrees, between computed A-terms.
+            Example value: 360.0
+        rotatepastep: Parallactic-angle step, in degrees, between rotated A-terms.
+            Example value: 360.0
+        pointingoffsetsigdev: Comma-separated AW pointing grouping/refresh thresholds; non-pairs use CASA 600,600
+            Example value: 0
+        pblimit: Primary-beam cutoff of .pb's support and pixel mask and of the mosaic flat-noise normalization; negative leaves uncorrected products unmasked
+            Example value: 0.2
+        deconvolver: Minor-cycle algorithm used for deconvolution
+            Example value: hogbom
+        scales: Multiscale component sizes in pixels
+        nterms: Number of Taylor terms.
+            Example value: 1
+        smallscalebias: CASA multiscale bias in [-1, 1]
+            Example value: 0.0
+        restoration: Restore the model with the clean beam and write the restored image.
+            Example value: true
+        restoringbeam: Restoring beam: empty for each plane's fitted beam, 'common' for one beam over all planes, or a beam's axes and angle
+            Example value: []
+        pbcor: Write mosaic primary-beam-corrected image products
+            Example value: false
+        weighting: Visibility weighting policy
+            Example value: natural
+        robust: Briggs robust parameter when weighting=briggs or briggsbwtaper
+            Example value: 0.5
+        noise: Noise per visibility of weighting='briggsabs'.
+            Example value: '1.0Jy'
+        npixels: Size, in pixels, of the uv cell of super-uniform and Briggs weighting; 0 for the default.
+            Example value: 0
+        uvtaper: Gaussian taper of the imaging weights: [bmaj], [bmaj, bmin] or [bmaj, bmin, bpa]; [''] is none.
+            Example value: ['10arcsec']
+        niter: Minor-cycle iteration budget; ignored when Dirty Only is enabled
+            Example value: 0
+        gain: Minor-cycle loop gain
+            Example value: 0.1
+        threshold: Absolute CLEAN threshold in Jy/beam; ignored when Dirty Only is enabled
+            Example value: 0.0Jy
+        nsigma: Robust-RMS stopping multiplier
+            Example value: 0.0
+        cycleniter: Most minor-cycle iterations, per plane, before a major cycle; -1 for niter.
+            Example value: -1
+        cyclefactor: Scale factor used for cycle-threshold derivation
+            Example value: 1.0
+        minpsffraction: Lower clamp for the PSF-fraction controller term
+            Example value: 0.05
+        maxpsffraction: Upper clamp for the PSF-fraction controller term
+            Example value: 0.8
+        interactive: Interactive clean.
+            Example value: false
+        fullsummary: Return each minor cycle's full detail in the summary record.
+            Example value: false
+        nmajor: Major-cycle limit; -1 keeps CASA's unlimited default
+            Example value: -1
+        usemask: Clean-mask generation mode
+            Example value: user
+        mask: Clean mask of usemask='user': a mask image, CRTF regions, or a list of them; empty to clean everywhere.
+            Example value: 'box[[100pix,100pix],[150pix,150pix]]'
+        pbmask: Primary-beam level of usemask='pb', and the bound of auto-multithresh's mask.
+            Example value: 0.0
+        sidelobethreshold: Auto-multithresh sidelobe threshold factor
+            Example value: 3.0
+        noisethreshold: Auto-multithresh noise threshold factor
+            Example value: 5.0
+        lownoisethreshold: Auto-multithresh mask-growth threshold factor
+            Example value: 1.5
+        negativethreshold: Auto-multithresh negative-feature threshold factor
+            Example value: 0.0
+        smoothfactor: Smoothing of auto-multithresh's mask, in beams.
+            Example value: 1.0
+        minbeamfrac: Auto-multithresh pruning region size as a beam fraction
+            Example value: 0.3
+        cutthreshold: Fraction of the smoothed mask's peak auto-multithresh keeps.
+            Example value: 0.01
+        growiterations: Auto-multithresh constrained mask-growth iterations
+            Example value: 75
+        dogrowprune: Prune auto-multithresh's grown mask.
+            Example value: true
+        minpercentchange: Mask change, in percent, below which auto-multithresh stops updating a channel; -1 for never.
+            Example value: -1.0
+        verbose: Verbose logging.
+            Example value: false
+        fastnoise: Estimate auto-multithresh's noise from the whole residual, unmasked.
+            Example value: true
+        restart: Continue from the products of an earlier run with the same imagename.
+            Example value: true
+        calcres: Compute the initial residual image.
+            Example value: true
+        calcpsf: Compute the PSF image.
+            Example value: true
+    """
+    return _call_casa(sdintimaging, locals())
+
+TASK_SURFACES = ('msexplore', 'listobs', 'calibrate', 'importvla', 'importasdm', 'tclean', 'deconvolve', 'simobserve', 'imhead', 'imstat', 'immoments', 'exportfits', 'mstransform', 'split', 'hanningsmooth', 'applycal', 'gaincal', 'accor', 'blcal', 'fringefit', 'pccor', 'appendantab', 'bandpass', 'fluxscale', 'uvsub', 'ft', 'setjy', 'uvmodelfit', 'clearcal', 'delmod', 'gencal', 'plotms', 'flagdata', 'flagmanager', 'impbcor', 'impv', 'imsubimage', 'imtrans', 'immath', 'imregrid', 'feather', 'importfits', 'msconvert', 'simanalyze', 'tsdimaging', 'concat', 'simalma', 'getjyperkalma', 'getephemtable', 'getcalmodvla', 'getantposalma', 'smoothcal', 'rerefant', 'plotweather', 'initweights', 'statwt', 'calstat', 'listcal', 'plotbandpass', 'predictcomp', 'wvrgcal', 'polcal', 'polfromgain', 'sdcal', 'sdgaincal', 'sdsmooth', 'sdbaseline', 'sdfit', 'sdatmcor', 'makemask', 'imfit', 'imcontsub', 'imcollapse', 'imsmooth', 'imval', 'imrebin', 'imreframe', 'imhistory', 'specflux', 'specfit', 'specsmooth', 'spxfit', 'rmfit', 'imdev', 'imbaseline', 'uvcontsub', 'phaseshift', 'fixvis', 'fixplanets', 'cvel2', 'conjugatevis', 'visstat', 'vishead', 'listvis', 'listhistory', 'flagcmd', 'defintent', 'asdmsummary', 'listsdm', 'plotants', 'importuvfits', 'importfitsidi', 'listfits', 'msuvbin', 'msuvbinflag', 'sdtimeaverage', 'sdpolaverage', 'sdfixscan', 'widebandpbcor', 'apparentsens', 'sdintimaging')
+
+__all__ = ['TASK_SURFACES', 'accor', 'apparentsens', 'appendantab', 'applycal', 'asdmsummary', 'bandpass', 'blcal', 'calibrate', 'calstat', 'clearcal', 'concat', 'conjugatevis', 'cvel2', 'deconvolve', 'defintent', 'delmod', 'exportfits', 'feather', 'fixplanets', 'fixvis', 'flagcmd', 'flagdata', 'flagmanager', 'fluxscale', 'fringefit', 'ft', 'gaincal', 'gencal', 'getantposalma', 'getcalmodvla', 'getephemtable', 'getjyperkalma', 'hanningsmooth', 'imbaseline', 'imcollapse', 'imcontsub', 'imdev', 'imfit', 'imhead', 'imhistory', 'immath', 'immoments', 'impbcor', 'importasdm', 'importfits', 'importfitsidi', 'importuvfits', 'importvla', 'impv', 'imrebin', 'imreframe', 'imregrid', 'imsmooth', 'imstat', 'imsubimage', 'imtrans', 'imval', 'initweights', 'listcal', 'listfits', 'listhistory', 'listobs', 'listsdm', 'listvis', 'makemask', 'msconvert', 'msexplore', 'mstransform', 'msuvbin', 'msuvbinflag', 'pccor', 'phaseshift', 'plotants', 'plotbandpass', 'plotms', 'plotweather', 'polcal', 'polfromgain', 'predictcomp', 'rerefant', 'rmfit', 'sdatmcor', 'sdbaseline', 'sdcal', 'sdfit', 'sdfixscan', 'sdgaincal', 'sdintimaging', 'sdpolaverage', 'sdsmooth', 'sdtimeaverage', 'setjy', 'simalma', 'simanalyze', 'simobserve', 'smoothcal', 'specfit', 'specflux', 'specsmooth', 'split', 'spxfit', 'statwt', 'tclean', 'tsdimaging', 'uvcontsub', 'uvmodelfit', 'uvsub', 'vishead', 'visstat', 'widebandpbcor', 'wvrgcal']

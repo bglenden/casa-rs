@@ -283,6 +283,7 @@ fn run_inner(
                 &mut cache,
                 team,
                 inspected.residual_masks.clone(),
+                None,
             )
             .map_err(DeconvolveError::from)
         },
