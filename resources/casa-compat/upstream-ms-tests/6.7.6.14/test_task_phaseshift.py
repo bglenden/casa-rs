@@ -158,24 +158,12 @@ class phaseshift_base_checks(unittest.TestCase):
                                                          field_frames)
 
             # The 0 in the middle is the 'NUM_POLY' axis
-            if os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs":
-                self.assertTrue(
-                    np.isclose(phase_col[0, 0, row], ra_rad, rtol=0.0, atol=1e-10),
-                    f"unexpected PHASE_DIR ra value in row {row} "
-                    f"(got {phase_col[0, 0, row]}, expected {ra_rad}, with {new_centers=})",
-                )
-                self.assertTrue(
-                    np.isclose(phase_col[1, 0, row], dec_rad, rtol=0.0, atol=1e-10),
-                    f"unexpected PHASE_DIR dec value in row {row} "
-                    f"(got {phase_col[1, 0, row]}, expected {dec_rad}, with {new_centers=})",
-                )
-            else:
-                self.assertEqual(phase_col[0, 0, row], ra_rad,
-                                 f"unexpected PHASE_DIR ra value in row {row} "
-                                 f"(with {new_centers=})")
-                self.assertEqual(phase_col[1, 0, row], dec_rad,
-                                 f"unexpected PHASE_DIR dec value in row {row} "
-                                 f"(with {new_centers=})")
+            self.assertEqual(phase_col[0, 0, row], ra_rad,
+                             f"unexpected PHASE_DIR ra value in row {row} "
+                             f"(with {new_centers=})")
+            self.assertEqual(phase_col[1, 0, row], dec_rad,
+                             f"unexpected PHASE_DIR dec value in row {row} "
+                             f"(with {new_centers=})")
 
 
 class phaseshift_test(phaseshift_base_checks):

@@ -12572,9 +12572,10 @@ image directory on disk (`hh`) before validating beam equality across Stokes
 planes, leaving an empty/incomplete directory behind when the call raises an
 exception. `casa-rs` checks restoring-beam equality across the required Stokes
 planes before creating the output image directory so failed calls leave no
-filesystem artifact. The imported `test_tool_imagepol.py` cleanup lines keep
-`shutil.rmtree('hh')` strict for CASA and guard `ignore_errors` when
-`CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.
+filesystem artifact. Both original tests fail at `shutil.rmtree('hh')`.
+The [independent checks](../tools/casa-compat/test_r11_native_outputs.py)
+require the equal-beam product and verify that unequal beams cause an
+exception and leave no output or open tables.
 
 ## CASA WCSLIB `90.0 - delta_0` degree subtraction drifts 1–3 ULPs on `n4826_bima.im` (`imval`)
 
@@ -12588,8 +12589,8 @@ matches exact math to `0 ULPs` on both RA (`0x1.b1de0cefbe9a6p+1`) and Dec
 (`+4.44e-16 rad`) and `+3 ULPs` in Dec (`+1.67e-16 rad`). Because
 `test_task_imval.py` (`test_coord_return`) checks `< 1e-16` against `ia.toworld`
 at `[45, 45]` (smaller than `np.spacing(3.39) = 4.44e-16`), `casa-rs` preserves
-exact `0-ULP` direction precision and guards the assertion at `< 5e-16` when
-`CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.
+the more accurate coordinates. The copied test fails unchanged.
+The separate regression requires both rounded hexadecimal values exactly.
 
 ## `casacore::LSQFit` zero-DOF `chi2` subtraction noise emits nonzero errors (`spxfit`)
 
@@ -12603,8 +12604,12 @@ noise (`err ~ 1e-16`) on `8` zero-DOF pixels (`[477, 181]`, `[467, 183]`,
 between `10`-decimal (`+/- 0.0000000000`) and `3`-sig-fig (`+/- 0.000`) log
 formatting, and shifting `2` underdetermined `1`-channel pixels (`[339, 268]`,
 `[496, 179]`) by `1 ULP` of `f32` (`2.384e-7`). `casa-rs` sets exact `0.0` error
-when `dof <= 0`, and `test_task_spxfit.py` guards `< 2.5e-7` and normalizes
-`+/- 0.0000000000` log lines when `CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"`.
+when `dof <= 0`. The original pixel check fails unchanged. In the separate
+regression only the two named spectral-index pixels can differ by as much
+as one binary32 step above the original threshold. All masks and reference
+coordinates agree. Both coefficients for each of the eight named pixels
+have zero displayed error and agree to the printed three significant digits.
+All other log lines except the upstream time and path exclusions match.
 
 ## `uvcontsub` leaves a partial `outputvis` directory when `fitspec` validation fails
 
@@ -12619,9 +12624,31 @@ raises `RuntimeError`. The upstream test file calls `shutil.rmtree(self.output)`
 without `ignore_errors` between sub-cases. `casa-rs` parses and validates
 `fitspec` (field IDs, SPW IDs, and channel specifications) against the input
 MS before creating `outputvis`, so rejected calls leave no stale directory on
-disk. `test_task_uvcontsub.py` keeps `shutil.rmtree(self.output)` strict for
-CASA and passes `ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs")`
-between error sub-cases.
+disk. Each original test fails at the first cleanup. The supplementary
+check extracts the ten original dictionaries and requires a `RuntimeError`
+and absence of `outputvis` after each one.
+
+## ALMA response tests depend on scratch products (#2699)
+
+In CASA 6.7.6.14, `vpmanager_test.test9` requests ALMA responses at
+100 GHz for DV, DA, PM and CM. The ALMA aperture calculation leaves
+`aperture_pol9.im`, `imaperture_pol9.im` and `reaperture_pol9.im`.
+The `createantresp` cases also leave `AntennaResponsesDesc.tabdsc`.
+The original class cleanup assumes all four paths exist. All 17 native test
+bodies ran successfully, then cleanup failed at the first missing image.
+casa-rs resolves the antenna records and writes the requested response
+table without these side effects. A separate check reads both output
+rows, the three subbands per antenna type and the image records,
+and verifies that none of the scratch paths exist.
+
+## The conjugatevis overwrite check compares whole seconds (#2699)
+
+The stock `test_overwriteTrue` calls `conjugatevis` twice on
+`gaincaltest2.ms` and compares modification times through `time.ctime`.
+Two replacements within one second can produce identical strings.
+The pinned test passed on both implementations during the paired M2
+replay. A separate regression puts a marker inside the first copy and
+checks that replacement removes it and conjugates every DATA sample.
 
 ## `msuvbin` omits `UVW` and phase rotation for shifted `phasecenter` when `wproject=False`
 
@@ -12654,10 +12681,14 @@ casacore's 10-digit `GALtoJ2000` matrix is orthogonal only to `~7e-11` and
 `casa-rs` differs in `Dec` by 1 ULP (`0.6998770207257903` vs
 `0.6998770207257902`, `1.11e-16` rad / `~0.023 nas`). Because
 `test_task_phaseshift.py` compares `PHASE_DIR` with strict `assertEqual` (`0`
-tolerance), `casa-rs` guards those two assertions under
-`CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"` with
-`np.isclose(..., rtol=0.0, atol=1e-10)` (`< 20 µas` accuracy), keeping strict
-`assertEqual` for CASA.
+tolerance), the unchanged tests fail. The independent replay on
+`uid___A002_X1c6e54_X223-thinned.ms` compared all three fields. Both
+right ascensions and the unselected field are exact. The other Galactic
+latitude difference is 1.49e-11 rad and both ICRS latitude differences
+are one binary64 step. FIELD_ID, TIME and FLAG agree exactly for all
+15,344 Galactic and 11,536 ICRS rows. DATA and UVW normalized RMS are
+1.15e-7 and 6.89e-12 for Galactic, 2.42e-11 and 1.88e-16 for ICRS
+(upper bounds). See the [separate checks](../tools/casa-compat/test_r11_native_outputs.py).
 
 ## `sdpolaverage` inverts `keepflags` in `sdutil.do_mst`
 

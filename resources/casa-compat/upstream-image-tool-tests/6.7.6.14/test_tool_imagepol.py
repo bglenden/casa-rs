@@ -59,7 +59,7 @@ class po_complexfraclinpol_test(Imagepol_base):
     def tearDown(self):
         self.mypo.done()
         shutil.rmtree('g')
-        shutil.rmtree('hh', ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"))
+        shutil.rmtree('hh')
 
     def test_multibeam(self):
         """Test multibeam images for correct behavior"""
@@ -90,7 +90,7 @@ class po_complexlinpol_test(Imagepol_base):
         self.assertRaises(Exception, mypo.complexlinpol, 'hh')
         mypo.done()
 #        os.remove(neq_beams)
-        shutil.rmtree('hh', ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"))
+        shutil.rmtree('hh')
 
 # Tests for imagepol.depolration
 class po_depolratio_test(Imagepol_base):

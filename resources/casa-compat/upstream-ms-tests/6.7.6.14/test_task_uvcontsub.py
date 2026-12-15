@@ -550,7 +550,7 @@ class uvcontsub_test(uvcontsub_test_base):
                             })
             self._check_task_return(res)
 
-        shutil.rmtree(self.output, ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"))
+        shutil.rmtree(self.output)
         with self.assertRaises(RuntimeError):
             res = uvcontsub(vis=ms_alma, outputvis=self.output,
                             fitspec={'-2': {'0': {'chan': '100~500',
@@ -558,7 +558,7 @@ class uvcontsub_test(uvcontsub_test_base):
                             })
             self._check_task_return(res)
 
-        shutil.rmtree(self.output, ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"))
+        shutil.rmtree(self.output)
         with self.assertRaises(RuntimeError):
             res = uvcontsub(vis=ms_alma, outputvis=self.output,
                             fitspec={'4': {'0,1': {'chan': '',
@@ -581,7 +581,7 @@ class uvcontsub_test(uvcontsub_test_base):
             self._check_task_return(res)
             self._check_rows(self.output, 'DATA', 1080)
 
-        shutil.rmtree(self.output, ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"))
+        shutil.rmtree(self.output)
         with self.assertRaises(RuntimeError):
             # Wrong structure - missing fitorder
             res = uvcontsub(vis=ms_alma, outputvis=self.output,
@@ -593,7 +593,7 @@ class uvcontsub_test(uvcontsub_test_base):
             self._check_task_return(res)
             self._check_rows(self.output, 'DATA', 1080)
 
-        shutil.rmtree(self.output, ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"))
+        shutil.rmtree(self.output)
         with self.assertRaises(RuntimeError):
             # Wrong SPW
             res = uvcontsub(vis=ms_alma, outputvis=self.output,
@@ -606,7 +606,7 @@ class uvcontsub_test(uvcontsub_test_base):
             self._check_task_return(res)
             self._check_rows(self.output, 'DATA', 1080)
 
-        shutil.rmtree(self.output, ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"))
+        shutil.rmtree(self.output)
         with self.assertRaises(RuntimeError):
             # Wrong field
             res = uvcontsub(vis=ms_alma, outputvis=self.output,
@@ -619,7 +619,7 @@ class uvcontsub_test(uvcontsub_test_base):
             self._check_task_return(res)
             self._check_rows(self.output, 'DATA', 1080)
 
-        shutil.rmtree(self.output, ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"))
+        shutil.rmtree(self.output)
         with self.assertRaises(RuntimeError):
             # Repeated indices in SPW
             res = uvcontsub(vis=ms_alma, outputvis=self.output,
@@ -633,7 +633,7 @@ class uvcontsub_test(uvcontsub_test_base):
             self._check_task_return(res)
             self._check_rows(self.output, 'DATA', 1080)
 
-        shutil.rmtree(self.output, ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"))
+        shutil.rmtree(self.output)
         with self.assertRaises(RuntimeError):
             # Repeated indices in field
             res = uvcontsub(vis=ms_alma, outputvis=self.output,
@@ -645,7 +645,7 @@ class uvcontsub_test(uvcontsub_test_base):
             self._check_task_return(res)
             self._check_rows(self.output, 'DATA', 1080)
 
-        shutil.rmtree(self.output, ignore_errors=(os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"))
+        shutil.rmtree(self.output)
         with self.assertRaises(RuntimeError):
             # Wrong string in field subdict (instead of NONE)
             res = uvcontsub(vis=ms_alma, outputvis=self.output,

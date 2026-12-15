@@ -73,13 +73,11 @@ class vpmanager_test(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         os.system('rm -rf BeamCalcTmpImage_*')
-        ignore = os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs"
-        shutil.rmtree('aperture_pol9.im', ignore_errors=ignore)
-        shutil.rmtree('imaperture_pol9.im', ignore_errors=ignore)
+        shutil.rmtree('aperture_pol9.im')
+        shutil.rmtree('imaperture_pol9.im')
         shutil.rmtree('mydefs.tab')
-        if not ignore or os.path.exists('AntennaResponsesDesc.tabdsc'):
-            os.unlink('AntennaResponsesDesc.tabdsc')
-        shutil.rmtree('reaperture_pol9.im', ignore_errors=ignore)
+        os.unlink('AntennaResponsesDesc.tabdsc')
+        shutil.rmtree('reaperture_pol9.im')
 
     def test0(self):
         '''Test 0: reset'''

@@ -44,17 +44,10 @@ python3 -I tools/casa-compat/classify_tclean_test_cases.py \\
 Pass the generated matrix to `tclean_case_matrix.py --cases` for a CASA
 comparison. That comparison needs the pinned CASA runtime and casatestdata.
 
-In `test_tool_vpmanager.py`, `vpmanager_test.tearDownClass` guards
-`shutil.rmtree` for `aperture_pol9.im`, `imaperture_pol9.im`, and
-`reaperture_pol9.im` with `ignore_errors`, and skips unlinking
-`AntennaResponsesDesc.tabdsc` if absent, when
-`CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"` because CASA C++
-`ALMAAperture` ray-tracing leaves those scratch images in the working
-directory during `test9` and `createantresp` leaves the scratch table
-descriptor file `AntennaResponsesDesc.tabdsc` in the working directory
-during `test12`-`test14`, whereas `casa-rs` resolves `AntennaResponses`
-records and writes `<imdir>/AntennaResponses` without writing scratch
-directories or files to the working directory.
+The original `vpmanager` class cleanup removes scratch files left by
+CASA's ALMA aperture calculation and response-table creation. A separate
+test checks the native output records, the table and absence of scratch
+files. Keep the original cleanup error visible.
 
 ## R1.1 synthesis coverage
 
@@ -97,7 +90,7 @@ SHA-256 checksums of the staged copies after whitespace normalization follow.
 ```text
 beea344a522b82a5a215921308565382819d1ac654d579b4c6e1c1e4368eb2ed  casa-6.7.6.14/test_task_sdintimaging.py
 f3d5904205799c59a90147583feee3e9bb410bf02c45fc2553248567881ae67f  casa-6.7.6.14/test_tool_synthesisutils.py
-b4038922095dbfef8843afe5b24547a87e46420e6dafcf030d4cbb7eaee76d46  casa-6.7.6.14/test_tool_vpmanager.py
+24361c87fdd4304417541f0a4612a0be9d8e56a712092ba0084ed4b426b79ad4  casa-6.7.6.14/test_tool_vpmanager.py
 ```
 
 ### Shared widebandpbcor cases
@@ -122,21 +115,44 @@ shared tclean module, nine earlier task modules from
 tool module. From the repository root, run
 `shasum -a 256 -c resources/casa-compat/upstream-r11.sha256` on macOS or
 `sha256sum -c resources/casa-compat/upstream-r11.sha256` on Linux.
-These hashes identify the files in this repository after whitespace
-normalization and any edits listed below. Compare against the pinned
-CASA source separately when checking upstream identity.
+All 56 files match CASA commit
+`9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2` after stripping trailing
+whitespace and blank lines at EOF. Source paths are
+`casatasks/tests/tasks/test_task_<name>.py` and
+`casatools/tests/tools/<tool>/test_tool_<name>.py`. For `ms_statwt`
+the tool directory is `ms`. Both implementations run the same assertions.
+Compare JUnit IDs and skip status with the release runner's
+`--unfiltered --implementation both`. The JSON report records each
+outcome and the runner fails on missing, duplicate or mismatched cases.
 
-Seven modules select different behavior with
-`CASARS_UPSTREAM_TEST_IMPLEMENTATION=casa-rs`. The runner's
-`--unfiltered` option removes case filters only. Report results from
-these branches separately from a run with the original CASA tests.
+Run the [supplemental checks](../../../tools/casa-compat/test_r11_native_outputs.py)
+separately with the CASA interpreter, installed native package, measures
+and `CASA_RS_TESTDATA_ROOT` set.
 
-| Modules | Difference in the staged native run |
-| --- | --- |
-| [imval and spxfit](../upstream-image-tests/README.md) | imval uses a coordinate limit of `5e-16` in place of `1e-16`. spxfit uses `2.5e-7` in place of `2e-7` and normalizes zero-error log lines. |
-| [phaseshift](../upstream-ms-tests/README.md) | Checks field directions with an absolute tolerance of `1e-10` rad in place of exact equality. |
-| [conjugatevis](../upstream-ms-tests/README.md) | Checks the modification time in nanoseconds and the inode to detect an overwrite within a second. |
-| [uvcontsub](../upstream-ms-tests/README.md), [imagepol](../upstream-image-tool-tests/README.md) and vpmanager | Cleanup tolerates missing files or directories that CASA leaves behind. |
+```sh
+"$CASA_RS_CASA_PYTHON" -m pytest -q -s tools/casa-compat/test_r11_native_outputs.py
+```
+
+The paired replay on Apple M2 used CASA 6.7.6.14. All IDs matched and
+neither implementation skipped any cases in this table. CASA passed each
+case. Times are single-run pytest seconds including setup and teardown.
+Failed runs can end early.
+
+| Suite | IDs | Native passes | Failures | Errors | CASA s | Native s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| conjugatevis | 10 | 10 | 0 | 0 | 23.080 | 4.413 |
+| hanningsmooth | 21 | 21 | 0 | 0 | 54.144 | 48.064 |
+| imagepol | 17 | 15 | 2 | 0 | 0.262 | 0.224 |
+| imval | 31 | 30 | 1 | 0 | 0.808 | 0.408 |
+| phaseshift | 27 | 25 | 2 | 0 | 97.340 | 88.335 |
+| spxfit | 5 | 4 | 1 | 0 | 4.257 | 1.207 |
+| uvcontsub | 40 | 38 | 2 | 0 | 10.641 | 7.274 |
+| vpmanager | 17 | 16 | 0 | 1 | 1.338 | 0.275 |
+
+The `vpmanager` error occurred during class cleanup after all 17 bodies.
+The two shadowed `imrebin` methods also passed on both sides when only
+their names were made distinct in a temporary copy. These extra runs and
+the supplemental cases are excluded from the upstream totals.
 
 The regionmanager suite also exercises imagemetadata. The runner
 substitutes both tools for that suite. The two widebandpbcor cases use
@@ -175,7 +191,8 @@ done
 ```
 
 The [parity record](https://github.com/bglenden/casa-rs/issues/2759)
-records 27 passing phaseshift cases after the ephemeris fix. For msuvbinflag,
+used a tolerance for phaseshift after the ephemeris fix. The original
+assertions give the results above. For msuvbinflag,
 only the two radial cases passed. Both upstream skips remain visible. See
 [the updated MS timings](https://github.com/bglenden/casa-rs/issues/2761)
 for fixvis, vishead and flagcmd, including the remaining slower cases.

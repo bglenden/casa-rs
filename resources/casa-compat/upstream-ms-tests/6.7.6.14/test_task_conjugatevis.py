@@ -222,29 +222,17 @@ class conjugatevis_test(unittest.TestCase):
         # Run conjugatevis to make sure gaincal2-conj.ms exists
         conjugatevis(vis=msfile, outputvis='gaincal2-conj.ms', overwrite=True)
 
-        if os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs":
-            before_stat = os.stat('gaincal2-conj.ms')
+        # Get modification time for this file
+        modificationTime = time.ctime(os.path.getmtime('gaincal2-conj.ms'))
 
-            # Run conjugatevis again to overwrite the file
-            conjugatevis(vis=msfile, outputvis='gaincal2-conj.ms', overwrite=True)
+        # Run conjugatevis again to overwrite the file
+        conjugatevis(vis=msfile, outputvis='gaincal2-conj.ms', overwrite=True)
 
-            after_stat = os.stat('gaincal2-conj.ms')
-            self.assertNotEqual(
-                (before_stat.st_mtime_ns, before_stat.st_ino),
-                (after_stat.st_mtime_ns, after_stat.st_ino),
-            )
-        else:
-            # Get modification time for this file
-            modificationTime = time.ctime(os.path.getmtime('gaincal2-conj.ms'))
+        # Get modifcation time for new version
+        afterModificationTime = time.ctime(os.path.getmtime('gaincal2-conj.ms'))
 
-            # Run conjugatevis again to overwrite the file
-            conjugatevis(vis=msfile, outputvis='gaincal2-conj.ms', overwrite=True)
-
-            # Get modifcation time for new version
-            afterModificationTime = time.ctime(os.path.getmtime('gaincal2-conj.ms'))
-
-            # The modifications times should be different since gaincal2-conj.ms was overwritten.
-            self.assertFalse(modificationTime == afterModificationTime)
+        # The modifications times should be different since gaincal2-conj.ms was overwritten.
+        self.assertFalse(modificationTime == afterModificationTime)
 
     #TODO Needs work
     def test_overwriteFalse(self):
@@ -333,4 +321,3 @@ class conjugatevis_test(unittest.TestCase):
 # Main #
 if __name__ == '__main__':
     unittest.main()
-

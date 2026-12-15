@@ -22,9 +22,7 @@ cube. Run it on a volume with room for the cube and its scratch data. To
 run the other statistics cases on a smaller volume, use
 `--only 'not test_CAS_11460'`.
 
-In `test_tool_imagepol.py`, `po_complexfraclinpol_test.tearDown` and
-`po_complexlinpol_test.test_multibeam` guard `shutil.rmtree('hh')` with
-`ignore_errors` when `CASARS_UPSTREAM_TEST_IMPLEMENTATION == "casa-rs"` because
-CASA's `complexlinpol` and `complexfraclinpol` create the output directory
-before rejecting unequal per-plane beams, whereas `casa-rs` fails before
-creating any output directory.
+On unequal beams, the two complex linear polarization tests remove
+`hh` unconditionally. CASA leaves this incomplete product after failure.
+The [separate checks](../../../tools/casa-compat/test_r11_native_outputs.py)
+require a valid equal-beam product and no output for unequal beams.

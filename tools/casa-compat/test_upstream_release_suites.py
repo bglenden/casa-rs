@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 from types import ModuleType
 
 COMPAT_TOOLS_DIR = Path(__file__).resolve().parent
@@ -13,9 +14,9 @@ REPO_ROOT = COMPAT_TOOLS_DIR.parents[1]
 if str(COMPAT_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(COMPAT_TOOLS_DIR))
 
-import dump_casa_task_inventory as installed_inventory  # noqa: E402
-import run_upstream_release_suites as release_runner  # noqa: E402
-import upstream_casa_suite  # noqa: E402
+import dump_casa_task_inventory as installed_inventory
+import run_upstream_release_suites as release_runner
+import upstream_casa_suite
 
 
 def test_discovery_covers_all_implemented_tasks_and_upstream_tools() -> None:
@@ -80,11 +81,16 @@ def test_scope_and_fixture_maps_reference_known_suites() -> None:
 def test_junit_xml_parse_and_summary_markdown(tmp_path: Path) -> None:
     xml_path = tmp_path / "quanta-casa-rs.xml"
     xml_path.write_text(
-        '<testsuites><testsuite tests="12" failures="0" errors="0" skipped="1" time="0.42"/></testsuites>',
+        '<testsuites><testsuite tests="2" failures="0" errors="0" skipped="1" time="0.42">'
+        '<testcase classname="Unit" name="a"/><testcase classname="Unit" name="b">'
+        '<skipped/></testcase></testsuite></testsuites>',
         encoding="utf-8",
     )
     stats = release_runner.parse_junit_xml(xml_path)
-    assert stats == {"tests": 12, "failures": 0, "errors": 0, "skipped": 1, "time": 0.42}
+    assert stats == {
+        "tests": 2, "failures": 0, "errors": 0, "skipped": 1, "time": 0.42,
+        "cases": {"Unit::a": "passed", "Unit::b": "skipped"}, "case_problems": [],
+    }
 
     md = release_runner.render_summary_markdown(
         {
@@ -173,6 +179,8 @@ def test_no_casa_shims_work_without_installed_casa(tmp_path: Path, monkeypatch) 
 
 
 def test_standalone_imaging_suites(capsys) -> None:
+    assert release_runner.main(["--list", "--family", "imaging"]) == 0
+    assert "imaging (3)" in capsys.readouterr().out
     names = {spec.name for spec in release_runner.discover_suites()}
     assert "vpmanager" in names
     assert "tclean" not in names
@@ -194,10 +202,57 @@ def test_missing_stale_empty_and_all_skipped_results_fail(tmp_path, monkeypatch)
         return 0
 
     monkeypatch.setattr(upstream_casa_suite, "run_suite", run)
-    for result in ("", '<testsuite tests="0"/>', '<testsuite tests="2" skipped="2"/>'):
+    for result in (
+        "", "<partial", '<testsuite tests="0"/>', '<testsuite tests="1"/>',
+        '<testsuite tests="1" skipped="1"><testcase name="a"><skipped/></testcase></testsuite>',
+        '<testsuite tests="2"><testcase name="a"/><testcase name="a"/></testsuite>',
+        '<testsuite tests="1"><testcase name="x"><failure/></testcase></testsuite>',
+    ):
         assert release_runner.main(args) == 1
-    result = '<testsuite tests="1"/>'
+    result = '<testsuite tests="1"><testcase name="a"/></testsuite>'
     assert release_runner.main(args) == 0
+
+
+def test_paired_runs_reconcile_ids_and_skips(tmp_path, monkeypatch) -> None:
+    args = ["--implementation", "both", "--suite", "quanta", "--out", str(tmp_path)]
+    monkeypatch.delenv("CASA_RS_TESTDATA_ROOT", raising=False)
+
+    def run(suite, data, mode, output, *args, **kwargs):
+        names = ("a", "b") if mode == "casa" else native
+        (output / f"quanta-{mode}.xml").write_text(
+            f'<testsuite tests="2" skipped="1"><testcase name="{names[0]}"/>'
+            f'<testcase name="{names[1]}"><skipped/></testcase></testsuite>'
+        )
+        return 0
+
+    monkeypatch.setattr(upstream_casa_suite, "run_suite", run)
+    for native, discrepancy in (
+        (("other", "b"), "Missing from casa-rs ::a"),
+        (("b", "a"), "Different skip status for ::a"),
+    ):
+        assert release_runner.main(args) == 1
+        assert discrepancy in (tmp_path / "summary.md").read_text()
+    native = ("a", "b")
+    assert release_runner.main(args) == 0
+
+
+def test_release_copies_are_pinned_and_discoverable() -> None:
+    resources = release_runner.COMPAT_RESOURCES
+    paths = {spec.path for spec in release_runner.discover_suites(unfiltered=True)}
+    paths.update(
+        REPO_ROOT / row["test_file"]
+        for row in release_runner.load_scope()["separate_harnesses"].values()
+    )
+    pinned = set()
+    for line in (resources / "upstream-r11.sha256").read_text().splitlines():
+        expected, name = line.split()
+        path = REPO_ROOT / name
+        data = path.read_bytes()
+        assert hashlib.sha256(data).hexdigest() == expected, name
+        assert b"CASARS_UPSTREAM_TEST_IMPLEMENTATION" not in data, name
+        assert path in paths, name
+        pinned.add(path)
+    assert len(pinned) == 56
 
 
 def test_readmes_match_pinned_casa_counts() -> None:

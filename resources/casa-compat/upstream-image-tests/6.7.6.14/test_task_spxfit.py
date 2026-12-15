@@ -70,8 +70,7 @@ class spxfit_test(unittest.TestCase):
                             arr2[i] = nanvalue
                     arr = arr2
             diffData = newgot - newexp
-            tol = 2.5e-7 if os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs" else 2e-7
-            self.assertTrue(abs(diffData).max() < tol)
+            self.assertTrue(abs(diffData).max() < 2e-7)
         else:
             self.assertTrue((gotArray == expectedArray).all())
 
@@ -349,20 +348,6 @@ class spxfit_test(unittest.TestCase):
         for i in [9, 6]:
             del got[i]
             del expec[i]
-        if os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs":
-            def _norm_zero_dof_log(lines):
-                out = []
-                for line in lines:
-                    if "+/- 0.0000000000" in line:
-                        head, _ = line.split("+/-", 1)
-                        prefix, val_str = head.split(":", 1)
-                        val = float(val_str.strip())
-                        dec = 3 if val == 0.0 else max(0, 2 - int(math.floor(math.log10(abs(val)))))
-                        line = f"{prefix}: {val:.{dec}f} +/- {0.0:.{dec}f} \n"
-                    out.append(line)
-                return out
-            got = _norm_zero_dof_log(got)
-            expec = _norm_zero_dof_log(expec)
         for i in range(len(got)):
             self.assertTrue(got[i] == expec[i]);
 

@@ -833,8 +833,7 @@ class imval_test(unittest.TestCase):
         got = myimval["coords"][5,5]
         diff = got - expected
         # not 0 because of 32 bit precision issues
-        tol = 5e-16 if os.environ.get("CASARS_UPSTREAM_TEST_IMPLEMENTATION") == "casa-rs" else 1e-16
-        self.assertTrue(max(abs(diff)) < tol)
+        self.assertTrue(max(abs(diff)) < 1e-16)
 
     def test_non_rect_region(self):
         """ verify imval works on non-rectangular regions, CAS-5734"""
