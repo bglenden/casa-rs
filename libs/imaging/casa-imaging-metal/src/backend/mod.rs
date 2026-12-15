@@ -26,7 +26,7 @@ use self::state::{Slot, Usage};
 
 use crate::device::{Buffer, Device, Pipeline};
 use crate::records::{
-    MAX_POLS, MAX_TERMS, Params, SampleRecord, Targets, permutation_stride, prepare,
+    Footprint, MAX_POLS, MAX_TERMS, Params, SampleRecord, Targets, permutation_stride, prepare,
 };
 use crate::{MAX_SUB, RING, SPLIT};
 
@@ -488,6 +488,7 @@ impl<'cf> MetalBackend<'cf> {
         let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // Each sub-block takes up to `sub` samples from the parts in
             // order: one or more (part, range) segments.
+            let mut footprint = Footprint::EMPTY;
             let mut segments = Vec::new();
             let (mut part, mut offset, mut start) = (0, 0, 0);
             while start < samples {
@@ -521,7 +522,7 @@ impl<'cf> MetalBackend<'cf> {
                     sumwt.as_deref_mut(),
                 );
                 self.usage.prepare += started.elapsed();
-                filled?;
+                footprint.merge(filled?);
                 self.commit(
                     slot,
                     kernel,
@@ -535,7 +536,7 @@ impl<'cf> MetalBackend<'cf> {
                 start += count;
             }
             if let Some(grid) = grid {
-                self.finish_grid(grid, params.compensation)?;
+                self.finish_grid(grid, &params, footprint)?;
             }
             Ok::<_, OperatorError>(())
         }));
@@ -588,7 +589,8 @@ impl<'cf> MetalBackend<'cf> {
         segments: &[(usize, Range<usize>)],
         targets: &Targets<'_>,
         mut sumwt: Option<&mut [f64]>,
-    ) -> Result<(), OperatorError> {
+    ) -> Result<Footprint, OperatorError> {
+        let mut footprint = Footprint::EMPTY;
         let npol = parts[0].npol;
         let count = segments.iter().map(|(_, range)| range.len()).sum::<usize>();
         let slot = &mut self.ring[slot];
@@ -619,7 +621,7 @@ impl<'cf> MetalBackend<'cf> {
             for (part, range) in segments {
                 let block = &parts[*part];
                 let (here, cells) = (at..at + range.len(), at * npol..(at + range.len()) * npol);
-                prepare(
+                footprint.merge(prepare(
                     kernel_cf,
                     known,
                     block,
@@ -628,7 +630,7 @@ impl<'cf> MetalBackend<'cf> {
                     sumwt.as_deref_mut(),
                     &mut records[here.clone()],
                     norms.as_deref_mut().map(|norms| &mut norms[cells.clone()]),
-                );
+                ));
                 match kernel {
                     Kernel::Predict | Kernel::NativeModel => {}
                     Kernel::PredictNative => {
@@ -658,7 +660,7 @@ impl<'cf> MetalBackend<'cf> {
                 at += range.len();
             }
         });
-        Ok(())
+        Ok(footprint)
     }
 
     /// Encode and commit `kernel` over the samples (or, for

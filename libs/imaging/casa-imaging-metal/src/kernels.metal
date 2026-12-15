@@ -274,11 +274,21 @@ static inline void accumulate(device atomic_float *grid, ulong at, float value, 
     }
 }
 
-kernel void fold_grid(device float *grid [[buffer(0)]], constant ulong &count [[buffer(1)]],
-                      uint index [[thread_position_in_grid]]) {
+// Matches Fold in backend/compensation.rs. One z slice per active
+// [plane, polarization, term]. Correction grids keep their full stride.
+struct Fold {
+    ulong count;
+    uint offset, width, row_stride, block_stride, terms, active_terms;
+};
+
+kernel void fold_grid(device float *grid [[buffer(0)]], constant Fold &f [[buffer(1)]],
+                      uint3 pos [[thread_position_in_grid]]) {
 #pragma clang fp contract(off)
 #pragma clang fp reassociate(off)
-    if (ulong(index) < count) {
+    if (pos.x < f.width) {
+        uint block = (pos.z / f.active_terms) * f.terms + pos.z % f.active_terms;
+        uint index = f.offset + block * f.block_stride + pos.y * f.row_stride + pos.x;
+        ulong count = f.count;
         float high = grid[index];
         float low = grid[count + index];
         float tail = grid[2 * count + index];

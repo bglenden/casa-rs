@@ -8,9 +8,54 @@ use objc2_metal::{
 
 use super::{Command, DeviceFailure, MetalBackend, OperatorError, RING};
 use crate::device::Buffer;
+use crate::records::{Footprint, Params};
+
+/// Matches Fold in kernels.metal. All offsets are in floats.
+#[repr(C)]
+struct Fold {
+    count: u64,
+    offset: u32,
+    width: u32,
+    row_stride: u32,
+    block_stride: u32,
+    terms: u32,
+    active_terms: u32,
+}
+
+const _: () = assert!(size_of::<Fold>() == 32);
 
 impl MetalBackend<'_> {
-    pub(super) fn finish_grid(&mut self, grid: &Buffer, floats: u64) -> Result<(), OperatorError> {
+    pub(super) fn finish_grid(
+        &mut self,
+        grid: &Buffer,
+        params: &Params,
+        footprint: Footprint,
+    ) -> Result<(), OperatorError> {
+        if footprint == Footprint::EMPTY {
+            return Ok(());
+        }
+        // A spread touches only the selected Taylor terms inside this
+        // rectangle. Fold both components of those cells after each apply,
+        // including when the ring contains several outstanding sub-blocks.
+        let [x, y] = footprint.low;
+        let [end_x, end_y] = footprint.high;
+        let [nx, ny] = params.tile_shape;
+        assert!(x < end_x && end_x <= nx && y < end_y && end_y <= ny);
+        // The accumulator constructor bounds its entire float span by u32::MAX.
+        let block_stride = 2 * nx * ny;
+        let fold = Fold {
+            count: params.compensation,
+            offset: 2 * (y * nx + x) + params.term_base * block_stride,
+            width: 2 * (end_x - x),
+            row_stride: 2 * nx,
+            block_stride,
+            terms: params.terms,
+            active_terms: params.term_count,
+        };
+        let rows = (end_y - y) as usize;
+        let blocks = fold.count as usize / block_stride as usize / fold.terms as usize
+            * fold.active_terms as usize;
+
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
         let device = self.device;
         let pipeline = &device.fold;
@@ -26,16 +71,16 @@ impl MetalBackend<'_> {
             unsafe {
                 encoder.setBuffer_offset_atIndex(Some(&grid.raw), 0, 0);
                 encoder.setBytes_length_atIndex(
-                    std::ptr::NonNull::from(&floats).cast(),
-                    size_of::<u64>(),
+                    std::ptr::NonNull::from(&fold).cast(),
+                    size_of::<Fold>(),
                     1,
                 );
             }
             encoder.dispatchThreadgroups_threadsPerThreadgroup(
                 MTLSize {
-                    width: (floats as usize).div_ceil(pipeline.threads),
-                    height: 1,
-                    depth: 1,
+                    width: (fold.width as usize).div_ceil(pipeline.threads),
+                    height: rows,
+                    depth: blocks,
                 },
                 MTLSize {
                     width: pipeline.threads,
@@ -45,7 +90,7 @@ impl MetalBackend<'_> {
             );
             encoder.endEncoding();
             command.commit();
-            self.usage.fold_cells += floats / 2;
+            self.usage.fold_cells += u64::from(fold.width / 2) * rows as u64 * blocks as u64;
             let slot = &mut self.ring[(self.next + RING - 1) % RING];
             assert!(
                 slot.fold_command.is_none(),
