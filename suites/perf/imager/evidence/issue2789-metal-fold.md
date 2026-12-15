@@ -13,8 +13,9 @@ The old Metal backend visited the entire padded grid after every batch
 to combine the high part of each sum with its two rounding corrections.
 At 128 channels that step accounted for 9.33 of 10.10 summed GPU seconds.
 Restricting it to the region that could receive a contribution reduced it
-to 0.059 seconds. The original 512-channel, 14-pass comparison with CASA
-remains open. All timings below use smaller selections.
+to 0.059 seconds. These timings use smaller selections. The subsequent
+[512-channel comparison](issue827-l1.md) completed all 14 passes and
+failed the raw model and residual checks.
 
 ## Work and memory
 
@@ -105,7 +106,7 @@ at each worker count and B across W1/W4 had zero normalized RMS, mask
 mismatches and finite-position mismatches on all six products (image,
 residual, model, PSF, PB and sumwt).
 
-## Larger controls and remaining qualification
+## Larger controls and full-run preflight
 
 With all 4,094,064 rows and the same 64 channels, the initial pass
 completed in 28.89 s. The three owners each made 1,428 applies. The
@@ -128,7 +129,8 @@ trees and the turnaround binding. The original full launch targets
 RSS, 25 GiB free disk floor and 3 GiB swap growth limit. CASA used
 2,164,584 iterations and 21,622.75 s. The small controls cannot measure
 the cost of that CLEAN history, the full wave plan or product comparison.
-Only a complete guarded run can establish a per-pass ratio.
+The [guarded run](issue827-l1.md#matched-timing) measured the per-pass
+ratio separately.
 
 ## Regression checks
 

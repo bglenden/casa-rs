@@ -12,11 +12,13 @@ The 64-channel B8 result passed all nine checks on the current binary.
 A second, 512-channel Wave3 input has a different frequency frame.
 The B8 MeasurementSet cannot reproduce the full L4 reference. The
 recovered October LSRK input passes all nine checks at 512 channels.
-The short C-array control passes but samples only three output planes.
+The three-plane C-array control passes. The [full C-array comparison](issue827-l1.md)
+completed 14 passes. Its restored image passed on every plane. The raw
+model and residual checks failed, and channel 420 missed convergence.
 
 ## Measurement
 
-Use the release `casars-imager` from `ff28bb01e` with FFTW and NEON
+For the controls below use the release `casars-imager` from `ff28bb01e` with FFTW and NEON
 (80 `n1fv_` symbols) on an Apple M2 with 24 GB and an external SSD.
 The [runner](../run_frozen_imager.py) recorded Metal f32, four workers and
 automatic memory. The standard gridder uses no AW cache. The artifact
@@ -116,7 +118,8 @@ does not supersede either failure.
 
 [R1.1 issue 2789](https://github.com/bglenden/casa-rs/issues/2789) tracks
 the equal-pass qualification. The [follow-up measurements](issue2789-metal-fold.md)
-isolate the gridding cost and test the correction on the same inputs.
+isolate the gridding cost. See the [completed run](issue827-l1.md)
+for the corrected build, comparisons and convergence controls.
 
 The [launch and measurements](artifacts/issue827-l1-diagnostic.json)
 record an incomplete native run. The 512-channel attempt on the same
@@ -126,7 +129,7 @@ The first major cycle was still running. Three completed waves spent
 2,134.2, 2,134.8 and 2,132.9 seconds accumulating, together 92% of the
 elapsed time. Sampled peak RSS was 11.67 GB against a 19 GiB ceiling.
 Free disk space and swap growth stayed within the launch limits. There
-is no matched per-pass time or product comparison for L1.
+is no matched per-pass time or product comparison from that attempt.
 
 The same Metal binary ran seven initial gridding controls using the first
 96 times (33,696 rows), `--niter 0 --nmajor 0 --metal-stage-timing`, 0.06
