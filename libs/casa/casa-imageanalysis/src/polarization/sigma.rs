@@ -182,6 +182,17 @@ pub(super) fn resolve_sigma(
     }
 }
 
+/// CASA forms a Float error image in the desired angle units before
+/// filtering channels or constructing inverse-variance weights.
+pub(super) fn position_angle_error(q: f32, u: f32, half_sigma: f32) -> Option<f32> {
+    let amplitude = q.hypot(u);
+    if !amplitude.is_finite() || amplitude == 0.0 {
+        return None;
+    }
+    let error = half_sigma / amplitude;
+    error.is_finite().then_some(error)
+}
+
 pub(super) fn compute_sigma_linpolposang(
     source: &PolSource<'_>,
     clip: f64,
@@ -197,7 +208,7 @@ pub(super) fn compute_sigma_linpolposang(
     let mut mask = combine_opt_masks(&[q.mask.as_ref(), u.mask.as_ref()])
         .unwrap_or_else(|| ArrayD::from_elem(IxDyn(q.data.shape()).f(), true));
     let mut out = ArrayD::<f32>::zeros(IxDyn(q.data.shape()).f());
-    let factor = (0.5 * sig).to_degrees();
+    let factor = (0.5 * sig).to_degrees() as f32;
     let q_s = q.data.as_slice_memory_order().expect("contiguous");
     let u_s = u.data.as_slice_memory_order().expect("contiguous");
     let out_s = out.as_slice_memory_order_mut().expect("contiguous");
@@ -211,12 +222,11 @@ pub(super) fn compute_sigma_linpolposang(
                 *dst = 0.0;
                 return;
             }
-            let p = (q_s[idx] * q_s[idx] + u_s[idx] * u_s[idx]).sqrt();
-            if p <= 0.0 {
+            if let Some(error) = position_angle_error(q_s[idx], u_s[idx], factor) {
+                *dst = error;
+            } else {
                 *dst = 0.0;
                 *ok = false;
-            } else {
-                *dst = (factor / f64::from(p)) as f32;
             }
         });
     if info.beam_set.is_multi() {

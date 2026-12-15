@@ -13497,3 +13497,52 @@ each suite's JUnit XML. Keep the upstream files intact. Report any
 separate exercise of the earlier bodies outside the collected totals.
 The counts describe the source definitions and do not imply that the
 hidden cases passed.
+
+## Rotation measure fit statistics can depend on the previous spectrum
+
+On Linux, CASA 6.7.6.14 `rmfit` and `imagepol.rotationmeasure` use
+`ImagePolarimetry::_rmPrimaryFit` and `_rmLsqFit`. The
+[paired test](https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_rmfit.py)
+builds a 20 × 20 IQUV image with 20 channels from 1.115 to 1.685 GHz.
+It sets Q and U to the cosine and sine of twice the position angle.
+The intrinsic angle is 22.5 degrees. The rotation measures span −440
+to +440 rad/m² in 20 equal steps, with `rmmax=500` and `sigma=0.01`.
+
+Reversing the first spatial axis and matching the resulting pixels
+changed 80 of the 400 CASA reduced chi-squares. At −301.05263 rad/m²
+the same spectrum gave 0.0028733935 and zero. Both fits recovered
+−301.05261 rad/m². The masks and the signed turn counts agreed.
+On this noiseless input the statistic should be very close to zero.
+
+CASA creates one `LinearFitSVD<Float>` and reuses it across candidate
+turn counts and pixels. In `LinearFit::fitIt` the last solution becomes
+the initial polynomial of the next fit. `GenericL2Fit::buildMatrix`
+subtracts that polynomial, then `LSQFit::makeNorm` multiplies the residual
+and weight in Float before storing their product in Double. Subtraction
+of two nearly equal sums in the chi-square calculation magnifies the
+rounding. Replaying these operations with CASA angle and amplitude
+images reproduced the returned rotation measures and signed turns
+exactly. The normalized RMS difference in reduced chi-square was
+5.76 × 10⁻⁸. Resetting the initial polynomial between pixels raised it
+to 0.305.
+
+The native task and tool fit each spectrum independently. They retain
+CASA's Float wavelength grid, angle errors, signed endpoint turns and
+rank test. They accumulate the fit and evaluate the weighted residuals
+directly in double precision. Reversing pixel order left all six
+products unchanged. An independent NumPy least-squares fit on the same
+grid gave reduced chi-squares no larger than 5.37 × 10⁻⁹ and differed
+from the stored native values by at most 3.58 × 10⁻¹⁶. Retain the
+order-independent result. The original eleven task tests are unchanged.
+
+### Masked turn counts
+
+In the same image, lower Q and U to 10⁻⁵ in all but the two endpoint
+channels, retaining only one endpoint in the first column. With
+`maxpaerr=3` degrees that column cannot be fitted. In
+`_findRotationMeasure` the output scalars are reset except for
+`nTurns`. The caller writes the previous fit's turn count into the
+rejected pixel. With `rmfg=200` and `rmmax=300` this left the value 2
+under 19 of the 20 false mask bits. Both readers agreed on all 380
+valid pixels' turns and every mask bit. Native rejected pixels store
+zero for every product, as the CASA source comment specifies.
