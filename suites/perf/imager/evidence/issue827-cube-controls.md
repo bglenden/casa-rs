@@ -10,7 +10,8 @@ Verification: just docs-check
 
 The 64-channel B8 result passed all nine checks on the current binary.
 A second, 512-channel Wave3 input has a different frequency frame.
-The B8 MeasurementSet cannot reproduce the full L4 reference.
+The B8 MeasurementSet cannot reproduce the full L4 reference. The
+recovered October LSRK input passes all nine checks at 512 channels.
 The short C-array control passes but samples only three output planes.
 
 ## Measurement
@@ -62,9 +63,37 @@ sets that reference explicitly. Recover `wave3-regenerated-ms-20261013.tar`
 for L4. The 59 files excluding locks have tree SHA-256
 `a6154c99da2374d6b81e901b4f4800d1bfa9d13ca8a820842fac14ba052a2689`.
 A bounded six-pass run on this input stopped after 151 seconds when the
-forecast exceeded its 1,800-second ceiling. No scientific comparison
-completed on the recovered input. A new short run and a full matched
-measurement remain pending.
+forecast exceeded its 1,800-second ceiling. That attempt ended before
+the science comparison.
+
+### L4 on the October LSRK input
+
+The [timings, checks and receipt hashes](artifacts/issue827-l4-october.json)
+cover the approved short and final runs on 2026-12-15. Use the same
+4,212,000-row input, 4096² standard uniform grid, Stokes I MFS and Clark
+settings as above. The executable and input hashes match between runs.
+Use the saved argument lists with the recovered MS in place of `input.ms`.
+The short run selected channels 0–7. The full run selected 0–511 and
+used `--nmajor 14` for 15 passes including initial gridding. Its CASA
+products and time come from the frozen October 13 reference. CASA was
+not retimed.
+
+| Channels | Majors | Iterations | CASA s | Native s | Native user s | CPU cycles (billions) | CASA s/pass | Native s/pass | Ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0–7 | 3 | 2,000 | 122.443 | 30.794 | 36.79 | 123.49 | 40.814 | 10.265 | 3.98× |
+| 0–511 | 15 | 10,000 | 7,944.667 | 3,232.906 | 3,169.16 | 10,366.34 | 529.644 | 215.527 | 2.46× |
+
+The full run used four Metal workers, f32 grids, automatic memory
+and an uncontrolled filesystem cache. The guard sampled a peak RSS of
+3,382,935,552 bytes. Its elapsed time including comparison was 3,284.644 s.
+The short control passed all nine checks before the full launch.
+
+All seven full products passed the original tests. Coverage, finite
+topology, masks and direction coordinates agree. The largest normalized
+RMS was 4.05e-6 on the PSF, with 6.17e-7 on the restored image and
+2.74e-6 on the residual. The fitted beam values differ slightly. Kernel
+normalized RMS was 1.00e-7 and relative area error 1.13e-7, each below
+0.001. This is a single matched comparison to a frozen reference.
 
 ## C-array
 
@@ -84,6 +113,9 @@ explains the split in the B9 experiment. The short three-plane result
 does not supersede either failure.
 
 ### L1 forecast stop and bounded controls
+
+[R1.1 issue 2789](https://github.com/bglenden/casa-rs/issues/2789) tracks
+the remaining gridding investigation and equal-pass qualification.
 
 The [launch and measurements](artifacts/issue827-l1-diagnostic.json)
 record an incomplete native run. The 512-channel attempt on the same
@@ -134,3 +166,30 @@ accesses. Physical memory bandwidth was not measured. To test the cost directly,
 time the two kernels separately before considering a change to fold
 frequency. Preserve the compensated accumulation and check the #991
 precision and chunk-boundary tests before another full measurement.
+
+## Reference archive
+
+The NAS directory `issue-827-references-20261215` contains the eight
+new CASA reference sets and a byte-identical copy of the
+[archive receipt](artifacts/issue827-archive.json). The archived
+products total 1,984,936,858 bytes in 943 files. Each CASA image
+includes its internal mask and image history where present.
+MeasurementSets, run logs, lock files, native images and cache
+directories are excluded. The existing full October reference remains
+in its original location.
+
+| Reference | Image tables | Purpose |
+|---|---:|---|
+| [Nine fields](issue827-nine-fields.md), cold and warm dirty | 36 | Two independent cache states |
+| Nine fields, cold and warm CLEAN | 38 | Two independent cache states |
+| [VLASS 16 SPWs](issue827-vlass.md), cold dirty | 18 | Cold cache control for #625 |
+| L1 three planes | 7 | Bounded check of the C-array setup |
+| Wave3 eight channels, TOPO | 7 | Diagnostic only, excluded from L4 |
+| L4 eight channels, LSRK | 7 | Turnaround for the 512-channel run |
+
+All 113 tables matched their original product inventories before
+transfer. After publication, read-back verified each tree's file count,
+byte count and SHA-256 with
+[`tree_identity`](../perf_harness/tree_identity.py), excluding
+`table.lock`. The receipt SHA-256 is
+`e21dd31b2920391123c32b3a79b1521057bd6c30c8d8be02989676773c2bd684`.

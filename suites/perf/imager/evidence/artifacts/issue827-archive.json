@@ -1,0 +1,667 @@
+{
+  "archive": "issue-827-references-20261215",
+  "excluded": [
+    "table.lock"
+  ],
+  "file_count": 943,
+  "groups": {
+    "aw9-clean-casa-cold": {
+      "cache": "cold",
+      "iterations": 30,
+      "major_cycles": 11,
+      "products": {
+        "image.alpha": {
+          "file_count": 11,
+          "size_bytes": 1191925,
+          "tree_sha256": "49a437f2bfa357817477917e73b82637e1ba61b8a44346863e63cda94b9fccbf"
+        },
+        "image.alpha.error": {
+          "file_count": 11,
+          "size_bytes": 1191925,
+          "tree_sha256": "ebc923c6e955ee775e050d2047fc52dd1fa84ab7f4e480f69e4f1bbc18e3365a"
+        },
+        "image.image.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191953,
+          "tree_sha256": "013a0935eaa87dd7ee1c1f3d3b8d3e80470d67de2008c74472c71961058202d9"
+        },
+        "image.image.tt1": {
+          "file_count": 11,
+          "size_bytes": 1191953,
+          "tree_sha256": "655996d8db98c7f67adfa062444dd12b7781b7f016a35fd118a5b6fadf6530fc"
+        },
+        "image.mask": {
+          "file_count": 7,
+          "size_bytes": 1156618,
+          "tree_sha256": "a9f59116e06daf278bc32bfb75b49881f8a68e35f45822ff94dd94cdab8a887c"
+        },
+        "image.model.tt0": {
+          "file_count": 7,
+          "size_bytes": 1156647,
+          "tree_sha256": "4a6a7906b5e29ce83c8bdf6221c91897144e1d1206fe549486ae2c8f5582f016"
+        },
+        "image.model.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156647,
+          "tree_sha256": "2bba97a70da06c9de1cad307e0e08b3f3e2633846909e62748c69cb304adc5a9"
+        },
+        "image.pb.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191375,
+          "tree_sha256": "8b9bd070f4bd4ba2264889cf4a751cc99a4d73fc9e18ee9189dd7fb3951dc716"
+        },
+        "image.psf.tt0": {
+          "file_count": 7,
+          "size_bytes": 1157141,
+          "tree_sha256": "f01233650c40acc10384915255111e6ab74defde204834316f8b2a847a6e11d6"
+        },
+        "image.psf.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "9941d9bec5d186d283b39af508f6189d7fdf2ff661c1ec892cf421cd64c9154c"
+        },
+        "image.psf.tt2": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "2c2476d1ac818d835e69926270960cecf302da4d189bea0453c6bc1c54b8ddbd"
+        },
+        "image.residual.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191348,
+          "tree_sha256": "eb00ac8c59c05339dd2c22ae8b03b188bcd6b717bf2548d98a6bf38a9c846616"
+        },
+        "image.residual.tt1": {
+          "file_count": 11,
+          "size_bytes": 1191348,
+          "tree_sha256": "c8d87cc8ce05b4458ce15f4bae2dfe7fccf5dc4fcebf5b001f6f0b8b68afc162"
+        },
+        "image.sumwt.tt0": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "67d19ffec49a8aa739743337c3b91833a90b891f95c2eaae7b5199f7925cb77c"
+        },
+        "image.sumwt.tt1": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "2c287747ff581f4070d53bc86244dd722fd2d5b39c307b16b537e4ff4da6fc9a"
+        },
+        "image.sumwt.tt2": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "61861c8441bab6e064be9b94b6e871cdd825418a59572cc6b93c17999574ee58"
+        },
+        "image.weight.tt0": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "8bbfed425c1efe14ce88766b2bfde1dbfc06d9078cbd546822b28abb7ff4a179"
+        },
+        "image.weight.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "c998d8a59e037ee21eeffeee24918c2dd3a31642b33d5f057036e0663d86c82c"
+        },
+        "image.weight.tt2": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "36291eb9bd78138e6df16d2918e97393388c770a4f9f4a658b576ab64628c825"
+        }
+      },
+      "receipt_sha256": "bf53885183363c71619e9bea49ecbc226baff73af93c29a8f621a76126a22ccb",
+      "seconds": 494.0249896669993,
+      "stopcode": 1,
+      "version": "6.7.6.14",
+      "workload_sha256": "353d9f0be2ac48becdb80d18d8af07c3e703a6f8366d127805fcdce2eea90585"
+    },
+    "aw9-clean-casa-warm": {
+      "cache": "warm",
+      "iterations": 30,
+      "major_cycles": 11,
+      "products": {
+        "image.alpha": {
+          "file_count": 11,
+          "size_bytes": 1191925,
+          "tree_sha256": "f845bbc6cf33b25fde89d86900058f0c03638fa8336d75018d924e62ada596e5"
+        },
+        "image.alpha.error": {
+          "file_count": 11,
+          "size_bytes": 1191925,
+          "tree_sha256": "736db3c3399deb26ccabcae3f68d8e9ef3aa7365781ee589599d63894f564f02"
+        },
+        "image.image.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191953,
+          "tree_sha256": "dead820fc1affb50cda13cfadac7d923990e8a0943f2bddca72d2374d4ab1636"
+        },
+        "image.image.tt1": {
+          "file_count": 11,
+          "size_bytes": 1191953,
+          "tree_sha256": "00d9130730fbac10a4a8d32060428c7306960bc15b5e24b0fcd211255c9b6162"
+        },
+        "image.mask": {
+          "file_count": 7,
+          "size_bytes": 1156618,
+          "tree_sha256": "42c5179f1bf874ea44efdab2cf661690d73b9f5d624a7d8aaeef903e38e65af1"
+        },
+        "image.model.tt0": {
+          "file_count": 7,
+          "size_bytes": 1156647,
+          "tree_sha256": "29aeea84b797ec6641413a297ff80c0d5b32662ad9306f7ff585a997eb2f8548"
+        },
+        "image.model.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156647,
+          "tree_sha256": "3b6118cf547a46f98c18f45bba94ad5766bba665a3eccec0719eb7f02bf0bbb9"
+        },
+        "image.pb.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191375,
+          "tree_sha256": "a399ecd34fc9d6413425a0163d6f68afb245be3e93da534f555d80938eef9de9"
+        },
+        "image.psf.tt0": {
+          "file_count": 7,
+          "size_bytes": 1157141,
+          "tree_sha256": "1e2f21960bdebbde77ab8a4198a3e8dade07f68e4e37757aca040d24a1d92b9c"
+        },
+        "image.psf.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "e9e6f123700f4a23033417b7d3c2266d9172d01ccd4f9fb484aace067eadbd7b"
+        },
+        "image.psf.tt2": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "da1b9a69d67c353bd2cdb2d6495e2d3ab896efe9b7c5096377e8939b57f9b3ca"
+        },
+        "image.residual.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191348,
+          "tree_sha256": "6f7f31151e73f731306c511cf96c93f30996076709318224381f4abba36867e6"
+        },
+        "image.residual.tt1": {
+          "file_count": 11,
+          "size_bytes": 1191348,
+          "tree_sha256": "a0aebac665f6c875da7a99e761db5d2a4195ca4fa234006e196d01316dbada65"
+        },
+        "image.sumwt.tt0": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "73537f69c60534b47454ad6009a3bb35ea3e2a5f4c5baca3052c2385300015a4"
+        },
+        "image.sumwt.tt1": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "643796af020d38e27ffa46da1228a330519a0e0ac6202c659e7177913aef4ffb"
+        },
+        "image.sumwt.tt2": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "698250eb9544ffae45006bdb5255e8a811870c528bb6d38ce16fcc3935cfef98"
+        },
+        "image.weight.tt0": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "b122679c19df508a09dade9691cb5cdda6e2baa057eeff57c6eb52c1715c9bda"
+        },
+        "image.weight.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "0d31c01c406a3b037b54118a3a162ff37c538cf707930274876a1d404c57a692"
+        },
+        "image.weight.tt2": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "6991a16f71809eef3e53e00ec36c9254bf18f75914fc006e3c0c8978acb37e03"
+        }
+      },
+      "receipt_sha256": "f950e09bc0ebb06a1f8373f1e8e042f3ef909a20264dbc93a6db8899a1d50d2a",
+      "seconds": 76.45677275001071,
+      "stopcode": 1,
+      "version": "6.7.6.14",
+      "workload_sha256": "353d9f0be2ac48becdb80d18d8af07c3e703a6f8366d127805fcdce2eea90585"
+    },
+    "aw9-dirty-casa-cold": {
+      "cache": "cold",
+      "iterations": 0,
+      "major_cycles": 1,
+      "products": {
+        "image.alpha": {
+          "file_count": 11,
+          "size_bytes": 1191925,
+          "tree_sha256": "26369c8c52f9358724c06d218d4b55c0b3400173755cfb42d354ffdb715df2ee"
+        },
+        "image.alpha.error": {
+          "file_count": 11,
+          "size_bytes": 1191925,
+          "tree_sha256": "91e7d74431d3f36547278f1fe7227c8b474ad6b5fc2c3798c112789fa53bb4e5"
+        },
+        "image.image.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191953,
+          "tree_sha256": "8af131be4e4811b4953bacc138273a905b168f204729847d01fedb3a99cd4b3c"
+        },
+        "image.image.tt1": {
+          "file_count": 11,
+          "size_bytes": 1191953,
+          "tree_sha256": "d9dcd8ae1c7a8c6ea0a3b687488a5f792f20d3fb842eec4097df47e30aeb993c"
+        },
+        "image.model.tt0": {
+          "file_count": 7,
+          "size_bytes": 1156647,
+          "tree_sha256": "7e86692c9c0611a9f3b86c60433d3cfe0bc4147c43248e98a9bfbc53485beeeb"
+        },
+        "image.model.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156647,
+          "tree_sha256": "88027e8a587f07beea9fa5c1e35e088ce4ff8bb038a1779e579a240630bdcd39"
+        },
+        "image.pb.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191375,
+          "tree_sha256": "c118bf8fb4ea0a3a629ac2f970ca4e031fa8f98d9b19594e38f115bbdfa47165"
+        },
+        "image.psf.tt0": {
+          "file_count": 7,
+          "size_bytes": 1157141,
+          "tree_sha256": "8e2d3154d0be0f87ad5a6c9fe37f234b832903f79bcd5a6bf3b590b04882f058"
+        },
+        "image.psf.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "c3c72d84e51bb319acfecd1e903c751606dcb4291faea5f47eadd0ab1739ac1a"
+        },
+        "image.psf.tt2": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "2a9056fe64bdb97991d52bda0393c0c51d55f0579f29a664de9315b621bb1c90"
+        },
+        "image.residual.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191348,
+          "tree_sha256": "9cba4eba9295017bca36235232d6c85fe61553f584a18b59073917b4f0328d73"
+        },
+        "image.residual.tt1": {
+          "file_count": 11,
+          "size_bytes": 1191348,
+          "tree_sha256": "265d9effaa29ad87417711e413ba3dd65897c86a83bc0170c9dc569cd57c28bc"
+        },
+        "image.sumwt.tt0": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "d74676f38588dd3e8d1c2d555b0aa45b69e8fdf3c112e6a9b20863c7033a89ea"
+        },
+        "image.sumwt.tt1": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "4498320b9c0490ab61766aa4b3ad921cab94444d40cf8bfddc4120156784c8e6"
+        },
+        "image.sumwt.tt2": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "3b581827619f22720260c2e492e08a3d51487c162c8aacffd119f1373ed24025"
+        },
+        "image.weight.tt0": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "d8168adf2b88b13da520cac68ac1acf90ce774c76eadfe0550573950b155ec18"
+        },
+        "image.weight.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "38a87ebbe64ab13fb1c744408751c94945ecdf39e3a927d80ea57d42687304ab"
+        },
+        "image.weight.tt2": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "f0fe86e97a19b0f6ced0bb03496bb8eb0e36d248dfa971821ae03531a2a6fa90"
+        }
+      },
+      "receipt_sha256": "ef26772f1a8afa043754bbd33471109111e467cfe5cce35990975163fcedb836",
+      "seconds": 436.1470229999395,
+      "stopcode": 3,
+      "version": "6.7.6.14",
+      "workload_sha256": "a4b3b5715a3565f0bdff3da70ad264eb785c5efa4a2c5a426d5848a42b0517cb"
+    },
+    "aw9-dirty-casa-warm": {
+      "cache": "warm",
+      "iterations": 0,
+      "major_cycles": 1,
+      "products": {
+        "image.alpha": {
+          "file_count": 11,
+          "size_bytes": 1191925,
+          "tree_sha256": "1e62ae54e39be7e6fff95902aa7d7db8552f2651026aa4f4b044f33a43d5627e"
+        },
+        "image.alpha.error": {
+          "file_count": 11,
+          "size_bytes": 1191925,
+          "tree_sha256": "a2e62f172fc6ac5102164400604196a63e9c965d0275c26e7dadbed422f793e2"
+        },
+        "image.image.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191953,
+          "tree_sha256": "7a3c9759c4b6f2f269caf9afe7e92ab91dd66d4864697fd752956f5dba8fde28"
+        },
+        "image.image.tt1": {
+          "file_count": 11,
+          "size_bytes": 1191953,
+          "tree_sha256": "90b5253552857baac247ce0296757d6a396857179c6ba055a5a471d652403771"
+        },
+        "image.model.tt0": {
+          "file_count": 7,
+          "size_bytes": 1156647,
+          "tree_sha256": "8591cd6a47a07f089fe0cd494b24cacf6fcaf4d13ea9af6ce2a9d9d807be6763"
+        },
+        "image.model.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156647,
+          "tree_sha256": "8eade39ea86e7997968688cd89a32bd2e3497af47c658b638dcf1346e90fe504"
+        },
+        "image.pb.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191375,
+          "tree_sha256": "ac6a5a8926908b578604f5e1771372ff1cd122a2ec16e6c3b37783c05e6fea11"
+        },
+        "image.psf.tt0": {
+          "file_count": 7,
+          "size_bytes": 1157141,
+          "tree_sha256": "8d8d750aa9cf6b986d8ad90f757f720b9b2aa9f5205476bf08f8dd42095ea0af"
+        },
+        "image.psf.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "5bfddd61e92417238238b5aab28acc65cfd8bd46b7d19e364119a55869d356fc"
+        },
+        "image.psf.tt2": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "bcf5e80af3bb0ab8a6a459db856ea08d32501115cfc9dc2c851b7e6dba7da1db"
+        },
+        "image.residual.tt0": {
+          "file_count": 11,
+          "size_bytes": 1191348,
+          "tree_sha256": "a64066e75ea8b59cf924c37d80e7e5f1fb1e86a194d3db31851b161dc2bd7793"
+        },
+        "image.residual.tt1": {
+          "file_count": 11,
+          "size_bytes": 1191348,
+          "tree_sha256": "11e63ef2ee2f1365276c111ee5fba94510540e1569e99a1dfa79026343a5fdc6"
+        },
+        "image.sumwt.tt0": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "c80f599822623474f2b27cbfc732c7e45fcb95e38f1a658e703bc3230db60c46"
+        },
+        "image.sumwt.tt1": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "bf543f0165530774ef57ff12c36fba34b576f9735105913a1504d02da62c7425"
+        },
+        "image.sumwt.tt2": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "0f1a24dbb0728c345be6898bab03a074f06e80986a9a2d56cefbc026d6729d59"
+        },
+        "image.weight.tt0": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "bdefdd08f930627885fc20bfbb50723a27a04163319e7a65b096c66a1d4ee8c8"
+        },
+        "image.weight.tt1": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "b5094f3aba14012cab37879a631c6a80d26f8edf6798cba2b1cefd6822b2f19b"
+        },
+        "image.weight.tt2": {
+          "file_count": 7,
+          "size_bytes": 1156591,
+          "tree_sha256": "d155b92a973b77f0ec74eb0ca158ea3ceda9824e3c05705d54c6d7dfedf991e8"
+        }
+      },
+      "receipt_sha256": "c8fbb9669022381a484cbc27f87e3443c1fcac64101954ebd6d68c29f915677f",
+      "seconds": 15.3274867500877,
+      "stopcode": 3,
+      "version": "6.7.6.14",
+      "workload_sha256": "a4b3b5715a3565f0bdff3da70ad264eb785c5efa4a2c5a426d5848a42b0517cb"
+    },
+    "l1-three-planes": {
+      "input_id": "98da3e55dabe5dc011dd6dca95af244fcfa03a44a51f4b1abf445decc602ecd2",
+      "iterations": 552,
+      "major_cycles": 3,
+      "products": {
+        "image.image": {
+          "file_count": 7,
+          "size_bytes": 12692741,
+          "tree_sha256": "ee49925d596e31167e4b9a8e4211712fb78bd686af6a034dcdfaf6d3870f29ef"
+        },
+        "image.mask": {
+          "file_count": 7,
+          "size_bytes": 12690944,
+          "tree_sha256": "c920fba7597f5c95a9d068d51c881f440ab245a04be04af2b8e1525c7a637abe"
+        },
+        "image.model": {
+          "file_count": 7,
+          "size_bytes": 12690973,
+          "tree_sha256": "ea59cbb9625ac3c873ac9ead6543bc892694eece4ff8824eca164e094a5ce385"
+        },
+        "image.pb": {
+          "file_count": 11,
+          "size_bytes": 13086122,
+          "tree_sha256": "4239b7f0f7d94dd0c56aa81deff1064aaf4e381c64bbfcc8f8a7cb374657ff55"
+        },
+        "image.psf": {
+          "file_count": 7,
+          "size_bytes": 12692686,
+          "tree_sha256": "8266c59248b8b15a64c9270e6206d1357fe5fdc507c3a9661a45ed7bdc5c1693"
+        },
+        "image.residual": {
+          "file_count": 7,
+          "size_bytes": 12690917,
+          "tree_sha256": "060a03c24174f510be70eb51554b25c37f6e074666ec4d1da0b2351f9572f755"
+        },
+        "image.sumwt": {
+          "file_count": 7,
+          "size_bytes": 108044,
+          "tree_sha256": "8e4c8d331510bffb7b9077b1c2896b48611b7e54b6e3ec3aa657645b09040ac7"
+        }
+      },
+      "reference_id": "b59ad07a695b7c7139e465771999d82d1c3052a9a2cff0ba535d41c841b99e7e",
+      "seconds": 65.32782954210415,
+      "stopcode": 1,
+      "version": "6.7.6.14"
+    },
+    "l4-lsrk-eight": {
+      "input_id": "a6154c99da2374d6b81e901b4f4800d1bfa9d13ca8a820842fac14ba052a2689",
+      "iterations": 2000,
+      "major_cycles": 3,
+      "products": {
+        "image.image": {
+          "file_count": 7,
+          "size_bytes": 67217485,
+          "tree_sha256": "61ee489c538bf4c08a0de545b8dfcf8d7f865266c941539bbbfc1d93e65b02d4"
+        },
+        "image.mask": {
+          "file_count": 7,
+          "size_bytes": 67216907,
+          "tree_sha256": "4f35bd7edbf96e8cf9ef8341b939c42c6d4f276f2cd5bb4df049da19d82e4e4a"
+        },
+        "image.model": {
+          "file_count": 7,
+          "size_bytes": 67216936,
+          "tree_sha256": "da672c40907fd85e78c49ae661bed5b2d9d9369066a35efdad0303bc6d9018ef"
+        },
+        "image.pb": {
+          "file_count": 11,
+          "size_bytes": 69316021,
+          "tree_sha256": "d40292e4d20d2f04349c29bfc0223bf9ef352ba3915e72d36cb2c3a31326b9cc"
+        },
+        "image.psf": {
+          "file_count": 7,
+          "size_bytes": 67217430,
+          "tree_sha256": "45ee5fbbeb0647a3569de1f52be0b806c908e6a15f462cc33f866fc747760731"
+        },
+        "image.residual": {
+          "file_count": 7,
+          "size_bytes": 67216880,
+          "tree_sha256": "f99c21de33bd2d6b7414e61fee897780c42814b1ecb152ee514415fd74143216"
+        },
+        "image.sumwt": {
+          "file_count": 7,
+          "size_bytes": 108047,
+          "tree_sha256": "5afbd646c74ce4f3ddee7837f4ad8100654d701eecfa05ea8f2249436ab7cfbf"
+        }
+      },
+      "reference_id": "4f8c4ab8c60958e20296ae0b5b3128ae4df345f04fc12c0b22d9d778345350ac",
+      "seconds": 122.44327208399773,
+      "stopcode": 1,
+      "version": "6.7.6.14"
+    },
+    "vlass-625-dirty-cold": {
+      "cache": "cold",
+      "iterations": 0,
+      "major_cycles": 1,
+      "products": {
+        "casa.alpha": {
+          "file_count": 11,
+          "size_bytes": 69316597,
+          "tree_sha256": "a262cb06edaa1526619b6abb907627827e0dbce9cbe12cff098407352bbc2ab9"
+        },
+        "casa.alpha.error": {
+          "file_count": 11,
+          "size_bytes": 69316597,
+          "tree_sha256": "00c1e2d7661b6781e7b36f6141d2c5135fcab1f956903485a64f9f42a84a75a4"
+        },
+        "casa.image.tt0": {
+          "file_count": 11,
+          "size_bytes": 69316625,
+          "tree_sha256": "0cecb842bfa5900fc73b7efd59196e4d22b5073c5736b4a1b25df2e7e06c95c4"
+        },
+        "casa.image.tt1": {
+          "file_count": 11,
+          "size_bytes": 69316625,
+          "tree_sha256": "63320dcdb0fbe76e01ef279291f318eed29655b64da300ed86a2ca652387930f"
+        },
+        "casa.model.tt0": {
+          "file_count": 7,
+          "size_bytes": 67216935,
+          "tree_sha256": "6aa426b0b0bf50cf5ab441c2f7d98665c0b82378b426bb801597122af5a12cfb"
+        },
+        "casa.model.tt1": {
+          "file_count": 7,
+          "size_bytes": 67216935,
+          "tree_sha256": "e30c97397b58afff324158ee6063d75497532fc7620d1430ab343aa79c4b989d"
+        },
+        "casa.pb.tt0": {
+          "file_count": 11,
+          "size_bytes": 69316047,
+          "tree_sha256": "8233f09a2c2f8c2f6323feac035b06e9855bf547094a0a12b47af593f69ae7b7"
+        },
+        "casa.psf.tt0": {
+          "file_count": 7,
+          "size_bytes": 67217429,
+          "tree_sha256": "c77425797a293a55c446a9b5767d2f3e96fb0420022174aad947aa1a99ad55fb"
+        },
+        "casa.psf.tt1": {
+          "file_count": 7,
+          "size_bytes": 67216879,
+          "tree_sha256": "b2697c59a04450d2670cee87d8b9e2c0a63fba039aef99a61791b4b87a56d6b0"
+        },
+        "casa.psf.tt2": {
+          "file_count": 7,
+          "size_bytes": 67216879,
+          "tree_sha256": "1a1e5a181edbdac1e2eb96ab9f840a974603a0dbab51057d890ff9c378cdebec"
+        },
+        "casa.residual.tt0": {
+          "file_count": 11,
+          "size_bytes": 69316020,
+          "tree_sha256": "ee0a9039ce2141cf6b6d265e80a19cd9296573f72bc9592e39002785ce940d2e"
+        },
+        "casa.residual.tt1": {
+          "file_count": 11,
+          "size_bytes": 69316020,
+          "tree_sha256": "9e686b17d25a6fd4a64c42c38899b31c2c608521010c15ade94070ada5a198e4"
+        },
+        "casa.sumwt.tt0": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "00f72d51b21a832f2cd52eb9e256441a671dc0931399bb6f37bddad9e1161aac"
+        },
+        "casa.sumwt.tt1": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "d439328ca49aeee16ca4b055029e495093eace5b39a5091231b04c599399c519"
+        },
+        "casa.sumwt.tt2": {
+          "file_count": 7,
+          "size_bytes": 108046,
+          "tree_sha256": "c7244c0315b1a255189765bd2a5fe7eaf5d794f6929ee7e3da32a9dddcbbe118"
+        },
+        "casa.weight.tt0": {
+          "file_count": 7,
+          "size_bytes": 67216879,
+          "tree_sha256": "ab66451b882835adb644a233f370a9a939e71fa09bf840a50734e7e33cf4c0ec"
+        },
+        "casa.weight.tt1": {
+          "file_count": 7,
+          "size_bytes": 67216879,
+          "tree_sha256": "7d5f986b1c8c82a015067680e4be6441371af90f866d1aa8a8a27dfc6bbe4cd4"
+        },
+        "casa.weight.tt2": {
+          "file_count": 7,
+          "size_bytes": 67216879,
+          "tree_sha256": "bfd01508f7d3dcb8b3194f80e6d85bb84b4c4466909fe5cdaf3fe221f27b9d82"
+        }
+      },
+      "receipt_sha256": "890e9ca4b615dbac4d18d723dab4877b980764dc36ee48d9038eac0ccd809262",
+      "seconds": 2366.1932339582127,
+      "version": "6.7.5.9"
+    },
+    "wave3-topo-eight-diagnostic": {
+      "input_id": "41548f529679229038760b870ab9211f13a92773f8256ee39e520d8c1244de05",
+      "iterations": 2000,
+      "major_cycles": 3,
+      "products": {
+        "image.image": {
+          "file_count": 7,
+          "size_bytes": 67217485,
+          "tree_sha256": "a5d660d738eac07c4e0c66acda479fbd5a0fd3915ba2797735055a010232db8b"
+        },
+        "image.mask": {
+          "file_count": 7,
+          "size_bytes": 67216907,
+          "tree_sha256": "518798b70ac61e048581764c88a4c03a4ea388bce21e03b72ef7d38685225c60"
+        },
+        "image.model": {
+          "file_count": 7,
+          "size_bytes": 67216936,
+          "tree_sha256": "374822dbaae6aebd5270da0c567bd2a40969750b5f2da5c68e491ed2edf2f603"
+        },
+        "image.pb": {
+          "file_count": 11,
+          "size_bytes": 69316021,
+          "tree_sha256": "5a6f689f22a15ab1e2be5554526704d89ef6f6cb91053a25f188e39333db2a2e"
+        },
+        "image.psf": {
+          "file_count": 7,
+          "size_bytes": 67217430,
+          "tree_sha256": "441a4b209aa83768c01f3dece9e76121df6c155db831a70da303f62e8789da93"
+        },
+        "image.residual": {
+          "file_count": 7,
+          "size_bytes": 67216880,
+          "tree_sha256": "ab0182ae0a1f13bc90a9a6b7a6022f626106eb93073ca857a1f063196891c171"
+        },
+        "image.sumwt": {
+          "file_count": 7,
+          "size_bytes": 108047,
+          "tree_sha256": "84407e907050c0c3dd9aee2a6de4d853d3e440fed2d257b8de3b471d28d5946a"
+        }
+      },
+      "reference_id": "dc7d05012a306cb58ea95d87ea6c2c7bed56c5d5b6ff8997d2487346a5cc99df",
+      "seconds": 127.61819375003688,
+      "stopcode": 1,
+      "version": "6.7.6.14"
+    }
+  },
+  "product_count": 113,
+  "size_bytes": 1984936858
+}
