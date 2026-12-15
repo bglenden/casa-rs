@@ -247,3 +247,27 @@ extrema were positive, as were 83 of all 128 extrema. Across all planes
 6,343 pixels exceeded +0.25 and 6,282 fell below −0.25. The mean signed
 offset was 0.00000240, with every plane's absolute mean below 0.000290.
 The positive tail warrants reporting even though the mean offset is small.
+
+## R1.1 decision
+
+On 2026-12-15 the owner accepted the eight channels in the table for
+this B9 run. The raw model and residual comparisons and all eight
+review flags remain visible. The approval leaves the limits for other
+runs unchanged.
+
+For channel 289 the identical-input experiment isolates a choice between
+nearly equal Clark components. Earlier deep CLEAN comparisons have shown
+similar sensitivity. The other seven planes have the same bounded
+observables, but the first different component was isolated only on 289.
+
+The measured run used four workers and single-precision Metal grids.
+On the CPU, Clark stores active residuals and ranks peaks in double
+precision. Its FFT refresh also uses single-precision arrays. A flip
+from changing one input value by one binary32 step does not identify
+Metal as the cause. The numerical paths are unchanged.
+
+Use [the owner review](artifacts/issue827-b9-review.json) with
+`--finalize-report science-v3.json --review-manifest issue827-b9-review.json`
+and a separate output file. Finalization checked the assessment digest,
+comparison identities and exact triggers. It reported 120 `passed` and
+eight `accepted_reviewed` without reopening the images.

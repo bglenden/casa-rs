@@ -110,3 +110,10 @@ The common major axis differed by 4.77e-7 arcsec and the position angle
 by 2.29e-5 degrees. B3 reports the same beam pair with kernel normalized
 RMS 2.01e-7 and relative area error 1.62e-7. Neither B3 measurement
 changes the B2 verdict.
+
+## R1.1 decision
+
+On 2026-12-15 the owner accepted only the three spatial warnings and
+five beam comparisons above for the frozen B2 run. The identical B3
+arrays and independent beam checks bound the effects. The original
+verdicts and the comparison thresholds remain unchanged.

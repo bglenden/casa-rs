@@ -7183,6 +7183,10 @@ contribute there. [Imaging issue #1515](https://github.com/bglenden/casa-rs/issu
 
 ## Linear mosaicking loses coverage on the same sky grid
 
+The [R1.1 decision](https://github.com/bglenden/casa-rs/blob/main/suites/perf/imager/evidence/issue1517-linearmosaic.md#r11-decision)
+retains the union of valid coverage on equivalent grids. Silent removal
+of valid pixels changes the scientific result.
+
 CASA 6.7.6.14's five `test_tool_linearmosaic.py` cases use two pointings
 with the same 1024 × 1024 × 3 grid. Both image masks equal their beam
 masks. The tests sample the source centre, where both implementations
@@ -13546,3 +13550,11 @@ rejected pixel. With `rmfg=200` and `rmmax=300` this left the value 2
 under 19 of the 20 false mask bits. Both readers agreed on all 380
 valid pixels' turns and every mask bit. Native rejected pixels store
 zero for every product, as the CASA source comment specifies.
+
+### R1.1 rotation measure decision
+
+On 2026-12-15 the owner approved fitting each spectrum independently
+and clearing rejected turn counts. A pixel's fit statistic changing
+with the order of unrelated spectra and a masked pixel inheriting a
+previous fit's output are correctness defects. Keep the independent
+weighted fit and the unchanged upstream comparisons in #2699.

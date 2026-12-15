@@ -159,3 +159,11 @@ product pairs matched in topology, validity masks and finite locations.
 All VLA continuum format comparisons had zero pixel difference. The
 cube comparisons met the same science gate with a small nonzero residual
 difference. The record retains these measurements per product.
+
+## R1.1 decision
+
+On 2026-12-15 the owner accepted the opt-in 10-time × 24-channel
+layout for these selections. It meets the MSv2 timing target within
+the observed variation. Conversion cost is separate. Keep the default
+layout and concurrency unchanged. The full-width continuum and cube
+slowdowns remain tracked in [#2790](https://github.com/bglenden/casa-rs/issues/2790).
