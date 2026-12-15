@@ -166,8 +166,8 @@ separately measured throughput case ignored. The runtime Metal and
 residency filters passed 14 and the application availability and Metal
 continuum filters passed 19. The CLI T1 filters `metal::`,
 `aw_projection::`, `awp2::`, `w_projection::` and
-`diagnostics::auto_grids` passed 41 cases before the explicit-precision
-test change. Use the release profile, `--nocapture --test-threads=1`,
+`diagnostics::auto_grids` passed 41 cases both before and after the explicit
+f32 request change at `69744de7d`. The final M2 build and Clippy passed. Use the release profile, `--nocapture --test-threads=1`,
 and only the imaging feature for the CLI.
 
 ### Frozen IF-8 comparisons
