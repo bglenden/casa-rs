@@ -85,7 +85,16 @@ The report starts with an **Overview** KPI strip and summary table, followed by 
 
 `sim_corruptions_tool` (`oldid=23241`) was reclassified `reference_only` because the guide presents conceptual prose and pseudocode without a runnable dataset.
 
-## Tutorial inventory (Tranches 1-2 and remaining tranches)
+## Tranche 3 verified parity results (2026-12-14, CASA 6.7.6.14 vs. `casa-rs`)
+
+| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
+| --- | ---: | ---: | --- | --- |
+| `alma_sunspot_band6_feathering` | 1314.39 | 156.14 | **Known `#2776` / `#2777` / `#1032` disposition** | 1.54M-row 12m MS `0.0` NRMS / `0` flags; 5/20 images strictly pass (`.pb`, `.psf`, `.sumwt`, `.mask`, `.weight`); Part 3 `tsdimaging` blocked (`#2776`); Part 2 149-pointing Clark clean diverges (`#2777`, vs. NRAO ref FITS `2.95e-7`); standalone Part 4 feathering (`imhead`/`immath`/`imregrid`/`imsubimage`/`feather`/`impbcor`/`exportfits`) passes `<= 3.27e-7` NRMS (`0` mask diffs) |
+| `vla_w49a_data_combination` | 386.85 | 109.36 | **Known `#939` / `#2778` / `#2595` disposition** | `listobs` matched; 4/5 `statwt` MSs `0.0` NRMS / `0` flags; `Aonly`/`Bonly` + combined `.pb`/`.psf`/`.sumwt` pass (`<= 3.48e-4`); 12/13 PNGs; `concat` VLA metadata rejected (`#939`, multi-MS `tclean` fallback used); `Conly`/`Donly` `robust=0` oversampled `sumwt` (`#2778`); unmasked 10k-iter combined `.image` Hogbom tie-breaks (`#2595`, peak & total flux `< 0.08%`) |
+| `vla_g192_bandpass_slope` | 321.77 | 309.76 | **Known `#2779` disposition** | `listobs` matched; 1.77M-row MS `MODEL_DATA` `6.86e-7` NRMS / `0` flags; 9/9 caltables `<= 4.59e-6` NRMS (`0` flag diffs); `fluxscale` exact across all 64 spws; 21/22 PNGs; `G192-BP_3C147_model.png` missing (`plotms coloraxis='ant2'`, `#2779`) |
+| `vla_g55_flagging` | 564.11 | 152.08 | **Known `#2780` / `#2781` / `#1032` / `#2699` disposition** | 2.73M-row `SNR_G55_10s.ms` `0.0` NRMS / `0` flags (619.3M samples); `SNR_G55_10s-hanning.ms` `DATA`/`WEIGHT`/`SIGMA` `0.0` NRMS (395.1M samples); 9/11 PNGs; full-MS `tfcrop`/`rflag`/`extend` gated (`#2780` 28-84 GB `Sample` OOM; standalone `scan='190', spw='0'` `tfcrop`+`extend` passes `0` flags / `0.0` NRMS); same-MS `initBP` passes `2.56e-4` NRMS (`0` flags) while `initPh` diverges when `ea24` flagged (`#2781`); `flagcmd` `#2699`, `Elevation_vs_Time.png` `#1032` |
+
+## Tutorial inventory (Tranches 1-3 and remaining tranches)
 
 Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials marked **1.1** require tasks/tools tracked for `1.1` (such as `uvcontsub`, `imfit`, `imcontsub`, `widebandpbcor`, or `sdintimaging`).
 
@@ -97,15 +106,15 @@ Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials mark
 | `vla_3c391_continuum_mosaic` | [vla_3c391_continuum_mosaic.py](vla_3c391_continuum_mosaic.py) | 1.0 | Tranche 1 | Implemented |
 | `alma_first_look_selfcal` | [alma_first_look_selfcal.py](alma_first_look_selfcal.py) | 1.0 | Tranche 2 | Implemented |
 | `alma_automasking_twhya` | [alma_automasking_twhya.py](alma_automasking_twhya.py) | 1.0 | Tranche 2 | Implemented |
-| `alma_sunspot_band6_feathering` | `alma_sunspot_band6_feathering.py` | 1.0 | Remaining 1.0 | Pending |
+| `alma_sunspot_band6_feathering` | [alma_sunspot_band6_feathering.py](alma_sunspot_band6_feathering.py) | 1.0 | Tranche 3 | Implemented |
 | `alma_m100_data_weights` | `alma_m100_data_weights.py` | 1.0 | Remaining 1.0 | Pending |
 | `alma_m100_band3_combine` | `alma_m100_band3_combine.py` | 1.0 / 1.1 | Remaining 1.0 | Pending |
 | `alma_m100_band3_singledish` | `alma_m100_band3_singledish.py` | 1.0 / 1.1 | Remaining 1.0 | Pending |
 | `vla_self_calibration` | `vla_self_calibration.py` | 1.0 | Remaining 1.0 | Pending |
 | `vla_3c75_polarization` | `vla_3c75_polarization.py` | 1.0 | Remaining 1.0 | Pending |
-| `vla_w49a_data_combination` | `vla_w49a_data_combination.py` | 1.0 | Remaining 1.0 | Pending |
-| `vla_g55_flagging` | `vla_g55_flagging.py` | 1.0 | Remaining 1.0 | Pending |
-| `vla_g192_bandpass_slope` | `vla_g192_bandpass_slope.py` | 1.0 | Remaining 1.0 | Pending |
+| `vla_w49a_data_combination` | [vla_w49a_data_combination.py](vla_w49a_data_combination.py) | 1.0 | Tranche 3 | Implemented |
+| `vla_g55_flagging` | [vla_g55_flagging.py](vla_g55_flagging.py) | 1.0 | Tranche 3 | Implemented |
+| `vla_g192_bandpass_slope` | [vla_g192_bandpass_slope.py](vla_g192_bandpass_slope.py) | 1.0 | Tranche 3 | Implemented |
 | `vla_3c129_pband_continuum` | `vla_3c129_pband_continuum.py` | 1.0 | Remaining 1.0 | Pending |
 | `vla_mg0414_pband_line` | `vla_mg0414_pband_line.py` | 1.0 | Remaining 1.0 | Pending |
 | `sim_vla_ppdisk` | [sim_vla_ppdisk.py](sim_vla_ppdisk.py) | 1.0 | Tranche 2 | Implemented |

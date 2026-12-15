@@ -30,6 +30,12 @@ from compare_helpers import (  # noqa: E402
     discover_ms_relpaths,
     inspect_native_only_image,
 )
+from compare_tranche3 import (  # noqa: E402
+    compare_alma_sunspot_band6_feathering,
+    compare_vla_g55_flagging,
+    compare_vla_g192_bandpass_slope,
+    compare_vla_w49a_data_combination,
+)
 from plot_compare import compare_png_pairs  # noqa: E402
 
 REPO_ROOT = _THIS_DIR.parents[1]
@@ -650,7 +656,11 @@ COMPARATORS = {
     "alma_first_look_imaging": compare_alma_first_look_imaging,
     "alma_first_look_selfcal": compare_alma_first_look_selfcal,
     "alma_automasking_twhya": compare_alma_automasking_twhya,
+    "alma_sunspot_band6_feathering": compare_alma_sunspot_band6_feathering,
     "vla_3c391_continuum_mosaic": compare_vla_3c391_continuum_mosaic,
+    "vla_w49a_data_combination": compare_vla_w49a_data_combination,
+    "vla_g192_bandpass_slope": compare_vla_g192_bandpass_slope,
+    "vla_g55_flagging": compare_vla_g55_flagging,
     "sim_alma_simalma": compare_sim_alma_simalma,
     "sim_aca": compare_sim_aca,
     "sim_vla_ppdisk": compare_sim_vla_ppdisk,

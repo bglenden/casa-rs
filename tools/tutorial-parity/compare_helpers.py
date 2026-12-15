@@ -50,17 +50,23 @@ def compare_caltable(
     tb = casatools.table()
     tb.open(str(casa_cal))
     c_rows = int(tb.nrows())
+    c_cols = set(tb.colnames())
+    val_col = "CPARAM" if "CPARAM" in c_cols else "FPARAM"
     c_flag = np.asarray(tb.getcol("FLAG"))
-    c_cparam = np.asarray(tb.getcol("CPARAM"))
-    has_snr = "SNR" in tb.colnames()
+    c_cparam = np.asarray(tb.getcol(val_col))
+    has_snr = "SNR" in c_cols
     c_snr = np.asarray(tb.getcol("SNR")) if has_snr else None
     tb.close()
 
     tb.open(str(native_cal))
     n_rows = int(tb.nrows())
+    n_cols = set(tb.colnames())
+    if val_col not in n_cols:
+        tb.close()
+        return {"rows": c_rows, "native_rows": n_rows, "passed": False}
     n_flag = np.asarray(tb.getcol("FLAG"))
-    n_cparam = np.asarray(tb.getcol("CPARAM"))
-    n_snr = np.asarray(tb.getcol("SNR")) if has_snr and "SNR" in tb.colnames() else None
+    n_cparam = np.asarray(tb.getcol(val_col))
+    n_snr = np.asarray(tb.getcol("SNR")) if has_snr and "SNR" in n_cols else None
     tb.close()
 
     rows_equal = c_rows == n_rows and c_flag.shape == n_flag.shape and c_cparam.shape == n_cparam.shape
@@ -262,45 +268,100 @@ def compare_deterministic_ms(
     casatools: Any,
     np: Any,
     *,
+    columns: tuple[str, ...] = ("DATA", "WEIGHT", "SIGMA"),
     nrms_limit: float = 1e-3,
     time_atol_s: float = 2e-6,
+    chunk_rows: int = 250_000,
 ) -> dict[str, Any]:
-    """Compare noiseless simulated MS (allows 1-ULP UTC float64 TIME tolerance)."""
-    tb = casatools.table()
-    tb.open(str(casa_ms))
-    c_rows = int(tb.nrows())
-    c_flag = np.asarray(tb.getcol("FLAG"))
-    c_rflag = np.asarray(tb.getcol("FLAG_ROW"))
-    c_time = np.asarray(tb.getcol("TIME"), dtype=np.float64)
-    c_uvw = np.asarray(tb.getcol("UVW"), dtype=np.float64)
-    c_cols = {col: np.asarray(tb.getcol(col)) for col in ("DATA", "WEIGHT", "SIGMA") if col in tb.colnames()}
-    tb.close()
+    """Compare deterministic MS columns via streamed row chunks to bound RAM on multi-GB MSs."""
+    tb_c = casatools.table()
+    tb_n = casatools.table()
+    tb_c.open(str(casa_ms))
+    tb_n.open(str(native_ms))
+    try:
+        c_rows = int(tb_c.nrows())
+        n_rows = int(tb_n.nrows())
+        c_names = set(tb_c.colnames())
+        n_names = set(tb_n.colnames())
+        c_cols_present = [col for col in columns if col in c_names]
+        n_cols_present = [col for col in columns if col in n_names]
+        if c_rows != n_rows or set(c_cols_present) != set(n_cols_present):
+            return {"rows": c_rows, "native_rows": n_rows, "passed": False}
 
-    tb.open(str(native_ms))
-    n_rows = int(tb.nrows())
-    n_flag = np.asarray(tb.getcol("FLAG"))
-    n_rflag = np.asarray(tb.getcol("FLAG_ROW"))
-    n_time = np.asarray(tb.getcol("TIME"), dtype=np.float64)
-    n_uvw = np.asarray(tb.getcol("UVW"), dtype=np.float64)
-    n_cols = {col: np.asarray(tb.getcol(col)) for col in c_cols if col in tb.colnames()}
-    tb.close()
+        flag_diff = 0
+        rflag_diff = 0
+        common_unflagged = 0
+        time_max_abs = 0.0
+        uvw_max_abs = 0.0
+        diff_sq_sum: dict[str, float] = {col: 0.0 for col in c_cols_present}
+        ref_sq_sum: dict[str, float] = {col: 0.0 for col in c_cols_present}
+        any_diff: dict[str, bool] = {col: False for col in c_cols_present}
+        non_finite = False
 
-    if c_rows != n_rows or c_flag.shape != n_flag.shape or set(c_cols) != set(n_cols):
-        return {"rows": c_rows, "native_rows": n_rows, "passed": False}
+        for start in range(0, c_rows, chunk_rows):
+            nrow = min(chunk_rows, c_rows - start)
+            c_flag = np.asarray(tb_c.getcol("FLAG", startrow=start, nrow=nrow))
+            n_flag = np.asarray(tb_n.getcol("FLAG", startrow=start, nrow=nrow))
+            if c_flag.shape != n_flag.shape:
+                return {"rows": c_rows, "native_rows": n_rows, "passed": False}
+            c_rflag = np.asarray(tb_c.getcol("FLAG_ROW", startrow=start, nrow=nrow))
+            n_rflag = np.asarray(tb_n.getcol("FLAG_ROW", startrow=start, nrow=nrow))
+            c_time = np.asarray(tb_c.getcol("TIME", startrow=start, nrow=nrow), dtype=np.float64)
+            n_time = np.asarray(tb_n.getcol("TIME", startrow=start, nrow=nrow), dtype=np.float64)
+            c_uvw = np.asarray(tb_c.getcol("UVW", startrow=start, nrow=nrow), dtype=np.float64)
+            n_uvw = np.asarray(tb_n.getcol("UVW", startrow=start, nrow=nrow), dtype=np.float64)
 
-    flag_diff = int(np.count_nonzero(c_flag != n_flag))
-    rflag_diff = int(np.count_nonzero(c_rflag != n_rflag))
-    time_max_abs = float(np.max(np.abs(n_time - c_time))) if c_time.size else 0.0
-    uvw_max_abs = float(np.max(np.abs(n_uvw - c_uvw))) if c_uvw.size else 0.0
-    valid = ~(c_flag | n_flag)
+            flag_diff += int(np.count_nonzero(c_flag != n_flag))
+            rflag_diff += int(np.count_nonzero(c_rflag != n_rflag))
+            if c_time.size:
+                time_max_abs = max(time_max_abs, float(np.max(np.abs(n_time - c_time))))
+            if c_uvw.size:
+                uvw_max_abs = max(uvw_max_abs, float(np.max(np.abs(n_uvw - c_uvw))))
+
+            valid = ~(c_flag | n_flag)
+            common_unflagged += int(np.count_nonzero(valid))
+            row_valid = (
+                ~np.all(c_flag | n_flag, axis=(0, 1)) if c_flag.ndim == 3 else np.ones(nrow, dtype=bool)
+            )
+            for col in c_cols_present:
+                c_arr = np.asarray(tb_c.getcol(col, startrow=start, nrow=nrow))
+                n_arr = np.asarray(tb_n.getcol(col, startrow=start, nrow=nrow))
+                if c_arr.shape != n_arr.shape:
+                    return {"rows": c_rows, "native_rows": n_rows, "passed": False}
+                if c_arr.shape == c_flag.shape:
+                    if not np.any(valid):
+                        continue
+                    c_sel = np.asarray(c_arr[valid], dtype=np.complex128)
+                    n_sel = np.asarray(n_arr[valid], dtype=np.complex128)
+                else:
+                    if not np.any(row_valid):
+                        continue
+                    c_sel = np.asarray(c_arr[..., row_valid], dtype=np.complex128)
+                    n_sel = np.asarray(n_arr[..., row_valid], dtype=np.complex128)
+                if not np.all(np.isfinite(c_sel)) or not np.all(np.isfinite(n_sel)):
+                    non_finite = True
+                    continue
+                delta = n_sel - c_sel
+                diff_sq_sum[col] += float(np.sum(delta.real * delta.real + delta.imag * delta.imag))
+                ref_sq_sum[col] += float(np.sum(c_sel.real * c_sel.real + c_sel.imag * c_sel.imag))
+                if not any_diff[col] and np.any(delta != 0):
+                    any_diff[col] = True
+    finally:
+        tb_c.close()
+        tb_n.close()
+
+    if non_finite:
+        raise AssertionError("non-finite values in MS column")
+
     col_nrms: dict[str, float] = {}
-    for col, c_arr in c_cols.items():
-        n_arr = n_cols[col]
-        if c_arr.shape == c_flag.shape:
-            col_nrms[col] = nrms(n_arr[valid], c_arr[valid]) if np.any(valid) else 0.0
+    for col in c_cols_present:
+        denom_sq = ref_sq_sum[col]
+        diff_sq = diff_sq_sum[col]
+        if denom_sq > 0.0:
+            col_nrms[col] = math.sqrt(diff_sq / denom_sq)
         else:
-            row_valid = ~np.all(c_flag | n_flag, axis=(0, 1)) if c_flag.ndim == 3 else np.ones(c_rows, dtype=bool)
-            col_nrms[col] = nrms(n_arr[..., row_valid], c_arr[..., row_valid]) if np.any(row_valid) else 0.0
+            col_nrms[col] = 0.0 if not any_diff[col] else math.inf
+
     passed = (
         flag_diff == 0
         and rflag_diff == 0
@@ -311,7 +372,7 @@ def compare_deterministic_ms(
         "rows": c_rows,
         "flag_disagreements": flag_diff,
         "row_flag_disagreements": rflag_diff,
-        "common_unflagged_samples": int(np.count_nonzero(valid)),
+        "common_unflagged_samples": common_unflagged,
         "time_max_abs_s": time_max_abs,
         "uvw_max_m": uvw_max_abs,
         "nrms": col_nrms,
