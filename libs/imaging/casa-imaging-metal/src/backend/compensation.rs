@@ -45,6 +45,7 @@ impl MetalBackend<'_> {
             );
             encoder.endEncoding();
             command.commit();
+            self.usage.fold_cells += floats / 2;
             let slot = &mut self.ring[(self.next + RING - 1) % RING];
             assert!(
                 slot.fold_command.is_none(),

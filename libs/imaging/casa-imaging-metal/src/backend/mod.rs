@@ -205,7 +205,7 @@ impl<'cf> MetalBackend<'cf> {
         command.waitUntilCompleted();
         self.usage.wait += started.elapsed();
         if self.stage_timing {
-            self.usage.completed(&command);
+            self.usage.completed(&command, false);
         }
         if command.status() == MTLCommandBufferStatus::Error {
             let code = command.error().map_or(-1, |error| error.code() as i64);
@@ -643,11 +643,15 @@ impl<'cf> MetalBackend<'cf> {
                         }
                     }
                     Kernel::Spread | Kernel::Residual | Kernel::NativeResidual => {
+                        let start = self.stage_timing.then(std::time::Instant::now);
                         let source = range.start * npol..range.end * npol;
                         values[cells.clone()].copy_from_slice(&block.values[source.clone()]);
                         weights[cells].copy_from_slice(&block.weights[source]);
                         if kernel == Kernel::NativeResidual {
                             sources[here].copy_from_slice(&block.sources[range.clone()]);
+                        }
+                        if let Some(t) = start {
+                            self.usage.copy += t.elapsed();
                         }
                     }
                 }
@@ -833,13 +837,16 @@ impl<'cf> MetalBackend<'cf> {
             return Ok(None);
         };
         let fold = slot.fold_command.take();
-        let commands = [Some(command), fold];
+        let commands = [(Some(command), false), (fold, true)];
         let started = std::time::Instant::now();
         let mut failure = None;
-        for Command(command) in commands.into_iter().flatten() {
+        for (command, is_fold) in commands {
+            let Some(Command(command)) = command else {
+                continue;
+            };
             command.waitUntilCompleted();
             if self.stage_timing {
-                self.usage.completed(&command);
+                self.usage.completed(&command, is_fold);
             }
             if command.status() == MTLCommandBufferStatus::Error {
                 let code = command.error().map_or(-1, |error| error.code() as i64);
@@ -914,33 +921,8 @@ impl Drop for MetalBackend<'_> {
         // Deferred grid work may still run; a backend dropped without
         // `complete` waits for it, and its usage says whether it failed.
         let _ = self.complete();
-        let Usage {
-            applies,
-            samples,
-            predicted,
-            sub_blocks,
-            prepare,
-            wait,
-            gpu,
-            gpu_span,
-            uploaded_cells,
-            failed,
-        } = self.usage;
-        if self.stage_timing && applies > 0 {
-            tracing::info!(
-                target: crate::METAL_STAGE_TIMING,
-                completed = !failed && !std::thread::panicking(),
-                applies,
-                samples,
-                predicted,
-                sub_blocks,
-                kernel_cells = uploaded_cells,
-                prepare_seconds = prepare.as_secs_f64(),
-                wait_seconds = wait.as_secs_f64(),
-                gpu_seconds = gpu,
-                gpu_span_seconds = gpu_span.map_or(0.0, |(first, last)| last - first),
-                "metal backend"
-            );
+        if self.stage_timing {
+            self.usage.log();
         }
     }
 }
