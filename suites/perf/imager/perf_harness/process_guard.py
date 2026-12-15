@@ -71,6 +71,7 @@ def run_guarded(argv, *, cwd, environment, log, wall_seconds=WALL_SECONDS,
             except ProcessLookupError:
                 pass
 
+    confirming_exit = False
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -86,10 +87,18 @@ def run_guarded(argv, *, cwd, environment, log, wall_seconds=WALL_SECONDS,
             if rss >= rss_bytes:
                 reason = "rss_cap"
                 break
-            if proc.poll() is not None:
+            if confirming_exit:
                 if owned - {proc.pid}:
                     reason = "pipeline_exited_with_live_descendants"
                 break
+            if proc.poll() is not None:
+                if not owned - {proc.pid}:
+                    break
+                # ps sampled before poll. A wrapper may have reaped its
+                # child in between. Confirm once after exit, retaining
+                # escaped descendants and the original time and RSS caps.
+                confirming_exit = True
+                continue
             if monitor is not None:
                 reason = monitor()
                 if reason:
