@@ -115,7 +115,8 @@ does not supersede either failure.
 ### L1 forecast stop and bounded controls
 
 [R1.1 issue 2789](https://github.com/bglenden/casa-rs/issues/2789) tracks
-the remaining gridding investigation and equal-pass qualification.
+the equal-pass qualification. The [follow-up measurements](issue2789-metal-fold.md)
+isolate the gridding cost and test the correction on the same inputs.
 
 The [launch and measurements](artifacts/issue827-l1-diagnostic.json)
 record an incomplete native run. The 512-channel attempt on the same
@@ -147,7 +148,7 @@ a capacity of 13.46 GB. The file cache was uncontrolled.
 | 1024² | 64 | 12 | 115.2 | 2.733 | 1.5 |
 
 The [wave executor](../../../../libs/imaging/casa-imaging-runtime/src/pass/wave/mod.rs)
-sends data and PSF contributions separately. Each Metal
+sends data and PSF contributions separately. On `ff28bb01e` each Metal
 [apply](../../../../libs/imaging/casa-imaging-metal/src/backend/mod.rs)
 finishes by [folding](../../../../libs/imaging/casa-imaging-metal/src/kernels.metal)
 rounding errors across the owner's grid. Each complex cell has two
@@ -162,10 +163,9 @@ GPU time rose with grid size at fixed sample count. Across the first
 four runs, doubling channel count from 64 to 128 doubled the number of
 applies as well. The GPU timers include both spreading and folding and
 can overlap across owners. The traffic calculation describes logical
-accesses. Physical memory bandwidth was not measured. To test the cost directly,
-time the two kernels separately before considering a change to fold
-frequency. Preserve the compensated accumulation and check the #991
-precision and chunk-boundary tests before another full measurement.
+accesses. Physical memory bandwidth was not measured. The follow-up
+separates kernel timings and keeps the fold frequency and compensated
+accumulation unchanged.
 
 ## Reference archive
 
