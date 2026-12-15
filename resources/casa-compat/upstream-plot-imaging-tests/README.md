@@ -77,6 +77,15 @@ Use `unittest/vishead/ngc5921.ms` for the modular workflow,
 `unittest/tclean/refim_point.ms` for the small SDINT comparisons.
 The full SDINT suite also needs `unittest/sdintimaging/`.
 
+The [supplemental frequency tests](../../../frontends/casars-python/python/tests/test_synthesisutils.py)
+read the fixtures in place. Stage `unittest/synthesisutils/` on a
+filesystem that supports table locks and set `CASA_RS_TESTDATA_ROOT`
+to the parent of `unittest/`. On the Mac's external volume CASA
+reported an unsupported lock and returned a record without
+`freqstart` for all three SOURCE queries. All four tests passed on
+the internal volume after verifying that the 554 copied files matched
+the originals byte for byte.
+
 Both standalone suites run by default in release qualification. For focused checks from the repository
 root, run each with the pinned CASA interpreter and the native package on
 its import path.
