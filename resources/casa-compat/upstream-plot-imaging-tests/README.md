@@ -154,6 +154,12 @@ The two shadowed `imrebin` methods also passed on both sides when only
 their names were made distinct in a temporary copy. These extra runs and
 the supplemental cases are excluded from the upstream totals.
 
+The owner accepted these nine results on 2026-12-15 under
+[#2699](https://github.com/bglenden/casa-rs/issues/2699), conditional on
+retaining the original failures and passing the supplemental checks.
+All nine supplemental cases passed. The [separate concat replay](../upstream-ms-tests/README.md#concat)
+covers the 22 cases for [#2782](https://github.com/bglenden/casa-rs/issues/2782).
+
 The regionmanager suite also exercises imagemetadata. The runner
 substitutes both tools for that suite. The two widebandpbcor cases use
 the shared tclean module as described above. The paired checks below
