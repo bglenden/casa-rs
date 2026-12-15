@@ -4,6 +4,7 @@
 //! of continuum planes, and transfers one plane per open part at a time.
 
 use crate::restart::product_path;
+use crate::synthesis_density::{self, Density, DensitySum};
 use crate::synthesis_store::{
     check, dimensions, finite, invalid, open_product, plane, valid_pixels,
 };
@@ -17,14 +18,6 @@ use casa_imaging_model::{
 };
 use casa_imaging_products::{MosaicSensitivity, ResidualFamily};
 use std::path::{Path, PathBuf};
-
-fn check_density(image: &PagedImage<f32>) -> Result<(), ImageError> {
-    let info = image.misc_info();
-    if ["d2", "multimapsize"].iter().any(|k| info.get(k).is_some()) {
-        return Err(invalid("Briggs weight-density metadata requires #2756"));
-    }
-    Ok(())
-}
 
 fn same_grid(a: &PagedImage<f32>, b: &PagedImage<f32>) -> Result<(), ImageError> {
     check(a, dimensions(b)?)?;
@@ -132,9 +125,11 @@ impl Store {
                     "Partition gathering requires continuum products (#2756)",
                 ));
             }
-            if name == "gridwt" {
-                check_density(&output)?;
-            }
+            let mut density = if name == "gridwt" {
+                Some(DensitySum::new(Density::read(&output)?))
+            } else {
+                None
+            };
             let mut sum = plane(&output, 0)?;
             sum.fill(0.);
             for (i, part) in self.parts.iter().enumerate() {
@@ -147,15 +142,21 @@ impl Store {
                 } else {
                     same_grid(&source, &output)?;
                 }
-                if name == "gridwt" {
-                    check_density(&source)?;
+                let pixels = plane(&source, 0)?;
+                if let Some(d) = &mut density {
+                    d.add(Density::read(&source)?, &pixels)?;
                 }
-                sum += &plane(&source, 0)?;
+                sum += &pixels;
             }
             finite(&sum)?;
-            results.push((name, output, sum));
+            results.push((name, output, sum, density));
         }
-        for (name, mut output, sum) in results {
+        for (name, mut output, sum, density) in results {
+            if let Some(d) = density {
+                let mut info = output.misc_info();
+                d.finish(&sum, &mut info)?;
+                output.set_misc_info(info)?;
+            }
             if name == "sumwt"
                 && let Some(&flag) = weighted.last()
             {
@@ -187,8 +188,13 @@ impl Store {
             ));
         }
         let raw = plane(&source, 0)?;
+        let metadata = if density {
+            Some(DensitySum::new(Density::read(&source)?))
+        } else {
+            None
+        };
         let pixels = if density {
-            check_density(&source)?;
+            synthesis_density::check_pixels(&raw)?;
             raw
         } else {
             valid_pixels(&source, 0, &raw)?
@@ -198,8 +204,10 @@ impl Store {
         for part in &self.parts {
             let output = open_product(part, name, true)?;
             same_grid(&output, &source)?;
-            if density {
-                check_density(&output)?;
+            if let Some(d) = &metadata {
+                // CASA copies the plane only. The returned global path supplies
+                // the combined coefficients to synthesisimager.setweightdensity.
+                d.check(Density::read(&output)?)?;
             }
             outputs.push(output);
         }

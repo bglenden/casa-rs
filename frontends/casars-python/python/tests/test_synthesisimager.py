@@ -318,6 +318,37 @@ def test_product_conflicts(tmp_path, ms_fixture):
     si.done()
 
 
+def prepare_density(api, vis, prefix, mode, cell, cube, uvdist=""):
+    si = api.synthesisimager()
+    si.selectdata(
+        {
+            "msname": vis,
+            "field": "0",
+            "spw": "0:3~6",
+            "uvdist": uvdist,
+            "datacolumn": "data",
+            "readonly": True,
+        }
+    )
+    si.defineimage(
+        {
+            "imagename": prefix,
+            "imsize": [32, 32],
+            "cell": [f"{cell}arcsec"] * 2,
+            "phasecenter": "",
+            "specmode": "cube" if cube else "mfs",
+            "nchan": 4 if cube else 1,
+        },
+        {"imagename": prefix, "gridder": "standard"},
+    )
+    if cube:
+        si.normalizerinfo({"imagename": prefix, "pblimit": -0.2})
+    si.setweighting(type="natural")
+    assert si.getweightdensity() == ""
+    si.setweighting(type=mode)
+    return si
+
+
 @pytest.mark.parametrize(
     "mode,cell,cube",
     [
@@ -333,34 +364,7 @@ def test_density_exchange(tmp_path, ms_fixture, mode, cell, cube):
     vis = str(shutil.copytree(ms_fixture, tmp_path / "tiny.ms"))
 
     def prepare(api, name):
-        si = api.synthesisimager()
-        prefix = str(tmp_path / name)
-        si.selectdata(
-            {
-                "msname": vis,
-                "field": "0",
-                "spw": "0:3~6",
-                "datacolumn": "data",
-                "readonly": True,
-            }
-        )
-        si.defineimage(
-            {
-                "imagename": prefix,
-                "imsize": [32, 32],
-                "cell": [f"{cell}arcsec"] * 2,
-                "phasecenter": "",
-                "specmode": "cube" if cube else "mfs",
-                "nchan": 4 if cube else 1,
-            },
-            {"imagename": prefix, "gridder": "standard"},
-        )
-        if cube:
-            si.normalizerinfo({"imagename": prefix, "pblimit": -0.2})
-        si.setweighting(type="natural")
-        assert si.getweightdensity() == ""
-        si.setweighting(type=mode)
-        return si
+        return prepare_density(api, vis, str(tmp_path / name), mode, cell, cube)
 
     def density(api, name):
         si = prepare(api, name)
@@ -430,3 +434,78 @@ def test_density_exchange(tmp_path, ms_fixture, mode, cell, cube):
         edge = mode == "uniform" and cell == 120 and suffix == ".psf"
         limit = 0.00113 if edge else 0.001
         assert np.linalg.norm(a - b) < limit * np.linalg.norm(a), suffix
+
+
+def read_density(reader, prefix):
+    image = reader.image()
+    assert image.open(prefix + ".gridwt")
+    try:
+        return image.getchunk(), image.miscinfo()
+    finally:
+        image.done()
+
+
+@pytest.mark.parametrize("mode", ["uniform", "briggs"])
+def test_partition_density_exchange(tmp_path, ms_fixture, mode):
+    """Recombine unequal baseline selections, then consume the returned path."""
+    casa = pytest.importorskip("casatools")
+    vis = str(shutil.copytree(ms_fixture, tmp_path / "tiny.ms"))
+    reference = []
+    for api, name in [(casa, "casa"), (tools, "native")]:
+        # Seed the destination with the first part, never the whole-grid answer.
+        control, full, *parts = prefixes = [str(tmp_path / f"{name}-{i}") for i in range(4)]
+        for prefix, uvdist in zip(prefixes, ["", "<100m", "<100m", ">100m"], strict=True):
+            si = prepare_density(api, vis, prefix, mode, 10, False, uvdist)
+            try:
+                assert si.getweightdensity() == prefix + ".gridwt"
+                si.makepsf()
+                si.unlockimages()
+            finally:
+                si.done()
+        whole, meta = read_density(casa, control)
+        inputs = [read_density(casa, p) for p in parts]
+        combined = sum(x.astype(np.float64) for x, _ in inputs)
+        np.testing.assert_array_equal(whole, combined)
+        f2 = 1.0
+        if mode == "briggs":
+            f2 = sum(
+                info["f2"][0] * np.square(x.astype(np.float64)).sum()
+                for x, info in inputs
+            ) / np.square(combined).sum()
+            assert f2 == pytest.approx(meta["f2"][0], rel=1e-5)
+            assert not np.isclose(f2, inputs[0][1]["f2"][0])
+        normalizer = api.synthesisnormalizer()
+        try:
+            normalizer.setupnormalizer({"imagename": full, "partimagenames": parts})
+            assert normalizer.gatherweightdensity()
+            normalizer.unlockimages()
+            pixels, info = read_density(casa, full)
+            np.testing.assert_array_equal(pixels, whole)
+            assert info["f2"][0] == pytest.approx(f2, rel=1e-5)
+            assert info["d2"][0] == (1 if mode == "briggs" else 0)
+            source = normalizer.scatterweightdensity()
+            assert source == full + ".gridwt"
+            normalizer.unlockimages()
+            for p, (_, original) in zip(parts, inputs, strict=True):
+                scattered, metadata = read_density(casa, p)
+                np.testing.assert_array_equal(scattered, pixels)
+                # SIImageStore copies only pixels. The global file is authoritative.
+                np.testing.assert_array_equal(metadata["f2"], original["f2"])
+        finally:
+            normalizer.done()
+        # Read each global density with the other implementation.
+        replay = str(tmp_path / f"{name}-readback")
+        si = prepare_density(tools if api is casa else casa, vis, replay, mode, 10, False)
+        try:
+            si.setweightdensity(source)
+            si.makepsf()
+            si.unlockimages()
+        finally:
+            si.done()
+        for suffix in (".sumwt", ".psf"):
+            expected = read(casa, control + suffix)[0]
+            actual = read(casa, replay + suffix)[0]
+            assert np.linalg.norm(actual - expected) <= 0.001 * np.linalg.norm(expected)
+        reference.append((pixels, f2))
+    np.testing.assert_array_equal(reference[0][0], reference[1][0])
+    assert reference[0][1] == pytest.approx(reference[1][1], rel=1e-5)

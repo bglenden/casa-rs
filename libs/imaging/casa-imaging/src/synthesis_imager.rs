@@ -10,6 +10,7 @@ use crate::{
     Cancel, HostResources, ImagingRequest, RunContext,
     normalizer::Store,
     restart::product_path,
+    synthesis_density::{self, Density},
     synthesis_params::{self as params, Input},
     synthesis_store::{dimensions, finite, open_product, plane},
 };
@@ -550,41 +551,13 @@ impl Imager {
             return Err("Expected an unmasked density on the image grid (#2751)".into());
         }
         crate::restart::check_coordinates(image.coordinates(), &field.coordinates)?;
-        let info = image.misc_info();
-        if !matches!(
-            info.get("numfield"),
-            Some(V::Scalar(S::Int32(1) | S::UInt32(1)))
-        ) || info.get("dofilter").is_some()
-            || !matches!(
-                info.get("multimapsize"),
-                Some(V::Scalar(S::Int32(1) | S::UInt32(1)))
-            )
-            || !matches!(
-                info.get("val0"),
-                Some(V::Scalar(S::Int32(0) | S::UInt32(0)))
-            )
-            || info.get("key0") != Some(&V::Scalar(S::String(format!("0_{}", self.field_id))))
-        {
-            return Err("Expected one matching global field and no taper (#2751)".into());
-        }
-        let coefficient = |name: &str| match info.get(name) {
-            Some(V::Array(A::Float32(a))) if a.len() == 1 => {
-                Ok(f64::from(*a.iter().next().unwrap()))
-            }
-            _ => Err(format!("Missing density coefficient {name}")),
-        };
-        let (f2, d2) = (coefficient("f2")?, coefficient("d2")?);
+        let density = Density::read(&image)
+            .map_err(err)?
+            .filter(|d| d.field == self.field_id)
+            .ok_or("Expected one matching global field and no taper (#2751)")?;
+        let (f2, d2) = (f64::from(density.f2), f64::from(density.d2));
         let data = plane(&image, 0).map_err(err)?;
-        finite(&data).map_err(err)?;
-        if !f2.is_finite()
-            || !d2.is_finite()
-            || f2 < 0.0
-            || d2 < 0.0
-            || (d2 == 0.0 && f2 == 0.0)
-            || data.iter().any(|x| *x < 0.0)
-        {
-            return Err("Invalid density values".into());
-        }
+        synthesis_density::check_pixels(&data).map_err(err)?;
         let pixels = data.reversed_axes().iter().copied().collect();
         field.density = Some(Arc::new(SavedDensity { pixels, f2, d2 }));
         field.options.insert("weighting".into(), json!("uniform"));
@@ -616,18 +589,12 @@ impl Field {
             product_path(tmp, "gridwt"),
         )
         .map_err(err)?;
-        let mut info = Record::default();
-        for (key, v) in [("f2", f2), ("d2", d2)] {
-            info.upsert(
-                key,
-                A::Float32(casa_core::ArrayD::from_elem(vec![1], v as f32)).into(),
-            );
+        let info = Density {
+            field: id,
+            f2: f2 as f32,
+            d2: d2 as f32,
         }
-        info.upsert("key0", S::String(format!("0_{id}")).into());
-        info.upsert("multimapsize", S::UInt32(1).into());
-        for (key, value) in [("numfield", 1), ("val0", 0)] {
-            info.upsert(key, S::Int32(value).into());
-        }
+        .record();
         image.set_misc_info(info).map_err(err)?;
         image.put_slice(&data, &[0; 4]).map_err(err)?;
         image.save().map_err(err)

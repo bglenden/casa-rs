@@ -170,6 +170,29 @@ def test_partition(tmp_path):
         np.testing.assert_array_equal(ref[3], result[3], err_msg=ref[0])
 
 
+@pytest.mark.parametrize("operation", ["gatherweightdensity", "scatterweightdensity"])
+def test_density_checks_last_partition_before_writing(tmp_path, operation):
+    full, first, last = [
+        write_store(tools, tmp_path / f"p{i}", True, i) for i in (1, 2, 3)
+    ]
+    image = tools.image()
+    assert image.open(last + ".gridwt")
+    try:
+        image.setmiscinfo({"multimapsize": 2})
+    finally:
+        image.done()
+    before = [read(tools, p + ".gridwt") for p in (full, first, last)]
+    normalizer = tools.synthesisnormalizer()
+    try:
+        normalizer.setupnormalizer({"imagename": full, "partimagenames": [first, last]})
+        with pytest.raises(RuntimeError, match="one matching global field"):
+            getattr(normalizer, operation)()
+    finally:
+        normalizer.done()
+    for p, expected in zip((full, first, last), before, strict=True):
+        np.testing.assert_array_equal(read(tools, p + ".gridwt"), expected)
+
+
 def test_gather_replaces_existing_weight(tmp_path):
     full = write_store(tools, tmp_path / "full", False, 5)
     parts = [write_store(tools, tmp_path / f"part{i}", True, i) for i in (1, 2)]

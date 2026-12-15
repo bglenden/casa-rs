@@ -50,6 +50,7 @@ mod start_model_law;
 #[cfg(test)]
 mod store_law;
 pub mod synthesis_clean;
+mod synthesis_density;
 pub mod synthesis_imager;
 pub mod synthesis_params;
 pub mod synthesis_store;

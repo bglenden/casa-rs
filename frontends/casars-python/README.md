@@ -123,6 +123,19 @@ exchange a single untapered `.gridwt` image with CASA. Use
 a snapshot on a matching grid. Calling `setweighting()` clears that
 snapshot. Natural weighting returns an empty density path.
 
+For a partitioned continuum image, pass the full product prefix as
+`imagename` and the contributing prefixes as `partimagenames` to
+`synthesisnormalizer.setupnormalizer()`. Use the same single-field grid
+and untapered weighting on every partition. The normalizer gathers
+uniform or Briggs density planes and recomputes the normalized Briggs
+coefficient from the combined weights. Pass the path returned by
+`scatterweightdensity()` to each imager's `setweightdensity()`.
+CASA copies pixels to the partitions and keeps the combined coefficient
+in the global file. Gathering holds one Float sum plane and one input
+plane at a time, plus a scalar sum of weighted squared norms and image
+tile caches. Faceted and multi-term normalization and multiple density
+maps remain unsupported ([#2756](https://github.com/bglenden/casa-rs/issues/2756)).
+
 For continuum or cube prediction, select a writable copy with
 `readonly=False, usescratch=True` and provide a matching, unmasked
 `.model`. Both `predictmodel()` and a final major cycle can update the
