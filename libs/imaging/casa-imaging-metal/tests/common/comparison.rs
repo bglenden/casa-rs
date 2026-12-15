@@ -7,7 +7,7 @@ use casa_imaging_operator::{
     CpuBackend, GridBackend, MeasurementOperator, Mode, ModeSet, PlaneRange, PreparedModelGrids,
     SampleBuffer, Tile, Work,
 };
-use num_complex::Complex32;
+use num_complex::{Complex32, Complex64};
 
 /// Grid `buffer` in every mode of `modes` with both backends into
 /// accumulators over `tile` and compare them.
@@ -130,4 +130,22 @@ pub fn residual(
             assert_close(&device, &cpu, &label);
         }
     }
+}
+
+/// Relative L2 and maximum error over the reference peak for a nonempty grid.
+pub fn grid_error_vs_f64(actual: &[Complex32], reference: &[Complex64]) -> (f64, f64) {
+    assert_eq!(actual.len(), reference.len());
+    let mut err_sq = 0.0_f64;
+    let mut ref_sq = 0.0_f64;
+    let mut max_err = 0.0_f64;
+    let mut peak = 0.0_f64;
+    for (a, r) in actual.iter().zip(reference) {
+        let diff = (Complex64::new(f64::from(a.re), f64::from(a.im)) - r).norm();
+        err_sq += diff * diff;
+        ref_sq += r.norm_sqr();
+        max_err = max_err.max(diff);
+        peak = peak.max(r.norm());
+    }
+    assert!(peak > 0.0 && ref_sq > 0.0, "empty reference grid");
+    ((err_sq / ref_sq).sqrt(), max_err / peak)
 }

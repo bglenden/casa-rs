@@ -131,8 +131,7 @@ fn compact_contributions_match_f64_across_applies_and_reset() {
         let mut difference = 0.0_f64;
         let mut power = 0.0_f64;
         for (a, b) in f32::cells(actual.storage()).iter().zip(expected) {
-            difference +=
-                (num_complex::Complex64::new(f64::from(a.re), f64::from(a.im)) - b).norm_sqr();
+            difference += (Complex64::new(f64::from(a.re), f64::from(a.im)) - b).norm_sqr();
             power += b.norm_sqr();
         }
         let nrms = (difference / power).sqrt();
@@ -140,23 +139,6 @@ fn compact_contributions_match_f64_across_applies_and_reset() {
         assert!(nrms < 1e-5, "compact accumulation NRMS={nrms}");
         assert_eq!(actual.sumwt(), reference.sumwt());
     }
-}
-
-fn weight_error_vs_f64(actual: &[Complex32], reference: &[Complex64]) -> (f64, f64) {
-    assert_eq!(actual.len(), reference.len());
-    let mut err_sq = 0.0_f64;
-    let mut ref_sq = 0.0_f64;
-    let mut max_err = 0.0_f64;
-    let mut peak = 0.0_f64;
-    for (a, r) in actual.iter().zip(reference) {
-        let diff = (Complex64::new(f64::from(a.re), f64::from(a.im)) - r).norm();
-        err_sq += diff * diff;
-        ref_sq += r.norm_sqr();
-        max_err = max_err.max(diff);
-        peak = peak.max(r.norm());
-    }
-    assert!(peak > 0.0 && ref_sq > 0.0, "empty reference weight grid");
-    ((err_sq / ref_sq).sqrt(), max_err / peak)
 }
 
 /// #804: Astra's 400k-sample MosaicPb distinct-gradient probe on CPU `f32` and
@@ -238,7 +220,8 @@ fn mosaic_weight_with_distinct_pointing_gradients_matches_f64() {
     }
 
     let expected = f64::cells(ref_acc.storage());
-    let (cpu_l2, cpu_max) = weight_error_vs_f64(f32::cells(cpu_f32_acc.storage()), expected);
+    let (cpu_l2, cpu_max) =
+        common::comparison::grid_error_vs_f64(f32::cells(cpu_f32_acc.storage()), expected);
     eprintln!(
         "mosaic distinct-gradient 400k CPU f32 vs f64: rel_l2={cpu_l2:e}, max_peak={cpu_max:e}"
     );
@@ -264,7 +247,8 @@ fn mosaic_weight_with_distinct_pointing_gradients_matches_f64() {
     }
     metal_backend.complete().unwrap();
 
-    let (metal_l2, metal_max) = weight_error_vs_f64(f32::cells(metal_acc.storage()), expected);
+    let (metal_l2, metal_max) =
+        common::comparison::grid_error_vs_f64(f32::cells(metal_acc.storage()), expected);
     eprintln!(
         "mosaic distinct-gradient 400k Metal vs f64: rel_l2={metal_l2:e}, max_peak={metal_max:e}"
     );

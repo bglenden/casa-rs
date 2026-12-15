@@ -255,3 +255,66 @@ counts, cycle controls, topology and metadata. No case was skipped.
 The 512-square IF-8 and copied CASA checks establish small-image
 accuracy. Measure the large VLASS cases separately before drawing
 conclusions on extended f32 accumulation or automatic selection.
+
+## AW accumulation at VLASS grid sizes
+
+Run on an Apple M2 with 24 GB using the release build and the NEON
+FFTW libraries. The ordinary API run passed 27 tests with Metal present.
+Run the large qualification separately from the ignored R2 measurement.
+
+```sh
+cargo test --release --locked -p casa-imaging-metal --test api -- \
+    aw_wide_grids_match_f64 --ignored --nocapture --test-threads=1
+```
+
+The test generates native EVLA cells for two parallel hands, 2.8 and
+3.2 GHz, 0.6 arcsec sampling, the extreme W plane of the corresponding
+field of view, oversampling 20 and a 2048-square working transform.
+It grids 65,536 placements in 16 blocks for each mode. Both W signs
+and both frequencies hit the same central region with different
+subpixel offsets. Each pointing gradient is distinct. This stresses
+accumulation even when weight pre-summing cannot group the samples.
+
+| Grid | Region and basis | Maximum half support | Worst relative L2 | Largest error / peak | Kernel bytes held / bound |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4096² | Full, constant | 44 | 2.735e-8 | 4.801e-8 | 93,534,999 / 93,593,984 |
+| 12,150² | Central 256², two-term Taylor | 50 | 3.314e-8 | 6.515e-8 | 180,408,471 / 180,467,456 |
+
+The bounds include the host tables and device copies. Each mode uses
+a separate accumulator. For each complex cell the device holds 8 bytes
+plus two 8-byte corrections under #991. The CPU control uses 16 bytes.
+Both runs compared every data, PSF and weight plane independently with
+CPU f64, with a 1e-4 ceiling on both metrics and a separate sum-weight
+check. The central tile contains every footprint. It exercises real
+12,150² kernel widths without allocating a full image at that size.
+It gives no evidence for full-image memory admission or CLEAN timing.
+
+### Full 4096² dirty application
+
+On the same M2 the [B2 selection](../workloads/vlass-fragment-all-fields-dirty-4096-four-spw-casa.json)
+used 63 fields, four windows, 32 W planes, two Taylor terms and the
+same verified warm native EVLA cache in both processes. Use the compiled
+CLI at `896d98d2f` with NEON FFTW (80 codelets), four workers, automatic
+memory admission and one major cycle. The table records one run per
+engine from process launch through publication of 18 products. RSS and
+reservation are in decimal GB. The cycle counts are host CPU cycles.
+
+| Requested and observed | Wall s | User s | System s | Cycles × 10⁹ | Peak RSS | Peak reserved | Major s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CPU f64 | 33.55 | 38.42 | 9.05 | 155.23 | 6.44 | 9.05 | 11.44 |
+| Metal f32 | 111.37 | 21.91 | 9.50 | 102.12 | 8.57 | 11.58 | 89.82 |
+
+Both setups took 2.20 s. The CPU admitted all 1,373 MB of cells. The
+Metal plan admitted 804 MB. No isolated cache or arithmetic speed ratio
+can be inferred from these two runs. Automatic AW selection remains on CPU.
+The explicit Metal path uses the same
+[compensated f32 grids](https://github.com/bglenden/casa-rs/issues/991#issuecomment-6549314878)
+as the other gridders.
+
+CASA's image tool read every pixel of both outputs. The maximum relative
+L2 difference was 7.68e-7 on residual.tt1. Shapes, units, masks, finite
+locations and coordinate grids agreed. Five tables carry the fitted
+beam. The major axes differ by 2.39e-7 arcsec and the position angles by
+7.63e-6 degrees. The minor axes match. This is a CPU versus Metal check.
+The separate frozen CASA comparison for #1517 retains its raw beam and
+spatial-structure findings.
