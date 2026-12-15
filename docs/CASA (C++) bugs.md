@@ -13452,6 +13452,21 @@ directory stages the same data successfully. All ten cases pass on
 each implementation. This is a fixture setup defect in the upstream
 test. No task behavior or test assertions were changed.
 
+## Unquoted fixture paths in the upstream fixplanets test (#2759)
+
+In CASA 6.7.6.14, lines 112 and 333 of `test_task_fixplanets.py`
+pass the paths of the MMS and `titan.eml` to unquoted
+`cp` commands. On a Mac volume with spaces and parentheses in its name,
+the shell rejected the commands. With shared MMS subtables preserved,
+nine cases failed on CASA and eleven on casa-rs. A symbolic link to the
+volume did not help because `ctsys.resolve` returned the physical path.
+
+The shared test runner stages data and runs the tests in the system
+temporary directory when the report directory resolves to a shell-sensitive
+path. It also [preserves shared MMS subtables](#fixplanets-with-independent-copies-of-mms-subtables-2759)
+within the scratch copy. On the same volume, all 17 original cases then
+passed on both implementations, including the two FIELD cases.
+
 ## Python callibrary shares omitted mapping lists across records (#2774)
 
 With CASA 6.7.6.14, create a `callibrary`, call `add("a.cal")` and

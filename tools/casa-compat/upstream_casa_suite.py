@@ -8,6 +8,7 @@ from functools import wraps
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -358,6 +359,15 @@ def _fixture_groups(fixture_group):
     return tuple(fixture_group)
 
 
+def _scratch_parent(output):
+    # Upstream tests such as fixplanets and imcontsub use unquoted shell
+    # commands. ctsys.resolve follows links, including links to mounted volumes.
+    for parent in (output.resolve(), Path(tempfile.gettempdir()).resolve()):
+        if shlex.quote(str(parent)) == str(parent):
+            return parent
+    raise ValueError("Set --out or TMPDIR to a path without spaces or shell metacharacters")
+
+
 def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures,
               *, eager_asdm_fixtures=False, no_casa=False, widebandpbcor=False):
     if no_casa and implementation == "casa":
@@ -379,7 +389,9 @@ def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures
         if group != "exportfits" and not source.is_dir():
             raise FileNotFoundError(f"missing upstream fixtures: {source}")
         sources.append(source)
-    with tempfile.TemporaryDirectory(dir=output, prefix=f"{name}-{implementation}-") as directory:
+    with tempfile.TemporaryDirectory(
+        dir=_scratch_parent(output), prefix=f"{name}-{implementation}-"
+    ) as directory:
         scratch = Path(directory)
         staged = scratch / "fixtures"
         staged.mkdir()
@@ -436,10 +448,49 @@ def run_suite(suite, casatestdata, implementation, output, only, trial, fixtures
         return result.returncode
 
 
+def _mms_subtable_links(mms):
+    """Map shared subtable paths to the sub-MS copy that should own the data."""
+    # CASA's makeMMS links the root and sometimes other members to a master.
+    # A network mount can expose those links as directories. Equal contents
+    # alone do not imply shared storage.
+    members = sorted(path for path in (mms / "SUBMSS").iterdir() if path.is_dir())
+    groups = {}
+    for parent in [*members, mms]:
+        for path in parent.iterdir():
+            if path.name == "SUBMSS" or not path.is_dir():
+                continue
+            info = path.stat()
+            groups.setdefault((path.name, info.st_dev, info.st_ino), []).append(path)
+    for paths in groups.values():
+        if len(paths) > 1:
+            # Prefer the real sub-MS directory over a link to it, even when
+            # the master is not the first member in lexical order.
+            owner = min(paths, key=lambda p: (p.parent == mms, p.is_symlink()))
+            for path in paths:
+                if path != owner:
+                    yield path, owner
+
+
 def copy_fixture(source, target):
     if source.is_dir():
+        links = {}
+
+        def skip_aliases(directory, names):
+            parent = Path(directory)
+            if "SUBMSS" in names and (parent / "SUBMSS").is_dir():
+                for alias, owner in _mms_subtable_links(parent):
+                    links.setdefault(alias.parent, {})[alias.name] = os.path.relpath(
+                        owner, alias.parent
+                    )
+            return links.get(parent, {})
+
         # CASACORE persists current row counts in table.lock as well as locks.
-        shutil.copytree(source, target)
+        # Materialize external links so tests never write into casatestdata.
+        shutil.copytree(source, target, ignore=skip_aliases)
+        for directory, aliases in links.items():
+            staged = target / directory.relative_to(source)
+            for name, relative in aliases.items():
+                (staged / name).symlink_to(relative, target_is_directory=True)
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
