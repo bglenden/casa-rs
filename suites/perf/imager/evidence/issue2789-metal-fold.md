@@ -15,7 +15,8 @@ At 128 channels that step accounted for 9.33 of 10.10 summed GPU seconds.
 Restricting it to the region that could receive a contribution reduced it
 to 0.059 seconds. These timings use smaller selections. The subsequent
 [512-channel comparison](issue827-l1.md) completed all 14 passes and
-failed the raw model and residual checks.
+failed the raw model and residual checks. The owner accepted the
+[specific exceptions for R1.1](issue827-l1.md#r11-decision).
 
 ## Work and memory
 

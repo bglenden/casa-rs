@@ -10,13 +10,37 @@ Verification: just docs-check
 [Channel results](artifacts/issue827-l1-science.json) ·
 [Fixed models and continuation](artifacts/issue827-l1-controls.json)
 
-**The full run completed and failed scientific qualification.** The restored
+**The owner accepted this run for R1.1 with [documented exceptions](#r11-decision).**
+The full run completed and failed the original scientific checks. The restored
 image passed on every channel. The model and residual exceeded the raw
 0.001 normalized RMS tolerance. The separate per-channel assessment found
 one peak residual above the convergence limit and ten numerical alerts.
 An independent control reproduced the high peak and cleared it with one
 additional CLEAN component on both implementations. The timed result
 retains all original failures.
+
+## R1.1 decision
+
+On 2026-12-15 the repository owner accepted the following exceptions for
+this 14-pass measurement and approved closing #827 and #2789.
+
+- The model and residual exceeded the full-cube normalized RMS limit.
+  Every restored plane passed. The [fixed-model replays](#fixed-model-diagnosis)
+  traced the residual differences in both tested windows to the saved models.
+- Channels 56, 218, 245, 267, 272, 280, 289, 298, 300 and 322 triggered
+  [numerical review](#per-channel-checks). The ten alerts remain visible.
+- Channel 420 exceeded the peak residual limit by 5.36 µJy/beam at the
+  pass cap. In the [separate continuation](#convergence-on-channel-420),
+  both implementations selected the same single component and reached
+  threshold. The timed run excludes this extra work.
+
+This decision applies only to the [recorded comparison](artifacts/issue827-l1-full.json)
+with SHA-256 `947a442b0dc3787d319080282d0d68ef97b84eac6a385d440a8c094ec82f7608`
+and the [saved channel assessment](artifacts/issue827-l1-science.json)
+with SHA-256 `3f5fe03c60df5e80c199a02ba588da1452b6e314c5e9680b3ae3599586033329`.
+The controller verdict remains `scientifically-failed`. The channel
+assessment retains 501 passes, ten review alerts and one hard failure.
+The shared thresholds and stopping rules remain unchanged.
 
 ## Matched timing
 

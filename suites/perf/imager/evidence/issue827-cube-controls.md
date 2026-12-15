@@ -15,6 +15,8 @@ recovered October LSRK input passes all nine checks at 512 channels.
 The three-plane C-array control passes. The [full C-array comparison](issue827-l1.md)
 completed 14 passes. Its restored image passed on every plane. The raw
 model and residual checks failed, and channel 420 missed convergence.
+The [R1.1 decision](issue827-l1.md#r11-decision) records the accepted
+exceptions for this measurement.
 
 ## Measurement
 
