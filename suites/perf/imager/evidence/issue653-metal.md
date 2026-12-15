@@ -1,7 +1,7 @@
 # Metal qualification on Apple M2
 
 Truth class: current descriptive
-Last reality check: 2026-12-14
+Last reality check: 2026-12-15
 Verification: just docs-check
 
 [Issue 653](https://github.com/bglenden/casa-rs/issues/653) ·
@@ -25,7 +25,7 @@ taps and the different mosaic dish supports. The time-varying POINTING
 mosaic weight image differed from CPU f64 by 9.98e-8 relative L2 and
 3.58e-7 relative to peak.
 
-## AW-projection control
+## AW-projection control before enabling Metal
 
 Use the archived IF-8 `refim_mawproject.ms` kernel fixtures
 `mawproject-aproject-dirty` and `mawproject-aproject-hogbom`, with each
@@ -46,10 +46,8 @@ CLI SHA-256 was `07c568d3c7fcfd40555c30f4c16a561ce8201535e20cbb42674a4a0e917bcbb
 All masks and finite locations agreed. Sum weights agreed exactly.
 Times include process startup and publication, with other work on the
 same SSD and uncontrolled filesystem cache. The public GPU requests
-both returned `KernelSetOnMetal` before imaging. The kernel tests cannot
-establish AW image accuracy or speed on Metal. The per-mode support
-checks and the bound on resident AW kernel copies identified in #653
-still need verification before enabling that route.
+both returned `KernelSetOnMetal` before imaging. The [single-domain AW run](#explicit-single-domain-aw-projection)
+below repeats the comparison with the route enabled.
 
 ## Shared-grid measurement and pilot replay
 
@@ -79,7 +77,7 @@ locations. The user mask, PB and sum weights match exactly. The restored
 image differs by 3.34e-7 on CPU and 4.75e-7 on Metal. These elapsed
 times include publication, with concurrent calibration, compilation
 and uncontrolled cache state. This control establishes standard-grid
-agreement. AW qualification remains outstanding.
+agreement.
 
 Both replay summaries report 13,899,600 gridded samples, 668 actual
 components and three major cycles, matching CASA's iteration and cycle
@@ -94,8 +92,8 @@ and the position angle by at most 7.44e-5 degrees.
 ## Explicit single-domain W projection
 
 Select `backend=gpu` and `gridprecision=f32`. Automatic routing keeps W
-on CPU pending performance qualification. AW, multi-domain W and f64
-Metal grids remain unsupported. The same operator supplies W cells to
+on CPU pending performance qualification. Multi-domain W and f64 Metal grids
+remain unsupported. The same operator supplies W cells to
 gridding, prediction and residual gridding. Device kernel storage stays
 within the operator's existing kernel charge, independent of sample
 count. The new T0 comparison checks this bound after all three operations
@@ -122,3 +120,138 @@ All 15 shapes, masks and finite locations matched CASA. Worst normalized
 RMS was 2.11e-6 on PSF term 1. Process wall was 43.38 s and peak RSS
 was 4,184,932,352 bytes during concurrent testing. This single run
 establishes correctness only.
+
+## Explicit single-domain AW projection
+
+Use `backend=gpu` on a Metal 3 unified-memory device. The GPU uses f32
+grids. Automatic selection still runs W, AW and AWP2 on the CPU. The
+AWP2 request test checks explicit f32 on GPU and its refusal on CPU
+and automatic routes. The test suite retains the f64 Metal refusal.
+
+### Cell selection and memory
+
+CASA 6.7.6.14 `AWVisResampler::DataToGrid` and `GridToData` can select
+different cells for the same sample. The former uses the rotated W and
+can select the conjugate frequency. The latter uses the original W and
+native frequency. `AWProjectFT` uses weight cells for the PSF. AWPLPG
+selects a signed parallactic-angle row and uses zero W for the PSF.
+The CPU and GPU now use the operator's transform-specific selection.
+Prediction and gridding can have different fine offsets, supports,
+normalizations and conjugations even in a fused residual dispatch.
+
+The operator counts each physical cell once across all pairs of group
+indices. Count the imaging and weight taps in every reachable group,
+including rotated groups, independently of host cache eviction. Per
+shared device store the bound in bytes is the sum of those tap bytes,
+16 times the number of fine-offset pairs across all Mueller planes,
+272 per cell for device and host tables and 1,024 fixed bytes. AWP2
+counts its zero-W weight cells once per angle and frequency. A sample
+record grew from 56 to 64 bytes. Six slots of at most 32,768 samples
+add 1,572,864 bytes per backend. The number of keys encountered or
+samples processed does not enlarge the reservation.
+
+The release Metal API tests use a fresh native four-group AW catalog
+with 16 gridding and prediction pairs and a squinted AWP2 set with two
+angles and two W planes. They compare data, PSF, sensitivity, prediction,
+and residuals with and without samples, including edge placements,
+against CPU within 1e-4 of peak and check the sum weights.
+
+| Operator | Distinct cells | Bytes held | Bound in bytes |
+| --- | ---: | ---: | ---: |
+| AW | 8 | 145182 | 147200 |
+| AWP2 | 6 | 15368663 | 15370624 |
+
+On the M2 the release Metal API checks passed 27 cases, with the
+separately measured throughput case ignored. The runtime Metal and
+residency filters passed 14 and the application availability and Metal
+continuum filters passed 19. The CLI T1 filters `metal::`,
+`aw_projection::`, `awp2::`, `w_projection::` and
+`diagnostics::auto_grids` passed 41 cases before the explicit-precision
+test change. Use the release profile, `--nocapture --test-threads=1`,
+and only the imaging feature for the CLI.
+
+### Frozen IF-8 comparisons
+
+Use the earlier AW control geometry and all 11 `mawproject-` rows in
+the IF-8 kernel catalog. Single-window cases select SPW 1. Two-term
+MT-MFS uses SPWs 0, 1 and 2 with a 1.2 GHz reference. The field 0
+control also runs at its own phase centre. Set `parallel=false`,
+`gridprecision=f32`, `stage_timing=true` and
+`CASA_RS_IMAGER_RUN_SUMMARY=1`. Run `casars-imager --json-run` with
+each catalog request. The release binary SHA-256 was
+`ac1922014699362f410b9d3a7e860078488c0649747f5e113be724db3264c5f5`.
+Each summary reported Metal, f32 and one worker. Compare all image
+tables to the frozen CASA tables. Exclude the JSON summary from the
+image inventory.
+
+Read-only imports use each reference's CASA convolution cache. Fresh
+native generation uses the supplied VLA surface, a 2048-square grid
+and oversampling 20, with a separate empty cache for each case. Times
+are sums of the reported phase durations through publication, including
+preparation. OS cache state and concurrent work were uncontrolled.
+
+| Case | Cache | Images | Worst NRMS excluding weak weight | Phase sum (s) |
+| --- | --- | ---: | ---: | ---: |
+| Dirty, field 0 | Imported | 7 | 2.00e-7 | 0.52 |
+| Dirty, field 0 at its own centre | Imported | 7 | 2.37e-7 | 0.50 |
+| Dirty, field 1 | Imported | 7 | 2.44e-7 | 0.48 |
+| Dirty, all fields | Imported | 7 | 2.11e-7 | 0.82 |
+| Högbom, 30 iterations | Imported | 8 | 1.06e-6 | 0.65 |
+| MT-MFS dirty | Imported | 18 | 2.15e-7 | 1.40 |
+| MT-MFS, 30 iterations | Imported | 19 | 1.03e-5 | 2.32 |
+| Dirty, all fields | Fresh | 7 | 2.00e-7 | 10.76 |
+| Högbom, 30 iterations | Fresh | 8 | 1.61e-6 | 11.03 |
+| MT-MFS dirty | Fresh | 18 | 5.08e-6 | 32.00 |
+| MT-MFS, 30 iterations | Fresh | 19 | 1.71e-5 | 32.67 |
+
+All 125 shapes, masks, finite locations and brightness units matched.
+WCS reference values, pixels and increments agreed to relative 1e-12
+and absolute 1e-15. Across 13 beams the maximum axis and angle
+differences were 3.052e-5 arcsec and 7.63e-6 degrees. The peak-relative
+sum-weight error was at most 1.70e-7 against a 5e-5 limit.
+
+Of the 125 images, 121 met 0.001 NRMS directly. For `.weight.tt1`,
+dirty and CLEAN NRMS were 0.001548514 and 0.001548506 on imported
+cells and 0.001943339 and 0.001943316 on fresh cells. CPU controls
+on imported cells gave 0.002331805 for f32 and 0.001618682 for f64.
+Apply the existing [weak Taylor weight rule](../perf_harness/taylor_weight_gate.py)
+only to this moment using [the paired measurement](../../../../tools/casa-compat/check_tclean_taylor_weights.py).
+The four GPU cases had reference L2 and peak ratios of 1.543e-6 and
+2.281e-6, both below 0.001. Matrix-relative L2 error was at most
+2.999e-9 and peak error at most 2.782e-8, both below 1e-6. The raw
+measurements remain part of the result.
+
+### Copied CASA AWP2 cases
+
+Generate the [case matrix](../../../../resources/casa-compat/upstream-plot-imaging-tests/README.md#generate-the-tclean-case-inventory)
+from the unmodified CASA 6.7.6.14 `test_task_tclean.py`. Use
+`tools/casa-compat/tclean_case_matrix.py` with these selectors and
+separate working copies for model-writing cases.
+
+```sh
+--backend gpu --precision f32 \
+  --case-prefix test_wproject.test_wterm_awp2. \
+  --case-prefix test_wproject.test_wterm_squint_awp2. \
+  --case-prefix test_widefield.test_widefield_awp2_
+```
+
+Initially, explicit f32 failed validation on all five before a kernel
+ran. Omitting the precision gave five passes. After the request fix
+at `69744de7d`, replay the same staged calls with explicit f32 against
+the retained CASA replies and images using the matrix driver's
+`compare_step` and `compare_products`. The Python extension SHA-256 was
+`45da8d966207b98739e6b86670a65abcc976bcc5eab4302e07e475e509c1b9b2`.
+All five calls and 53 product comparisons passed, including iteration
+counts, cycle controls, topology and metadata. No case was skipped.
+
+| Case | Image products | Worst NRMS | Product |
+| --- | ---: | ---: | --- |
+| W term | 9 | 1.16e-6 | residual |
+| W term with squint | 9 | 8.11e-7 | residual |
+| Wide-field MFS | 8 | 1.03e-5 | residual |
+| Wide-field cube | 8 | 9.21e-5 | residual |
+| Wide-field MT-MFS | 19 | 3.75e-6 | image.tt1 |
+
+The 512-square IF-8 and copied CASA checks establish small-image
+accuracy. Measure the large VLASS cases separately before drawing
+conclusions on extended f32 accumulation or automatic selection.
