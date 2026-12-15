@@ -82,3 +82,55 @@ and restored image differed by 0.00318, 0.01848 and 0.000361 normalized
 RMS respectively. The [component replay](issue827-b9.md#first-differing-component-on-input-channel-289)
 explains the split in the B9 experiment. The short three-plane result
 does not supersede either failure.
+
+### L1 forecast stop and bounded controls
+
+The [launch and measurements](artifacts/issue827-l1-diagnostic.json)
+record an incomplete native run. The 512-channel attempt on the same
+input targeted 14 major cycles (`--nmajor 13`). After 6,987.45 seconds,
+its forecast reached 30,507.44 seconds against a limit of 30,500.
+The first major cycle was still running. Three completed waves spent
+2,134.2, 2,134.8 and 2,132.9 seconds accumulating, together 92% of the
+elapsed time. Sampled peak RSS was 11.67 GB against a 19 GiB ceiling.
+Free disk space and swap growth stayed within the launch limits. There
+is no matched per-pass time or product comparison for L1.
+
+The same Metal binary ran seven initial gridding controls using the first
+96 times (33,696 rows), `--niter 0 --nmajor 0 --metal-stage-timing`, 0.06
+arcsec pixels and the same start and channel increment. For N output
+planes, select `0:0~N` to cover the extra interpolation channel. The
+first four runs retained the CLEAN mask. The last three omitted it at
+every size. All seven completed within 300 seconds each. The largest
+physical footprint was 10.95 GB. Reservations peaked at 13.38 GB against
+a capacity of 13.46 GB. The file cache was uncontrolled.
+
+| Image | Planes per wave | Applies per owner | Derived fold traffic, GB | Sum of GPU times, s | Accumulation, s |
+|---|---:|---:|---:|---:|---:|
+| 1024² | 16 | 4 | 9.6 | 0.278 | 0.1 |
+| 1024² | 32 | 6 | 28.8 | 0.806 | 0.4 |
+| 1024² | 64 | 12 | 115.2 | 2.963 | 1.5 |
+| 1024² | 124 + 4 | 24 | 460.8 | 12.063 | 5.5 |
+| 256² | 64 | 12 | 7.55 | 0.512 | 0.2 |
+| 512² | 64 | 12 | 30.20 | 0.963 | 0.5 |
+| 1024² | 64 | 12 | 115.2 | 2.733 | 1.5 |
+
+The [wave executor](../../../../libs/imaging/casa-imaging-runtime/src/pass/wave/mod.rs)
+sends data and PSF contributions separately. Each Metal
+[apply](../../../../libs/imaging/casa-imaging-metal/src/backend/mod.rs)
+finishes by [folding](../../../../libs/imaging/casa-imaging-metal/src/kernels.metal)
+rounding errors across the owner's grid. Each complex cell has two
+components with three f32 values each. Reading and rewriting all three
+costs 48 logical bytes per cell. With both grids, the count in these
+runs is `48 × 2 × padded_width² × planes × applies_per_owner`. The
+padded widths were 320, 640 and 1250. Planes are partitioned across
+owners, so multiplying by the owner count again would overstate traffic.
+
+The last three runs each processed 4,313,088 data and PSF samples.
+GPU time rose with grid size at fixed sample count. Across the first
+four runs, doubling channel count from 64 to 128 doubled the number of
+applies as well. The GPU timers include both spreading and folding and
+can overlap across owners. The traffic calculation describes logical
+accesses. Physical memory bandwidth was not measured. To test the cost directly,
+time the two kernels separately before considering a change to fold
+frequency. Preserve the compensated accumulation and check the #991
+precision and chunk-boundary tests before another full measurement.
