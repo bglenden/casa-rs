@@ -13063,6 +13063,34 @@ positive. This path can create the empty mask before setupMask runs.
 casa-rs defaults to zero. The paired test specifies zero explicitly so
 both implementations start without noise estimation.
 
+## `synthesisimager.setimage` aborts during validation (#2751)
+
+With the CASA 6.7.6.14 Linux x86-64 wheel and Python 3.12.14, select
+`unittest/vishead/ngc5921.ms` using `synthesisimager.setdata` with
+`field="0"`, `spw="0:3~6"` and `readonly=True`. Use the first row of
+`FIELD/PHASE_DIR` as a J2000 direction in radians. In an isolated process,
+call `setimage` with a fresh image name, `nx=ny=32`, 10 arcsecond cells,
+that phase centre, `stokes="I"` and `nchan=-1`. The process aborts with
+`free(): invalid pointer` (SIGABRT, exit 134). Switching the selection
+to `selectdata` does not prevent the abort.
+
+In upstream revision `9c42dc103`, the parameter-based
+`SynthesisImager::defineImage` in `SynthesisImager.cc` appends the
+result of `impars.verify()` to an error string. The zero-argument
+`SynthesisParamsImage::verify() const` in `SynthesisUtilMethods.cc`
+declares a string result and calls `verify(False)` without returning
+it. This is undefined behaviour. In the wheel, the call to delete
+at the end of this wrapper has its return address at the start of
+`SynthesisParamsDeconv::verify`. That symbol in the abort trace does
+not indicate a failure in deconvolution.
+
+The record form `defineimage` calls the boolean overload directly
+via `fromRecord`. With either selection API, a one-plane standard MFS
+grid and natural weights, CASA writes a PSF with peak 200928.15625
+and a weight sum of 200928. casa-rs uses `selectdata` and `defineimage`
+for this profile (PSF peak 200928.140625, weight sum 200928). It raises
+`NotImplementedError` with #2751 for `setdata` and `setimage`.
+
 ## Releasing a synthesisimager store handle aborts CASA (#2751, #2753)
 
 With CASA 6.7.6.14 on macOS, select field 0 and channels 3–6 of

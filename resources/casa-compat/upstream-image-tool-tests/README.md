@@ -17,6 +17,27 @@ points. CASA still supplies the other tools used to build fixtures and
 inspect results. Both runs get separate local fixture copies and working
 directories. Each implementation writes its own pytest log and JUnit report.
 
+### Image metadata
+
+The 511 Wave 1 checks in [#2731](https://github.com/bglenden/casa-rs/pull/2731)
+include 451 cases in 16 upstream task modules, 56 in three upstream tool
+modules and four local comparisons. Count the shared `regionmanager`
+module once. Its 34 cases are part of the 56. The
+[four direct checks](../../../frontends/casars-python/python/tests/test_imagemetadata.py)
+cover detached calls and reopening, single-beam headers, per-plane beams
+and CASA readback after native edits. They generate their input images
+with CASA 6.7.6.14. Run them with the native package and CASA installed.
+
+```sh
+python3 -m pytest -q frontends/casars-python/python/tests/test_imagemetadata.py
+```
+
+The [release record](../upstream-plot-imaging-tests/README.md#verifying-the-staged-casa-tests)
+lists the original assertions that failed after restoring the upstream
+files. A local pass does not replace a failed upstream assertion.
+
+### Large images and invalid inputs
+
 The `image_statistics` case `test_CAS_11460` creates a 32.2 GiB Float
 cube. Run it on a volume with room for the cube and its scratch data. To
 run the other statistics cases on a smaller volume, use
