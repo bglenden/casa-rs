@@ -7181,6 +7181,36 @@ casa-rs uses both masks for both contributions. A pixel masked in either
 input contributes neither signal nor coverage, and valid pointings still
 contribute there. [Imaging issue #1515](https://github.com/bglenden/casa-rs/issues/1515)
 
+## Linear mosaicking loses coverage on the same sky grid
+
+CASA 6.7.6.14's five `test_tool_linearmosaic.py` cases use two pointings
+with the same 1024 × 1024 × 3 grid. Both image masks equal their beam
+masks. The tests sample the source centre, where both implementations
+agree. The full images expose two separate problems.
+
+* In a fresh mosaic, `LinearMosaic::makeEmptyImage` represents the
+  reference right ascension as −1.0494882958398402 rad. The input uses
+  5.233697011339746 rad. These denote the same longitude, but the
+  coordinate comparison in `ImageRegrid` sends the inputs through linear
+  interpolation. At mask edges it rejects 2,646 and 2,572 valid beam
+  samples respectively. Summing the two regridded beams reproduces
+  CASA's flat-noise weights to 2.51e-8 normalized RMS. Adding exactly
+  2π to the output longitude before regridding restores every sample.
+  Forcing interpolation with the corrected longitude reintroduces losses.
+  The fresh mosaics lose 3,294 samples with positive combined coverage.
+* Adding the second pointing to a copy of the first produces accurate
+  stored values but leaves the first mask on the signal and weight
+  images. It conceals 156,155 samples with positive combined coverage.
+  CASA also omits the brightness unit on new signal and Sault images.
+
+casa-rs adds valid contributions directly on the common grid, exposes
+the combined weights and preserves Jy/beam on signal and Sault images.
+All 15 arrays match independent double-precision sums within 5.84e-8
+normalized RMS, with identical nonzero support. The
+[reproducer](../tools/casa-compat/linearmosaic_oracle.py) records the raw
+CASA comparisons and the longitude control for
+[#1517](https://github.com/bglenden/casa-rs/issues/1517).
+
 ## `bandpass` suppresses its runtime exceptions
 
 - CASA version: 6.7.6.14

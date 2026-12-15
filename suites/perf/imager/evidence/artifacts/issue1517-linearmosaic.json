@@ -1,0 +1,438 @@
+{
+  "casa": {
+    "test_flat_noise": {
+      "seconds": 1.254092082963325,
+      "products": [
+        "linmos.fn.image",
+        "linmos.fn.image.weight",
+        "linmos.fn.sault.image"
+      ]
+    },
+    "test_flat_noise_existing_image": {
+      "seconds": 0.2353656250052154,
+      "products": [
+        "linmos.step.image",
+        "linmos.step.pb",
+        "linmos.step.sault.image"
+      ]
+    },
+    "test_flat_noise_flat_sky_input": {
+      "seconds": 1.2572597920661792,
+      "products": [
+        "linmos.fn2.image",
+        "linmos.fn2.image.weight",
+        "linmos.fn2.sault.image"
+      ]
+    },
+    "test_flat_sky": {
+      "seconds": 1.2457341250265017,
+      "products": [
+        "linmos.fs.image",
+        "linmos.fs.image.weight",
+        "linmos.fs.sault.image"
+      ]
+    },
+    "test_flat_sky_flat_sky_input": {
+      "seconds": 1.2172620830824599,
+      "products": [
+        "linmos.fs2.image",
+        "linmos.fs2.image.weight",
+        "linmos.fs2.sault.image"
+      ]
+    }
+  },
+  "native": {
+    "test_flat_noise": {
+      "seconds": 0.34548004099633545,
+      "products": [
+        "linmos.fn.image",
+        "linmos.fn.image.weight",
+        "linmos.fn.sault.image"
+      ]
+    },
+    "test_flat_noise_existing_image": {
+      "seconds": 0.29206758295185864,
+      "products": [
+        "linmos.step.image",
+        "linmos.step.pb",
+        "linmos.step.sault.image"
+      ]
+    },
+    "test_flat_noise_flat_sky_input": {
+      "seconds": 0.2727281659608707,
+      "products": [
+        "linmos.fn2.image",
+        "linmos.fn2.image.weight",
+        "linmos.fn2.sault.image"
+      ]
+    },
+    "test_flat_sky": {
+      "seconds": 0.27135591697879136,
+      "products": [
+        "linmos.fs.image",
+        "linmos.fs.image.weight",
+        "linmos.fs.sault.image"
+      ]
+    },
+    "test_flat_sky_flat_sky_input": {
+      "seconds": 0.27091016701888293,
+      "products": [
+        "linmos.fs2.image",
+        "linmos.fs2.image.weight",
+        "linmos.fs2.sault.image"
+      ]
+    }
+  },
+  "mask_losses": [
+    {
+      "original": 2646,
+      "wrapped": 0,
+      "forced": 2732
+    },
+    {
+      "original": 2572,
+      "wrapped": 0,
+      "forced": 2686
+    }
+  ],
+  "regrid_vs_casa_weight": 2.4970674982937323e-08,
+  "products": {
+    "linmos.fn.image": {
+      "native_vs_direct": 3.244246895120864e-08,
+      "native_vs_casa": 0.1841256222582261,
+      "casa_vs_direct": 0.1811970189698814,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "Jy/beam",
+      "casa_unit": ""
+    },
+    "linmos.fn.image.weight": {
+      "native_vs_direct": 2.5006976212247133e-08,
+      "native_vs_casa": 0.015573973079052818,
+      "casa_vs_direct": 0.015564717416798993,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "",
+      "casa_unit": ""
+    },
+    "linmos.fn.sault.image": {
+      "native_vs_direct": 4.453933814403545e-08,
+      "native_vs_casa": 0.033340595144940754,
+      "casa_vs_direct": 0.03332221199204924,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "Jy/beam",
+      "casa_unit": ""
+    },
+    "linmos.step.image": {
+      "native_vs_direct": 3.244246895120864e-08,
+      "native_vs_casa": 6.987810943679977e-08,
+      "casa_vs_direct": 7.627098717313692e-08,
+      "casa_zeros_on_support": 0,
+      "casa_masked_on_support": 156155,
+      "mask_mismatches": 2835683,
+      "native_unit": "Jy/beam",
+      "casa_unit": "Jy/beam"
+    },
+    "linmos.step.pb": {
+      "native_vs_direct": 2.5006976212247133e-08,
+      "native_vs_casa": 0.0,
+      "casa_vs_direct": 2.5006976212247133e-08,
+      "casa_zeros_on_support": 0,
+      "casa_masked_on_support": 156155,
+      "mask_mismatches": 2835683,
+      "native_unit": "",
+      "casa_unit": ""
+    },
+    "linmos.step.sault.image": {
+      "native_vs_direct": 4.453933814403545e-08,
+      "native_vs_casa": 2.2120505703219016e-08,
+      "casa_vs_direct": 4.935871714355684e-08,
+      "casa_zeros_on_support": 0,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "Jy/beam",
+      "casa_unit": ""
+    },
+    "linmos.fn2.image": {
+      "native_vs_direct": 2.370095590011042e-08,
+      "native_vs_casa": 0.18412562223663484,
+      "casa_vs_direct": 0.18119701876302727,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "Jy/beam",
+      "casa_unit": ""
+    },
+    "linmos.fn2.image.weight": {
+      "native_vs_direct": 2.5006976212247133e-08,
+      "native_vs_casa": 0.015573973079052818,
+      "casa_vs_direct": 0.015564717416798993,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "",
+      "casa_unit": ""
+    },
+    "linmos.fn2.sault.image": {
+      "native_vs_direct": 4.247803973446272e-08,
+      "native_vs_casa": 0.03334059504088499,
+      "casa_vs_direct": 0.033322211815571066,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "Jy/beam",
+      "casa_unit": ""
+    },
+    "linmos.fs.image": {
+      "native_vs_direct": 4.692281590509853e-08,
+      "native_vs_casa": 0.18286997275066333,
+      "casa_vs_direct": 0.17997120663035948,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "Jy/beam",
+      "casa_unit": ""
+    },
+    "linmos.fs.image.weight": {
+      "native_vs_direct": 3.170925779550969e-08,
+      "native_vs_casa": 0.0023153866390190204,
+      "casa_vs_direct": 0.002315220207718452,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "",
+      "casa_unit": ""
+    },
+    "linmos.fs.sault.image": {
+      "native_vs_direct": 5.392139536101437e-08,
+      "native_vs_casa": 0.006235666290693106,
+      "casa_vs_direct": 0.006235518339470017,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "Jy/beam",
+      "casa_unit": ""
+    },
+    "linmos.fs2.image": {
+      "native_vs_direct": 3.663914603696832e-08,
+      "native_vs_casa": 0.18286997224999899,
+      "casa_vs_direct": 0.17997120642060094,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "Jy/beam",
+      "casa_unit": ""
+    },
+    "linmos.fs2.image.weight": {
+      "native_vs_direct": 3.170925779550969e-08,
+      "native_vs_casa": 0.0023153866390190204,
+      "casa_vs_direct": 0.002315220207718452,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "",
+      "casa_unit": ""
+    },
+    "linmos.fs2.sault.image": {
+      "native_vs_direct": 5.835971201357962e-08,
+      "native_vs_casa": 0.006235666191136233,
+      "casa_vs_direct": 0.006235518315018127,
+      "casa_zeros_on_support": 3294,
+      "casa_masked_on_support": 0,
+      "mask_mismatches": 0,
+      "native_unit": "Jy/beam",
+      "casa_unit": ""
+    }
+  },
+  "casa_differences": [
+    "linmos.fn.image",
+    "linmos.fn.image.weight",
+    "linmos.fn.sault.image",
+    "linmos.step.image",
+    "linmos.step.pb",
+    "linmos.step.sault.image",
+    "linmos.fn2.image",
+    "linmos.fn2.image.weight",
+    "linmos.fn2.sault.image",
+    "linmos.fs.image",
+    "linmos.fs.image.weight",
+    "linmos.fs.sault.image",
+    "linmos.fs2.image",
+    "linmos.fs2.image.weight",
+    "linmos.fs2.sault.image"
+  ],
+  "trials": [
+    {
+      "mode": "native",
+      "trial": "0",
+      "warmup": true,
+      "wall": 1.201043792,
+      "user": 2.133431999999999,
+      "sys": 0.26494699999999993,
+      "maximum resident set size": 259047424,
+      "instructions retired": 70388251704,
+      "cycles elapsed": 19928077829,
+      "peak memory footprint": 121914400
+    },
+    {
+      "mode": "casa",
+      "trial": "0",
+      "warmup": true,
+      "wall": 5.016518916000001,
+      "user": 3.415163,
+      "sys": 0.44745099999999993,
+      "maximum resident set size": 466812928,
+      "instructions retired": 102455721330,
+      "cycles elapsed": 25844885109,
+      "peak memory footprint": 200672168
+    },
+    {
+      "mode": "native",
+      "trial": "1",
+      "warmup": false,
+      "wall": 1.214012085,
+      "user": 2.133838,
+      "sys": 0.264098,
+      "maximum resident set size": 257916928,
+      "instructions retired": 70402505502,
+      "cycles elapsed": 19926255199,
+      "peak memory footprint": 121537520
+    },
+    {
+      "mode": "casa",
+      "trial": "1",
+      "warmup": false,
+      "wall": 4.756091666,
+      "user": 3.3623439999999993,
+      "sys": 0.419647,
+      "maximum resident set size": 403537920,
+      "instructions retired": 102681112428,
+      "cycles elapsed": 25803323219,
+      "peak memory footprint": 200442768
+    },
+    {
+      "mode": "casa",
+      "trial": "2",
+      "warmup": false,
+      "wall": 4.7511518740000005,
+      "user": 3.3628620000000007,
+      "sys": 0.4155789999999999,
+      "maximum resident set size": 404471808,
+      "instructions retired": 102604264000,
+      "cycles elapsed": 25787336299,
+      "peak memory footprint": 200721368
+    },
+    {
+      "mode": "native",
+      "trial": "2",
+      "warmup": false,
+      "wall": 1.214506417,
+      "user": 2.1284340000000004,
+      "sys": 0.264208,
+      "maximum resident set size": 264437760,
+      "instructions retired": 70452667838,
+      "cycles elapsed": 19951914890,
+      "peak memory footprint": 122782704
+    },
+    {
+      "mode": "casa",
+      "trial": "3",
+      "warmup": false,
+      "wall": 4.776226917000001,
+      "user": 3.3634990000000005,
+      "sys": 0.41966799999999993,
+      "maximum resident set size": 404488192,
+      "instructions retired": 102659542350,
+      "cycles elapsed": 25807644815,
+      "peak memory footprint": 201327552
+    },
+    {
+      "mode": "native",
+      "trial": "3",
+      "warmup": false,
+      "wall": 1.250239168,
+      "user": 2.1482779999999995,
+      "sys": 0.26802000000000004,
+      "maximum resident set size": 263946240,
+      "instructions retired": 70483237259,
+      "cycles elapsed": 19986478576,
+      "peak memory footprint": 122520560
+    },
+    {
+      "mode": "native",
+      "trial": "4",
+      "warmup": false,
+      "wall": 1.340483501,
+      "user": 2.9044869999999996,
+      "sys": 0.27317499999999995,
+      "maximum resident set size": 248348672,
+      "instructions retired": 70467809731,
+      "cycles elapsed": 22140124487,
+      "peak memory footprint": 122749912
+    },
+    {
+      "mode": "casa",
+      "trial": "4",
+      "warmup": false,
+      "wall": 4.814217793,
+      "user": 3.3601069999999997,
+      "sys": 0.420966,
+      "maximum resident set size": 406175744,
+      "instructions retired": 102628662921,
+      "cycles elapsed": 25818249193,
+      "peak memory footprint": 201409496
+    },
+    {
+      "mode": "native",
+      "trial": "5",
+      "warmup": false,
+      "wall": 1.235881334,
+      "user": 2.1330090000000004,
+      "sys": 0.26635000000000003,
+      "maximum resident set size": 256442368,
+      "instructions retired": 70461224944,
+      "cycles elapsed": 19948643174,
+      "peak memory footprint": 125436912
+    },
+    {
+      "mode": "casa",
+      "trial": "5",
+      "warmup": false,
+      "wall": 4.870436917,
+      "user": 3.360987,
+      "sys": 0.41355999999999987,
+      "maximum resident set size": 404586496,
+      "instructions retired": 102598095235,
+      "cycles elapsed": 25782447705,
+      "peak memory footprint": 200934360
+    },
+    {
+      "mode": "casa",
+      "trial": "6",
+      "warmup": false,
+      "wall": 4.769112168,
+      "user": 3.364775000000001,
+      "sys": 0.41986500000000004,
+      "maximum resident set size": 404537344,
+      "instructions retired": 102663038345,
+      "cycles elapsed": 25826046759,
+      "peak memory footprint": 201409496
+    },
+    {
+      "mode": "native",
+      "trial": "6",
+      "warmup": false,
+      "wall": 1.226149125,
+      "user": 2.1358359999999985,
+      "sys": 0.268571,
+      "maximum resident set size": 255541248,
+      "instructions retired": 70472232950,
+      "cycles elapsed": 19967707114,
+      "peak memory footprint": 122373056
+    }
+  ]
+}
