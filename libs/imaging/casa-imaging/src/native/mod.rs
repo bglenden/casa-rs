@@ -239,6 +239,7 @@ pub(crate) fn batch_route(
     let stores = routes
         .into_iter()
         .map(|(opened, selection, plan, pointing_budget)| {
+            let shared_pointing_table = opened.msv2().is_some();
             let store = match &write_back {
                 Some(write_back) => imaging::RouteStore::Write(Box::new(
                     write_back
@@ -252,6 +253,7 @@ pub(crate) fn batch_route(
                 selection,
                 plan,
                 pointing_budget,
+                shared_pointing_table,
             })
         })
         .collect::<Result<Vec<_>, NativeError>>()?;

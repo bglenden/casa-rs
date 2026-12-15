@@ -249,6 +249,17 @@ mod tests {
         }
         ms.save().expect("save");
         let observation = open(&path, &OpenOptions::default()).expect("open");
+        // A shared scan must preserve both the physical-order coverage
+        // and the nearest endpoints of each separate field query.
+        let shared = observation
+            .aw_pointing(&PointingRequest {
+                partition: PartitionId(0),
+                direction: PointingDirection::Beam,
+                antennas: vec![AntennaId(0), AntennaId(1), AntennaId(2)],
+                times: original_time + 5.0..=original_time + 195.0,
+                budget_bytes: observation.pointing_bytes().expect("pointing bound"),
+            })
+            .unwrap();
         for (antenna, offset, covering, before, after) in [
             (0, 11.0, Some(0), Some(2), Some(0)),
             (1, 195.0, Some(4), Some(7), Some(4)),
@@ -270,8 +281,12 @@ mod tests {
                 })
                 .expect("aw pointing");
             let bracket = series.bracket(antenna, time).expect("bracket");
-            let actual = [bracket.covering, bracket.before, bracket.after]
-                .map(|candidate| candidate.map(|candidate| candidate.direction_rad[0]));
+            let values = |bracket: casa_observation::PointingBracket| {
+                [bracket.covering, bracket.before, bracket.after]
+                    .map(|candidate| candidate.map(|candidate| candidate.direction_rad[0]))
+            };
+            let actual = values(bracket);
+            assert_eq!(values(shared.bracket(antenna, time).unwrap()), actual);
             assert_eq!(
                 actual,
                 [covering, before, after].map(|row| row.map(ra)),
