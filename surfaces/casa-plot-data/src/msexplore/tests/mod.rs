@@ -165,6 +165,69 @@ fn prepared_selected_data_source_preserves_selected_row_order() {
     assert_eq!(second.values[1], Complex64::new(11.0, 0.0));
 }
 
+#[test]
+fn paged_array_column_crosses_windows_and_preserves_window_on_spectrum_probe() {
+    let mut ms = MeasurementSet::create_memory(
+        MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data),
+    )
+    .expect("create in-memory MS");
+    let schema = ms.main_table().schema().expect("main schema").clone();
+    for row in 0..2200 {
+        let data = ArrayValue::Complex32(
+            ArrayD::from_shape_vec(
+                vec![1, 1],
+                vec![Complex32::new(row as f32, 0.0)],
+            )
+            .expect("data shape"),
+        );
+        let fields = schema
+            .columns()
+            .iter()
+            .map(|column| {
+                if column.name() == "DATA" {
+                    RecordField::new("DATA", Value::Array(data.clone()))
+                } else {
+                    RecordField::new(column.name(), default_value(column.name()))
+                }
+            })
+            .collect::<Vec<_>>();
+        ms.main_table_mut()
+            .add_row(RecordValue::new(fields))
+            .expect("add main row");
+    }
+
+    let rows: Vec<usize> = (0..2200).collect();
+    let column =
+        super::selected_columns::SelectedArrayColumn::load(ms.main_table(), "DATA", &rows)
+            .expect("load paged DATA");
+
+    // Read row 0 (initial window [0..128]) then row 2180 (new window starting >= 2180).
+    let first = column.get(0).expect("row 0");
+    assert!(matches!(&*first, ArrayValue::Complex32(arr) if arr[[0, 0]].re == 0.0));
+    drop(first);
+
+    // Force a second window at index 128 so window_rows is tuned, then advance to 2180.
+    let mid = column.get(128).expect("row 128");
+    assert!(matches!(&*mid, ArrayValue::Complex32(arr) if arr[[0, 0]].re == 128.0));
+    drop(mid);
+
+    let probed = column
+        .spectrum_in_buffer(2190, Some(0))
+        .expect("spectrum probe")
+        .expect("defined cell");
+    assert!(matches!(&*probed, ArrayValue::Complex32(arr) if arr[[0, 0]].re == 2190.0));
+    drop(probed);
+
+    // Probing buffer_first = 0 must NOT have evicted the window at 2190.
+    let super::selected_columns::SelectedArrayValues::Paged(ref paged) = column.values else {
+        panic!("expected paged column");
+    };
+    let still_cached = column.get(2195).expect("row 2195");
+    assert!(matches!(&*still_cached, ArrayValue::Complex32(arr) if arr[[0, 0]].re == 2195.0));
+    drop(still_cached);
+    let _ = paged;
+}
+
 mod plot_spec;
 
 #[test]

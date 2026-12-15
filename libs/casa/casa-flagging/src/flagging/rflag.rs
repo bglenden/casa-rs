@@ -61,6 +61,20 @@ pub(super) fn apply_rflag_flags(
     if let Some(widths) = widths {
         check_channel_bins(ms, widths, &display_ms_path(ms))?;
     }
+    if view.is_none() && !calibration && public_ms && time_average.flatten().is_none() {
+        return stream_rflag_batches(
+            ms,
+            selected_rows,
+            channel_selections,
+            request,
+            calculate,
+            columns.as_mut(),
+            correlations.as_ref(),
+            active,
+            widths,
+            averaged_time,
+        );
+    }
     let loaded = load_automatic_samples(
         ms,
         selected_rows,
@@ -213,7 +227,7 @@ pub(super) fn apply_rflag_flags(
     Ok(changes)
 }
 
-fn apply_rflag_result(
+pub(super) fn apply_rflag_result(
     samples: &[Sample],
     modified: &[bool],
     flags_by_row: BTreeMap<usize, ArrayD<bool>>,
@@ -243,7 +257,7 @@ fn apply_rflag_result(
     Ok(out)
 }
 
-fn extend_rflag_selected_channels(
+pub(super) fn extend_rflag_selected_channels(
     groups: &[(AutoflagChunk, Vec<Sample>)],
     axes: &AveragedSampleAxes,
     flags_by_row: &BTreeMap<usize, ArrayD<bool>>,
@@ -579,7 +593,11 @@ pub(super) struct RFlagHistograms {
 impl RFlagHistograms {
     /// Unscaled thresholds for the public calculate report and flagging.
     /// CASA applies the scale factors only when testing for flags.
-    fn into_thresholds(self, request: &FlagDataRequest, casa_arithmetic: bool) -> RFlagThresholds {
+    pub(super) fn into_thresholds(
+        self,
+        request: &FlagDataRequest,
+        casa_arithmetic: bool,
+    ) -> RFlagThresholds {
         let cutoffs = |histograms: BTreeMap<FieldSpwKey, ChannelHistogram>,
                        scalar: Option<f64>,
                        supplied: &BTreeMap<FieldSpwKey, f64>| {
@@ -646,7 +664,7 @@ impl RFlagThresholds {
         self
     }
 
-    fn public_report(&self, request: &FlagDataRequest, active: bool) -> RFlagThresholdReport {
+    pub(super) fn public_report(&self, request: &FlagDataRequest, active: bool) -> RFlagThresholdReport {
         let rows = |values: &BTreeMap<FieldSpwKey, f64>,
                     scalar: Option<f64>,
                     supplied: &BTreeMap<FieldSpwKey, f64>| {

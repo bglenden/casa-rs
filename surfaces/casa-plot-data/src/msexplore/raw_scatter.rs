@@ -483,19 +483,15 @@ pub(super) fn build_generic_visibility_scatter(
         } else {
             selected_uvw.get(row_slot).copied().unwrap_or([0.0; 3])
         };
-        let flags = selected_flags
-            .as_ref()
-            .map(|column| visibility_flags(column, row_slot, [corr_count, chan_count]))
-            .transpose()?;
         let row_arrays_started = timing_enabled.then(Instant::now);
         let weight_values = selected_weights
             .as_ref()
-            .map(|column| float_axis_values(column.get(row_slot)?, corr_count, "WEIGHT"))
+            .map(|column| float_axis_values(&*column.get(row_slot)?, corr_count, "WEIGHT"))
             .transpose()?
             .unwrap_or_else(|| vec![0.0; corr_count]);
         let sigma_values = selected_sigmas
             .as_ref()
-            .map(|column| float_axis_values(column.get(row_slot)?, corr_count, "SIGMA"))
+            .map(|column| float_axis_values(&*column.get(row_slot)?, corr_count, "SIGMA"))
             .transpose()?
             .unwrap_or_else(|| vec![0.0; corr_count]);
         let weight_spectrum_cell = match &selected_weight_spectrum {
@@ -504,7 +500,7 @@ pub(super) fn build_generic_visibility_scatter(
             None => None,
         };
         let weight_spectrum_grid = weight_spectrum_cell
-            .map(|cell| float_grid_from_array(cell, "WEIGHT_SPECTRUM"))
+            .map(|cell| float_grid_from_array(&cell, "WEIGHT_SPECTRUM"))
             .transpose()?
             .or_else(|| {
                 (needs_weight_spectrum || needs_calibrated_weights)
@@ -516,7 +512,7 @@ pub(super) fn build_generic_visibility_scatter(
             None => None,
         };
         let sigma_spectrum_grid = sigma_spectrum_cell
-            .map(|cell| float_grid_from_array(cell, "SIGMA_SPECTRUM"))
+            .map(|cell| float_grid_from_array(&cell, "SIGMA_SPECTRUM"))
             .transpose()?
             .or_else(|| {
                 (needs_sigma_spectrum || needs_observed_weights)
@@ -629,6 +625,11 @@ pub(super) fn build_generic_visibility_scatter(
         }
 
         let scan_number_value = selected_scan_numbers[row_slot];
+        let flag_plane = selected_flags
+            .as_ref()
+            .map(|column| visibility_flags(column, row_slot, [corr_count, chan_count]))
+            .transpose()?;
+        let flags = flag_plane.as_ref().map(|plane| plane.view());
         let antenna1_value = selected_antenna1[row_slot];
         let row_time_value = selected_times[row_slot];
         if let Some(coordinates) = &pointing_coordinates {

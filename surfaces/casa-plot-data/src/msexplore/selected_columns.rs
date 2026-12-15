@@ -133,7 +133,7 @@ pub(super) fn selected_uvw_values(
 }
 
 pub(super) fn selected_plot_weight_spectrum<'a>(
-    ms: &MeasurementSet,
+    ms: &'a MeasurementSet,
     rows: &[usize],
     calibration: Option<&PlotMsInput<'a>>,
 ) -> Result<Option<SelectedArrayColumn<'a>>, String> {
@@ -156,8 +156,155 @@ pub(super) fn selected_plot_weight_spectrum<'a>(
         .transpose()
 }
 
+const DEFAULT_PAGE_WINDOW_ROWS: usize = 128;
+const TARGET_PAGE_WINDOW_BYTES: usize = 16 * 1024 * 1024;
+const MIN_PAGE_WINDOW_ROWS: usize = 32;
+const MAX_PAGE_WINDOW_ROWS: usize = 2048;
+
+pub(super) enum CellRef<'a> {
+    Borrowed(&'a ArrayValue),
+    Cached(std::cell::Ref<'a, ArrayValue>),
+}
+
+impl std::ops::Deref for CellRef<'_> {
+    type Target = ArrayValue;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(value) => value,
+            Self::Cached(value) => value,
+        }
+    }
+}
+
+struct PagedWindow {
+    start: usize,
+    cells: Vec<Option<ArrayValue>>,
+    window_rows: usize,
+}
+
+impl Default for PagedWindow {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            cells: Vec::new(),
+            window_rows: DEFAULT_PAGE_WINDOW_ROWS,
+        }
+    }
+}
+
+pub(super) struct PagedArrayColumn<'a> {
+    table: &'a Table,
+    column: &'static str,
+    row_indices: Vec<usize>,
+    window: std::cell::RefCell<PagedWindow>,
+    buffer_first_present: std::cell::RefCell<Option<(usize, bool)>>,
+}
+
+fn estimate_cell_bytes(value: &ArrayValue) -> usize {
+    match value {
+        ArrayValue::Bool(values) => values.len(),
+        ArrayValue::UInt8(values) => values.len(),
+        ArrayValue::UInt16(values) => values.len() * 2,
+        ArrayValue::Int16(values) => values.len() * 2,
+        ArrayValue::Float32(values) => values.len() * 4,
+        ArrayValue::Int32(values) => values.len() * 4,
+        ArrayValue::UInt32(values) => values.len() * 4,
+        ArrayValue::Float64(values) => values.len() * 8,
+        ArrayValue::Complex32(values) => values.len() * 8,
+        ArrayValue::Int64(values) => values.len() * 8,
+        ArrayValue::Complex64(values) => values.len() * 16,
+        ArrayValue::String(values) => values.len() * 24,
+    }
+}
+
+impl PagedArrayColumn<'_> {
+    fn ensure_window(&self, row_slot: usize) -> Result<(), String> {
+        {
+            let win = self.window.borrow();
+            if row_slot >= win.start && row_slot < win.start + win.cells.len() {
+                return Ok(());
+            }
+        }
+        if row_slot >= self.row_indices.len() {
+            return Ok(());
+        }
+        let window_rows = self.window.borrow().window_rows;
+        let end = (row_slot + window_rows).min(self.row_indices.len());
+        let cells = self
+            .table
+            .column_accessor(self.column)
+            .map_err(|error| error.to_string())?
+            .array_cells_owned(&self.row_indices[row_slot..end])
+            .map_err(|error| error.to_string())?;
+        let next_window_rows = cells
+            .iter()
+            .flatten()
+            .next()
+            .map_or(window_rows, |sample| {
+                let cell_bytes = estimate_cell_bytes(sample).max(1);
+                (TARGET_PAGE_WINDOW_BYTES / cell_bytes)
+                    .clamp(MIN_PAGE_WINDOW_ROWS, MAX_PAGE_WINDOW_ROWS)
+            });
+        *self.window.borrow_mut() = PagedWindow {
+            start: row_slot,
+            cells,
+            window_rows: next_window_rows,
+        };
+        Ok(())
+    }
+
+    fn try_find(&self, row_slot: usize) -> Result<Option<CellRef<'_>>, String> {
+        self.ensure_window(row_slot)?;
+        let win = self.window.borrow();
+        let Some(offset) = row_slot
+            .checked_sub(win.start)
+            .filter(|&index| index < win.cells.len())
+        else {
+            return Ok(None);
+        };
+        if win.cells[offset].is_none() {
+            return Ok(None);
+        }
+        Ok(Some(CellRef::Cached(std::cell::Ref::map(win, |w| {
+            w.cells[offset].as_ref().expect("checked defined cell")
+        }))))
+    }
+
+    fn has_row_without_evicting(&self, row_slot: usize) -> Result<bool, String> {
+        if let Some(&(cached_slot, present)) = self.buffer_first_present.borrow().as_ref()
+            && cached_slot == row_slot
+        {
+            return Ok(present);
+        }
+        if row_slot >= self.row_indices.len() {
+            return Ok(false);
+        }
+        let present = {
+            let win = self.window.borrow();
+            row_slot
+                .checked_sub(win.start)
+                .filter(|&index| index < win.cells.len())
+                .map(|offset| win.cells[offset].is_some())
+        };
+        let present = match present {
+            Some(found) => found,
+            None => self
+                .table
+                .column_accessor(self.column)
+                .map_err(|error| error.to_string())?
+                .array_cells_owned(&[self.row_indices[row_slot]])
+                .map_err(|error| error.to_string())?
+                .first()
+                .is_some_and(Option::is_some),
+        };
+        *self.buffer_first_present.borrow_mut() = Some((row_slot, present));
+        Ok(present)
+    }
+}
+
 pub(super) enum SelectedArrayValues<'a> {
-    Stored(Vec<Option<ArrayValue>>),
+    Paged(PagedArrayColumn<'a>),
     Projected(Vec<Option<&'a ArrayValue>>),
     DefaultModel(Vec<Arc<ArrayValue>>),
 }
@@ -169,23 +316,27 @@ pub(super) struct SelectedArrayColumn<'a> {
 
 impl<'a> SelectedArrayColumn<'a> {
     pub(super) fn load(
-        table: &Table,
+        table: &'a Table,
         column: &'static str,
         row_indices: &[usize],
     ) -> Result<Self, String> {
-        let values = table
+        let _ = table
             .column_accessor(column)
-            .map_err(|error| error.to_string())?
-            .array_cells_owned(row_indices)
             .map_err(|error| error.to_string())?;
         Ok(Self {
             column,
-            values: SelectedArrayValues::Stored(values),
+            values: SelectedArrayValues::Paged(PagedArrayColumn {
+                table,
+                column,
+                row_indices: row_indices.to_vec(),
+                window: std::cell::RefCell::new(PagedWindow::default()),
+                buffer_first_present: std::cell::RefCell::new(None),
+            }),
         })
     }
 
     pub(super) fn load_for_plot(
-        table: &Table,
+        table: &'a Table,
         column: &'static str,
         rows: &[usize],
         calibration: Option<&PlotMsInput<'a>>,
@@ -220,16 +371,26 @@ impl<'a> SelectedArrayColumn<'a> {
         })
     }
 
-    pub(super) fn find(&self, row_slot: usize) -> Option<&ArrayValue> {
+    pub(super) fn try_find(&self, row_slot: usize) -> Result<Option<CellRef<'_>>, String> {
         match &self.values {
-            SelectedArrayValues::Stored(values) => values.get(row_slot).and_then(Option::as_ref),
-            SelectedArrayValues::Projected(values) => values.get(row_slot).copied().flatten(),
-            SelectedArrayValues::DefaultModel(values) => values.get(row_slot).map(Arc::as_ref),
+            SelectedArrayValues::Paged(paged) => paged.try_find(row_slot),
+            SelectedArrayValues::Projected(values) => Ok(values
+                .get(row_slot)
+                .copied()
+                .flatten()
+                .map(CellRef::Borrowed)),
+            SelectedArrayValues::DefaultModel(values) => {
+                Ok(values.get(row_slot).map(|v| CellRef::Borrowed(v.as_ref())))
+            }
         }
     }
 
-    pub(super) fn get(&self, row_slot: usize) -> Result<&ArrayValue, String> {
-        self.find(row_slot).ok_or_else(|| {
+    pub(super) fn find(&self, row_slot: usize) -> Option<CellRef<'_>> {
+        self.try_find(row_slot).ok().flatten()
+    }
+
+    pub(super) fn get(&self, row_slot: usize) -> Result<CellRef<'_>, String> {
+        self.try_find(row_slot)?.ok_or_else(|| {
             format!(
                 "msexplore requires {} data for selected row slot {row_slot}",
                 self.column
@@ -241,20 +402,29 @@ impl<'a> SelectedArrayColumn<'a> {
         &self,
         row_slot: usize,
         buffer_first: Option<usize>,
-    ) -> Result<Option<&ArrayValue>, String> {
+    ) -> Result<Option<CellRef<'_>>, String> {
         match buffer_first {
-            Some(first) if self.find(first).is_some() => self.get(row_slot).map(Some),
-            Some(_) => Ok(None),
-            None => Ok(self.find(row_slot)),
+            Some(first) => {
+                let present = match &self.values {
+                    SelectedArrayValues::Paged(paged) => paged.has_row_without_evicting(first)?,
+                    _ => self.try_find(first)?.is_some(),
+                };
+                if present {
+                    self.get(row_slot).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }
+            None => self.try_find(row_slot),
         }
     }
 
     fn visibility_grid(&self, row_slot: usize) -> Result<ComplexGrid, String> {
         let cell = self.get(row_slot)?;
         if self.column == "FLOAT_DATA" {
-            float_visibility_grid(cell)
+            float_visibility_grid(&cell)
         } else {
-            complex_grid_from_array(cell)
+            complex_grid_from_array(&cell)
         }
     }
 }
@@ -275,7 +445,7 @@ pub(super) enum PreparedSelectedDataSource<'a> {
 
 impl<'a> PreparedSelectedDataSource<'a> {
     pub(super) fn new(
-        ms: &MeasurementSet,
+        ms: &'a MeasurementSet,
         column: MsDataColumn,
         row_indices: &[usize],
         calibration: Option<&PlotMsInput<'a>>,

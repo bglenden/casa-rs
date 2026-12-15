@@ -426,7 +426,8 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
         }
         let corr_types = descriptions.correlations(&data_description, &polarization, ddid)?;
 
-        let flags = match selected_flags.get(row_slot)? {
+        let flag_cell = selected_flags.get(row_slot)?;
+        let flags = match &*flag_cell {
             ArrayValue::Bool(values) => {
                 values.view().into_dimensionality::<Ix2>().map_err(|_| {
                     "msexplore expects FLAG cells with shape [num_corr, num_chan]".to_string()
@@ -453,8 +454,8 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
             ));
         }
         let weight_values =
-            float_axis_values(selected_weights.get(row_slot)?, corr_count, "WEIGHT")?;
-        let sigma_values = float_axis_values(selected_sigmas.get(row_slot)?, corr_count, "SIGMA")?;
+            float_axis_values(&*selected_weights.get(row_slot)?, corr_count, "WEIGHT")?;
+        let sigma_values = float_axis_values(&*selected_sigmas.get(row_slot)?, corr_count, "SIGMA")?;
         let buffer_first = time_bins
             .and_then(|plan| plan.input_buffer_first_slot(row_slot))
             .or(channel_buffer_first);
@@ -463,7 +464,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
             .map(|column| column.spectrum_in_buffer(row_slot, buffer_first))
             .transpose()?
             .flatten()
-            .map(|cell| float_grid_from_array(cell, "WEIGHT_SPECTRUM"))
+            .map(|cell| float_grid_from_array(&cell, "WEIGHT_SPECTRUM"))
             .transpose()?
             .or_else(|| {
                 (needs_weight_spectrum || needs_calibrated_weights)
@@ -480,7 +481,7 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
             })
             .transpose()?
             .flatten()
-            .map(|cell| float_grid_from_array(cell, "SIGMA_SPECTRUM"))
+            .map(|cell| float_grid_from_array(&cell, "SIGMA_SPECTRUM"))
             .transpose()?
             .or_else(|| {
                 (needs_sigma_spectrum || needs_observed_weights)
