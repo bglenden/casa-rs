@@ -75,3 +75,38 @@ Use `bench_simobserve.py` with the Wave 1 plan for synthetic-MS comparison.
 For writer throughput, disable prediction and use a filesystem representative
 of the target hardware. Use the executable's `--help` and the workload
 manifests for argument and workload inventories.
+
+## Guarded Mac runs against frozen images
+
+Use [run_frozen_imager.py](run_frozen_imager.py) for a single native CLI
+measurement with a verified local CASA reference. Stage the input,
+reference products and any mask separately. Record their tree hashes
+with the [tree identity helper](perf_harness/tree_identity.py). Use a
+fresh output directory for each attempt.
+
+```sh
+python3 suites/perf/imager/run_frozen_imager.py --plan target/plan.json --out target/attempt
+```
+
+The [plan example](test_run_frozen_imager.py) shows the required keys.
+Use absolute paths in `argv`, `reference_prefix`, `casa_python` and
+`turnaround`. Include `--stage-timing --log-stderr-priority INFO` and
+omit `--imagename`. Pin the actual revision and binary digest. Use the
+workload's full `comparison` object and the measured execution plan
+(backend, precision and worker count). The owner of the run verifies
+that the host is quiet and exclusively reserved. The runner checks for
+a competing CLI and holds a per-user lock during the run and comparison.
+
+Start with a bounded `turnaround` plan, then pass its `terminal.json`
+as the `turnaround` of a `final` plan. Keep the same host, input, mode,
+executable, worker and precision settings. Reduce the selection or
+iteration limits for the probe. Supply a conservative time in seconds
+for preparation, setup, first major cycle, each subsequent major cycle
+including intervening minor work, product writing and comparison. Allow
+for the full cost of a stage still in flight. The controller counts only
+completed phases and revises subsequent cycle costs from measured times.
+`progress.jsonl` reports predicted total seconds since launch.
+The wall limit and sampled resource limits apply through comparison.
+`execution.json` records native wall time separately. Preserve the launch
+and terminal receipts and follow the [long-run rules](../../../TESTING.md#long-performance-runs)
+after an abort or failed comparison.

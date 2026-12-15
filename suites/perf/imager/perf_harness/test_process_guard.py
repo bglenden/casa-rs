@@ -45,14 +45,27 @@ class ProcessGuardTests(unittest.TestCase):
         kill.assert_called_once_with(10, 9)
         self.assertEqual(receipt["stop_reason"], "rss_cap")
 
+    def test_monitor_can_abort_inside_the_guard(self):
+        proc = Mock(pid=10, returncode=-9)
+        proc.poll.return_value = None
+        with patch("subprocess.Popen", return_value=proc), \
+                patch("subprocess.check_output", return_value="10 1 10 1"), \
+                patch("os.killpg") as kill, patch("os.kill"):
+            receipt = run_guarded(["approved-pipeline"], cwd=".", environment={}, log=None,
+                                  rss_bytes=2048, monitor=lambda: "forecast")
+        kill.assert_called_once_with(10, 9)
+        self.assertEqual(receipt["rss_cap_bytes"], 2048)
+        self.assertEqual(receipt["stop_reason"], "forecast")
+        self.assertFalse(receipt["complete"])
+
     def test_guardian_error_kills_child(self):
         proc = Mock(pid=10)
         proc.poll.return_value = None
         with patch("subprocess.Popen", return_value=proc), \
                 patch("subprocess.check_output", side_effect=ValueError("census failed")), \
-                patch("os.killpg") as kill, patch("os.kill"):
-            with self.assertRaisesRegex(ValueError, "census failed"):
-                run_guarded(["approved-pipeline"], cwd=".", environment={}, log=None)
+                patch("os.killpg") as kill, patch("os.kill"), \
+                self.assertRaisesRegex(ValueError, "census failed"):
+            run_guarded(["approved-pipeline"], cwd=".", environment={}, log=None)
         self.assertTrue(kill.called)
         proc.wait.assert_called_once()
 
