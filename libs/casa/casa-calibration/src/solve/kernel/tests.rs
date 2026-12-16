@@ -45,6 +45,7 @@ fn options(min_baselines_per_antenna: usize) -> SolveGraphOptions<'static> {
         min_baselines_per_antenna,
         group_seed: None,
         correlation_dependent_flags: false,
+        independent_input_flags: false,
         defer_reference: false,
         robustness: None,
         control: Default::default(),
@@ -252,4 +253,70 @@ fn solve_group_flags_disconnected_antennas_instead_of_failing() {
     assert!(!row_for(1).flags[0]);
     assert!(row_for(2).flags[0]);
     assert!(row_for(3).flags[0]);
+}
+
+#[test]
+fn guess_par_seeds_from_unconstrained_refant_below_minblperant() {
+    // Antenna 0 has 2 baselines (< minblperant=3), while antennas 1..=4 form
+    // K_4 (3 baselines each). With unconstrained guessPar, seed=0 and its
+    // (0,1), (0,2) visibilities determine the initial guess rather than seed=1.
+    let mut g0 = SolveGraph::default();
+    let mut g1 = SolveGraph::default();
+    // Make baselines to 0 have small amplitude 0.25 and phase shifts, while
+    // baselines among 1..=4 have amplitude 2.0 and large non-closing noise.
+    for &(a, b, v) in &[
+        (0, 1, Complex32::from_polar(0.25, 1.2)),
+        (0, 2, Complex32::from_polar(0.25, -0.7)),
+        (1, 2, Complex32::from_polar(2.0, 0.3)),
+        (1, 3, Complex32::from_polar(2.0, -0.9)),
+        (1, 4, Complex32::from_polar(2.0, 1.4)),
+        (2, 3, Complex32::from_polar(2.0, -1.5)),
+        (2, 4, Complex32::from_polar(2.0, 0.8)),
+        (3, 4, Complex32::from_polar(2.0, -0.4)),
+    ] {
+        add_edge(&mut g0, a, b, 1.0, v);
+        add_edge(&mut g1, a, b, 1.0, v);
+    }
+    let solved = solve_graphs(
+        &[g0.clone(), g1.clone()],
+        GainType::G,
+        GainSolveMode::Phase,
+        options(3),
+        SolveStart::Guess,
+    )
+    .expect("K4 should solve");
+    assert_eq!(solved.refant_id, 1);
+
+    let constrained = baseline_constrained_antennas(&[g0.clone(), g1.clone()], 3);
+    let targets = vec![constrained.clone(); 2];
+    let guess = g_first_guess(&[g0, g1], &targets, 0, false);
+    // All 0-baselines were included in guess_ref=0: |scale| = sqrt(0.25) = 0.5,
+    // not sqrt(2.0) = 1.414 from fallback antenna 1.
+    let expected_scale = 0.25_f64.sqrt();
+    assert!((guess[0][&3].re - expected_scale).abs() < 1e-6);
+    assert!((guess[0][&3].im).abs() < 1e-6);
+}
+
+#[test]
+fn guess_par_filters_joint_hand_baselines_when_corrdepflags_false() {
+    // Baseline (0, 2) only has receptor 1 unflagged (receptor 0 flagged).
+    // With independent_input_flags=false (!corrdepflags), GJones::guessPar
+    // must exclude (0, 2) from receptor 1's initial guess and mean scale.
+    let mut g0 = SolveGraph::default();
+    let mut g1 = SolveGraph::default();
+    add_edge(&mut g0, 0, 1, 1.0, Complex32::new(4.0, 0.0));
+    add_edge(&mut g1, 0, 1, 1.0, Complex32::new(4.0, 0.0));
+    add_edge(&mut g1, 0, 2, 1.0, Complex32::new(16.0, 0.0));
+
+    let targets = vec![BTreeSet::from([0, 1, 2]); 2];
+    let g_joint = g_first_guess(&[g0.clone(), g1.clone()], &targets, 0, false);
+    // Only baseline (0,1) is joint: mean amp = 4.0 -> scale = 2.0, ant 2 gets (2.0, 0.0).
+    assert!((g_joint[1][&0].re - 2.0).abs() < 1e-6);
+    assert!((g_joint[1][&2].re - 2.0).abs() < 1e-6);
+
+    let g_indep = g_first_guess(&[g0, g1], &targets, 0, true);
+    // Both (0,1) (2 amps of 4) and (0,2) (1 amp of 16) enter: mean = 24/3 = 8 -> scale = sqrt(8).
+    let expected = 8.0_f64.sqrt();
+    assert!((g_indep[1][&0].re - expected).abs() < 1e-6);
+    assert!((g_indep[1][&2].re - 16.0 / expected).abs() < 1e-6);
 }
