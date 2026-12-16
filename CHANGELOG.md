@@ -20,6 +20,11 @@ All notable high-level changes to `casa-rs` are summarized in this file.
   across missing scans. When one scan and field are selected,
   `solint='inf'` keeps early integrations in the same solution as the
   rest of their spectral window, even when windows start at different times.
+  Gain solves reject intervals with no measurable signal and retain
+  exact fits to nonzero data. Delay and bandpass solution times include
+  partially flagged baselines with a zero median channel weight.
+  `smoothcal` follows CASA's lower-median rule for series longer than
+  100 rows, including sparsely populated smoothing windows.
 - Preserved mixed table edits and published row counts on append.
   Repeated spectral-window selections retain all channel ranges.
   Omitted calibration mappings stay independent across calls.

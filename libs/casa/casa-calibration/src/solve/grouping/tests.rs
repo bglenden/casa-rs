@@ -584,3 +584,41 @@ fn combined_scan_solve_restarts_after_scan_gap_once_interval_expires() {
         .collect();
     assert_eq!(obs1_inf.len(), 1);
 }
+
+#[test]
+fn channelized_centroid_keeps_first_time_for_zero_median_baselines() {
+    // The first baseline has two live samples, but never a positive median
+    // row weight. The second has three samples and a positive median.
+    for direct in [false, true] {
+        let mut options = scalar_point_solve(SolveInputRows::GainTool);
+        options.channelized = true;
+        let mut group = accumulator(2);
+        let data = ndarray::Array2::from_elem((2, 3), Complex32::new(1.0, 0.0));
+        let weights = ndarray::Array2::from_elem((2, 3), 1.0_f32);
+        for (antenna, time, live) in [(1, 10.0, 1), (1, 12.0, 1), (2, 18.0, 3)] {
+            let mut row = scalar_row(antenna);
+            row.time_seconds = time;
+            row.time_centroid_seconds = time + 0.5;
+            let flags = ndarray::Array2::from_shape_fn((2, 3), |(_, chan)| chan >= live);
+            let samples = SolveSamples {
+                data: data.view(),
+                flags: flags.view(),
+                weights: weights.view(),
+                model: None,
+                point_model: None,
+            };
+            group
+                .observe_samples(&row, &samples, &[5, 8], &[0, 1, 2], &options)
+                .unwrap();
+        }
+        group
+            .finalize(
+                GainSolveMode::AmplitudePhase,
+                false,
+                direct,
+                Default::default(),
+            )
+            .unwrap();
+        assert_eq!(group.solution_time, (2.0 * 10.0 + 3.0 * 18.5) / 5.0);
+    }
+}
