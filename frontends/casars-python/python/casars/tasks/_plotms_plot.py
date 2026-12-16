@@ -374,7 +374,7 @@ def _line(line, layer, options, *, measurement_set, point_count):
         line.set_markerfacecolor("none" if patterned or fill == "nofill" else color)
         if patterned:
             line.axes.scatter(
-                line.get_xdata(), line.get_ydata(),
+                *line.get_data(),
                 marker=_mesh_marker(marker, fill), s=size ** 2, facecolor=color,
                 linewidth=0, zorder=line.get_zorder() - 0.01,
             )

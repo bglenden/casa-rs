@@ -263,6 +263,7 @@ pub(super) fn run_msv4_visibility_plot(
                 show,
                 &[],
                 AxisPresentation {
+                    spectra: &[],
                     columns: options.figure_axis_columns(
                         options.plotms_axis_columns(),
                         false,

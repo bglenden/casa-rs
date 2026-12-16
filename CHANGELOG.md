@@ -20,6 +20,9 @@ modes and restrictions. This release targets headless use.
   partially flagged baselines with a zero median channel weight.
   `smoothcal` follows CASA's lower-median rule for series longer than
   100 rows, including sparsely populated smoothing windows.
+- PlotMS keeps observations and arrays separate in time-averaged
+  channel plots by spectral window. Large spectra use file-backed
+  coordinates and draw every point in batches.
 - **PlotMS and deconvolution.** Plot time-averaged visibility ratios
   against UV distance. Standalone `deconvolve` products retain the
   memory estimates recorded in the gridded reference image.

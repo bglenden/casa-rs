@@ -509,7 +509,7 @@ struct ChannelVisibilityMean {
 }
 
 #[derive(Clone, Debug)]
-struct TimeProjection {
+pub(super) struct TimeProjection {
     projection: Option<VisibilityColumnProjection>,
     weighted_sums: [Complex32; 2],
     total_weights: [f32; 2],
@@ -523,7 +523,7 @@ pub(super) struct TransformedVectorSample {
 }
 
 impl TimeProjection {
-    fn channel_sample(
+    pub(super) fn channel_sample(
         grid: &ComplexGrid,
         spectra: [Option<&FloatGrid>; 2],
         corr: usize,
@@ -552,7 +552,7 @@ impl TimeProjection {
         }
     }
 
-    fn accumulate(&mut self, sample: Self) {
+    pub(super) fn accumulate(&mut self, sample: Self) {
         for (operand, value) in sample.weighted_sums.into_iter().enumerate() {
             self.weighted_sums[operand] += value;
             self.total_weights[operand] += sample.total_weights[operand];
@@ -566,7 +566,7 @@ impl TimeProjection {
         if weight > 0.0 { sum / weight } else { sum }
     }
 
-    fn project(&self, axis: MsAxis) -> Option<f64> {
+    pub(super) fn project(&self, axis: MsAxis) -> Option<f64> {
         self.project_after_shift(axis, None)
     }
 
