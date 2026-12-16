@@ -86,6 +86,32 @@ fn typed_default_clip_leaves_stored_i_clear() {
 }
 
 #[test]
+fn streaming_autoflag_does_not_cache_completed_visibility_batches() {
+    let temp = tempdir().expect("tempdir");
+    let path = create_msexplore_fixture_ms(temp.path());
+    seed_constant_data_with_outliers(&path, &[]);
+    for mode in [FlagDataMode::Tfcrop, FlagDataMode::Rflag] {
+        let mut ms = MeasurementSet::open(&path).expect("fresh lazy MS");
+        let report = flagdata(
+            &mut ms,
+            &FlagDataRequest {
+                mode,
+                casa_row_selection: true,
+                flagbackup: false,
+                ..FlagDataRequest::default()
+            },
+        )
+        .expect("flag constant data");
+        assert_eq!(report.changed_samples, 0);
+        let bytes = ms
+            .main_table()
+            .retained_cell_cache_bytes()
+            .expect("lazy MS");
+        assert_eq!(bytes, 0, "{mode:?} retained data from a completed batch");
+    }
+}
+
+#[test]
 fn tfcrop_flags_time_and_frequency_outliers() {
     let temp = tempdir().expect("tempdir");
     let ms_path = create_msexplore_fixture_ms(temp.path());
