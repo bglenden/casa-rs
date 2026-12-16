@@ -101,16 +101,20 @@ fn is_calibration_table(ms: &MeasurementSet) -> bool {
     ms.main_table().info().table_type == "Calibration"
 }
 
+mod autoflag_stream;
 mod clip_quack;
 pub(crate) mod rflag;
+mod rflag_stream;
 mod samples;
 mod selection;
 pub(crate) mod tfcrop;
 mod versions;
 mod write_flags;
 
+use autoflag_stream::*;
 use clip_quack::*;
 use rflag::*;
+use rflag_stream::stream_rflag_batches;
 use samples::*;
 use selection::*;
 pub use tfcrop::TfcropFit;

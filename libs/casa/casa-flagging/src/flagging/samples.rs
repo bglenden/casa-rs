@@ -477,7 +477,7 @@ pub(super) struct SampleLoadOptions<'a> {
     pub(super) cancellation: Option<&'a Cancellation>,
 }
 
-fn load_sample_flags(
+pub(super) fn load_sample_flags(
     table: &Table,
     selected_rows: &[usize],
     path: &str,

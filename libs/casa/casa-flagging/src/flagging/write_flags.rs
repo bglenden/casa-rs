@@ -68,11 +68,43 @@ pub(super) fn set_selected_flags(
     row_policy: SelectedFlagRowPolicy,
     cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
+    if selected_rows.is_empty() {
+        return Ok(ChangeSet::default());
+    }
     let row_policy = if is_calibration_table(ms) {
         SelectedFlagRowPolicy::Preserve
     } else {
         row_policy
     };
+    if channel_selections.is_none() && correlations.is_none() {
+        return set_whole_row_flags(ms, selected_rows, flag, row_policy, cancellation);
+    }
+    let unique_rows = unique_selected_rows(selected_rows);
+    let mut total = ChangeSet::default();
+    for batch in unique_rows.chunks(WRITE_FLAG_BATCH_ROWS) {
+        let part = set_selected_flags_batch(
+            ms,
+            batch,
+            channel_selections,
+            correlations,
+            flag,
+            row_policy,
+            cancellation,
+        )?;
+        merge_autoflag_changes(&mut total, part);
+    }
+    Ok(total)
+}
+
+fn set_selected_flags_batch(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    correlations: Option<&CorrelationSelection>,
+    flag: bool,
+    row_policy: SelectedFlagRowPolicy,
+    cancellation: Option<&Cancellation>,
+) -> Result<ChangeSet, FlaggingError> {
     let loaded = load_samples(
         ms,
         selected_rows,
@@ -105,14 +137,18 @@ pub(super) fn set_selected_flags(
             touched_rows.insert(sample.row);
         }
     }
+    let mut preloaded_flag_rows = None;
     if row_policy == SelectedFlagRowPolicy::AllSelectedRows {
         let path = display_ms_path(ms);
         let row_flags = load_bool_cells(ms.main_table(), selected_rows, FLAG_ROW_COLUMN, &path)?;
+        let mut by_row = BTreeMap::new();
         for (&row, flag_row) in selected_rows.iter().zip(row_flags) {
-            if !flag_row && updates.get(&row).is_some_and(|flags| !flags.is_empty()) {
+            by_row.insert(row, flag_row);
+            if flag_row != flag && updates.get(&row).is_some_and(|flags| !flags.is_empty()) {
                 touched_rows.insert(row);
             }
         }
+        preloaded_flag_rows = Some(by_row);
     }
     let fully_selected = coverage
         .into_iter()
@@ -122,13 +158,16 @@ pub(super) fn set_selected_flags(
         let rows = fully_selected.iter().copied().collect::<Vec<_>>();
         let path = display_ms_path(ms);
         let row_flags = load_bool_cells(ms.main_table(), &rows, FLAG_ROW_COLUMN, &path)?;
-        touched_rows.extend(
-            rows.into_iter()
-                .zip(row_flags)
-                .filter_map(|(row, row_flag)| (row_flag != flag).then_some(row)),
-        );
+        let mut by_row = BTreeMap::new();
+        for (row, row_flag) in rows.into_iter().zip(row_flags) {
+            by_row.insert(row, row_flag);
+            if row_flag != flag {
+                touched_rows.insert(row);
+            }
+        }
+        preloaded_flag_rows = Some(by_row);
     }
-    stage_touched_flag_updates(
+    stage_touched_flag_updates_inner(
         ms,
         updates,
         touched_rows,
@@ -137,6 +176,86 @@ pub(super) fn set_selected_flags(
             SelectedFlagRowPolicy::Preserve => false,
             _ => true,
         },
+        preloaded_flag_rows.as_ref(),
+        &mut changed,
+        cancellation,
+    )?;
+    Ok(changed)
+}
+
+fn set_whole_row_flags(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    flag: bool,
+    row_policy: SelectedFlagRowPolicy,
+    cancellation: Option<&Cancellation>,
+) -> Result<ChangeSet, FlaggingError> {
+    let unique_rows = unique_selected_rows(selected_rows);
+    let mut total = ChangeSet::default();
+    for batch in unique_rows.chunks(WRITE_FLAG_BATCH_ROWS) {
+        let part = set_whole_row_flags_batch(ms, batch, flag, row_policy, cancellation)?;
+        merge_autoflag_changes(&mut total, part);
+    }
+    Ok(total)
+}
+
+fn set_whole_row_flags_batch(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    flag: bool,
+    row_policy: SelectedFlagRowPolicy,
+    cancellation: Option<&Cancellation>,
+) -> Result<ChangeSet, FlaggingError> {
+    let path = display_ms_path(ms);
+    let table = ms.main_table();
+    let flag_cells = load_sample_flags(table, selected_rows, &path, cancellation)?;
+    let check_all_row_flags = row_policy == SelectedFlagRowPolicy::AllSelectedRows;
+    let preloaded_flag_rows = if check_all_row_flags {
+        let row_flags = load_bool_cells(table, selected_rows, FLAG_ROW_COLUMN, &path)?;
+        Some(
+            selected_rows
+                .iter()
+                .copied()
+                .zip(row_flags)
+                .collect::<BTreeMap<usize, bool>>(),
+        )
+    } else {
+        None
+    };
+
+    let mut updates = BTreeMap::new();
+    let mut touched_rows = std::collections::BTreeSet::new();
+    let mut changed = ChangeSet::default();
+    let mut seen_rows = std::collections::HashSet::with_capacity(selected_rows.len());
+    for (index, (&row, mut flags)) in selected_rows.iter().zip(flag_cells).enumerate() {
+        if index % 1024 == 0 {
+            check_cancelled(cancellation)?;
+        }
+        if !seen_rows.insert(row) || flags.is_empty() {
+            continue;
+        }
+        let flipped = flags.iter().filter(|&&v| v != flag).count();
+        if flipped > 0 {
+            flags.fill(flag);
+            changed.changed_samples += flipped;
+            touched_rows.insert(row);
+            updates.insert(row, flags);
+        } else if check_all_row_flags
+            && preloaded_flag_rows
+                .as_ref()
+                .is_some_and(|map| map.get(&row).copied() != Some(flag))
+        {
+            touched_rows.insert(row);
+            updates.insert(row, flags);
+        }
+    }
+
+    stage_touched_flag_updates_inner(
+        ms,
+        updates,
+        touched_rows,
+        |_| row_policy != SelectedFlagRowPolicy::Preserve,
+        preloaded_flag_rows.as_ref(),
         &mut changed,
         cancellation,
     )?;
@@ -209,17 +328,29 @@ pub(super) fn write_touched_flag_updates(
     update_flag_row: impl Fn(usize) -> bool,
     changed: &mut ChangeSet,
 ) -> Result<(), FlaggingError> {
-    stage_touched_flag_updates(ms, updates, touched_rows, update_flag_row, changed, None)
+    stage_touched_flag_updates_inner(
+        ms,
+        updates,
+        touched_rows,
+        update_flag_row,
+        None,
+        changed,
+        None,
+    )
 }
 
-fn stage_touched_flag_updates(
+fn stage_touched_flag_updates_inner(
     ms: &mut MeasurementSet,
     mut updates: std::collections::BTreeMap<usize, ArrayD<bool>>,
     touched_rows: std::collections::BTreeSet<usize>,
     update_flag_row: impl Fn(usize) -> bool,
+    preloaded_flag_rows: Option<&BTreeMap<usize, bool>>,
     changed: &mut ChangeSet,
     cancellation: Option<&Cancellation>,
 ) -> Result<(), FlaggingError> {
+    if touched_rows.is_empty() {
+        return Ok(());
+    }
     let path = display_ms_path(ms);
     let row_flags = !is_calibration_table(ms);
     let mut prepared = Vec::with_capacity(touched_rows.len());
@@ -232,26 +363,58 @@ fn stage_touched_flag_updates(
         };
         prepared.push((row, flags));
     }
-    let flag_row_updates = {
-        let selected = prepared
+    let flag_row_updates = if row_flags {
+        let selected: Vec<(usize, bool)> = prepared
             .iter()
-            .filter(|(row, _)| row_flags && update_flag_row(*row));
-        let rows = selected.clone().map(|(row, _)| *row).collect::<Vec<_>>();
-        let current_flag_rows = if row_flags {
-            load_bool_cells(ms.main_table(), &rows, FLAG_ROW_COLUMN, &path)?
-        } else {
+            .filter(|(row, _)| update_flag_row(*row))
+            .map(|(row, flags)| (*row, flags.iter().all(|flag| *flag)))
+            .collect();
+        if selected.is_empty() {
             Vec::new()
-        };
-        selected
-            .zip(current_flag_rows)
-            .filter_map(|((row, flags), current)| {
-                let flag_row = flags.iter().all(|flag| *flag);
-                (current != flag_row).then_some((*row, flag_row))
-            })
-            .collect::<Vec<_>>()
+        } else if let Some(known) = preloaded_flag_rows {
+            let mut missing = Vec::new();
+            for &(row, _) in &selected {
+                if !known.contains_key(&row) {
+                    missing.push(row);
+                }
+            }
+            let fetched = if missing.is_empty() {
+                BTreeMap::new()
+            } else {
+                let vals = load_bool_cells(ms.main_table(), &missing, FLAG_ROW_COLUMN, &path)?;
+                missing.into_iter().zip(vals).collect()
+            };
+            selected
+                .into_iter()
+                .filter_map(|(row, flag_row)| {
+                    let current = known
+                        .get(&row)
+                        .copied()
+                        .or_else(|| fetched.get(&row).copied())?;
+                    (current != flag_row).then_some((row, flag_row))
+                })
+                .collect()
+        } else {
+            let rows: Vec<usize> = selected.iter().map(|(row, _)| *row).collect();
+            let current_flag_rows =
+                load_bool_cells(ms.main_table(), &rows, FLAG_ROW_COLUMN, &path)?;
+            selected
+                .into_iter()
+                .zip(current_flag_rows)
+                .filter_map(|((row, flag_row), current)| {
+                    (current != flag_row).then_some((row, flag_row))
+                })
+                .collect()
+        }
+    } else {
+        Vec::new()
     };
     ms.main_table_mut()
         .reserve_array_cell_updates(FLAG_COLUMN, prepared.len());
+    changed.changed_rows += prepared.len();
+    changed
+        .changed_row_indices
+        .extend(prepared.iter().map(|(row, _)| *row));
     {
         let columns: &[&str] = if row_flags {
             &[FLAG_COLUMN, FLAG_ROW_COLUMN]
@@ -273,16 +436,24 @@ fn stage_touched_flag_updates(
         let batch_rows = FLAG_BATCH_ROWS;
         #[cfg(feature = "flagdata-test-hooks")]
         let batch_rows = test_hooks::flag_stage_batch_rows(batch_rows);
-        for batch in prepared.chunks(batch_rows) {
+        let mut prepared_iter = prepared.into_iter().peekable();
+        while prepared_iter.peek().is_some() {
             check_cancelled(cancellation)?;
+            let mut batch = Vec::with_capacity(batch_rows);
+            for _ in 0..batch_rows {
+                let Some(item) = prepared_iter.next() else {
+                    break;
+                };
+                batch.push(item);
+            }
             #[cfg(feature = "flagdata-test-hooks")]
             test_hooks::observe(test_hooks::Checkpoint::FlagStageStarted(batch.len()));
+            let batch_len = batch.len();
             for (row, flags) in batch {
                 writer
-                    .seek(*row)
+                    .seek(row)
                     .and_then(|()| {
-                        writer
-                            .set_value_at(flag_slot, Value::Array(ArrayValue::Bool(flags.clone())))
+                        writer.set_value_at(flag_slot, Value::Array(ArrayValue::Bool(flags)))
                     })
                     .map_err(|source| FlaggingError::MutateFlags {
                         path: path.clone(),
@@ -290,7 +461,8 @@ fn stage_touched_flag_updates(
                     })?;
             }
             #[cfg(feature = "flagdata-test-hooks")]
-            test_hooks::observe(test_hooks::Checkpoint::FlagStageFinished(batch.len()));
+            test_hooks::observe(test_hooks::Checkpoint::FlagStageFinished(batch_len));
+            let _ = batch_len;
         }
         for batch in flag_row_updates.chunks(batch_rows) {
             check_cancelled(cancellation)?;
@@ -312,9 +484,58 @@ fn stage_touched_flag_updates(
         }
     }
     changed.changed_flag_row_rows += flag_row_updates.len();
-    for (row, _) in prepared {
-        changed.changed_rows += 1;
-        changed.changed_row_indices.push(row);
+    Ok(())
+}
+
+pub(super) fn clear_flag_row_for_unflag(
+    ms: &mut MeasurementSet,
+    rows: &[usize],
+    path: &str,
+    changed: &mut ChangeSet,
+    cancellation: Option<&Cancellation>,
+) -> Result<(), FlaggingError> {
+    if rows.is_empty() || is_calibration_table(ms) {
+        return Ok(());
     }
+    let current = load_bool_cells(ms.main_table(), rows, FLAG_ROW_COLUMN, path)?;
+    let to_clear: Vec<usize> = rows
+        .iter()
+        .copied()
+        .zip(current)
+        .filter_map(|(row, flag_row)| flag_row.then_some(row))
+        .collect();
+    if to_clear.is_empty() {
+        return Ok(());
+    }
+    {
+        let mut writer = ms
+            .main_table_mut()
+            .row_accessor_mut()
+            .prepare(&[FLAG_ROW_COLUMN])
+            .map_err(|source| FlaggingError::MutateFlags {
+                path: path.to_owned(),
+                reason: format!("prepare FLAG_ROW unflag updates: {source}"),
+            })?;
+        let slot = writer
+            .column_index(FLAG_ROW_COLUMN)
+            .expect("prepared FLAG_ROW slot");
+        for (idx, &row) in to_clear.iter().enumerate() {
+            if idx % FLAG_BATCH_ROWS == 0 {
+                check_cancelled(cancellation)?;
+            }
+            writer
+                .seek(row)
+                .and_then(|()| writer.set_value_at(slot, Value::Scalar(ScalarValue::Bool(false))))
+                .map_err(|source| FlaggingError::MutateFlags {
+                    path: path.to_owned(),
+                    reason: format!("clear FLAG_ROW row {row}: {source}"),
+                })?;
+        }
+    }
+    changed.changed_flag_row_rows += to_clear.len();
+    changed.changed_row_indices.extend(to_clear);
+    changed.changed_row_indices.sort_unstable();
+    changed.changed_row_indices.dedup();
+    changed.changed_rows = changed.changed_row_indices.len();
     Ok(())
 }

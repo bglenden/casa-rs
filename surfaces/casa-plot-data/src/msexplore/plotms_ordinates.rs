@@ -12,7 +12,7 @@ use super::{
     ChannelBin, ComplexGrid, FloatGrid, MsAverageSpec, MsDataColumn, MsPlotSpec, MsScatterSeries,
     PlotMsInput, PreparedSelectedDataSource, VisibilityBinSamples, VisibilityColumnProjection,
     check_grid_shapes, collect_bin_samples_into, column_axis_name, compute_visibility_math,
-    compute_weighted_visibility_math, scatter_series_identity, weighted_visibility_mean,
+    scatter_series_identity, weighted_visibility_mean,
 };
 use casa_ms::MeasurementSet;
 use casa_ms::selection::ChannelRange;
@@ -29,7 +29,7 @@ pub(super) struct VisibilityColumns<'a> {
 
 impl<'a> VisibilityColumns<'a> {
     pub(super) fn prepare(
-        ms: &MeasurementSet,
+        ms: &'a MeasurementSet,
         spec: &MsPlotSpec,
         rows: &[usize],
         input: Option<&PlotMsInput<'a>>,
@@ -385,12 +385,112 @@ fn vector_mean(values: &[Complex64], weights: &[f64]) -> Option<Complex64> {
 #[derive(Debug, Default)]
 pub(super) struct AveragedVisibility(VisibilitySamples);
 
+#[derive(Debug, Clone, Copy, Default)]
+struct WeightedVisibilityStats {
+    count: usize,
+    weight_sum: f64,
+    weighted_sum: Complex64,
+    unweighted_sum: Complex64,
+    weighted_amp_sum: f64,
+    unweighted_amp_sum: f64,
+    weighted_sin_sum: f64,
+    weighted_cos_sum: f64,
+    unweighted_sin_sum: f64,
+    unweighted_cos_sum: f64,
+}
+
+impl WeightedVisibilityStats {
+    fn push(&mut self, value: Complex64, weight: f64) {
+        let angle = value.arg();
+        let amp = value.norm();
+        let (sin, cos) = angle.sin_cos();
+        self.count += 1;
+        self.weight_sum += weight;
+        self.weighted_sum += value * weight;
+        self.unweighted_sum += value;
+        self.weighted_amp_sum += amp * weight;
+        self.unweighted_amp_sum += amp;
+        self.weighted_sin_sum += sin * weight;
+        self.weighted_cos_sum += cos * weight;
+        self.unweighted_sin_sum += sin;
+        self.unweighted_cos_sum += cos;
+    }
+
+    fn vector_mean(&self) -> Option<Complex64> {
+        if self.count == 0 {
+            return None;
+        }
+        Some(if self.weight_sum > 0.0 {
+            self.weighted_sum / self.weight_sum
+        } else {
+            Complex64::new(0.0, 0.0)
+        })
+    }
+
+    fn project(
+        &self,
+        axis: MsAxis,
+        scalar_average: bool,
+        zero_invalid_weight: bool,
+    ) -> Option<f64> {
+        if self.count == 0 {
+            return None;
+        }
+        if zero_invalid_weight && (self.weight_sum <= 0.0 || self.weight_sum.is_nan()) {
+            return Some(0.0);
+        }
+        if self.weight_sum <= 0.0 {
+            return if scalar_average {
+                match axis {
+                    MsAxis::Amplitude => Some(self.unweighted_amp_sum / self.count as f64),
+                    MsAxis::Phase => Some(
+                        self.unweighted_sin_sum
+                            .atan2(self.unweighted_cos_sum)
+                            .to_degrees(),
+                    ),
+                    MsAxis::Real => Some(self.unweighted_sum.re / self.count as f64),
+                    MsAxis::Imaginary => Some(self.unweighted_sum.im / self.count as f64),
+                    _ => None,
+                }
+            } else {
+                let average = self.unweighted_sum / self.count as f64;
+                match axis {
+                    MsAxis::Amplitude => Some(average.norm()),
+                    MsAxis::Phase => Some(average.arg().to_degrees()),
+                    MsAxis::Real => Some(average.re),
+                    MsAxis::Imaginary => Some(average.im),
+                    _ => None,
+                }
+            };
+        }
+        if scalar_average {
+            match axis {
+                MsAxis::Amplitude => Some(self.weighted_amp_sum / self.weight_sum),
+                MsAxis::Phase => Some(
+                    self.weighted_sin_sum
+                        .atan2(self.weighted_cos_sum)
+                        .to_degrees(),
+                ),
+                MsAxis::Real => Some(self.weighted_sum.re / self.weight_sum),
+                MsAxis::Imaginary => Some(self.weighted_sum.im / self.weight_sum),
+                _ => None,
+            }
+        } else {
+            let average = self.weighted_sum / self.weight_sum;
+            match axis {
+                MsAxis::Amplitude => Some(average.norm()),
+                MsAxis::Phase => Some(average.arg().to_degrees()),
+                MsAxis::Real => Some(average.re),
+                MsAxis::Imaginary => Some(average.im),
+                _ => None,
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 enum VisibilitySamples {
-    Weighted {
-        values: Vec<Complex64>,
-        weights: Vec<f64>,
-    },
+    Weighted(WeightedVisibilityStats),
     ChannelMeans(Vec<ChannelVisibilityMean>),
     TimeProjection(TimeProjection),
     TimeChannelProjection(TimeChannelProjection),
@@ -398,10 +498,7 @@ enum VisibilitySamples {
 
 impl Default for VisibilitySamples {
     fn default() -> Self {
-        Self::Weighted {
-            values: Vec::new(),
-            weights: Vec::new(),
-        }
+        Self::Weighted(WeightedVisibilityStats::default())
     }
 }
 
@@ -605,17 +702,15 @@ fn channel_weight_after_time(weight: f32, observed: bool) -> f32 {
 }
 
 impl AveragedVisibility {
-    fn weighted_mut(&mut self) -> (&mut Vec<Complex64>, &mut Vec<f64>) {
-        let VisibilitySamples::Weighted { values, weights } = &mut self.0 else {
+    fn weighted_mut(&mut self) -> &mut WeightedVisibilityStats {
+        let VisibilitySamples::Weighted(stats) = &mut self.0 else {
             unreachable!("time channel means are combined before weighted accumulation");
         };
-        (values, weights)
+        stats
     }
 
     pub(super) fn add_weighted_value(&mut self, value: Complex64, weight: f64) {
-        let (values, weights) = self.weighted_mut();
-        values.push(value);
-        weights.push(weight);
+        self.weighted_mut().push(value, weight);
     }
 
     pub(super) fn add_vector_time_samples(
@@ -702,7 +797,7 @@ impl AveragedVisibility {
         conjugate: bool,
         preserve_float_sign: bool,
     ) {
-        let (values, weights) = self.weighted_mut();
+        let stats = self.weighted_mut();
         let sample_weights = samples
             .weights
             .iter()
@@ -714,8 +809,10 @@ impl AveragedVisibility {
             } else {
                 Complex64::new(value.norm(), value.arg())
             };
-            values.push(if conjugate { packed.conj() } else { packed });
-            weights.push(super::plotms_columns::baseline_weight(weight));
+            stats.push(
+                if conjugate { packed.conj() } else { packed },
+                super::plotms_columns::baseline_weight(weight),
+            );
         }
     }
 
@@ -805,7 +902,7 @@ impl AveragedVisibility {
 
     pub(super) fn vector_mean(&self) -> Option<Complex64> {
         match &self.0 {
-            VisibilitySamples::Weighted { values, weights } => vector_mean(values, weights),
+            VisibilitySamples::Weighted(stats) => stats.vector_mean(),
             VisibilitySamples::ChannelMeans(channels) => {
                 let mut sum = Complex64::default();
                 let mut usable = 0;
@@ -875,29 +972,28 @@ impl AveragedVisibility {
         conjugate: bool,
         clamp_weight: bool,
     ) {
-        let (values, weights) = self.weighted_mut();
-        if conjugate {
-            values.extend(samples.values.iter().map(|v| v.conj()));
+        let stats = self.weighted_mut();
+        let fallback_weight = if clamp_weight {
+            super::plotms_columns::baseline_weight(scalar_weight)
         } else {
-            values.extend_from_slice(samples.values);
-        }
+            scalar_weight
+        };
         if samples.weights.is_empty() {
-            let weight = if clamp_weight {
-                super::plotms_columns::baseline_weight(scalar_weight)
-            } else {
-                scalar_weight
-            };
-            weights.resize(values.len(), weight);
-        } else if clamp_weight {
-            weights.extend(
-                samples
-                    .weights
-                    .iter()
-                    .copied()
-                    .map(super::plotms_columns::baseline_weight),
-            );
+            for value in samples.values {
+                stats.push(
+                    if conjugate { value.conj() } else { *value },
+                    fallback_weight,
+                );
+            }
         } else {
-            weights.extend_from_slice(samples.weights);
+            for (value, &weight) in samples.values.iter().zip(samples.weights.iter()) {
+                let w = if clamp_weight {
+                    super::plotms_columns::baseline_weight(weight)
+                } else {
+                    weight
+                };
+                stats.push(if conjugate { value.conj() } else { *value }, w);
+            }
         }
     }
 
@@ -908,9 +1004,7 @@ impl AveragedVisibility {
         zero_invalid_weight: bool,
     ) -> Option<f64> {
         match &self.0 {
-            VisibilitySamples::Weighted { values, weights } => {
-                compute_weighted_visibility_math(axis, values, weights, scalar, zero_invalid_weight)
-            }
+            VisibilitySamples::Weighted(stats) => stats.project(axis, scalar, zero_invalid_weight),
             VisibilitySamples::ChannelMeans(_) => {
                 let mean = self.vector_mean()?;
                 compute_visibility_math(axis, &[mean], scalar)
@@ -1141,7 +1235,7 @@ pub(super) struct PointIndex {
 pub(super) fn metadata_symbol_flags<'a>(
     projected: &mut Vec<bool>,
     dimensions: PointDimensions,
-    rows: impl Iterator<Item = Result<ArrayView2<'a, bool>, String>>,
+    rows: impl Iterator<Item = Result<super::visibility::FlagPlane<'a>, String>>,
     channels: &[ChannelBin],
     correlations: &[(usize, String)],
 ) -> Result<(), String> {
@@ -1154,8 +1248,9 @@ pub(super) fn metadata_symbol_flags<'a>(
         },
         true,
     );
-    for flags in rows {
-        let flags = flags?;
+    for plane in rows {
+        let plane = plane?;
+        let flags = plane.view();
         for channel in channels {
             let slot = if dimensions.channel {
                 channel.ordinal
@@ -1248,5 +1343,83 @@ pub(super) fn order_series(series: &mut MsScatterSeries) {
             .iter()
             .map(|&index| series.plotms_reporting_frequencies_hz[index])
             .collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::average_keys::NumericAxisStats;
+    use super::*;
+    use crate::msexplore::compute_weighted_visibility_math;
+
+    #[test]
+    fn weighted_visibility_stats_matches_slice_math_and_vector_mean() {
+        let samples = [
+            Complex64::new(1.5, -0.5),
+            Complex64::new(-0.25, 2.0),
+            Complex64::new(0.75, 0.25),
+        ];
+        let weights = [2.0, 0.5, 1.5];
+        let mut stats = WeightedVisibilityStats::default();
+        for (&v, &w) in samples.iter().zip(&weights) {
+            stats.push(v, w);
+        }
+        assert!(
+            (stats.vector_mean().unwrap() - vector_mean(&samples, &weights).unwrap()).norm()
+                < 1e-12
+        );
+        for scalar in [false, true] {
+            for axis in [
+                MsAxis::Amplitude,
+                MsAxis::Phase,
+                MsAxis::Real,
+                MsAxis::Imaginary,
+            ] {
+                let got = stats.project(axis, scalar, false).unwrap();
+                let expected =
+                    compute_weighted_visibility_math(axis, &samples, &weights, scalar, false)
+                        .unwrap();
+                assert!(
+                    (got - expected).abs() < 1e-12,
+                    "scalar={scalar} axis={axis:?}"
+                );
+            }
+        }
+
+        // Zero-weight fallback and zero_invalid_weight paths.
+        let mut zero_stats = WeightedVisibilityStats::default();
+        let zero_weights = [0.0, 0.0, 0.0];
+        for (&v, &w) in samples.iter().zip(&zero_weights) {
+            zero_stats.push(v, w);
+        }
+        assert_eq!(zero_stats.vector_mean().unwrap(), Complex64::new(0.0, 0.0));
+        assert_eq!(
+            zero_stats.project(MsAxis::Amplitude, false, true),
+            Some(0.0)
+        );
+        for axis in [
+            MsAxis::Amplitude,
+            MsAxis::Phase,
+            MsAxis::Real,
+            MsAxis::Imaginary,
+        ] {
+            let got = zero_stats.project(axis, true, false).unwrap();
+            let expected =
+                compute_weighted_visibility_math(axis, &samples, &zero_weights, true, false)
+                    .unwrap();
+            assert!((got - expected).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn numeric_axis_stats_preserves_mean_and_extremes() {
+        let mut stats = NumericAxisStats::default();
+        for value in [30.0, 10.0, 20.0] {
+            stats.push(value);
+        }
+        assert_eq!(stats.count, 3);
+        assert_eq!(stats.min, 10.0);
+        assert_eq!(stats.max, 30.0);
+        assert_eq!(stats.mean(), Some(20.0));
     }
 }

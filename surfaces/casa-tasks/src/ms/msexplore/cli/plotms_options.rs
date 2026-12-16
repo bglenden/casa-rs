@@ -11,6 +11,24 @@ use super::super::{
     calibration, plotms_columns, plotms_figure::VisibilityAxisColumns, plotms_phasecenter,
 };
 use super::{CliOptions, count, number};
+
+pub(super) fn usize_number(text: &str) -> Result<usize, String> {
+    let trimmed = text.trim();
+    if let Ok(value) = trimmed.parse::<usize>() {
+        return Ok(value);
+    }
+    let value = trimmed
+        .parse::<f64>()
+        .map_err(|_| format!("invalid numeric value {text:?}"))?;
+    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 {
+        return Err(format!("invalid numeric value {text:?}"));
+    }
+    if value >= usize::MAX as f64 {
+        Ok(usize::MAX)
+    } else {
+        Ok(value as usize)
+    }
+}
 use casa_ms::{MeasurementSet, MeasurementSetSummaryOutputFormat, MsSelection};
 use casa_plot_data::msexplore::plotms_pointing::PointingAxes;
 use casa_plot_data::msexplore::{
@@ -875,6 +893,7 @@ pub(super) fn options_from_plotms(
         .map_err(TaskFailure::validation)?;
     let correlation = text("correlation")?.or(text("polarization")?);
     let transform = task.flag("transform")?;
+    let avgtime = avgtime.filter(|&interval| !document_axes || interval != 0.0);
     let options = CliOptions {
         ms_path: task.path("vis")?,
         summary_format: MeasurementSetSummaryOutputFormat::Text,
@@ -909,12 +928,14 @@ pub(super) fn options_from_plotms(
         weight_axis_columns,
         color_by,
         avgchannel: average_text("avgchannel")?
-            .map(|value| number::<usize>(&value))
+            .map(|value| usize_number(&value))
             .transpose()
-            .map_err(TaskFailure::validation)?
+            .map_err(|message| TaskFailure::validation(message).at("avgchannel"))?
             .filter(|&width| !document_axes || width != 0),
-        avgtime: avgtime.filter(|&interval| !document_axes || interval != 0.0),
-        avgscan: average("avgscan")?,
+        avgtime,
+        // PlotMS MSCache only adds scan to timespan for time averaging.
+        // A channel-only average has no time bins to extend across scans.
+        avgscan: average("avgscan")? && avgtime.is_some(),
         avgfield: average("avgfield")?,
         avgbaseline: average("avgbaseline")?,
         avgantenna: average("avgantenna")?,

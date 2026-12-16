@@ -2269,8 +2269,11 @@ def _render_task_plots(plots, payload: Path, workspace: Path, plotms=None) -> No
                     if plotms is None:
                         _save_figure(figure, output)
                     else:
+                        # Match the pinned PlotMS JPEG quantization tables. Pillow's
+                        # default quality loses isolated one-pixel visibility marks.
+                        jpeg = {"pil_kwargs": {"quality": 99}} if encoding in ("jpg", "jpeg") else {}
                         _save_figure(figure, output, replace_existing=plotms.get("overwrite"),
-                                     format=encoding, dpi=dpi)
+                                     format=encoding, dpi=dpi, **jpeg)
                 if plot["show"]:
                     figure.show()
                 completed = True

@@ -76,12 +76,42 @@ pub(super) struct AveragingPointKeyInputs<'a> {
     pub(super) pair_selected_channels: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct NumericAxisStats {
+    pub(super) sum: f64,
+    pub(super) min: f64,
+    pub(super) max: f64,
+    pub(super) count: usize,
+}
+
+impl NumericAxisStats {
+    pub(super) fn push(&mut self, value: f64) {
+        self.sum += value;
+        if self.count == 0 {
+            self.min = value;
+            self.max = value;
+        } else {
+            if value.total_cmp(&self.min).is_lt() {
+                self.min = value;
+            }
+            if value.total_cmp(&self.max).is_gt() {
+                self.max = value;
+            }
+        }
+        self.count += 1;
+    }
+
+    pub(super) fn mean(self) -> Option<f64> {
+        (self.count > 0).then(|| self.sum / self.count as f64)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct AveragedPointAccumulator {
     pub(super) x_visibility: plotms_ordinates::AveragedVisibility,
     pub(super) y_visibility: plotms_ordinates::AveragedVisibility,
-    pub(super) numeric_axis_samples: Vec<(MsAxis, Vec<f64>)>,
-    pub(super) time_interval_samples: Vec<f64>,
+    pub(super) numeric_axis_samples: Vec<(MsAxis, NumericAxisStats)>,
+    pub(super) time_interval: NumericAxisStats,
     pub(super) has_flag_samples: bool,
     pub(super) any_flag_sample: bool,
     pub(super) has_flag_row_samples: bool,
@@ -155,16 +185,14 @@ pub(super) fn averaging_baseline_tokens(
     antenna1: i32,
     antenna2: i32,
     spec: &MsPlotSpec,
-) -> Vec<AveragingBaselineToken> {
+) -> [Option<AveragingBaselineToken>; 2] {
+    use AveragingBaselineToken::*;
     if spec.averaging.avgantenna {
-        vec![
-            AveragingBaselineToken::Antenna(antenna1),
-            AveragingBaselineToken::Antenna(antenna2),
-        ]
+        [Some(Antenna(antenna1)), Some(Antenna(antenna2))]
     } else if spec.averaging.avgbaseline {
-        vec![AveragingBaselineToken::Averaged]
+        [Some(Averaged), None]
     } else {
-        vec![AveragingBaselineToken::Baseline(antenna1, antenna2)]
+        [Some(Baseline(antenna1, antenna2)), None]
     }
 }
 
@@ -193,6 +221,21 @@ pub(super) fn build_shared_time_average_scope_key(
         field_id: (!spec.averaging.avgfield).then_some(field_id),
         scan_number: (!spec.averaging.avgscan).then_some(scan_number),
         spw_id: (!spec.averaging.avgspw).then_some(spw_id),
+    }
+}
+
+impl AveragingPointKey {
+    // Channel and correlation are axes of the visibility cube only.
+    // Keep the baseline and time group for a geometric ordinate.
+    pub(super) fn for_ordinate(&self, baseline_only: bool) -> Self {
+        let mut key = self.clone();
+        if baseline_only {
+            key.sample = AveragingSampleKey::SelectedChannel {
+                ordinal: 0,
+                correlation: 0,
+            };
+        }
+        key
     }
 }
 
@@ -251,14 +294,16 @@ pub(super) fn push_numeric_axis_sample(
     axis: MsAxis,
     value: f64,
 ) {
-    if let Some((_, samples)) = accumulator
+    if let Some((_, stats)) = accumulator
         .numeric_axis_samples
         .iter_mut()
         .find(|(candidate, _)| *candidate == axis)
     {
-        samples.push(value);
+        stats.push(value);
     } else {
-        accumulator.numeric_axis_samples.push((axis, vec![value]));
+        let mut stats = NumericAxisStats::default();
+        stats.push(value);
+        accumulator.numeric_axis_samples.push((axis, stats));
     }
 }
 
@@ -266,7 +311,7 @@ pub(super) fn push_time_interval_sample(
     accumulator: &mut AveragedPointAccumulator,
     interval_seconds: f64,
 ) {
-    accumulator.time_interval_samples.push(interval_seconds);
+    accumulator.time_interval.push(interval_seconds);
 }
 
 pub(super) fn record_scalar_interval(

@@ -40,6 +40,7 @@ pub(super) struct SampleIds<'a> {
     pub(super) baseline: OrderedBaseline,
     pub(super) time_mjd_s: f64,
     pub(super) corr: Option<(&'a str, usize)>,
+    pub(super) channel: Option<usize>,
 }
 
 pub(super) fn series_group_for(color_by: MsColorAxis, ids: &SampleIds<'_>) -> SeriesGroup {
@@ -82,6 +83,13 @@ pub(super) fn series_group_for(color_by: MsColorAxis, ids: &SampleIds<'_>) -> Se
                 label: format!("Antenna {antenna}"),
             }
         }
+        MsColorAxis::Antenna2 => {
+            let antenna = ids.baseline.antenna2.0;
+            SeriesGroup {
+                key: format!("antenna2-{antenna}"),
+                label: format!("Antenna {antenna}"),
+            }
+        }
         MsColorAxis::Baseline => {
             let a1 = &ids.catalogue.antennas[ids.baseline.antenna1.0 as usize].name;
             let a2 = &ids.catalogue.antennas[ids.baseline.antenna2.0 as usize].name;
@@ -98,6 +106,13 @@ pub(super) fn series_group_for(color_by: MsColorAxis, ids: &SampleIds<'_>) -> Se
             SeriesGroup {
                 key: format!("corr-{label}"),
                 label: label.to_string(),
+            }
+        }
+        MsColorAxis::Channel => {
+            let channel = ids.channel.unwrap_or(0);
+            SeriesGroup {
+                key: format!("channel-{channel}"),
+                label: format!("Channel {channel}"),
             }
         }
     }

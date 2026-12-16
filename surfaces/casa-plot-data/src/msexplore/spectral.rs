@@ -16,6 +16,14 @@ pub struct ChannelBin {
     pub(super) selection_width: usize,
 }
 
+impl MsPlotSpec {
+    pub(super) fn row_weight_by_distance(&self) -> bool {
+        self.x_axis == MsAxis::UvDistance
+            && self.y_axes == [MsAxis::Weight]
+            && self.averaging.avgchannel.is_none_or(|w| w <= 1)
+    }
+}
+
 impl ChannelBin {
     pub(super) fn channels(&self) -> impl Iterator<Item = usize> + '_ {
         let (range, stride) = if self.selection.is_some() {
@@ -29,6 +37,26 @@ impl ChannelBin {
                 .as_ref()
                 .map_or(index, |channels| channels[index])
         })
+    }
+
+    // PlotMSIndexer projects the linear point index back into the channel
+    // dimension for TXT identifiers even when the ordinate is a row weight.
+    pub(super) fn row_coordinate(&self, baseline: usize) -> ChannelBin {
+        let start = if let Some(selection) = &self.selection {
+            selection[baseline % selection.len()]
+        } else {
+            let count = (self.end - self.start).div_ceil(self.stride);
+            self.start + (baseline % count) * self.stride
+        };
+        ChannelBin {
+            start,
+            end: start + 1,
+            stride: 1,
+            ordinal: 0,
+            averaged: false,
+            selection: None,
+            selection_width: 0,
+        }
     }
 
     /// Returns the zero-based native channel for a singleton or bin ordinal for an averaged group.
@@ -107,12 +135,37 @@ pub fn plot_selected_channel_bins(
     if requested_width == 0 {
         return Err("avgchannel must be a positive integer".into());
     }
+    let row_weight = spec.row_weight_by_distance();
+    let selected = || {
+        ranges
+            .iter()
+            .flat_map(|&(start, end, stride)| (start..end).step_by(stride))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let selection: Option<Arc<[usize]>> = (ranges.len() > 1 && (requested_width > 1 || row_weight))
+        .then(|| selected().into_iter().collect());
+    // UVDIST and WT have no channel dimension in PlotMSCacheBase. Keep
+    // all selected flags for the mask, but emit one point per correlation.
+    if row_weight {
+        let Some(&(start, _, stride)) = ranges.first() else {
+            return Ok(Vec::new());
+        };
+        return Ok(vec![ChannelBin {
+            start,
+            end: ranges
+                .iter()
+                .map(|&(_, end, _)| end)
+                .max()
+                .expect("nonempty ranges"),
+            stride,
+            ordinal: 0,
+            averaged: false,
+            selection_width: selection.as_ref().map_or(0, |s| s.len()),
+            selection,
+        }]);
+    }
     if requested_width == 1 {
-        let channels = ranges
-            .into_iter()
-            .flat_map(|(start, end, stride)| (start..end).step_by(stride))
-            .collect::<std::collections::BTreeSet<_>>();
-        return Ok(channels
+        return Ok(selected()
             .into_iter()
             .enumerate()
             .map(|(ordinal, start)| ChannelBin {
@@ -127,14 +180,6 @@ pub fn plot_selected_channel_bins(
             .collect());
     }
 
-    let selection: Option<Arc<[usize]>> = (ranges.len() > 1).then(|| {
-        ranges
-            .iter()
-            .flat_map(|&(start, end, stride)| (start..end).step_by(stride))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    });
     let selected_count = selection.as_ref().map_or_else(
         || {
             ranges
@@ -175,7 +220,9 @@ pub(super) fn plot_channel_bins(
     chan_count: usize,
     spec: &MsPlotSpec,
 ) -> Result<Vec<ChannelBin>, String> {
-    if spec.x_axis.uses_channel_bins() || spec.y_axes.iter().copied().any(MsAxis::uses_channel_bins)
+    if spec.x_axis.uses_channel_bins()
+        || spec.y_axes.iter().copied().any(MsAxis::uses_channel_bins)
+        || spec.color_by == MsColorAxis::Channel
     {
         channel_bins(chan_count, spec.averaging.avgchannel)
     } else if chan_count == 0 {

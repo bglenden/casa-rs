@@ -50,7 +50,10 @@ mod headers;
 mod observation;
 mod payload;
 mod plot_requests;
+mod raw_axes;
+mod raw_output;
 mod raw_scatter;
+mod scatter_metadata;
 mod selected_columns;
 mod specification;
 mod spectral;
@@ -65,6 +68,7 @@ use budget::*;
 use headers::*;
 use payload::*;
 use plot_requests::*;
+use raw_output::*;
 use raw_scatter::*;
 use selected_columns::*;
 use spectral::*;
@@ -608,6 +612,7 @@ fn visibility_group(
     antenna1: i32,
     antenna2: i32,
     correlation_label: Option<&str>,
+    channel: Option<usize>,
 ) -> (String, String) {
     match color_by {
         MsColorAxis::None => ("all".to_string(), "All data".to_string()),
@@ -636,6 +641,10 @@ fn visibility_group(
             format!("antenna1-{antenna1}"),
             format!("Antenna {antenna1}"),
         ),
+        MsColorAxis::Antenna2 => (
+            format!("antenna2-{antenna2}"),
+            format!("Antenna {antenna2}"),
+        ),
         MsColorAxis::Baseline => {
             let label = format!("a{antenna1}-a{antenna2}");
             (format!("baseline-{label}"), label)
@@ -643,6 +652,10 @@ fn visibility_group(
         MsColorAxis::Correlation => {
             let label = correlation_label.unwrap_or("corr").to_string();
             (format!("corr-{label}"), label)
+        }
+        MsColorAxis::Channel => {
+            let channel = channel.unwrap_or(0);
+            (format!("channel-{channel}"), format!("Channel {channel}"))
         }
     }
 }

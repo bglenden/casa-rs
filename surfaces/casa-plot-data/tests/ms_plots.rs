@@ -29,7 +29,9 @@ fn unpack_fixture_ms(archive_name: &str) -> (tempfile::TempDir, PathBuf) {
     let ms_dir_name = archive_name
         .strip_suffix(".tgz")
         .expect("fixture archive suffix");
-    let ms_path = temp.path().join(ms_dir_name);
+    let ms_path = temp
+        .path()
+        .join(Path::new(ms_dir_name).file_name().unwrap());
     assert!(
         ms_path.is_dir(),
         "expected unpacked MS at {}",
@@ -133,5 +135,256 @@ fn curated_visibility_plots_build_stable_payloads_from_real_fixture() {
         assert!(payload.summary.contains("Rows="));
         assert!(payload.summary.contains("Points="));
         assert!(payload.summary.contains("Data column=data"));
+    }
+}
+
+#[test]
+fn tied_windows_share_correlation_panels_after_spectral_averaging() {
+    use casa_core::{ArrayValue, ScalarValue, Value};
+    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
+    use casa_plot_data::msexplore::*;
+    use casa_tables::{Table, TableOptions};
+    let (_temp, path) = unpack_fixture_ms("ms_trial/ms_trial.ms.tgz");
+    // Two windows share both integration times but use opposite slot orders.
+    for name in ["SPECTRAL_WINDOW", "POLARIZATION", "DATA_DESCRIPTION"] {
+        let sub = path.join(name);
+        let mut table = Table::open(TableOptions::new(&sub)).unwrap();
+        let row = table.rows().unwrap()[0].clone();
+        table.add_row(row).unwrap();
+        if name == "POLARIZATION" {
+            for column in ["CORR_TYPE", "CORR_PRODUCT"] {
+                let ArrayValue::Int32(mut codes) = table
+                    .cell_accessor(0, column)
+                    .unwrap()
+                    .array()
+                    .unwrap()
+                    .clone()
+                else {
+                    panic!()
+                };
+                codes.invert_axis(ndarray::Axis(codes.ndim() - 1));
+                table
+                    .cell_accessor_mut(0, column)
+                    .unwrap()
+                    .set(Value::Array(ArrayValue::Int32(codes)))
+                    .unwrap();
+            }
+        } else if name == "DATA_DESCRIPTION" {
+            for column in ["POLARIZATION_ID", "SPECTRAL_WINDOW_ID"] {
+                table
+                    .cell_accessor_mut(1, column)
+                    .unwrap()
+                    .set(Value::Scalar(ScalarValue::Int32(1)))
+                    .unwrap();
+            }
+        }
+        table.save(TableOptions::new(&sub)).unwrap();
+    }
+    {
+        let mut table = Table::open(TableOptions::new(&path)).unwrap();
+        let remove = (0..table.row_count())
+            .filter(|&r| r != 0 && r != 10)
+            .collect::<Vec<_>>();
+        table.remove_rows(&remove).unwrap();
+        for r in 0..2 {
+            let row = table.rows().unwrap()[r].clone();
+            table.add_row(row).unwrap();
+            table
+                .cell_accessor_mut(r + 2, "DATA_DESC_ID")
+                .unwrap()
+                .set(Value::Scalar(ScalarValue::Int32(1)))
+                .unwrap();
+        }
+        table.save(TableOptions::new(&path)).unwrap();
+    }
+    let ms = MeasurementSet::open(&path).unwrap();
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
+    plot.averaging.avgspw = true;
+    plot.color_by = MsColorAxis::None;
+    plot.iteration.iteraxis = Some(MsIterationAxis::Correlation);
+    let spec = MsExploreSpec {
+        ms_path: path,
+        summary_format: MeasurementSetSummaryOutputFormat::Text,
+        selection: MsSelection {
+            spw: Some("0:1,1:1".into()),
+            correlation: Some("XX,YY".into()),
+            ..Default::default()
+        },
+        header_items: vec![],
+        page_title: None,
+        exprange: MsPageExportRange::All,
+        max_plot_points: 1000,
+        plots: vec![plot],
+    };
+    let columns = PlotMsColumnSelection {
+        x: None,
+        secondary_y: None,
+        additional_y: &[],
+        weights: [None; 3],
+        raw_symbols: None,
+        pointing: None,
+        phasecenter: None,
+        extended_derived: false,
+        implicit_derived_model: false,
+    };
+    let (payload, _) =
+        build_uncalibrated_plotms_payload(&ms, &spec, columns, false, None, false).unwrap();
+    let MsPlotPayload::ScatterGrid(grid) = payload else {
+        panic!("expected iterated grid")
+    };
+    assert_eq!(grid.panels[0].label, "XX");
+    for panel in grid.panels {
+        assert_eq!(
+            panel.series.iter().map(|s| s.points.len()).sum::<usize>(),
+            2,
+            "{}",
+            panel.label
+        );
+    }
+}
+
+#[test]
+fn calibrated_channels_follow_iterator_then_channel_then_correlation() {
+    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
+    use casa_plot_data::msexplore::*;
+    let (_temp, path) = unpack_fixture_ms("ms_trial/ms_trial.ms.tgz");
+    let ms = MeasurementSet::open(&path).unwrap();
+    let table = ms.main_table();
+    let row_order: Vec<_> = (0..table.row_count()).collect();
+    let rows = row_order
+        .iter()
+        .map(|&row| {
+            let cell = |name: &str| {
+                table
+                    .cell_accessor(row, name)
+                    .unwrap()
+                    .array()
+                    .unwrap()
+                    .clone()
+            };
+            (
+                row,
+                PlotMsCalibratedRow {
+                    corrected_data: cell("DATA"),
+                    flags: casa_core::ArrayValue::Bool(ndarray::ArrayD::from_elem(
+                        ndarray::IxDyn(&[4, 8]),
+                        false,
+                    )),
+                    weight: cell("WEIGHT"),
+                    weight_spectrum: None,
+                },
+            )
+        })
+        .collect();
+    let calibration = PlotMsCalibration {
+        row_order,
+        rows,
+        channels: Default::default(),
+        x_data_column: None,
+    };
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
+    plot.data_column = MsDataColumn::Corrected;
+    plot.color_by = MsColorAxis::None;
+    let spec = MsExploreSpec {
+        ms_path: path,
+        summary_format: MeasurementSetSummaryOutputFormat::Text,
+        selection: MsSelection {
+            spw: Some("0".into()),
+            correlation: Some("XX,YY".into()),
+            ..Default::default()
+        },
+        header_items: vec![],
+        page_title: None,
+        exprange: MsPageExportRange::All,
+        max_plot_points: 5000,
+        plots: vec![plot],
+    };
+    let MsPlotPayload::Scatter(scatter) =
+        build_calibrated_plotms_payload(&ms, &spec, &calibration, None).unwrap()
+    else {
+        panic!("expected scatter")
+    };
+    assert_eq!(scatter.series.len(), 1);
+    let series = &scatter.series[0];
+    assert_eq!(series.points.len(), 1920);
+    for (i, point) in series.provenance.iter().enumerate() {
+        assert_eq!(
+            (point.row, point.chan_start, point.corr),
+            (i / 16, i / 2 % 8, i % 2 * 3),
+            "sample {i}"
+        );
+        assert_eq!(series.points[i].0, point.chan_start as f64);
+    }
+}
+
+#[test]
+#[ignore = "requires CASA test data measurementset/vla/ngc5921.ms"]
+fn mixed_uvw_time_and_channel_average_keeps_one_geometric_pair_per_baseline() {
+    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
+    use casa_plot_data::msexplore::*;
+    let path = PathBuf::from(std::env::var_os("CASA_RS_TESTDATA_ROOT").unwrap())
+        .join("measurementset/vla/ngc5921.ms");
+    let ms = MeasurementSet::open(&path).unwrap();
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime);
+    plot.x_axis = MsAxis::U;
+    plot.y_axes = vec![MsAxis::V, MsAxis::Amplitude];
+    plot.color_by = MsColorAxis::None;
+    plot.averaging.avgtime = Some(60.);
+    plot.averaging.avgchannel = Some(64);
+    let spec = MsExploreSpec {
+        ms_path: path,
+        summary_format: MeasurementSetSummaryOutputFormat::Text,
+        selection: MsSelection {
+            correlation: Some("RR,LL".into()),
+            ..Default::default()
+        },
+        header_items: vec![],
+        page_title: None,
+        exprange: MsPageExportRange::All,
+        max_plot_points: 100000,
+        plots: vec![plot],
+    };
+    let columns = PlotMsColumnSelection {
+        x: None,
+        secondary_y: None,
+        additional_y: &[],
+        weights: [None; 3],
+        raw_symbols: None,
+        pointing: None,
+        phasecenter: None,
+        extended_derived: false,
+        implicit_derived_model: false,
+    };
+    let (payload, _) =
+        build_uncalibrated_plotms_payload(&ms, &spec, columns, false, None, false).unwrap();
+    let MsPlotPayload::Scatter(plot) = payload else {
+        panic!("expected scatter")
+    };
+    let counts = plot
+        .series
+        .iter()
+        .map(|s| s.points.len())
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [18144, 36288]);
+    // CASA PlotMS 2.9.1 exports a single geometric position per averaged
+    // baseline and two parallel-hand amplitudes at that same U coordinate.
+    let geometry = &plot.series[0];
+    let amplitudes = &plot.series[1];
+    for ((u, _), pair) in geometry
+        .points
+        .iter()
+        .zip(amplitudes.points.as_chunks::<2>().0)
+    {
+        assert_eq!((*u, *u), (pair[0].0, pair[1].0));
+    }
+    assert_eq!(
+        geometry.provenance.iter().filter(|p| p.corr == 1).count(),
+        9067
+    );
+    for (pair, expected) in [
+        (geometry.points[875], (46.0622, -215.055)),
+        (amplitudes.points[875], (241.571, 1.21866)),
+    ] {
+        assert!((pair.0 - expected.0).abs() < 0.001 && (pair.1 - expected.1).abs() < 0.001);
     }
 }
