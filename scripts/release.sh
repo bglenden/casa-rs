@@ -8,6 +8,12 @@ Usage: scripts/release.sh <version> [--push] [--full]
        scripts/release.sh --patch [--push] [--full]
        scripts/release.sh --minor [--push] [--full]
 
+For an untagged RC-to-final promotion use:
+  python3 scripts/release_candidate.py prepare v1.0.0-rc3
+  # Review, update release prose and commit, then:
+  python3 scripts/release_candidate.py check v1.0.0-rc3
+See docs/release-process.md for rehearsal, approval and publication.
+
 Runs the repository release process:
   1. Verifies a clean worktree
   2. Runs the default local release gates

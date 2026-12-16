@@ -29,17 +29,21 @@ PATH="$tmp_root/no-commands" CARGO_TARGET_DIR="$tmp_root/no-commands" \
   CASA_RS_MEASURESPATH="$measures_root" "$python_bin" -I - "$2" <<'PY'
 import inspect
 from pathlib import Path
+import re
 import sys
 
 import casars
 import casars._core
-from casars import tasks
+from casars import data, tasks
 from casars.parameters import TaskParameters
 
 for module in (casars, casars._core):
     module_path = Path(module.__file__).resolve()
     assert Path(sys.prefix).resolve() in module_path.parents, module_path
 assert casars.__version__ == sys.argv[1], (casars.__version__, sys.argv[1])
+rust_version = re.sub(r"rc(\d+)$", r"-rc\1", sys.argv[1])
+binding_version = data.protocol_info().binding_version
+assert binding_version == rust_version, (binding_version, rust_version)
 
 for name in ("calibrate", "deconvolve", "importvla", "msexplore", "tclean", "immoments", "impbcor", "exportfits", "importfits"):
     assert callable(getattr(tasks, name)), name
