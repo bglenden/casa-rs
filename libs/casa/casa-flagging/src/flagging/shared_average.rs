@@ -178,7 +178,7 @@ impl AveragedUvw {
                 let name = if use_sigma { "SIGMA" } else { "WEIGHT" };
                 table
                     .column_accessor(name)
-                    .and_then(|column| column.array_cells_owned(rows))
+                    .and_then(|column| column.array_cells_owned_uncached(rows))
                     .map_err(|source| error(source.to_string()))?
                     .into_iter()
                     .zip(rows)
