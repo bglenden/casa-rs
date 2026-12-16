@@ -1003,7 +1003,7 @@ def _render_fits_and_summaries(tid: str, comp: dict[str, Any]) -> str:
         summary_rows.append(
             f"<tr><th scope='row'><code>listobs</code></th><td><code>listobs</code></td>"
             f"<td>{_status_badge('PASS' if listobs.get('passed') else 'FAIL')}</td>"
-            f"<td><code>num_fields_ok={listobs.get('num_fields_ok')}, nscans_ok={listobs.get('nscans_ok')}</code></td></tr>"
+            f"<td><code>{_esc(listobs)}</code></td></tr>"
         )
     if summary_rows:
         blocks.append(

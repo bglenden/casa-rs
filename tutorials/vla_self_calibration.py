@@ -238,10 +238,7 @@ _remove_products(
 # %%
 # in CASA
 listobs_output = listobs(vis='17B-197.sb34290063.eb34589992.58039.86119096065.ms', listfile='listobs.txt')
-SUMMARY['listobs'] = {
-    'num_fields': int(listobs_output.get('num_fields', 0)) if isinstance(listobs_output, dict) else 0,
-    'nscans': int(listobs_output.get('nscans', 0)) if isinstance(listobs_output, dict) else 0,
-}
+SUMMARY['listobs'] = listobs_output
 
 # %% [markdown]
 # A portion of the `listobs` output is shown below, as it appears in the logger window and the CASA log file or specified output file.

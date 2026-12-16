@@ -147,10 +147,7 @@ _remove_products(["Aonly", "Bonly", "Conly", "Donly", "ABCD-W49A.ms", "W49A_comb
 # %%
 # In CASA
 listobs_a = listobs(vis='A-W49A.ms', listfile='A-W49A.listobs.txt', overwrite=True)
-SUMMARY["listobs"] = {
-    "num_fields": int(listobs_a.get("num_fields", 0)) if isinstance(listobs_a, dict) else 0,
-    "nscans": int(listobs_a.get("nscans", 0)) if isinstance(listobs_a, dict) else 0,
-}
+SUMMARY["listobs"] = listobs_a
 
 # %% [markdown]
 # ```text

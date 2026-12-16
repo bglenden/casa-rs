@@ -291,10 +291,7 @@ listobs(vis='MG0414_d1_data.ms')
 
 # %%
 listobs_res = listobs(vis='MG0414_d1_data.ms', listfile='listobs.txt', overwrite=True)
-SUMMARY['listobs'] = {
-    'num_fields': int(listobs_res.get('num_fields', 0)) if isinstance(listobs_res, dict) else 0,
-    'nscans': int(listobs_res.get('nscans', 0)) if isinstance(listobs_res, dict) else 0,
-}
+SUMMARY['listobs'] = listobs_res
 
 # %% [markdown]
 # The content is included below:

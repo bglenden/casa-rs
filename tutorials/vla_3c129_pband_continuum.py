@@ -306,11 +306,8 @@ except Exception as exc:
 # %%
 try:
     listobs_logger = listobs(vis=rawmsdata, verbose=False)
-    lobs_summary = listobs_file if isinstance(listobs_file, dict) and ('num_fields' in listobs_file or 'nscans' in listobs_file) else listobs_logger
-    SUMMARY['listobs'] = {
-        'num_fields': int(lobs_summary.get('num_fields', 0)) if isinstance(lobs_summary, dict) else 0,
-        'nscans': int(lobs_summary.get('nscans', 0)) if isinstance(lobs_summary, dict) else 0,
-    }
+    lobs_summary = listobs_file if isinstance(listobs_file, dict) and 'nfields' in listobs_file else listobs_logger
+    SUMMARY['listobs'] = lobs_summary
 except Exception as exc:
     _record_or_raise('listobs_logger', exc)
 

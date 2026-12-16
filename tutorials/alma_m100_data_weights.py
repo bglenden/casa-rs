@@ -460,10 +460,7 @@ _lobs12 = listobs(
     listfile='M100_Band3_12m_CalibratedData.listobs.txt',
     overwrite=True,
 )
-SUMMARY['listobs']['M100_Band3_12m_CalibratedData.ms'] = {
-    'num_fields': int(_lobs12.get('num_fields', 0)) if isinstance(_lobs12, dict) else 0,
-    'nscans': int(_lobs12.get('nscans', 0)) if isinstance(_lobs12, dict) else 0,
-}
+SUMMARY['listobs']['M100_Band3_12m_CalibratedData.ms'] = _lobs12
 
 # %% [markdown]
 # ```text
@@ -489,10 +486,7 @@ _lobs7 = listobs(
     listfile='M100_Band3_7m_CalibratedData.listobs.txt',
     overwrite=True,
 )
-SUMMARY['listobs']['M100_Band3_7m_CalibratedData.ms'] = {
-    'num_fields': int(_lobs7.get('num_fields', 0)) if isinstance(_lobs7, dict) else 0,
-    'nscans': int(_lobs7.get('nscans', 0)) if isinstance(_lobs7, dict) else 0,
-}
+SUMMARY['listobs']['M100_Band3_7m_CalibratedData.ms'] = _lobs7
 
 # %% [markdown]
 # ```text
@@ -541,10 +535,7 @@ if Path('M100_Intcombo_0.193.ms').is_dir():
         listfile='M100_Intcombo_0.193.listobs.txt',
         overwrite=True,
     )
-    SUMMARY['listobs']['M100_Intcombo_0.193.ms'] = {
-        'num_fields': int(_lobs_ic.get('num_fields', 0)) if isinstance(_lobs_ic, dict) else 0,
-        'nscans': int(_lobs_ic.get('nscans', 0)) if isinstance(_lobs_ic, dict) else 0,
-    }
+    SUMMARY['listobs']['M100_Intcombo_0.193.ms'] = _lobs_ic
 
 # %% [markdown]
 # ```text
@@ -694,10 +685,7 @@ if Path('M100_Band3_statwt.ms').is_dir():
         listfile='M100_Band3_statwt.listobs.txt',
         overwrite=True,
     )
-    SUMMARY['listobs']['M100_Band3_statwt.ms'] = {
-        'num_fields': int(_lobs_sw.get('num_fields', 0)) if isinstance(_lobs_sw, dict) else 0,
-        'nscans': int(_lobs_sw.get('nscans', 0)) if isinstance(_lobs_sw, dict) else 0,
-    }
+    SUMMARY['listobs']['M100_Band3_statwt.ms'] = _lobs_sw
 
 # %% [markdown]
 # Finally, `plotms` to verify that the weights have the corrected values that we expect.

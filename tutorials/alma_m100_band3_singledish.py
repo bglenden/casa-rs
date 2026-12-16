@@ -338,10 +338,7 @@ if HAS_X36F_MS:
         listfile='uid___A002_X85c183_X36f.ms.listobs',
         overwrite=True,
     )
-    SUMMARY['listobs']['uid___A002_X85c183_X36f.ms'] = {
-        'num_fields': int(_lobs.get('num_fields', 0)) if isinstance(_lobs, dict) else 0,
-        'nscans': int(_lobs.get('nscans', 0)) if isinstance(_lobs, dict) else 0,
-    }
+    SUMMARY['listobs']['uid___A002_X85c183_X36f.ms'] = _lobs
 
 # %% [markdown]
 # The output will be written in a file named uid___A002_X85c183_X36f.ms.listobs which you can (and should) view at your leisure.

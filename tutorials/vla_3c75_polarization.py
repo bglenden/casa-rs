@@ -262,10 +262,7 @@ dtab_J0259 = "TDRW0001_calibrated.DfQU"
 xtab = "TDRW0001_calibrated.Xf"
 
 _lobs = listobs(vis="TDRW0001_calibrated.ms", listfile="TDRW0001_calibrated.listobs", overwrite=True)
-SUMMARY["listobs"] = {
-    "num_fields": int(_lobs.get("num_fields", 0)) if isinstance(_lobs, dict) else 0,
-    "nscans": int(_lobs.get("nscans", 0)) if isinstance(_lobs, dict) else 0,
-}
+SUMMARY["listobs"] = _lobs
 
 # %% [markdown]
 # **This CASA Guide is for the monolithic, not the modular pip-wheel version, version 6.6.6 of CASA that includes the VLA pipeline.** If you are using a later version of CASA and this is the most recent available guide, then you should be able to use most, if not all, of this tutorial. This guide also uses [CARTA](https://cartavis.org/) as its choice of image viewer. We strongly recommend using [CARTA](https://cartavis.org/) over the built in CASA viewer, used by tasks such as [imview](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casaviewer.imview.html?highlight=imview), as it provides a much more efficient, stable, and feature rich user experience. A comparison of the CASA viewer and [CARTA](https://cartavis.org/), as well as instructions on how to use [CARTA](https://cartavis.org/) at NRAO is provided in the respective section of [CASA docs](https://casadocs.readthedocs.io/en/stable/notebooks/carta.html).

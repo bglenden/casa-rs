@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import subprocess
 import sys
@@ -19,11 +20,32 @@ TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 
-from compare_helpers import is_casa_image_dir  # noqa: E402
+from compare_helpers import compare_listobs_summary, is_casa_image_dir  # noqa: E402
 from fetch_casaguide import wikitext_to_jupytext  # noqa: E402
 from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
 from plot_compare import compare_png_pairs, inspect_png  # noqa: E402
 from run_tutorial_parity import check_all, load_registry, write_summary  # noqa: E402
+
+
+def test_listobs_requires_real_counts_for_each_dataset(tmp_path: Path) -> None:
+    casa, native = tmp_path / "casa", tmp_path / "native"
+    casa.mkdir()
+    native.mkdir()
+
+    def compare(left, right):
+        for root, record in ((casa, left), (native, right)):
+            (root / "summary.json").write_text(json.dumps({"listobs": record}), encoding="utf-8")
+        return compare_listobs_summary(casa, native)["passed"]
+
+    for missing in ({}, {"num_fields": 0, "nscans": 0}, {"nfields": 2, "numrecords": 3}):
+        assert not compare(missing, missing)
+    obs = {"nfields": 2, "numrecords": 3, "scan_5": {}}
+    assert compare(obs, obs)
+    both = {"one.ms": obs, "two.ms": obs}
+    assert compare(both, both)
+    assert not compare(both, {"one.ms": obs})
+    for delta in ({"nfields": 3}, {"numrecords": 2}, {"scan_7": {}}):
+        assert not compare(both, both | {"two.ms": obs | delta})
 
 
 class WikitextConverterTests(unittest.TestCase):

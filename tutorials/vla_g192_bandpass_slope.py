@@ -323,10 +323,7 @@ id_ms = visbase + '.ms'   # Comment: (this should match and find the measurement
 # %%
 # In CASA, dump the MS listing into a file in the working directory:
 listobs_res = listobs(vis=id_ms, listfile=visbase + '_list.txt', overwrite=True)
-SUMMARY['listobs'] = {
-    'num_fields': int(listobs_res.get('num_fields', 0)) if isinstance(listobs_res, dict) else 0,
-    'nscans': int(listobs_res.get('nscans', 0)) if isinstance(listobs_res, dict) else 0,
-}
+SUMMARY['listobs'] = listobs_res
 
 # %% [markdown]
 # In this version of CASA, some commands such as listobs, gaincal, and bandpass will return a Python dictionary to the terminal. If you want to suppress this action, you can either:

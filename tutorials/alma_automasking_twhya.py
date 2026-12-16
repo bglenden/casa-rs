@@ -128,6 +128,7 @@ def _json_safe(value: Any) -> Any:
 # - Save the masks for each major cycle. To save the intermediate masks, type the following on the casa command line:
 
 # %%
+_saved_automasks = os.environ.get("SAVE_ALL_AUTOMASKS")
 os.environ["SAVE_ALL_AUTOMASKS"] = "true"
 
 # %% [markdown]
@@ -862,7 +863,10 @@ tclean(
 # *[Guide figure: twhya_manual+automask_CASA_6.5.4.png](https://casaguides.nrao.edu/index.php/File%3Atwhya_manual%2Bautomask_CASA_6.5.4.png)*
 
 # %%
-manual_automask_restart_error = ""
+# CASA starts naming its optional cycle snapshots at .autothresh1 again
+# on restart. Keep the kickoff snapshots and disable only this diagnostic
+# for the continuation. Both runs still use the same saved CLEAN mask.
+os.environ.pop("SAVE_ALL_AUTOMASKS", None)
 try:
     tclean(
         vis="twhya_selfcal.ms.contsub",
@@ -896,9 +900,9 @@ try:
         fastnoise=False,
         restart=True,  # default value, but shown here explicitly
     )
-except Exception as exc:
-    manual_automask_restart_error = str(exc)
-    print(f"Known restart=True auto-multithresh issue (#944 / CASA SAVE_ALL_AUTOMASKS): {exc}")
+finally:
+    if _saved_automasks is not None:
+        os.environ["SAVE_ALL_AUTOMASKS"] = _saved_automasks
 
 summary_path = os.environ.get("CASA_RS_TUTORIAL_SUMMARY_JSON")
 if summary_path:
@@ -907,7 +911,7 @@ if summary_path:
             _json_safe(
                 {
                     "listobs": listobs_summary,
-                    "manual_automask_restart_error": manual_automask_restart_error,
+                    "manual_automask_restarted": True,
                 }
             ),
             indent=2,

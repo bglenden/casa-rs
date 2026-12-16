@@ -217,10 +217,7 @@ _remove_products([
 # %%
 # In CASA
 listobs_res = listobs(vis='SNR_G55_10s.ms', listfile='SNR_G55_10s.listobs', overwrite=True)
-SUMMARY['listobs'] = {
-    'num_fields': int(listobs_res.get('num_fields', 0)) if isinstance(listobs_res, dict) else 0,
-    'nscans': int(listobs_res.get('nscans', 0)) if isinstance(listobs_res, dict) else 0,
-}
+SUMMARY['listobs'] = listobs_res
 
 # %% [markdown]
 # *listfile: Creates a text document *SNR_G55_10s.listobs* with the summary of the data set.

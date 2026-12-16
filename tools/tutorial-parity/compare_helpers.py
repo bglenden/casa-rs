@@ -24,18 +24,37 @@ def nrms(actual: Any, expected: Any) -> float:
     return diff / denom if denom > 0 else (0.0 if diff == 0 else math.inf)
 
 
-def compare_listobs_summary(casa_dir: Path, native_dir: Path) -> dict[str, Any]:
-    casa_summary = json.loads((casa_dir / "summary.json").read_text(encoding="utf-8"))
-    native_summary = json.loads((native_dir / "summary.json").read_text(encoding="utf-8"))
-    lc = casa_summary.get("listobs", {})
-    ln = native_summary.get("listobs", {})
-    num_fields_ok = lc.get("num_fields") == ln.get("num_fields")
-    nscans_ok = lc.get("nscans") == ln.get("nscans")
-    return {
-        "num_fields_ok": bool(num_fields_ok),
-        "nscans_ok": bool(nscans_ok),
-        "passed": bool(num_fields_ok and nscans_ok),
-    }
+def _listobs_counts(summary: dict[str, Any], keys: tuple[str, ...]) -> dict[str, dict[str, int]]:
+    counts = {}
+    for key in keys:
+        value = summary.get(key)
+        if not isinstance(value, dict) or not value:
+            return {}
+        # M100 saves one dictionary per measurement set.
+        datasets = {key: value} if "nfields" in value else value
+        for name, record in datasets.items():
+            if not isinstance(record, dict):
+                return {}
+            row = {
+                "fields": record.get("nfields"),
+                "scans": sum(k.startswith("scan_") for k in record),
+                "rows": record.get("numrecords"),
+            }
+            if not all(type(count) is int and count > 0 for count in row.values()):
+                return {}
+            counts[name] = row
+    return counts
+
+
+def compare_listobs_summary(
+    casa_dir: Path, native_dir: Path, *, keys: tuple[str, ...] = ("listobs",)
+) -> dict[str, Any]:
+    """Compare every nonempty observation, refusing missing or placeholder totals."""
+    casa, native = (
+        _listobs_counts(json.loads((d / "summary.json").read_text(encoding="utf-8")), keys)
+        for d in (casa_dir, native_dir)
+    )
+    return {"casa": casa, "native": native, "passed": bool(casa) and casa == native}
 
 
 def compare_caltable(
