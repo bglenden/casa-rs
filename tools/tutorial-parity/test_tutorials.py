@@ -60,6 +60,37 @@ def test_caught_execution_errors_are_not_deferred_steps(tmp_path: Path) -> None:
     assert task_errors(casa, native)["native/plotms_errors/test.png"] == "bad axis"
 
 
+@pytest.mark.parametrize("engine", ["casa", "native"])
+def test_3c129_applies_online_flags_only_at_the_list_step(engine: str, tmp_path: Path) -> None:
+    script = REPO_ROOT / "tutorials/vla_3c129_pband_continuum.py"
+    module = ast.parse(script.read_text(encoding="utf-8"))
+    module.body = [n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "_import_with_online_flags"]
+    calls = []
+    command = "antenna='ea28&&*' timerange='2015/02/27/22:57:52.246~2015/02/27/22:59:07.449'"
+
+    class Flags:
+        def open(self, path, nomodify):
+            assert engine == "native" and path == "raw.ms/FLAG_CMD" and nomodify
+
+        def getcol(self, name):
+            return {"COMMAND": [command], "REASON": ["ANTENNA_NOT_ON_SOURCE"]}[name]
+
+        def close(self):
+            calls.append("closed")
+
+    dest = tmp_path / "importflags.txt"
+    env = dict(ENGINE=engine, ASDM_NAME="input", Path=Path, table_tool=Flags,
+               importasdm=lambda **kwargs: calls.append(kwargs))
+    exec(compile(module, str(script), "exec"), env)
+    env["_import_with_online_flags"]("raw.ms", str(dest))
+    if engine == "casa":
+        assert calls == [dict(asdm="input", vis="raw.ms", savecmds=True, outfile=str(dest))]
+    else:
+        assert calls == [dict(asdm="input", vis="raw.ms", process_flags=True, applyflags=False,
+                              flagbackup=False), "closed"]
+        assert dest.read_text() == f"{command} reason='ANTENNA_NOT_ON_SOURCE'\n"
+
+
 @pytest.mark.parametrize("script", [
     "alma_m100_band3_singledish", "alma_m100_data_weights", "vla_3c129_pband_continuum",
     "vla_3c75_polarization", "vla_g192_bandpass_slope", "vla_g55_flagging",
