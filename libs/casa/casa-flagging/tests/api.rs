@@ -86,6 +86,32 @@ fn typed_default_clip_leaves_stored_i_clear() {
 }
 
 #[test]
+fn streaming_autoflag_does_not_cache_completed_visibility_batches() {
+    let temp = tempdir().expect("tempdir");
+    let path = create_msexplore_fixture_ms(temp.path());
+    seed_constant_data_with_outliers(&path, &[]);
+    for mode in [FlagDataMode::Tfcrop, FlagDataMode::Rflag] {
+        let mut ms = MeasurementSet::open(&path).expect("fresh lazy MS");
+        let report = flagdata(
+            &mut ms,
+            &FlagDataRequest {
+                mode,
+                casa_row_selection: true,
+                flagbackup: false,
+                ..FlagDataRequest::default()
+            },
+        )
+        .expect("flag constant data");
+        assert_eq!(report.changed_samples, 0);
+        let bytes = ms
+            .main_table()
+            .retained_cell_cache_bytes()
+            .expect("lazy MS");
+        assert_eq!(bytes, 0, "{mode:?} retained data from a completed batch");
+    }
+}
+
+#[test]
 fn tfcrop_flags_time_and_frequency_outliers() {
     let temp = tempdir().expect("tempdir");
     let ms_path = create_msexplore_fixture_ms(temp.path());
@@ -190,6 +216,32 @@ fn flagmanager_can_save_an_empty_calibration_table_without_flag_row() {
     .expect("read empty flag version");
     assert_eq!(version.row_count(), 0);
     assert_eq!(version.schema(), Some(&schema));
+}
+
+#[test]
+fn manual_whole_row_flags_an_already_flagged_selection_without_counting_samples_twice() {
+    let temp = tempdir().expect("tempdir");
+    let path = create_msexplore_fixture_ms(temp.path());
+    let mut ms = MeasurementSet::open(&path).expect("open MS");
+    let request = FlagDataRequest {
+        mode: FlagDataMode::Manual,
+        action: FlagDataAction::Flag,
+        flagbackup: false,
+        ..FlagDataRequest::default()
+    };
+    flagdata(&mut ms, &request).expect("flag samples");
+    // TFCrop and RFlag can leave a fully flagged row with FLAG_ROW unset.
+    ms.main_table_mut()
+        .cell_accessor_mut(0, "FLAG_ROW")
+        .expect("FLAG_ROW cell")
+        .set(Value::Scalar(ScalarValue::Bool(false)))
+        .expect("clear row flag");
+    assert!(!flag_row(&ms, 0));
+    let report = flagdata(&mut ms, &request).expect("repeat manual selection");
+    assert_eq!(report.changed_samples, 0);
+    assert_eq!(report.changed_rows, 1);
+    assert!(flag_row(&ms, 0));
+    assert_eq!(flagdata(&mut ms, &request).unwrap().changed_rows, 0);
 }
 
 #[test]

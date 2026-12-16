@@ -216,7 +216,7 @@ listobs(vis="twhya_calibrated.ms", listfile="twhya_listobs.txt", overwrite=True)
 # ================================================================================
 #                    MeasurementSet Name:  /path/to/my/directory/MyTutorial/twhya_calibrated.ms      MS Version 2
 # ================================================================================
-#    Observer: cqi     Project: uid://A002/X327408/X6f  
+#    Observer: cqi     Project: uid://A002/X327408/X6f
 # Observation: ALMA
 # Data records: 68335       Total elapsed time = 5647.68 seconds
 #            Observed from   19-Nov-2012/07:36:57.0   to   19-Nov-2012/09:11:04.7 (UTC)
@@ -240,7 +240,7 @@ listobs(vis="twhya_calibrated.ms", listfile="twhya_listobs.txt", overwrite=True)
 #               09:01:35.7 - 09:02:41.2    34      3 J1037-295                 1710  [0]  [6.05] [CALIBRATE_PHASE#ON_SOURCE,CALIBRATE_WVR#ON_SOURCE]
 #               09:05:15.6 - 09:07:31.6    36      5 TW Hya                    3402  [0]  [6.05] [OBSERVE_TARGET#ON_SOURCE]
 #               09:09:59.1 - 09:11:04.7    38      3 J1037-295                 1710  [0]  [6.05] [CALIBRATE_PHASE#ON_SOURCE,CALIBRATE_WVR#ON_SOURCE]
-#            (nRows = Total number of rows per scan) 
+#            (nRows = Total number of rows per scan)
 # Fields: 5
 #   ID   Code Name                RA               Decl           Epoch   SrcId      nRows
 #   0    none J0522-364           05:22:57.984648 -36.27.30.85128 J2000   0           3420
@@ -536,7 +536,7 @@ tclean(
 # %%
 if Path("twhya_uncalibrated.ms.tar").is_file() and not Path("twhya_uncalibrated.ms").is_dir():
     with tarfile.open("twhya_uncalibrated.ms.tar", "r:*") as tf:
-        tf.extractall(".")
+        tf.extractall(".", filter="data")
 
 if Path("twhya_uncalibrated.ms").is_dir():
     _rm_prefix("phase_cal_uncalibrated")
@@ -577,7 +577,7 @@ if Path("twhya_uncalibrated.ms").is_dir():
 # %%
 if Path("twhya_calibrated_unflagged.ms.tar").is_file() and not Path("twhya_calibrated_unflagged.ms").is_dir():
     with tarfile.open("twhya_calibrated_unflagged.ms.tar", "r:*") as tf:
-        tf.extractall(".")
+        tf.extractall(".", filter="data")
 
 if Path("twhya_calibrated_unflagged.ms").is_dir():
     _rm_prefix("phase_cal_unflagged")

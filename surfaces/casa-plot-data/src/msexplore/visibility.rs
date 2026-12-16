@@ -312,6 +312,7 @@ pub(super) fn compute_axis_value(
     }
     match axis {
         MsAxis::Time => Ok(Some(row.time)),
+        MsAxis::Field => Ok(Some(f64::from(field_id_value))),
         MsAxis::Interval => Ok(row.interval),
         axis if axis.uses_uvw() => Ok(uvw_coordinate(axis, row.uvw, channel_bin, spectral_context)),
         MsAxis::Channel => Ok(Some(channel_bin.display_channel() as f64)),

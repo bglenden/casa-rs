@@ -456,8 +456,14 @@ def _find_failing_items(result: dict[str, Any]) -> list[tuple[str, str]]:
         failures.append(("execution", f"rc casa={result.get('casa_rc')}, casa-rs={result.get('native_rc')}"))
         return failures
 
+    failures.extend((name, str(detail)) for name, detail in (comp.get("task_errors") or {}).items())
+    if comp.get("manual_automask_restarted") is False:
+        failures.append(("manual_automask_restarted", "missing successful restart"))
     for name, info in (comp.get("images") or {}).items():
         if isinstance(info, dict) and not info.get("passed", True):
+            if info.get("known_casa_bug"):
+                failures.append((name, str(info["known_casa_bug"])))
+                continue
             nrms = info.get("nrms")
             nrms_str = f"{float(nrms):.3e}" if isinstance(nrms, (int, float)) else "n/a"
             failures.append((name, f"NRMS {nrms_str}, mask_diff={_mask_mismatches(info)}"))
@@ -479,7 +485,7 @@ def _find_failing_items(result: dict[str, Any]) -> list[tuple[str, str]]:
 
     listobs = comp.get("listobs")
     if isinstance(listobs, dict) and not listobs.get("passed", True):
-        failures.append(("listobs", "field/scan count mismatch"))
+        failures.append(("listobs", "missing or different field, scan or row counts"))
 
     for name, info in (comp.get("pngs") or {}).items():
         passed = info.get("passed", True) if isinstance(info, dict) else bool(info)
@@ -512,7 +518,7 @@ def classify_result(result: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
     known_notes: list[str] = list(result.get("known_dispositions") or [])
     failures = _find_failing_items(result)
 
-    if result.get("passed"):
+    if result.get("passed") and not failures:
         status = "PASS"
     elif (
         result.get("casa_rc", 0) == 0
@@ -1003,7 +1009,7 @@ def _render_fits_and_summaries(tid: str, comp: dict[str, Any]) -> str:
         summary_rows.append(
             f"<tr><th scope='row'><code>listobs</code></th><td><code>listobs</code></td>"
             f"<td>{_status_badge('PASS' if listobs.get('passed') else 'FAIL')}</td>"
-            f"<td><code>num_fields_ok={listobs.get('num_fields_ok')}, nscans_ok={listobs.get('nscans_ok')}</code></td></tr>"
+            f"<td><code>{_esc(listobs)}</code></td></tr>"
         )
     if summary_rows:
         blocks.append(

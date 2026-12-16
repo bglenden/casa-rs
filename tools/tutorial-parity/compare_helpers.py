@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterator
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any
 
@@ -24,18 +26,85 @@ def nrms(actual: Any, expected: Any) -> float:
     return diff / denom if denom > 0 else (0.0 if diff == 0 else math.inf)
 
 
-def compare_listobs_summary(casa_dir: Path, native_dir: Path) -> dict[str, Any]:
-    casa_summary = json.loads((casa_dir / "summary.json").read_text(encoding="utf-8"))
-    native_summary = json.loads((native_dir / "summary.json").read_text(encoding="utf-8"))
-    lc = casa_summary.get("listobs", {})
-    ln = native_summary.get("listobs", {})
-    num_fields_ok = lc.get("num_fields") == ln.get("num_fields")
-    nscans_ok = lc.get("nscans") == ln.get("nscans")
+def compare_overlay_points(
+    casa_dir: Path, native_dir: Path, filename: str, expected_rows: int, *, exact_y: bool = False
+) -> dict[str, Any]:
+    """Check the plotted samples, including order, before comparing the rendered overlay."""
+    import numpy as np
+
+    try:
+        reference, actual = (
+            np.loadtxt(root / filename, usecols=(0, 1), ndmin=2) for root in (casa_dir, native_dir)
+        )
+    except (ValueError, OSError) as error:
+        return {"passed": False, "error": str(error)}
+    result = {"rows": len(reference), "native_rows": len(actual), "expected_rows": expected_rows, "passed": False}
+    if reference.shape != (expected_rows, 2) or actual.shape != reference.shape:
+        return result
+    if not np.isfinite(reference).all() or not np.isfinite(actual).all():
+        return {**result, "error": "Non-finite PlotMS coordinate"}
+    x_equal = bool(np.array_equal(actual[:, 0], reference[:, 0]))
+    difference = float(np.max(np.abs(actual[:, 1] - reference[:, 1])))
+    y_error = nrms(actual[:, 1], reference[:, 1])
     return {
-        "num_fields_ok": bool(num_fields_ok),
-        "nscans_ok": bool(nscans_ok),
-        "passed": bool(num_fields_ok and nscans_ok),
+        **result,
+        "x_equal": x_equal,
+        "max_y_error": difference,
+        "y_nrms": y_error if math.isfinite(y_error) else None,
+        "passed": x_equal and (difference == 0 if exact_y else y_error <= 1e-3),
     }
+
+
+FEATHER_ERROR = "CASA 6.7.6.14 simanalyze crashed calling feather (TypeError: 'module' object is not callable)"
+
+
+def task_errors(casa_dir: Path, native_dir: Path) -> dict[str, str]:
+    """A caught exception is still a failed step, even if both engines raised it."""
+    errors = {}
+    for engine, root in (("casa", casa_dir), ("native", native_dir)):
+        path = root / "summary.json"
+        if not path.is_file():
+            continue  # Some simulation guides only publish products.
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        if engine == "casa" and summary.get("casa_simanalyze_feather_bug"):
+            errors["casa/task_gaps/simanalyze"] = FEATHER_ERROR
+        for group in ("task_gaps", "plotms_errors"):
+            for name, detail in summary.get(group, {}).items():
+                errors[f"{engine}/{group}/{name}"] = detail
+    return errors
+
+
+def _listobs_counts(summary: dict[str, Any], keys: tuple[str, ...]) -> dict[str, dict[str, int]]:
+    counts = {}
+    for key in keys:
+        value = summary.get(key)
+        if not isinstance(value, dict) or not value:
+            return {}
+        # M100 saves one dictionary per measurement set.
+        datasets = {key: value} if "nfields" in value else value
+        for name, record in datasets.items():
+            if not isinstance(record, dict):
+                return {}
+            row = {
+                "fields": record.get("nfields"),
+                "scans": sum(k.startswith("scan_") for k in record),
+                "rows": record.get("numrecords"),
+            }
+            if not all(type(count) is int and count > 0 for count in row.values()):
+                return {}
+            counts[name] = row
+    return counts
+
+
+def compare_listobs_summary(
+    casa_dir: Path, native_dir: Path, *, keys: tuple[str, ...] = ("listobs",)
+) -> dict[str, Any]:
+    """Compare every nonempty observation, refusing missing or placeholder totals."""
+    casa, native = (
+        _listobs_counts(json.loads((d / "summary.json").read_text(encoding="utf-8")), keys)
+        for d in (casa_dir, native_dir)
+    )
+    return {"casa": casa, "native": native, "passed": bool(casa) and casa == native}
 
 
 def compare_caltable(
@@ -181,7 +250,8 @@ def inspect_native_only_image(native_path: Path, casatools: Any, np: Any, *, rea
         "finite": finite,
         "peak_native": peak,
         "known_casa_bug": reason,
-        "passed": bool(finite and peak > 0.0),
+        # A finite, nonzero output still lacks a reference for comparison.
+        "passed": False,
     }
 
 
@@ -263,6 +333,40 @@ def compare_stochastic_image(
     }
 
 
+_ROW_KEY = ("TIME", "FIELD_ID", "ANTENNA1", "ANTENNA2")
+
+
+def _ms_partitions(
+    tables: tuple[Any, Any], align_by_key: bool, np: Any,
+) -> Iterator[tuple[int | None, Any, Any]]:
+    """Keep getcol within one cell shape, opening at most two sorted views at a time."""
+    if not align_by_key:
+        yield None, *tables
+        return
+    ddids = set()
+    for table in tables:
+        ddids.update(map(int, np.unique(table.getcol("DATA_DESC_ID"))))
+    for ddid in sorted(ddids):
+        with ExitStack() as cleanup:
+            views = []
+            for table in tables:
+                view = table.query(f"DATA_DESC_ID=={ddid}", sortlist=", ".join(_ROW_KEY))
+                cleanup.callback(view.close)
+                views.append(view)
+            yield ddid, views[0], views[1]
+
+
+def _read_key(table: Any, start: int, count: int, np: Any) -> Any:
+    """Reject ambiguous keys, including duplicates spanning a chunk boundary."""
+    overlap = int(start > 0)
+    keys = np.column_stack([
+        table.getcol(col, startrow=start - overlap, nrow=count + overlap) for col in _ROW_KEY
+    ])
+    if not np.all(np.isfinite(keys)) or np.any(np.all(keys[1:] == keys[:-1], axis=1)):
+        return None
+    return keys[overlap:]
+
+
 def compare_deterministic_ms(
     casa_ms: Path,
     native_ms: Path,
@@ -273,26 +377,28 @@ def compare_deterministic_ms(
     nrms_limit: float = 1e-3,
     time_atol_s: float = 2e-6,
     chunk_rows: int = 250_000,
+    align_by_key: bool = False,
+    check_all_samples: bool = False,
 ) -> dict[str, Any]:
     """Compare deterministic MS columns via streamed row chunks to bound RAM on multi-GB MSs."""
-    tb_c = casatools.table()
-    tb_n = casatools.table()
-    tb_c.open(str(casa_ms))
-    tb_n.open(str(native_ms))
-    try:
-        c_rows = int(tb_c.nrows())
-        n_rows = int(tb_n.nrows())
-        c_names = set(tb_c.colnames())
-        n_names = set(tb_n.colnames())
+    if not (casa_ms.is_dir() and native_ms.is_dir()):
+        return {"casa_exists": casa_ms.is_dir(), "native_exists": native_ms.is_dir(), "passed": False}
+    with ExitStack() as cleanup:
+        tables = (casatools.table(), casatools.table())
+        for table, path in zip(tables, (casa_ms, native_ms), strict=True):
+            table.open(str(path))
+            cleanup.callback(table.close)
+        c_rows, n_rows = (int(t.nrows()) for t in tables)
+        failure = {"rows": c_rows, "native_rows": n_rows, "passed": False}
+        c_names, n_names = (set(t.colnames()) for t in tables)
         c_cols_present = [col for col in columns if col in c_names]
-        n_cols_present = [col for col in columns if col in n_names]
-        if c_rows != n_rows or set(c_cols_present) != set(n_cols_present):
-            return {"rows": c_rows, "native_rows": n_rows, "passed": False}
+        if c_rows != n_rows or set(c_cols_present) != set(columns).intersection(n_names):
+            return failure
+        if check_all_samples and (not c_rows or set(columns) - c_names):
+            return {**failure, "error": "empty or missing required columns"}
 
-        if c_rows > 0:
-            cell_elems = int(np.asarray(tb_c.getcell("FLAG", 0)).size)
-            chunk_rows = max(256, min(chunk_rows, 2_000_000 // max(1, cell_elems)))
-
+        row_order_equal = True
+        sample_count = 0
         flag_diff = 0
         rflag_diff = 0
         common_unflagged = 0
@@ -303,57 +409,78 @@ def compare_deterministic_ms(
         any_diff: dict[str, bool] = {col: False for col in c_cols_present}
         non_finite = False
 
-        for start in range(0, c_rows, chunk_rows):
-            nrow = min(chunk_rows, c_rows - start)
-            c_flag = np.asarray(tb_c.getcol("FLAG", startrow=start, nrow=nrow))
-            n_flag = np.asarray(tb_n.getcol("FLAG", startrow=start, nrow=nrow))
-            if c_flag.shape != n_flag.shape:
-                return {"rows": c_rows, "native_rows": n_rows, "passed": False}
-            c_rflag = np.asarray(tb_c.getcol("FLAG_ROW", startrow=start, nrow=nrow))
-            n_rflag = np.asarray(tb_n.getcol("FLAG_ROW", startrow=start, nrow=nrow))
-            c_time = np.asarray(tb_c.getcol("TIME", startrow=start, nrow=nrow), dtype=np.float64)
-            n_time = np.asarray(tb_n.getcol("TIME", startrow=start, nrow=nrow), dtype=np.float64)
-            c_uvw = np.asarray(tb_c.getcol("UVW", startrow=start, nrow=nrow), dtype=np.float64)
-            n_uvw = np.asarray(tb_n.getcol("UVW", startrow=start, nrow=nrow), dtype=np.float64)
+        partitions = cleanup.enter_context(closing(_ms_partitions(tables, align_by_key, np)))
+        for ddid, tb_c, tb_n in partitions:
+            rows = int(tb_c.nrows())
+            if rows != tb_n.nrows():
+                return {**failure, "ddid": ddid, "error": "different partition sizes"}
+            if not rows:
+                continue
+            if align_by_key:
+                row_order_equal &= bool(np.array_equal(tb_c.rownumbers(), tb_n.rownumbers()))
+            cell_elems = int(np.asarray(tb_c.getcell("FLAG", 0)).size)
+            step = max(1, min(chunk_rows, 2_000_000 // max(1, cell_elems)))
+            for start in range(0, rows, step):
+                nrow = min(step, rows - start)
+                if align_by_key:
+                    left = _read_key(tb_c, start, nrow, np)
+                    right = _read_key(tb_n, start, nrow, np)
+                    if left is None or right is None:
+                        return {**failure, "ddid": ddid, "error": "duplicate or non-finite row key"}
+                    if not np.array_equal(left[:, 1:], right[:, 1:]):
+                        return {**failure, "ddid": ddid, "error": "different field or baseline"}
+                c_flag = np.asarray(tb_c.getcol("FLAG", startrow=start, nrow=nrow))
+                n_flag = np.asarray(tb_n.getcol("FLAG", startrow=start, nrow=nrow))
+                if c_flag.shape != n_flag.shape:
+                    return {**failure, "ddid": ddid, "error": "shape mismatch"}
+                c_rflag = np.asarray(tb_c.getcol("FLAG_ROW", startrow=start, nrow=nrow))
+                n_rflag = np.asarray(tb_n.getcol("FLAG_ROW", startrow=start, nrow=nrow))
+                c_time = np.asarray(tb_c.getcol("TIME", startrow=start, nrow=nrow), dtype=np.float64)
+                n_time = np.asarray(tb_n.getcol("TIME", startrow=start, nrow=nrow), dtype=np.float64)
+                c_uvw = np.asarray(tb_c.getcol("UVW", startrow=start, nrow=nrow), dtype=np.float64)
+                n_uvw = np.asarray(tb_n.getcol("UVW", startrow=start, nrow=nrow), dtype=np.float64)
 
-            flag_diff += int(np.count_nonzero(c_flag != n_flag))
-            rflag_diff += int(np.count_nonzero(c_rflag != n_rflag))
-            if c_time.size:
-                time_max_abs = max(time_max_abs, float(np.max(np.abs(n_time - c_time))))
-            if c_uvw.size:
-                uvw_max_abs = max(uvw_max_abs, float(np.max(np.abs(n_uvw - c_uvw))))
+                if not all(np.all(np.isfinite(a)) for a in (c_time, n_time, c_uvw, n_uvw)):
+                    return {**failure, "ddid": ddid, "error": "non-finite time or UVW"}
+                sample_count += c_flag.size
+                flag_diff += int(np.count_nonzero(c_flag != n_flag))
+                rflag_diff += int(np.count_nonzero(c_rflag != n_rflag))
+                if c_time.size:
+                    time_max_abs = max(time_max_abs, float(np.max(np.abs(n_time - c_time))))
+                if c_uvw.size:
+                    uvw_max_abs = max(uvw_max_abs, float(np.max(np.abs(n_uvw - c_uvw))))
 
-            valid = ~(c_flag | n_flag)
-            common_unflagged += int(np.count_nonzero(valid))
-            row_valid = (
-                ~np.all(c_flag | n_flag, axis=(0, 1)) if c_flag.ndim == 3 else np.ones(nrow, dtype=bool)
-            )
-            for col in c_cols_present:
-                c_arr = np.asarray(tb_c.getcol(col, startrow=start, nrow=nrow))
-                n_arr = np.asarray(tb_n.getcol(col, startrow=start, nrow=nrow))
-                if c_arr.shape != n_arr.shape:
-                    return {"rows": c_rows, "native_rows": n_rows, "passed": False}
-                if c_arr.shape == c_flag.shape:
-                    if not np.any(valid):
+                valid = ~(c_flag | n_flag)
+                common_unflagged += int(np.count_nonzero(valid))
+                row_valid = (
+                    ~np.all(c_flag | n_flag, axis=(0, 1)) if c_flag.ndim == 3 else np.ones(nrow, dtype=bool)
+                )
+                for col in c_cols_present:
+                    c_arr = np.asarray(tb_c.getcol(col, startrow=start, nrow=nrow))
+                    n_arr = np.asarray(tb_n.getcol(col, startrow=start, nrow=nrow))
+                    if c_arr.shape != n_arr.shape:
+                        return {**failure, "ddid": ddid, "error": "shape mismatch"}
+                    if check_all_samples:
+                        c_sel = np.asarray(c_arr, dtype=np.complex128)
+                        n_sel = np.asarray(n_arr, dtype=np.complex128)
+                    elif c_arr.shape == c_flag.shape:
+                        if not np.any(valid):
+                            continue
+                        c_sel = np.asarray(c_arr[valid], dtype=np.complex128)
+                        n_sel = np.asarray(n_arr[valid], dtype=np.complex128)
+                    else:
+                        if not np.any(row_valid):
+                            continue
+                        c_sel = np.asarray(c_arr[..., row_valid], dtype=np.complex128)
+                        n_sel = np.asarray(n_arr[..., row_valid], dtype=np.complex128)
+                    if not np.all(np.isfinite(c_sel)) or not np.all(np.isfinite(n_sel)):
+                        non_finite = True
                         continue
-                    c_sel = np.asarray(c_arr[valid], dtype=np.complex128)
-                    n_sel = np.asarray(n_arr[valid], dtype=np.complex128)
-                else:
-                    if not np.any(row_valid):
-                        continue
-                    c_sel = np.asarray(c_arr[..., row_valid], dtype=np.complex128)
-                    n_sel = np.asarray(n_arr[..., row_valid], dtype=np.complex128)
-                if not np.all(np.isfinite(c_sel)) or not np.all(np.isfinite(n_sel)):
-                    non_finite = True
-                    continue
-                delta = n_sel - c_sel
-                diff_sq_sum[col] += float(np.sum(delta.real * delta.real + delta.imag * delta.imag))
-                ref_sq_sum[col] += float(np.sum(c_sel.real * c_sel.real + c_sel.imag * c_sel.imag))
-                if not any_diff[col] and np.any(delta != 0):
-                    any_diff[col] = True
-    finally:
-        tb_c.close()
-        tb_n.close()
+                    delta = n_sel - c_sel
+                    diff_sq_sum[col] += float(np.sum(delta.real * delta.real + delta.imag * delta.imag))
+                    ref_sq_sum[col] += float(np.sum(c_sel.real * c_sel.real + c_sel.imag * c_sel.imag))
+                    if not any_diff[col] and np.any(delta != 0):
+                        any_diff[col] = True
 
     if non_finite:
         raise AssertionError("non-finite values in MS column")
@@ -371,10 +498,15 @@ def compare_deterministic_ms(
         flag_diff == 0
         and rflag_diff == 0
         and time_max_abs <= time_atol_s
+        and (not check_all_samples or uvw_max_abs == 0.0)
         and all(v <= nrms_limit for v in col_nrms.values())
     )
     return {
         "rows": c_rows,
+        "native_rows": n_rows,
+        "samples": int(sample_count),
+        "checked_flagged_samples": check_all_samples,
+        **({"row_order_equal": row_order_equal} if align_by_key else {}),
         "flag_disagreements": flag_diff,
         "row_flag_disagreements": rflag_diff,
         "common_unflagged_samples": common_unflagged,

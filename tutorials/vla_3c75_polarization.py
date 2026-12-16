@@ -93,7 +93,6 @@ DATA_ROOT = Path(
 ).resolve()
 RUN_INTERACTIVE_PLOTS = os.environ.get("CASA_RS_TUTORIAL_PLOTS", "0") == "1"
 RUN_PIPELINE_PREPROCESS = os.environ.get("CASA_RS_TUTORIAL_RUN_PIPELINE", "0") == "1"
-RUN_FULL_AUTOFLAG = ENGINE == "casa" or os.environ.get("CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG") == "1"
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 os.chdir(WORK_DIR)
 
@@ -102,6 +101,7 @@ SUMMARY: dict[str, Any] = {
     "listobs": {},
     "plotms_errors": {},
     "task_gaps": {},
+    "deferred": {},
 }
 
 _SEARCH_ROOTS = (
@@ -140,13 +140,8 @@ def _stage_inputs() -> None:
         ("3C75_final_large.mask", "guide_3C75_final_large.mask"),
     ):
         dst = WORK_DIR / dst_name
-        if dst.exists() or dst.is_symlink():
-            if dst.is_symlink():
-                dst.unlink()
-            elif dst.is_dir():
-                shutil.rmtree(dst)
-            else:
-                dst.unlink()
+        if dst.exists():
+            continue
         src = _find_input(src_name)
         if src is None:
             raise FileNotFoundError(f"Required helper {src_name} not found under {DATA_ROOT}")
@@ -167,17 +162,24 @@ def _remove_products(names: list[str]) -> None:
 
 def _save_plotms(plotfile: str, **kwargs: Any) -> None:
     target = Path(plotfile)
-    for existing in WORK_DIR.glob(f"{target.stem}*{target.suffix}"):
-        existing.unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
+    # Iterated exports can add a page suffix. A different figure may share
+    # this prefix, so only consider pages written by the current call.
+    pattern = f"{target.stem}_*{target.suffix}"
+    previous = {p: p.stat().st_mtime_ns for p in WORK_DIR.glob(pattern) if p.is_file()}
     try:
         plotms(plotfile=plotfile, showgui=RUN_INTERACTIVE_PLOTS, overwrite=True, **kwargs)
     except Exception as exc:
         SUMMARY["plotms_errors"][plotfile] = f"{type(exc).__name__}: {exc}"
         return
-    if not target.is_file():
-        matches = sorted(WORK_DIR.glob(f"{target.stem}_*{target.suffix}"))
+    if not target.is_file() and kwargs.get("iteraxis"):
+        matches = sorted(
+            p for p in WORK_DIR.glob(pattern) if p.is_file() and p.stat().st_mtime_ns != previous.get(p)
+        )
         if matches:
             shutil.copy2(matches[0], target)
+    if not target.is_file():
+        SUMMARY["plotms_errors"][plotfile] = "PlotMS did not write the requested figure"
 
 
 def _record_or_raise(name: str, exc: Exception) -> None:
@@ -268,10 +270,7 @@ dtab_J0259 = "TDRW0001_calibrated.DfQU"
 xtab = "TDRW0001_calibrated.Xf"
 
 _lobs = listobs(vis="TDRW0001_calibrated.ms", listfile="TDRW0001_calibrated.listobs", overwrite=True)
-SUMMARY["listobs"] = {
-    "num_fields": int(_lobs.get("num_fields", 0)) if isinstance(_lobs, dict) else 0,
-    "nscans": int(_lobs.get("nscans", 0)) if isinstance(_lobs, dict) else 0,
-}
+SUMMARY["listobs"] = _lobs
 
 # %% [markdown]
 # **This CASA Guide is for the monolithic, not the modular pip-wheel version, version 6.6.6 of CASA that includes the VLA pipeline.** If you are using a later version of CASA and this is the most recent available guide, then you should be able to use most, if not all, of this tutorial. This guide also uses [CARTA](https://cartavis.org/) as its choice of image viewer. We strongly recommend using [CARTA](https://cartavis.org/) over the built in CASA viewer, used by tasks such as [imview](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casaviewer.imview.html?highlight=imview), as it provides a much more efficient, stable, and feature rich user experience. A comparison of the CASA viewer and [CARTA](https://cartavis.org/), as well as instructions on how to use [CARTA](https://cartavis.org/) at NRAO is provided in the respective section of [CASA docs](https://casadocs.readthedocs.io/en/stable/notebooks/carta.html).
@@ -667,31 +666,28 @@ _save_plotms('plotms_cal_RLLR_amp_freq.png', vis='TDRW0001_calibrated.ms',xaxis=
 # Since we are dealing with point sources, we do not have to worry about overflagging of shorter baselines, so we can run [flagdata](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.flagging.flagdata.html) with *mode='rflag' *over the calibrator fields and cross-hand correlations to remove any residual RFI. For completeness, we also use *mode='tfcrop' *to reduce the amount of residual RFI in the parallel hands. This is not strictly needed at this point, since the polarization calibration is based on the cross-hand correlations.
 
 # %%
-if RUN_FULL_AUTOFLAG:
-    try:
-        # In CASA
+try:
+    # In CASA
 
-        # for the parallel hands
-        flagdata(vis='TDRW0001_calibrated.ms',
-        	 mode='tfcrop',
-        	 field=calibrator_fields,
-        	 correlation='',
-        	 freqfit='line',
-        	 extendflags=False,
-        	 flagbackup=False)
+    # for the parallel hands
+    flagdata(vis='TDRW0001_calibrated.ms',
+             mode='tfcrop',
+             field=calibrator_fields,
+             correlation='',
+             freqfit='line',
+             extendflags=False,
+             flagbackup=False)
 
-        # for the cross-hands
-        flagdata(vis='TDRW0001_calibrated.ms',
-        	 mode='rflag',
-        	 datacolumn='data',
-        	 field=calibrator_fields,
-        	 correlation='RL,LR',
-        	 extendflags=True,
-        	 flagbackup=False)
-    except Exception as exc:
-        _record_or_raise('flagdata_rfi_calibrators', exc)
-else:
-    SUMMARY['task_gaps']['flagdata_rfi_calibrators'] = 'Skipped full-MS tfcrop/rflag autoflag on native pending streaming Sample reduction (#2780)'
+    # for the cross-hands
+    flagdata(vis='TDRW0001_calibrated.ms',
+             mode='rflag',
+             datacolumn='data',
+             field=calibrator_fields,
+             correlation='RL,LR',
+             extendflags=True,
+             flagbackup=False)
+except Exception as exc:
+    _record_or_raise('flagdata_rfi_calibrators', exc)
 
 # %% [markdown]
 # As you can see in Figure 4B, this additional flagging step took care of most of the obvious residual RFI. We are now ready to move on to calibrate the visibilities for linear polarization.
@@ -1495,7 +1491,7 @@ if widebandpbcor is not None:
     widebandpbcor(vis='3C75.ms',imagename='3C75_initial',nterms=2, action='pbcor',
                   spwlist=[0,1,2,3,4,5,6,7], chanlist=[32,32,32,32,32,32,32,32], weightlist=[1,1,1,1,1,1,1,1])
 else:
-    SUMMARY['task_gaps']['widebandpbcor'] = 'Deferred to Phase 1.1 (#2699)'
+    SUMMARY['deferred']['widebandpbcor'] = 'Deferred to Phase 1.1 (#2699)'
 
 # %% [markdown]
 # The task will produce primary beam corrected images of our target (3C75_initial.pbcor.image.tt0, 3C75_initial.pbcor.image.tt1, 3C75_initial.pbcor.image.alpha, 3C75_initial.pbcor.image.alpha.error). You can open image 3C75_initial.pbcor.image.tt0 in [CARTA](https://cartavis.org/), and compare it to screenshots in Figure 15. You will see noise (and signal) at the edges of the image has indeed increased.
@@ -1520,22 +1516,19 @@ _save_plotms('plotms_3c75-uvdist_resid_RL.png', vis='3C75.ms',xaxis='uvdist',yax
 # Since we are seeing a significant amount of weak residual interference, we will take a few steps to reduce these.
 
 # %%
-if RUN_FULL_AUTOFLAG:
-    try:
-        # In CASA
+try:
+    # In CASA
 
-        # tfcrop
-        flagdata(vis='3C75.ms',mode='tfcrop',correlation='ABS_RR,ABS_LL',freqfit='line',extendflags=False,flagbackup=False,datacolumn='residual_data',flagdimension='freq',ntime='scan')
-        flagdata(vis='3C75.ms',mode='tfcrop',correlation='ABS_RL,ABS_LR',freqfit='line',extendflags=False,flagbackup=False,datacolumn='residual_data',flagdimension='freq',ntime='scan')
-        # rflag
-        flagdata(vis='3C75.ms',mode='rflag',correlation='RR,LL',extendflags=False,flagbackup=False,datacolumn='residual_data',ntime='scan')
-        flagdata(vis='3C75.ms',mode='rflag',correlation='RL,LR',extendflags=False,flagbackup=False,datacolumn='residual_data',ntime='scan')
-        # extend flags
-        flagdata(vis='3C75.ms',mode='extend',flagbackup=False)
-    except Exception as exc:
-        _record_or_raise('flagdata_residual_rfi', exc)
-else:
-    SUMMARY['task_gaps']['flagdata_residual_rfi'] = 'Skipped full-MS tfcrop/rflag autoflag on native pending streaming Sample reduction (#2780)'
+    # tfcrop
+    flagdata(vis='3C75.ms',mode='tfcrop',correlation='ABS_RR,ABS_LL',freqfit='line',extendflags=False,flagbackup=False,datacolumn='residual_data',flagdimension='freq',ntime='scan')
+    flagdata(vis='3C75.ms',mode='tfcrop',correlation='ABS_RL,ABS_LR',freqfit='line',extendflags=False,flagbackup=False,datacolumn='residual_data',flagdimension='freq',ntime='scan')
+    # rflag
+    flagdata(vis='3C75.ms',mode='rflag',correlation='RR,LL',extendflags=False,flagbackup=False,datacolumn='residual_data',ntime='scan')
+    flagdata(vis='3C75.ms',mode='rflag',correlation='RL,LR',extendflags=False,flagbackup=False,datacolumn='residual_data',ntime='scan')
+    # extend flags
+    flagdata(vis='3C75.ms',mode='extend',flagbackup=False)
+except Exception as exc:
+    _record_or_raise('flagdata_residual_rfi', exc)
 
 # %% [markdown]
 # This should have gotten rid of the worst remaining outliers, but will leave some residual weak RFI on certain baseline lengths. Since we are not trying to win any records on high dynamic range imaging, this additional flagging should suffice for our dataset.
@@ -1811,7 +1804,7 @@ if widebandpbcor is not None:
     widebandpbcor(vis='3C75.ms', imagename='3C75_final_large', nterms=2, threshold='1.0mJy/beam', action='pbcor',
                   spwlist=[0,1,2,3,4,5,6,7], chanlist=[32,32,32,32,32,32,32,32], weightlist=[1,1,1,1,1,1,1,1])
 else:
-    SUMMARY['task_gaps']['widebandpbcor'] = 'Deferred to Phase 1.1 (#2699)'
+    SUMMARY['deferred']['widebandpbcor'] = 'Deferred to Phase 1.1 (#2699)'
 
 # %% [markdown]
 # For further study of polarization properties, you might want to convert the Stokes images into something more useful for scientific analysis. We will use CASA to calculate polarization intensity, $\sqrt{Q^2 + U^2 + V^2}$, and polarization angle, ${atan2 (U,Q) \over 2}$, maps from the final Stokes I,Q,U,V images. You can then look at those with [CARTA](https://cartavis.org/). For example, Figure 19B shows the polarization intensity image. Since we've yet to apply any mask, the polarization angle image made in the next step will also contain values from low signal-to-noise data.
@@ -2055,7 +2048,7 @@ if rmfit is not None:
     except Exception as exc:
         _record_or_raise('rmfit', exc)
 else:
-    SUMMARY['task_gaps']['rmfit'] = 'Deferred to Phase 1.1 (#2699)'
+    SUMMARY['deferred']['rmfit'] = 'Deferred to Phase 1.1 (#2699)'
 
 # %% [markdown]
 # | *[Guide figure: CASA6.5.4_3C75_rmscript_8chan4px.png](https://casaguides.nrao.edu/index.php/File%3ACASA6.5.4_3C75_rmscript_8chan4px.png)* | *[Guide figure: 3C75-rmfit-8chan-CARTA-CASA6.5.4.png](https://casaguides.nrao.edu/index.php/File%3A3C75-rmfit-8chan-CARTA-CASA6.5.4.png)* |

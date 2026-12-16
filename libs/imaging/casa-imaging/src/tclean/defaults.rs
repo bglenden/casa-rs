@@ -199,7 +199,10 @@ fn canonicalize_threshold(value: &Value) -> Value {
         return Value::String(format!("{number}Jy"));
     }
     if let Some(text) = value.as_str()
-        && let Some(canonical) = convert_quantity(text, "Jy")
+        && let Some(canonical) = convert_quantity(
+            casa_core::quanta::casacore::flux_per_beam_numerator(text).unwrap_or(text),
+            "Jy",
+        )
     {
         return Value::String(canonical);
     }

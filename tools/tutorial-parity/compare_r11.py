@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from compare_helpers import (
+    compare_deterministic_ms,
     compare_listobs_summary,
 )
 from compare_tranche3 import _compare_dict_numbers, _compare_fits, _compare_plots, _read_json
-from compare_tranche5 import _compare_cal_if_present, _compare_ms_if_present, _compare_ms_sorted_by_ddid, _compare_tclean_discovered
+from compare_tranche5 import _compare_cal_if_present, _compare_ms_if_present, _compare_tclean_discovered
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NRMS_LIMIT = 1e-3
@@ -423,18 +424,20 @@ def compare_alma_iras16293_band9_imaging(
     all_passed = bool(listobs_rep["passed"])
 
     ms_reports = {
-        "IRAS16293_Band9.calibrated.tavg.chavg.ms": _compare_ms_sorted_by_ddid(
+        "IRAS16293_Band9.calibrated.tavg.chavg.ms": compare_deterministic_ms(
             casa_dir / "IRAS16293_Band9.calibrated.tavg.chavg.ms",
             native_dir / "IRAS16293_Band9.calibrated.tavg.chavg.ms",
             casatools,
             np,
+            align_by_key=True,
             columns=("DATA", "MODEL_DATA", "CORRECTED_DATA", "WEIGHT", "SIGMA"),
         ),
-        "IRAS16293_Band9.calibrated.tavg.ms.contsub": _compare_ms_sorted_by_ddid(
+        "IRAS16293_Band9.calibrated.tavg.ms.contsub": compare_deterministic_ms(
             casa_dir / "IRAS16293_Band9.calibrated.tavg.ms.contsub",
             native_dir / "IRAS16293_Band9.calibrated.tavg.ms.contsub",
             casatools,
             np,
+            align_by_key=True,
             columns=("DATA", "CORRECTED_DATA", "WEIGHT", "SIGMA"),
         ),
     }
@@ -516,11 +519,12 @@ def compare_vla_irc10216_spectral_line(
         ("irc10216.ms.contsub.cvel", ("DATA", "WEIGHT", "SIGMA")),
     ]
     ms_reports = {
-        name: _compare_ms_sorted_by_ddid(
+        name: compare_deterministic_ms(
             casa_dir / name,
             native_dir / name,
             casatools,
             np,
+            align_by_key=True,
             columns=cols,
         )
         for name, cols in ms_specs

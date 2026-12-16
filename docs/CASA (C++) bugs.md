@@ -879,6 +879,24 @@ for one field at its own centre, with or without `mosweight` (PSF NRMS
 this mechanism does not explain it. The terminal density cell described
 under #789 has a separate cause.
 
+The M100 Band 3 combination guide also triggers this problem with
+`briggsbwtaper`, robust 0.5 (CASA 6.7.6.14, 2026-12-16). Use the first three
+5 km/s channels from 1400 km/s, 800 by 800 pixels at 0.5 arcsec, and isolate
+field 25 of the 12 m CO split and field 6 of the 7 m CO split. At each
+field's own centre the PSF errors are 1.24e-7 and 1.19e-7. At the guide's
+J2000 12h22m54.9 +15d49m15 centre the errors are 0.0185 and 0.000748.
+Natural weighting at the guide centre removes the large discrepancy.
+
+An independent calculation used the recorded native density contributions,
+the rotation between the correlator and imaging directions and the saved
+CASA `IMAGING_WEIGHT` tables. Binning with the full rotation and looking up
+at the original UVW reproduces CASA's weights to 4.7e-8 (12 m) and 1.0e-8
+(7 m) maximum absolute error. Using mosaic coordinates consistently instead
+reproduces the native weights to 1.9e-8 and 4.0e-9. The bandwidth taper
+therefore does not resolve the frame mismatch. Keep one frame and report
+the failed independent comparison. The full 70-channel dirty cube already
+differs in PSF by 0.0512 and in sum of weights by 0.00665 before CLEAN.
+
 The EVLA `refim_mawproject.ms` alternate-PSF cube in #1062 also
 exercises per-channel Briggs density. The raw PSF NRMS is 0.01356,
 whether it uses the requested image centre or a separate PSF centre.
@@ -3608,14 +3626,21 @@ leave them as they were. casa-rs never writes an input: the output's
 
 ## `concat` truncates an absolute table path at a space
 
-CASA 6.7.6.14 fails before concatenating the W49A guide MeasurementSets
-when their working directory contains spaces. `casatasks.private.mslisthelper`
-splits its `listobs` `Table:` line on every space and retains only the
-first part of the absolute path. A run under `/Volumes/Extra Storage (not
-encrypted)/` therefore tries to open `/Volumes/Extra`. The paired control
-split the line after the `Table:` label once and CASA completed the same
-`concat` call. Native task paths preserve spaces through path arguments.
-[W49A replay](tutorial-parity/w49a.md)
+CASA 6.7.6.14 fails before concatenating the [W49A](tutorial-parity/w49a.md)
+and [M100 weights](tutorial-parity/m100-data-weights.md) MeasurementSets
+when their working directory contains spaces. In
+`casatasks/private/mslisthelper.py`, `check_mslist` reads subtable paths
+from the table descriptor keywords. It splits each `Table: <path>` value
+at every space and passes only the second token to `tb.open`. All three
+M100 calls under `/Volumes/Extra Storage (not encrypted)/` consequently
+failed trying to open `/Volumes/Extra`. Splitting the prefix off just once
+let CASA finish the W49A call.
+
+A smaller control concatenated the `late.ms` and `weighted.ms` fixtures.
+CASA wrote 22 rows under a space-free path and stopped at `a` under
+`a b/`. A space-free directory containing links to both MSes also
+worked. Native `concat` uses the full path and wrote 22 rows in all three
+cases. Spaces in a directory name do not change the MS or its subtables.
 
 ## `tclean` reads a `uvtaper` with no unit as radians
 
@@ -13700,5 +13725,34 @@ mask disagreements and `3.4%`–`4.1%` NRMS differences in
 `pbcor.image.tt0`/`.tt1`. `casa-rs` retains the fit at the true LSRK channel
 frequencies per CASA's evident intent (`lines 361–362`).
 
+## Restarting auto-multithresh with saved cycle masks
 
+The TW Hya automasking guide runs a standard Stokes I cube with
+`SAVE_ALL_AUTOMASKS=true`, then restarts the same image with an updated
+threshold. CASA 6.7.6.14's `imagerhelpers/imager_base.py`, lines 715–729,
+uses `copytree` for the new cycle's mask with the original cycle number.
+The first run left `.autothresh1` in place. The restart raises
+`FileExistsError` before it can finish. The saved masks are diagnostic
+copies, independent of the live mask supplied to the next minor cycle.
 
+The guide retains the first set of snapshots and disables diagnostic
+copies for the restart only, restoring the caller's setting on exit.
+Both engines resume from the existing mask. The paired mask grows from
+39,015 to 40,887 selected pixels, with no differences between engines.
+An error from either restart fails the comparison.
+
+## simanalyze changes the input model's brightness unit
+
+In the ACA simulation, use the restored `m51c.aca.i.image` as the
+`modelimage` for the next observation. CASA 6.7.6.14
+`task_simanalyze.py` around line 618 writes `Jy/pixel` to the supplied
+image in place. Its values still match the restored data, including
+all 148,187 valid pixels. The original image was in `Jy/beam`. A change
+of label without rescaling cannot represent a unit conversion and
+invalidates subsequent use of the restored product.
+
+The native workflow keeps the original brightness unit. The guide gives
+both engines a disposable copy as input to the later step. The original
+restored images then agree in brightness unit, pixel mask and values
+(normalized RMS error below 0.0000005). This is separate from the
+upstream TP feather exception in the same guide.

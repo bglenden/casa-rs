@@ -1315,3 +1315,57 @@ fn a_saved_automask_seeds_the_first_resumed_boundary() {
     assert_eq!(mask[[centre_x + 6, centre_y - 4, 0, 0]], 1.0);
     assert!(after.sum() > before.sum());
 }
+
+/// The TW Hya guide starts with one box repeated across the cube. After
+/// the first automatic cycle, each channel must retain its own support.
+#[test]
+fn a_cube_restarts_automasking_from_shared_and_distinct_saved_planes() {
+    let observation = Observation::synthesise_band(
+        4,
+        &[(
+            "point",
+            Component {
+                offset_px: [6, -4],
+                flux_jy: 2.0,
+                fwhm_px: None,
+                spectral_index: 0.0,
+            },
+        )],
+    );
+    let directory = observation.scratch("resumed-cube-automask");
+    fs::create_dir(&directory).unwrap();
+    let geometry = observation.geometry();
+    let mut values = json!({
+        "vis": observation.measurement_set(), "imagename": "image",
+        "imsize": geometry.image_size, "cell": geometry.cell_arcsec.map(|v| format!("{v}arcsec")),
+        "backend": "cpu", "specmode": "cube", "nchan": 4, "deconvolver": "hogbom",
+        "mask": "box[[8pix,10pix],[14pix,16pix]]", "niter": 4, "cycleniter": 2
+    });
+    let run = |params| {
+        let result = json_run(&directory, params);
+        assert!(matches!(result, TaskReply::Succeeded { .. }), "{result:?}");
+    };
+    run(values.clone());
+    let path = directory.join("image.mask");
+    values.as_object_mut().unwrap().remove("mask");
+    values["usemask"] = json!("auto-multithresh");
+    values["fastnoise"] = json!(false);
+    run(values.clone());
+    let sentinel = [19, 21, 0, 1];
+    {
+        let mut mask = PagedImage::<f32>::open(&path).unwrap();
+        let pixels = mask.get().unwrap();
+        for channel in 0..4 {
+            assert_eq!(pixels[[10, 12, 0, channel]], 1.0);
+            assert_eq!(pixels[[19, 21, 0, channel]], 0.0);
+        }
+        let pixel = ndarray::ArrayD::from_elem(ndarray::IxDyn(&[1, 1, 1, 1]), 1.0_f32);
+        mask.put_slice(&pixel, &sentinel).unwrap();
+        mask.save().unwrap();
+    }
+    run(values);
+    let after = PagedImage::<f32>::open(&path).unwrap().get().unwrap();
+    for channel in 0..4 {
+        assert_eq!(after[[19, 21, 0, channel]], f32::from(channel == 1));
+    }
+}

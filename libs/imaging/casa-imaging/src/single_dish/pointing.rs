@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+use crate::RunContext;
 use casa_coordinates::{Coordinate, DirectionCoordinate};
 use casa_core::measures::MeasuresProvider;
 use casa_core::measures::direction::{DirectionRef, MDirection};
 use casa_core::measures::epoch::MEpoch;
 use casa_core::measures::frame::MeasFrame;
 use casa_core::measures::position::MPosition;
+use casa_imaging_runtime::{Admitted, Demand, admit};
 use casa_imaging_singledish::Pointing;
 use casa_observation::{
     AntennaId, AntennaPointing, FieldEphemeris, FieldId, Observation, PointingDirection,
@@ -30,15 +32,18 @@ pub(super) struct SampleDirection {
     pub field_ephemeris: Option<Arc<FieldEphemeris>>,
 }
 
-/// Convert selected autocorrelation samples in `batch` to `out_frame` directions.
-pub(super) fn sample_directions(
+/// Visit each row in order, keeping only one converted direction at a time.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn visit_directions(
     observation: &dyn Observation,
     batch: &VisibilityBatch<'_>,
     out_frame: DirectionRef,
     measures: &Arc<dyn MeasuresProvider>,
     selected_antennas: &[AntennaId],
     selected_fields: &[FieldId],
-) -> Result<Vec<Option<SampleDirection>>, TotalPowerError> {
+    context: &RunContext,
+    mut visit: impl FnMut(Option<SampleDirection>) -> Result<(), TotalPowerError>,
+) -> Result<(), TotalPowerError> {
     let times = batch.time.offsets_s();
     let first_t = *times.first().ok_or_else(|| failure("empty batch"))?;
     let last_t = *times.last().ok_or_else(|| failure("empty batch"))?;
@@ -59,21 +64,41 @@ pub(super) fn sample_directions(
             budget_bytes: 8 << 20,
         })
         .map_err(failure)?;
+    // At most 20 doubles per knot during spline construction: time,
+    // two angles, spacing, eight coefficients and eight output values.
+    // Solving the second axis uses three work vectors before the final
+    // segments exist. Charge one more window for the smaller map nodes.
+    let knots: usize = pointing
+        .antennas
+        .values()
+        .map(|series| series.times_s().len())
+        .sum();
+    let _spline_memory = admit(
+        &context.host,
+        &context.policy,
+        &Demand {
+            phase: "total-power pointing splines",
+            memory: (knots * 20 * size_of::<f64>() + pointing.held_bytes()) as u64,
+        },
+    )
+    .map_err(failure)?;
     let interpolators: BTreeMap<AntennaId, Option<PointingInterpolator>> = pointing
         .antennas
         .iter()
         .map(|(&ant, series)| (ant, PointingInterpolator::from_series(series)))
         .collect();
 
-    let mut result = Vec::with_capacity(batch.samples());
     for row in 0..batch.samples() {
+        if row % 1024 == 0 && context.cancel.is_cancelled() {
+            return Err(failure("cancelled while projecting pointings"));
+        }
         let sample = batch.sample(row);
         if !sample.baseline.is_auto()
             || (!selected_antennas.is_empty()
                 && !selected_antennas.contains(&sample.baseline.antenna1))
             || (!selected_fields.is_empty() && !selected_fields.contains(&sample.field))
         {
-            result.push(None);
+            visit(None)?;
             continue;
         }
         let field = &batch.catalogue.fields[sample.field.0 as usize];
@@ -95,7 +120,7 @@ pub(super) fn sample_directions(
             None
         };
         let Some(direction) = direction else {
-            result.push(None);
+            visit(None)?;
             continue;
         };
         let epoch = batch.time.get(row / batch.samples_per_time());
@@ -108,15 +133,15 @@ pub(super) fn sample_directions(
             .with_position(antenna_position.clone());
         let converted = direction.convert_to(out_frame, &frame).map_err(failure)?;
         let (lon, lat) = converted.as_angles();
-        result.push(Some(SampleDirection {
+        visit(Some(SampleDirection {
             direction_rad: [lon, lat],
             time_offset_s: sample.time_offset_s,
             epoch,
             antenna_position,
             field_ephemeris: field.ephemeris.clone(),
-        }));
+        }))?;
     }
-    Ok(result)
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -129,50 +154,66 @@ pub(super) fn pixels(
     selected_fields: &[FieldId],
     moving_source: Option<MovingSource>,
     first_moving_pixel: &mut Option<[f64; 2]>,
-) -> Result<ProjectedPointings, TotalPowerError> {
+    context: &RunContext,
+) -> Result<Admitted<ProjectedPointings>, TotalPowerError> {
     let out_frame = coordinate.direction_ref();
-    let dirs = sample_directions(
+    let reservation = admit(
+        &context.host,
+        &context.policy,
+        &Demand {
+            phase: "total-power projected samples",
+            memory: (batch.samples() * (size_of::<Option<[f64; 2]>>() + size_of::<Pointing>()))
+                as u64,
+        },
+    )
+    .map_err(failure)?;
+    let mut pixels = Vec::with_capacity(batch.samples());
+    let mut sampling = Vec::with_capacity(batch.samples());
+    visit_directions(
         observation,
         batch,
         out_frame,
         measures,
         selected_antennas,
         selected_fields,
+        context,
+        |entry| {
+            let Some(sample) = entry else {
+                pixels.push(None);
+                return Ok(());
+            };
+            let mut pixel = coordinate
+                .to_pixel(&sample.direction_rad)
+                .map_err(failure)?;
+            if let Some(source) = moving_source {
+                let frame = MeasFrame::new()
+                    .with_measures(measures.clone())
+                    .with_epoch(sample.epoch)
+                    .with_position(sample.antenna_position);
+                let act_dir = geometry::moving_direction(
+                    source,
+                    sample.field_ephemeris.as_deref(),
+                    &frame,
+                    out_frame,
+                )?;
+                let (act_lon, act_lat) = act_dir.as_angles();
+                let act_pixel = coordinate.to_pixel(&[act_lon, act_lat]).map_err(failure)?;
+                let orig_pixel = *first_moving_pixel.get_or_insert([act_pixel[0], act_pixel[1]]);
+                pixel[0] = pixel[0] + orig_pixel[0] - act_pixel[0];
+                pixel[1] = pixel[1] + orig_pixel[1] - act_pixel[1];
+            }
+            pixels.push(Some([pixel[0], pixel[1]]));
+            sampling.push(Pointing {
+                time_s: sample.time_offset_s,
+                direction_rad: sample.direction_rad,
+            });
+            Ok(())
+        },
     )?;
-    let mut pixels = Vec::with_capacity(dirs.len());
-    let mut sampling = Vec::new();
-    for entry in dirs {
-        let Some(sample) = entry else {
-            pixels.push(None);
-            continue;
-        };
-        let mut pixel = coordinate
-            .to_pixel(&sample.direction_rad)
-            .map_err(failure)?;
-        if let Some(source) = moving_source {
-            let frame = MeasFrame::new()
-                .with_measures(measures.clone())
-                .with_epoch(sample.epoch)
-                .with_position(sample.antenna_position);
-            let act_dir = geometry::moving_direction(
-                source,
-                sample.field_ephemeris.as_deref(),
-                &frame,
-                out_frame,
-            )?;
-            let (act_lon, act_lat) = act_dir.as_angles();
-            let act_pixel = coordinate.to_pixel(&[act_lon, act_lat]).map_err(failure)?;
-            let orig_pixel = *first_moving_pixel.get_or_insert([act_pixel[0], act_pixel[1]]);
-            pixel[0] = pixel[0] + orig_pixel[0] - act_pixel[0];
-            pixel[1] = pixel[1] + orig_pixel[1] - act_pixel[1];
-        }
-        pixels.push(Some([pixel[0], pixel[1]]));
-        sampling.push(Pointing {
-            time_s: sample.time_offset_s,
-            direction_rad: sample.direction_rad,
-        });
-    }
-    Ok((pixels, sampling))
+    Ok(Admitted {
+        value: (pixels, sampling),
+        reservation,
+    })
 }
 
 /// Binary-search covering lookup followed by CASA `SDPosInterpolator` spline/linear

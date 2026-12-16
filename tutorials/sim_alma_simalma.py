@@ -105,7 +105,7 @@ inwidth = "50MHz"
 
 # %%
 # In CASA
-antennalist = ["alma.cycle12.3.cfg", "aca.cycle12.cfg"] 
+antennalist = ["alma.cycle12.3.cfg", "aca.cycle12.cfg"]
 
 # %% [markdown]
 # We set the skymodel parameter to read from the M51 fits file we downloaded earlier:
@@ -119,7 +119,7 @@ skymodel = "M51ha.fits"
 
 # %%
 # In CASA
-totaltime = "1800s" 
+totaltime = "1800s"
 
 # %% [markdown]
 # The 7 m array observing time is set by default to be twice the 12 m Array time.  So in this instance, the 7 m array will observe for 1 hour.  The user can set this to a different value by entering the 12 m time and the 7 m time as a 2-element array in the `totaltime` parameter.  See the documentation for `simalma` for details.
@@ -131,7 +131,7 @@ totaltime = "1800s"
 # %%
 # In CASA
 tpnant = 2
-tptime = "7200s" 
+tptime = "7200s"
 
 # %% [markdown]
 # We set the precipitable water vapor to 0.6 mm to represent observations in nominal weather.  The simulation will add noise to the data based on this setting.

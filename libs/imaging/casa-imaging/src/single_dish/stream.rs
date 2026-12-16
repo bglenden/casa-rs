@@ -16,11 +16,8 @@ use ndarray::Array3;
 use std::sync::Arc;
 
 const BATCH_BYTES: usize = 4 << 20;
-// Retained raster sampling budget: each valid pointing sample retains
-// `size_of::<Pointing>()` (24 bytes), initially admitted at 8 MiB (~349k samples)
-// and dynamically extended under admission control up to 128 MiB (~5.59M samples)
-// to support fast-dump solar/planetary rasters without upfront OOM.
-const SAMPLING_BYTES: usize = 8 << 20;
+// Only the beam estimator retains samples across batches. Admit the vector's
+// next capacity before growing it, capped at 128 MiB (5,592,405 Pointings).
 const MAX_SAMPLING_BYTES: usize = 128 << 20;
 
 pub(super) fn grid(
@@ -43,14 +40,15 @@ pub(super) fn grid(
         .workers(&context.host)
         .min(request.channels.len());
     // Two traversal buffers, real values, flags, weights and row/pixel maps,
-    // one bounded POINTING window, its projected copy, and retained sampling.
+    // one bounded POINTING window and its input buffers. Pointing splines,
+    // projected rows and retained sampling have separate reservations.
     let mut memory = admit(
         &context.host,
         &context.policy,
         &Demand {
             phase: "total-power streaming and worker team",
             memory: (8 * BATCH_BYTES
-                + 3 * SAMPLING_BYTES
+                + 2 * (8 << 20)
                 + if workers > 1 {
                     workers * (WORKER_STACK_BYTES + 65536)
                 } else {
@@ -59,7 +57,6 @@ pub(super) fn grid(
         },
     )
     .map_err(failure)?;
-    let mut sampling_admitted_bytes = SAMPLING_BYTES;
     let team = WorkerTeam::new(workers).map_err(failure)?;
     let mut sampling = Vec::new();
     let mut first_moving_pixel: Option<[f64; 2]> = None;
@@ -108,7 +105,7 @@ pub(super) fn grid(
             if date.is_none() {
                 date = Some(batch.time.get(0));
             }
-            let (pixels, pointings) = pointing::pixels(
+            let projection = pointing::pixels(
                 observation,
                 &batch,
                 &request.direction,
@@ -117,27 +114,28 @@ pub(super) fn grid(
                 &request.fields,
                 request.moving_source,
                 &mut first_moving_pixel,
+                context,
             )?;
+            let (pixels, pointings) = projection.value;
             let needed = sampling.len() + pointings.len();
-            let required_bytes = needed.saturating_mul(size_of::<Pointing>());
-            if required_bytes > MAX_SAMPLING_BYTES {
-                return Err(failure("raster sampling exceeds its admitted memory"));
-            }
-            if required_bytes > sampling_admitted_bytes {
-                let extra_bytes = (required_bytes - sampling_admitted_bytes).next_power_of_two();
+            if needed > sampling.capacity() {
+                let limit = MAX_SAMPLING_BYTES / size_of::<Pointing>();
+                if needed > limit {
+                    return Err(failure("raster sampling exceeds its admitted memory"));
+                }
+                let capacity = needed.next_power_of_two().min(limit);
                 let extra = admit(
                     &context.host,
                     &context.policy,
                     &Demand {
                         phase: "total-power raster sampling growth",
-                        memory: extra_bytes as u64,
+                        memory: ((capacity - sampling.capacity()) * size_of::<Pointing>()) as u64,
                     },
                 )
                 .map_err(failure)?;
                 memory.join(extra);
-                sampling_admitted_bytes += extra_bytes;
+                sampling.reserve_exact(capacity - sampling.len());
             }
-            sampling.reserve_exact(needed.saturating_sub(sampling.len()));
             sampling.extend(pointings);
             let values = batch
                 .group

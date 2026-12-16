@@ -1,124 +1,92 @@
-# CASA Tutorials (`casa-rs`)
+# Running the CASA Guides
 
 Truth class: current descriptive
 Last reality check: 2026-12-16
 Verification: `python3 tools/tutorial-parity/run_tutorial_parity.py --check`
 
-This directory holds runnable **Jupytext percent-format (`py:percent`) Python scripts** converted from the official [NRAO CASA Guides](https://casaguides.nrao.edu/index.php/Main_Page). Each file preserves the complete explanatory text from the source web tutorial in `# %% [markdown]` cells alongside executable `# %%` Python cells.
+Start with the [ALMA disk simulation](sim_alma_ppdisk.py) to make an
+observation from a FITS model. The model is included in the repository.
+For real data, try [First Look at Image Analysis](alma_first_look_image_analysis.py).
+Each Python file includes the explanatory cells and a link to the source
+revision of the [NRAO CASA Guide](https://casaguides.nrao.edu/index.php/Main_Page).
 
-They serve two purposes:
-1. **Executable user help** — read or run any script directly with `python` (defaults to `casars.tasks` / `casars.tools`), or convert it into a Jupyter notebook with `jupytext`.
-2. **CASA 6.7.6.14 parity regression suite** — run the exact same script under CASA (`CASA_RS_TUTORIAL_ENGINE=casa`) and `casa-rs` (`CASA_RS_TUTORIAL_ENGINE=native`) and compare outputs with C++ `casatools`.
+## Run the disk example
 
-Tracked in [GitHub issue #2769](https://github.com/bglenden/casa-rs/issues/2769).
-
-## Running a tutorial
-
-```sh
-# Run directly with casa-rs (default)
-python tutorials/sim_alma_ppdisk.py
-
-# Convert to a Jupyter notebook (.ipynb) on demand
-jupytext --to ipynb tutorials/sim_alma_ppdisk.py
-```
-
-Set `CASA_RS_TUTORIAL_ENGINE=casa` when executing under a CASA 6.7.6.14 Python interpreter to run the same task sequence against CASA.
-
-## Running the CASA parity harness
+Use a checkout of this repository and a Python environment with
+[`casa-rs-python` and the measures data](../docs/install.md). For plots,
+install the `plot` extra. The checkout includes the antenna configuration
+and FITS model. From the root of the checkout, run
 
 ```sh
-# List all 30 registered tutorials and their 1.0 / 1.1 status
-python3 tools/tutorial-parity/run_tutorial_parity.py --list
-
-# Validate Jupytext headers, attribution, prose, and Python syntax
-python3 tools/tutorial-parity/run_tutorial_parity.py --check
-
-# Download staged public inputs and run paired CASA vs. casa-rs verification
-# (emits summary.json, summary.md, and report.html under target/tutorial-parity-runs/)
-python3 tools/tutorial-parity/run_tutorial_parity.py \
-  --run sim_alma_ppdisk alma_first_look_image_analysis --download
-
-# Or run all implemented tutorials at once
-python3 tools/tutorial-parity/run_tutorial_parity.py \
-  --all-implemented --download
-
-# Rebuild report.html, summary.json, and summary.md from existing runs
-# (add --embed-images for a single standalone HTML file with inlined PNGs)
-python3 tools/tutorial-parity/run_tutorial_parity.py \
-  --report-only --work-root target/tutorial-parity-runs
+repo="$PWD"
+mkdir -p "$repo/target"
+work="$(mktemp -d "$repo/target/ppdisk.XXXXXXXX")"
+cp "$repo/libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits" "$work/"
+export CASA_RS_TUTORIAL_ANTENNALIST="$repo/libs/casa/casa-simulation/tests/data/readantenna/alma.out20.cfg"
+(cd "$work" && python "$repo/tutorials/sim_alma_ppdisk.py")
 ```
 
-Useful harness flags: `--casa-python` (defaults to CASA 6.7.6.14 in `/Applications/CASA.app`), `--native-python`, `--measures-path` (`CASA_RS_MEASURESPATH`), `--data-root` (`CASA_RS_TUTORIAL_DATA_ROOT`), and `--report` (output directory override).
-
-## Viewing the HTML report
-
-After a paired run (or `--report-only`), open `target/tutorial-parity-runs/report.html` in a web browser:
+The default engine is `casars.tasks` and `casars.tools`. To use a notebook,
+install Jupytext and run the following command. Open the notebook in
+`$work` with the same Python environment. Use a fresh copy of the model
+and an empty project directory for each run.
 
 ```sh
-# macOS
-open target/tutorial-parity-runs/report.html
-
-# Linux
-xdg-open target/tutorial-parity-runs/report.html
+jupytext --to ipynb --output "$work/disk.ipynb" tutorials/sim_alma_ppdisk.py
 ```
 
-The report starts with an **Overview** KPI strip and summary table, followed by **Timing Comparison** bars, a **Correctness & Reasons for Differences** table (linking documented dispositions and `#` issues), and **Test-by-Test Details** at the bottom with per-MS, per-image, FITS, summary-task, and clickable side-by-side plot comparisons. Pass `--embed-images` when sharing the HTML file outside the `target/tutorial-parity-runs/` directory.
+**Use disposable working directories.** The guides exercise flagging,
+calibration and overwrite operations. They can remove existing products
+under familiar names. Keep your original observations elsewhere. See the
+[registry](../tools/tutorial-parity/registry.json) for archive URLs,
+checksums where available, and required paths by tutorial ID.
 
-## Tranche 1 verified parity results (2026-12-14, CASA 6.7.6.14 vs. `casa-rs`)
+## Compare a guide with CASA
 
-| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
-| --- | ---: | ---: | --- | --- |
-| `sim_alma_ppdisk` | 9.80 | 4.38 | **PASS** | 15/15 images NRMS `<= 8.73e-4` (0 mask mismatches; `fidelity` `3.27e-5` vs. full-precision floor), 147k-row MS `DATA` `2.43e-7` / exact flags & weights, 4/4 PNGs |
-| `alma_first_look_image_analysis` | 3.85 | 0.13 | **PASS** | `imhead`/`imstat` matched, `twhya_n2hp.mom0` & `mom1` `0.0` NRMS, FITS exports `0.0` NRMS |
-| `alma_first_look_imaging` | 28.28 | 5.89 | **PASS** | `listobs` matched, 19/19 images NRMS `<= 1.89e-5` (0 mask mismatches), `twhya_smoothed.ms` `0.0` NRMS / exact flags, 2/2 `plotms` PNGs |
-| `vla_3c391_continuum_mosaic` | 650.18 | 469.50 | **Known `#2595` disposition** | 845k-row input & 765k-row target MS exact flags & NRMS `<= 5.31e-6`; 500-iter `ms_I.image` `1.04e-6`; final `selfcal1.image` `9.21e-4`; pre-selfcal 20k multiscale `.image` `1.24e-3` / `.pbcorimage` `2.30e-3` / `.residual` `2.75e-2` (known `#2595` step-1,577 near-tie, 0 mask mismatches) |
+Use separate native and CASA 6.7.6.14 Python environments. The CASA
+interpreter needs casatools and casaplotms. Use a fresh working directory
+without spaces on a filesystem that supports CASA table locking. The
+driver needs Jupytext for the source check below.
 
-## Tranche 2 verified parity results (2026-12-14, CASA 6.7.6.14 vs. `casa-rs`)
+```sh
+runner=tools/tutorial-parity/run_tutorial_parity.py
+python3 "$runner" --list
+python3 "$runner" --check --require-jupytext
+mkdir -p target
+work="$(mktemp -d "$PWD/target/paired.XXXXXXXX")"
+python3 "$runner" --run sim_alma_ppdisk \
+  --native-python "$NATIVE_PYTHON" --casa-python "$CASA_PYTHON" \
+  --measures-path "$CASA_RS_MEASURESPATH" \
+  --data-root "$PWD/target/tutorial-data" --work-root "$work" \
+  --timeout 36000
+```
 
-| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
-| --- | ---: | ---: | --- | --- |
-| `alma_first_look_selfcal` | 85.63 | 42.97 | **PASS** | 30/30 images, 4/4 MS, 4/4 caltables, 4/4 `plotms` PNGs |
-| `alma_automasking_twhya` | 75.64 | 7.40 | **Known `#2772` / `#944` disposition** | 13/62 images strictly pass (PB/.weight exact, 0 mask mismatches); 49 cube images hit `briggsbwtaper` (`#2772`, ~1.34%-3.56% NRMS) & `restart=True` (`#944`) |
-| `sim_alma_simalma` | 25.40 | 14.75 | **Known `#2773` disposition** | 51/53 images, 5/5 MS, 14/14 PNGs; `aca.tp.skymodel.flat.regrid{.conv}` fails (`#2773` TP pixel scale vs. interferometric cell) |
-| `sim_aca` | 19.73 | 11.74 | **Known CASA bug disposition** | 37/38 images, 6/6 MS, 8/8 PNGs; `m51c.aca.i.image` pixels agree to `4.42e-7` NRMS while CASA 6.7.6.14 crashes in `task_simanalyze.py:666` feathering (`casa-rs` completes `m51c.aca.i.feather*`) |
-| `sim_vla_ppdisk` | 306.30 | 79.27 | **Known `#2771` disposition** | 134/134 images, 14/14 MS, 28/29 PNGs; `psimvla4mfs_uvcoverage.png` missing on `casa-rs` (`plotms coloraxis='channel'`, `#2771`) |
+Add `--download` for guides that need external archives. For a full run,
+use `--all-implemented` in place of `--run sim_alma_ppdisk`. Budget hours
+and hundreds of GB for the largest guides. Each timeout applies to one
+engine. A rerun replaces that guide's working products. Keep input archives
+outside the work directory.
 
-`sim_corruptions_tool` (`oldid=23241`) was reclassified `reference_only` because the guide presents conceptual prose and pseudocode without a runnable dataset.
+The runner writes `summary.md`, `summary.json` and `report.html` under
+`$work`. Rebuild the HTML with the following command.
 
-## Tranche 3 verified parity results (2026-12-14, CASA 6.7.6.14 vs. `casa-rs`)
+```sh
+python3 "$runner" --report-only --work-root "$work" --embed-images
+```
 
-| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
-| --- | ---: | ---: | --- | --- |
-| `alma_sunspot_band6_feathering` | 1314.39 | 156.14 | **Known `#2776` / `#2777` / `#1032` disposition** | 1.54M-row 12m MS `0.0` NRMS / `0` flags; 5/20 images strictly pass (`.pb`, `.psf`, `.sumwt`, `.mask`, `.weight`); Part 3 `tsdimaging` blocked (`#2776`); Part 2 149-pointing Clark clean diverges (`#2777`, vs. NRAO ref FITS `2.95e-7`); standalone Part 4 feathering (`imhead`/`immath`/`imregrid`/`imsubimage`/`feather`/`impbcor`/`exportfits`) passes `<= 3.27e-7` NRMS (`0` mask diffs) |
-| `vla_w49a_data_combination` | 386.85 | 109.36 | **Known `#939` / `#2778` / `#2595` disposition** | `listobs` matched; 4/5 `statwt` MSs `0.0` NRMS / `0` flags; `Aonly`/`Bonly` + combined `.pb`/`.psf`/`.sumwt` pass (`<= 3.48e-4`); 12/13 PNGs; `concat` VLA metadata rejected (`#939`, multi-MS `tclean` fallback used); `Conly`/`Donly` `robust=0` oversampled `sumwt` (`#2778`); unmasked 10k-iter combined `.image` Hogbom tie-breaks (`#2595`, peak & total flux `< 0.08%`) |
-| `vla_g192_bandpass_slope` | 321.77 | 309.76 | **Known `#2779` disposition** | `listobs` matched; 1.77M-row MS `MODEL_DATA` `6.86e-7` NRMS / `0` flags; 9/9 caltables `<= 4.59e-6` NRMS (`0` flag diffs); `fluxscale` exact across all 64 spws; 21/22 PNGs; `G192-BP_3C147_model.png` missing (`plotms coloraxis='ant2'`, `#2779`) |
-| `vla_g55_flagging` | 564.11 | 152.08 | **Known `#2780` / `#2781` / `#1032` / `#2699` disposition** | 2.73M-row `SNR_G55_10s.ms` `0.0` NRMS / `0` flags (619.3M samples); `SNR_G55_10s-hanning.ms` `DATA`/`WEIGHT`/`SIGMA` `0.0` NRMS (395.1M samples); 9/11 PNGs; full-MS `tfcrop`/`rflag`/`extend` gated (`#2780` 28-84 GB `Sample` OOM; standalone `scan='190', spw='0'` `tfcrop`+`extend` passes `0` flags / `0.0` NRMS); same-MS `initBP` passes `2.56e-4` NRMS (`0` flags) while `initPh` diverges when `ea24` flagged (`#2781`); `flagcmd` `#2699`, `Elevation_vs_Time.png` `#1032` |
+A script can complete yet fail the comparison. Read the engine logs and
+`comparison.json` for missing outputs, task errors, masks and numeric
+differences. Optional steps marked `deferred` are outside the tested scope.
+A cause recorded in [CASA behavior notes](<../docs/CASA (C++) bugs.md>)
+does not change a failed comparison.
 
-## Tranche 4 verified parity results (2026-12-14, CASA 6.7.6.14 vs. `casa-rs`)
-
-| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
-| --- | ---: | ---: | --- | --- |
-| `alma_m100_band3_singledish` | 394.25 | 0.13 | **Known `#644` / `#2783` / `#2776` / `#2699` disposition** | `importasdm` blocks on `asis`/`bdfflags`/`flagbackup` (`#644`); standalone probes from CASA intermediates pass `gencal(tsys)` (`0.0` NRMS, `0` flags), `plotbandpass` (`3/3` PNGs), `sdbaseline` `DATA` (`8.24e-13` NRMS, `186.3M` samples), `immoments` (`6.04e-10` NRMS); `sdcal` fails on cross-corr rows (`#2783`), `tsdimaging` rejects `field`/`outframe`/`mode` (`#2776`), `imcontsub` (`#2699`) |
-| `alma_m100_data_weights` | 246.63 | 44.62 | **Known `#939` / `#2784` / `#1032` disposition** | `listobs`, `M100_12m_CO.ms` (`506.9M` samples), `M100_7m_CO.ms` (`191.0M` samples), and both `statwt` MSs (`16 GB` 12m `1.97B` samples, `11 GB` 7m `635.4M` samples) strictly pass at `0.0` NRMS and `0` flag disagreements (`5.5x` faster than CASA); `concat` (`#939`), MS `plotms` (`#1032`), full-MS `avgtime='1e8'` `plotms` OOM (`#2784`) |
-| `alma_m100_band3_combine` | 488.00 | 7.38 | **Known `#2785` / `#2786` / `#2750` disposition** | `listobs`, `M100_12m_CO.ms` (`506.9M` samples), `M100_7m_CO.ms` (`191.0M` samples), and `imhead` TP restfreq strictly pass (`0.0` NRMS, `0` flags); `tclean` hits `RestFrequencyConflict` despite explicit `restfreq=` (`#2785`); standalone post-`tclean` `immoments`/`imsubimage`/`impbcor`/`imregrid`/`immath`/5 `exportfits` pass `0.0`–`2.12e-10` NRMS (`0` mask diffs); `feather` fails on `2.2 kHz` CO restfreq diff (`#2786`); `sdintimaging` deferred (`#2750`) |
-
-## Tranche 5 verified parity results (2026-12-15, CASA 6.7.6.14 vs. `casa-rs`)
-
-| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
-| --- | ---: | ---: | --- | --- |
-| `vla_3c75_polarization` | 10000.90 | 4615.63 | **Known `#2780` / `#2787` / `#2788` / `#1032` / `#2699` disposition** | `listobs` matched; `TDRW0001_calibrated.ms` `DATA` `0.0`, `MODEL_DATA` `2.37e-12`, `CORRECTED_DATA` `8.34e-4` NRMS; `Kcross_mbd` (`3.16e-4`), `3C75_initial.image.tt0` (`3.67e-4`), and all `.pb`/`.pb.tt0` maps pass; `28/31` PNGs; isolated post-flagging probes pass all 5 polarization caltables (`6.67e-8`–`7.40e-6` NRMS, `0` flags); full-MS `tfcrop`/`rflag`/`extend` gated (`#2780`); `plotms` `delay` on `Kcross` (`#2787`), `immath(mode='poli'|'pola')` 4-Stokes beam set (`#2788`), residual MS `plotms` (`#1032`), `widebandpbcor`/`rmfit` (`#2699`) |
-| `vla_self_calibration` | 1393.41 | 454.21 | **Known `#1032` / rounding disposition** | `listobs` & `snr_stats` matched (`3.07x` faster); `obj.ms` (3.15M rows, 303.6M samples: `DATA=0.0`, `MODEL_DATA=4.36e-7`, `CORRECTED_DATA=1.36e-6`, `0` flags) & `obj_selfcal.ms` strict pass; `8/8` caltables (`5.63e-7`–`1.54e-6`, `0` flags); `6/6` `9600x9600` dirty images (`2.04e-7`); `28/28` non-alpha MTMFS images (`3.21e-7`–`2.23e-4`, `0` mask diffs); `23/24` PNGs; only multi-plot overlay (`#1032`) & `alpha`/`alpha.error` (`<= 1.01e-5` NRMS, 1–3/810k threshold-mask boundary pixels) differ |
-| `vla_3c129_pband_continuum` | 18743.84 | 1947.64 | **Known `#2797` / `#2798` / `#2799` / `#2800` / `#2780` / `#644` / `#2699` disposition** | `listobs` matched; `3C129.ms` key-sorted across 19 SPWs (5.08M rows, 2.55B samples, `DATA=0.0`, `WEIGHT=0.0`, `0` flags); `3C129_pband.antpos` (`0.0`), `hanningsmooth` `DATA` (`0.0`), `setjy` `MODEL_DATA` (`1.09e-19`), and `21/21` `plotms` PNGs pass; `#171` probes pass `gencal(tecim)` (`4.96e-8`), `gencal(rq)` (`0.0`), & `smoothcal` (`7.11e-4`), and match clean SPWs in `K1`/`B1`/`G1` (`3.1e-7`–`6.8e-4`); missing `tec_maps` (`#2797`), `CasaEvlaCommon` rejects P-band (`#2798`), `importasdm` drops 5 `SYSPOWER` rows (`#2799`), RFI SPWs diverge (`#2800`), full-MS autoflag (`#2780`), `importflags.txt` (`#644`), `plotants` (`#2699`) |
-| `vla_mg0414_pband_line` | 2358.87 | 1136.50 | **Known `#2797` / `#2798` / `#2801` / `#2780` / `#2699` disposition** | `listobs`, `antpos.cal` (`0.0`), `rq.cal` (`0.0`), `bandpass.cal` (`7.19e-4`), `amp.gcal` (`2.07e-5`), `setjy` (`1.17e-11`), & `MG0414_d1_data.ms` flags/DATA/WEIGHT (`0.0`, 1.78B samples) pass; `#172` isolated probes with CASA `tecim.cal` pass `gencal(tecim)` (`5.12e-8` NRMS) & all 7 primary caltables + `sc1`/`sc3ap` (`9.17e-7`–`8.09e-4`, `0` flags; `sc2.gcal` `1.64e-3`); missing `tec_maps` (`#2797`), `CasaEvlaCommon` rejects 390 MHz P-band (`#2798`), `plotms` rejects `avgchannel='1e8'` (`#2801`; `8/8` non-`1e8` `plotms` PNGs pass), `rflag` (`#2780`), `plotants`/`msview` (`#2699`) |
-
-## Post-run tutorial-parity fixes (2026-12-15)
-
-All 20 follow-up issues discovered during the 2026-12-14/15 tutorial runs were subsequently addressed on `feat/casa-tutorials-tranche-1`:
-
-- **16 fixed in code** (verified with unit/integration tests and live small-dataset CASA 6.7.6-14 calibration probes): `#2771`, `#2773`, `#2776`, `#2779`, `#2780`, `#2781`, `#2783`, `#2784`, `#2785`, `#2786`, `#2787`, `#2788`, `#2797`, `#2798`, `#2800`, `#2801`.
-- **4 documented as CASA deviations** in [CASA (C++) bugs.md](../docs/CASA%20(C++)%20bugs.md): `#2772`, `#2777`, `#2778`, `#2799`.
-
-Full end-to-end multi-hour tutorial re-runs against CASA 6.7.6-14 after these fixes remain to be executed (regenerate `target/tutorial-parity-runs/report.html` and `summary.json` via `tools/tutorial-parity/run_tutorial_parity.py`).
+The [original conversion results](https://github.com/bglenden/casa-rs/blob/9af60742180a3874d984f915ccecee9d9354815b/tutorials/README.md)
+describe the earlier script versions, which bypassed several steps. The
+1.0 backport in [#2803](https://github.com/bglenden/casa-rs/pull/2803)
+identified a native gridding error on partially flagged correlations in
+TW Hya. Correcting the flags before interpolation and preserving the
+initial cycle masks through a restart gave 62 passing image comparisons
+at the original tolerances.
 
 ## Phase 1.1 verified parity results (2026-12-15/16, CASA 6.7.6.14 vs. `casa-rs`)
 

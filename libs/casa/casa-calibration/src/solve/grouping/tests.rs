@@ -390,11 +390,9 @@ fn delay_solve_keeps_spw_with_cross_hand_data() {
     );
 }
 
-#[test]
-fn solve_accumulation_retains_unflagged_zero_visibilities() {
-    let mut group = accumulator(2);
-    let options = SolveGroupOptions {
-        input_rows: SolveInputRows::GainTool,
+fn scalar_point_solve(input_rows: SolveInputRows) -> SolveGroupOptions {
+    SolveGroupOptions {
+        input_rows,
         gain_type: GainType::G,
         model_source: GainSolveModelSource::PointSource,
         point_stokes: [1.0, 0.0, 0.0, 0.0],
@@ -407,17 +405,62 @@ fn solve_accumulation_retains_unflagged_zero_visibilities() {
         legacy_g_receptors: false,
         channelized: false,
         polynomial_bandpass: false,
-    };
-    let sample_row = SolveSampleRow {
+    }
+}
+
+fn scalar_row(antenna2: i32) -> SolveSampleRow {
+    SolveSampleRow {
         field_id: 0,
         data_desc_id: 0,
         antenna1: 0,
-        antenna2: 1,
+        antenna2,
         time_seconds: 100.0,
         time_centroid_seconds: 100.0,
         interval_seconds: 1.0,
         scan_number: 1,
-    };
+    }
+}
+
+#[test]
+fn accor_averages_frequency_before_time() {
+    let options = scalar_point_solve(SolveInputRows::Autocorrelations);
+    let mut group = accumulator(2);
+    let flags = ndarray::Array2::from_elem((2, 2), false);
+    let weights = ndarray::Array2::from_elem((2, 2), 1.0_f32);
+    // Two unit samples survive as one row sum at this scale. Added
+    // individually to the previous row, both round down in binary32.
+    let large = 16_777_216.0_f32;
+    for (time, values) in [(100.0, [large, 0.0]), (101.0, [1.0, 1.0])] {
+        let row = SolveSampleRow {
+            time_seconds: time,
+            time_centroid_seconds: time,
+            ..scalar_row(0)
+        };
+        let data = ndarray::Array2::from_shape_fn((2, 2), |(_, i)| Complex32::new(values[i], 0.0));
+        let samples = SolveSamples {
+            data: data.view(),
+            flags: flags.view(),
+            weights: weights.view(),
+            model: None,
+            point_model: None,
+        };
+        group
+            .observe_samples(&row, &samples, &[5, 8], &[0, 1], &options)
+            .unwrap();
+    }
+    for sums in &group.receptor_accumulations {
+        let sum = &sums.values().next().unwrap()[0];
+        assert_eq!(sum.sample_count, 4);
+        assert_eq!(sum.weight, 4.0);
+        assert_eq!(sum.weighted_sum.re, large + 2.0);
+    }
+}
+
+#[test]
+fn solve_accumulation_retains_unflagged_zero_visibilities() {
+    let mut group = accumulator(2);
+    let options = scalar_point_solve(SolveInputRows::GainTool);
+    let sample_row = scalar_row(1);
     let flags = ndarray::Array2::from_elem((2, 2), false);
     let weights = ndarray::Array2::from_elem((2, 2), 1.0_f32);
     for amp in [0.0_f32, 1.0_f32] {

@@ -30,3 +30,6 @@ if command -v ruff >/dev/null 2>&1; then
 else
   echo "check-python-lint: skipping ruff (not installed)"
 fi
+
+echo "check-python-lint: validating executable tutorial sources"
+python3 tools/tutorial-parity/run_tutorial_parity.py --check

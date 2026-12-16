@@ -298,6 +298,40 @@ fn guess_par_seeds_from_unconstrained_refant_below_minblperant() {
 }
 
 #[test]
+fn single_hand_gains_use_the_observed_hand_for_the_initial_guess() {
+    // Like ngc4826.ms in the upstream gaincal suite, only YY was recorded.
+    // The second table parameter exists but has no visibility graph.
+    let graph = four_antenna_graph(&TRUTH, Complex32::new(0.97, 0.0));
+    let antennas = graph.antennas();
+    let solve = |padded| {
+        let mut group = SolveAccumulator::new(0, 0, 0);
+        group.single_parallel_hand = true;
+        let mut graphs = vec![graph.clone()];
+        if padded {
+            graphs.push(SolveGraph::default());
+        }
+        group.channel_graphs.push(graphs);
+        solve_group(
+            group,
+            &antennas,
+            GainType::G,
+            GainSolveMode::AmplitudePhase,
+            0.0,
+            options(3),
+        )
+        .expect("single-hand solve")
+    };
+    let scalar = solve(false);
+    let padded = solve(true);
+    assert_eq!(padded.len(), 4);
+    for (actual, expected) in padded.iter().zip(&scalar) {
+        assert_eq!(actual.flags, [false, true]);
+        assert_eq!(actual.gains[1], Complex32::default());
+        assert_eq!(actual.gains[0], expected.gains[0]);
+    }
+}
+
+#[test]
 fn guess_par_filters_joint_hand_baselines_when_corrdepflags_false() {
     // Baseline (0, 2) only has receptor 1 unflagged (receptor 0 flagged).
     // With independent_input_flags=false (!corrdepflags), GJones::guessPar

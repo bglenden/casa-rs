@@ -203,6 +203,14 @@ pub fn grid_observation(
     let mut coordinates = plan.coordinates;
     let catalogue = observation.catalogue();
     let source = catalogue.observation(catalogue.partition(plan.partitions[0]).observation);
+    coordinates::set_single_channel_frame(
+        &mut coordinates,
+        catalogue,
+        plan.partitions[0],
+        &request.direction,
+        date.as_ref(),
+        &measures,
+    )?;
     let information = coordinates.obs_info_mut();
     information.telescope = source.telescope.clone();
     information.observer = source.observers.first().cloned().unwrap_or_default();
