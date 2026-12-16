@@ -18,7 +18,11 @@ a separate CASA 6.7.6.14 Python interpreter with casatools and casaplotms,
 and a local measures directory. The disk example stages its FITS model and
 antenna list from the checkout, so the compact measures tables suffice. Choose a fresh working directory on a
 filesystem that supports CASA table locking. Avoid spaces in the path for
-the external CASA tools. Set `NATIVE_PYTHON`, `CASA_PYTHON` and
+the external CASA tools. For the macOS runs, use APFS for both products
+and scratch files. The TW Hya restart uses atomic file exchange, which
+failed on an HFSX test volume. Set `TMPDIR` in both shells before
+starting Python if the startup disk cannot hold the temporary MS copies.
+Set `NATIVE_PYTHON`, `CASA_PYTHON` and
 `CASA_RS_MEASURESPATH` to absolute paths. On macOS, if the soft file
 descriptor limit is 256, raise it in the test shell with `ulimit -Sn 8192`
 before running large mosaics. No system setting needs to change.
@@ -104,6 +108,31 @@ TW Hya discrepancy was reproducible without any CLEAN iterations. For the
 selected channel, 1,050 rows had just one correlation flagged. Matching
 CASA's channel-level flag before interpolation reduced the sum-of-weights
 error from 0.01336 to below 0.00000007, with double precision retained.
+
+## Installed-wheel controls
+
+On Apple silicon the first RC3 rehearsal wheel passed all three First
+Look comparisons, 62 TW Hya images on APFS and 134 VLA disk images.
+All 55 images passed in the installed `simalma` run. Keep the two
+earlier TP failures in the development record. For ACA, 38 common
+images passed. CASA stopped at the feather step, so the native products
+beyond that point still lack an independent reference.
+
+The ALMA disk simulation illustrates why the comparison checks several
+products. The normalized RMS errors were 0.00000126 for the PSF and
+0.0000882 for the restored image. The model (0.0146), residual (0.0372),
+difference (0.00165) and fidelity (0.00140) failed. Repeated runs can
+change the order of nearly equal CLEAN components.
+
+In two traces, the first 4,525 locations agreed. Several earlier
+exchanges of consecutive components canceled out. At the last minor
+iteration before a visibility update (cycle 9, step 661, counting from
+zero), the candidates at (75, 4) and (0, 27) differed in absolute
+amplitude by about seven parts per million. Diagnostic runs selecting
+the other pixel at that one step reduced the model error below 0.00000043
+and the residual error below 0.000021 in two repeats. This isolates the
+sensitivity to the selection at a cycle boundary. The wheel retains the
+normal selector and the four failed comparisons.
 
 ## Sunspot controls
 
