@@ -907,8 +907,8 @@ fn primary_beam_model(
 /// `BriggsCubeWeightor::initImgWeightCol` keeps its `allSwingPad` of 4
 /// with `multiField`, since each field's density is its own, and
 /// `fillImgWeightCol` adds half of it at each end (`refpix[3] += swingpad
-/// / 2`). It estimates no swing then (`estimateSwingChanPad`) unless
-/// several MeasurementSets are weighed apart, which one store excludes.
+/// / 2`). Under `multiField` its four guard planes keep frequency
+/// mosaics on the joint pass even for several MeasurementSets.
 const PER_FIELD_CUBE_DENSITY_PADDING: usize = 2;
 
 /// CASA's padded per-channel density grid of a cube with per-channel
@@ -956,6 +956,12 @@ fn cube_density_padding(
     specification::refuse_source_frame_cube_density(request)?;
     if !specification::cube_density_padded(request) {
         return Ok(None);
+    }
+    // BriggsCubeWeightor::initImgWeightCol sets allSwingPad=4 for
+    // multiField. This never triggers its >4 split for ordinary frequency
+    // mosaics. Each (MS, field) already has a distinct density key.
+    if per_field && matches!(request.gridder, Gridder::Mosaic { .. }) {
+        return Ok(Some(PER_FIELD_CUBE_DENSITY_PADDING));
     }
     stores::one_store(surveyed.stores, "a cube's per-channel density weighting")?;
     if per_field {
