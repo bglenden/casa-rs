@@ -27,6 +27,9 @@ import os
 import shutil
 from pathlib import Path
 
+import matplotlib.pyplot as plt
+import numpy as np
+
 ENGINE = os.environ.get("CASA_RS_TUTORIAL_ENGINE", "native").lower()
 if ENGINE == "casa":
     from casaplotms import plotms  # type: ignore[import-not-found]
@@ -87,8 +90,11 @@ def _remove_products(names: list[str]) -> None:
 
 def _save_plotms(plotfile: str, **kwargs: object) -> None:
     target = Path(plotfile)
-    for existing in WORK_DIR.glob(f"{target.stem}*{target.suffix}"):
-        existing.unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
+    # Iterated exports can add a page suffix. A different figure may share
+    # this prefix, so only consider pages written by the current call.
+    pattern = f"{target.stem}_*{target.suffix}"
+    previous = {p: p.stat().st_mtime_ns for p in WORK_DIR.glob(pattern) if p.is_file()}
     kwargs.pop("showgui", None)
     kwargs.pop("overwrite", None)
     try:
@@ -96,10 +102,14 @@ def _save_plotms(plotfile: str, **kwargs: object) -> None:
     except Exception as exc:
         SUMMARY["plotms_errors"][plotfile] = f"{type(exc).__name__}: {exc}"
         return
-    if not target.is_file():
-        matches = sorted(WORK_DIR.glob(f"{target.stem}_*{target.suffix}"))
+    if not target.is_file() and kwargs.get("iteraxis"):
+        matches = sorted(
+            p for p in WORK_DIR.glob(pattern) if p.is_file() and p.stat().st_mtime_ns != previous.get(p)
+        )
         if matches:
             shutil.copy2(matches[0], target)
+    if not target.is_file():
+        SUMMARY["plotms_errors"][plotfile] = "PlotMS did not write the requested figure"
 
 
 _stage_ms_copy("M100_Band3_12m_CalibratedData.ms")
@@ -399,33 +409,44 @@ _save_plotms(
 
 # %% [markdown]
 # To overplot these two before combination:
+#
+# The black points represent the 12 m array and the red ones the 7 m array.
+# Keep the coordinates exported by each PlotMS call for a direct comparison.
+# CASA reuses the first plot in its session. For the static 1.0 figure, draw
+# the two sets of exported coordinates on the same axes.
 
 # %%
-# In CASA
-# --- Overlay 12 m and 7 m weight-vs-uvdistance plots ---
-_save_plotms(
-    '12m_7m_WT_layer0.png',
-    vis='M100_Band3_12m_CalibratedData.ms',
-    yaxis='wt',
-    xaxis='uvdist',
-    spw='0~2:200',
-    clearplots=True,
-    plotindex=0,
-    customsymbol=True,
-    symbolcolor='000000',
-)
+def _weight_overlay() -> None:
+    output = Path("12m_7m_WT.png")
+    output.unlink(missing_ok=True)
+    selection = dict(yaxis="wt", xaxis="uvdist", spw="0~2:200")
+    for array in ("12m", "7m"):
+        path = Path(f"weights_{array}.txt")
+        path.unlink(missing_ok=True)
+        plotms(vis=f"M100_Band3_{array}_CalibratedData.ms", plotfile=str(path), expformat="txt",
+               verbose=False, overwrite=True, showgui=False, **selection)
+    _save_plotms("12m_7m_WT_layer0.png", vis="M100_Band3_12m_CalibratedData.ms", clearplots=True,
+                 plotindex=0, customsymbol=True, symbolcolor="000000", **selection)
+    if ENGINE == "casa":
+        _save_plotms(str(output), vis="M100_Band3_7m_CalibratedData.ms", clearplots=False,
+                     plotindex=1, customsymbol=True, symbolcolor="ff0000", **selection)
+        return
+    fig, ax = plt.subplots(figsize=(8, 6), layout="constrained")
+    try:
+        for array, color in (("12m", "black"), ("7m", "red")):
+            distance, weight = np.loadtxt(f"weights_{array}.txt", usecols=(0, 1), unpack=True)
+            ax.plot(distance, weight, ".", markersize=1, color=color, label=array)
+        ax.set(title="M100 before weight scaling", xlabel="UV distance (m)", ylabel="Weight")
+        ax.legend(markerscale=8)
+        fig.savefig(output)
+    finally:
+        plt.close(fig)
 
-_save_plotms(
-    '12m_7m_WT.png',
-    vis='M100_Band3_7m_CalibratedData.ms',
-    yaxis='wt',
-    xaxis='uvdist',
-    spw='0~2:200',
-    clearplots=False,
-    plotindex=1,
-    customsymbol=True,
-    symbolcolor='ff0000',
-)
+
+try:
+    _weight_overlay()
+except Exception as exc:
+    SUMMARY["plotms_errors"]["12m_7m_WT.png"] = f"{type(exc).__name__}: {exc}"
 
 # %% [markdown]
 # The Tsys for the 12m data for the spw containing CO(1-0) ranges from about 100 to 150 K, and the number

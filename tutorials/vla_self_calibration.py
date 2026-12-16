@@ -94,17 +94,24 @@ def _remove_products(names: list[str]) -> None:
 
 def _save_plotms(plotfile: str, **kwargs: Any) -> None:
     target = Path(plotfile)
-    for existing in WORK_DIR.glob(f"{target.stem}*{target.suffix}"):
-        existing.unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
+    # Iterated exports can add a page suffix. A different figure may share
+    # this prefix, so only consider pages written by the current call.
+    pattern = f"{target.stem}_*{target.suffix}"
+    previous = {p: p.stat().st_mtime_ns for p in WORK_DIR.glob(pattern) if p.is_file()}
     try:
         plotms(plotfile=plotfile, showgui=RUN_INTERACTIVE_PLOTS, overwrite=True, **kwargs)
     except Exception as exc:
         SUMMARY["plotms_errors"][plotfile] = f"{type(exc).__name__}: {exc}"
         return
-    if not target.is_file():
-        matches = sorted(WORK_DIR.glob(f"{target.stem}_*{target.suffix}"))
+    if not target.is_file() and kwargs.get("iteraxis"):
+        matches = sorted(
+            p for p in WORK_DIR.glob(pattern) if p.is_file() and p.stat().st_mtime_ns != previous.get(p)
+        )
         if matches:
             shutil.copy2(matches[0], target)
+    if not target.is_file():
+        SUMMARY["plotms_errors"][plotfile] = "PlotMS did not write the requested figure"
 
 
 def _record_or_raise(name: str, exc: Exception) -> None:
@@ -676,12 +683,41 @@ except Exception as exc:
 # *[Guide figure: Selfcal_compare_3s_96s.png](https://casaguides.nrao.edu/index.php/File%3ASelfcal_compare_3s_96s.png)*
 # The longest solution interval in our examples (96 seconds) has a different problem.  Specifically, we can see that the intrinsic phase is varying faster than the solution interval, so the solutions no longer do a good job of capturing the changes that we are trying to correct for. Applying such long timescale solutions may lead to some improvement in the image, but we would be leaving residual phase errors in the corrected data. This is particularly obvious if we overplot the solutions using `plotms`. The figure to the right shows one such example for a single spectral window, created with the following two commands:
 
+# %% [markdown]
+# Figure 11 compares gain phases at two solution intervals. Keep both sets of
+# PlotMS points so you can check the times and phases behind the figure. CASA
+# overlays them in a live PlotMS session. In casa-rs 1.0 we make a static
+# overlay from the two exports.
+
 # %%
 def _step_compare_plot() -> None:
-    plotms(vis='selfcal_combine_pol_solint_3.tb', antenna='ea01', scan='7', yaxis='phase', spw='3', showgui=RUN_INTERACTIVE_PLOTS)
-    plotms(vis='selfcal_combine_pol_solint_96.tb', antenna='ea01', scan='7', yaxis='phase', plotindex=1, spw='3',
-           clearplots=False, customsymbol=True, symbolsize=12, symbolcolor='ff0000', symbolshape='circle',
-           plotfile='plotms_compare_3s_96s_ea01_spw3.png', showgui=RUN_INTERACTIVE_PLOTS, overwrite=True)
+    output = Path("plotms_compare_3s_96s_ea01_spw3.png")
+    output.unlink(missing_ok=True)
+    selection = dict(antenna="ea01", scan="7", yaxis="phase", spw="3", showgui=RUN_INTERACTIVE_PLOTS)
+    points = {}
+    for seconds in (3, 96):
+        table = f"selfcal_combine_pol_solint_{seconds}.tb"
+        path = Path(f"phase_{seconds}s.txt")
+        path.unlink(missing_ok=True)
+        plotms(vis=table, plotfile=str(path), expformat="txt", overwrite=True, **selection)
+        points[seconds] = np.loadtxt(path, usecols=(0, 1), ndmin=2)
+    if ENGINE == "casa":
+        plotms(vis="selfcal_combine_pol_solint_3.tb", **selection)
+        plotms(vis="selfcal_combine_pol_solint_96.tb", plotindex=1, clearplots=False, customsymbol=True,
+               symbolsize=12, symbolcolor="ff0000", symbolshape="circle", plotfile=str(output),
+               overwrite=True, **selection)
+        return
+    start = min(layer[:, 0].min() for layer in points.values())
+    fig, ax = plt.subplots(figsize=(8, 6), layout="constrained")
+    try:
+        for seconds, color, size in ((3, "blue", 3), (96, "red", 9)):
+            time, phase = points[seconds].T
+            ax.plot(time - start, phase, "o", color=color, markersize=size, label=f"{seconds} s")
+        ax.set(title="ea01, scan 7, spectral window 3", xlabel="Seconds since first solution", ylabel="Phase (deg)")
+        ax.legend(title="Solution interval")
+        fig.savefig(output)
+    finally:
+        plt.close(fig)
 try:
     _step_compare_plot()
 except Exception as exc:

@@ -106,17 +106,24 @@ def _remove_products(names: list[str]) -> None:
 
 def _save_plotms(plotfile: str, **kwargs: object) -> None:
     target = Path(plotfile)
-    for existing in WORK_DIR.glob(f"{target.stem}*{target.suffix}"):
-        existing.unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
+    # Iterated exports can add a page suffix. A different figure may share
+    # this prefix, so only consider pages written by the current call.
+    pattern = f"{target.stem}_*{target.suffix}"
+    previous = {p: p.stat().st_mtime_ns for p in WORK_DIR.glob(pattern) if p.is_file()}
     try:
         plotms(plotfile=plotfile, showgui=RUN_INTERACTIVE_PLOTS, overwrite=True, **kwargs)
     except Exception as exc:
         SUMMARY["plotms_errors"][plotfile] = f"{type(exc).__name__}: {exc}"
         return
-    if not target.is_file():
-        matches = sorted(WORK_DIR.glob(f"{target.stem}_*{target.suffix}"))
+    if not target.is_file() and kwargs.get("iteraxis"):
+        matches = sorted(
+            p for p in WORK_DIR.glob(pattern) if p.is_file() and p.stat().st_mtime_ns != previous.get(p)
+        )
         if matches:
             shutil.copy2(matches[0], target)
+    if not target.is_file():
+        SUMMARY["plotms_errors"][plotfile] = "PlotMS did not write the requested figure"
 
 
 def _discover_tp_spws(ms_path: str) -> tuple[list[int], list[int]]:

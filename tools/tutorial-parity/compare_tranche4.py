@@ -11,6 +11,7 @@ from compare_helpers import (
     compare_caltable,
     compare_deterministic_ms,
     compare_listobs_summary,
+    compare_overlay_points,
     compare_sim_deterministic_image,
     discover_image_relpaths,
 )
@@ -163,6 +164,11 @@ def compare_alma_m100_data_weights(
         ms_reports[ms_name] = rep
         all_passed &= bool(rep["passed"])
 
+    points = {
+        name: compare_overlay_points(casa_dir, native_dir, name, count, exact_y=True)
+        for name, count in (("weights_12m.txt", 414120), ("weights_7m.txt", 77554))
+    }
+    all_passed &= all(item["passed"] for item in points.values())
     pngs = _compare_plots(casa_dir, native_dir, plots_dir, rel_root)
     all_passed &= all(entry["passed"] for entry in pngs.values())
     return {
@@ -170,6 +176,7 @@ def compare_alma_m100_data_weights(
         "passed": bool(all_passed),
         "listobs": listobs_rep,
         "measurement_sets": ms_reports,
+        "overlay_points": points,
         "pngs": pngs,
     }
 

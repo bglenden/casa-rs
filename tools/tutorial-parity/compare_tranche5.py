@@ -11,6 +11,7 @@ from compare_helpers import (
     compare_caltable,
     compare_deterministic_ms,
     compare_listobs_summary,
+    compare_overlay_points,
     compare_sim_deterministic_image,
     discover_image_relpaths,
 )
@@ -199,6 +200,11 @@ def compare_vla_self_calibration(
     snr_rep = {"errors": snr_errs, "passed": len(snr_errs) == 0}
     all_passed &= bool(snr_rep["passed"])
 
+    points = {
+        name: compare_overlay_points(casa_dir, native_dir, name, count)
+        for name, count in (("phase_3s.txt", 174), ("phase_96s.txt", 6))
+    }
+    all_passed &= all(item["passed"] for item in points.values())
     images, imgs_ok = _compare_tclean_discovered(casa_dir, native_dir, casatools, np)
     all_passed &= imgs_ok
 
@@ -210,6 +216,7 @@ def compare_vla_self_calibration(
         "tutorial": "vla_self_calibration",
         "listobs": listobs_rep,
         "snr_stats": snr_rep,
+        "overlay_points": points,
         "measurement_sets": ms_reports,
         "caltables": caltables,
         "images": images,
