@@ -449,6 +449,13 @@ fn enforced_time_boundaries(
         }
         prior_key = Some((scan, field));
     }
+    // MSSmartInterval::comp enforces explicit cuts only with multiple
+    // bounds. A lone origin still anchors finite bins, but for 'inf'
+    // integrations on either side have the same bin. Another DD can
+    // start earlier than the first physical row of the selected scan.
+    if boundaries.len() == 1 && solve_interval == GainSolveInterval::Infinite {
+        return Vec::new();
+    }
     boundaries.sort_unstable_by(f64::total_cmp);
     boundaries.dedup();
     boundaries

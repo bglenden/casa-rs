@@ -134,6 +134,42 @@ fn row(
 }
 
 #[test]
+fn one_time_origin_only_splits_early_integrations_for_finite_intervals() {
+    // In the upstream ACCOR intent selection, DD 1 starts 2.016 s before
+    // the first physical row of scan 2 (DD 0). CASA keeps both integrations
+    // of DD 1 together for 'inf' but splits them even for '3600s'.
+    let rows = [
+        row(0, 1, 2, 0, 235.056),
+        row(1, 1, 2, 1, 233.040),
+        row(2, 1, 2, 1, 235.056),
+        row(3, 2, 3, 0, 378.144),
+    ];
+    let buckets = |count, interval| {
+        bucketed_rows(
+            &rows[..count],
+            interval,
+            GainSolveCombine::default(),
+            false,
+            false,
+            false,
+        )
+        .into_iter()
+        .filter(|(row, ..)| row.data_desc_id == 1)
+        .map(|(.., bucket)| bucket)
+        .collect::<Vec<_>>()
+    };
+    let first = SolveBucketKey::Infinite(0);
+    assert_eq!(buckets(3, GainSolveInterval::Infinite), [first, first]);
+    let finite = buckets(3, GainSolveInterval::Seconds(3600.0));
+    assert_ne!(finite[0], finite[1]);
+    // With several time origins MSIter2 enforces the first boundary too.
+    assert_eq!(
+        buckets(4, GainSolveInterval::Infinite),
+        [first, SolveBucketKey::Infinite(1)]
+    );
+}
+
+#[test]
 fn infinite_solve_splits_at_the_next_selected_scan_start() {
     // In the 3C391 guide MS, two scans share this integration time. CASA
     // makes a second scan-2 solution from the final integration alone.
