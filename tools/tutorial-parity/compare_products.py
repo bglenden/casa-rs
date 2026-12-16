@@ -20,6 +20,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from compare_helpers import (  # noqa: E402
+    FEATHER_ERROR,
     compare_caltable,
     compare_deterministic_ms,
     compare_listobs_summary,
@@ -643,7 +644,7 @@ def compare_sim_aca(
         native_dir,
         projects=[("m51c", True)],
         native_only_prefixes=("m51c/m51c.aca.i.feather.",) if has_casa_bug else (),
-        casa_bug_reason="CASA 6.7.6.14 simanalyze crashed calling feather (TypeError: 'module' object is not callable)" if has_casa_bug else "",
+        casa_bug_reason=FEATHER_ERROR if has_casa_bug else "",
         plots_dir=plots_dir,
         rel_root=rel_root,
     )

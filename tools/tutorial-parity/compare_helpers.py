@@ -55,6 +55,9 @@ def compare_overlay_points(
     }
 
 
+FEATHER_ERROR = "CASA 6.7.6.14 simanalyze crashed calling feather (TypeError: 'module' object is not callable)"
+
+
 def task_errors(casa_dir: Path, native_dir: Path) -> dict[str, str]:
     """A caught exception is still a failed step, even if both engines raised it."""
     errors = {}
@@ -63,6 +66,8 @@ def task_errors(casa_dir: Path, native_dir: Path) -> dict[str, str]:
         if not path.is_file():
             continue  # Some simulation guides only publish products.
         summary = json.loads(path.read_text(encoding="utf-8"))
+        if engine == "casa" and summary.get("casa_simanalyze_feather_bug"):
+            errors["casa/task_gaps/simanalyze"] = FEATHER_ERROR
         for group in ("task_gaps", "plotms_errors"):
             for name, detail in summary.get(group, {}).items():
                 errors[f"{engine}/{group}/{name}"] = detail
@@ -244,7 +249,8 @@ def inspect_native_only_image(native_path: Path, casatools: Any, np: Any, *, rea
         "finite": finite,
         "peak_native": peak,
         "known_casa_bug": reason,
-        "passed": bool(finite and peak > 0.0),
+        # A finite, nonzero output still lacks a reference for comparison.
+        "passed": False,
     }
 
 

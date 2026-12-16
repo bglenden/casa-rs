@@ -89,7 +89,7 @@ decision on each remaining difference.
 | ALMA and VLA disk simulations | Both paired runs passed. The model is shared with the FITS tests. |
 | First Look at Image Analysis, Imaging and Self-Calibration | All three paired runs passed. The original TW Hya data have five fields, 17 scans and 68,335 rows. The smoothed selection has one field, six scans and 44,772 rows. |
 | TW Hya automasking | All 62 products passed, including the restart. The largest normalized RMS error was below 0.000002. The mask grew from 39,015 to 40,887 pixels in the restart control. |
-| ACA simulation | The 38 common products passed after isolating the input model that CASA relabels. CASA can fail at the TP feather call, so the later native combination has no paired result in that run. |
+| ACA simulation | 34 paired images passed. CASA failed during TP feathering. Four native feather products have no matching reference in this run. |
 | ALMA simalma | 51 of 53 image checks passed. Two TP analysis images differ. Comparing against the ACA model instead reproduces CASA's output within 0.00000018. The two TP comparisons still fail. |
 | VLA G192 | The 1,769,355-row MS, nine calibration tables and 22 plots passed. The model column error was below 0.00000068. |
 | [W49A](w49a.md) | The five MS comparisons and 13 plots passed. Compact-array density accumulation and long CLEAN still fail the strict image checks. The largest restored image difference is 0.0284. |
@@ -114,9 +114,11 @@ error from 0.01336 to below 0.00000007, with double precision retained.
 On Apple silicon the first RC3 rehearsal wheel passed all three First
 Look comparisons, 62 TW Hya images on APFS and 134 VLA disk images.
 All 55 images passed in the installed `simalma` run. Keep the two
-earlier TP failures in the development record. For ACA, 38 common
-images passed. CASA stopped at the feather step, so the native products
-beyond that point still lack an independent reference.
+earlier TP failures in the development record. In the ACA simulation, 34 paired
+images passed. The original report counted four more images after
+checking only that their native values were finite and nonzero. CASA
+[stopped during feathering](<../CASA (C++) bugs.md#simanalyze-crashes-calling-feather-when-combining-tp-int-datasets-2769>).
+The runner now reports the failed call and all four unpaired images.
 
 The ALMA disk simulation illustrates why the comparison checks several
 products. The normalized RMS errors were 0.00000126 for the PSF and
