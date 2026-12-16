@@ -320,3 +320,37 @@ fn guess_par_filters_joint_hand_baselines_when_corrdepflags_false() {
     assert!((g_indep[1][&0].re - expected).abs() < 1e-6);
     assert!((g_indep[1][&2].re - 16.0 / expected).abs() < 1e-6);
 }
+
+#[test]
+fn solve_recovers_from_tiny_previous_channel_seed_gains() {
+    let mut graph = SolveGraph::default();
+    for &(a, b) in &[(0, 1), (0, 2), (1, 2)] {
+        add_edge(&mut graph, a, b, 1.0, Complex32::new(1.0, 0.0));
+    }
+    let mut previous = solve_graphs(
+        &[graph.clone()],
+        GainType::G,
+        GainSolveMode::AmplitudePhase,
+        options(1),
+        SolveStart::Guess,
+    )
+    .expect("initial unit graph solve");
+    for gain in previous.receptors[0].gains.values_mut() {
+        *gain = Complex32::new(1.0e-10, 0.0);
+    }
+
+    let solved = solve_graphs(
+        &[graph],
+        GainType::G,
+        GainSolveMode::AmplitudePhase,
+        options(1),
+        SolveStart::PreviousChannel(Some(&previous)),
+    )
+    .expect("solve from sub-epsilon previous-channel gains");
+    let receptor = &solved.receptors[0];
+    assert_eq!(receptor.solved, BTreeSet::from([0, 1, 2]));
+    for ant in [0, 1, 2] {
+        let diff = (receptor.gains[&ant] - Complex32::new(1.0, 0.0)).norm();
+        assert!(diff < 1.0e-4, "ant {ant} gain {:?} diff {diff}", receptor.gains[&ant]);
+    }
+}

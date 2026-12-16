@@ -854,7 +854,8 @@ fn solve_lm(
                 .iter()
                 .map(|antenna_id| {
                     let hessian = hessian.get(antenna_id).copied().unwrap_or_default();
-                    let value = if hessian > f64::EPSILON {
+                    // CASA (`VisCalSolver2::solveGradHess`) checks `hess()(ipar) != 0.0`.
+                    let value = if hessian > 0.0 {
                         -gradient[antenna_id] / hessian / 2.0
                     } else {
                         Complex64::new(0.0, 0.0)
