@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Resolve automatic spatial geometry (`cell`, `phasecenter`, `imsize`) and moving-source modes.
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use casa_coordinates::{DirectionCoordinate, Projection, ProjectionType};
 use casa_core::measures::direction::{DirectionRef, MDirection};
@@ -49,7 +49,7 @@ pub(super) fn resolve_direction_and_size(
         cell_arg,
         frequency_hz,
     )?;
-    let parsed_phase = parse_phasecenter(catalogue, selected_fields, phasecenter)?;
+    let parsed_phase = parse_phasecenter(catalogue, phasecenter)?;
 
     let need_extent = size_arg.is_empty()
         || size_arg.iter().any(|v| v.as_i64().is_some_and(|n| n <= 0))
@@ -125,7 +125,6 @@ impl PhaseSpec {
 
 fn parse_phasecenter(
     catalogue: &Catalogue,
-    selected_fields: &[FieldId],
     phasecenter: &str,
 ) -> Result<PhaseSpec, TotalPowerError> {
     let trimmed = phasecenter.trim();
@@ -167,7 +166,6 @@ fn parse_phasecenter(
             center: [lon, lat],
         });
     }
-    let _ = selected_fields;
     let parts: Vec<_> = trimmed.split_whitespace().collect();
     let [frame, longitude, latitude] = parts.as_slice() else {
         return Err(failure(
@@ -312,8 +310,7 @@ fn pointing_extent(
     } else {
         FieldSelection::Only(selected_fields.to_vec())
     };
-    let mut longitudes = Vec::new();
-    let mut latitudes = Vec::new();
+    let mut bounds = SkyBounds::default();
     let mut first_moving_center: Option<[f64; 2]> = None;
 
     for &partition in partitions {
@@ -349,48 +346,42 @@ fn pointing_extent(
             let ReadEvent::Batch(batch) = event else {
                 continue;
             };
-            let dirs = pointing::sample_directions(
+            pointing::visit_directions(
                 observation,
                 &batch,
                 out_frame,
                 &measures,
                 selected_antennas,
                 selected_fields,
+                context,
+                |entry| {
+                    let Some(sample) = entry else { return Ok(()) };
+                    let mut lon = sample.direction_rad[0];
+                    let mut lat = sample.direction_rad[1];
+                    if let Some(source) = moving_source {
+                        let frame = MeasFrame::new()
+                            .with_measures(measures.clone())
+                            .with_epoch(sample.epoch.clone())
+                            .with_position(sample.antenna_position.clone());
+                        let act = moving_direction(
+                            source,
+                            sample.field_ephemeris.as_deref(),
+                            &frame,
+                            out_frame,
+                        )?;
+                        let (act_lon, act_lat) = act.as_angles();
+                        let first = *first_moving_center.get_or_insert([act_lon, act_lat]);
+                        lon = lon + first[0] - act_lon;
+                        lat = lat + first[1] - act_lat;
+                    }
+                    bounds.add(lon, lat);
+                    Ok(())
+                },
             )?;
-            for sample in dirs.into_iter().flatten() {
-                let mut lon = sample.direction_rad[0];
-                let mut lat = sample.direction_rad[1];
-                if let Some(source) = moving_source {
-                    let frame = MeasFrame::new()
-                        .with_measures(measures.clone())
-                        .with_epoch(sample.epoch.clone())
-                        .with_position(sample.antenna_position.clone());
-                    let act = moving_direction(
-                        source,
-                        sample.field_ephemeris.as_deref(),
-                        &frame,
-                        out_frame,
-                    )?;
-                    let (act_lon, act_lat) = act.as_angles();
-                    let first = *first_moving_center.get_or_insert([act_lon, act_lat]);
-                    lon = lon + first[0] - act_lon;
-                    lat = lat + first[1] - act_lat;
-                }
-                longitudes.push(lon);
-                latitudes.push(lat);
-            }
         }
     }
-    if longitudes.is_empty() {
-        return Err(failure(
-            "Failed to derive map extent from the MSs: no valid pointing samples.",
-        ));
-    }
-    unwrap_longitudes(&mut longitudes);
-    let min_lon = longitudes.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_lon = longitudes.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let min_lat = latitudes.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_lat = latitudes.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let [min_lon, max_lon] = bounds.longitude_range()?;
+    let [min_lat, max_lat] = bounds.latitude;
     let center =
         first_moving_center.unwrap_or([0.5 * (min_lon + max_lon), 0.5 * (min_lat + max_lat)]);
     let decl_corr = center[1].cos().abs().max(1.0e-8);
@@ -445,26 +436,57 @@ pub(super) fn moving_direction(
     azel.convert_to(out_frame, frame).map_err(failure)
 }
 
-fn unwrap_longitudes(longitudes: &mut [f64]) {
-    if longitudes.len() < 2 {
-        return;
+/// Keep both possible unwraps while computing the sample variance. This
+/// avoids retaining two vectors of sky coordinates across traversal batches.
+#[derive(Default)]
+struct SkyBounds {
+    count: usize,
+    mean: f64,
+    m2: f64,
+    longitude: [[f64; 2]; 3],
+    latitude: [f64; 2],
+}
+
+impl SkyBounds {
+    fn add(&mut self, lon: f64, lat: f64) {
+        let update = |bounds: &mut [f64; 2], x: f64| {
+            *bounds = if self.count == 0 {
+                [x, x]
+            } else {
+                [bounds[0].min(x), bounds[1].max(x)]
+            };
+        };
+        update(&mut self.latitude, lat);
+        update(&mut self.longitude[0], lon);
+        update(
+            &mut self.longitude[1],
+            if lon < 0. { lon + TAU } else { lon },
+        );
+        update(
+            &mut self.longitude[2],
+            if lon < PI { lon + TAU } else { lon },
+        );
+        self.count += 1;
+        let delta = lon - self.mean;
+        self.mean += delta / self.count as f64;
+        self.m2 += delta * (lon - self.mean);
     }
-    let count = longitudes.len() as f64;
-    let mean = longitudes.iter().sum::<f64>() / count;
-    let variance = longitudes.iter().map(|l| (l - mean).powi(2)).sum::<f64>() / (count - 1.0);
-    if variance.sqrt() <= 2.0 / 3.0 * PI {
-        return;
-    }
-    if mean.abs() < 0.5 * PI {
-        longitudes
-            .iter_mut()
-            .filter(|l| **l < 0.0)
-            .for_each(|l| *l += 2.0 * PI);
-    } else if (mean - PI).abs() < 0.5 * PI {
-        longitudes
-            .iter_mut()
-            .filter(|l| **l < PI)
-            .for_each(|l| *l += 2.0 * PI);
+
+    fn longitude_range(&self) -> Result<[f64; 2], TotalPowerError> {
+        if self.count == 0 {
+            return Err(failure(
+                "Failed to derive map extent from the MSs: no valid pointing samples.",
+            ));
+        }
+        if self.count > 1 && (self.m2 / (self.count - 1) as f64).sqrt() > TAU / 3.0 {
+            if self.mean.abs() < PI / 2. {
+                return Ok(self.longitude[1]);
+            }
+            if (self.mean - PI).abs() < PI / 2. {
+                return Ok(self.longitude[2]);
+            }
+        }
+        Ok(self.longitude[0])
     }
 }
 
@@ -473,4 +495,27 @@ fn quantity(text: &str, unit: &str) -> Result<f64, TotalPowerError> {
         .map_err(failure)?
         .get_value_in(&Unit::new(unit).map_err(failure)?)
         .map_err(failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extent_keeps_the_short_arc_across_either_longitude_wrap() {
+        assert!(SkyBounds::default().longitude_range().is_err());
+        for (input, start) in [
+            ([0.2, 0.3], 0.2),
+            ([-PI + 0.05, PI - 0.05], PI - 0.05),
+            ([TAU - 0.05, 0.05], TAU - 0.05),
+        ] {
+            let mut b = SkyBounds::default();
+            for i in 0..100_000 {
+                b.add(input[i % 2], i as f64 * 1e-6);
+            }
+            let [lo, hi] = b.longitude_range().unwrap();
+            assert!((lo - start).abs() < 1e-12 && (hi - lo - 0.1).abs() < 1e-12);
+            assert_eq!(b.latitude, [0., 99_999. * 1e-6]);
+        }
+    }
 }
