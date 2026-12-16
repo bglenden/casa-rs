@@ -72,7 +72,7 @@ pub(super) fn resolve_direction_and_size(
         )?;
         let center = match parsed_phase {
             PhaseSpec::Fixed { center, .. } => center,
-            PhaseSpec::Auto { .. } | PhaseSpec::Moving { .. } => stats.center,
+            PhaseSpec::Auto { .. } | PhaseSpec::Moving { .. } => task_center(stats.center)?,
         };
         (center, Some(stats.extent), base_frame, moving)
     } else {
@@ -91,6 +91,20 @@ pub(super) fn resolve_direction_and_size(
         [(size[0] / 2) as f64, (size[1] / 2) as f64],
     );
     Ok((direction, size, moving_source))
+}
+
+/// `task_tsdimaging._get_pointing_extent` passes the formatted direction
+/// to the gridder. At solar map scales a fraction of a pixel can change
+/// the lookup of a gridding-kernel tap and the weight mask.
+fn task_center(center: [f64; 2]) -> Result<[f64; 2], TotalPowerError> {
+    let component = |angle: f64, format: &str| {
+        let radians = Quantity::new(angle, "rad").map_err(failure)?;
+        let text = casa_core::quanta::casacore::formxxx(&radians, format, 2)
+            .map_err(failure)?
+            .ok_or_else(|| failure("invalid phase center format"))?;
+        quantity(&text, "rad")
+    };
+    Ok([component(center[0], "hms")?, component(center[1], "dms")?])
 }
 
 #[derive(Clone, Copy)]
@@ -500,6 +514,17 @@ fn quantity(text: &str, unit: &str) -> Result<f64, TotalPowerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_center_matches_casa_task_angle_precision() {
+        // PM03, ALMA Sunspot Band 6. The public task passed
+        // J2000 17:44:09.96 -023.23.13.143 to the synthesis imager.
+        let center = task_center([4.643300300491827, -0.4081798779904005]).unwrap();
+        assert!((center[0] - 4.643300121944494).abs() < 1e-14);
+        assert!((center[1] + 0.4081798758201157).abs() < 1e-14);
+        let wrap = task_center([-1e-14, 0.0]).unwrap();
+        assert!(wrap[0].sin().abs() < 1e-13);
+    }
 
     #[test]
     fn extent_keeps_the_short_arc_across_either_longitude_wrap() {
