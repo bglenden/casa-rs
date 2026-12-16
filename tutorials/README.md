@@ -111,6 +111,15 @@ The report starts with an **Overview** KPI strip and summary table, followed by 
 | `vla_3c129_pband_continuum` | 18743.84 | 1947.64 | **Known `#2797` / `#2798` / `#2799` / `#2800` / `#2780` / `#644` / `#2699` disposition** | `listobs` matched; `3C129.ms` key-sorted across 19 SPWs (5.08M rows, 2.55B samples, `DATA=0.0`, `WEIGHT=0.0`, `0` flags); `3C129_pband.antpos` (`0.0`), `hanningsmooth` `DATA` (`0.0`), `setjy` `MODEL_DATA` (`1.09e-19`), and `21/21` `plotms` PNGs pass; `#171` probes pass `gencal(tecim)` (`4.96e-8`), `gencal(rq)` (`0.0`), & `smoothcal` (`7.11e-4`), and match clean SPWs in `K1`/`B1`/`G1` (`3.1e-7`–`6.8e-4`); missing `tec_maps` (`#2797`), `CasaEvlaCommon` rejects P-band (`#2798`), `importasdm` drops 5 `SYSPOWER` rows (`#2799`), RFI SPWs diverge (`#2800`), full-MS autoflag (`#2780`), `importflags.txt` (`#644`), `plotants` (`#2699`) |
 | `vla_mg0414_pband_line` | 2358.87 | 1136.50 | **Known `#2797` / `#2798` / `#2801` / `#2780` / `#2699` disposition** | `listobs`, `antpos.cal` (`0.0`), `rq.cal` (`0.0`), `bandpass.cal` (`7.19e-4`), `amp.gcal` (`2.07e-5`), `setjy` (`1.17e-11`), & `MG0414_d1_data.ms` flags/DATA/WEIGHT (`0.0`, 1.78B samples) pass; `#172` isolated probes with CASA `tecim.cal` pass `gencal(tecim)` (`5.12e-8` NRMS) & all 7 primary caltables + `sc1`/`sc3ap` (`9.17e-7`–`8.09e-4`, `0` flags; `sc2.gcal` `1.64e-3`); missing `tec_maps` (`#2797`), `CasaEvlaCommon` rejects 390 MHz P-band (`#2798`), `plotms` rejects `avgchannel='1e8'` (`#2801`; `8/8` non-`1e8` `plotms` PNGs pass), `rflag` (`#2780`), `plotants`/`msview` (`#2699`) |
 
+## Post-run tutorial-parity fixes (2026-12-15)
+
+All 20 follow-up issues discovered during the 2026-12-14/15 tutorial runs were subsequently addressed on `feat/casa-tutorials-tranche-1`:
+
+- **16 fixed in code** (verified with unit/integration tests and live small-dataset CASA 6.7.6-14 calibration probes): `#2771`, `#2773`, `#2776`, `#2779`, `#2780`, `#2781`, `#2783`, `#2784`, `#2785`, `#2786`, `#2787`, `#2788`, `#2797`, `#2798`, `#2800`, `#2801`.
+- **4 documented as CASA deviations** in [CASA (C++) bugs.md](../docs/CASA%20(C++)%20bugs.md): `#2772`, `#2777`, `#2778`, `#2799`.
+
+Full end-to-end multi-hour tutorial re-runs against CASA 6.7.6-14 after these fixes remain to be executed (regenerate `target/tutorial-parity-runs/report.html` and `summary.json` via `tools/tutorial-parity/run_tutorial_parity.py`).
+
 ## Tutorial inventory (20 Phase-1.0 implemented, 1 reference-only, 9 Phase-1.1 pending)
 
 Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials marked **1.1** (as well as Phase-1.1 optional subsections such as `sdintimaging` [#2750] and `flagcmd`/`plotants`/`msview`/`imcontsub`/`widebandpbcor`/`rmfit` [#2699]) remain tracked in [#2769](https://github.com/bglenden/casa-rs/issues/2769).
