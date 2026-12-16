@@ -1166,6 +1166,18 @@ fn cube_density_samples_interpolate_native_weights_linearly() {
         .map(|index| (block.placements[index].plane, block.weights_of(index)[0]))
         .collect::<Vec<_>>();
     assert_eq!(weights, [(0, 6.0), (1, 10.0)]);
+
+    // In the TW Hya guide a single flagged hand used to bias both
+    // interpolated density samples, even though their data were excluded.
+    let partial = NativeRow {
+        flags: &[false, true, false, false],
+        ..row
+    };
+    let mut flagged = SampleBuffer::new(1);
+    resampler
+        .place_density(&operator, &partial, &shape, &mut flagged)
+        .expect("partly flagged density");
+    assert!(flagged.is_empty());
 }
 
 /// A partial flag removes the channel before either density is filled.
