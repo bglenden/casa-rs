@@ -50,7 +50,7 @@ DATA_ROOT = Path(
     or os.environ.get("CASA_RS_TUTORIAL_DATA_ROOT", str(WORK_DIR))
 ).resolve()
 RUN_INTERACTIVE_PLOTS = os.environ.get("CASA_RS_TUTORIAL_PLOTS", "0") == "1"
-RUN_FLAGCMD_APPLY = os.environ.get("CASA_RS_TUTORIAL_RUN_FLAGCMD", "0") == "1"
+RUN_FLAGCMD = os.environ.get("CASA_RS_TUTORIAL_RUN_FLAGCMD", "0") == "1"
 DISPLAY_ARG = "both" if RUN_INTERACTIVE_PLOTS else ""
 REPORT_DISPLAY_ARG = "report" if RUN_INTERACTIVE_PLOTS else ""
 WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -496,7 +496,7 @@ if ENGINE == 'casa' and RUN_INTERACTIVE_PLOTS and msview is not None:
 
 # %%
 # In CASA
-if flagcmd is not None:
+if RUN_FLAGCMD and flagcmd is not None:
     flagcmd(vis='SNR_G55_10s.ms', inpmode='table', reason='any', action='plot', plotfile='flaggingreason_vs_time.png')
 else:
     SUMMARY['deferred']['flagcmd_plot'] = 'flagcmd is not implemented in 1.0 (#2699)'
@@ -514,9 +514,9 @@ else:
 
 # %%
 # In CASA
-if RUN_FLAGCMD_APPLY and flagcmd is not None:
+if RUN_FLAGCMD and flagcmd is not None:
     flagcmd(vis='SNR_G55_10s.ms', inpmode='table', reason='any', action='apply', flagbackup=False)
-elif flagcmd is None:
+else:
     SUMMARY['deferred']['flagcmd_apply'] = 'flagcmd is not implemented in 1.0 (#2699)'
 
 # %% [markdown]

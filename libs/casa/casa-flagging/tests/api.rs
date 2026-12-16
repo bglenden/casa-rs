@@ -193,6 +193,32 @@ fn flagmanager_can_save_an_empty_calibration_table_without_flag_row() {
 }
 
 #[test]
+fn manual_whole_row_flags_an_already_flagged_selection_without_counting_samples_twice() {
+    let temp = tempdir().expect("tempdir");
+    let path = create_msexplore_fixture_ms(temp.path());
+    let mut ms = MeasurementSet::open(&path).expect("open MS");
+    let request = FlagDataRequest {
+        mode: FlagDataMode::Manual,
+        action: FlagDataAction::Flag,
+        flagbackup: false,
+        ..FlagDataRequest::default()
+    };
+    flagdata(&mut ms, &request).expect("flag samples");
+    // TFCrop and RFlag can leave a fully flagged row with FLAG_ROW unset.
+    ms.main_table_mut()
+        .cell_accessor_mut(0, "FLAG_ROW")
+        .expect("FLAG_ROW cell")
+        .set(Value::Scalar(ScalarValue::Bool(false)))
+        .expect("clear row flag");
+    assert!(!flag_row(&ms, 0));
+    let report = flagdata(&mut ms, &request).expect("repeat manual selection");
+    assert_eq!(report.changed_samples, 0);
+    assert_eq!(report.changed_rows, 1);
+    assert!(flag_row(&ms, 0));
+    assert_eq!(flagdata(&mut ms, &request).unwrap().changed_rows, 0);
+}
+
+#[test]
 fn manual_flagging_respects_spw_channel_selection_and_unflag_action() {
     let temp = tempdir().expect("tempdir");
     let ms_path = create_msexplore_fixture_ms(temp.path());

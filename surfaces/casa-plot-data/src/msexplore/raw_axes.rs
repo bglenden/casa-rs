@@ -145,9 +145,10 @@ impl Axes {
         }
         let buffer_geometry_axis = if array_horizontal {
             Some(spec.y_axis())
-        } else if coordinate_mask.is_some() && spec.x_axis == MsAxis::Elevation {
-            Some(spec.x_axis)
-        } else if plotms_row_axes::uses_mixed_row_geometry(spec) {
+        } else if (coordinate_mask.is_some()
+            && [spec.x_axis, spec.y_axis()].contains(&MsAxis::Elevation))
+            || plotms_row_axes::uses_mixed_row_geometry(spec)
+        {
             Some(MsAxis::Elevation)
         } else {
             None

@@ -602,7 +602,11 @@ fn coordinate(axis: MsAxis, value: f64) -> String {
     match axis {
         MsAxis::Time => format!("{value:.3}"),
         MsAxis::Frequency => format!("{:.9}", value / 1e9),
-        MsAxis::AntRa | MsAxis::AntDec | MsAxis::AntennaAzimuth | MsAxis::AntennaElevation => {
+        MsAxis::AntRa
+        | MsAxis::AntDec
+        | MsAxis::AntennaAzimuth
+        | MsAxis::AntennaElevation
+        | MsAxis::Elevation => {
             format!("{value:.5}")
         }
         _ => significant(value),

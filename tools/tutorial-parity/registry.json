@@ -212,7 +212,7 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Single_Dish_6.6.6/M100_Band3_TP_UncalibratedData.tgz",
           "filename": "M100_Band3_TP_UncalibratedData.tgz",
-          "sha256": null,
+          "sha256": "65155c3eee58014cde5ceb4432bc3785a7d5bdc294f1291f0c8820a40a6e32b2",
           "extract": true,
           "copy": false,
           "requires": ["M100_Band3_TP_UncalibratedData/uid___A002_X85c183_X36f"]
