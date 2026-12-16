@@ -76,6 +76,7 @@ elif ENGINE == "native":
     )
 
     from casars.tasks.private import tec_maps  # type: ignore[import-not-found]
+    from casars.tools import table as table_tool  # type: ignore[import-not-found]
     plotants = None
 else:
     raise ValueError(f"Unsupported CASA_RS_TUTORIAL_ENGINE={ENGINE!r}")
@@ -282,20 +283,34 @@ target = '3C129'  # the target source
 # We will begin by importing our data into the measurement set format (CASA standard) from the binary format (SDM-BDF) as downloaded from the archive. We do this by means of the [importasdm](https://casadocs.readthedocs.io/en/v6.2.0/api/tt/casatasks.data.importasdm.html#casatasks.data.importasdm) task. It is important to note that the importevla task has been deprecated.
 
 # %%
-try:
-    # In CASA
-    importasdm(asdm='imag-test-copy.57080.956837025464', vis=rawmsdata, savecmds=True, outfile='importflags.txt')
-except Exception as exc:
-    _record_or_raise('importasdm_savecmds', exc)
+def _import_with_online_flags(vis: str, outfile: str) -> None:
+    if ENGINE == "casa":
+        importasdm(asdm=ASDM_NAME, vis=vis, savecmds=True, outfile=outfile)
+        return
 
-if ENGINE == 'native' and not (WORK_DIR / rawmsdata).exists():
+    # casa-rs 1.0 writes the unapplied VLA commands to FLAG_CMD but does
+    # not support savecmds (#644). Export them for the same later list step.
+    importasdm(asdm=ASDM_NAME, vis=vis, process_flags=True, applyflags=False, flagbackup=False)
+    flags = table_tool()
+    flags.open(str(Path(vis) / "FLAG_CMD"), nomodify=True)
     try:
-        importasdm(asdm='imag-test-copy.57080.956837025464', vis=rawmsdata, applyflags=True, flagbackup=False)
-    except Exception as exc:
-        _record_or_raise('importasdm', exc)
+        commands = flags.getcol("COMMAND")
+        reasons = flags.getcol("REASON")
+    finally:
+        flags.close()
+
+    lines = []
+    for command, reason in zip(commands, reasons, strict=True):
+        if not command or any(c in command + reason for c in "\r\n") or "'" in reason:
+            raise ValueError("Invalid 3C129 online flag command or reason")
+        lines.append(f"{command} reason='{reason}'\n")
+    Path(outfile).write_text("".join(lines), encoding="utf-8")
+
+
+_import_with_online_flags(rawmsdata, "importflags.txt")
 
 # %% [markdown]
-# This task calls the external tool *asdm2MS* to perform the conversion. Together with the visibility data, also the flag commands from the VLA online system are imported. These flags are not directly applied, but stored in the *importflags.txt* file and applied later.
+# CASA calls the external tool *asdm2MS* for the conversion. The native task reads the SDM directly. Together with the visibility data, also the flag commands from the VLA online system are imported. These flags are not directly applied, but stored in the *importflags.txt* file and applied later.
 #
 # ## Preliminary data inspection
 #
