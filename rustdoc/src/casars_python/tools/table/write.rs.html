@@ -312,8 +312,8 @@
 <a href=#312 id=312 data-nosnippet>312</a>                <span class="kw">let </span>col_refs: Vec&lt;<span class="kw-2">&amp;</span>str&gt; = columns.iter().map(String::as_str).collect();
 <a href=#313 id=313 data-nosnippet>313</a>                <span class="kw">let </span>partial = root
 <a href=#314 id=314 data-nosnippet>314</a>                    .table
-<a href=#315 id=315 data-nosnippet>315</a>                    .prepare_write()
-<a href=#316 id=316 data-nosnippet>316</a>                    .save_selected_rows(<span class="kw-2">&amp;</span>col_refs, <span class="kw-2">&amp;</span>rows);
+<a href=#315 id=315 data-nosnippet>315</a>                    .prepare_patch()
+<a href=#316 id=316 data-nosnippet>316</a>                    .and_then(|<span class="kw-2">mut </span>patch| patch.save_selected_rows(<span class="kw-2">&amp;</span>col_refs, <span class="kw-2">&amp;</span>rows));
 <a href=#317 id=317 data-nosnippet>317</a>                <span class="kw">match </span>partial {
 <a href=#318 id=318 data-nosnippet>318</a>                    <span class="comment">// StManAipsIO keeps its table in one file and writes it
 <a href=#319 id=319 data-nosnippet>319</a>                    // in full, as casacore does. A table that is one such

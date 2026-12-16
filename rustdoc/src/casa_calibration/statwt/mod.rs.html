@@ -523,8 +523,8 @@
 <a href=#523 id=523 data-nosnippet>523</a>    drop(writer);
 <a href=#524 id=524 data-nosnippet>524</a>    lock.record_write();
 <a href=#525 id=525 data-nosnippet>525</a>    table
-<a href=#526 id=526 data-nosnippet>526</a>        .prepare_write()
-<a href=#527 id=527 data-nosnippet>527</a>        .using_write_lock(<span class="prelude-val">Some</span>(lock))
+<a href=#526 id=526 data-nosnippet>526</a>        .prepare_patch()<span class="question-mark">?
+<a href=#527 id=527 data-nosnippet>527</a>        </span>.using_write_lock(<span class="prelude-val">Some</span>(lock))
 <a href=#528 id=528 data-nosnippet>528</a>        .save_selected_rows(<span class="kw-2">&amp;</span>columns, <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
 <a href=#529 id=529 data-nosnippet>529</a>    table.discard_persisted_cell_updates(<span class="kw-2">&amp;</span>columns, <span class="kw-2">&amp;</span>rows);
 <a href=#530 id=530 data-nosnippet>530</a>    <span class="prelude-val">Ok</span>(())

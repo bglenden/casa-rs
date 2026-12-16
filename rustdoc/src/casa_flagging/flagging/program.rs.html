@@ -513,226 +513,238 @@
 <a href=#513 id=513 data-nosnippet>513</a>        antint::apply_affected(
 <a href=#514 id=514 data-nosnippet>514</a>            ms,
 <a href=#515 id=515 data-nosnippet>515</a>            affected,
-<a href=#516 id=516 data-nosnippet>516</a>            selection.channels.as_ref(),
-<a href=#517 id=517 data-nosnippet>517</a>            selection.correlations.as_ref(),
-<a href=#518 id=518 data-nosnippet>518</a>            request.cancellation.as_ref(),
-<a href=#519 id=519 data-nosnippet>519</a>        )<span class="question-mark">?
-<a href=#520 id=520 data-nosnippet>520</a>    </span>} <span class="kw">else </span>{
-<a href=#521 id=521 data-nosnippet>521</a>        stage_selected_ms_request(
-<a href=#522 id=522 data-nosnippet>522</a>            ms,
-<a href=#523 id=523 data-nosnippet>523</a>            <span class="kw-2">&amp;</span>selection,
-<a href=#524 id=524 data-nosnippet>524</a>            request,
-<a href=#525 id=525 data-nosnippet>525</a>            calculate,
-<a href=#526 id=526 data-nosnippet>526</a>            model_factory,
-<a href=#527 id=527 data-nosnippet>527</a>            shared.as_deref_mut(),
-<a href=#528 id=528 data-nosnippet>528</a>        )<span class="question-mark">?
-<a href=#529 id=529 data-nosnippet>529</a>    </span>};
-<a href=#530 id=530 data-nosnippet>530</a>    <span class="kw">if </span>changes.agent_skipped {
-<a href=#531 id=531 data-nosnippet>531</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#532 id=532 data-nosnippet>532</a>    }
-<a href=#533 id=533 data-nosnippet>533</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(view) = shared {
-<a href=#534 id=534 data-nosnippet>534</a>        <span class="kw">if </span>request.extendflags &amp;&amp; <span class="macro">matches!</span>(request.mode, FlagDataMode::Tfcrop | FlagDataMode::Rflag)
-<a href=#535 id=535 data-nosnippet>535</a>        {
-<a href=#536 id=536 data-nosnippet>536</a>            <span class="kw">let </span>extension = view.extend_implicit(<span class="kw-2">&amp;</span>display_ms_path(ms))<span class="question-mark">?</span>;
-<a href=#537 id=537 data-nosnippet>537</a>            changes.changed_samples += extension.changed_samples;
-<a href=#538 id=538 data-nosnippet>538</a>            changes
-<a href=#539 id=539 data-nosnippet>539</a>                .changed_row_indices
-<a href=#540 id=540 data-nosnippet>540</a>                .extend(extension.changed_row_indices);
-<a href=#541 id=541 data-nosnippet>541</a>            changes.changed_row_indices.sort_unstable();
-<a href=#542 id=542 data-nosnippet>542</a>            changes.changed_row_indices.dedup();
-<a href=#543 id=543 data-nosnippet>543</a>            changes.changed_rows = changes.changed_row_indices.len();
-<a href=#544 id=544 data-nosnippet>544</a>        }
-<a href=#545 id=545 data-nosnippet>545</a>        <span class="kw">let </span>(selected_rows, summary) = view.summarize(selection.shared());
-<a href=#546 id=546 data-nosnippet>546</a>        changes.selected_rows = <span class="prelude-val">Some</span>(selected_rows);
-<a href=#547 id=547 data-nosnippet>547</a>        changes.summary = <span class="prelude-val">Some</span>(summary);
-<a href=#548 id=548 data-nosnippet>548</a>    }
-<a href=#549 id=549 data-nosnippet>549</a>    <span class="kw">let </span>changed_rows = std::mem::take(<span class="kw-2">&amp;mut </span>changes.changed_row_indices);
-<a href=#550 id=550 data-nosnippet>550</a>    <span class="kw">let </span>changed_flag_rows = changes.changed_flag_row_rows;
-<a href=#551 id=551 data-nosnippet>551</a>    <span class="kw">let </span>report = report_after(
-<a href=#552 id=552 data-nosnippet>552</a>        ms,
-<a href=#553 id=553 data-nosnippet>553</a>        request,
-<a href=#554 id=554 data-nosnippet>554</a>        <span class="kw-2">&amp;</span>selection.rows,
-<a href=#555 id=555 data-nosnippet>555</a>        changes,
-<a href=#556 id=556 data-nosnippet>556</a>        <span class="prelude-val">None</span>,
-<a href=#557 id=557 data-nosnippet>557</a>        time_selection,
-<a href=#558 id=558 data-nosnippet>558</a>        request.cancellation.as_ref(),
-<a href=#559 id=559 data-nosnippet>559</a>    )<span class="question-mark">?</span>;
-<a href=#560 id=560 data-nosnippet>560</a>    <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>((report, changed_rows, changed_flag_rows)))
-<a href=#561 id=561 data-nosnippet>561</a>}
-<a href=#562 id=562 data-nosnippet>562</a>
-<a href=#563 id=563 data-nosnippet>563</a><span class="kw">fn </span>resolve_correlations(
-<a href=#564 id=564 data-nosnippet>564</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
-<a href=#565 id=565 data-nosnippet>565</a>    request: <span class="kw-2">&amp;</span>FlagDataRequest,
-<a href=#566 id=566 data-nosnippet>566</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;CorrelationSelection&gt;, FlaggingError&gt; {
-<a href=#567 id=567 data-nosnippet>567</a>    <span class="kw">let </span>correlation = request
-<a href=#568 id=568 data-nosnippet>568</a>        .correlation
-<a href=#569 id=569 data-nosnippet>569</a>        .as_deref()
-<a href=#570 id=570 data-nosnippet>570</a>        .filter(|expression| !expression.is_empty() &amp;&amp; !expression.starts_with(<span class="string">'\0'</span>))
-<a href=#571 id=571 data-nosnippet>571</a>        .or_else(|| (request.mode == FlagDataMode::Clip).then_some(<span class="string">""</span>));
-<a href=#572 id=572 data-nosnippet>572</a>    <span class="kw">let </span>auto_correlations = <span class="macro">matches!</span>(request.mode, FlagDataMode::Tfcrop | FlagDataMode::Rflag)
-<a href=#573 id=573 data-nosnippet>573</a>        &amp;&amp; request.casa_row_selection;
-<a href=#574 id=574 data-nosnippet>574</a>    <span class="kw">match </span>correlation.filter(|<span class="kw">_</span>| !auto_correlations) {
-<a href=#575 id=575 data-nosnippet>575</a>        <span class="prelude-val">Some</span>(expression) =&gt; {
-<a href=#576 id=576 data-nosnippet>576</a>            CorrelationSelection::read(ms, request.mode, request.data_column, expression)
-<a href=#577 id=577 data-nosnippet>577</a>        }
-<a href=#578 id=578 data-nosnippet>578</a>        <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
-<a href=#579 id=579 data-nosnippet>579</a>    }
-<a href=#580 id=580 data-nosnippet>580</a>}
-<a href=#581 id=581 data-nosnippet>581</a>
-<a href=#582 id=582 data-nosnippet>582</a><span class="kw">fn </span>select_autocorrelations(
-<a href=#583 id=583 data-nosnippet>583</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
-<a href=#584 id=584 data-nosnippet>584</a>    rows: <span class="kw-2">&amp;</span>[usize],
-<a href=#585 id=585 data-nosnippet>585</a>    path: <span class="kw-2">&amp;</span>str,
-<a href=#586 id=586 data-nosnippet>586</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;usize&gt;, FlaggingError&gt; {
-<a href=#587 id=587 data-nosnippet>587</a>    <span class="kw">let </span>main = ms.main_table();
-<a href=#588 id=588 data-nosnippet>588</a>    <span class="kw">let </span>first = load_i32_cells(main, rows, <span class="string">"ANTENNA1"</span>, path)<span class="question-mark">?</span>;
-<a href=#589 id=589 data-nosnippet>589</a>    <span class="kw">let </span>second = load_i32_cells(main, rows, <span class="string">"ANTENNA2"</span>, path)<span class="question-mark">?</span>;
-<a href=#590 id=590 data-nosnippet>590</a>    <span class="kw">let </span>autocorrelations: Vec&lt;<span class="kw">_</span>&gt; = rows
-<a href=#591 id=591 data-nosnippet>591</a>        .iter()
-<a href=#592 id=592 data-nosnippet>592</a>        .copied()
-<a href=#593 id=593 data-nosnippet>593</a>        .zip(first)
-<a href=#594 id=594 data-nosnippet>594</a>        .zip(second)
-<a href=#595 id=595 data-nosnippet>595</a>        .filter_map(|((row, first), second)| (first == second).then_some(row))
-<a href=#596 id=596 data-nosnippet>596</a>        .collect();
-<a href=#597 id=597 data-nosnippet>597</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(processor) = ms
-<a href=#598 id=598 data-nosnippet>598</a>        .subtable(SubtableId::Processor)
-<a href=#599 id=599 data-nosnippet>599</a>        .filter(|table| table.row_count() &gt; <span class="number">0 </span>&amp;&amp; !autocorrelations.is_empty())
-<a href=#600 id=600 data-nosnippet>600</a>    <span class="kw">else </span>{
-<a href=#601 id=601 data-nosnippet>601</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(autocorrelations);
-<a href=#602 id=602 data-nosnippet>602</a>    };
-<a href=#603 id=603 data-nosnippet>603</a>    <span class="kw">let </span>types = processor
-<a href=#604 id=604 data-nosnippet>604</a>        .column_accessor(<span class="string">"TYPE"</span>)
-<a href=#605 id=605 data-nosnippet>605</a>        .and_then(|column| column.scalar_cells_owned())
-<a href=#606 id=606 data-nosnippet>606</a>        .map_err(|error| FlaggingError::MutateFlags {
-<a href=#607 id=607 data-nosnippet>607</a>            path: path.to_string(),
-<a href=#608 id=608 data-nosnippet>608</a>            reason: error.to_string(),
-<a href=#609 id=609 data-nosnippet>609</a>        })<span class="question-mark">?</span>;
-<a href=#610 id=610 data-nosnippet>610</a>    <span class="kw">let </span>processor_ids = load_i32_cells(main, <span class="kw-2">&amp;</span>autocorrelations, <span class="string">"PROCESSOR_ID"</span>, path)<span class="question-mark">?</span>;
-<a href=#611 id=611 data-nosnippet>611</a>    <span class="prelude-val">Ok</span>(autocorrelations
-<a href=#612 id=612 data-nosnippet>612</a>        .into_iter()
-<a href=#613 id=613 data-nosnippet>613</a>        .zip(processor_ids)
-<a href=#614 id=614 data-nosnippet>614</a>        .filter_map(|(row, id)| {
-<a href=#615 id=615 data-nosnippet>615</a>            <span class="kw">let </span>index = usize::try_from(id).ok()<span class="question-mark">?</span>;
-<a href=#616 id=616 data-nosnippet>616</a>            <span class="macro">matches!</span>(types.get(index), <span class="prelude-val">Some</span>(<span class="prelude-val">Some</span>(ScalarValue::String(kind))) <span class="kw">if </span>kind == <span class="string">"CORRELATOR"</span>)
-<a href=#617 id=617 data-nosnippet>617</a>                .then_some(row)
-<a href=#618 id=618 data-nosnippet>618</a>        })
-<a href=#619 id=619 data-nosnippet>619</a>        .collect())
-<a href=#620 id=620 data-nosnippet>620</a>}
-<a href=#621 id=621 data-nosnippet>621</a>
-<a href=#622 id=622 data-nosnippet>622</a><span class="kw">fn </span>stage_selected_ms_request(
-<a href=#623 id=623 data-nosnippet>623</a>    ms: <span class="kw-2">&amp;mut </span>MeasurementSet,
-<a href=#624 id=624 data-nosnippet>624</a>    selection: <span class="kw-2">&amp;</span>AgentSelection,
-<a href=#625 id=625 data-nosnippet>625</a>    request: <span class="kw-2">&amp;</span>FlagDataRequest,
-<a href=#626 id=626 data-nosnippet>626</a>    calculate: bool,
-<a href=#627 id=627 data-nosnippet>627</a>    model_factory: <span class="prelude-ty">Option</span>&lt;FlagDataModelFactory&gt;,
-<a href=#628 id=628 data-nosnippet>628</a>    shared: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;mut </span>SharedFlagView&gt;,
-<a href=#629 id=629 data-nosnippet>629</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ChangeSet, FlaggingError&gt; {
-<a href=#630 id=630 data-nosnippet>630</a>    request.check_cancelled()<span class="question-mark">?</span>;
-<a href=#631 id=631 data-nosnippet>631</a>    <span class="kw">let </span>selected_rows = <span class="kw-2">&amp;</span>selection.rows;
-<a href=#632 id=632 data-nosnippet>632</a>    <span class="kw">let </span>channel_selections = selection.channels.as_ref();
-<a href=#633 id=633 data-nosnippet>633</a>    <span class="kw">let </span>correlations = selection.correlations.as_ref();
-<a href=#634 id=634 data-nosnippet>634</a>    <span class="kw">let </span><span class="kw-2">mut </span>averaging = AveragedAgentInput {
-<a href=#635 id=635 data-nosnippet>635</a>        time: selection.averaged_time.as_ref(),
-<a href=#636 id=636 data-nosnippet>636</a>        uv: selection.averaged_uv.as_ref(),
-<a href=#637 id=637 data-nosnippet>637</a>        view: shared,
-<a href=#638 id=638 data-nosnippet>638</a>    };
-<a href=#639 id=639 data-nosnippet>639</a>    <span class="kw">let </span>ms_path = display_ms_path(ms);
-<a href=#640 id=640 data-nosnippet>640</a>    <span class="comment">// The manual agent filters baselines after full MS selection, including
-<a href=#641 id=641 data-nosnippet>641</a>    // the rows that supply the default date for a partial time selector.
-<a href=#642 id=642 data-nosnippet>642</a>    </span><span class="kw">let </span>autocorrelation_rows = <span class="kw">if </span>request.autocorr
-<a href=#643 id=643 data-nosnippet>643</a>        &amp;&amp; request.mode == FlagDataMode::Manual
-<a href=#644 id=644 data-nosnippet>644</a>        &amp;&amp; request.action == FlagDataAction::Flag
-<a href=#645 id=645 data-nosnippet>645</a>    {
-<a href=#646 id=646 data-nosnippet>646</a>        <span class="prelude-val">Some</span>(select_autocorrelations(ms, selected_rows, <span class="kw-2">&amp;</span>ms_path)<span class="question-mark">?</span>)
-<a href=#647 id=647 data-nosnippet>647</a>    } <span class="kw">else </span>{
-<a href=#648 id=648 data-nosnippet>648</a>        <span class="prelude-val">None
-<a href=#649 id=649 data-nosnippet>649</a>    </span>};
-<a href=#650 id=650 data-nosnippet>650</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(view) = averaging.view.as_deref_mut() {
-<a href=#651 id=651 data-nosnippet>651</a>        <span class="kw">match </span>request.mode {
-<a href=#652 id=652 data-nosnippet>652</a>            FlagDataMode::Extend =&gt; {
-<a href=#653 id=653 data-nosnippet>653</a>                <span class="kw">return </span>view.extend(selection.shared(), request, <span class="kw-2">&amp;</span>ms_path);
-<a href=#654 id=654 data-nosnippet>654</a>            }
-<a href=#655 id=655 data-nosnippet>655</a>            FlagDataMode::Antint =&gt; {
-<a href=#656 id=656 data-nosnippet>656</a>                <span class="kw">return </span>view.antint(ms, selection.shared(), request, <span class="kw-2">&amp;</span>ms_path);
+<a href=#516 id=516 data-nosnippet>516</a>            <span class="kw">super</span>::geometry::GeometricFlagTarget {
+<a href=#517 id=517 data-nosnippet>517</a>                channels: selection.channels.as_ref(),
+<a href=#518 id=518 data-nosnippet>518</a>                correlations: selection.correlations.as_ref(),
+<a href=#519 id=519 data-nosnippet>519</a>                flag_value: request.action.value(),
+<a href=#520 id=520 data-nosnippet>520</a>                cancellation: request.cancellation.as_ref(),
+<a href=#521 id=521 data-nosnippet>521</a>            },
+<a href=#522 id=522 data-nosnippet>522</a>        )<span class="question-mark">?
+<a href=#523 id=523 data-nosnippet>523</a>    </span>} <span class="kw">else </span>{
+<a href=#524 id=524 data-nosnippet>524</a>        stage_selected_ms_request(
+<a href=#525 id=525 data-nosnippet>525</a>            ms,
+<a href=#526 id=526 data-nosnippet>526</a>            <span class="kw-2">&amp;</span>selection,
+<a href=#527 id=527 data-nosnippet>527</a>            request,
+<a href=#528 id=528 data-nosnippet>528</a>            calculate,
+<a href=#529 id=529 data-nosnippet>529</a>            model_factory,
+<a href=#530 id=530 data-nosnippet>530</a>            shared.as_deref_mut(),
+<a href=#531 id=531 data-nosnippet>531</a>        )<span class="question-mark">?
+<a href=#532 id=532 data-nosnippet>532</a>    </span>};
+<a href=#533 id=533 data-nosnippet>533</a>    <span class="kw">if </span>changes.agent_skipped {
+<a href=#534 id=534 data-nosnippet>534</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#535 id=535 data-nosnippet>535</a>    }
+<a href=#536 id=536 data-nosnippet>536</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(view) = shared {
+<a href=#537 id=537 data-nosnippet>537</a>        <span class="kw">if </span>request.extendflags &amp;&amp; <span class="macro">matches!</span>(request.mode, FlagDataMode::Tfcrop | FlagDataMode::Rflag)
+<a href=#538 id=538 data-nosnippet>538</a>        {
+<a href=#539 id=539 data-nosnippet>539</a>            <span class="kw">let </span>extension = view.extend_implicit(<span class="kw-2">&amp;</span>display_ms_path(ms))<span class="question-mark">?</span>;
+<a href=#540 id=540 data-nosnippet>540</a>            changes.changed_samples += extension.changed_samples;
+<a href=#541 id=541 data-nosnippet>541</a>            changes
+<a href=#542 id=542 data-nosnippet>542</a>                .changed_row_indices
+<a href=#543 id=543 data-nosnippet>543</a>                .extend(extension.changed_row_indices);
+<a href=#544 id=544 data-nosnippet>544</a>            changes.changed_row_indices.sort_unstable();
+<a href=#545 id=545 data-nosnippet>545</a>            changes.changed_row_indices.dedup();
+<a href=#546 id=546 data-nosnippet>546</a>            changes.changed_rows = changes.changed_row_indices.len();
+<a href=#547 id=547 data-nosnippet>547</a>        }
+<a href=#548 id=548 data-nosnippet>548</a>        <span class="kw">let </span>(selected_rows, summary) = view.summarize(selection.shared());
+<a href=#549 id=549 data-nosnippet>549</a>        changes.selected_rows = <span class="prelude-val">Some</span>(selected_rows);
+<a href=#550 id=550 data-nosnippet>550</a>        changes.summary = <span class="prelude-val">Some</span>(summary);
+<a href=#551 id=551 data-nosnippet>551</a>    }
+<a href=#552 id=552 data-nosnippet>552</a>    <span class="kw">let </span>changed_rows = std::mem::take(<span class="kw-2">&amp;mut </span>changes.changed_row_indices);
+<a href=#553 id=553 data-nosnippet>553</a>    <span class="kw">let </span>changed_flag_rows = changes.changed_flag_row_rows;
+<a href=#554 id=554 data-nosnippet>554</a>    <span class="kw">let </span>report = report_after(
+<a href=#555 id=555 data-nosnippet>555</a>        ms,
+<a href=#556 id=556 data-nosnippet>556</a>        request,
+<a href=#557 id=557 data-nosnippet>557</a>        <span class="kw-2">&amp;</span>selection.rows,
+<a href=#558 id=558 data-nosnippet>558</a>        changes,
+<a href=#559 id=559 data-nosnippet>559</a>        <span class="prelude-val">None</span>,
+<a href=#560 id=560 data-nosnippet>560</a>        time_selection,
+<a href=#561 id=561 data-nosnippet>561</a>        request.cancellation.as_ref(),
+<a href=#562 id=562 data-nosnippet>562</a>    )<span class="question-mark">?</span>;
+<a href=#563 id=563 data-nosnippet>563</a>    <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>((report, changed_rows, changed_flag_rows)))
+<a href=#564 id=564 data-nosnippet>564</a>}
+<a href=#565 id=565 data-nosnippet>565</a>
+<a href=#566 id=566 data-nosnippet>566</a><span class="kw">fn </span>resolve_correlations(
+<a href=#567 id=567 data-nosnippet>567</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
+<a href=#568 id=568 data-nosnippet>568</a>    request: <span class="kw-2">&amp;</span>FlagDataRequest,
+<a href=#569 id=569 data-nosnippet>569</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;CorrelationSelection&gt;, FlaggingError&gt; {
+<a href=#570 id=570 data-nosnippet>570</a>    <span class="kw">let </span>correlation = request
+<a href=#571 id=571 data-nosnippet>571</a>        .correlation
+<a href=#572 id=572 data-nosnippet>572</a>        .as_deref()
+<a href=#573 id=573 data-nosnippet>573</a>        .filter(|expression| !expression.is_empty() &amp;&amp; !expression.starts_with(<span class="string">'\0'</span>))
+<a href=#574 id=574 data-nosnippet>574</a>        .or_else(|| (request.mode == FlagDataMode::Clip).then_some(<span class="string">""</span>));
+<a href=#575 id=575 data-nosnippet>575</a>    <span class="kw">let </span>auto_correlations = <span class="macro">matches!</span>(request.mode, FlagDataMode::Tfcrop | FlagDataMode::Rflag)
+<a href=#576 id=576 data-nosnippet>576</a>        &amp;&amp; request.casa_row_selection;
+<a href=#577 id=577 data-nosnippet>577</a>    <span class="kw">match </span>correlation.filter(|<span class="kw">_</span>| !auto_correlations) {
+<a href=#578 id=578 data-nosnippet>578</a>        <span class="prelude-val">Some</span>(expression) =&gt; {
+<a href=#579 id=579 data-nosnippet>579</a>            CorrelationSelection::read(ms, request.mode, request.data_column, expression)
+<a href=#580 id=580 data-nosnippet>580</a>        }
+<a href=#581 id=581 data-nosnippet>581</a>        <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
+<a href=#582 id=582 data-nosnippet>582</a>    }
+<a href=#583 id=583 data-nosnippet>583</a>}
+<a href=#584 id=584 data-nosnippet>584</a>
+<a href=#585 id=585 data-nosnippet>585</a><span class="kw">fn </span>select_autocorrelations(
+<a href=#586 id=586 data-nosnippet>586</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
+<a href=#587 id=587 data-nosnippet>587</a>    rows: <span class="kw-2">&amp;</span>[usize],
+<a href=#588 id=588 data-nosnippet>588</a>    path: <span class="kw-2">&amp;</span>str,
+<a href=#589 id=589 data-nosnippet>589</a>) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;usize&gt;, FlaggingError&gt; {
+<a href=#590 id=590 data-nosnippet>590</a>    <span class="kw">let </span>main = ms.main_table();
+<a href=#591 id=591 data-nosnippet>591</a>    <span class="kw">let </span>first = load_i32_cells(main, rows, <span class="string">"ANTENNA1"</span>, path)<span class="question-mark">?</span>;
+<a href=#592 id=592 data-nosnippet>592</a>    <span class="kw">let </span>second = load_i32_cells(main, rows, <span class="string">"ANTENNA2"</span>, path)<span class="question-mark">?</span>;
+<a href=#593 id=593 data-nosnippet>593</a>    <span class="kw">let </span>autocorrelations: Vec&lt;<span class="kw">_</span>&gt; = rows
+<a href=#594 id=594 data-nosnippet>594</a>        .iter()
+<a href=#595 id=595 data-nosnippet>595</a>        .copied()
+<a href=#596 id=596 data-nosnippet>596</a>        .zip(first)
+<a href=#597 id=597 data-nosnippet>597</a>        .zip(second)
+<a href=#598 id=598 data-nosnippet>598</a>        .filter_map(|((row, first), second)| (first == second).then_some(row))
+<a href=#599 id=599 data-nosnippet>599</a>        .collect();
+<a href=#600 id=600 data-nosnippet>600</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(processor) = ms
+<a href=#601 id=601 data-nosnippet>601</a>        .subtable(SubtableId::Processor)
+<a href=#602 id=602 data-nosnippet>602</a>        .filter(|table| table.row_count() &gt; <span class="number">0 </span>&amp;&amp; !autocorrelations.is_empty())
+<a href=#603 id=603 data-nosnippet>603</a>    <span class="kw">else </span>{
+<a href=#604 id=604 data-nosnippet>604</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(autocorrelations);
+<a href=#605 id=605 data-nosnippet>605</a>    };
+<a href=#606 id=606 data-nosnippet>606</a>    <span class="kw">let </span>types = processor
+<a href=#607 id=607 data-nosnippet>607</a>        .column_accessor(<span class="string">"TYPE"</span>)
+<a href=#608 id=608 data-nosnippet>608</a>        .and_then(|column| column.scalar_cells_owned())
+<a href=#609 id=609 data-nosnippet>609</a>        .map_err(|error| FlaggingError::MutateFlags {
+<a href=#610 id=610 data-nosnippet>610</a>            path: path.to_string(),
+<a href=#611 id=611 data-nosnippet>611</a>            reason: error.to_string(),
+<a href=#612 id=612 data-nosnippet>612</a>        })<span class="question-mark">?</span>;
+<a href=#613 id=613 data-nosnippet>613</a>    <span class="kw">let </span>processor_ids = load_i32_cells(main, <span class="kw-2">&amp;</span>autocorrelations, <span class="string">"PROCESSOR_ID"</span>, path)<span class="question-mark">?</span>;
+<a href=#614 id=614 data-nosnippet>614</a>    <span class="prelude-val">Ok</span>(autocorrelations
+<a href=#615 id=615 data-nosnippet>615</a>        .into_iter()
+<a href=#616 id=616 data-nosnippet>616</a>        .zip(processor_ids)
+<a href=#617 id=617 data-nosnippet>617</a>        .filter_map(|(row, id)| {
+<a href=#618 id=618 data-nosnippet>618</a>            <span class="kw">let </span>index = usize::try_from(id).ok()<span class="question-mark">?</span>;
+<a href=#619 id=619 data-nosnippet>619</a>            <span class="macro">matches!</span>(types.get(index), <span class="prelude-val">Some</span>(<span class="prelude-val">Some</span>(ScalarValue::String(kind))) <span class="kw">if </span>kind == <span class="string">"CORRELATOR"</span>)
+<a href=#620 id=620 data-nosnippet>620</a>                .then_some(row)
+<a href=#621 id=621 data-nosnippet>621</a>        })
+<a href=#622 id=622 data-nosnippet>622</a>        .collect())
+<a href=#623 id=623 data-nosnippet>623</a>}
+<a href=#624 id=624 data-nosnippet>624</a>
+<a href=#625 id=625 data-nosnippet>625</a><span class="kw">fn </span>stage_selected_ms_request(
+<a href=#626 id=626 data-nosnippet>626</a>    ms: <span class="kw-2">&amp;mut </span>MeasurementSet,
+<a href=#627 id=627 data-nosnippet>627</a>    selection: <span class="kw-2">&amp;</span>AgentSelection,
+<a href=#628 id=628 data-nosnippet>628</a>    request: <span class="kw-2">&amp;</span>FlagDataRequest,
+<a href=#629 id=629 data-nosnippet>629</a>    calculate: bool,
+<a href=#630 id=630 data-nosnippet>630</a>    model_factory: <span class="prelude-ty">Option</span>&lt;FlagDataModelFactory&gt;,
+<a href=#631 id=631 data-nosnippet>631</a>    shared: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;mut </span>SharedFlagView&gt;,
+<a href=#632 id=632 data-nosnippet>632</a>) -&gt; <span class="prelude-ty">Result</span>&lt;ChangeSet, FlaggingError&gt; {
+<a href=#633 id=633 data-nosnippet>633</a>    request.check_cancelled()<span class="question-mark">?</span>;
+<a href=#634 id=634 data-nosnippet>634</a>    <span class="kw">let </span>selected_rows = <span class="kw-2">&amp;</span>selection.rows;
+<a href=#635 id=635 data-nosnippet>635</a>    <span class="kw">let </span>channel_selections = selection.channels.as_ref();
+<a href=#636 id=636 data-nosnippet>636</a>    <span class="kw">let </span>correlations = selection.correlations.as_ref();
+<a href=#637 id=637 data-nosnippet>637</a>    <span class="kw">let </span><span class="kw-2">mut </span>averaging = AveragedAgentInput {
+<a href=#638 id=638 data-nosnippet>638</a>        time: selection.averaged_time.as_ref(),
+<a href=#639 id=639 data-nosnippet>639</a>        uv: selection.averaged_uv.as_ref(),
+<a href=#640 id=640 data-nosnippet>640</a>        view: shared,
+<a href=#641 id=641 data-nosnippet>641</a>    };
+<a href=#642 id=642 data-nosnippet>642</a>    <span class="kw">let </span>ms_path = display_ms_path(ms);
+<a href=#643 id=643 data-nosnippet>643</a>    <span class="comment">// The manual agent filters baselines after full MS selection, including
+<a href=#644 id=644 data-nosnippet>644</a>    // the rows that supply the default date for a partial time selector.
+<a href=#645 id=645 data-nosnippet>645</a>    </span><span class="kw">let </span>autocorrelation_rows = <span class="kw">if </span>request.autocorr
+<a href=#646 id=646 data-nosnippet>646</a>        &amp;&amp; request.mode == FlagDataMode::Manual
+<a href=#647 id=647 data-nosnippet>647</a>        &amp;&amp; request.action == FlagDataAction::Flag
+<a href=#648 id=648 data-nosnippet>648</a>    {
+<a href=#649 id=649 data-nosnippet>649</a>        <span class="prelude-val">Some</span>(select_autocorrelations(ms, selected_rows, <span class="kw-2">&amp;</span>ms_path)<span class="question-mark">?</span>)
+<a href=#650 id=650 data-nosnippet>650</a>    } <span class="kw">else </span>{
+<a href=#651 id=651 data-nosnippet>651</a>        <span class="prelude-val">None
+<a href=#652 id=652 data-nosnippet>652</a>    </span>};
+<a href=#653 id=653 data-nosnippet>653</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(view) = averaging.view.as_deref_mut() {
+<a href=#654 id=654 data-nosnippet>654</a>        <span class="kw">match </span>request.mode {
+<a href=#655 id=655 data-nosnippet>655</a>            FlagDataMode::Extend =&gt; {
+<a href=#656 id=656 data-nosnippet>656</a>                <span class="kw">return </span>view.extend(selection.shared(), request, <span class="kw-2">&amp;</span>ms_path);
 <a href=#657 id=657 data-nosnippet>657</a>            }
-<a href=#658 id=658 data-nosnippet>658</a>            <span class="kw">_ </span>=&gt; {}
-<a href=#659 id=659 data-nosnippet>659</a>        }
-<a href=#660 id=660 data-nosnippet>660</a>    }
-<a href=#661 id=661 data-nosnippet>661</a>    <span class="kw">match </span>request.mode {
-<a href=#662 id=662 data-nosnippet>662</a>        FlagDataMode::Manual =&gt; set_selected_flags(
-<a href=#663 id=663 data-nosnippet>663</a>            ms,
-<a href=#664 id=664 data-nosnippet>664</a>            autocorrelation_rows.as_deref().unwrap_or(selected_rows),
-<a href=#665 id=665 data-nosnippet>665</a>            channel_selections,
-<a href=#666 id=666 data-nosnippet>666</a>            correlations,
-<a href=#667 id=667 data-nosnippet>667</a>            request.action.value(),
-<a href=#668 id=668 data-nosnippet>668</a>            selected_flag_row_policy(correlations, SelectedFlagRowPolicy::ChangedSamples),
-<a href=#669 id=669 data-nosnippet>669</a>            request.cancellation.as_ref(),
-<a href=#670 id=670 data-nosnippet>670</a>        ),
-<a href=#671 id=671 data-nosnippet>671</a>        FlagDataMode::Clip =&gt; apply_clip_flags(
-<a href=#672 id=672 data-nosnippet>672</a>            ms,
-<a href=#673 id=673 data-nosnippet>673</a>            selected_rows,
-<a href=#674 id=674 data-nosnippet>674</a>            channel_selections,
-<a href=#675 id=675 data-nosnippet>675</a>            correlations,
-<a href=#676 id=676 data-nosnippet>676</a>            request,
-<a href=#677 id=677 data-nosnippet>677</a>            model_factory,
-<a href=#678 id=678 data-nosnippet>678</a>            averaging,
-<a href=#679 id=679 data-nosnippet>679</a>        ),
-<a href=#680 id=680 data-nosnippet>680</a>        FlagDataMode::Quack =&gt; {
-<a href=#681 id=681 data-nosnippet>681</a>            apply_quack_flags(ms, selected_rows, channel_selections, correlations, request)
-<a href=#682 id=682 data-nosnippet>682</a>        }
-<a href=#683 id=683 data-nosnippet>683</a>        FlagDataMode::Elevation =&gt; elevation::apply(
-<a href=#684 id=684 data-nosnippet>684</a>            ms,
-<a href=#685 id=685 data-nosnippet>685</a>            selected_rows,
-<a href=#686 id=686 data-nosnippet>686</a>            request.elevation_limits_deg,
-<a href=#687 id=687 data-nosnippet>687</a>            channel_selections,
-<a href=#688 id=688 data-nosnippet>688</a>            correlations,
-<a href=#689 id=689 data-nosnippet>689</a>            <span class="kw-2">&amp;</span>ms_path,
-<a href=#690 id=690 data-nosnippet>690</a>            request.cancellation.as_ref(),
-<a href=#691 id=691 data-nosnippet>691</a>        ),
-<a href=#692 id=692 data-nosnippet>692</a>        FlagDataMode::Shadow =&gt; shadow::apply(
-<a href=#693 id=693 data-nosnippet>693</a>            ms,
-<a href=#694 id=694 data-nosnippet>694</a>            selected_rows,
-<a href=#695 id=695 data-nosnippet>695</a>            <span class="kw-2">&amp;</span>request.shadow,
-<a href=#696 id=696 data-nosnippet>696</a>            channel_selections,
-<a href=#697 id=697 data-nosnippet>697</a>            correlations,
-<a href=#698 id=698 data-nosnippet>698</a>            <span class="kw-2">&amp;</span>ms_path,
-<a href=#699 id=699 data-nosnippet>699</a>            request.cancellation.as_ref(),
-<a href=#700 id=700 data-nosnippet>700</a>        ),
-<a href=#701 id=701 data-nosnippet>701</a>        FlagDataMode::Antint =&gt; antint::apply(
-<a href=#702 id=702 data-nosnippet>702</a>            ms,
-<a href=#703 id=703 data-nosnippet>703</a>            selected_rows,
-<a href=#704 id=704 data-nosnippet>704</a>            <span class="kw-2">&amp;</span>request.antint,
-<a href=#705 id=705 data-nosnippet>705</a>            channel_selections,
-<a href=#706 id=706 data-nosnippet>706</a>            correlations,
-<a href=#707 id=707 data-nosnippet>707</a>            <span class="kw-2">&amp;</span>ms_path,
-<a href=#708 id=708 data-nosnippet>708</a>            request.cancellation.as_ref(),
+<a href=#658 id=658 data-nosnippet>658</a>            FlagDataMode::Antint =&gt; {
+<a href=#659 id=659 data-nosnippet>659</a>                <span class="kw">return </span>view.antint(ms, selection.shared(), request, <span class="kw-2">&amp;</span>ms_path);
+<a href=#660 id=660 data-nosnippet>660</a>            }
+<a href=#661 id=661 data-nosnippet>661</a>            <span class="kw">_ </span>=&gt; {}
+<a href=#662 id=662 data-nosnippet>662</a>        }
+<a href=#663 id=663 data-nosnippet>663</a>    }
+<a href=#664 id=664 data-nosnippet>664</a>    <span class="kw">match </span>request.mode {
+<a href=#665 id=665 data-nosnippet>665</a>        FlagDataMode::Manual =&gt; set_selected_flags(
+<a href=#666 id=666 data-nosnippet>666</a>            ms,
+<a href=#667 id=667 data-nosnippet>667</a>            autocorrelation_rows.as_deref().unwrap_or(selected_rows),
+<a href=#668 id=668 data-nosnippet>668</a>            channel_selections,
+<a href=#669 id=669 data-nosnippet>669</a>            correlations,
+<a href=#670 id=670 data-nosnippet>670</a>            request.action.value(),
+<a href=#671 id=671 data-nosnippet>671</a>            selected_flag_row_policy(correlations, SelectedFlagRowPolicy::ChangedSamples),
+<a href=#672 id=672 data-nosnippet>672</a>            request.cancellation.as_ref(),
+<a href=#673 id=673 data-nosnippet>673</a>        ),
+<a href=#674 id=674 data-nosnippet>674</a>        FlagDataMode::Clip =&gt; apply_clip_flags(
+<a href=#675 id=675 data-nosnippet>675</a>            ms,
+<a href=#676 id=676 data-nosnippet>676</a>            selected_rows,
+<a href=#677 id=677 data-nosnippet>677</a>            channel_selections,
+<a href=#678 id=678 data-nosnippet>678</a>            correlations,
+<a href=#679 id=679 data-nosnippet>679</a>            request,
+<a href=#680 id=680 data-nosnippet>680</a>            model_factory,
+<a href=#681 id=681 data-nosnippet>681</a>            averaging,
+<a href=#682 id=682 data-nosnippet>682</a>        ),
+<a href=#683 id=683 data-nosnippet>683</a>        FlagDataMode::Quack =&gt; {
+<a href=#684 id=684 data-nosnippet>684</a>            apply_quack_flags(ms, selected_rows, channel_selections, correlations, request)
+<a href=#685 id=685 data-nosnippet>685</a>        }
+<a href=#686 id=686 data-nosnippet>686</a>        FlagDataMode::Elevation =&gt; elevation::apply(
+<a href=#687 id=687 data-nosnippet>687</a>            ms,
+<a href=#688 id=688 data-nosnippet>688</a>            selected_rows,
+<a href=#689 id=689 data-nosnippet>689</a>            request.elevation_limits_deg,
+<a href=#690 id=690 data-nosnippet>690</a>            <span class="kw">super</span>::geometry::GeometricFlagTarget {
+<a href=#691 id=691 data-nosnippet>691</a>                channels: channel_selections,
+<a href=#692 id=692 data-nosnippet>692</a>                correlations,
+<a href=#693 id=693 data-nosnippet>693</a>                flag_value: request.action.value(),
+<a href=#694 id=694 data-nosnippet>694</a>                cancellation: request.cancellation.as_ref(),
+<a href=#695 id=695 data-nosnippet>695</a>            },
+<a href=#696 id=696 data-nosnippet>696</a>            <span class="kw-2">&amp;</span>ms_path,
+<a href=#697 id=697 data-nosnippet>697</a>        ),
+<a href=#698 id=698 data-nosnippet>698</a>        FlagDataMode::Shadow =&gt; shadow::apply(
+<a href=#699 id=699 data-nosnippet>699</a>            ms,
+<a href=#700 id=700 data-nosnippet>700</a>            selected_rows,
+<a href=#701 id=701 data-nosnippet>701</a>            <span class="kw-2">&amp;</span>request.shadow,
+<a href=#702 id=702 data-nosnippet>702</a>            <span class="kw">super</span>::geometry::GeometricFlagTarget {
+<a href=#703 id=703 data-nosnippet>703</a>                channels: channel_selections,
+<a href=#704 id=704 data-nosnippet>704</a>                correlations,
+<a href=#705 id=705 data-nosnippet>705</a>                flag_value: request.action.value(),
+<a href=#706 id=706 data-nosnippet>706</a>                cancellation: request.cancellation.as_ref(),
+<a href=#707 id=707 data-nosnippet>707</a>            },
+<a href=#708 id=708 data-nosnippet>708</a>            <span class="kw-2">&amp;</span>ms_path,
 <a href=#709 id=709 data-nosnippet>709</a>        ),
-<a href=#710 id=710 data-nosnippet>710</a>        FlagDataMode::Tfcrop =&gt; apply_tfcrop_flags(
+<a href=#710 id=710 data-nosnippet>710</a>        FlagDataMode::Antint =&gt; antint::apply(
 <a href=#711 id=711 data-nosnippet>711</a>            ms,
 <a href=#712 id=712 data-nosnippet>712</a>            selected_rows,
-<a href=#713 id=713 data-nosnippet>713</a>            channel_selections,
-<a href=#714 id=714 data-nosnippet>714</a>            request,
-<a href=#715 id=715 data-nosnippet>715</a>            model_factory,
-<a href=#716 id=716 data-nosnippet>716</a>            averaging,
-<a href=#717 id=717 data-nosnippet>717</a>        ),
-<a href=#718 id=718 data-nosnippet>718</a>        FlagDataMode::Rflag =&gt; apply_rflag_flags(
-<a href=#719 id=719 data-nosnippet>719</a>            ms,
-<a href=#720 id=720 data-nosnippet>720</a>            selected_rows,
-<a href=#721 id=721 data-nosnippet>721</a>            channel_selections,
-<a href=#722 id=722 data-nosnippet>722</a>            request,
-<a href=#723 id=723 data-nosnippet>723</a>            calculate,
-<a href=#724 id=724 data-nosnippet>724</a>            model_factory,
-<a href=#725 id=725 data-nosnippet>725</a>            averaging,
-<a href=#726 id=726 data-nosnippet>726</a>        ),
-<a href=#727 id=727 data-nosnippet>727</a>        FlagDataMode::Extend =&gt; extend::apply(
-<a href=#728 id=728 data-nosnippet>728</a>            ms,
-<a href=#729 id=729 data-nosnippet>729</a>            selected_rows,
-<a href=#730 id=730 data-nosnippet>730</a>            channel_selections,
-<a href=#731 id=731 data-nosnippet>731</a>            correlations,
-<a href=#732 id=732 data-nosnippet>732</a>            request,
-<a href=#733 id=733 data-nosnippet>733</a>            <span class="kw-2">&amp;</span>ms_path,
-<a href=#734 id=734 data-nosnippet>734</a>        ),
-<a href=#735 id=735 data-nosnippet>735</a>        FlagDataMode::Summary =&gt; <span class="prelude-val">Ok</span>(ChangeSet::default()),
-<a href=#736 id=736 data-nosnippet>736</a>    }
-<a href=#737 id=737 data-nosnippet>737</a>}
+<a href=#713 id=713 data-nosnippet>713</a>            <span class="kw-2">&amp;</span>request.antint,
+<a href=#714 id=714 data-nosnippet>714</a>            <span class="kw">super</span>::geometry::GeometricFlagTarget {
+<a href=#715 id=715 data-nosnippet>715</a>                channels: channel_selections,
+<a href=#716 id=716 data-nosnippet>716</a>                correlations,
+<a href=#717 id=717 data-nosnippet>717</a>                flag_value: request.action.value(),
+<a href=#718 id=718 data-nosnippet>718</a>                cancellation: request.cancellation.as_ref(),
+<a href=#719 id=719 data-nosnippet>719</a>            },
+<a href=#720 id=720 data-nosnippet>720</a>            <span class="kw-2">&amp;</span>ms_path,
+<a href=#721 id=721 data-nosnippet>721</a>        ),
+<a href=#722 id=722 data-nosnippet>722</a>        FlagDataMode::Tfcrop =&gt; apply_tfcrop_flags(
+<a href=#723 id=723 data-nosnippet>723</a>            ms,
+<a href=#724 id=724 data-nosnippet>724</a>            selected_rows,
+<a href=#725 id=725 data-nosnippet>725</a>            channel_selections,
+<a href=#726 id=726 data-nosnippet>726</a>            request,
+<a href=#727 id=727 data-nosnippet>727</a>            model_factory,
+<a href=#728 id=728 data-nosnippet>728</a>            averaging,
+<a href=#729 id=729 data-nosnippet>729</a>        ),
+<a href=#730 id=730 data-nosnippet>730</a>        FlagDataMode::Rflag =&gt; apply_rflag_flags(
+<a href=#731 id=731 data-nosnippet>731</a>            ms,
+<a href=#732 id=732 data-nosnippet>732</a>            selected_rows,
+<a href=#733 id=733 data-nosnippet>733</a>            channel_selections,
+<a href=#734 id=734 data-nosnippet>734</a>            request,
+<a href=#735 id=735 data-nosnippet>735</a>            calculate,
+<a href=#736 id=736 data-nosnippet>736</a>            model_factory,
+<a href=#737 id=737 data-nosnippet>737</a>            averaging,
+<a href=#738 id=738 data-nosnippet>738</a>        ),
+<a href=#739 id=739 data-nosnippet>739</a>        FlagDataMode::Extend =&gt; extend::apply(
+<a href=#740 id=740 data-nosnippet>740</a>            ms,
+<a href=#741 id=741 data-nosnippet>741</a>            selected_rows,
+<a href=#742 id=742 data-nosnippet>742</a>            channel_selections,
+<a href=#743 id=743 data-nosnippet>743</a>            correlations,
+<a href=#744 id=744 data-nosnippet>744</a>            request,
+<a href=#745 id=745 data-nosnippet>745</a>            <span class="kw-2">&amp;</span>ms_path,
+<a href=#746 id=746 data-nosnippet>746</a>        ),
+<a href=#747 id=747 data-nosnippet>747</a>        FlagDataMode::Summary =&gt; <span class="prelude-val">Ok</span>(ChangeSet::default()),
+<a href=#748 id=748 data-nosnippet>748</a>    }
+<a href=#749 id=749 data-nosnippet>749</a>}
 </code></pre></div></section></main></body></html>

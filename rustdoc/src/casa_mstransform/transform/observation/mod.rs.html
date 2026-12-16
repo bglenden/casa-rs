@@ -21,7 +21,7 @@
 <a href=#21 id=21 data-nosnippet>21</a>    preflight_c6(request, options)<span class="question-mark">?</span>;
 <a href=#22 id=22 data-nosnippet>22</a>    <span class="attr">#[cfg(all(unix, feature = <span class="string">"msv4"</span>))]
 <a href=#23 id=23 data-nosnippet>23</a>    </span>{
-<a href=#24 id=24 data-nosnippet>24</a>        process::execute(request, options)
+<a href=#24 id=24 data-nosnippet>24</a>        process::execute(request, options, <span class="prelude-val">None</span>)
 <a href=#25 id=25 data-nosnippet>25</a>    }
 <a href=#26 id=26 data-nosnippet>26</a>    <span class="attr">#[cfg(not(all(unix, feature = <span class="string">"msv4"</span>)))]
 <a href=#27 id=27 data-nosnippet>27</a>    </span>{
@@ -156,4 +156,36 @@
 <a href=#156 id=156 data-nosnippet>156</a>        reason: reason.into(),
 <a href=#157 id=157 data-nosnippet>157</a>    }
 <a href=#158 id=158 data-nosnippet>158</a>}
+<a href=#159 id=159 data-nosnippet>159</a>
+<a href=#160 id=160 data-nosnippet>160</a><span class="attr">#[cfg(all(unix, feature = <span class="string">"msv4"</span>))]
+<a href=#161 id=161 data-nosnippet>161</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>single_dish(
+<a href=#162 id=162 data-nosnippet>162</a>    request: <span class="kw-2">&amp;</span>MsTransformRequest,
+<a href=#163 id=163 data-nosnippet>163</a>    options: <span class="kw-2">&amp;</span>MsTransformTaskOptions,
+<a href=#164 id=164 data-nosnippet>164</a>    reindex: bool,
+<a href=#165 id=165 data-nosnippet>165</a>    kernel: <span class="kw">super</span>::convolution::SpectrumOperator&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#166 id=166 data-nosnippet>166</a>) -&gt; <span class="prelude-ty">Result</span>&lt;MsTransformReport, MsTransformError&gt; {
+<a href=#167 id=167 data-nosnippet>167</a>    <span class="kw">if </span>!reindex
+<a href=#168 id=168 data-nosnippet>168</a>        || options.time_averaging.is_some()
+<a href=#169 id=169 data-nosnippet>169</a>        || options.single_dish_polarization.is_some()
+<a href=#170 id=170 data-nosnippet>170</a>        || options.hanning
+<a href=#171 id=171 data-nosnippet>171</a>        || options.regrid.is_some()
+<a href=#172 id=172 data-nosnippet>172</a>        || options.continuum.is_some()
+<a href=#173 id=173 data-nosnippet>173</a>        || request.width != <span class="number">1
+<a href=#174 id=174 data-nosnippet>174</a>        </span>|| !<span class="macro">matches!</span>(
+<a href=#175 id=175 data-nosnippet>175</a>            request.data_column,
+<a href=#176 id=176 data-nosnippet>176</a>            TransformDataColumn::Data | TransformDataColumn::CorrectedData
+<a href=#177 id=177 data-nosnippet>177</a>        )
+<a href=#178 id=178 data-nosnippet>178</a>    {
+<a href=#179 id=179 data-nosnippet>179</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(c6_refusal(
+<a href=#180 id=180 data-nosnippet>180</a>            <span class="string">"infile"</span>,
+<a href=#181 id=181 data-nosnippet>181</a>            <span class="string">"MSv4 spectral processing requires reindex=True and unaveraged DATA or CORRECTED_DATA (#2600)"</span>,
+<a href=#182 id=182 data-nosnippet>182</a>        ));
+<a href=#183 id=183 data-nosnippet>183</a>    }
+<a href=#184 id=184 data-nosnippet>184</a>    <span class="kw">let </span>options = MsTransformTaskOptions {
+<a href=#185 id=185 data-nosnippet>185</a>        output_format: TransformOutputFormat::Msv4,
+<a href=#186 id=186 data-nosnippet>186</a>        ..options.clone()
+<a href=#187 id=187 data-nosnippet>187</a>    };
+<a href=#188 id=188 data-nosnippet>188</a>    preflight_c6(request, <span class="kw-2">&amp;</span>options)<span class="question-mark">?</span>;
+<a href=#189 id=189 data-nosnippet>189</a>    process::execute(request, <span class="kw-2">&amp;</span>options, <span class="prelude-val">Some</span>(kernel))
+<a href=#190 id=190 data-nosnippet>190</a>}
 </code></pre></div></section></main></body></html>

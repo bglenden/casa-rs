@@ -353,6 +353,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../reference/casa-compatibility/" class="md-nav__link">
         
   
@@ -694,6 +722,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#vla-sgr-a-source-subtraction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        VLA Sgr A source subtraction
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#vla-3c75-polarization" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -734,7 +773,7 @@
 
 <h1 id="casa-tutorial-parity">CASA Tutorial Parity<a class="headerlink" href="#casa-tutorial-parity" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-11-02
+Last reality check: 2026-12-14
 Verification: just docs-check</p>
 <p>The CASA Guide "First Look" tutorials are checked section by section by the
 declarative runner in <code>scripts/tutorial_parity</code>. Its twelve version-1 section
@@ -760,6 +799,9 @@ weight plots on the public full-resolution 12 m and 7 m archives.</p>
 <li>Plot sections compare text point manifests; casa-rs does not render PNG
   plots.</li>
 </ul>
+<p>The <a href="vla-bandpass-slope/">G192 bandpass sequence</a> covers both calibration passes,
+the fitted spectrum and <a href="artifacts/g192-guide-review.pdf">all 17 guide figures</a>.
+The <a href="alma-3c286/">3C286 replay</a> covers self-calibration, the Q residual investigation and derived polarization.</p>
 <p>The <a href="vla-self-calibration/">VLA self-calibration replay</a> records the
 visibility split, gain solutions and MT-MFS images from both calibration chains.</p>
 <h2 id="commands">Commands<a class="headerlink" href="#commands" title="Permanent link">&para;</a></h2>
@@ -795,9 +837,13 @@ the requests that save model visibilities.
 <a href="https://casadocs.readthedocs.io/en/v6.7.6/notebooks/introduction.html#tclean">CASA 6.7.6 release notes</a></p>
 <h2 id="alma-band-6-sunspot">ALMA Band 6 Sunspot<a class="headerlink" href="#alma-band-6-sunspot" title="Permanent link">&para;</a></h2>
 <p>The <a href="sunspot-band6-images/">image-domain comparison</a> records paired FITS imports,
-solar-coordinate shifts, regridding, crops and a feathering control.</p>
+solar-coordinate shifts, disk rescaling, regridding, crops, feathering and
+Kelvin export with all seven guide figures.</p>
 <p>The <a href="sunspot-band6/">Sunspot comparison</a> records paired dirty mosaics and the
 image-domain feathering through Kelvin FITS export on the public data.</p>
+<h2 id="vla-sgr-a-source-subtraction">VLA Sgr A source subtraction<a class="headerlink" href="#vla-sgr-a-source-subtraction" title="Permanent link">&para;</a></h2>
+<p>The <a href="vla-source-subtraction/">Sgr A replay</a> separates visibility prediction
+from image comparisons for the three array configurations.</p>
 <h2 id="vla-3c75-polarization">VLA 3C75 polarization<a class="headerlink" href="#vla-3c75-polarization" title="Permanent link">&para;</a></h2>
 <p>The <a href="vla-3c75-polarization/">3C75 replay</a> compares the calibration tables
 and calibrated target visibilities from the published starting dataset.</p>

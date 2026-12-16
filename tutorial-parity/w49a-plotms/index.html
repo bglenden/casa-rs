@@ -353,6 +353,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/casa-compatibility/" class="md-nav__link">
         
   
@@ -649,6 +677,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#individual-uv-exports" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Individual UV exports
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -668,7 +707,7 @@
 
 <h1 id="w49a-visibility-plots">W49A visibility plots<a class="headerlink" href="#w49a-visibility-plots" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-04
+Last reality check: 2026-12-14
 Verification: just docs-check</p>
 <p>CASA 6.7.6.14 with casaplotms 2.9.1 and the native Python PlotMS task
 rendered all 13 visibility plots in the W49A combination script. This
@@ -694,9 +733,70 @@ of the same CASA-concatenated input on both engines. The native
 concatenation and later imaging are tracked under #177.
 <a href="https://github.com/bglenden/casa-rs/issues/177">Open issue #177</a></p>
 <p><img alt="Paired CASA and casa-rs UV coverage for the four configurations and their CASA combination" src="coverage.png" /></p>
+<p>The independent Figure 5 replay below uses each engine's own public
+<code>concat</code> result from the common reweighted inputs. Run <code>plotms</code> with
+<code>xaxis="Uwave"</code>, <code>yaxis="Vwave"</code>, <code>spw="*:32"</code> and <code>showgui=False</code>.
+Both tables have identical UVW, flags and spectral-window frequencies.
+This panel checks rendering. The <a href="../w49a/#concatenation-checks">combined CLEAN comparison</a>
+still exceeds the image tolerance.</p>
+<table>
+<thead>
+<tr>
+<th>CASA 6.7.6.14</th>
+<th>casa-rs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><img alt="CASA combined coverage" src="casa-uvcov.png" /></td>
+<td><img alt="Native combined coverage" src="native-uvcov.png" /></td>
+</tr>
+</tbody>
+</table>
 <h2 id="visibility-weights">Visibility weights<a class="headerlink" href="#visibility-weights" title="Permanent link">&para;</a></h2>
 <p><img alt="Paired CASA and casa-rs original visibility weights for configurations A through D" src="original-weights.png" /></p>
 <p><img alt="Paired CASA and casa-rs recalculated visibility weights for configurations A through D" src="adjusted-weights.png" /></p>
+<h2 id="individual-uv-exports">Individual UV exports<a class="headerlink" href="#individual-uv-exports" title="Permanent link">&para;</a></h2>
+<p>Repeat Figures 1a–1d on freshly unpacked inputs before <code>statwt</code>. Keep
+<code>xaxis="Uwave"</code>, <code>yaxis="Vwave"</code>, <code>spw="0:32"</code> and the ±1,000,000
+wavelength limits on both axes. Use <code>showgui=False</code> and a text output
+suffix. Compare the complete files with <code>cmp</code>, including the headers,
+point order, coordinates and correlation labels. All four pairs match
+byte for byte at the exported precision.</p>
+<table>
+<thead>
+<tr>
+<th>Array</th>
+<th style="text-align: right;">Points excluding headers</th>
+<th style="text-align: right;">Bytes per export</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td style="text-align: right;">724,569</td>
+<td style="text-align: right;">58,290,867</td>
+</tr>
+<tr>
+<td>B</td>
+<td style="text-align: right;">739,123</td>
+<td style="text-align: right;">59,900,079</td>
+</tr>
+<tr>
+<td>C</td>
+<td style="text-align: right;">714,532</td>
+<td style="text-align: right;">58,278,270</td>
+</tr>
+<tr>
+<td>D</td>
+<td style="text-align: right;">732,352</td>
+<td style="text-align: right;">59,691,010</td>
+</tr>
+</tbody>
+</table>
+<p>These checks cover the point data behind the four plots. The script's
+<code>listobs(vis="A-W49A.ms")</code> also returned the same nested keys and 149
+exactly equal leaf values using both task providers.</p>
 
 
 

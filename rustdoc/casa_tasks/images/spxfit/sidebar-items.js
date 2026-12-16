@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["spxfit_front_end"]};

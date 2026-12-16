@@ -357,6 +357,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/casa-compatibility/" class="md-nav__link">
         
   
@@ -900,6 +928,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Split, transform, and concatenate observations">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#single-dish-weights" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Single-dish weights
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -1316,6 +1361,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Split, transform, and concatenate observations">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#single-dish-weights" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Single-dish weights
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -1619,10 +1681,31 @@ in <code>.ps.zarr</code>.</p>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
+<td><code>tasks.sdintimaging(vis=…)</code></td>
+<td>Joint single-dish and interferometric imaging</td>
+<td>Yes</td>
+<td>Interferometric cube input verified with <code>usedata="int"</code>. Single-dish inputs are separate images.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
 <td><code>tasks.tsdimaging(infiles=…)</code></td>
 <td>Single-dish total-power imaging</td>
 <td>Yes</td>
 <td>Yes (native observation boundary imaging across MSv4)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.apparentsens(vis=…)</code></td>
+<td>Apparent point-source sensitivity estimation</td>
+<td>Yes</td>
+<td>Yes (native observation boundary weighting across MSv4)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.widebandpbcor(vis=…)</code></td>
+<td>Wideband multi-term primary-beam correction and spectral index calculation</td>
+<td>Yes</td>
+<td>Yes (native observation boundary PB evaluation across MSv4)</td>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
@@ -1633,17 +1716,115 @@ in <code>.ps.zarr</code>.</p>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
-<td><code>tasks.blcal(vis=…)</code>, <code>tasks.fringefit(vis=…)</code>, <code>tasks.pccor(vis=…)</code>, <code>tasks.appendantab(vis=…, outvis=…)</code>, <code>tasks.getjyperkalma(vis=…)</code>, <code>tasks.plotweather(vis=…)</code>, <code>tasks.wvrgcal(vis=…)</code>, <code>tasks.polcal(vis=…)</code></td>
-<td>Specialized MSv2 calibration and weather tasks</td>
+<td><code>tasks.blcal(vis=…)</code></td>
+<td>Baseline calibration</td>
 <td>Yes</td>
-<td>No (typed MSv4 parameter refusal at <code>vis</code>)</td>
+<td>M and MF for unmodeled data, whole windows, seconds or <code>inf</code>. Use <code>combine=""</code> for multiple scans. Priors, parang, model groups and frequency binning require MSv2 (#2599)</td>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
-<td><code>tasks.sdcal(infile=…)</code>, <code>tasks.sdgaincal(infile=…)</code>, <code>tasks.sdsmooth(infile=…)</code>, <code>tasks.sdbaseline(infile=…)</code>, <code>tasks.sdfit(infile=…)</code>, <code>tasks.sdatmcor(infile=…)</code></td>
-<td>Single-dish calibration and baseline tasks</td>
+<td><code>tasks.plotweather(vis=…)</code></td>
+<td>VLA seasonal opacity</td>
 <td>Yes</td>
-<td>No (typed MSv4 parameter refusal at <code>infile</code>)</td>
+<td>Stores without station weather, using per-window reference frequencies and earliest time. No figure in seasonal mode. Station data requires MSv2 (#2599)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.getjyperkalma(vis=…)</code>, <code>tasks.gencal(caltype="jyperk", …)</code></td>
+<td>Local Jy/K factors</td>
+<td>Yes</td>
+<td>Match the processing-set basename in <code>infile</code>. For <code>getjyperkalma</code> leave <code>JYPERKDB_URL</code> unset and <code>backup_hosts</code> empty. Remote services require MSv2.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_calibration_updates_formats.py">Paired gains</a></td>
+</tr>
+<tr>
+<td><code>tasks.fringefit(vis=…)</code></td>
+<td>Fringe search and global fitting</td>
+<td>Yes</td>
+<td>Unmodeled DATA, explicit reference antenna, separate scans and windows, field/scan/whole-window selection, seconds or inf. Prior tables, combined solves and parallactic correction require MSv2.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_fringefit_regression.py">CASA fringe tables and application</a></td>
+</tr>
+<tr>
+<td><code>tasks.polcal(vis=…)</code></td>
+<td>Known-source leakage</td>
+<td>Yes</td>
+<td>Explicit <code>smodel</code>, full polarization, one field and scan in one partition, full window, <code>solint="inf"</code>. D, Df, Dlls, Dflls, Dgen and Dfgen. No priors or append.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_polcal_regression.py">CASA leakage and corrected data</a></td>
+</tr>
+<tr>
+<td><code>tasks.pccor(vis=…)</code></td>
+<td>VLBI pulse calibration</td>
+<td>Yes</td>
+<td>Single partition with native <code>phase_calibration_xds</code>, two receptors, complete samples, one explicit fringe table. Use the stored antenna names. Interpolated epochs and automatic fringe fits require MSv2.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_fringefit_regression.py">Paired pulse and cable calibration</a></td>
+</tr>
+<tr>
+<td><code>tasks.appendantab(vis=…, outvis=…)</code></td>
+<td>VLBI station calibration</td>
+<td>Yes</td>
+<td>One partition, two receptors, one gain polynomial per station with common order and identical TSYS epochs across stations. Writes new <code>gain_curve_xds</code> and <code>system_calibration_xds</code> groups on a copy. Updating existing groups requires MSv2.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_fringefit_regression.py">Paired ANTAB outputs</a></td>
+</tr>
+<tr>
+<td><code>tasks.sdsmooth(infile=…)</code></td>
+<td>Single-dish Gaussian and boxcar smoothing</td>
+<td>Yes</td>
+<td>Total-power autocorrelations, DATA or CORRECTED, reindex=True. Writes an MSv4 processing set. See <a href="#single-dish-weights">single-dish weights</a></td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_sdspectra_regression.py">CASA spectra</a></td>
+</tr>
+<tr>
+<td><code>tasks.sdbaseline(infile=…)</code>, <code>tasks.sdfit(infile=…)</code></td>
+<td>Single-dish spectra</td>
+<td>Yes</td>
+<td>Total-power DATA or CORRECTED with numeric scans, reindex=True, no time or polarization averaging. Fixed baseline parameters, updateweight=False. Reports use beam zero for the missing feed axis and follow processing-set order.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_sdspectra_regression.py">CASA fits and paired baseline products</a></td>
+</tr>
+<tr>
+<td><code>tasks.sdcal(infile=…)</code></td>
+<td>Position-switch sky calibration</td>
+<td>Yes</td>
+<td>Full total-power processing set, <code>calmode="ps"</code>, observed visibilities, numeric scan names, OFF-source intents and effective integration times. Writes an SDSKY_PS caltable. Applying solutions and other modes require MSv2.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_sdcal_regression.py">CASA sky solutions</a></td>
+</tr>
+<tr>
+<td><code>tasks.sdgaincal(infile=…)</code></td>
+<td>Double-circle gains</td>
+<td>Yes</td>
+<td>One partition with a single total-power antenna, one channel, one or two receptors, a fixed J2000 centre and simultaneous J2000 beam samples. Uses chronological order and the phase centre when no reference direction is stored. Requires 100 usable central samples. Use MSv2 for prior tables, selectors or interpolation.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_sdspectra_regression.py">Paired gain solutions</a></td>
+</tr>
+<tr>
+<td><code>tasks.sdatmcor(infile=…)</code></td>
+<td>Atmospheric correction</td>
+<td>Yes</td>
+<td>Requires MSv2. The XRADIO weather dataset lacks the ASDM_CALATMOSPHERE measurement epochs and ASDM_CALWVR water series used to choose corrections, even when ground parameters are overridden.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.sdtimeaverage(infile=…)</code>, <code>tasks.sdpolaverage(infile=…)</code></td>
+<td>Single-dish time and polarization averaging</td>
+<td>Yes</td>
+<td>Input MSv4 with MSv2 output</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.importuvfits(vis=…)</code>, <code>tasks.importfitsidi(vis=…)</code></td>
+<td>Import UVFITS or FITS-IDI data into a MeasurementSet</td>
+<td>Yes</td>
+<td>No (MSv2 output)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.uvcontsub(vis=…)</code>, <code>tasks.phaseshift(vis=…)</code>, <code>tasks.fixvis(vis=…)</code>, <code>tasks.fixplanets(vis=…)</code>, <code>tasks.cvel2(vis=…)</code>, <code>tasks.conjugatevis(vis=…)</code>, <code>tasks.msuvbin(vis=…)</code></td>
+<td>Visibility transformation, regridding, and UV-plane binning</td>
+<td>Yes</td>
+<td>No (MSv2 only)</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+</tr>
+<tr>
+<td><code>tasks.visstat(vis=…)</code>, <code>tasks.vishead(vis=…)</code>, <code>tasks.listvis(vis=…)</code>, <code>tasks.listhistory(vis=…)</code>, <code>tasks.flagcmd(vis=…)</code>, <code>tasks.defintent(vis=…)</code>, <code>tasks.plotants(vis=…)</code></td>
+<td>MS inspection, header/intent/flag-command editing, and antenna plotting</td>
+<td>Yes</td>
+<td>No (MSv2 only)</td>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
@@ -1671,29 +1852,29 @@ in <code>.ps.zarr</code>.</p>
 <td><code>tools.calibrater.open(filename=…)</code></td>
 <td>Low-level calibration tool</td>
 <td>Yes</td>
-<td>No (<code>NotImplementedError</code>; use calibration tasks)</td>
+<td>Point-source G solves with <code>addcorr=False, addmodel=False</code>, <code>selectvis</code>, <code>setptmodel</code>, <code>setsolve</code> and <code>solve</code>. Use the modern iterator and seconds or <code>inf</code> for the solution interval (#2597)</td>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
 <td><code>tools.imager.open(thems=…)</code></td>
 <td>Low-level imaging tool</td>
 <td>Yes</td>
-<td>No (<code>NotImplementedError</code>; use <code>tasks.tclean</code> / <code>tasks.tsdimaging</code>)</td>
+<td>Component-list <code>ft</code> with <code>usescratch=True</code> and optional <code>selectvis</code> by field, scan or whole spectral window. The first prediction writes the model group. Image and incremental prediction require MSv2 (#2597)</td>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
 <td><code>tools.singledishms.open(ms_name=…)</code></td>
 <td>Low-level single-dish tool</td>
 <td>Yes</td>
-<td>No (<code>NotImplementedError</code>)</td>
+<td>Total-power <code>open</code>, <code>set_selection</code> and smoothing, fixed baseline fitting and line fitting with the corresponding task limits (#2600)</td>
 <td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
 </tr>
 <tr>
-<td><code>tools.wvr.gcal(vis=…)</code></td>
-<td>Low-level WVR tool</td>
+<td><code>tasks.wvrgcal(vis=…)</code>, <code>tools.wvr.gcal(vis=…)</code></td>
+<td>WVR sky calibration</td>
 <td>Yes</td>
-<td>No (<code>NotImplementedError</code>)</td>
-<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_ms_format_matrix.py">MS format matrix</a></td>
+<td>One field and one explicitly selected four-channel radiometer partition with sky intent and autocorrelations. Set <code>usefieldtab=True</code> and <code>wvrspw=[id]</code>. Source selectors, temperature offset tables and POINTING require MSv2.</td>
+<td><a href="https://github.com/bglenden/casa-rs/blob/main/frontends/casars-python/python/tests/test_wvrgcal_regression.py">CASA radiometer solutions and phases</a></td>
 </tr>
 </tbody>
 </table>
@@ -1976,11 +2157,17 @@ and position with agreeing names.</p>
 and matches them by name, frame and phase centre. An empty selector
 smooths every calibration field without binding identities to the store.</p>
 <h2 id="solve-time-binned-gains">Solve time-binned gains<a class="headerlink" href="#solve-time-binned-gains" title="Permanent link">&para;</a></h2>
-<p>For MSv4 gain calibration use <code>gaintype="G"</code>, a positive duration, and an
-explicit unpolarized point source such as <code>smodel=[1, 0, 0, 0]</code>. This route
-uses stored weights, fixed fields, decimal scan numbers, and whole windows.
+<p>For MSv4 gain calibration use <code>gaintype="G"</code> and an explicit unpolarized
+point source such as <code>smodel=[1, 0, 0, 0]</code>. Set <code>solint</code> to a positive
+duration for time bins or <code>"inf"</code> for one solution per scan within each
+observation, field and spectral window. This route
+uses stored weights, fixed fields and decimal scan numbers. Select whole
+windows or one contiguous channel range per window, such as <code>spw="0:1~4"</code>.
+The calibration table records the selected frequency span. Use MSv2 for
+strided or disjoint channel ranges within a window.
 Each solution group must fit within one partition. The output is a
-CASA-format table.</p>
+CASA-format table. Use MSv2 for K delays, GSPLINE fits, prior calibration
+tables, integration-length solves or combined scans and windows.</p>
 <h2 id="solve-time-binned-bandpass">Solve time-binned bandpass<a class="headerlink" href="#solve-time-binned-bandpass" title="Permanent link">&para;</a></h2>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars</span><span class="w"> </span><span class="kn">import</span> <span class="n">tasks</span>
 
@@ -1990,8 +2177,9 @@ CASA-format table.</p>
 <span class="p">)</span>
 </code></pre></div>
 
-<p>The MSv4 profile uses positive time bins for one partition at a time and
-solves each window over its full channel axis. Keep prior calibrations
+<p>For MSv4, use <code>combine=""</code> and a positive duration or <code>solint="inf"</code>
+for a full scan. Each partition is solved over its full channel axis.
+Keep prior calibrations
 and solution-averaging controls at defaults. Use MSv2 for BPOLY, append,
 combined windows, frequency binning or gap filling.</p>
 <h2 id="prescribe-calibration-values">Prescribe calibration values<a class="headerlink" href="#prescribe-calibration-values" title="Permanent link">&para;</a></h2>
@@ -2064,6 +2252,17 @@ and field grids.</p>
   retains distinct field and window identities within <code>dirtol</code> and <code>freqtol</code>,
   applies <code>visweightscale</code>, and checks the existing store's format on append.</li>
 </ul>
+<h3 id="single-dish-weights">Single-dish weights<a class="headerlink" href="#single-dish-weights" title="Permanent link">&para;</a></h3>
+<p>For MSv4 input, <code>sdsmooth</code> and <code>tools.singledishms().smooth</code> publish MSv4
+output. Use a name such as <code>smooth.ps.zarr</code>. Supply a total-power store
+containing only autocorrelations. Smoothing uses the stored channel
+weights, preserves flags and treats flagged input samples as zero.</p>
+<p>MSv2 can carry distinct <code>SIGMA_SPECTRUM</code> and <code>WEIGHT_SPECTRUM</code> values.
+MSv4 conversion can discard the former. To reproduce CASA smoothing of
+observed DATA when those columns disagree, prepare the base group with
+inverse squared observed sigmas. For corrected data use the corrected
+weights. Float-only spectra, mixed baselines and simultaneous time or
+polarization averaging still require MSv2 (#2600).</p>
 
 
 

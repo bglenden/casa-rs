@@ -444,31 +444,33 @@
 <a href=#444 id=444 data-nosnippet>444</a>        table.set_column_keywords(<span class="kw-2">&amp;</span>temporary, keywords);
 <a href=#445 id=445 data-nosnippet>445</a>    }
 <a href=#446 id=446 data-nosnippet>446</a>    table
-<a href=#447 id=447 data-nosnippet>447</a>        .prepare_write()
-<a href=#448 id=448 data-nosnippet>448</a>        .add_tiled_column_clone(<span class="string">"CORRECTED_DATA"</span>, <span class="kw-2">&amp;</span>temporary, <span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"Tiled{temporary}"</span>))
-<a href=#449 id=449 data-nosnippet>449</a>        .map_err(fail)<span class="question-mark">?</span>;
-<a href=#450 id=450 data-nosnippet>450</a>    table.remove_columns_in_place(<span class="kw-2">&amp;</span>[<span class="string">"DATA"</span>]).map_err(fail)<span class="question-mark">?</span>;
-<a href=#451 id=451 data-nosnippet>451</a>    table
-<a href=#452 id=452 data-nosnippet>452</a>        .rename_column_in_place(<span class="kw-2">&amp;</span>temporary, <span class="string">"DATA"</span>)
-<a href=#453 id=453 data-nosnippet>453</a>        .map_err(fail)<span class="question-mark">?</span>;
-<a href=#454 id=454 data-nosnippet>454</a>    <span class="prelude-val">Ok</span>(<span class="bool-val">true</span>)
-<a href=#455 id=455 data-nosnippet>455</a>}
-<a href=#456 id=456 data-nosnippet>456</a>
-<a href=#457 id=457 data-nosnippet>457</a><span class="kw">fn </span>prepare_output_root(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), ExportCorrectedDataError&gt; {
-<a href=#458 id=458 data-nosnippet>458</a>    <span class="kw">if </span>path.exists() {
-<a href=#459 id=459 data-nosnippet>459</a>        fs::remove_dir_all(path)
-<a href=#460 id=460 data-nosnippet>460</a>            .or_else(|<span class="kw">_</span>| fs::remove_file(path))
-<a href=#461 id=461 data-nosnippet>461</a>            .map_err(|error| ExportCorrectedDataError::PrepareOutput {
-<a href=#462 id=462 data-nosnippet>462</a>                path: path.display().to_string(),
-<a href=#463 id=463 data-nosnippet>463</a>                reason: error.to_string(),
-<a href=#464 id=464 data-nosnippet>464</a>            })<span class="question-mark">?</span>;
-<a href=#465 id=465 data-nosnippet>465</a>    }
-<a href=#466 id=466 data-nosnippet>466</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(parent) = path.parent() {
-<a href=#467 id=467 data-nosnippet>467</a>        fs::create_dir_all(parent).map_err(|error| ExportCorrectedDataError::PrepareOutput {
-<a href=#468 id=468 data-nosnippet>468</a>            path: path.display().to_string(),
-<a href=#469 id=469 data-nosnippet>469</a>            reason: error.to_string(),
-<a href=#470 id=470 data-nosnippet>470</a>        })<span class="question-mark">?</span>;
-<a href=#471 id=471 data-nosnippet>471</a>    }
-<a href=#472 id=472 data-nosnippet>472</a>    <span class="prelude-val">Ok</span>(())
-<a href=#473 id=473 data-nosnippet>473</a>}
+<a href=#447 id=447 data-nosnippet>447</a>        .prepare_patch()
+<a href=#448 id=448 data-nosnippet>448</a>        .and_then(|<span class="kw-2">mut </span>patch| {
+<a href=#449 id=449 data-nosnippet>449</a>            patch.add_tiled_column_clone(<span class="string">"CORRECTED_DATA"</span>, <span class="kw-2">&amp;</span>temporary, <span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"Tiled{temporary}"</span>))
+<a href=#450 id=450 data-nosnippet>450</a>        })
+<a href=#451 id=451 data-nosnippet>451</a>        .map_err(fail)<span class="question-mark">?</span>;
+<a href=#452 id=452 data-nosnippet>452</a>    table.remove_columns_in_place(<span class="kw-2">&amp;</span>[<span class="string">"DATA"</span>]).map_err(fail)<span class="question-mark">?</span>;
+<a href=#453 id=453 data-nosnippet>453</a>    table
+<a href=#454 id=454 data-nosnippet>454</a>        .rename_column_in_place(<span class="kw-2">&amp;</span>temporary, <span class="string">"DATA"</span>)
+<a href=#455 id=455 data-nosnippet>455</a>        .map_err(fail)<span class="question-mark">?</span>;
+<a href=#456 id=456 data-nosnippet>456</a>    <span class="prelude-val">Ok</span>(<span class="bool-val">true</span>)
+<a href=#457 id=457 data-nosnippet>457</a>}
+<a href=#458 id=458 data-nosnippet>458</a>
+<a href=#459 id=459 data-nosnippet>459</a><span class="kw">fn </span>prepare_output_root(path: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), ExportCorrectedDataError&gt; {
+<a href=#460 id=460 data-nosnippet>460</a>    <span class="kw">if </span>path.exists() {
+<a href=#461 id=461 data-nosnippet>461</a>        fs::remove_dir_all(path)
+<a href=#462 id=462 data-nosnippet>462</a>            .or_else(|<span class="kw">_</span>| fs::remove_file(path))
+<a href=#463 id=463 data-nosnippet>463</a>            .map_err(|error| ExportCorrectedDataError::PrepareOutput {
+<a href=#464 id=464 data-nosnippet>464</a>                path: path.display().to_string(),
+<a href=#465 id=465 data-nosnippet>465</a>                reason: error.to_string(),
+<a href=#466 id=466 data-nosnippet>466</a>            })<span class="question-mark">?</span>;
+<a href=#467 id=467 data-nosnippet>467</a>    }
+<a href=#468 id=468 data-nosnippet>468</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(parent) = path.parent() {
+<a href=#469 id=469 data-nosnippet>469</a>        fs::create_dir_all(parent).map_err(|error| ExportCorrectedDataError::PrepareOutput {
+<a href=#470 id=470 data-nosnippet>470</a>            path: path.display().to_string(),
+<a href=#471 id=471 data-nosnippet>471</a>            reason: error.to_string(),
+<a href=#472 id=472 data-nosnippet>472</a>        })<span class="question-mark">?</span>;
+<a href=#473 id=473 data-nosnippet>473</a>    }
+<a href=#474 id=474 data-nosnippet>474</a>    <span class="prelude-val">Ok</span>(())
+<a href=#475 id=475 data-nosnippet>475</a>}
 </code></pre></div></section></main></body></html>

@@ -38,7 +38,7 @@
 <a href=#38 id=38 data-nosnippet>38</a>
 <a href=#39 id=39 data-nosnippet>39</a><span class="kw">use </span><span class="kw">crate</span>::convolution::{
 <a href=#40 id=40 data-nosnippet>40</a>    CellHold, ConvolutionFunctionSet, DenseCell, GridEdge, ImageCorrection, KernelNormalisation,
-<a href=#41 id=41 data-nosnippet>41</a>    MuellerRouting, RowContext, TapFootprint, TapLayout,
+<a href=#41 id=41 data-nosnippet>41</a>    MuellerRouting, RowContext, TapFootprint, TapLayout, TapUse,
 <a href=#42 id=42 data-nosnippet>42</a>};
 <a href=#43 id=43 data-nosnippet>43</a><span class="kw">use </span><span class="kw">crate</span>::dense::{OversampledPlane, dense_cell, dense_cell_bytes};
 <a href=#44 id=44 data-nosnippet>44</a><span class="kw">use </span><span class="kw">crate</span>::error::OperatorError;
@@ -1018,106 +1018,114 @@
 <a href=#1018 id=1018 data-nosnippet>1018</a>            .layout()
 <a href=#1019 id=1019 data-nosnippet>1019</a>    }
 <a href=#1020 id=1020 data-nosnippet>1020</a>
-<a href=#1021 id=1021 data-nosnippet>1021</a>    <span class="doccomment">/// The imaging cell at the beam frequency: `MosaicFT` predicts with it
-<a href=#1022 id=1022 data-nosnippet>1022</a>    /// whatever its gridding takes.
-<a href=#1023 id=1023 data-nosnippet>1023</a>    </span><span class="kw">fn </span>prediction_taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, key: CfKey, _hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; TapLayout&lt;<span class="lifetime">'s</span>&gt; {
-<a href=#1024 id=1024 data-nosnippet>1024</a>        <span class="self">self</span>.imaging[<span class="self">self</span>.index(key)].layout()
-<a href=#1025 id=1025 data-nosnippet>1025</a>    }
-<a href=#1026 id=1026 data-nosnippet>1026</a>
-<a href=#1027 id=1027 data-nosnippet>1027</a>    <span class="comment">// MosaicFT passes the cell unchanged to the gridder and conjugated
-<a href=#1028 id=1028 data-nosnippet>1028</a>    // to the degridder, independently of the sign of w. The CPU gather
-<a href=#1029 id=1029 data-nosnippet>1029</a>    // already takes the adjoint of the supplied taps.
-<a href=#1030 id=1030 data-nosnippet>1030</a>    </span><span class="kw">fn </span>adjoint_conjugates(<span class="kw-2">&amp;</span><span class="self">self</span>, _key: CfKey, _mode: <span class="kw">crate</span>::accumulator::Mode, _w: bool) -&gt; bool {
-<a href=#1031 id=1031 data-nosnippet>1031</a>        <span class="bool-val">false
-<a href=#1032 id=1032 data-nosnippet>1032</a>    </span>}
-<a href=#1033 id=1033 data-nosnippet>1033</a>
-<a href=#1034 id=1034 data-nosnippet>1034</a>    <span class="kw">fn </span>prediction_conjugates(<span class="kw-2">&amp;</span><span class="self">self</span>, _key: CfKey, _w: bool) -&gt; bool {
-<a href=#1035 id=1035 data-nosnippet>1035</a>        <span class="bool-val">false
-<a href=#1036 id=1036 data-nosnippet>1036</a>    </span>}
-<a href=#1037 id=1037 data-nosnippet>1037</a>
-<a href=#1038 id=1038 data-nosnippet>1038</a>    <span class="kw">fn </span>max_half_support(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; [u16; <span class="number">2</span>] {
-<a href=#1039 id=1039 data-nosnippet>1039</a>        [<span class="self">self</span>.max_half_support; <span class="number">2</span>]
-<a href=#1040 id=1040 data-nosnippet>1040</a>    }
+<a href=#1021 id=1021 data-nosnippet>1021</a>    <span class="kw">fn </span>tap_id(<span class="kw-2">&amp;</span><span class="self">self</span>, key: CfKey, usage: TapUse) -&gt; (CfKey, TapUse) {
+<a href=#1022 id=1022 data-nosnippet>1022</a>        <span class="kw">match </span>usage {
+<a href=#1023 id=1023 data-nosnippet>1023</a>            TapUse::Predict <span class="kw">if </span>!<span class="self">self</span>.conjugate.is_empty() =&gt; (key, usage),
+<a href=#1024 id=1024 data-nosnippet>1024</a>            TapUse::Grid(<span class="kw">crate</span>::Mode::Weight) =&gt; (key, usage),
+<a href=#1025 id=1025 data-nosnippet>1025</a>            <span class="kw">_ </span>=&gt; (key, TapUse::Grid(<span class="kw">crate</span>::Mode::Data)),
+<a href=#1026 id=1026 data-nosnippet>1026</a>        }
+<a href=#1027 id=1027 data-nosnippet>1027</a>    }
+<a href=#1028 id=1028 data-nosnippet>1028</a>
+<a href=#1029 id=1029 data-nosnippet>1029</a>    <span class="doccomment">/// The imaging cell at the beam frequency: `MosaicFT` predicts with it
+<a href=#1030 id=1030 data-nosnippet>1030</a>    /// whatever its gridding takes.
+<a href=#1031 id=1031 data-nosnippet>1031</a>    </span><span class="kw">fn </span>prediction_taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, key: CfKey, _hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; TapLayout&lt;<span class="lifetime">'s</span>&gt; {
+<a href=#1032 id=1032 data-nosnippet>1032</a>        <span class="self">self</span>.imaging[<span class="self">self</span>.index(key)].layout()
+<a href=#1033 id=1033 data-nosnippet>1033</a>    }
+<a href=#1034 id=1034 data-nosnippet>1034</a>
+<a href=#1035 id=1035 data-nosnippet>1035</a>    <span class="comment">// MosaicFT passes the cell unchanged to the gridder and conjugated
+<a href=#1036 id=1036 data-nosnippet>1036</a>    // to the degridder, independently of the sign of w. The CPU gather
+<a href=#1037 id=1037 data-nosnippet>1037</a>    // already takes the adjoint of the supplied taps.
+<a href=#1038 id=1038 data-nosnippet>1038</a>    </span><span class="kw">fn </span>adjoint_conjugates(<span class="kw-2">&amp;</span><span class="self">self</span>, _key: CfKey, _mode: <span class="kw">crate</span>::accumulator::Mode, _w: bool) -&gt; bool {
+<a href=#1039 id=1039 data-nosnippet>1039</a>        <span class="bool-val">false
+<a href=#1040 id=1040 data-nosnippet>1040</a>    </span>}
 <a href=#1041 id=1041 data-nosnippet>1041</a>
-<a href=#1042 id=1042 data-nosnippet>1042</a>    <span class="kw">fn </span>weight_taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, key: CfKey, _hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; <span class="prelude-ty">Option</span>&lt;TapLayout&lt;<span class="lifetime">'s</span>&gt;&gt; {
-<a href=#1043 id=1043 data-nosnippet>1043</a>        <span class="self">self</span>.weight.get(<span class="self">self</span>.index(key)).map(DenseCell::layout)
-<a href=#1044 id=1044 data-nosnippet>1044</a>    }
+<a href=#1042 id=1042 data-nosnippet>1042</a>    <span class="kw">fn </span>prediction_conjugates(<span class="kw-2">&amp;</span><span class="self">self</span>, _key: CfKey, _w: bool) -&gt; bool {
+<a href=#1043 id=1043 data-nosnippet>1043</a>        <span class="bool-val">false
+<a href=#1044 id=1044 data-nosnippet>1044</a>    </span>}
 <a href=#1045 id=1045 data-nosnippet>1045</a>
-<a href=#1046 id=1046 data-nosnippet>1046</a>    <span class="kw">fn </span>mueller(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>MuellerRouting {
-<a href=#1047 id=1047 data-nosnippet>1047</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.mueller
+<a href=#1046 id=1046 data-nosnippet>1046</a>    <span class="kw">fn </span>max_half_support(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; [u16; <span class="number">2</span>] {
+<a href=#1047 id=1047 data-nosnippet>1047</a>        [<span class="self">self</span>.max_half_support; <span class="number">2</span>]
 <a href=#1048 id=1048 data-nosnippet>1048</a>    }
 <a href=#1049 id=1049 data-nosnippet>1049</a>
-<a href=#1050 id=1050 data-nosnippet>1050</a>    <span class="kw">fn </span>image_correction(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>ImageCorrection {
-<a href=#1051 id=1051 data-nosnippet>1051</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.correction
+<a href=#1050 id=1050 data-nosnippet>1050</a>    <span class="kw">fn </span>weight_taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, key: CfKey, _hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; <span class="prelude-ty">Option</span>&lt;TapLayout&lt;<span class="lifetime">'s</span>&gt;&gt; {
+<a href=#1051 id=1051 data-nosnippet>1051</a>        <span class="self">self</span>.weight.get(<span class="self">self</span>.index(key)).map(DenseCell::layout)
 <a href=#1052 id=1052 data-nosnippet>1052</a>    }
 <a href=#1053 id=1053 data-nosnippet>1053</a>
-<a href=#1054 id=1054 data-nosnippet>1054</a>    <span class="doccomment">/// `MosaicFT::finalizeToSky` transforms the gridded weight functions
-<a href=#1055 id=1055 data-nosnippet>1055</a>    /// into `skyCoverage_p` without the sinc `getImage` divides by
-<a href=#1056 id=1056 data-nosnippet>1056</a>    /// (`refim_alma_mosaic` against CASA: the corrected weight sat
-<a href=#1057 id=1057 data-nosnippet>1057</a>    /// `1/sinc` high, 0.4 % at the field edge).
-<a href=#1058 id=1058 data-nosnippet>1058</a>    </span><span class="kw">fn </span>corrects_weight_image(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#1059 id=1059 data-nosnippet>1059</a>        <span class="bool-val">false
-<a href=#1060 id=1060 data-nosnippet>1060</a>    </span>}
+<a href=#1054 id=1054 data-nosnippet>1054</a>    <span class="kw">fn </span>mueller(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>MuellerRouting {
+<a href=#1055 id=1055 data-nosnippet>1055</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.mueller
+<a href=#1056 id=1056 data-nosnippet>1056</a>    }
+<a href=#1057 id=1057 data-nosnippet>1057</a>
+<a href=#1058 id=1058 data-nosnippet>1058</a>    <span class="kw">fn </span>image_correction(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>ImageCorrection {
+<a href=#1059 id=1059 data-nosnippet>1059</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.correction
+<a href=#1060 id=1060 data-nosnippet>1060</a>    }
 <a href=#1061 id=1061 data-nosnippet>1061</a>
-<a href=#1062 id=1062 data-nosnippet>1062</a>    <span class="doccomment">/// `fmosaic.f` `sectgmosd2`, `gmoswgtd`: `sumwt += weight`; `sectdmos2`
-<a href=#1063 id=1063 data-nosnippet>1063</a>    /// does not divide.
-<a href=#1064 id=1064 data-nosnippet>1064</a>    </span><span class="kw">fn </span>normalisation(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; KernelNormalisation {
-<a href=#1065 id=1065 data-nosnippet>1065</a>        KernelNormalisation::UnitSum
-<a href=#1066 id=1066 data-nosnippet>1066</a>    }
-<a href=#1067 id=1067 data-nosnippet>1067</a>
-<a href=#1068 id=1068 data-nosnippet>1068</a>    <span class="kw">fn </span>pointing_ramp(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#1069 id=1069 data-nosnippet>1069</a>        <span class="bool-val">true
-<a href=#1070 id=1070 data-nosnippet>1070</a>    </span>}
-<a href=#1071 id=1071 data-nosnippet>1071</a>
-<a href=#1072 id=1072 data-nosnippet>1072</a>    <span class="doccomment">/// `HetArrayConvFunc::checkPBOfField` converts the pointing's pixel to
-<a href=#1073 id=1073 data-nosnippet>1073</a>    /// integer coordinates before testing the image bounds. A pointing
-<a href=#1074 id=1074 data-nosnippet>1074</a>    /// outside has no convolution function, even if its beam overlaps.
-<a href=#1075 id=1075 data-nosnippet>1075</a>    /// `SimplePBConvFunc` retains its phase ramp outside the image.
-<a href=#1076 id=1076 data-nosnippet>1076</a>    </span><span class="kw">fn </span>admits_pointing(<span class="kw-2">&amp;</span><span class="self">self</span>, geometry: <span class="kw-2">&amp;</span>GridGeometry, offset_rad: [f64; <span class="number">2</span>]) -&gt; bool {
-<a href=#1077 id=1077 data-nosnippet>1077</a>        !<span class="self">self</span>.bounded_pointings
-<a href=#1078 id=1078 data-nosnippet>1078</a>            || <span class="kw">crate</span>::convolution::mosaic_pointing_on_image(geometry, offset_rad)
-<a href=#1079 id=1079 data-nosnippet>1079</a>    }
-<a href=#1080 id=1080 data-nosnippet>1080</a>
-<a href=#1081 id=1081 data-nosnippet>1081</a>    <span class="doccomment">/// `MosaicFT::put` grids through `sectgmosd2` and `gmoswgtd2`, which
-<a href=#1082 id=1082 data-nosnippet>1082</a>    /// clip a support to the grid (`onmosgrid`), and predicts through
-<a href=#1083 id=1083 data-nosnippet>1083</a>    /// `sectdmos2`, which drops a sample that overruns it (`omos`).
-<a href=#1084 id=1084 data-nosnippet>1084</a>    </span><span class="kw">fn </span>grid_edge(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; GridEdge {
-<a href=#1085 id=1085 data-nosnippet>1085</a>        GridEdge::Clipped
-<a href=#1086 id=1086 data-nosnippet>1086</a>    }
-<a href=#1087 id=1087 data-nosnippet>1087</a>
-<a href=#1088 id=1088 data-nosnippet>1088</a>    <span class="doccomment">/// Every pair plane's imaging and weight cell of every frequency cell,
-<a href=#1089 id=1089 data-nosnippet>1089</a>    /// all resident.
-<a href=#1090 id=1090 data-nosnippet>1090</a>    </span><span class="kw">fn </span>tap_footprint(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; TapFootprint {
-<a href=#1091 id=1091 data-nosnippet>1091</a>        TapFootprint::of(
-<a href=#1092 id=1092 data-nosnippet>1092</a>            <span class="self">self</span>.imaging
-<a href=#1093 id=1093 data-nosnippet>1093</a>                .iter()
-<a href=#1094 id=1094 data-nosnippet>1094</a>                .chain(<span class="kw-2">&amp;</span><span class="self">self</span>.weight)
-<a href=#1095 id=1095 data-nosnippet>1095</a>                .chain(<span class="kw-2">&amp;</span><span class="self">self</span>.conjugate)
-<a href=#1096 id=1096 data-nosnippet>1096</a>                .map(DenseCell::layout),
-<a href=#1097 id=1097 data-nosnippet>1097</a>        )
-<a href=#1098 id=1098 data-nosnippet>1098</a>    }
-<a href=#1099 id=1099 data-nosnippet>1099</a>
-<a href=#1100 id=1100 data-nosnippet>1100</a>    <span class="kw">fn </span>hermitian_symmetry(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw">crate</span>::convolution::HermitianSymmetry {
-<a href=#1101 id=1101 data-nosnippet>1101</a>        <span class="kw">crate</span>::convolution::HermitianSymmetry::General
-<a href=#1102 id=1102 data-nosnippet>1102</a>    }
-<a href=#1103 id=1103 data-nosnippet>1103</a>}
-<a href=#1104 id=1104 data-nosnippet>1104</a>
-<a href=#1105 id=1105 data-nosnippet>1105</a><span class="attr">#[cfg(test)]
-<a href=#1106 id=1106 data-nosnippet>1106</a></span><span class="kw">mod </span>tests {
-<a href=#1107 id=1107 data-nosnippet>1107</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#1108 id=1108 data-nosnippet>1108</a>
-<a href=#1109 id=1109 data-nosnippet>1109</a>    <span class="attr">#[test]
-<a href=#1110 id=1110 data-nosnippet>1110</a>    </span><span class="kw">fn </span>pair_planes_follow_makerowmap_in_either_order() {
-<a href=#1111 id=1111 data-nosnippet>1111</a>        <span class="comment">// Three classes: (0,0)=0 (0,1)=1 (0,2)=2 (1,1)=3 (1,2)=4 (2,2)=5.
-<a href=#1112 id=1112 data-nosnippet>1112</a>        </span><span class="macro">assert_eq!</span>(pair_plane([<span class="number">0</span>, <span class="number">0</span>], <span class="number">3</span>), <span class="number">0</span>);
-<a href=#1113 id=1113 data-nosnippet>1113</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">0</span>, <span class="number">2</span>], <span class="number">3</span>), <span class="number">2</span>);
-<a href=#1114 id=1114 data-nosnippet>1114</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">1</span>, <span class="number">1</span>], <span class="number">3</span>), <span class="number">3</span>);
-<a href=#1115 id=1115 data-nosnippet>1115</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">2</span>, <span class="number">1</span>], <span class="number">3</span>), <span class="number">4</span>);
-<a href=#1116 id=1116 data-nosnippet>1116</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">1</span>, <span class="number">2</span>], <span class="number">3</span>), <span class="number">4</span>);
-<a href=#1117 id=1117 data-nosnippet>1117</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">2</span>, <span class="number">2</span>], <span class="number">3</span>), <span class="number">5</span>);
-<a href=#1118 id=1118 data-nosnippet>1118</a>        <span class="macro">assert_eq!</span>(pair_planes(<span class="number">3</span>), <span class="number">6</span>);
-<a href=#1119 id=1119 data-nosnippet>1119</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">1</span>, <span class="number">0</span>], <span class="number">2</span>), <span class="number">1</span>);
-<a href=#1120 id=1120 data-nosnippet>1120</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">1</span>, <span class="number">1</span>], <span class="number">2</span>), <span class="number">2</span>);
-<a href=#1121 id=1121 data-nosnippet>1121</a>    }
-<a href=#1122 id=1122 data-nosnippet>1122</a>}
+<a href=#1062 id=1062 data-nosnippet>1062</a>    <span class="doccomment">/// `MosaicFT::finalizeToSky` transforms the gridded weight functions
+<a href=#1063 id=1063 data-nosnippet>1063</a>    /// into `skyCoverage_p` without the sinc `getImage` divides by
+<a href=#1064 id=1064 data-nosnippet>1064</a>    /// (`refim_alma_mosaic` against CASA: the corrected weight sat
+<a href=#1065 id=1065 data-nosnippet>1065</a>    /// `1/sinc` high, 0.4 % at the field edge).
+<a href=#1066 id=1066 data-nosnippet>1066</a>    </span><span class="kw">fn </span>corrects_weight_image(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#1067 id=1067 data-nosnippet>1067</a>        <span class="bool-val">false
+<a href=#1068 id=1068 data-nosnippet>1068</a>    </span>}
+<a href=#1069 id=1069 data-nosnippet>1069</a>
+<a href=#1070 id=1070 data-nosnippet>1070</a>    <span class="doccomment">/// `fmosaic.f` `sectgmosd2`, `gmoswgtd`: `sumwt += weight`; `sectdmos2`
+<a href=#1071 id=1071 data-nosnippet>1071</a>    /// does not divide.
+<a href=#1072 id=1072 data-nosnippet>1072</a>    </span><span class="kw">fn </span>normalisation(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; KernelNormalisation {
+<a href=#1073 id=1073 data-nosnippet>1073</a>        KernelNormalisation::UnitSum
+<a href=#1074 id=1074 data-nosnippet>1074</a>    }
+<a href=#1075 id=1075 data-nosnippet>1075</a>
+<a href=#1076 id=1076 data-nosnippet>1076</a>    <span class="kw">fn </span>pointing_ramp(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#1077 id=1077 data-nosnippet>1077</a>        <span class="bool-val">true
+<a href=#1078 id=1078 data-nosnippet>1078</a>    </span>}
+<a href=#1079 id=1079 data-nosnippet>1079</a>
+<a href=#1080 id=1080 data-nosnippet>1080</a>    <span class="doccomment">/// `HetArrayConvFunc::checkPBOfField` converts the pointing's pixel to
+<a href=#1081 id=1081 data-nosnippet>1081</a>    /// integer coordinates before testing the image bounds. A pointing
+<a href=#1082 id=1082 data-nosnippet>1082</a>    /// outside has no convolution function, even if its beam overlaps.
+<a href=#1083 id=1083 data-nosnippet>1083</a>    /// `SimplePBConvFunc` retains its phase ramp outside the image.
+<a href=#1084 id=1084 data-nosnippet>1084</a>    </span><span class="kw">fn </span>admits_pointing(<span class="kw-2">&amp;</span><span class="self">self</span>, geometry: <span class="kw-2">&amp;</span>GridGeometry, offset_rad: [f64; <span class="number">2</span>]) -&gt; bool {
+<a href=#1085 id=1085 data-nosnippet>1085</a>        !<span class="self">self</span>.bounded_pointings
+<a href=#1086 id=1086 data-nosnippet>1086</a>            || <span class="kw">crate</span>::convolution::mosaic_pointing_on_image(geometry, offset_rad)
+<a href=#1087 id=1087 data-nosnippet>1087</a>    }
+<a href=#1088 id=1088 data-nosnippet>1088</a>
+<a href=#1089 id=1089 data-nosnippet>1089</a>    <span class="doccomment">/// `MosaicFT::put` grids through `sectgmosd2` and `gmoswgtd2`, which
+<a href=#1090 id=1090 data-nosnippet>1090</a>    /// clip a support to the grid (`onmosgrid`), and predicts through
+<a href=#1091 id=1091 data-nosnippet>1091</a>    /// `sectdmos2`, which drops a sample that overruns it (`omos`).
+<a href=#1092 id=1092 data-nosnippet>1092</a>    </span><span class="kw">fn </span>grid_edge(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; GridEdge {
+<a href=#1093 id=1093 data-nosnippet>1093</a>        GridEdge::Clipped
+<a href=#1094 id=1094 data-nosnippet>1094</a>    }
+<a href=#1095 id=1095 data-nosnippet>1095</a>
+<a href=#1096 id=1096 data-nosnippet>1096</a>    <span class="doccomment">/// Every pair plane's imaging and weight cell of every frequency cell,
+<a href=#1097 id=1097 data-nosnippet>1097</a>    /// all resident.
+<a href=#1098 id=1098 data-nosnippet>1098</a>    </span><span class="kw">fn </span>tap_footprint(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; TapFootprint {
+<a href=#1099 id=1099 data-nosnippet>1099</a>        TapFootprint::of(
+<a href=#1100 id=1100 data-nosnippet>1100</a>            <span class="self">self</span>.imaging
+<a href=#1101 id=1101 data-nosnippet>1101</a>                .iter()
+<a href=#1102 id=1102 data-nosnippet>1102</a>                .chain(<span class="kw-2">&amp;</span><span class="self">self</span>.weight)
+<a href=#1103 id=1103 data-nosnippet>1103</a>                .chain(<span class="kw-2">&amp;</span><span class="self">self</span>.conjugate)
+<a href=#1104 id=1104 data-nosnippet>1104</a>                .map(DenseCell::layout),
+<a href=#1105 id=1105 data-nosnippet>1105</a>        )
+<a href=#1106 id=1106 data-nosnippet>1106</a>    }
+<a href=#1107 id=1107 data-nosnippet>1107</a>
+<a href=#1108 id=1108 data-nosnippet>1108</a>    <span class="kw">fn </span>hermitian_symmetry(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw">crate</span>::convolution::HermitianSymmetry {
+<a href=#1109 id=1109 data-nosnippet>1109</a>        <span class="kw">crate</span>::convolution::HermitianSymmetry::General
+<a href=#1110 id=1110 data-nosnippet>1110</a>    }
+<a href=#1111 id=1111 data-nosnippet>1111</a>}
+<a href=#1112 id=1112 data-nosnippet>1112</a>
+<a href=#1113 id=1113 data-nosnippet>1113</a><span class="attr">#[cfg(test)]
+<a href=#1114 id=1114 data-nosnippet>1114</a></span><span class="kw">mod </span>tests {
+<a href=#1115 id=1115 data-nosnippet>1115</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#1116 id=1116 data-nosnippet>1116</a>
+<a href=#1117 id=1117 data-nosnippet>1117</a>    <span class="attr">#[test]
+<a href=#1118 id=1118 data-nosnippet>1118</a>    </span><span class="kw">fn </span>pair_planes_follow_makerowmap_in_either_order() {
+<a href=#1119 id=1119 data-nosnippet>1119</a>        <span class="comment">// Three classes: (0,0)=0 (0,1)=1 (0,2)=2 (1,1)=3 (1,2)=4 (2,2)=5.
+<a href=#1120 id=1120 data-nosnippet>1120</a>        </span><span class="macro">assert_eq!</span>(pair_plane([<span class="number">0</span>, <span class="number">0</span>], <span class="number">3</span>), <span class="number">0</span>);
+<a href=#1121 id=1121 data-nosnippet>1121</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">0</span>, <span class="number">2</span>], <span class="number">3</span>), <span class="number">2</span>);
+<a href=#1122 id=1122 data-nosnippet>1122</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">1</span>, <span class="number">1</span>], <span class="number">3</span>), <span class="number">3</span>);
+<a href=#1123 id=1123 data-nosnippet>1123</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">2</span>, <span class="number">1</span>], <span class="number">3</span>), <span class="number">4</span>);
+<a href=#1124 id=1124 data-nosnippet>1124</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">1</span>, <span class="number">2</span>], <span class="number">3</span>), <span class="number">4</span>);
+<a href=#1125 id=1125 data-nosnippet>1125</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">2</span>, <span class="number">2</span>], <span class="number">3</span>), <span class="number">5</span>);
+<a href=#1126 id=1126 data-nosnippet>1126</a>        <span class="macro">assert_eq!</span>(pair_planes(<span class="number">3</span>), <span class="number">6</span>);
+<a href=#1127 id=1127 data-nosnippet>1127</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">1</span>, <span class="number">0</span>], <span class="number">2</span>), <span class="number">1</span>);
+<a href=#1128 id=1128 data-nosnippet>1128</a>        <span class="macro">assert_eq!</span>(pair_plane([<span class="number">1</span>, <span class="number">1</span>], <span class="number">2</span>), <span class="number">2</span>);
+<a href=#1129 id=1129 data-nosnippet>1129</a>    }
+<a href=#1130 id=1130 data-nosnippet>1130</a>}
 </code></pre></div></section></main></body></html>

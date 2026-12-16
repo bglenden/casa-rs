@@ -67,7 +67,7 @@
 <a href=#67 id=67 data-nosnippet>67</a>                options.set_item(<span class="string">"copy"</span>, <span class="bool-val">false</span>)<span class="question-mark">?</span>;
 <a href=#68 id=68 data-nosnippet>68</a>                <span class="kw">let </span>doubles = value.call_method(<span class="string">"astype"</span>, (<span class="string">"float64"</span>,), <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>options))<span class="question-mark">?</span>;
 <a href=#69 id=69 data-nosnippet>69</a>                <span class="kw">let </span>array = doubles.extract::&lt;PyReadonlyArrayDyn&lt;<span class="lifetime">'_</span>, f64&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#70 id=70 data-nosnippet>70</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(array.as_array().to_owned());
+<a href=#70 id=70 data-nosnippet>70</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="kw">crate</span>::convert::owned_doubles(array.as_array()));
 <a href=#71 id=71 data-nosnippet>71</a>            }
 <a href=#72 id=72 data-nosnippet>72</a>            <span class="string">b'b' </span>| <span class="string">b'B' </span>| <span class="string">b'h' </span>| <span class="string">b'H' </span>| <span class="string">b'i' </span>| <span class="string">b'I' </span>| <span class="string">b'l' </span>| <span class="string">b'L' </span>=&gt; {
 <a href=#73 id=73 data-nosnippet>73</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(output.wrong_type(<span class="string">"intvec"</span>));

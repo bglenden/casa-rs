@@ -6,7 +6,7 @@
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>casa_ms::selection::antenna_expr::{AntennaRow, BaselineSelection, resolve_antenna_selector};
 <a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>casa_ms::selection::parser::{FieldSelectorRow, resolve_field_selector_rows};
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>casa_ms::selection::spw_expr::{DataDescriptionRow, SpectralWindowRow, resolve_spw_selector};
-<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_ms::selection::syntax::parse_numeric_id_selector;
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>casa_ms::selection::syntax::NumericIdSet;
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>casa_ms::selection::time_expr::{
 <a href=#11 id=11 data-nosnippet>11</a>    TimeDefaults, TimeSelection, TimeSelector, TimeSelectorDefaults,
 <a href=#12 id=12 data-nosnippet>12</a>};
@@ -29,8 +29,8 @@
 <a href=#29 id=29 data-nosnippet>29</a>    antennas: BaselineSelection,
 <a href=#30 id=30 data-nosnippet>30</a>    use_baseline: bool,
 <a href=#31 id=31 data-nosnippet>31</a>    fields: Vec&lt;i32&gt;,
-<a href=#32 id=32 data-nosnippet>32</a>    scans: Vec&lt;i32&gt;,
-<a href=#33 id=33 data-nosnippet>33</a>    observations: Vec&lt;i32&gt;,
+<a href=#32 id=32 data-nosnippet>32</a>    scans: NumericIdSet,
+<a href=#33 id=33 data-nosnippet>33</a>    observations: NumericIdSet,
 <a href=#34 id=34 data-nosnippet>34</a>    time: <span class="prelude-ty">Option</span>&lt;TimeSelection&gt;,
 <a href=#35 id=35 data-nosnippet>35</a>    taql_rows: <span class="prelude-ty">Option</span>&lt;BTreeSet&lt;usize&gt;&gt;,
 <a href=#36 id=36 data-nosnippet>36</a>    all_windows: bool,
@@ -63,9 +63,9 @@
 <a href=#63 id=63 data-nosnippet>63</a>            })
 <a href=#64 id=64 data-nosnippet>64</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
 <a href=#65 id=65 data-nosnippet>65</a>        <span class="kw">let </span>fields = resolve_field_selector_rows(<span class="kw-2">&amp;</span>field_rows, expressions.field).map_err(error)<span class="question-mark">?</span>;
-<a href=#66 id=66 data-nosnippet>66</a>        <span class="kw">let </span>scans = parse_numeric_id_selector(expressions.scan, <span class="string">"scan"</span>).map_err(error)<span class="question-mark">?</span>;
+<a href=#66 id=66 data-nosnippet>66</a>        <span class="kw">let </span>scans = NumericIdSet::parse(expressions.scan, <span class="string">"scan"</span>).map_err(error)<span class="question-mark">?</span>;
 <a href=#67 id=67 data-nosnippet>67</a>        <span class="kw">let </span>observations =
-<a href=#68 id=68 data-nosnippet>68</a>            parse_numeric_id_selector(expressions.observation, <span class="string">"observation"</span>).map_err(error)<span class="question-mark">?</span>;
+<a href=#68 id=68 data-nosnippet>68</a>            NumericIdSet::parse(expressions.observation, <span class="string">"observation"</span>).map_err(error)<span class="question-mark">?</span>;
 <a href=#69 id=69 data-nosnippet>69</a>        <span class="kw">let </span>windows = table
 <a href=#70 id=70 data-nosnippet>70</a>            .windows
 <a href=#71 id=71 data-nosnippet>71</a>            .iter()
@@ -132,7 +132,7 @@
 <a href=#132 id=132 data-nosnippet>132</a>    }
 <a href=#133 id=133 data-nosnippet>133</a>
 <a href=#134 id=134 data-nosnippet>134</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>includes(<span class="kw-2">&amp;</span><span class="self">self</span>, point: <span class="kw-2">&amp;</span>SampleCoordinates) -&gt; bool {
-<a href=#135 id=135 data-nosnippet>135</a>        <span class="kw">let </span>includes_id = |values: <span class="kw-2">&amp;</span>[i32], id| values.is_empty() || values.contains(<span class="kw-2">&amp;</span>id);
+<a href=#135 id=135 data-nosnippet>135</a>        <span class="kw">let </span>includes_id = |values: <span class="kw-2">&amp;</span>NumericIdSet, id| values.is_empty() || values.contains(id);
 <a href=#136 id=136 data-nosnippet>136</a>        <span class="kw">let </span>[primary, secondary] = point
 <a href=#137 id=137 data-nosnippet>137</a>            .antennas
 <a href=#138 id=138 data-nosnippet>138</a>            .map(|id| usize::try_from(id).unwrap_or(usize::MAX));
@@ -144,7 +144,7 @@
 <a href=#144 id=144 data-nosnippet>144</a>        <span class="self">self</span>.taql_rows
 <a href=#145 id=145 data-nosnippet>145</a>            .as_ref()
 <a href=#146 id=146 data-nosnippet>146</a>            .is_none_or(|rows| rows.contains(<span class="kw-2">&amp;</span>point.row))
-<a href=#147 id=147 data-nosnippet>147</a>            &amp;&amp; includes_id(<span class="kw-2">&amp;</span><span class="self">self</span>.fields, point.field)
+<a href=#147 id=147 data-nosnippet>147</a>            &amp;&amp; (<span class="self">self</span>.fields.is_empty() || <span class="self">self</span>.fields.contains(<span class="kw-2">&amp;</span>point.field))
 <a href=#148 id=148 data-nosnippet>148</a>            &amp;&amp; includes_id(<span class="kw-2">&amp;</span><span class="self">self</span>.scans, point.scan)
 <a href=#149 id=149 data-nosnippet>149</a>            &amp;&amp; includes_id(<span class="kw-2">&amp;</span><span class="self">self</span>.observations, point.observation)
 <a href=#150 id=150 data-nosnippet>150</a>            &amp;&amp; <span class="self">self</span>.time.as_ref().is_none_or(|time| time.holds(point.time))

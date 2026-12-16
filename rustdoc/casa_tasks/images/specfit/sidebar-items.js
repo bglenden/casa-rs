@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["specfit_front_end"]};

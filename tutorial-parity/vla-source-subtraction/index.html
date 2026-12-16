@@ -1,0 +1,1524 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>VLA Sgr A source subtraction - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#vla-sgr-a-source-subtraction" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              VLA Sgr A source subtraction
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#prediction-before-imaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prediction before imaging
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#imaging-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Imaging checks
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Imaging checks">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#first-different-hogbom-components" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        First different Högbom components
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#shared-array-controls" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Shared-array controls
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#holding-the-final-model-fixed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Holding the final model fixed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#locating-the-inserted-c-peak-difference" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Locating the inserted C peak difference
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#changing-arithmetic-on-identical-checkpoints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing arithmetic on identical checkpoints
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#replaying-the-uninterrupted-native-residual" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replaying the uninterrupted native residual
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#more-frequent-major-cycles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        More frequent major cycles
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#figure-inventory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Figure inventory
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Figure inventory">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#initial-images" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Initial images
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#subtraction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Subtraction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#insertion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Insertion
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="vla-sgr-a-source-subtraction">VLA Sgr A source subtraction<a class="headerlink" href="#vla-sgr-a-source-subtraction" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-14
+Verification: just docs-check</p>
+<p><a href="https://casaguides.nrao.edu/index.php?oldid=42447">Guide revision 42447</a> ·
+<a href="https://casa.nrao.edu/Data/EVLA/SgrA/VLA-combination-SgrA-files.tar.gz">Source archive</a> ·
+<a href="https://github.com/bglenden/casa-rs/issues/178">Issue 178</a></p>
+<p>The owner accepted the initial C and inserted B and C CLEAN differences
+for R1.1, including the 6.2% inserted C residual peak difference. The
+guide settings, native double precision and original numerical checks
+remain unchanged.</p>
+<p>The guide's consolidated commands use the A, B and C configuration
+MeasurementSets separately. This replay uses the archived CASA 6.7.6.14
+component tables and images as controls. The source archive SHA-256 is
+<code>cba1b12fe3be37280c8c690c37864ccba607d7184e4cca665ed7ae499ef6bb66</code>.
+The commands SHA-256 is
+<code>f15f000616194149163e9c1c4e8db0becd72c791dcec8f3b0726a5f31a72b97d</code>.
+Large inputs and image tables stay outside routine tests.</p>
+<h2 id="prediction-before-imaging">Prediction before imaging<a class="headerlink" href="#prediction-before-imaging" title="Permanent link">&para;</a></h2>
+<p>Use independent copies of each original MS. The guide calls
+<code>imfit(imagename="SgrA-Aonly.image", box="630,620,650,660")</code>.
+On the archived CASA image, CASA and native Python fitted
+0.718865034871 and 0.718865034866 Jy respectively. The guide instead
+specifies literal point fluxes for subtraction. Use its J2000
+17:45:40.039, −29°00′28.05″ point at the flux below. Run
+<code>ft(complist=..., usescratch=True)</code> then <code>uvsub</code>. Copy this result,
+predict a 1 Jy point at the same position and run <code>uvsub(reverse=True)</code>.</p>
+<p>CASA's table tool compared all rows in blocks of 2,048. The stored DATA
+and FLAG columns matched exactly after subtraction. The other columns
+below give normalized RMS relative to CASA.</p>
+<table>
+<thead>
+<tr>
+<th>Array</th>
+<th style="text-align: right;">Jy removed</th>
+<th style="text-align: right;">Complex values per column</th>
+<th style="text-align: right;">Model</th>
+<th style="text-align: right;">Subtracted</th>
+<th style="text-align: right;">1 Jy model</th>
+<th style="text-align: right;">Restored visibilities</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td style="text-align: right;">0.713</td>
+<td style="text-align: right;">67,584,000</td>
+<td style="text-align: right;">3.52e-8</td>
+<td style="text-align: right;">5.26e-8</td>
+<td style="text-align: right;">5.58e-10</td>
+<td style="text-align: right;">2.88e-8</td>
+</tr>
+<tr>
+<td>B</td>
+<td style="text-align: right;">0.691</td>
+<td style="text-align: right;">63,807,872</td>
+<td style="text-align: right;">3.57e-8</td>
+<td style="text-align: right;">1.12e-8</td>
+<td style="text-align: right;">1.71e-10</td>
+<td style="text-align: right;">1.17e-8</td>
+</tr>
+<tr>
+<td>C</td>
+<td style="text-align: right;">1.314</td>
+<td style="text-align: right;">54,533,888</td>
+<td style="text-align: right;">3.64e-8</td>
+<td style="text-align: right;">3.60e-9</td>
+<td style="text-align: right;">5.69e-11</td>
+<td style="text-align: right;">4.02e-9</td>
+</tr>
+</tbody>
+</table>
+<h2 id="imaging-checks">Imaging checks<a class="headerlink" href="#imaging-checks" title="Permanent link">&para;</a></h2>
+<p>Use <code>tclean(field="J1745-2900", specmode="mfs", cell="0.1arcsec",
+imsize=[1280,1280], weighting="briggs", robust=0)</code> with 1,000 iterations
+initially. After subtraction request 500 iterations for A and B, 200 for
+C. After insertion use 5,000 iterations and a 5 mJy threshold. The guide
+calls Figure 4 combined, but the script passes each MS separately.</p>
+<table>
+<thead>
+<tr>
+<th>Configuration and stage</th>
+<th style="text-align: right;">Image</th>
+<th style="text-align: right;">Residual</th>
+<th style="text-align: right;">Model</th>
+<th style="text-align: right;">PSF</th>
+<th style="text-align: right;">Sum of weights</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A initial</td>
+<td style="text-align: right;">2.46e-06</td>
+<td style="text-align: right;">7.71e-06</td>
+<td style="text-align: right;">1.19e-07</td>
+<td style="text-align: right;">3.69e-06</td>
+<td style="text-align: right;">1.67e-06</td>
+</tr>
+<tr>
+<td>A subtracted</td>
+<td style="text-align: right;">7.25e-06</td>
+<td style="text-align: right;">7.7e-06</td>
+<td style="text-align: right;">1.15e-06</td>
+<td style="text-align: right;">3.69e-06</td>
+<td style="text-align: right;">1.67e-06</td>
+</tr>
+<tr>
+<td>A inserted</td>
+<td style="text-align: right;">2.15e-06</td>
+<td style="text-align: right;">9.39e-06</td>
+<td style="text-align: right;">1.18e-06</td>
+<td style="text-align: right;">3.69e-06</td>
+<td style="text-align: right;">1.67e-06</td>
+</tr>
+<tr>
+<td>B initial</td>
+<td style="text-align: right;">5.13e-06</td>
+<td style="text-align: right;">1.3e-05</td>
+<td style="text-align: right;">4.78e-07</td>
+<td style="text-align: right;">7.92e-06</td>
+<td style="text-align: right;">9.45e-06</td>
+</tr>
+<tr>
+<td>B subtracted</td>
+<td style="text-align: right;">8.85e-06</td>
+<td style="text-align: right;">1.32e-05</td>
+<td style="text-align: right;">1.63e-06</td>
+<td style="text-align: right;">7.92e-06</td>
+<td style="text-align: right;">9.45e-06</td>
+</tr>
+<tr>
+<td>B inserted</td>
+<td style="text-align: right;">0.00548</td>
+<td style="text-align: right;">0.0337</td>
+<td style="text-align: right;">0.0931</td>
+<td style="text-align: right;">7.92e-06</td>
+<td style="text-align: right;">9.45e-06</td>
+</tr>
+<tr>
+<td>C initial</td>
+<td style="text-align: right;">0.00632</td>
+<td style="text-align: right;">0.0316</td>
+<td style="text-align: right;">0.425</td>
+<td style="text-align: right;">2.77e-05</td>
+<td style="text-align: right;">9.52e-06</td>
+</tr>
+<tr>
+<td>C subtracted</td>
+<td style="text-align: right;">6.05e-05</td>
+<td style="text-align: right;">0.000101</td>
+<td style="text-align: right;">2.43e-05</td>
+<td style="text-align: right;">2.77e-05</td>
+<td style="text-align: right;">9.52e-06</td>
+</tr>
+<tr>
+<td>C inserted</td>
+<td style="text-align: right;">0.0116</td>
+<td style="text-align: right;">0.0893</td>
+<td style="text-align: right;">0.941</td>
+<td style="text-align: right;">2.77e-05</td>
+<td style="text-align: right;">9.52e-06</td>
+</tr>
+</tbody>
+</table>
+<p>All 54 masks matched and all nine primary beams matched exactly.
+All three subtracted images now pass, including the C model that
+previously failed. Initial C and the B and C insertion images still
+exceed the 0.001 normalized RMS gate. The corresponding residuals and
+models also fail. The B insertion check repeated on the exact CASA
+MS reached 5,000 iterations, four major cycles and stop code 1.
+Against CASA, image, residual and model normalized RMS were 0.00560,
+0.03418 and 0.09385. The PSF and sum of weights were unchanged from the
+independent native run. Prediction rounding alone cannot account for
+this failure.</p>
+<h3 id="first-different-hogbom-components">First different Högbom components<a class="headerlink" href="#first-different-hogbom-components" title="Permanent link">&para;</a></h3>
+<p>Run each pair on a common MS with the settings above, CPU serial, storing
+a fresh model for each iteration limit. Use the original C input and copies
+of CASA's B and C insertion inputs. Before cleaning, the normalized RMS
+differences in the residuals are 8.72e-5, 9.99e-6 and 9.37e-5 respectively.
+In all three cases the two models have identical nonzero support at the
+lower limit below. Subtracting each lower-limit model from its next
+model gives a single new pixel per engine. Coordinates are zero-based
+<code>(x, y)</code>. Both use the <a href="../../CASA%20%28C%2B%2B%29%20bugs/#casa-hogbom-niter-off-by-one-bug">inclusive Högbom loop</a>.
+A run that exhausts its iteration budget can commit one extra component.</p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>Requested niter</th>
+<th>CASA pixel</th>
+<th>Native pixel</th>
+<th>Model normalized RMS before → after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C initial</td>
+<td>116 → 117</td>
+<td>(523, 593)</td>
+<td>(524, 593)</td>
+<td>1.55e-5 → 0.0334</td>
+</tr>
+<tr>
+<td>B inserted</td>
+<td>399 → 400</td>
+<td>(780, 629)</td>
+<td>(834, 499)</td>
+<td>2.03e-7 → 0.00411</td>
+</tr>
+<tr>
+<td>C inserted</td>
+<td>31 → 32</td>
+<td>(596, 638)</td>
+<td>(597, 637)</td>
+<td>1.90e-5 → 0.103</td>
+</tr>
+</tbody>
+</table>
+<p>Replay the minor cycle on saved residuals and PSFs after 38, 360 and
+zero iterations respectively. Use gain 0.1 and the centred, clipped PSF
+subtraction from casacore's <code>scimath_f/hclean.f</code>. At each step choose the
+first maximum absolute residual in x-fastest order. On the CASA arrays
+use single precision, and on native arrays use double precision. The
+first different choices are steps 80, 41 and 33 of those cycles. They
+reproduce all six pixels above.</p>
+<p>For initial C the two CASA candidates tie at 0.13226688 Jy/beam. For B
+they differ by 9.1e-8 Jy/beam. Substituting just the native residual
+reproduces each change. For inserted C the CASA candidates are 0.23739773
+and 0.23739770 Jy/beam. Substituting the PSF alone or changing arithmetic
+precision alone reverses the choice. Swapping only the residual preserves
+all 67 positions of the first cycle.</p>
+<p>At <code>niter=401</code> each B run picks the other's preceding pixel. The model
+difference returns to 1.51e-5 and the residual to 3.64e-5. The first
+different choice therefore does not explain the full 5,000-iteration
+difference on its own. The long runs remain outside the guide gate.</p>
+<h3 id="shared-array-controls">Shared-array controls<a class="headerlink" href="#shared-array-controls" title="Permanent link">&para;</a></h3>
+<p>Copy each checkpoint's PSF, residual, model, mask, primary beam and
+sum weights to two new prefixes. Call each provider's public
+<code>deconvolve</code> on one copy with Högbom, gain 0.1 and restoration off.
+Use a 5 mJy threshold for inserted sources and zero for initial C.
+The values below compare the two providers after the call on identical
+input arrays. The two columns per product distinguish which engine
+generated the starting arrays.</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th style="text-align: right;">Checkpoint</th>
+<th style="text-align: right;">Requested iterations</th>
+<th style="text-align: right;">Model, CASA seed</th>
+<th style="text-align: right;">Model, native seed</th>
+<th style="text-align: right;">Residual, CASA seed</th>
+<th style="text-align: right;">Residual, native seed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C initial</td>
+<td style="text-align: right;">38</td>
+<td style="text-align: right;">79</td>
+<td style="text-align: right;">4.58e-8</td>
+<td style="text-align: right;">4.17e-8</td>
+<td style="text-align: right;">2.48e-7</td>
+<td style="text-align: right;">2.47e-7</td>
+</tr>
+<tr>
+<td>B inserted</td>
+<td style="text-align: right;">360</td>
+<td style="text-align: right;">4,640</td>
+<td style="text-align: right;">0.09456</td>
+<td style="text-align: right;">0.09386</td>
+<td style="text-align: right;">0.03181</td>
+<td style="text-align: right;">0.03148</td>
+</tr>
+<tr>
+<td>C inserted</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">0.10292</td>
+<td style="text-align: right;">0.10292</td>
+<td style="text-align: right;">0.00113</td>
+<td style="text-align: right;">0.00113</td>
+</tr>
+</tbody>
+</table>
+<p>For B, independently replay all 4,641 updates from each checkpoint.
+A single-precision loop that rounds the product and subtraction together
+reproduces every stored CASA model pixel on both seeds. Rounding the
+product separately yields a 0.02799 normalized RMS model difference
+on the native seed. A double-precision loop reproduces both native
+models within 3.15e-9 with identical nonzero support. On the CASA seed
+the two arithmetic paths alone account for the observed 0.09456 model
+difference. These controls isolate sensitivity to arithmetic inside
+the minor cycle. They do not establish equivalence of the long runs.</p>
+<h3 id="holding-the-final-model-fixed">Holding the final model fixed<a class="headerlink" href="#holding-the-final-model-fixed" title="Permanent link">&para;</a></h3>
+<p>Copy only the completed model image to a fresh prefix for each engine
+and repeat the same imaging request with <code>niter=0</code>. For each pair use
+the original C MS or the same CASA insertion MS. Verify both models
+remain pixel-identical to the supplied image. Repeat with each engine's
+independent final model. Compare residual and restored arrays to CASA
+for that model, then compare the two models' residual statistics on the
+CASA engine alone. Residual RMS and absolute peaks are in Jy/beam.</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Model source</th>
+<th style="text-align: right;">Residual normalized RMS</th>
+<th style="text-align: right;">Image normalized RMS</th>
+<th style="text-align: right;">CASA residual RMS</th>
+<th style="text-align: right;">CASA absolute peak</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C initial</td>
+<td>CASA</td>
+<td style="text-align: right;">1.093e-4</td>
+<td style="text-align: right;">2.599e-5</td>
+<td style="text-align: right;">0.0219201</td>
+<td style="text-align: right;">0.0403122</td>
+</tr>
+<tr>
+<td>C initial</td>
+<td>Native</td>
+<td style="text-align: right;">1.088e-4</td>
+<td style="text-align: right;">2.586e-5</td>
+<td style="text-align: right;">0.0219113</td>
+<td style="text-align: right;">0.0385846</td>
+</tr>
+<tr>
+<td>B inserted</td>
+<td>CASA</td>
+<td style="text-align: right;">1.386e-5</td>
+<td style="text-align: right;">2.715e-6</td>
+<td style="text-align: right;">0.00341831</td>
+<td style="text-align: right;">0.00731052</td>
+</tr>
+<tr>
+<td>B inserted</td>
+<td>Native</td>
+<td style="text-align: right;">1.386e-5</td>
+<td style="text-align: right;">2.713e-6</td>
+<td style="text-align: right;">0.00341767</td>
+<td style="text-align: right;">0.00739314</td>
+</tr>
+<tr>
+<td>C inserted</td>
+<td>CASA</td>
+<td style="text-align: right;">8.321e-5</td>
+<td style="text-align: right;">8.120e-6</td>
+<td style="text-align: right;">0.00861023</td>
+<td style="text-align: right;">0.0196450</td>
+</tr>
+<tr>
+<td>C inserted</td>
+<td>Native</td>
+<td style="text-align: right;">8.336e-5</td>
+<td style="text-align: right;">8.077e-6</td>
+<td style="text-align: right;">0.00860285</td>
+<td style="text-align: right;">0.0208641</td>
+</tr>
+</tbody>
+</table>
+<p>All six fixed-model comparisons pass. The independently selected
+components still matter. On inserted C the native model changes the
+CASA residual RMS by less than 0.1% but increases the absolute peak by
+6.2%. Keep the three independent failures visible.</p>
+<h3 id="locating-the-inserted-c-peak-difference">Locating the inserted C peak difference<a class="headerlink" href="#locating-the-inserted-c-peak-difference" title="Permanent link">&para;</a></h3>
+<p>Repeat the guide with its default native backend and save the full
+cycle summary. The model, residual, image, PSF and sum of weights
+reproduce the original arrays exactly. CASA ends the first minor
+cycle at 67 iterations and native at 68. Both finish their second
+at 1,360 and stop at the 5,000 iteration limit.</p>
+<p>Replay the final model change as a linear convolution. Subtract the
+1,360-iteration model from the final model, convolve this difference
+with the checkpoint PSF on a zero-padded 2560-square grid, crop from
+(640, 640) to the 1280-square field and subtract from the checkpoint
+residual. This recovers the logged minor peaks to 0.00001 mJy/beam.
+Compare with the residual recomputed from visibilities in the last
+major cycle. Values below are in mJy/beam on each engine's own input.</p>
+<table>
+<thead>
+<tr>
+<th>Location</th>
+<th style="text-align: right;">CASA minor</th>
+<th style="text-align: right;">Native minor</th>
+<th style="text-align: right;">CASA major</th>
+<th style="text-align: right;">Native major</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Maximum absolute value</td>
+<td style="text-align: right;">13.9811</td>
+<td style="text-align: right;">14.1658</td>
+<td style="text-align: right;">19.6450</td>
+<td style="text-align: right;">20.8654</td>
+</tr>
+<tr>
+<td>CASA final peak (1246, 1061)</td>
+<td style="text-align: right;">8.1527</td>
+<td style="text-align: right;">7.5818</td>
+<td style="text-align: right;">19.6450</td>
+<td style="text-align: right;">19.7047</td>
+</tr>
+<tr>
+<td>Native final peak (698, 104)</td>
+<td style="text-align: right;">9.8183</td>
+<td style="text-align: right;">11.8705</td>
+<td style="text-align: right;">19.1934</td>
+<td style="text-align: right;">20.8654</td>
+</tr>
+<tr>
+<td>Restored source peak (643, 635)</td>
+<td style="text-align: right;">12.5527</td>
+<td style="text-align: right;">13.1431</td>
+<td style="text-align: right;">9.9154</td>
+<td style="text-align: right;">10.8129</td>
+</tr>
+</tbody>
+</table>
+<p>The 6.2% comparison involves two different off-source peaks. At
+(698, 104) the native residual starts the last cycle 0.547 mJy/beam
+higher. The different component updates increase the gap to 2.052.
+Regridding adds 9.375 for CASA and 8.995 for native, reducing the gap
+there to 1.672. Both minor cycles underestimate the final residual
+away from the centre. The RMS correction over the field is 5.046
+and 5.048 mJy/beam respectively, versus 1.983 and 1.991 over the
+central 160-square region.</p>
+<p>On the fixed-model CASA controls, the restored source peak stays at
+(643, 635) and changes from 1.11157 to 1.10857 Jy/beam (−0.27%).
+The largest restored difference is +10.61 mJy/beam at (563, 633),
+about 3.04% of CASA's local brightness. Forcing serial CPU execution
+on either insertion MS yields a 21.6524 mJy/beam residual peak at
+(692, 102), 10.2% above CASA. The default and serial native PSFs
+differ by only 2.21e-6 normalized RMS. The choice of input MS cannot
+explain the increased peak.</p>
+<h3 id="changing-arithmetic-on-identical-checkpoints">Changing arithmetic on identical checkpoints<a class="headerlink" href="#changing-arithmetic-on-identical-checkpoints" title="Permanent link">&para;</a></h3>
+<p>Copy the PSF, residual, model, mask, PB and sum of weights at iteration
+1,360 into fresh prefixes. On each checkpoint run both public
+<code>deconvolve</code> implementations with Högbom gain 0.1, threshold 5 mJy,
+<code>niter=3640</code> and no restoration. Independently reproduce all four
+resulting models pixel for pixel using 3,641 updates, fused multiply
+and subtraction, and single precision for CASA or double for native.
+The <a href="../../CASA%20%28C%2B%2B%29%20bugs/#casa-hogbom-niter-off-by-one-bug">inclusive loop</a>
+explains the extra update. Feed each model back through CASA on
+the same insertion MS with zero further iterations.</p>
+<table>
+<thead>
+<tr>
+<th>Checkpoint</th>
+<th>Arithmetic</th>
+<th style="text-align: right;">First different update within cycle</th>
+<th style="text-align: right;">CASA residual peak (mJy/beam)</th>
+<th>Pixel (x, y)</th>
+<th style="text-align: right;">Source brightness at (643, 635) (Jy/beam)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CASA</td>
+<td>Single</td>
+<td style="text-align: right;">349</td>
+<td style="text-align: right;">19.6450</td>
+<td>(1246, 1061)</td>
+<td style="text-align: right;">1.11157</td>
+</tr>
+<tr>
+<td>CASA</td>
+<td>Double</td>
+<td style="text-align: right;">349</td>
+<td style="text-align: right;">20.0517</td>
+<td>(693, 102)</td>
+<td style="text-align: right;">1.10764</td>
+</tr>
+<tr>
+<td>Native</td>
+<td>Single</td>
+<td style="text-align: right;">179</td>
+<td style="text-align: right;">19.8506</td>
+<td>(1248, 1061)</td>
+<td style="text-align: right;">1.10408</td>
+</tr>
+<tr>
+<td>Native</td>
+<td>Double</td>
+<td style="text-align: right;">179</td>
+<td style="text-align: right;">20.7004</td>
+<td>(698, 103)</td>
+<td style="text-align: right;">1.10866</td>
+</tr>
+</tbody>
+</table>
+<p>Changing only arithmetic moves the peak between the same two regions
+on both checkpoints. It raises the peak by 2.1% on the CASA checkpoint
+and 4.3% on the native checkpoint. With the native checkpoint fixed,
+3,429 of the 3,641 component positions differ. The CASA single-precision
+replay reproduces its original final model. Restarting from the saved
+native checkpoint changes the model by 0.1113 normalized RMS relative
+to uninterrupted execution and yields a peak 0.164 mJy/beam below
+the original model evaluated by CASA. The saved native checkpoint
+already differs slightly in peak residual from the continuing run
+(44.415567 versus 44.415564 mJy/beam). These controls demonstrate
+sensitivity to both arithmetic and checkpoint state. They do not
+fully reproduce the uninterrupted native trajectory.</p>
+<h3 id="replaying-the-uninterrupted-native-residual">Replaying the uninterrupted native residual<a class="headerlink" href="#replaying-the-uninterrupted-native-residual" title="Permanent link">&para;</a></h3>
+<p>Instrument Högbom initialization in a diagnostic build and save the
+double-precision PSF and residual at entry to each cycle. The traced
+5,000-iteration run reproduces every original PSF, model, residual and
+image pixel. Use the third pair of arrays and the model from the
+separate 1,360-iteration run. Repeat the 3,641 double-precision updates
+and compare with the uninterrupted final model.</p>
+<table>
+<thead>
+<tr>
+<th>Replacement before the loop</th>
+<th style="text-align: right;">Model normalized RMS</th>
+<th style="text-align: right;">Pixels with different component support</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Neither live array</td>
+<td style="text-align: right;">1.42e-8</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Round both live arrays to single precision</td>
+<td style="text-align: right;">2.00e-8</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>PSF from the separate run</td>
+<td style="text-align: right;">1.75e-8</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Residual from the separate run</td>
+<td style="text-align: right;">0.11131</td>
+<td style="text-align: right;">375</td>
+</tr>
+<tr>
+<td>Both arrays from the separate run</td>
+<td style="text-align: right;">0.11131</td>
+<td style="text-align: right;">375</td>
+</tr>
+</tbody>
+</table>
+<p>The separate run's residual differs by 1.74e-6 normalized RMS at
+entry. The first different choice is update 2,363. At (1176, 0) and
+(1177, 0) the live replay gives −16.562724 and −16.562595 mJy/beam.
+The separate replay gives −16.562619 and −16.562712 mJy/beam.
+The larger magnitude changes sides. Swapping only the residual
+reproduces the difference. The separate run also differs in 128,166
+PSF pixels after rounding the live PSF to its output precision.
+It is a fresh imaging run and cannot serve as an exact snapshot of
+the continuing solver.</p>
+<p>Evaluate the replayed models on the same CASA insertion MS. With
+double-precision updates CASA measures 20.864066 mJy/beam at (698, 104),
+within 0.000008 mJy/beam of its result on the original native model.
+With fused single-precision updates from the same live arrays CASA
+measures 19.876378 mJy/beam at (1247, 1061). Along this controlled
+path the final cycle arithmetic accounts for 0.988 of the original
+1.219 mJy/beam gap (81%). The earlier state accounts for the remaining
+0.231 mJy/beam. This partition depends on the chosen checkpoint.
+Single precision moves the restored brightness at (643, 635) from
+1.10857 to 1.10365 Jy/beam, farther from CASA's 1.11157 Jy/beam.
+Matching the residual peak alone would be a poor reason to reduce
+precision. The independent image, model and residual failures remain.</p>
+<h3 id="more-frequent-major-cycles">More frequent major cycles<a class="headerlink" href="#more-frequent-major-cycles" title="Permanent link">&para;</a></h3>
+<p>On the same CASA insertion MS, repeat the serial CPU comparison
+changing only <code>cycleniter</code> to 500. Keep 5,000 total iterations and the
+5 mJy threshold. Both runs now report 12 major cycles and stop on the
+iteration limit. The peak residuals are 12.0343 and 12.0550 mJy/beam
+(0.17% apart), while the RMS values are 8.7375 and 8.7096 mJy/beam.
+At (643, 635) restored brightness is 1.10168 and 1.10121 Jy/beam.
+The restored, residual and model normalized RMS differences fall from
+0.01622, 0.10936 and 0.94945 to 0.00772, 0.03828 and 0.88281.</p>
+<p>This control shows that the peak discrepancy is sensitive to the
+duration of the minor cycle. Different near-tie component choices
+propagate through a long sequence of approximate PSF subtractions
+before the next visibility update. More frequent updates bring the
+peak values closer but still leave different peak locations and
+fail the array tolerance. Keep the original guide settings and results.</p>
+<h2 id="figure-inventory">Figure inventory<a class="headerlink" href="#figure-inventory" title="Permanent link">&para;</a></h2>
+<p>The <a href="../artifacts/sgra-guide-review.pdf">12-page visual review</a> pairs
+all ten guide panels with both replays and labels the three failures.
+The same guide Figure 4 appears beside each separate insertion run.</p>
+<p>Figure 1 uses the original replay's <code>listobs</code> inputs and
+<code>plotms(xaxis="Uwave", yaxis="Vwave")</code> exports. Figures 2–4 show the
+current native replay with common CASA and native display limits.
+The right panel is the signed difference in Jy/beam.</p>
+<table>
+<thead>
+<tr>
+<th>Original guide</th>
+<th>CASA</th>
+<th>casa-rs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/7/71/UvAconfig_CASA6.7.2.png">1a</a></td>
+<td><img alt="CASA A coverage" src="../sgra/A-casa.png" /></td>
+<td><img alt="Native A coverage" src="../sgra/A-native.png" /></td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/c/ca/UvBconfig_CASA6.7.2.png">1b</a></td>
+<td><img alt="CASA B coverage" src="../sgra/B-casa.png" /></td>
+<td><img alt="Native B coverage" src="../sgra/B-native.png" /></td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/5/5a/UvCconfig_CASA6.7.2.png">1c</a></td>
+<td><img alt="CASA C coverage" src="../sgra/C-casa.png" /></td>
+<td><img alt="Native C coverage" src="../sgra/C-native.png" /></td>
+</tr>
+</tbody>
+</table>
+<h3 id="initial-images">Initial images<a class="headerlink" href="#initial-images" title="Permanent link">&para;</a></h3>
+<p><a href="https://casaguides.nrao.edu/images/f/f0/SgrA_AonlyCASA6.4.png">Figure 2a</a></p>
+<p><img alt="A Initial images" src="../sgra/SgrA-Aonly.png" /></p>
+<p><a href="https://casaguides.nrao.edu/images/4/4f/SgrA_BonlyCASA6.4.png">Figure 2b</a></p>
+<p><img alt="B Initial images" src="../sgra/SgrA-Bonly.png" /></p>
+<p><a href="https://casaguides.nrao.edu/images/6/66/SgrA_ConlyCASA6.4.png">Figure 2c</a></p>
+<p><img alt="C Initial images" src="../sgra/SgrA-Conly.png" /></p>
+<h3 id="subtraction">Subtraction<a class="headerlink" href="#subtraction" title="Permanent link">&para;</a></h3>
+<p><a href="https://casaguides.nrao.edu/images/c/c2/SgrA_Aconfig_noPNTCASA6.4.png">Figure 3a</a></p>
+<p><img alt="A Subtraction" src="../sgra/SgrA-Aonly-noPNT.png" /></p>
+<p><a href="https://casaguides.nrao.edu/images/2/2e/SgrA_Bconfig_noPNTCASA6.4.png">Figure 3b</a></p>
+<p><img alt="B Subtraction" src="../sgra/SgrA-Bonly-noPNT.png" /></p>
+<p><a href="https://casaguides.nrao.edu/images/7/7e/SgrA_Cconfig_noPNTCASA6.4.png">Figure 3c</a></p>
+<p><img alt="C Subtraction" src="../sgra/SgrA-Conly-noPNT.png" /></p>
+<h3 id="insertion">Insertion<a class="headerlink" href="#insertion" title="Permanent link">&para;</a></h3>
+<p><a href="https://casaguides.nrao.edu/images/5/54/GC-addPNT_CASA6.4.png">Figure 4</a></p>
+<p><img alt="A Insertion" src="../sgra/GC-addPNT-A.png" /></p>
+<p><img alt="B Insertion" src="../sgra/GC-addPNT-B.png" /></p>
+<p><img alt="C Insertion" src="../sgra/GC-addPNT-C.png" /></p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

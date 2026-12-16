@@ -675,9 +675,9 @@
 <a href=#675 id=675 data-nosnippet>675</a>        <span class="macro">matches!</span>(<span class="self">self</span>, <span class="self">Self</span>::U | <span class="self">Self</span>::V | <span class="self">Self</span>::UWave | <span class="self">Self</span>::VWave)
 <a href=#676 id=676 data-nosnippet>676</a>    }
 <a href=#677 id=677 data-nosnippet>677</a>
-<a href=#678 id=678 data-nosnippet>678</a>    <span class="doccomment">/// Reports whether the axes plot row weights against uv distance in wavelengths.
+<a href=#678 id=678 data-nosnippet>678</a>    <span class="doccomment">/// Reports whether the axes plot row weights against uv distance in metres or wavelengths.
 <a href=#679 id=679 data-nosnippet>679</a>    </span><span class="kw">pub fn </span>is_uv_weight_pair(<span class="self">self</span>, ordinate: <span class="self">Self</span>) -&gt; bool {
-<a href=#680 id=680 data-nosnippet>680</a>        <span class="self">self </span>== <span class="self">Self</span>::UvWave &amp;&amp; ordinate == <span class="self">Self</span>::Weight
+<a href=#680 id=680 data-nosnippet>680</a>        <span class="macro">matches!</span>(<span class="self">self</span>, <span class="self">Self</span>::UvDistance | <span class="self">Self</span>::UvWave) &amp;&amp; ordinate == <span class="self">Self</span>::Weight
 <a href=#681 id=681 data-nosnippet>681</a>    }
 <a href=#682 id=682 data-nosnippet>682</a>
 <a href=#683 id=683 data-nosnippet>683</a>    <span class="doccomment">/// Reports whether the axis uses UVW in meters.
@@ -830,100 +830,108 @@
 <a href=#830 id=830 data-nosnippet>830</a>    </span>SpectralWindow,
 <a href=#831 id=831 data-nosnippet>831</a>    <span class="doccomment">/// Group by the first antenna of each baseline.
 <a href=#832 id=832 data-nosnippet>832</a>    </span>Antenna1,
-<a href=#833 id=833 data-nosnippet>833</a>    <span class="doccomment">/// Group by antenna pair.
-<a href=#834 id=834 data-nosnippet>834</a>    </span>Baseline,
-<a href=#835 id=835 data-nosnippet>835</a>    <span class="doccomment">/// Group by polarization correlation.
-<a href=#836 id=836 data-nosnippet>836</a>    </span>Correlation,
-<a href=#837 id=837 data-nosnippet>837</a>}
-<a href=#838 id=838 data-nosnippet>838</a>
-<a href=#839 id=839 data-nosnippet>839</a><span class="kw">impl </span>MsColorAxis {
-<a href=#840 id=840 data-nosnippet>840</a>    <span class="doccomment">/// Stable machine-readable identifier.
-<a href=#841 id=841 data-nosnippet>841</a>    </span><span class="kw">pub fn </span>as_str(<span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str {
-<a href=#842 id=842 data-nosnippet>842</a>        <span class="kw">match </span><span class="self">self </span>{
-<a href=#843 id=843 data-nosnippet>843</a>            <span class="self">Self</span>::None =&gt; <span class="string">"none"</span>,
-<a href=#844 id=844 data-nosnippet>844</a>            <span class="self">Self</span>::Field =&gt; <span class="string">"field"</span>,
-<a href=#845 id=845 data-nosnippet>845</a>            <span class="self">Self</span>::Scan =&gt; <span class="string">"scan"</span>,
-<a href=#846 id=846 data-nosnippet>846</a>            <span class="self">Self</span>::SpectralWindow =&gt; <span class="string">"spw"</span>,
-<a href=#847 id=847 data-nosnippet>847</a>            <span class="self">Self</span>::Antenna1 =&gt; <span class="string">"antenna1"</span>,
-<a href=#848 id=848 data-nosnippet>848</a>            <span class="self">Self</span>::Baseline =&gt; <span class="string">"baseline"</span>,
-<a href=#849 id=849 data-nosnippet>849</a>            <span class="self">Self</span>::Correlation =&gt; <span class="string">"correlation"</span>,
-<a href=#850 id=850 data-nosnippet>850</a>        }
-<a href=#851 id=851 data-nosnippet>851</a>    }
-<a href=#852 id=852 data-nosnippet>852</a>
-<a href=#853 id=853 data-nosnippet>853</a>    <span class="doccomment">/// Parse one grouping token.
-<a href=#854 id=854 data-nosnippet>854</a>    </span><span class="kw">pub fn </span>parse(value: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="self">Self</span>, String&gt; {
-<a href=#855 id=855 data-nosnippet>855</a>        <span class="kw">match </span>value {
-<a href=#856 id=856 data-nosnippet>856</a>            <span class="string">"none" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::None),
-<a href=#857 id=857 data-nosnippet>857</a>            <span class="string">"field" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Field),
-<a href=#858 id=858 data-nosnippet>858</a>            <span class="string">"scan" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Scan),
-<a href=#859 id=859 data-nosnippet>859</a>            <span class="string">"spw" </span>| <span class="string">"spectral_window" </span>| <span class="string">"spectral-window" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::SpectralWindow),
-<a href=#860 id=860 data-nosnippet>860</a>            <span class="string">"ant1" </span>| <span class="string">"antenna1" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Antenna1),
-<a href=#861 id=861 data-nosnippet>861</a>            <span class="string">"baseline" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Baseline),
-<a href=#862 id=862 data-nosnippet>862</a>            <span class="string">"correlation" </span>| <span class="string">"corr" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Correlation),
-<a href=#863 id=863 data-nosnippet>863</a>            other =&gt; <span class="prelude-val">Err</span>(<span class="macro">format!</span>(<span class="string">"unsupported color axis {other:?}"</span>)),
-<a href=#864 id=864 data-nosnippet>864</a>        }
-<a href=#865 id=865 data-nosnippet>865</a>    }
-<a href=#866 id=866 data-nosnippet>866</a>}
-<a href=#867 id=867 data-nosnippet>867</a>
-<a href=#868 id=868 data-nosnippet>868</a><span class="kw">impl </span>fmt::Display <span class="kw">for </span>MsColorAxis {
-<a href=#869 id=869 data-nosnippet>869</a>    <span class="kw">fn </span>fmt(<span class="kw-2">&amp;</span><span class="self">self</span>, f: <span class="kw-2">&amp;mut </span>fmt::Formatter&lt;<span class="lifetime">'_</span>&gt;) -&gt; fmt::Result {
-<a href=#870 id=870 data-nosnippet>870</a>        f.write_str(<span class="self">self</span>.as_str())
-<a href=#871 id=871 data-nosnippet>871</a>    }
-<a href=#872 id=872 data-nosnippet>872</a>}
-<a href=#873 id=873 data-nosnippet>873</a>
-<a href=#874 id=874 data-nosnippet>874</a><span class="doccomment">/// Plot export format for `msexplore`.
-<a href=#875 id=875 data-nosnippet>875</a>///
-<a href=#876 id=876 data-nosnippet>876</a>/// The only format is the text point manifest. PNG and PDF rasterisation was
-<a href=#877 id=877 data-nosnippet>877</a>/// removed (#833); Python renders typed plot documents with Matplotlib.
-<a href=#878 id=878 data-nosnippet>878</a></span><span class="attr">#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-<a href=#879 id=879 data-nosnippet>879</a>#[serde(rename_all = <span class="string">"snake_case"</span>)]
-<a href=#880 id=880 data-nosnippet>880</a></span><span class="kw">pub enum </span>MsExportFormat {
-<a href=#881 id=881 data-nosnippet>881</a>    <span class="doccomment">/// Text point manifest for parity tests and automation.
-<a href=#882 id=882 data-nosnippet>882</a>    </span>Txt,
-<a href=#883 id=883 data-nosnippet>883</a>}
-<a href=#884 id=884 data-nosnippet>884</a>
-<a href=#885 id=885 data-nosnippet>885</a><span class="kw">impl </span>MsExportFormat {
-<a href=#886 id=886 data-nosnippet>886</a>    <span class="doccomment">/// Parse an export-format token.
-<a href=#887 id=887 data-nosnippet>887</a>    </span><span class="kw">pub fn </span>parse(value: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="self">Self</span>, String&gt; {
-<a href=#888 id=888 data-nosnippet>888</a>        <span class="kw">match </span>value {
-<a href=#889 id=889 data-nosnippet>889</a>            <span class="string">"txt" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Txt),
-<a href=#890 id=890 data-nosnippet>890</a>            <span class="string">"png" </span>| <span class="string">"pdf" </span>=&gt; <span class="prelude-val">Err</span>(<span class="macro">format!</span>(
-<a href=#891 id=891 data-nosnippet>891</a>                <span class="string">"msexplore {value} plot export was removed (#833); use --plot-format txt for the \
-<a href=#892 id=892 data-nosnippet>892</a>                 text point manifest, or render the typed plot document with Matplotlib from \
-<a href=#893 id=893 data-nosnippet>893</a>                 Python (casars.data)"
-<a href=#894 id=894 data-nosnippet>894</a>            </span>)),
-<a href=#895 id=895 data-nosnippet>895</a>            other =&gt; <span class="prelude-val">Err</span>(<span class="macro">format!</span>(
-<a href=#896 id=896 data-nosnippet>896</a>                <span class="string">"unsupported msexplore export format {other:?}; expected txt"
-<a href=#897 id=897 data-nosnippet>897</a>            </span>)),
-<a href=#898 id=898 data-nosnippet>898</a>        }
-<a href=#899 id=899 data-nosnippet>899</a>    }
-<a href=#900 id=900 data-nosnippet>900</a>
-<a href=#901 id=901 data-nosnippet>901</a>    <span class="doccomment">/// Conventional lowercase filename extension.
-<a href=#902 id=902 data-nosnippet>902</a>    </span><span class="kw">pub fn </span>extension(<span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str {
-<a href=#903 id=903 data-nosnippet>903</a>        <span class="kw">match </span><span class="self">self </span>{
-<a href=#904 id=904 data-nosnippet>904</a>            <span class="self">Self</span>::Txt =&gt; <span class="string">"txt"</span>,
-<a href=#905 id=905 data-nosnippet>905</a>        }
-<a href=#906 id=906 data-nosnippet>906</a>    }
-<a href=#907 id=907 data-nosnippet>907</a>}
+<a href=#833 id=833 data-nosnippet>833</a>    <span class="doccomment">/// Group by the second antenna of each baseline.
+<a href=#834 id=834 data-nosnippet>834</a>    </span>Antenna2,
+<a href=#835 id=835 data-nosnippet>835</a>    <span class="doccomment">/// Group by antenna pair.
+<a href=#836 id=836 data-nosnippet>836</a>    </span>Baseline,
+<a href=#837 id=837 data-nosnippet>837</a>    <span class="doccomment">/// Group by polarization correlation.
+<a href=#838 id=838 data-nosnippet>838</a>    </span>Correlation,
+<a href=#839 id=839 data-nosnippet>839</a>    <span class="doccomment">/// Group by spectral channel.
+<a href=#840 id=840 data-nosnippet>840</a>    </span>Channel,
+<a href=#841 id=841 data-nosnippet>841</a>}
+<a href=#842 id=842 data-nosnippet>842</a>
+<a href=#843 id=843 data-nosnippet>843</a><span class="kw">impl </span>MsColorAxis {
+<a href=#844 id=844 data-nosnippet>844</a>    <span class="doccomment">/// Stable machine-readable identifier.
+<a href=#845 id=845 data-nosnippet>845</a>    </span><span class="kw">pub fn </span>as_str(<span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str {
+<a href=#846 id=846 data-nosnippet>846</a>        <span class="kw">match </span><span class="self">self </span>{
+<a href=#847 id=847 data-nosnippet>847</a>            <span class="self">Self</span>::None =&gt; <span class="string">"none"</span>,
+<a href=#848 id=848 data-nosnippet>848</a>            <span class="self">Self</span>::Field =&gt; <span class="string">"field"</span>,
+<a href=#849 id=849 data-nosnippet>849</a>            <span class="self">Self</span>::Scan =&gt; <span class="string">"scan"</span>,
+<a href=#850 id=850 data-nosnippet>850</a>            <span class="self">Self</span>::SpectralWindow =&gt; <span class="string">"spw"</span>,
+<a href=#851 id=851 data-nosnippet>851</a>            <span class="self">Self</span>::Antenna1 =&gt; <span class="string">"antenna1"</span>,
+<a href=#852 id=852 data-nosnippet>852</a>            <span class="self">Self</span>::Antenna2 =&gt; <span class="string">"antenna2"</span>,
+<a href=#853 id=853 data-nosnippet>853</a>            <span class="self">Self</span>::Baseline =&gt; <span class="string">"baseline"</span>,
+<a href=#854 id=854 data-nosnippet>854</a>            <span class="self">Self</span>::Correlation =&gt; <span class="string">"correlation"</span>,
+<a href=#855 id=855 data-nosnippet>855</a>            <span class="self">Self</span>::Channel =&gt; <span class="string">"channel"</span>,
+<a href=#856 id=856 data-nosnippet>856</a>        }
+<a href=#857 id=857 data-nosnippet>857</a>    }
+<a href=#858 id=858 data-nosnippet>858</a>
+<a href=#859 id=859 data-nosnippet>859</a>    <span class="doccomment">/// Parse one grouping token.
+<a href=#860 id=860 data-nosnippet>860</a>    </span><span class="kw">pub fn </span>parse(value: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="self">Self</span>, String&gt; {
+<a href=#861 id=861 data-nosnippet>861</a>        <span class="kw">match </span>value {
+<a href=#862 id=862 data-nosnippet>862</a>            <span class="string">"none" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::None),
+<a href=#863 id=863 data-nosnippet>863</a>            <span class="string">"field" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Field),
+<a href=#864 id=864 data-nosnippet>864</a>            <span class="string">"scan" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Scan),
+<a href=#865 id=865 data-nosnippet>865</a>            <span class="string">"spw" </span>| <span class="string">"spectral_window" </span>| <span class="string">"spectral-window" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::SpectralWindow),
+<a href=#866 id=866 data-nosnippet>866</a>            <span class="string">"ant1" </span>| <span class="string">"antenna1" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Antenna1),
+<a href=#867 id=867 data-nosnippet>867</a>            <span class="string">"ant2" </span>| <span class="string">"antenna2" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Antenna2),
+<a href=#868 id=868 data-nosnippet>868</a>            <span class="string">"baseline" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Baseline),
+<a href=#869 id=869 data-nosnippet>869</a>            <span class="string">"correlation" </span>| <span class="string">"corr" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Correlation),
+<a href=#870 id=870 data-nosnippet>870</a>            <span class="string">"channel" </span>| <span class="string">"chan" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Channel),
+<a href=#871 id=871 data-nosnippet>871</a>            other =&gt; <span class="prelude-val">Err</span>(<span class="macro">format!</span>(<span class="string">"unsupported color axis {other:?}"</span>)),
+<a href=#872 id=872 data-nosnippet>872</a>        }
+<a href=#873 id=873 data-nosnippet>873</a>    }
+<a href=#874 id=874 data-nosnippet>874</a>}
+<a href=#875 id=875 data-nosnippet>875</a>
+<a href=#876 id=876 data-nosnippet>876</a><span class="kw">impl </span>fmt::Display <span class="kw">for </span>MsColorAxis {
+<a href=#877 id=877 data-nosnippet>877</a>    <span class="kw">fn </span>fmt(<span class="kw-2">&amp;</span><span class="self">self</span>, f: <span class="kw-2">&amp;mut </span>fmt::Formatter&lt;<span class="lifetime">'_</span>&gt;) -&gt; fmt::Result {
+<a href=#878 id=878 data-nosnippet>878</a>        f.write_str(<span class="self">self</span>.as_str())
+<a href=#879 id=879 data-nosnippet>879</a>    }
+<a href=#880 id=880 data-nosnippet>880</a>}
+<a href=#881 id=881 data-nosnippet>881</a>
+<a href=#882 id=882 data-nosnippet>882</a><span class="doccomment">/// Plot export format for `msexplore`.
+<a href=#883 id=883 data-nosnippet>883</a>///
+<a href=#884 id=884 data-nosnippet>884</a>/// The only format is the text point manifest. PNG and PDF rasterisation was
+<a href=#885 id=885 data-nosnippet>885</a>/// removed (#833); Python renders typed plot documents with Matplotlib.
+<a href=#886 id=886 data-nosnippet>886</a></span><span class="attr">#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+<a href=#887 id=887 data-nosnippet>887</a>#[serde(rename_all = <span class="string">"snake_case"</span>)]
+<a href=#888 id=888 data-nosnippet>888</a></span><span class="kw">pub enum </span>MsExportFormat {
+<a href=#889 id=889 data-nosnippet>889</a>    <span class="doccomment">/// Text point manifest for parity tests and automation.
+<a href=#890 id=890 data-nosnippet>890</a>    </span>Txt,
+<a href=#891 id=891 data-nosnippet>891</a>}
+<a href=#892 id=892 data-nosnippet>892</a>
+<a href=#893 id=893 data-nosnippet>893</a><span class="kw">impl </span>MsExportFormat {
+<a href=#894 id=894 data-nosnippet>894</a>    <span class="doccomment">/// Parse an export-format token.
+<a href=#895 id=895 data-nosnippet>895</a>    </span><span class="kw">pub fn </span>parse(value: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="self">Self</span>, String&gt; {
+<a href=#896 id=896 data-nosnippet>896</a>        <span class="kw">match </span>value {
+<a href=#897 id=897 data-nosnippet>897</a>            <span class="string">"txt" </span>=&gt; <span class="prelude-val">Ok</span>(<span class="self">Self</span>::Txt),
+<a href=#898 id=898 data-nosnippet>898</a>            <span class="string">"png" </span>| <span class="string">"pdf" </span>=&gt; <span class="prelude-val">Err</span>(<span class="macro">format!</span>(
+<a href=#899 id=899 data-nosnippet>899</a>                <span class="string">"msexplore {value} plot export was removed (#833); use --plot-format txt for the \
+<a href=#900 id=900 data-nosnippet>900</a>                 text point manifest, or render the typed plot document with Matplotlib from \
+<a href=#901 id=901 data-nosnippet>901</a>                 Python (casars.data)"
+<a href=#902 id=902 data-nosnippet>902</a>            </span>)),
+<a href=#903 id=903 data-nosnippet>903</a>            other =&gt; <span class="prelude-val">Err</span>(<span class="macro">format!</span>(
+<a href=#904 id=904 data-nosnippet>904</a>                <span class="string">"unsupported msexplore export format {other:?}; expected txt"
+<a href=#905 id=905 data-nosnippet>905</a>            </span>)),
+<a href=#906 id=906 data-nosnippet>906</a>        }
+<a href=#907 id=907 data-nosnippet>907</a>    }
 <a href=#908 id=908 data-nosnippet>908</a>
-<a href=#909 id=909 data-nosnippet>909</a><span class="doccomment">/// PlotMS axis label naming `axis` and its data column when applicable.
-<a href=#910 id=910 data-nosnippet>910</a></span><span class="kw">pub fn </span>column_axis_name(axis: MsAxis, column: MsDataColumn) -&gt; String {
-<a href=#911 id=911 data-nosnippet>911</a>    <span class="kw">let </span>name = axis_name(axis);
-<a href=#912 id=912 data-nosnippet>912</a>    <span class="kw">if </span>axis.is_visibility_math() &amp;&amp; column != MsDataColumn::Data {
-<a href=#913 id=913 data-nosnippet>913</a>        <span class="kw">let </span>label = <span class="kw">match </span>column {
-<a href=#914 id=914 data-nosnippet>914</a>            MsDataColumn::DataMinusModel =&gt; <span class="string">"data-model (vector)"</span>,
-<a href=#915 id=915 data-nosnippet>915</a>            MsDataColumn::CorrectedMinusModel =&gt; <span class="string">"corrected-model (vector)"</span>,
-<a href=#916 id=916 data-nosnippet>916</a>            MsDataColumn::DataMinusModelScalar =&gt; <span class="string">"data-model (scalar)"</span>,
-<a href=#917 id=917 data-nosnippet>917</a>            MsDataColumn::CorrectedMinusModelScalar =&gt; <span class="string">"corrected-model (scalar)"</span>,
-<a href=#918 id=918 data-nosnippet>918</a>            MsDataColumn::DataDivModel =&gt; <span class="string">"data/model (vector)"</span>,
-<a href=#919 id=919 data-nosnippet>919</a>            MsDataColumn::CorrectedDivModel =&gt; <span class="string">"corrected/model (vector)"</span>,
-<a href=#920 id=920 data-nosnippet>920</a>            MsDataColumn::DataDivModelScalar =&gt; <span class="string">"data/model (scalar)"</span>,
-<a href=#921 id=921 data-nosnippet>921</a>            MsDataColumn::CorrectedDivModelScalar =&gt; <span class="string">"corrected/model (scalar)"</span>,
-<a href=#922 id=922 data-nosnippet>922</a>            other =&gt; other.as_str(),
-<a href=#923 id=923 data-nosnippet>923</a>        };
-<a href=#924 id=924 data-nosnippet>924</a>        <span class="macro">format!</span>(<span class="string">"{name}:{label}"</span>)
-<a href=#925 id=925 data-nosnippet>925</a>    } <span class="kw">else </span>{
-<a href=#926 id=926 data-nosnippet>926</a>        name.to_owned()
-<a href=#927 id=927 data-nosnippet>927</a>    }
-<a href=#928 id=928 data-nosnippet>928</a>}
+<a href=#909 id=909 data-nosnippet>909</a>    <span class="doccomment">/// Conventional lowercase filename extension.
+<a href=#910 id=910 data-nosnippet>910</a>    </span><span class="kw">pub fn </span>extension(<span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str {
+<a href=#911 id=911 data-nosnippet>911</a>        <span class="kw">match </span><span class="self">self </span>{
+<a href=#912 id=912 data-nosnippet>912</a>            <span class="self">Self</span>::Txt =&gt; <span class="string">"txt"</span>,
+<a href=#913 id=913 data-nosnippet>913</a>        }
+<a href=#914 id=914 data-nosnippet>914</a>    }
+<a href=#915 id=915 data-nosnippet>915</a>}
+<a href=#916 id=916 data-nosnippet>916</a>
+<a href=#917 id=917 data-nosnippet>917</a><span class="doccomment">/// PlotMS axis label naming `axis` and its data column when applicable.
+<a href=#918 id=918 data-nosnippet>918</a></span><span class="kw">pub fn </span>column_axis_name(axis: MsAxis, column: MsDataColumn) -&gt; String {
+<a href=#919 id=919 data-nosnippet>919</a>    <span class="kw">let </span>name = axis_name(axis);
+<a href=#920 id=920 data-nosnippet>920</a>    <span class="kw">if </span>axis.is_visibility_math() &amp;&amp; column != MsDataColumn::Data {
+<a href=#921 id=921 data-nosnippet>921</a>        <span class="kw">let </span>label = <span class="kw">match </span>column {
+<a href=#922 id=922 data-nosnippet>922</a>            MsDataColumn::DataMinusModel =&gt; <span class="string">"data-model (vector)"</span>,
+<a href=#923 id=923 data-nosnippet>923</a>            MsDataColumn::CorrectedMinusModel =&gt; <span class="string">"corrected-model (vector)"</span>,
+<a href=#924 id=924 data-nosnippet>924</a>            MsDataColumn::DataMinusModelScalar =&gt; <span class="string">"data-model (scalar)"</span>,
+<a href=#925 id=925 data-nosnippet>925</a>            MsDataColumn::CorrectedMinusModelScalar =&gt; <span class="string">"corrected-model (scalar)"</span>,
+<a href=#926 id=926 data-nosnippet>926</a>            MsDataColumn::DataDivModel =&gt; <span class="string">"data/model (vector)"</span>,
+<a href=#927 id=927 data-nosnippet>927</a>            MsDataColumn::CorrectedDivModel =&gt; <span class="string">"corrected/model (vector)"</span>,
+<a href=#928 id=928 data-nosnippet>928</a>            MsDataColumn::DataDivModelScalar =&gt; <span class="string">"data/model (scalar)"</span>,
+<a href=#929 id=929 data-nosnippet>929</a>            MsDataColumn::CorrectedDivModelScalar =&gt; <span class="string">"corrected/model (scalar)"</span>,
+<a href=#930 id=930 data-nosnippet>930</a>            other =&gt; other.as_str(),
+<a href=#931 id=931 data-nosnippet>931</a>        };
+<a href=#932 id=932 data-nosnippet>932</a>        <span class="macro">format!</span>(<span class="string">"{name}:{label}"</span>)
+<a href=#933 id=933 data-nosnippet>933</a>    } <span class="kw">else </span>{
+<a href=#934 id=934 data-nosnippet>934</a>        name.to_owned()
+<a href=#935 id=935 data-nosnippet>935</a>    }
+<a href=#936 id=936 data-nosnippet>936</a>}
 </code></pre></div></section></main></body></html>

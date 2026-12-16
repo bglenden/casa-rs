@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["ImhistoryMode","ImhistoryOutcome"],"fn":["imhistory"],"struct":["ImageMetaDataTool","ImhistoryRequest","MetaDataListOutcome"]};

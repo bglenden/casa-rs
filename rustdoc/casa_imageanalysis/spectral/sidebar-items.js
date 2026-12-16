@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["TaskRegion"],"mod":["imbaseline","imreframe","specfit","specflux","specsmooth","spxfit"]};

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["GainGenerateError"],"fn":["generate"],"struct":["Controls"]};
+window.SIDEBAR_ITEMS = {"enum":["GainGenerateError","ObservationGainError"],"fn":["generate","generate_msv4"],"struct":["Controls"]};

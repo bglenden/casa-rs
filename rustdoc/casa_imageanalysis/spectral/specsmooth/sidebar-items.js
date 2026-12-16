@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["specsmooth"],"struct":["SpecsmoothRequest"]};

@@ -374,6 +374,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#checking-the-vlass-imaging-profiles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Checking the VLASS imaging profiles
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#native-evla-aw-convolution-functions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -463,6 +474,34 @@
     
   
     Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
   
 
     
@@ -769,6 +808,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#checking-the-vlass-imaging-profiles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Checking the VLASS imaging profiles
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#native-evla-aw-convolution-functions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -906,6 +956,22 @@ default.</p>
 <p>Relative dataset and product paths resolve against the explicit workspace or
 the process current directory. They do not resolve relative to the profile file
 merely because the file lives elsewhere.</p>
+<h2 id="checking-the-vlass-imaging-profiles">Checking the VLASS imaging profiles<a class="headerlink" href="#checking-the-vlass-imaging-profiles" title="Permanent link">&para;</a></h2>
+<p>The two sparse profiles in <code>resources/test-profiles/</code> select one field
+(<code>vlass-single-field-awproject.toml</code>) or all 63 fields
+(<code>vlass-all-fields-awproject.toml</code>). Both request AWProject, POINTING,
+spectral windows 2 through 17, two Taylor terms and a common restoring
+beam. The default backend is <code>auto</code>. Inspect either profile without
+starting an imaging run from the repository root.</p>
+<div class="codehilite"><pre><span></span><code>casars-imager<span class="w"> </span>--params<span class="w"> </span>resources/test-profiles/vlass-single-field-awproject.toml<span class="w"> </span>--show
+</code></pre></div>
+
+<p>In Python, load the same file with
+<code>profile = casars.parameters.load("resources/test-profiles/vlass-single-field-awproject.toml")</code>.
+Inspect <code>profile["field"]</code> and <code>profile["cfcache"]</code> before running
+<code>casars.tasks.tclean(**profile)</code> in the workspace containing the input
+MeasurementSet and the matching CASA cache. Both profiles name the cache
+explicitly. Backend selection leaves that path unchanged.</p>
 <h2 id="native-evla-aw-convolution-functions">Native EVLA AW convolution functions<a class="headerlink" href="#native-evla-aw-convolution-functions" title="Permanent link">&para;</a></h2>
 <p>With <code>gridder = "awproject"</code>, <code>aw_cf_source = "casa-import"</code> is the default and
 requires an explicit <code>cfcache</code> input directory. CASA <code>CFS_</code>/<code>WTCFS_</code> cells are
@@ -918,9 +984,11 @@ surface input file), <code>native_cf_cache</code> (a separate private cache dire
 parameters, not inferred from a cache's contents. The native cache is <strong>not
 CASA-readable</strong> and cannot also be supplied as <code>cfcache</code>.</p>
 <p><code>native_cf_policy</code> defaults to <code>"reuse-only"</code>: an incomplete or invalid cache
-fails without generation. <code>"generate-missing"</code> creates absent cells and retains
-valid completed cells; corruption remains an error. <code>"regenerate"</code> explicitly
-replaces all requested cells. Neither source falls back to the other. These parameters are
+fails without generation. <code>"generate-missing"</code> fills an empty cache or
+adds absent cells to a matching cache. A different request manifest or
+foreign cells cause an error and leave the cache intact. Use a different
+<code>native_cf_cache</code> to keep both selections. Only <code>"regenerate"</code> clears and
+replaces the existing cells, and it requires exclusive access. Neither source falls back to the other. These parameters are
 available through the same CLI flags, task JSON, sparse profiles, and generated
 Python wrapper. Profiles store the requested paths/action/bounds, not compiled
 plans, generated cells, cache inventory, or publication state. This exposes the

@@ -125,7 +125,7 @@
 <a href=#125 id=125 data-nosnippet>125</a>    )
 <a href=#126 id=126 data-nosnippet>126</a>}
 <a href=#127 id=127 data-nosnippet>127</a>
-<a href=#128 id=128 data-nosnippet>128</a><span class="kw">enum </span>GainTableSpectrum&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#128 id=128 data-nosnippet>128</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">enum </span>GainTableSpectrum&lt;<span class="lifetime">'a</span>&gt; {
 <a href=#129 id=129 data-nosnippet>129</a>    Collapsed,
 <a href=#130 id=130 data-nosnippet>130</a>    Channelized(GainChannelGrid&lt;<span class="lifetime">'a</span>&gt;),
 <a href=#131 id=131 data-nosnippet>131</a>    LegacyMueller(<span class="prelude-ty">Option</span>&lt;GainChannelGrid&lt;<span class="lifetime">'a</span>&gt;&gt;),
@@ -175,7 +175,7 @@
 <a href=#175 id=175 data-nosnippet>175</a>    write_gain_table(ms, name, request, solved, publication, subtype, spectrum)
 <a href=#176 id=176 data-nosnippet>176</a>}
 <a href=#177 id=177 data-nosnippet>177</a>
-<a href=#178 id=178 data-nosnippet>178</a><span class="kw">fn </span>write_gain_table(
+<a href=#178 id=178 data-nosnippet>178</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_gain_table(
 <a href=#179 id=179 data-nosnippet>179</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
 <a href=#180 id=180 data-nosnippet>180</a>    measurement_set_name: String,
 <a href=#181 id=181 data-nosnippet>181</a>    request: <span class="kw-2">&amp;</span>GainSolveRequest,

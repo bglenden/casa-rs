@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["asdmsummary_front_end"]};

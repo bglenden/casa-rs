@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["FlagCmdAction","FlagCmdInputMode","FlagCmdListInput","FlagCmdOutcome","FlagCmdParam"],"fn":["flag_cmd"],"mod":["parser","table","xml"],"struct":["FlagCmdEntry","FlagCmdOptions","FlagCmdPlotData"]};

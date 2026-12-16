@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["list_vis"],"struct":["ListVisOptions"]};

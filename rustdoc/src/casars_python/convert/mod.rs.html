@@ -1214,4 +1214,16 @@
 <a href=#1214 id=1214 data-nosnippet>1214</a><span class="attr">#[cfg(test)]
 <a href=#1215 id=1215 data-nosnippet>1215</a>#[path = <span class="string">"../convert_tests.rs"</span>]
 <a href=#1216 id=1216 data-nosnippet>1216</a></span><span class="kw">mod </span>tests;
+<a href=#1217 id=1217 data-nosnippet>1217</a>
+<a href=#1218 id=1218 data-nosnippet>1218</a><span class="doccomment">/// Copy numeric input before releasing the GIL. Empty NumPy arrays may
+<a href=#1219 id=1219 data-nosnippet>1219</a>/// have zero or arbitrary strides that cannot describe mutable owned data.
+<a href=#1220 id=1220 data-nosnippet>1220</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>owned_doubles&lt;D: ndarray::Dimension&gt;(
+<a href=#1221 id=1221 data-nosnippet>1221</a>    view: ndarray::ArrayView&lt;<span class="lifetime">'_</span>, f64, D&gt;,
+<a href=#1222 id=1222 data-nosnippet>1222</a>) -&gt; ndarray::Array&lt;f64, D&gt; {
+<a href=#1223 id=1223 data-nosnippet>1223</a>    <span class="kw">if </span>view.is_empty() {
+<a href=#1224 id=1224 data-nosnippet>1224</a>        ndarray::Array::zeros(view.raw_dim())
+<a href=#1225 id=1225 data-nosnippet>1225</a>    } <span class="kw">else </span>{
+<a href=#1226 id=1226 data-nosnippet>1226</a>        view.to_owned()
+<a href=#1227 id=1227 data-nosnippet>1227</a>    }
+<a href=#1228 id=1228 data-nosnippet>1228</a>}
 </code></pre></div></section></main></body></html>

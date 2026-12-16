@@ -353,6 +353,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/casa-compatibility/" class="md-nav__link">
         
   
@@ -647,6 +675,45 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Numerical comparisons">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#combined-image-with-the-final-model-fixed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Combined image with the final model fixed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#precision-of-the-briggs-density" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Precision of the Briggs density
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#figure-2-imaging-control" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Figure 2 imaging control
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -669,6 +736,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Concatenation checks">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#r11-ancillary-table-comparison" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        R1.1 ancillary table comparison
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#raw-asdm-tables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Raw ASDM tables
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -690,12 +785,16 @@
 
 <h1 id="vla-data-combination-w49a-replay">VLA Data Combination W49A replay<a class="headerlink" href="#vla-data-combination-w49a-replay" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-05
+Last reality check: 2026-12-14
 Verification: just docs-check</p>
 <p>This replay for <a href="https://github.com/bglenden/casa-rs/issues/177">#177</a> verifies
 the VLA X-band analytic primary beam, reweighting, and selected MSv2
-concatenation behavior. The guide's complete concatenation and some
-imaging products still have gaps.</p>
+concatenation behavior. Public concatenation passes the visibility comparison. The combined
+image exceeds the numerical tolerance.</p>
+<p>The owner accepted the documented imaging and weighting differences
+for R1.1. The combined restored image still differs by 2.8531% normalized
+RMS. <a href="https://github.com/bglenden/casa-rs/issues/2770">#2770</a> tracks
+the unresolved cause and scientific impact outside R1.1.</p>
 <h2 id="source-and-procedure">Source and procedure<a class="headerlink" href="#source-and-procedure" title="Permanent link">&para;</a></h2>
 <p>The tutorial is <a href="https://casaguides.nrao.edu/index.php?title=VLA_Data_Combination-W49A-CASA6.7.2&amp;oldid=42192">CASA Guide revision 42192</a>,
 labelled CASA 6.7.2. The reference used CASA 6.7.6.14. The unmodified
@@ -779,7 +878,156 @@ and imaged both copies at 512 × 512 pixels with 2 arcsec cells. The primary
 beams matched exactly at the approximately 12.000807 GHz LSRK output
 frequency, with identical masks and matching coordinate metadata.</p>
 <p><img alt="CASA and casa-rs upper X-band beam profiles and pixel differences" src="x-band-primary-beam.png" /></p>
+<h3 id="combined-image-with-the-final-model-fixed">Combined image with the final model fixed<a class="headerlink" href="#combined-image-with-the-final-model-fixed" title="Permanent link">&para;</a></h3>
+<p>Use the CASA-concatenated MS for all four calls. Copy only the final
+model to a fresh prefix and repeat the combined imaging command with
+<code>niter=0</code> in CASA and on native CPU. Repeat with the model from the
+public native concatenation and imaging run. Both engines retain each
+supplied model pixel for pixel. All image, residual, PSF and sum of
+weights masks match.</p>
+<table>
+<thead>
+<tr>
+<th>Supplied model</th>
+<th style="text-align: right;">Image NRMS</th>
+<th style="text-align: right;">Residual NRMS</th>
+<th style="text-align: right;">CASA residual RMS (mJy/beam)</th>
+<th style="text-align: right;">CASA absolute peak (mJy/beam)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CASA</td>
+<td style="text-align: right;">0.00018088</td>
+<td style="text-align: right;">0.00025044</td>
+<td style="text-align: right;">1.112737</td>
+<td style="text-align: right;">2.37138</td>
+</tr>
+<tr>
+<td>Native</td>
+<td style="text-align: right;">0.00018084</td>
+<td style="text-align: right;">0.00025041</td>
+<td style="text-align: right;">1.112734</td>
+<td style="text-align: right;">2.38210</td>
+</tr>
+</tbody>
+</table>
+<p>CASA places the restored peak at (967, 602) in both cases. It changes
+from 31.6044 to 31.6941 mJy/beam. The maximum absolute residual moves
+one pixel from (1179, 738) to (1180, 738). The fixed-model controls
+localize most of the combined image difference to CLEAN component
+selection. They retain the 5.6304e-5 relative sum of weights error,
+above the 5e-5 gate, and do not clear the independent image failures.</p>
+<h3 id="precision-of-the-briggs-density">Precision of the Briggs density<a class="headerlink" href="#precision-of-the-briggs-density" title="Permanent link">&para;</a></h3>
+<p>For each original array, independently read the two WEIGHT values per
+row, average the correlations and reject channels flagged in either.
+Grid that weight and its conjugate on the 1280-square density grid.
+Use the stored channel frequencies, the 0.05 arcsec cell and the
+truncated cell indices of CASA's <code>VisImagingWeight::weightUniform</code>.
+Repeat the additions in single and double precision, keeping the input
+order fixed. For density D and total input weight S, the robust-zero
+factor is 50 S divided by the sum of D². Divide each sample weight by
+one plus this factor times the sample's density and sum the results.</p>
+<table>
+<thead>
+<tr>
+<th>Array</th>
+<th style="text-align: right;">Single-precision sum</th>
+<th style="text-align: right;">Double-precision sum</th>
+<th style="text-align: right;">Relative difference</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td style="text-align: right;">3.689452e14</td>
+<td style="text-align: right;">3.689372e14</td>
+<td style="text-align: right;">2.17e-5</td>
+</tr>
+<tr>
+<td>B</td>
+<td style="text-align: right;">3.365966e14</td>
+<td style="text-align: right;">3.364792e14</td>
+<td style="text-align: right;">3.49e-4</td>
+</tr>
+<tr>
+<td>C</td>
+<td style="text-align: right;">3.243454e14</td>
+<td style="text-align: right;">3.249448e14</td>
+<td style="text-align: right;">1.85e-3</td>
+</tr>
+<tr>
+<td>D</td>
+<td style="text-align: right;">2.807821e14</td>
+<td style="text-align: right;">2.826351e14</td>
+<td style="text-align: right;">6.60e-3</td>
+</tr>
+</tbody>
+</table>
+<p>This diagnostic uses one unpolarized weight per sample. Compare twice
+the sum to the two-correlation Stokes I result. For D it predicts
+5.61564e14 and 5.65270e14, within 1.4e-5 relative of the measured
+5.61569e14 in CASA and 5.65277e14 in casa-rs. CASA stores its density
+in a float matrix. The native density grid uses double precision.
+Switching only the native visibility grid between f32 and f64 leaves
+the D sum of weights unchanged. The approximation uses stored frequencies
+and does not establish an exact match or resolve the long CLEAN failures.</p>
+<h3 id="figure-2-imaging-control">Figure 2 imaging control<a class="headerlink" href="#figure-2-imaging-control" title="Permanent link">&para;</a></h3>
+<p>Repeat the four individual <code>tclean</code> calls before reweighting with
+<code>niter=1000</code> as in the prose. Keep all other settings from the script.
+The table gives full-array normalized RMS for the native CPU f64
+products relative to CASA. All listed pixel masks match. The failures
+also occur without concatenation or reweighting.</p>
+<table>
+<thead>
+<tr>
+<th>Configuration</th>
+<th style="text-align: right;">Major cycles, native</th>
+<th style="text-align: right;">Restored</th>
+<th style="text-align: right;">Residual</th>
+<th style="text-align: right;">Model</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0.01799</td>
+<td style="text-align: right;">0.02045</td>
+<td style="text-align: right;">0.20385</td>
+</tr>
+<tr>
+<td>B</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.01344</td>
+<td style="text-align: right;">0.02165</td>
+<td style="text-align: right;">0.68191</td>
+</tr>
+<tr>
+<td>C</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0.00802</td>
+<td style="text-align: right;">0.03426</td>
+<td style="text-align: right;">0.45959</td>
+</tr>
+<tr>
+<td>D</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">0.00442</td>
+<td style="text-align: right;">0.04550</td>
+<td style="text-align: right;">0.50493</td>
+</tr>
+</tbody>
+</table>
 <h2 id="figure-and-table-coverage">Figure and table coverage<a class="headerlink" href="#figure-and-table-coverage" title="Permanent link">&para;</a></h2>
+<p>The <a href="../artifacts/w49a-guide-review.pdf">19-page comparison</a> opens with
+the A-configuration observation and scan summary, followed by all
+15 guide figures. Figure 2 uses four crops of the original panel.
+The paired restored images share the 0.1 and 99.99 percentile limits
+of CASA. Signed differences have symmetric limits at the largest
+absolute error. All five image comparisons remain above tolerance.
+The A listing prints elapsed time as 8973 s in CASA and 8972.999999 s
+in casa-rs. The structured return values agree.</p>
 <table>
 <thead>
 <tr>
@@ -790,15 +1038,15 @@ frequency, with identical masks and matching coordinate metadata.</p>
 <tbody>
 <tr>
 <td><code>listobs</code> observation summary</td>
-<td>Both tasks returned the summary. Full table comparison remains open.</td>
+<td>The A-configuration structured summaries have identical keys and all 149 leaf values match exactly.</td>
 </tr>
 <tr>
 <td>Figures 1a–1d, individual uv coverage</td>
-<td>Both engines exported the four PNGs from channel 32 with the script's axis limits. Numerical plot comparison remains open.</td>
+<td>All four paired channel-32 point exports match byte for byte. See the <a href="../w49a-plotms/#individual-uv-exports">point counts</a>.</td>
 </tr>
 <tr>
 <td>Figure 2, individual images</td>
-<td>Paired zero-iteration products were compared. The guide's 1,000-iteration visual panel remains open.</td>
+<td>Paired zero-iteration products were compared. All four 1,000-iteration controls exceed the image limits. See review pages 6–9.</td>
 </tr>
 <tr>
 <td>Figures 3a–3d and 4a–4d, original and adjusted weights</td>
@@ -806,11 +1054,11 @@ frequency, with identical masks and matching coordinate metadata.</p>
 </tr>
 <tr>
 <td>Figure 5, combined uv coverage</td>
-<td>Both engines exported the PNG on the CASA-concatenated input. Native <code>concat</code> still refuses to discard unrepresented metadata from the original inputs.</td>
+<td>Both engines exported the PNG first on the common input and then on their own concatenations. See the <a href="../w49a-plotms/#uv-coverage">paired panels</a>.</td>
 </tr>
 <tr>
 <td>Figure 6, combined image</td>
-<td>The paired imaging control used the CASA concatenation. The native tutorial output remains open.</td>
+<td>Public native and CASA outputs reproduce the same errors as the common-input imaging control.</td>
 </tr>
 </tbody>
 </table>
@@ -823,18 +1071,58 @@ appended baseline. On a separate two-row input with four polarization
 products, public CASA and native <code>concat</code> matched the antenna IDs,
 <code>DATA</code>, <code>FLAG</code>, <code>WEIGHT</code>, <code>SIGMA</code>, and <code>UVW</code> exactly, including the
 cross-hand swap. Both outputs kept the empty POINTING schema.</p>
-<p>The unmodified four-input native guide run now reaches the loss check.
-It refuses to discard ancillary metadata, including <code>SYSPOWER</code>,
-<code>WEATHER</code>, antenna offsets, and FIELD and SPECTRAL_WINDOW columns. The
-saved CASA result holds 290,600 <code>SYSPOWER</code> rows and 719 <code>WEATHER</code> rows.</p>
-<p>A diagnostic creation run explicitly accepted the reported ancillary
-metadata losses. Its visibility table matched CASA on all 3,165,318 rows,
-including row order and antenna orientation. All 405,160,704 visibility
-values and sample flags matched exactly, along with row flags, weights,
-sigmas, UVW, both time columns, intervals, and exposures. Its empty
-POINTING table kept all four optional column keyword records. The complete
-native concat and combined-image comparison remain open.
-<a href="https://github.com/bglenden/casa-rs/issues/939">#939</a></p>
+<p>The public Python <code>concat</code> run at <code>a0d86bf90</code> used the four common
+reweighted inputs in script order A, B, C, D. The output order was
+B, A, D, C. All 405,160,704 visibility values and sample flags matched
+CASA in physical row order. The two engines separately ran the guide's
+combined <code>tclean</code> on their own outputs. Both reached 10,000 iterations
+in four major cycles with stop code 1. All compared masks matched.
+The primary beam and CLEAN mask were identical. PSF normalized RMS was
+3.43e-5. Sum of weights differed by 5.63e-5, above the 5e-5 limit.
+The restored image, model and residual reproduced the common-input
+errors above to six decimal places. The discrepancy is reproducible
+independently of the choice of concatenation writer.
+<a href="https://github.com/bglenden/casa-rs/issues/177">#177</a></p>
+<h3 id="r11-ancillary-table-comparison">R1.1 ancillary table comparison<a class="headerlink" href="#r11-ancillary-table-comparison" title="Permanent link">&para;</a></h3>
+<p>The shared creation writer was tested directly on the four reweighted
+inputs in B, A, D, C observation order. CASA 6.7.6.14 reopened the native
+output. DATA, FLAG, FLAG_ROW, WEIGHT, SIGMA, UVW, antenna IDs, field and
+data description IDs, TIME, TIME_CENTROID, INTERVAL and EXPOSURE matched
+the CASA output exactly across 3,165,318 rows. Antenna positions and
+offsets, the three FIELD reference columns, spectral-window BBC_NO,
+SDM_NUM_BIN and SDM_WINDOW_FUNCTION, and the 719 weather rows also matched.</p>
+<p>Compare the 1,162,509 SYSPOWER rows and 108 CALDEVICE rows against the
+four input tables. Map each input antenna position to the nearest output
+position within one metre and each input window to its corresponding
+output frequency. All compared cells matched after remapping, including
+undefined CALDEVICE cells. All 4,081 FLAG_CMD rows matched. CASA retains
+only B's rows in those tables. See the
+<a href="../../CASA%20%28C%2B%2B%29%20bugs/#w49a-concat-keeps-only-the-first-syspower-and-caldevice-tables-177">CASA metadata comparison</a>.
+This is a writer comparison. It does not establish full public guide parity.</p>
+<h3 id="raw-asdm-tables">Raw ASDM tables<a class="headerlink" href="#raw-asdm-tables" title="Permanent link">&para;</a></h3>
+<p>The MSv2 writer preserves the first input's conventional ASDM keywords.
+For subsequent inputs, look up the table through the MAIN record
+<code>CASA_RS_ASDM_PROVENANCE</code>. Its keys start at <code>INPUT_1</code> in writer order.
+For public concat this is chronological order for new outputs. Each input
+with raw tables has three fields.</p>
+<ul>
+<li><code>MS</code> gives the input basename. Use the input number to distinguish
+  repeated basenames.</li>
+<li><code>OBSERVATIONS</code> maps each contributing <code>OBSERVATION_&lt;source ID&gt;</code> to the
+  output MAIN observation ID. Both IDs are zero based.</li>
+<li><code>TABLES</code> maps original keywords to output MAIN keywords. For example,
+  <code>INPUT_2.TABLES.ASDM_RECEIVER</code> names <code>CASA_RS_INPUT_2_ASDM_RECEIVER</code>.
+  Follow that table keyword to read A's receiver records. Interpret raw
+  tags only within that input.</li>
+</ul>
+<p>CASA 6.7.6.14 reopened all eight tables from the four-input writer
+comparison. The observation IDs for B, A, D and C were 0, 1, 2 and 3.
+All table files except the independent lock files matched their input
+bytes. Readers using conventional ASDM keywords alone see only B.</p>
+<p>This supports standalone local tables. Nonlocal links, nested tables and
+further concatenation of an already separated output are refused pending
+<a href="https://github.com/bglenden/casa-rs/issues/2765">#2765</a>. Supply all
+original inputs in one call.</p>
 
 
 

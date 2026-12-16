@@ -60,53 +60,55 @@
 <a href=#60 id=60 data-nosnippet>60</a><span class="kw">mod </span>mscal_lookup;
 <a href=#61 id=61 data-nosnippet>61</a><span class="kw">mod </span>mscal_stokes;
 <a href=#62 id=62 data-nosnippet>62</a><span class="kw">mod </span>mscal_wavelengths;
-<a href=#63 id=63 data-nosnippet>63</a><span class="kw">mod </span>row_function;
-<a href=#64 id=64 data-nosnippet>64</a><span class="kw">mod </span>selection_filter;
-<a href=#65 id=65 data-nosnippet>65</a><span class="kw">mod </span>type_check;
-<a href=#66 id=66 data-nosnippet>66</a>
-<a href=#67 id=67 data-nosnippet>67</a><span class="kw">pub use </span>ast::{IndexStyle, Statement};
-<a href=#68 id=68 data-nosnippet>68</a><span class="kw">pub use </span>calc::{CalcOutput, evaluate_calc};
-<a href=#69 id=69 data-nosnippet>69</a><span class="kw">pub use </span>error::TaqlError;
-<a href=#70 id=70 data-nosnippet>70</a><span class="kw">pub use </span>exec::{
-<a href=#71 id=71 data-nosnippet>71</a>    TaqlExecution, TaqlResult, execute_for_tool, execute_readonly_for_tool, execute_with_rows,
-<a href=#72 id=72 data-nosnippet>72</a>};
-<a href=#73 id=73 data-nosnippet>73</a><span class="kw">pub use </span>mscal_wavelengths::UvwWavelengthScale;
-<a href=#74 id=74 data-nosnippet>74</a><span class="kw">pub use </span>row_function::BoundRowFunction;
-<a href=#75 id=75 data-nosnippet>75</a><span class="attr">#[doc(hidden)]
-<a href=#76 id=76 data-nosnippet>76</a></span><span class="kw">pub use </span>selection_filter::first_matching_row;
+<a href=#63 id=63 data-nosnippet>63</a><span class="kw">mod </span>record;
+<a href=#64 id=64 data-nosnippet>64</a><span class="kw">mod </span>row_function;
+<a href=#65 id=65 data-nosnippet>65</a><span class="kw">mod </span>selection_filter;
+<a href=#66 id=66 data-nosnippet>66</a><span class="kw">mod </span>type_check;
+<a href=#67 id=67 data-nosnippet>67</a>
+<a href=#68 id=68 data-nosnippet>68</a><span class="kw">pub use </span>ast::{IndexStyle, Statement};
+<a href=#69 id=69 data-nosnippet>69</a><span class="kw">pub use </span>calc::{CalcOutput, evaluate_calc};
+<a href=#70 id=70 data-nosnippet>70</a><span class="kw">pub use </span>error::TaqlError;
+<a href=#71 id=71 data-nosnippet>71</a><span class="kw">pub use </span>exec::{
+<a href=#72 id=72 data-nosnippet>72</a>    TaqlExecution, TaqlResult, execute_for_tool, execute_readonly_for_tool, execute_with_rows,
+<a href=#73 id=73 data-nosnippet>73</a>};
+<a href=#74 id=74 data-nosnippet>74</a><span class="kw">pub use </span>mscal_wavelengths::UvwWavelengthScale;
+<a href=#75 id=75 data-nosnippet>75</a><span class="kw">pub use </span>record::RecordExpression;
+<a href=#76 id=76 data-nosnippet>76</a><span class="kw">pub use </span>row_function::BoundRowFunction;
 <a href=#77 id=77 data-nosnippet>77</a><span class="attr">#[doc(hidden)]
-<a href=#78 id=78 data-nosnippet>78</a></span><span class="kw">pub use </span>type_check::{RecordExpressionType, validate_record_expression};
-<a href=#79 id=79 data-nosnippet>79</a>
-<a href=#80 id=80 data-nosnippet>80</a><span class="doccomment">/// Parses a TaQL query string into an AST [`Statement`].
-<a href=#81 id=81 data-nosnippet>81</a>///
-<a href=#82 id=82 data-nosnippet>82</a>/// This is the primary entry point for TaQL parsing. The returned AST
-<a href=#83 id=83 data-nosnippet>83</a>/// can be inspected, transformed, or passed to [`execute`] for evaluation
-<a href=#84 id=84 data-nosnippet>84</a>/// against a table.
-<a href=#85 id=85 data-nosnippet>85</a>///
-<a href=#86 id=86 data-nosnippet>86</a>/// # Errors
+<a href=#78 id=78 data-nosnippet>78</a></span><span class="kw">pub use </span>selection_filter::first_matching_row;
+<a href=#79 id=79 data-nosnippet>79</a><span class="attr">#[doc(hidden)]
+<a href=#80 id=80 data-nosnippet>80</a></span><span class="kw">pub use </span>type_check::{RecordExpressionType, validate_record_expression};
+<a href=#81 id=81 data-nosnippet>81</a>
+<a href=#82 id=82 data-nosnippet>82</a><span class="doccomment">/// Parses a TaQL query string into an AST [`Statement`].
+<a href=#83 id=83 data-nosnippet>83</a>///
+<a href=#84 id=84 data-nosnippet>84</a>/// This is the primary entry point for TaQL parsing. The returned AST
+<a href=#85 id=85 data-nosnippet>85</a>/// can be inspected, transformed, or passed to [`execute`] for evaluation
+<a href=#86 id=86 data-nosnippet>86</a>/// against a table.
 <a href=#87 id=87 data-nosnippet>87</a>///
-<a href=#88 id=88 data-nosnippet>88</a>/// Returns [`TaqlError`] if the query is syntactically invalid.
+<a href=#88 id=88 data-nosnippet>88</a>/// # Errors
 <a href=#89 id=89 data-nosnippet>89</a>///
-<a href=#90 id=90 data-nosnippet>90</a>/// # Examples
+<a href=#90 id=90 data-nosnippet>90</a>/// Returns [`TaqlError`] if the query is syntactically invalid.
 <a href=#91 id=91 data-nosnippet>91</a>///
-<a href=#92 id=92 data-nosnippet>92</a>/// ```rust
-<a href=#93 id=93 data-nosnippet>93</a>/// use casa_tables::taql;
-<a href=#94 id=94 data-nosnippet>94</a>///
-<a href=#95 id=95 data-nosnippet>95</a>/// let stmt = taql::parse("SELECT * WHERE flux &gt; 1.0").unwrap();
-<a href=#96 id=96 data-nosnippet>96</a>/// ```
-<a href=#97 id=97 data-nosnippet>97</a></span><span class="kw">pub fn </span>parse(query: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Statement, TaqlError&gt; {
-<a href=#98 id=98 data-nosnippet>98</a>    parser::Parser::new(query).parse_statement()
-<a href=#99 id=99 data-nosnippet>99</a>}
-<a href=#100 id=100 data-nosnippet>100</a>
-<a href=#101 id=101 data-nosnippet>101</a><span class="doccomment">/// Executes a parsed TaQL statement against a table.
-<a href=#102 id=102 data-nosnippet>102</a>///
-<a href=#103 id=103 data-nosnippet>103</a>/// For convenience methods, see [`Table::query`](crate::Table::query) and
-<a href=#104 id=104 data-nosnippet>104</a>/// [`Table::execute_taql`](crate::Table::execute_taql).
-<a href=#105 id=105 data-nosnippet>105</a>///
-<a href=#106 id=106 data-nosnippet>106</a>/// # Errors
+<a href=#92 id=92 data-nosnippet>92</a>/// # Examples
+<a href=#93 id=93 data-nosnippet>93</a>///
+<a href=#94 id=94 data-nosnippet>94</a>/// ```rust
+<a href=#95 id=95 data-nosnippet>95</a>/// use casa_tables::taql;
+<a href=#96 id=96 data-nosnippet>96</a>///
+<a href=#97 id=97 data-nosnippet>97</a>/// let stmt = taql::parse("SELECT * WHERE flux &gt; 1.0").unwrap();
+<a href=#98 id=98 data-nosnippet>98</a>/// ```
+<a href=#99 id=99 data-nosnippet>99</a></span><span class="kw">pub fn </span>parse(query: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Statement, TaqlError&gt; {
+<a href=#100 id=100 data-nosnippet>100</a>    parser::Parser::new(query).parse_statement()
+<a href=#101 id=101 data-nosnippet>101</a>}
+<a href=#102 id=102 data-nosnippet>102</a>
+<a href=#103 id=103 data-nosnippet>103</a><span class="doccomment">/// Executes a parsed TaQL statement against a table.
+<a href=#104 id=104 data-nosnippet>104</a>///
+<a href=#105 id=105 data-nosnippet>105</a>/// For convenience methods, see [`Table::query`](crate::Table::query) and
+<a href=#106 id=106 data-nosnippet>106</a>/// [`Table::execute_taql`](crate::Table::execute_taql).
 <a href=#107 id=107 data-nosnippet>107</a>///
-<a href=#108 id=108 data-nosnippet>108</a>/// Returns [`TaqlError`] on type errors, missing columns, or table errors.
-<a href=#109 id=109 data-nosnippet>109</a></span><span class="kw">pub fn </span>execute(stmt: <span class="kw-2">&amp;</span>Statement, table: <span class="kw-2">&amp;mut </span><span class="kw">crate</span>::Table) -&gt; <span class="prelude-ty">Result</span>&lt;TaqlResult, TaqlError&gt; {
-<a href=#110 id=110 data-nosnippet>110</a>    exec::execute(stmt, table)
-<a href=#111 id=111 data-nosnippet>111</a>}
+<a href=#108 id=108 data-nosnippet>108</a>/// # Errors
+<a href=#109 id=109 data-nosnippet>109</a>///
+<a href=#110 id=110 data-nosnippet>110</a>/// Returns [`TaqlError`] on type errors, missing columns, or table errors.
+<a href=#111 id=111 data-nosnippet>111</a></span><span class="kw">pub fn </span>execute(stmt: <span class="kw-2">&amp;</span>Statement, table: <span class="kw-2">&amp;mut </span><span class="kw">crate</span>::Table) -&gt; <span class="prelude-ty">Result</span>&lt;TaqlResult, TaqlError&gt; {
+<a href=#112 id=112 data-nosnippet>112</a>    exec::execute(stmt, table)
+<a href=#113 id=113 data-nosnippet>113</a>}
 </code></pre></div></section></main></body></html>

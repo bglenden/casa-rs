@@ -386,8 +386,8 @@
 <a href=#386 id=386 data-nosnippet>386</a>    }
 <a href=#387 id=387 data-nosnippet>387</a>    <span class="kw">if </span>!rows_written.is_empty() {
 <a href=#388 id=388 data-nosnippet>388</a>        lock.record_write();
-<a href=#389 id=389 data-nosnippet>389</a>        main.prepare_write()
-<a href=#390 id=390 data-nosnippet>390</a>            .using_write_lock(<span class="prelude-val">Some</span>(lock))
+<a href=#389 id=389 data-nosnippet>389</a>        main.prepare_patch()<span class="question-mark">?
+<a href=#390 id=390 data-nosnippet>390</a>            </span>.using_write_lock(<span class="prelude-val">Some</span>(lock))
 <a href=#391 id=391 data-nosnippet>391</a>            .save_selected_rows(<span class="kw-2">&amp;</span>changed, <span class="kw-2">&amp;</span>rows_written)<span class="question-mark">?</span>;
 <a href=#392 id=392 data-nosnippet>392</a>        main.discard_persisted_cell_updates(<span class="kw-2">&amp;</span>changed, <span class="kw-2">&amp;</span>rows_written);
 <a href=#393 id=393 data-nosnippet>393</a>    }

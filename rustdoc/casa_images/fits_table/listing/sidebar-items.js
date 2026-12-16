@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["FitsListingMessage"],"fn":["list_fits"]};
+window.SIDEBAR_ITEMS = {"enum":["FitsListingMessage"],"fn":["list_fits","list_fits_path"]};

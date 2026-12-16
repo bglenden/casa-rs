@@ -322,7 +322,7 @@
 <a href=#322 id=322 data-nosnippet>322</a>    <span class="comment">// Simulation analysis uses zero/empty geometry to inherit the sky model.
 <a href=#323 id=323 data-nosnippet>323</a>    // Its CASA defaults differ from tclean's positive explicit geometry.
 <a href=#324 id=324 data-nosnippet>324</a>    </span><span class="kw">let </span>designated = <span class="kw">match </span>(surface, binding.name.as_str()) {
-<a href=#325 id=325 data-nosnippet>325</a>        (<span class="string">"tsdimaging"</span>, <span class="string">"imsize"</span>) =&gt; <span class="prelude-val">Some</span>(<span class="string">"single_dish.imsize"</span>),
+<a href=#325 id=325 data-nosnippet>325</a>        (<span class="string">"tsdimaging" </span>| <span class="string">"sdintimaging"</span>, <span class="string">"imsize"</span>) =&gt; <span class="prelude-val">Some</span>(<span class="string">"single_dish.imsize"</span>),
 <a href=#326 id=326 data-nosnippet>326</a>        (<span class="string">"tsdimaging"</span>, <span class="string">"cell"</span>) =&gt; <span class="prelude-val">Some</span>(<span class="string">"single_dish.cell"</span>),
 <a href=#327 id=327 data-nosnippet>327</a>        (<span class="string">"simanalyze" </span>| <span class="string">"simalma"</span>, <span class="string">"imsize"</span>) =&gt; <span class="prelude-val">Some</span>(<span class="string">"simulation.analysis.imsize"</span>),
 <a href=#328 id=328 data-nosnippet>328</a>        (<span class="string">"simalma"</span>, <span class="string">"cell"</span>) =&gt; <span class="prelude-val">Some</span>(<span class="string">"simulation.alma.cell"</span>),

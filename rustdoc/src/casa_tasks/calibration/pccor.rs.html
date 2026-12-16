@@ -16,13 +16,13 @@
 <a href=#16 id=16 data-nosnippet>16</a>
 <a href=#17 id=17 data-nosnippet>17</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>run(task: <span class="kw-2">&amp;</span>TaskInvocation&lt;<span class="lifetime">'_</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TaskSuccess, TaskFailure&gt; {
 <a href=#18 id=18 data-nosnippet>18</a>    <span class="kw">let </span>vis = task.input_path(<span class="string">"vis"</span>)<span class="question-mark">?</span>;
-<a href=#19 id=19 data-nosnippet>19</a>    <span class="kw">if </span>casa_ms::observation_io::is_msv4_store(<span class="kw-2">&amp;</span>vis) {
-<a href=#20 id=20 data-nosnippet>20</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::calibration::cli::refuse_msv4(
-<a href=#21 id=21 data-nosnippet>21</a>            <span class="string">"vis"</span>,
-<a href=#22 id=22 data-nosnippet>22</a>            <span class="string">"pccor requires an MSv2 MeasurementSet with a PHASE_CAL subtable (#1055)"</span>,
-<a href=#23 id=23 data-nosnippet>23</a>        ));
-<a href=#24 id=24 data-nosnippet>24</a>    }
-<a href=#25 id=25 data-nosnippet>25</a>    <span class="kw">let </span>fringe = task.required_text(<span class="string">"ff_table"</span>)<span class="question-mark">?</span>;
+<a href=#19 id=19 data-nosnippet>19</a>    <span class="kw">let </span>fringe = task.required_text(<span class="string">"ff_table"</span>)<span class="question-mark">?</span>;
+<a href=#20 id=20 data-nosnippet>20</a>    <span class="kw">if </span>casa_ms::observation_io::is_msv4_store(<span class="kw-2">&amp;</span>vis) &amp;&amp; fringe == <span class="string">"none" </span>{
+<a href=#21 id=21 data-nosnippet>21</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::calibration::cli::refuse_msv4(
+<a href=#22 id=22 data-nosnippet>22</a>            <span class="string">"vis"</span>,
+<a href=#23 id=23 data-nosnippet>23</a>            <span class="string">"MSv4 pccor requires phase_calibration_xds and an explicit ff_table. Use MSv2 for automatic fringe fitting (#2599)"</span>,
+<a href=#24 id=24 data-nosnippet>24</a>        ));
+<a href=#25 id=25 data-nosnippet>25</a>    }
 <a href=#26 id=26 data-nosnippet>26</a>    <span class="kw">let </span>request = PccorRequest {
 <a href=#27 id=27 data-nosnippet>27</a>        vis,
 <a href=#28 id=28 data-nosnippet>28</a>        output: task.path(<span class="string">"pccor_caltable"</span>)<span class="question-mark">?</span>,

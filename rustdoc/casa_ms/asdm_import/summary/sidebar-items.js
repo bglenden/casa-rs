@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["asdm_summary","list_sdm"],"struct":["SdmAntennaInfo","SdmFieldInfo","SdmListing","SdmScanEntry","SdmSpectralWindowInfo"]};

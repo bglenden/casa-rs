@@ -14,7 +14,7 @@
 <a href=#14 id=14 data-nosnippet>14</a><span class="kw">use </span><span class="kw">super</span>::axis::{Axis, SampleCoordinates};
 <a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span><span class="kw">super</span>::selection::Expressions;
 <a href=#16 id=16 data-nosnippet>16</a><span class="kw">use </span><span class="kw">super</span>::table_data::{array, integer, number, subtable, text};
-<a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span>casa_ms::selection::syntax::parse_numeric_id_selector;
+<a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span>casa_ms::selection::syntax::NumericIdSet;
 <a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span>casa_ms::{MeasurementSet, SubtableId, subtable_path_from_main};
 <a href=#19 id=19 data-nosnippet>19</a>
 <a href=#20 id=20 data-nosnippet>20</a><span class="attr">#[derive(Clone, Copy)]
@@ -261,9 +261,9 @@
 <a href=#261 id=261 data-nosnippet>261</a>            </span>.ms
 <a href=#262 id=262 data-nosnippet>262</a>            .resolve_spw_selector(selection.spw)
 <a href=#263 id=263 data-nosnippet>263</a>            .map_err(display)<span class="question-mark">?</span>;
-<a href=#264 id=264 data-nosnippet>264</a>        <span class="kw">let </span>scans = parse_numeric_id_selector(selection.scan, <span class="string">"scan"</span>).map_err(display)<span class="question-mark">?</span>;
+<a href=#264 id=264 data-nosnippet>264</a>        <span class="kw">let </span>scans = NumericIdSet::parse(selection.scan, <span class="string">"scan"</span>).map_err(display)<span class="question-mark">?</span>;
 <a href=#265 id=265 data-nosnippet>265</a>        <span class="kw">let </span>observations =
-<a href=#266 id=266 data-nosnippet>266</a>            parse_numeric_id_selector(selection.observation, <span class="string">"observation"</span>).map_err(display)<span class="question-mark">?</span>;
+<a href=#266 id=266 data-nosnippet>266</a>            NumericIdSet::parse(selection.observation, <span class="string">"observation"</span>).map_err(display)<span class="question-mark">?</span>;
 <a href=#267 id=267 data-nosnippet>267</a>        <span class="kw">let </span>raw_rows = <span class="kw">if </span>selection.taql.is_empty() {
 <a href=#268 id=268 data-nosnippet>268</a>            (<span class="number">0</span>..source.row_count()).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;()
 <a href=#269 id=269 data-nosnippet>269</a>        } <span class="kw">else </span>{
@@ -292,8 +292,8 @@
 <a href=#292 id=292 data-nosnippet>292</a>            <span class="kw">let </span>metadata = RowMetadata::read(source, row, description[<span class="number">0</span>])<span class="question-mark">?</span>;
 <a href=#293 id=293 data-nosnippet>293</a>            <span class="kw">let </span>antenna = metadata.antenna1 <span class="kw">as </span>usize;
 <a href=#294 id=294 data-nosnippet>294</a>            <span class="kw">if </span>(fields.is_empty() || fields.contains(<span class="kw-2">&amp;</span>metadata.field))
-<a href=#295 id=295 data-nosnippet>295</a>                &amp;&amp; (scans.is_empty() || scans.contains(<span class="kw-2">&amp;</span>metadata.scan))
-<a href=#296 id=296 data-nosnippet>296</a>                &amp;&amp; (observations.is_empty() || observations.contains(<span class="kw-2">&amp;</span>metadata.observation))
+<a href=#295 id=295 data-nosnippet>295</a>                &amp;&amp; (scans.is_empty() || scans.contains(metadata.scan))
+<a href=#296 id=296 data-nosnippet>296</a>                &amp;&amp; (observations.is_empty() || observations.contains(metadata.observation))
 <a href=#297 id=297 data-nosnippet>297</a>                &amp;&amp; (antennas.is_empty() || antennas.contains(<span class="kw-2">&amp;</span>antenna))
 <a href=#298 id=298 data-nosnippet>298</a>                &amp;&amp; !excluded.contains(<span class="kw-2">&amp;</span>antenna)
 <a href=#299 id=299 data-nosnippet>299</a>            {

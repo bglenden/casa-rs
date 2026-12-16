@@ -185,8 +185,8 @@
 <a href=#185 id=185 data-nosnippet>185</a>    }
 <a href=#186 id=186 data-nosnippet>186</a>    <span class="kw">if </span>!changed.is_empty() {
 <a href=#187 id=187 data-nosnippet>187</a>        output
-<a href=#188 id=188 data-nosnippet>188</a>            .prepare_write()
-<a href=#189 id=189 data-nosnippet>189</a>            .save_selected_rows(<span class="kw-2">&amp;</span>[<span class="string">"CPARAM"</span>], <span class="kw-2">&amp;</span>changed)
+<a href=#188 id=188 data-nosnippet>188</a>            .prepare_patch()
+<a href=#189 id=189 data-nosnippet>189</a>            .and_then(|<span class="kw-2">mut </span>patch| patch.save_selected_rows(<span class="kw-2">&amp;</span>[<span class="string">"CPARAM"</span>], <span class="kw-2">&amp;</span>changed))
 <a href=#190 id=190 data-nosnippet>190</a>            .map_err(failed)<span class="question-mark">?</span>;
 <a href=#191 id=191 data-nosnippet>191</a>    }
 <a href=#192 id=192 data-nosnippet>192</a>    <span class="kw">for </span>name <span class="kw">in </span><span class="kw">crate</span>::constants::STANDARD_SUBTABLE_KEYWORDS {

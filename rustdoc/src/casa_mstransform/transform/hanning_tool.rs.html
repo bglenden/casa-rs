@@ -178,60 +178,62 @@
 <a href=#178 id=178 data-nosnippet>178</a>        .map(|(name, values)| (<span class="kw-2">*</span>name, values))
 <a href=#179 id=179 data-nosnippet>179</a>        .chain([(inputs.flag, <span class="kw-2">&amp;</span>flags), (weight, <span class="kw-2">&amp;</span>weights)])
 <a href=#180 id=180 data-nosnippet>180</a>        .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#181 id=181 data-nosnippet>181</a>    <span class="prelude-val">Ok</span>(table
-<a href=#182 id=182 data-nosnippet>182</a>        .prepare_write()
-<a href=#183 id=183 data-nosnippet>183</a>        .try_save_packed_array_rows_holding(first..last + <span class="number">1</span>, <span class="kw-2">&amp;</span>columns, lock)<span class="question-mark">?</span>)
-<a href=#184 id=184 data-nosnippet>184</a>}
-<a href=#185 id=185 data-nosnippet>185</a>
-<a href=#186 id=186 data-nosnippet>186</a><span class="kw">fn </span>smooth_batch(
-<a href=#187 id=187 data-nosnippet>187</a>    table: <span class="kw-2">&amp;</span>Table,
-<a href=#188 id=188 data-nosnippet>188</a>    rows: Vec&lt;usize&gt;,
-<a href=#189 id=189 data-nosnippet>189</a>    inputs: <span class="kw-2">&amp;</span>HanningColumns&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#190 id=190 data-nosnippet>190</a>    destinations: <span class="kw-2">&amp;</span>[VisibilityWriteDestination&lt;<span class="lifetime">'_</span>&gt;],
-<a href=#191 id=191 data-nosnippet>191</a>) -&gt; MsResult&lt;MeasurementSetMutationBatch&gt; {
-<a href=#192 id=192 data-nosnippet>192</a>    <span class="kw">let </span>weight = inputs.spectrum.unwrap_or(inputs.weight);
-<a href=#193 id=193 data-nosnippet>193</a>    <span class="kw">let </span><span class="kw-2">mut </span>flags = read_cells(table, inputs.flag, <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
-<a href=#194 id=194 data-nosnippet>194</a>    <span class="kw">let </span><span class="kw-2">mut </span>weights = read_cells(table, weight, <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
-<a href=#195 id=195 data-nosnippet>195</a>    <span class="kw">let </span><span class="kw-2">mut </span>columns = Vec::with_capacity(destinations.len() + <span class="number">2</span>);
-<a href=#196 id=196 data-nosnippet>196</a>    <span class="kw">for </span>destination <span class="kw">in </span>destinations {
-<a href=#197 id=197 data-nosnippet>197</a>        <span class="kw">let </span><span class="kw-2">mut </span>data = read_cells(table, destination.name(), <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
-<a href=#198 id=198 data-nosnippet>198</a>        <span class="kw">for </span>(data, flag) <span class="kw">in </span>data.iter_mut().zip(<span class="kw-2">&amp;</span>flags) {
-<a href=#199 id=199 data-nosnippet>199</a>            smooth_tool_array(data, flag.shape())<span class="question-mark">?</span>;
-<a href=#200 id=200 data-nosnippet>200</a>        }
-<a href=#201 id=201 data-nosnippet>201</a>        columns.extend(destination.batch(table, <span class="kw-2">&amp;</span>rows, data, <span class="prelude-val">None</span>)<span class="question-mark">?</span>);
-<a href=#202 id=202 data-nosnippet>202</a>    }
-<a href=#203 id=203 data-nosnippet>203</a>    <span class="kw">for </span>(flags, weights) <span class="kw">in </span>flags.iter_mut().zip(<span class="kw-2">&amp;mut </span>weights) {
-<a href=#204 id=204 data-nosnippet>204</a>        <span class="kw">if </span>!<span class="macro">matches!</span>(flags, ArrayValue::Bool(<span class="kw">_</span>)) {
-<a href=#205 id=205 data-nosnippet>205</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"FLAG must be Bool"</span>));
-<a href=#206 id=206 data-nosnippet>206</a>        }
-<a href=#207 id=207 data-nosnippet>207</a>        tool_weight(weights, flags.shape(), inputs.spectrum.is_some())<span class="question-mark">?</span>;
-<a href=#208 id=208 data-nosnippet>208</a>        flag(flags);
-<a href=#209 id=209 data-nosnippet>209</a>    }
-<a href=#210 id=210 data-nosnippet>210</a>    columns.push(array_column(inputs.flag, flags));
-<a href=#211 id=211 data-nosnippet>211</a>    columns.push(array_column(weight, weights));
-<a href=#212 id=212 data-nosnippet>212</a>    <span class="prelude-val">Ok</span>(MeasurementSetMutationBatch {
-<a href=#213 id=213 data-nosnippet>213</a>        row_indices: rows,
-<a href=#214 id=214 data-nosnippet>214</a>        columns,
-<a href=#215 id=215 data-nosnippet>215</a>    })
-<a href=#216 id=216 data-nosnippet>216</a>}
-<a href=#217 id=217 data-nosnippet>217</a>
-<a href=#218 id=218 data-nosnippet>218</a><span class="kw">fn </span>read_cells(table: <span class="kw-2">&amp;</span>Table, name: <span class="kw-2">&amp;</span>str, rows: <span class="kw-2">&amp;</span>[usize]) -&gt; MsResult&lt;Vec&lt;ArrayValue&gt;&gt; {
-<a href=#219 id=219 data-nosnippet>219</a>    table
-<a href=#220 id=220 data-nosnippet>220</a>        .column_accessor(name)<span class="question-mark">?
-<a href=#221 id=221 data-nosnippet>221</a>        </span>.array_cells_owned_uncached(rows)<span class="question-mark">?
-<a href=#222 id=222 data-nosnippet>222</a>        </span>.into_iter()
-<a href=#223 id=223 data-nosnippet>223</a>        .map(|value| value.ok_or_else(|| invalid(<span class="macro">format!</span>(<span class="string">"Hanning input {name} is undefined"</span>))))
-<a href=#224 id=224 data-nosnippet>224</a>        .collect()
-<a href=#225 id=225 data-nosnippet>225</a>}
-<a href=#226 id=226 data-nosnippet>226</a>
-<a href=#227 id=227 data-nosnippet>227</a><span class="kw">fn </span>array_column(name: <span class="kw-2">&amp;</span>str, values: Vec&lt;ArrayValue&gt;) -&gt; MeasurementSetMutationColumnBatch {
-<a href=#228 id=228 data-nosnippet>228</a>    MeasurementSetMutationColumnBatch {
-<a href=#229 id=229 data-nosnippet>229</a>        name: name.to_owned(),
-<a href=#230 id=230 data-nosnippet>230</a>        values: MeasurementSetMutationColumnValues::Arrays(values),
-<a href=#231 id=231 data-nosnippet>231</a>    }
-<a href=#232 id=232 data-nosnippet>232</a>}
-<a href=#233 id=233 data-nosnippet>233</a>
-<a href=#234 id=234 data-nosnippet>234</a><span class="kw">fn </span>invalid(error: <span class="kw">impl </span>std::fmt::Display) -&gt; MsError {
-<a href=#235 id=235 data-nosnippet>235</a>    MsError::InvalidInput(error.to_string())
-<a href=#236 id=236 data-nosnippet>236</a>}
+<a href=#181 id=181 data-nosnippet>181</a>    <span class="prelude-val">Ok</span>(table.prepare_patch()<span class="question-mark">?</span>.try_save_packed_array_rows_holding(
+<a href=#182 id=182 data-nosnippet>182</a>        first..last + <span class="number">1</span>,
+<a href=#183 id=183 data-nosnippet>183</a>        <span class="kw-2">&amp;</span>columns,
+<a href=#184 id=184 data-nosnippet>184</a>        lock,
+<a href=#185 id=185 data-nosnippet>185</a>    )<span class="question-mark">?</span>)
+<a href=#186 id=186 data-nosnippet>186</a>}
+<a href=#187 id=187 data-nosnippet>187</a>
+<a href=#188 id=188 data-nosnippet>188</a><span class="kw">fn </span>smooth_batch(
+<a href=#189 id=189 data-nosnippet>189</a>    table: <span class="kw-2">&amp;</span>Table,
+<a href=#190 id=190 data-nosnippet>190</a>    rows: Vec&lt;usize&gt;,
+<a href=#191 id=191 data-nosnippet>191</a>    inputs: <span class="kw-2">&amp;</span>HanningColumns&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#192 id=192 data-nosnippet>192</a>    destinations: <span class="kw-2">&amp;</span>[VisibilityWriteDestination&lt;<span class="lifetime">'_</span>&gt;],
+<a href=#193 id=193 data-nosnippet>193</a>) -&gt; MsResult&lt;MeasurementSetMutationBatch&gt; {
+<a href=#194 id=194 data-nosnippet>194</a>    <span class="kw">let </span>weight = inputs.spectrum.unwrap_or(inputs.weight);
+<a href=#195 id=195 data-nosnippet>195</a>    <span class="kw">let </span><span class="kw-2">mut </span>flags = read_cells(table, inputs.flag, <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
+<a href=#196 id=196 data-nosnippet>196</a>    <span class="kw">let </span><span class="kw-2">mut </span>weights = read_cells(table, weight, <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
+<a href=#197 id=197 data-nosnippet>197</a>    <span class="kw">let </span><span class="kw-2">mut </span>columns = Vec::with_capacity(destinations.len() + <span class="number">2</span>);
+<a href=#198 id=198 data-nosnippet>198</a>    <span class="kw">for </span>destination <span class="kw">in </span>destinations {
+<a href=#199 id=199 data-nosnippet>199</a>        <span class="kw">let </span><span class="kw-2">mut </span>data = read_cells(table, destination.name(), <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
+<a href=#200 id=200 data-nosnippet>200</a>        <span class="kw">for </span>(data, flag) <span class="kw">in </span>data.iter_mut().zip(<span class="kw-2">&amp;</span>flags) {
+<a href=#201 id=201 data-nosnippet>201</a>            smooth_tool_array(data, flag.shape())<span class="question-mark">?</span>;
+<a href=#202 id=202 data-nosnippet>202</a>        }
+<a href=#203 id=203 data-nosnippet>203</a>        columns.extend(destination.batch(table, <span class="kw-2">&amp;</span>rows, data, <span class="prelude-val">None</span>)<span class="question-mark">?</span>);
+<a href=#204 id=204 data-nosnippet>204</a>    }
+<a href=#205 id=205 data-nosnippet>205</a>    <span class="kw">for </span>(flags, weights) <span class="kw">in </span>flags.iter_mut().zip(<span class="kw-2">&amp;mut </span>weights) {
+<a href=#206 id=206 data-nosnippet>206</a>        <span class="kw">if </span>!<span class="macro">matches!</span>(flags, ArrayValue::Bool(<span class="kw">_</span>)) {
+<a href=#207 id=207 data-nosnippet>207</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"FLAG must be Bool"</span>));
+<a href=#208 id=208 data-nosnippet>208</a>        }
+<a href=#209 id=209 data-nosnippet>209</a>        tool_weight(weights, flags.shape(), inputs.spectrum.is_some())<span class="question-mark">?</span>;
+<a href=#210 id=210 data-nosnippet>210</a>        flag(flags);
+<a href=#211 id=211 data-nosnippet>211</a>    }
+<a href=#212 id=212 data-nosnippet>212</a>    columns.push(array_column(inputs.flag, flags));
+<a href=#213 id=213 data-nosnippet>213</a>    columns.push(array_column(weight, weights));
+<a href=#214 id=214 data-nosnippet>214</a>    <span class="prelude-val">Ok</span>(MeasurementSetMutationBatch {
+<a href=#215 id=215 data-nosnippet>215</a>        row_indices: rows,
+<a href=#216 id=216 data-nosnippet>216</a>        columns,
+<a href=#217 id=217 data-nosnippet>217</a>    })
+<a href=#218 id=218 data-nosnippet>218</a>}
+<a href=#219 id=219 data-nosnippet>219</a>
+<a href=#220 id=220 data-nosnippet>220</a><span class="kw">fn </span>read_cells(table: <span class="kw-2">&amp;</span>Table, name: <span class="kw-2">&amp;</span>str, rows: <span class="kw-2">&amp;</span>[usize]) -&gt; MsResult&lt;Vec&lt;ArrayValue&gt;&gt; {
+<a href=#221 id=221 data-nosnippet>221</a>    table
+<a href=#222 id=222 data-nosnippet>222</a>        .column_accessor(name)<span class="question-mark">?
+<a href=#223 id=223 data-nosnippet>223</a>        </span>.array_cells_owned_uncached(rows)<span class="question-mark">?
+<a href=#224 id=224 data-nosnippet>224</a>        </span>.into_iter()
+<a href=#225 id=225 data-nosnippet>225</a>        .map(|value| value.ok_or_else(|| invalid(<span class="macro">format!</span>(<span class="string">"Hanning input {name} is undefined"</span>))))
+<a href=#226 id=226 data-nosnippet>226</a>        .collect()
+<a href=#227 id=227 data-nosnippet>227</a>}
+<a href=#228 id=228 data-nosnippet>228</a>
+<a href=#229 id=229 data-nosnippet>229</a><span class="kw">fn </span>array_column(name: <span class="kw-2">&amp;</span>str, values: Vec&lt;ArrayValue&gt;) -&gt; MeasurementSetMutationColumnBatch {
+<a href=#230 id=230 data-nosnippet>230</a>    MeasurementSetMutationColumnBatch {
+<a href=#231 id=231 data-nosnippet>231</a>        name: name.to_owned(),
+<a href=#232 id=232 data-nosnippet>232</a>        values: MeasurementSetMutationColumnValues::Arrays(values),
+<a href=#233 id=233 data-nosnippet>233</a>    }
+<a href=#234 id=234 data-nosnippet>234</a>}
+<a href=#235 id=235 data-nosnippet>235</a>
+<a href=#236 id=236 data-nosnippet>236</a><span class="kw">fn </span>invalid(error: <span class="kw">impl </span>std::fmt::Display) -&gt; MsError {
+<a href=#237 id=237 data-nosnippet>237</a>    MsError::InvalidInput(error.to_string())
+<a href=#238 id=238 data-nosnippet>238</a>}
 </code></pre></div></section></main></body></html>

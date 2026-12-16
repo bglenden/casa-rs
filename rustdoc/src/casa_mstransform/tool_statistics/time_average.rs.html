@@ -9,7 +9,7 @@
 <a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span>ndarray::ArrayD;
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>num_complex::Complex32;
 <a href=#11 id=11 data-nosnippet>11</a>
-<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">super</span>::cube::{CubeInput, SampleAxes, WeightCells, read_cells, required};
+<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">super</span>::cube::{CubeInput, SampleAxes, WeightCells, required};
 <a href=#13 id=13 data-nosnippet>13</a><span class="kw">use </span><span class="kw">super</span>::reduction::Moments;
 <a href=#14 id=14 data-nosnippet>14</a><span class="kw">use </span><span class="kw">super</span>::rows::Row;
 <a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span><span class="kw">super</span>::spec::{Axis, Column, Weighting};
@@ -133,12 +133,12 @@
 <a href=#133 id=133 data-nosnippet>133</a>        <span class="kw">let </span>cells = input.read_data(name, <span class="kw-2">&amp;</span>physical)<span class="question-mark">?</span>;
 <a href=#134 id=134 data-nosnippet>134</a>        <span class="kw">let </span>table = input.table;
 <a href=#135 id=135 data-nosnippet>135</a>        <span class="kw">let </span>flags = <span class="kw">if </span><span class="self">self</span>.mask {
-<a href=#136 id=136 data-nosnippet>136</a>            read_cells(table, <span class="string">"FLAG"</span>, <span class="kw-2">&amp;</span>physical)<span class="question-mark">?
+<a href=#136 id=136 data-nosnippet>136</a>            input.read_column(<span class="string">"FLAG"</span>, <span class="kw-2">&amp;</span>physical)<span class="question-mark">?
 <a href=#137 id=137 data-nosnippet>137</a>        </span>} <span class="kw">else </span>{
 <a href=#138 id=138 data-nosnippet>138</a>            Vec::new()
 <a href=#139 id=139 data-nosnippet>139</a>        };
-<a href=#140 id=140 data-nosnippet>140</a>        <span class="kw">let </span>weights = WeightCells::read(table, <span class="kw-2">&amp;</span>physical, <span class="self">self</span>.weighting)<span class="question-mark">?</span>;
-<a href=#141 id=141 data-nosnippet>141</a>        <span class="kw">let </span>groups = <span class="self">self</span>.groups(table, rows, <span class="kw-2">&amp;</span>physical)<span class="question-mark">?</span>;
+<a href=#140 id=140 data-nosnippet>140</a>        <span class="kw">let </span>weights = WeightCells::read(table, input.parts, <span class="kw-2">&amp;</span>physical, <span class="self">self</span>.weighting)<span class="question-mark">?</span>;
+<a href=#141 id=141 data-nosnippet>141</a>        <span class="kw">let </span>groups = <span class="self">self</span>.groups(table, input.parts, rows, <span class="kw-2">&amp;</span>physical)<span class="question-mark">?</span>;
 <a href=#142 id=142 data-nosnippet>142</a>        <span class="kw">let </span>first = groups
 <a href=#143 id=143 data-nosnippet>143</a>            .first()
 <a href=#144 id=144 data-nosnippet>144</a>            .ok_or_else(|| shape_error(<span class="string">"baseline group"</span>))<span class="question-mark">?</span>;
@@ -203,123 +203,129 @@
 <a href=#203 id=203 data-nosnippet>203</a>        <span class="prelude-val">Ok</span>(center - interval * <span class="number">0.5</span>)
 <a href=#204 id=204 data-nosnippet>204</a>    }
 <a href=#205 id=205 data-nosnippet>205</a>
-<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">fn </span>groups(<span class="kw-2">&amp;</span><span class="self">self</span>, table: <span class="kw-2">&amp;</span>Table, rows: <span class="kw-2">&amp;</span>[Row], physical: <span class="kw-2">&amp;</span>[usize]) -&gt; MsResult&lt;Vec&lt;TimeGroup&gt;&gt; {
-<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw">let </span>uvw = <span class="kw">if </span><span class="self">self</span>.max_uvw_distance &gt; <span class="number">0.0 </span>{
-<a href=#208 id=208 data-nosnippet>208</a>            read_cells(table, <span class="string">"UVW"</span>, physical)<span class="question-mark">?
-<a href=#209 id=209 data-nosnippet>209</a>        </span>} <span class="kw">else </span>{
-<a href=#210 id=210 data-nosnippet>210</a>            Vec::new()
-<a href=#211 id=211 data-nosnippet>211</a>        };
-<a href=#212 id=212 data-nosnippet>212</a>        <span class="kw">let </span><span class="kw-2">mut </span>samples = Vec::with_capacity(rows.len());
-<a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">for </span>(row, metadata) <span class="kw">in </span>rows.iter().enumerate() {
-<a href=#214 id=214 data-nosnippet>214</a>            <span class="kw">let </span>xyz = <span class="kw">if </span>uvw.is_empty() {
-<a href=#215 id=215 data-nosnippet>215</a>                [<span class="number">0.0</span>; <span class="number">3</span>]
-<a href=#216 id=216 data-nosnippet>216</a>            } <span class="kw">else </span>{
-<a href=#217 id=217 data-nosnippet>217</a>                <span class="kw">let </span>ArrayValue::Float64(cell) = required(<span class="kw-2">&amp;</span>uvw, row, metadata.physical, <span class="string">"UVW"</span>)<span class="question-mark">?
-<a href=#218 id=218 data-nosnippet>218</a>                </span><span class="kw">else </span>{
-<a href=#219 id=219 data-nosnippet>219</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(shape_error(<span class="string">"UVW"</span>));
-<a href=#220 id=220 data-nosnippet>220</a>                };
-<a href=#221 id=221 data-nosnippet>221</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>[u, v, w]) = cell.as_slice() <span class="kw">else </span>{
-<a href=#222 id=222 data-nosnippet>222</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(shape_error(<span class="string">"UVW"</span>));
-<a href=#223 id=223 data-nosnippet>223</a>                };
-<a href=#224 id=224 data-nosnippet>224</a>                [u, v, w]
-<a href=#225 id=225 data-nosnippet>225</a>            };
-<a href=#226 id=226 data-nosnippet>226</a>            <span class="comment">// Rows in this call already belong to one reporting bin and
-<a href=#227 id=227 data-nosnippet>227</a>            // one ARRAY/FIELD/DATA_DESC group.
-<a href=#228 id=228 data-nosnippet>228</a>            </span>samples.push(TimeSample {
-<a href=#229 id=229 data-nosnippet>229</a>                row,
-<a href=#230 id=230 data-nosnippet>230</a>                description: <span class="number">0</span>,
-<a href=#231 id=231 data-nosnippet>231</a>                chunk: TimeChunk([<span class="number">0</span>; <span class="number">8</span>]),
-<a href=#232 id=232 data-nosnippet>232</a>                time: metadata.time,
-<a href=#233 id=233 data-nosnippet>233</a>                antenna_pair: [metadata.antenna1, metadata.antenna2],
-<a href=#234 id=234 data-nosnippet>234</a>                uvw: xyz,
-<a href=#235 id=235 data-nosnippet>235</a>            });
-<a href=#236 id=236 data-nosnippet>236</a>        }
-<a href=#237 id=237 data-nosnippet>237</a>        <span class="prelude-val">Ok</span>(group_baselines(
-<a href=#238 id=238 data-nosnippet>238</a>            samples,
-<a href=#239 id=239 data-nosnippet>239</a>            <span class="self">self</span>.seconds,
-<a href=#240 id=240 data-nosnippet>240</a>            <span class="self">self</span>.max_uvw_distance,
-<a href=#241 id=241 data-nosnippet>241</a>            <span class="kw-2">&amp;</span>[<span class="number">0</span>],
-<a href=#242 id=242 data-nosnippet>242</a>            <span class="prelude-val">None</span>,
-<a href=#243 id=243 data-nosnippet>243</a>        ))
-<a href=#244 id=244 data-nosnippet>244</a>    }
-<a href=#245 id=245 data-nosnippet>245</a>}
-<a href=#246 id=246 data-nosnippet>246</a>
-<a href=#247 id=247 data-nosnippet>247</a><span class="kw">struct </span>GroupCells&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#248 id=248 data-nosnippet>248</a>    slot: usize,
-<a href=#249 id=249 data-nosnippet>249</a>    value: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>ArrayValue,
-<a href=#250 id=250 data-nosnippet>250</a>    flags: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'a </span>ArrayD&lt;bool&gt;&gt;,
+<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">fn </span>groups(
+<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#208 id=208 data-nosnippet>208</a>        table: <span class="kw-2">&amp;</span>Table,
+<a href=#209 id=209 data-nosnippet>209</a>        parts: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>[<span class="kw">super</span>::packed::PhysicalPart]&gt;,
+<a href=#210 id=210 data-nosnippet>210</a>        rows: <span class="kw-2">&amp;</span>[Row],
+<a href=#211 id=211 data-nosnippet>211</a>        physical: <span class="kw-2">&amp;</span>[usize],
+<a href=#212 id=212 data-nosnippet>212</a>    ) -&gt; MsResult&lt;Vec&lt;TimeGroup&gt;&gt; {
+<a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">let </span>uvw = <span class="kw">if </span><span class="self">self</span>.max_uvw_distance &gt; <span class="number">0.0 </span>{
+<a href=#214 id=214 data-nosnippet>214</a>            <span class="kw">super</span>::cube::read_cells_layout(table, parts, <span class="string">"UVW"</span>, physical)<span class="question-mark">?
+<a href=#215 id=215 data-nosnippet>215</a>        </span>} <span class="kw">else </span>{
+<a href=#216 id=216 data-nosnippet>216</a>            Vec::new()
+<a href=#217 id=217 data-nosnippet>217</a>        };
+<a href=#218 id=218 data-nosnippet>218</a>        <span class="kw">let </span><span class="kw-2">mut </span>samples = Vec::with_capacity(rows.len());
+<a href=#219 id=219 data-nosnippet>219</a>        <span class="kw">for </span>(row, metadata) <span class="kw">in </span>rows.iter().enumerate() {
+<a href=#220 id=220 data-nosnippet>220</a>            <span class="kw">let </span>xyz = <span class="kw">if </span>uvw.is_empty() {
+<a href=#221 id=221 data-nosnippet>221</a>                [<span class="number">0.0</span>; <span class="number">3</span>]
+<a href=#222 id=222 data-nosnippet>222</a>            } <span class="kw">else </span>{
+<a href=#223 id=223 data-nosnippet>223</a>                <span class="kw">let </span>ArrayValue::Float64(cell) = required(<span class="kw-2">&amp;</span>uvw, row, metadata.physical, <span class="string">"UVW"</span>)<span class="question-mark">?
+<a href=#224 id=224 data-nosnippet>224</a>                </span><span class="kw">else </span>{
+<a href=#225 id=225 data-nosnippet>225</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(shape_error(<span class="string">"UVW"</span>));
+<a href=#226 id=226 data-nosnippet>226</a>                };
+<a href=#227 id=227 data-nosnippet>227</a>                <span class="kw">let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>[u, v, w]) = cell.as_slice() <span class="kw">else </span>{
+<a href=#228 id=228 data-nosnippet>228</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(shape_error(<span class="string">"UVW"</span>));
+<a href=#229 id=229 data-nosnippet>229</a>                };
+<a href=#230 id=230 data-nosnippet>230</a>                [u, v, w]
+<a href=#231 id=231 data-nosnippet>231</a>            };
+<a href=#232 id=232 data-nosnippet>232</a>            <span class="comment">// Rows in this call already belong to one reporting bin and
+<a href=#233 id=233 data-nosnippet>233</a>            // one ARRAY/FIELD/DATA_DESC group.
+<a href=#234 id=234 data-nosnippet>234</a>            </span>samples.push(TimeSample {
+<a href=#235 id=235 data-nosnippet>235</a>                row,
+<a href=#236 id=236 data-nosnippet>236</a>                description: <span class="number">0</span>,
+<a href=#237 id=237 data-nosnippet>237</a>                chunk: TimeChunk([<span class="number">0</span>; <span class="number">8</span>]),
+<a href=#238 id=238 data-nosnippet>238</a>                time: metadata.time,
+<a href=#239 id=239 data-nosnippet>239</a>                antenna_pair: [metadata.antenna1, metadata.antenna2],
+<a href=#240 id=240 data-nosnippet>240</a>                uvw: xyz,
+<a href=#241 id=241 data-nosnippet>241</a>            });
+<a href=#242 id=242 data-nosnippet>242</a>        }
+<a href=#243 id=243 data-nosnippet>243</a>        <span class="prelude-val">Ok</span>(group_baselines(
+<a href=#244 id=244 data-nosnippet>244</a>            samples,
+<a href=#245 id=245 data-nosnippet>245</a>            <span class="self">self</span>.seconds,
+<a href=#246 id=246 data-nosnippet>246</a>            <span class="self">self</span>.max_uvw_distance,
+<a href=#247 id=247 data-nosnippet>247</a>            <span class="kw-2">&amp;</span>[<span class="number">0</span>],
+<a href=#248 id=248 data-nosnippet>248</a>            <span class="prelude-val">None</span>,
+<a href=#249 id=249 data-nosnippet>249</a>        ))
+<a href=#250 id=250 data-nosnippet>250</a>    }
 <a href=#251 id=251 data-nosnippet>251</a>}
 <a href=#252 id=252 data-nosnippet>252</a>
-<a href=#253 id=253 data-nosnippet>253</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; GroupCells&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#254 id=254 data-nosnippet>254</a>    <span class="kw">fn </span>read(
-<a href=#255 id=255 data-nosnippet>255</a>        group: <span class="kw-2">&amp;</span>TimeGroup,
-<a href=#256 id=256 data-nosnippet>256</a>        rows: <span class="kw-2">&amp;</span>[Row],
-<a href=#257 id=257 data-nosnippet>257</a>        cells: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>[<span class="prelude-ty">Option</span>&lt;ArrayValue&gt;],
-<a href=#258 id=258 data-nosnippet>258</a>        flags: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>[<span class="prelude-ty">Option</span>&lt;ArrayValue&gt;],
-<a href=#259 id=259 data-nosnippet>259</a>        name: <span class="kw-2">&amp;</span>str,
-<a href=#260 id=260 data-nosnippet>260</a>    ) -&gt; MsResult&lt;Vec&lt;<span class="self">Self</span>&gt;&gt; {
-<a href=#261 id=261 data-nosnippet>261</a>        group
-<a href=#262 id=262 data-nosnippet>262</a>            .rows
-<a href=#263 id=263 data-nosnippet>263</a>            .iter()
-<a href=#264 id=264 data-nosnippet>264</a>            .map(|row| {
-<a href=#265 id=265 data-nosnippet>265</a>                <span class="kw">let </span>slot = row.physical;
-<a href=#266 id=266 data-nosnippet>266</a>                <span class="kw">let </span>physical = rows[slot].physical;
-<a href=#267 id=267 data-nosnippet>267</a>                <span class="kw">let </span>value = required(cells, slot, physical, name)<span class="question-mark">?</span>;
-<a href=#268 id=268 data-nosnippet>268</a>                <span class="kw">let </span>flags = <span class="kw">if </span>flags.is_empty() {
-<a href=#269 id=269 data-nosnippet>269</a>                    <span class="prelude-val">None
-<a href=#270 id=270 data-nosnippet>270</a>                </span>} <span class="kw">else </span>{
-<a href=#271 id=271 data-nosnippet>271</a>                    <span class="kw">let </span>ArrayValue::Bool(flags) = required(flags, slot, physical, <span class="string">"FLAG"</span>)<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#272 id=272 data-nosnippet>272</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(shape_error(<span class="string">"FLAG"</span>));
-<a href=#273 id=273 data-nosnippet>273</a>                    };
-<a href=#274 id=274 data-nosnippet>274</a>                    <span class="prelude-val">Some</span>(flags)
-<a href=#275 id=275 data-nosnippet>275</a>                };
-<a href=#276 id=276 data-nosnippet>276</a>                <span class="prelude-val">Ok</span>(<span class="self">Self </span>{ slot, value, flags })
-<a href=#277 id=277 data-nosnippet>277</a>            })
-<a href=#278 id=278 data-nosnippet>278</a>            .collect()
-<a href=#279 id=279 data-nosnippet>279</a>    }
-<a href=#280 id=280 data-nosnippet>280</a>}
-<a href=#281 id=281 data-nosnippet>281</a>
-<a href=#282 id=282 data-nosnippet>282</a><span class="kw">fn </span>average&lt;T&gt;(
-<a href=#283 id=283 data-nosnippet>283</a>    group: <span class="kw-2">&amp;</span>[GroupCells&lt;<span class="lifetime">'_</span>&gt;],
-<a href=#284 id=284 data-nosnippet>284</a>    position: [usize; <span class="number">2</span>],
-<a href=#285 id=285 data-nosnippet>285</a>    weights: <span class="kw-2">&amp;</span>WeightCells,
-<a href=#286 id=286 data-nosnippet>286</a>    project: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>ArrayValue) -&gt; <span class="prelude-ty">Option</span>&lt;T&gt;,
-<a href=#287 id=287 data-nosnippet>287</a>) -&gt; MsResult&lt;(T, f32, bool)&gt;
-<a href=#288 id=288 data-nosnippet>288</a><span class="kw">where
-<a href=#289 id=289 data-nosnippet>289</a>    </span>T: AddAssign + Copy + Default + Mul&lt;f32, Output = T&gt; + Div&lt;f32, Output = T&gt;,
-<a href=#290 id=290 data-nosnippet>290</a>{
-<a href=#291 id=291 data-nosnippet>291</a>    <span class="kw">let </span><span class="kw-2">mut </span>sum = T::default();
-<a href=#292 id=292 data-nosnippet>292</a>    <span class="kw">let </span><span class="kw-2">mut </span>sum_weights = <span class="number">0.0</span>;
-<a href=#293 id=293 data-nosnippet>293</a>    <span class="kw">let </span><span class="kw-2">mut </span>all_flagged = <span class="bool-val">true</span>;
-<a href=#294 id=294 data-nosnippet>294</a>    <span class="kw">for </span>cell <span class="kw">in </span>group {
-<a href=#295 id=295 data-nosnippet>295</a>        <span class="kw">let </span>flagged = <span class="kw">match </span>cell.flags {
-<a href=#296 id=296 data-nosnippet>296</a>            <span class="prelude-val">Some</span>(flags) =&gt; <span class="kw-2">*</span>flags.get(position).ok_or_else(|| shape_error(<span class="string">"FLAG"</span>))<span class="question-mark">?</span>,
-<a href=#297 id=297 data-nosnippet>297</a>            <span class="prelude-val">None </span>=&gt; <span class="bool-val">false</span>,
-<a href=#298 id=298 data-nosnippet>298</a>        };
-<a href=#299 id=299 data-nosnippet>299</a>        <span class="kw">if </span>!all_flagged &amp;&amp; flagged {
-<a href=#300 id=300 data-nosnippet>300</a>            <span class="kw">continue</span>;
-<a href=#301 id=301 data-nosnippet>301</a>        }
-<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">if </span>all_flagged &amp;&amp; !flagged {
-<a href=#303 id=303 data-nosnippet>303</a>            sum = T::default();
-<a href=#304 id=304 data-nosnippet>304</a>            sum_weights = <span class="number">0.0</span>;
-<a href=#305 id=305 data-nosnippet>305</a>            all_flagged = <span class="bool-val">false</span>;
-<a href=#306 id=306 data-nosnippet>306</a>        }
-<a href=#307 id=307 data-nosnippet>307</a>        <span class="kw">let </span>weight = weights.row(cell.slot).get(position[<span class="number">0</span>], position[<span class="number">1</span>])<span class="question-mark">? </span><span class="kw">as </span>f32;
-<a href=#308 id=308 data-nosnippet>308</a>        <span class="kw">let </span>value = project(cell.value).ok_or_else(|| shape_error(<span class="string">"visibility"</span>))<span class="question-mark">?</span>;
-<a href=#309 id=309 data-nosnippet>309</a>        sum += value * weight;
-<a href=#310 id=310 data-nosnippet>310</a>        sum_weights += weight;
-<a href=#311 id=311 data-nosnippet>311</a>    }
-<a href=#312 id=312 data-nosnippet>312</a>    <span class="kw">let </span>mean = <span class="kw">if </span>sum_weights &gt; <span class="number">0.0 </span>{
-<a href=#313 id=313 data-nosnippet>313</a>        sum / sum_weights
-<a href=#314 id=314 data-nosnippet>314</a>    } <span class="kw">else </span>{
-<a href=#315 id=315 data-nosnippet>315</a>        sum
-<a href=#316 id=316 data-nosnippet>316</a>    };
-<a href=#317 id=317 data-nosnippet>317</a>    <span class="prelude-val">Ok</span>((mean, sum_weights, all_flagged))
-<a href=#318 id=318 data-nosnippet>318</a>}
-<a href=#319 id=319 data-nosnippet>319</a>
-<a href=#320 id=320 data-nosnippet>320</a><span class="kw">fn </span>shape_error(column: <span class="kw-2">&amp;</span>str) -&gt; MsError {
-<a href=#321 id=321 data-nosnippet>321</a>    MsError::InvalidInput(<span class="macro">format!</span>(
-<a href=#322 id=322 data-nosnippet>322</a>        <span class="string">"invalid {column} cell shape in statistics time averaging"
-<a href=#323 id=323 data-nosnippet>323</a>    </span>))
+<a href=#253 id=253 data-nosnippet>253</a><span class="kw">struct </span>GroupCells&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#254 id=254 data-nosnippet>254</a>    slot: usize,
+<a href=#255 id=255 data-nosnippet>255</a>    value: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>ArrayValue,
+<a href=#256 id=256 data-nosnippet>256</a>    flags: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'a </span>ArrayD&lt;bool&gt;&gt;,
+<a href=#257 id=257 data-nosnippet>257</a>}
+<a href=#258 id=258 data-nosnippet>258</a>
+<a href=#259 id=259 data-nosnippet>259</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; GroupCells&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#260 id=260 data-nosnippet>260</a>    <span class="kw">fn </span>read(
+<a href=#261 id=261 data-nosnippet>261</a>        group: <span class="kw-2">&amp;</span>TimeGroup,
+<a href=#262 id=262 data-nosnippet>262</a>        rows: <span class="kw-2">&amp;</span>[Row],
+<a href=#263 id=263 data-nosnippet>263</a>        cells: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>[<span class="prelude-ty">Option</span>&lt;ArrayValue&gt;],
+<a href=#264 id=264 data-nosnippet>264</a>        flags: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>[<span class="prelude-ty">Option</span>&lt;ArrayValue&gt;],
+<a href=#265 id=265 data-nosnippet>265</a>        name: <span class="kw-2">&amp;</span>str,
+<a href=#266 id=266 data-nosnippet>266</a>    ) -&gt; MsResult&lt;Vec&lt;<span class="self">Self</span>&gt;&gt; {
+<a href=#267 id=267 data-nosnippet>267</a>        group
+<a href=#268 id=268 data-nosnippet>268</a>            .rows
+<a href=#269 id=269 data-nosnippet>269</a>            .iter()
+<a href=#270 id=270 data-nosnippet>270</a>            .map(|row| {
+<a href=#271 id=271 data-nosnippet>271</a>                <span class="kw">let </span>slot = row.physical;
+<a href=#272 id=272 data-nosnippet>272</a>                <span class="kw">let </span>physical = rows[slot].physical;
+<a href=#273 id=273 data-nosnippet>273</a>                <span class="kw">let </span>value = required(cells, slot, physical, name)<span class="question-mark">?</span>;
+<a href=#274 id=274 data-nosnippet>274</a>                <span class="kw">let </span>flags = <span class="kw">if </span>flags.is_empty() {
+<a href=#275 id=275 data-nosnippet>275</a>                    <span class="prelude-val">None
+<a href=#276 id=276 data-nosnippet>276</a>                </span>} <span class="kw">else </span>{
+<a href=#277 id=277 data-nosnippet>277</a>                    <span class="kw">let </span>ArrayValue::Bool(flags) = required(flags, slot, physical, <span class="string">"FLAG"</span>)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#278 id=278 data-nosnippet>278</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(shape_error(<span class="string">"FLAG"</span>));
+<a href=#279 id=279 data-nosnippet>279</a>                    };
+<a href=#280 id=280 data-nosnippet>280</a>                    <span class="prelude-val">Some</span>(flags)
+<a href=#281 id=281 data-nosnippet>281</a>                };
+<a href=#282 id=282 data-nosnippet>282</a>                <span class="prelude-val">Ok</span>(<span class="self">Self </span>{ slot, value, flags })
+<a href=#283 id=283 data-nosnippet>283</a>            })
+<a href=#284 id=284 data-nosnippet>284</a>            .collect()
+<a href=#285 id=285 data-nosnippet>285</a>    }
+<a href=#286 id=286 data-nosnippet>286</a>}
+<a href=#287 id=287 data-nosnippet>287</a>
+<a href=#288 id=288 data-nosnippet>288</a><span class="kw">fn </span>average&lt;T&gt;(
+<a href=#289 id=289 data-nosnippet>289</a>    group: <span class="kw-2">&amp;</span>[GroupCells&lt;<span class="lifetime">'_</span>&gt;],
+<a href=#290 id=290 data-nosnippet>290</a>    position: [usize; <span class="number">2</span>],
+<a href=#291 id=291 data-nosnippet>291</a>    weights: <span class="kw-2">&amp;</span>WeightCells,
+<a href=#292 id=292 data-nosnippet>292</a>    project: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>ArrayValue) -&gt; <span class="prelude-ty">Option</span>&lt;T&gt;,
+<a href=#293 id=293 data-nosnippet>293</a>) -&gt; MsResult&lt;(T, f32, bool)&gt;
+<a href=#294 id=294 data-nosnippet>294</a><span class="kw">where
+<a href=#295 id=295 data-nosnippet>295</a>    </span>T: AddAssign + Copy + Default + Mul&lt;f32, Output = T&gt; + Div&lt;f32, Output = T&gt;,
+<a href=#296 id=296 data-nosnippet>296</a>{
+<a href=#297 id=297 data-nosnippet>297</a>    <span class="kw">let </span><span class="kw-2">mut </span>sum = T::default();
+<a href=#298 id=298 data-nosnippet>298</a>    <span class="kw">let </span><span class="kw-2">mut </span>sum_weights = <span class="number">0.0</span>;
+<a href=#299 id=299 data-nosnippet>299</a>    <span class="kw">let </span><span class="kw-2">mut </span>all_flagged = <span class="bool-val">true</span>;
+<a href=#300 id=300 data-nosnippet>300</a>    <span class="kw">for </span>cell <span class="kw">in </span>group {
+<a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">let </span>flagged = <span class="kw">match </span>cell.flags {
+<a href=#302 id=302 data-nosnippet>302</a>            <span class="prelude-val">Some</span>(flags) =&gt; <span class="kw-2">*</span>flags.get(position).ok_or_else(|| shape_error(<span class="string">"FLAG"</span>))<span class="question-mark">?</span>,
+<a href=#303 id=303 data-nosnippet>303</a>            <span class="prelude-val">None </span>=&gt; <span class="bool-val">false</span>,
+<a href=#304 id=304 data-nosnippet>304</a>        };
+<a href=#305 id=305 data-nosnippet>305</a>        <span class="kw">if </span>!all_flagged &amp;&amp; flagged {
+<a href=#306 id=306 data-nosnippet>306</a>            <span class="kw">continue</span>;
+<a href=#307 id=307 data-nosnippet>307</a>        }
+<a href=#308 id=308 data-nosnippet>308</a>        <span class="kw">if </span>all_flagged &amp;&amp; !flagged {
+<a href=#309 id=309 data-nosnippet>309</a>            sum = T::default();
+<a href=#310 id=310 data-nosnippet>310</a>            sum_weights = <span class="number">0.0</span>;
+<a href=#311 id=311 data-nosnippet>311</a>            all_flagged = <span class="bool-val">false</span>;
+<a href=#312 id=312 data-nosnippet>312</a>        }
+<a href=#313 id=313 data-nosnippet>313</a>        <span class="kw">let </span>weight = weights.row(cell.slot).get(position[<span class="number">0</span>], position[<span class="number">1</span>])<span class="question-mark">? </span><span class="kw">as </span>f32;
+<a href=#314 id=314 data-nosnippet>314</a>        <span class="kw">let </span>value = project(cell.value).ok_or_else(|| shape_error(<span class="string">"visibility"</span>))<span class="question-mark">?</span>;
+<a href=#315 id=315 data-nosnippet>315</a>        sum += value * weight;
+<a href=#316 id=316 data-nosnippet>316</a>        sum_weights += weight;
+<a href=#317 id=317 data-nosnippet>317</a>    }
+<a href=#318 id=318 data-nosnippet>318</a>    <span class="kw">let </span>mean = <span class="kw">if </span>sum_weights &gt; <span class="number">0.0 </span>{
+<a href=#319 id=319 data-nosnippet>319</a>        sum / sum_weights
+<a href=#320 id=320 data-nosnippet>320</a>    } <span class="kw">else </span>{
+<a href=#321 id=321 data-nosnippet>321</a>        sum
+<a href=#322 id=322 data-nosnippet>322</a>    };
+<a href=#323 id=323 data-nosnippet>323</a>    <span class="prelude-val">Ok</span>((mean, sum_weights, all_flagged))
 <a href=#324 id=324 data-nosnippet>324</a>}
+<a href=#325 id=325 data-nosnippet>325</a>
+<a href=#326 id=326 data-nosnippet>326</a><span class="kw">fn </span>shape_error(column: <span class="kw-2">&amp;</span>str) -&gt; MsError {
+<a href=#327 id=327 data-nosnippet>327</a>    MsError::InvalidInput(<span class="macro">format!</span>(
+<a href=#328 id=328 data-nosnippet>328</a>        <span class="string">"invalid {column} cell shape in statistics time averaging"
+<a href=#329 id=329 data-nosnippet>329</a>    </span>))
+<a href=#330 id=330 data-nosnippet>330</a>}
 </code></pre></div></section></main></body></html>

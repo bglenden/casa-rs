@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["FixplanetsError"],"fn":["apply_fixplanets"],"struct":["FixplanetsReport","FixplanetsRequest"]};

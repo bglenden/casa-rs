@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["OutputFormat"],"fn":["import_asdm"],"struct":["ImportOptions","ImportReport"]};
+window.SIDEBAR_ITEMS = {"enum":["OutputFormat"],"fn":["import_asdm"],"mod":["summary"],"struct":["ImportOptions","ImportReport"]};

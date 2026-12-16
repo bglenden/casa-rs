@@ -1285,39 +1285,47 @@
 <a href=#1285 id=1285 data-nosnippet>1285</a>
 <a href=#1286 id=1286 data-nosnippet>1286</a><span class="doccomment">/// Resolve the filesystem path of a subtable from the MAIN table keywords.
 <a href=#1287 id=1287 data-nosnippet>1287</a></span><span class="kw">pub fn </span>subtable_path_from_main(main: <span class="kw-2">&amp;</span>Table, base_path: <span class="kw-2">&amp;</span>Path, id: SubtableId) -&gt; <span class="prelude-ty">Option</span>&lt;PathBuf&gt; {
-<a href=#1288 id=1288 data-nosnippet>1288</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = main.keywords().get(id.name()) {
-<a href=#1289 id=1289 data-nosnippet>1289</a>        <span class="kw">let </span>keyword_path = <span class="kw">match </span>value {
-<a href=#1290 id=1290 data-nosnippet>1290</a>            Value::TableRef(path) =&gt; <span class="prelude-val">Some</span>(path.as_str()),
-<a href=#1291 id=1291 data-nosnippet>1291</a>            <span class="comment">// Accept older Rust-written MS trees that stored string keywords.
-<a href=#1292 id=1292 data-nosnippet>1292</a>            </span>Value::Scalar(ScalarValue::String(path)) =&gt; <span class="prelude-val">Some</span>(path.as_str()),
-<a href=#1293 id=1293 data-nosnippet>1293</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#1294 id=1294 data-nosnippet>1294</a>        };
-<a href=#1295 id=1295 data-nosnippet>1295</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(keyword_path) = keyword_path {
-<a href=#1296 id=1296 data-nosnippet>1296</a>            <span class="kw">let </span>candidate = casa_tables::add_directory(keyword_path, base_path);
-<a href=#1297 id=1297 data-nosnippet>1297</a>            <span class="kw">if </span>candidate.exists() {
-<a href=#1298 id=1298 data-nosnippet>1298</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(candidate);
-<a href=#1299 id=1299 data-nosnippet>1299</a>            }
-<a href=#1300 id=1300 data-nosnippet>1300</a>        }
-<a href=#1301 id=1301 data-nosnippet>1301</a>    }
-<a href=#1302 id=1302 data-nosnippet>1302</a>
-<a href=#1303 id=1303 data-nosnippet>1303</a>    <span class="kw">let </span>fallback = base_path.join(id.name());
-<a href=#1304 id=1304 data-nosnippet>1304</a>    fallback.exists().then_some(fallback)
-<a href=#1305 id=1305 data-nosnippet>1305</a>}
-<a href=#1306 id=1306 data-nosnippet>1306</a>
-<a href=#1307 id=1307 data-nosnippet>1307</a><span class="doccomment">/// Open a subtable under a permanent read lock when the platform supports it.
-<a href=#1308 id=1308 data-nosnippet>1308</a></span><span class="kw">pub fn </span>held_subtable_reader(path: <span class="kw-2">&amp;</span>Path) -&gt; MsResult&lt;Table&gt; {
-<a href=#1309 id=1309 data-nosnippet>1309</a>    <span class="kw">let </span>options = TableOptions::new(path);
-<a href=#1310 id=1310 data-nosnippet>1310</a>    <span class="attr">#[cfg(unix)]
-<a href=#1311 id=1311 data-nosnippet>1311</a>    </span><span class="kw">let </span>table = Table::open_with_lock_attempts(
-<a href=#1312 id=1312 data-nosnippet>1312</a>        options,
-<a href=#1313 id=1313 data-nosnippet>1313</a>        casa_tables::LockOptions::new(casa_tables::LockMode::PermanentLocking).read_only(<span class="bool-val">true</span>),
-<a href=#1314 id=1314 data-nosnippet>1314</a>        <span class="number">1</span>,
-<a href=#1315 id=1315 data-nosnippet>1315</a>    )<span class="question-mark">?</span>;
-<a href=#1316 id=1316 data-nosnippet>1316</a>    <span class="attr">#[cfg(not(unix))]
-<a href=#1317 id=1317 data-nosnippet>1317</a>    </span><span class="kw">let </span>table = Table::open(options)<span class="question-mark">?</span>;
-<a href=#1318 id=1318 data-nosnippet>1318</a>    <span class="prelude-val">Ok</span>(table)
-<a href=#1319 id=1319 data-nosnippet>1319</a>}
-<a href=#1320 id=1320 data-nosnippet>1320</a>
-<a href=#1321 id=1321 data-nosnippet>1321</a><span class="attr">#[cfg(test)]
-<a href=#1322 id=1322 data-nosnippet>1322</a></span><span class="kw">mod </span>tests;
+<a href=#1288 id=1288 data-nosnippet>1288</a>    subtable_path_from_keywords(main.keywords(), base_path, id)
+<a href=#1289 id=1289 data-nosnippet>1289</a>}
+<a href=#1290 id=1290 data-nosnippet>1290</a>
+<a href=#1291 id=1291 data-nosnippet>1291</a><span class="kw">fn </span>subtable_path_from_keywords(
+<a href=#1292 id=1292 data-nosnippet>1292</a>    keywords: <span class="kw-2">&amp;</span>RecordValue,
+<a href=#1293 id=1293 data-nosnippet>1293</a>    base_path: <span class="kw-2">&amp;</span>Path,
+<a href=#1294 id=1294 data-nosnippet>1294</a>    id: SubtableId,
+<a href=#1295 id=1295 data-nosnippet>1295</a>) -&gt; <span class="prelude-ty">Option</span>&lt;PathBuf&gt; {
+<a href=#1296 id=1296 data-nosnippet>1296</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = keywords.get(id.name()) {
+<a href=#1297 id=1297 data-nosnippet>1297</a>        <span class="kw">let </span>keyword_path = <span class="kw">match </span>value {
+<a href=#1298 id=1298 data-nosnippet>1298</a>            Value::TableRef(path) =&gt; <span class="prelude-val">Some</span>(path.as_str()),
+<a href=#1299 id=1299 data-nosnippet>1299</a>            <span class="comment">// Accept older Rust-written MS trees that stored string keywords.
+<a href=#1300 id=1300 data-nosnippet>1300</a>            </span>Value::Scalar(ScalarValue::String(path)) =&gt; <span class="prelude-val">Some</span>(path.as_str()),
+<a href=#1301 id=1301 data-nosnippet>1301</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#1302 id=1302 data-nosnippet>1302</a>        };
+<a href=#1303 id=1303 data-nosnippet>1303</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(keyword_path) = keyword_path {
+<a href=#1304 id=1304 data-nosnippet>1304</a>            <span class="kw">let </span>candidate = casa_tables::add_directory(keyword_path, base_path);
+<a href=#1305 id=1305 data-nosnippet>1305</a>            <span class="kw">if </span>candidate.exists() {
+<a href=#1306 id=1306 data-nosnippet>1306</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(candidate);
+<a href=#1307 id=1307 data-nosnippet>1307</a>            }
+<a href=#1308 id=1308 data-nosnippet>1308</a>        }
+<a href=#1309 id=1309 data-nosnippet>1309</a>    }
+<a href=#1310 id=1310 data-nosnippet>1310</a>
+<a href=#1311 id=1311 data-nosnippet>1311</a>    <span class="kw">let </span>fallback = base_path.join(id.name());
+<a href=#1312 id=1312 data-nosnippet>1312</a>    fallback.exists().then_some(fallback)
+<a href=#1313 id=1313 data-nosnippet>1313</a>}
+<a href=#1314 id=1314 data-nosnippet>1314</a>
+<a href=#1315 id=1315 data-nosnippet>1315</a><span class="doccomment">/// Open a subtable under a permanent read lock when the platform supports it.
+<a href=#1316 id=1316 data-nosnippet>1316</a></span><span class="kw">pub fn </span>held_subtable_reader(path: <span class="kw-2">&amp;</span>Path) -&gt; MsResult&lt;Table&gt; {
+<a href=#1317 id=1317 data-nosnippet>1317</a>    <span class="kw">let </span>options = TableOptions::new(path);
+<a href=#1318 id=1318 data-nosnippet>1318</a>    <span class="attr">#[cfg(unix)]
+<a href=#1319 id=1319 data-nosnippet>1319</a>    </span><span class="kw">let </span>table = Table::open_with_lock_attempts(
+<a href=#1320 id=1320 data-nosnippet>1320</a>        options,
+<a href=#1321 id=1321 data-nosnippet>1321</a>        casa_tables::LockOptions::new(casa_tables::LockMode::PermanentLocking).read_only(<span class="bool-val">true</span>),
+<a href=#1322 id=1322 data-nosnippet>1322</a>        <span class="number">1</span>,
+<a href=#1323 id=1323 data-nosnippet>1323</a>    )<span class="question-mark">?</span>;
+<a href=#1324 id=1324 data-nosnippet>1324</a>    <span class="attr">#[cfg(not(unix))]
+<a href=#1325 id=1325 data-nosnippet>1325</a>    </span><span class="kw">let </span>table = Table::open(options)<span class="question-mark">?</span>;
+<a href=#1326 id=1326 data-nosnippet>1326</a>    <span class="prelude-val">Ok</span>(table)
+<a href=#1327 id=1327 data-nosnippet>1327</a>}
+<a href=#1328 id=1328 data-nosnippet>1328</a>
+<a href=#1329 id=1329 data-nosnippet>1329</a><span class="attr">#[cfg(test)]
+<a href=#1330 id=1330 data-nosnippet>1330</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

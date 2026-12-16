@@ -194,7 +194,7 @@
 <a href=#194 id=194 data-nosnippet>194</a>        };
 <a href=#195 id=195 data-nosnippet>195</a>        <span class="kw">let </span>name = <span class="kw">match </span>(new_names, telescope) {
 <a href=#196 id=196 data-nosnippet>196</a>            (<span class="bool-val">true</span>, <span class="string">"CARMA"</span>) =&gt; <span class="macro">format!</span>(<span class="string">"CA{}"</span>, antenna.number),
-<a href=#197 id=197 data-nosnippet>197</a>            (<span class="bool-val">true</span>, <span class="string">"EVLA"</span>) =&gt; <span class="macro">format!</span>(<span class="string">"EA{:02}"</span>, antenna.number),
+<a href=#197 id=197 data-nosnippet>197</a>            (<span class="bool-val">true</span>, <span class="string">"EVLA" </span>| <span class="string">"JVLA"</span>) =&gt; <span class="macro">format!</span>(<span class="string">"EA{:02}"</span>, antenna.number),
 <a href=#198 id=198 data-nosnippet>198</a>            (<span class="bool-val">true</span>, <span class="string">"VLA"</span>) =&gt; <span class="macro">format!</span>(<span class="string">"VA{:02}"</span>, antenna.number),
 <a href=#199 id=199 data-nosnippet>199</a>            <span class="kw">_ </span>=&gt; antenna.number.to_string(),
 <a href=#200 id=200 data-nosnippet>200</a>        };
@@ -334,8 +334,8 @@
 <a href=#334 id=334 data-nosnippet>334</a>    };
 <a href=#335 id=335 data-nosnippet>335</a>    <span class="kw">let </span>count = array.antennas.last_key_value().map_or(<span class="number">0</span>, |(<span class="kw-2">&amp;</span>id, <span class="kw">_</span>)| id + <span class="number">1</span>);
 <a href=#336 id=336 data-nosnippet>336</a>    <span class="kw">let </span><span class="kw-2">mut </span>angles = <span class="macro">vec!</span>[[<span class="number">0.0</span>; <span class="number">2</span>]; count <span class="kw">as </span>usize];
-<a href=#337 id=337 data-nosnippet>337</a>    <span class="kw">for </span>(row, antenna) <span class="kw">in </span>array.antennas.values().enumerate() {
-<a href=#338 id=338 data-nosnippet>338</a>        angles[row] = antenna.angles;
+<a href=#337 id=337 data-nosnippet>337</a>    <span class="kw">for </span>(<span class="kw-2">&amp;</span>id, antenna) <span class="kw">in </span><span class="kw-2">&amp;</span>array.antennas {
+<a href=#338 id=338 data-nosnippet>338</a>        angles[id <span class="kw">as </span>usize] = antenna.angles;
 <a href=#339 id=339 data-nosnippet>339</a>    }
 <a href=#340 id=340 data-nosnippet>340</a>    <span class="kw">let </span>response = [
 <a href=#341 id=341 data-nosnippet>341</a>        Complex32::new(<span class="number">1.0</span>, <span class="number">0.0</span>),
@@ -702,4 +702,82 @@
 <a href=#702 id=702 data-nosnippet>702</a>        }
 <a href=#703 id=703 data-nosnippet>703</a>    }
 <a href=#704 id=704 data-nosnippet>704</a>}
+<a href=#705 id=705 data-nosnippet>705</a>
+<a href=#706 id=706 data-nosnippet>706</a><span class="attr">#[cfg(test)]
+<a href=#707 id=707 data-nosnippet>707</a></span><span class="kw">mod </span>tests {
+<a href=#708 id=708 data-nosnippet>708</a>    <span class="kw">use </span><span class="kw">super</span>::<span class="kw">super</span>::{UvFitsExportOptions, UvFitsImportOptions, export_uvfits, import_uvfits};
+<a href=#709 id=709 data-nosnippet>709</a>    <span class="kw">use crate</span>::{MeasurementSet, MsSelection};
+<a href=#710 id=710 data-nosnippet>710</a>
+<a href=#711 id=711 data-nosnippet>711</a>    <span class="attr">#[test]
+<a href=#712 id=712 data-nosnippet>712</a>    </span><span class="kw">fn </span>import_uvfits_preserves_receptor_angles_and_refuses_overwrite() {
+<a href=#713 id=713 data-nosnippet>713</a>        <span class="kw">let </span>tmp = tempfile::tempdir().unwrap();
+<a href=#714 id=714 data-nosnippet>714</a>        <span class="kw">let </span>archive = std::path::Path::new(<span class="macro">env!</span>(<span class="string">"CARGO_MANIFEST_DIR"</span>))
+<a href=#715 id=715 data-nosnippet>715</a>            .join(<span class="string">"tests/fixtures/mssel_test_small.ms.tgz"</span>);
+<a href=#716 id=716 data-nosnippet>716</a>        tar::Archive::new(flate2::read::GzDecoder::new(
+<a href=#717 id=717 data-nosnippet>717</a>            std::fs::File::open(archive).unwrap(),
+<a href=#718 id=718 data-nosnippet>718</a>        ))
+<a href=#719 id=719 data-nosnippet>719</a>        .unpack(tmp.path())
+<a href=#720 id=720 data-nosnippet>720</a>        .unwrap();
+<a href=#721 id=721 data-nosnippet>721</a>        <span class="kw">let </span>ms_path = tmp.path().join(<span class="string">"mssel_test_small.ms"</span>);
+<a href=#722 id=722 data-nosnippet>722</a>        <span class="kw">let </span>fits_path = tmp.path().join(<span class="string">"out.uvfits"</span>);
+<a href=#723 id=723 data-nosnippet>723</a>        <span class="kw">let </span>ms = MeasurementSet::open(<span class="kw-2">&amp;</span>ms_path).unwrap();
+<a href=#724 id=724 data-nosnippet>724</a>        export_uvfits(
+<a href=#725 id=725 data-nosnippet>725</a>            <span class="kw-2">&amp;</span>ms,
+<a href=#726 id=726 data-nosnippet>726</a>            <span class="kw-2">&amp;</span>fits_path,
+<a href=#727 id=727 data-nosnippet>727</a>            <span class="kw-2">&amp;</span>UvFitsExportOptions {
+<a href=#728 id=728 data-nosnippet>728</a>                column: <span class="string">"DATA"</span>,
+<a href=#729 id=729 data-nosnippet>729</a>                selection: MsSelection {
+<a href=#730 id=730 data-nosnippet>730</a>                    spw: <span class="prelude-val">Some</span>(<span class="string">"1"</span>.into()),
+<a href=#731 id=731 data-nosnippet>731</a>                    ..MsSelection::default()
+<a href=#732 id=732 data-nosnippet>732</a>                },
+<a href=#733 id=733 data-nosnippet>733</a>                writesyscal: <span class="bool-val">false</span>,
+<a href=#734 id=734 data-nosnippet>734</a>                multisource: <span class="bool-val">true</span>,
+<a href=#735 id=735 data-nosnippet>735</a>                combinespw: <span class="bool-val">false</span>,
+<a href=#736 id=736 data-nosnippet>736</a>                writestation: <span class="bool-val">true</span>,
+<a href=#737 id=737 data-nosnippet>737</a>                padwithflags: <span class="bool-val">true</span>,
+<a href=#738 id=738 data-nosnippet>738</a>                overwrite: <span class="bool-val">false</span>,
+<a href=#739 id=739 data-nosnippet>739</a>            },
+<a href=#740 id=740 data-nosnippet>740</a>        )
+<a href=#741 id=741 data-nosnippet>741</a>        .unwrap();
+<a href=#742 id=742 data-nosnippet>742</a>
+<a href=#743 id=743 data-nosnippet>743</a>        <span class="kw">let </span>reimported = tmp.path().join(<span class="string">"reimported.ms"</span>);
+<a href=#744 id=744 data-nosnippet>744</a>        import_uvfits(
+<a href=#745 id=745 data-nosnippet>745</a>            <span class="kw-2">&amp;</span>fits_path,
+<a href=#746 id=746 data-nosnippet>746</a>            <span class="kw-2">&amp;</span>reimported,
+<a href=#747 id=747 data-nosnippet>747</a>            UvFitsImportOptions {
+<a href=#748 id=748 data-nosnippet>748</a>                observation_type: <span class="number">0</span>,
+<a href=#749 id=749 data-nosnippet>749</a>                new_antenna_names: <span class="bool-val">true</span>,
+<a href=#750 id=750 data-nosnippet>750</a>            },
+<a href=#751 id=751 data-nosnippet>751</a>        )
+<a href=#752 id=752 data-nosnippet>752</a>        .unwrap();
+<a href=#753 id=753 data-nosnippet>753</a>
+<a href=#754 id=754 data-nosnippet>754</a>        <span class="kw">let </span>orig = MeasurementSet::open(<span class="kw-2">&amp;</span>ms_path).unwrap();
+<a href=#755 id=755 data-nosnippet>755</a>        <span class="kw">let </span>got = MeasurementSet::open(<span class="kw-2">&amp;</span>reimported).unwrap();
+<a href=#756 id=756 data-nosnippet>756</a>        <span class="kw">let </span>orig_feed = orig.feed().unwrap();
+<a href=#757 id=757 data-nosnippet>757</a>        <span class="kw">let </span>got_feed = got.feed().unwrap();
+<a href=#758 id=758 data-nosnippet>758</a>        <span class="macro">assert_eq!</span>(
+<a href=#759 id=759 data-nosnippet>759</a>            got_feed.table().row_count(),
+<a href=#760 id=760 data-nosnippet>760</a>            orig.antenna().unwrap().row_count()
+<a href=#761 id=761 data-nosnippet>761</a>        );
+<a href=#762 id=762 data-nosnippet>762</a>        <span class="kw">let </span>orig_ang = orig_feed
+<a href=#763 id=763 data-nosnippet>763</a>            .table()
+<a href=#764 id=764 data-nosnippet>764</a>            .cell_accessor(<span class="number">0</span>, <span class="string">"RECEPTOR_ANGLE"</span>)
+<a href=#765 id=765 data-nosnippet>765</a>            .unwrap()
+<a href=#766 id=766 data-nosnippet>766</a>            .array()
+<a href=#767 id=767 data-nosnippet>767</a>            .unwrap()
+<a href=#768 id=768 data-nosnippet>768</a>            .clone();
+<a href=#769 id=769 data-nosnippet>769</a>        <span class="kw">let </span>got_ang = got_feed
+<a href=#770 id=770 data-nosnippet>770</a>            .table()
+<a href=#771 id=771 data-nosnippet>771</a>            .cell_accessor(<span class="number">0</span>, <span class="string">"RECEPTOR_ANGLE"</span>)
+<a href=#772 id=772 data-nosnippet>772</a>            .unwrap()
+<a href=#773 id=773 data-nosnippet>773</a>            .array()
+<a href=#774 id=774 data-nosnippet>774</a>            .unwrap()
+<a href=#775 id=775 data-nosnippet>775</a>            .clone();
+<a href=#776 id=776 data-nosnippet>776</a>        <span class="macro">assert_eq!</span>(orig_ang.shape(), got_ang.shape());
+<a href=#777 id=777 data-nosnippet>777</a>
+<a href=#778 id=778 data-nosnippet>778</a>        <span class="kw">let </span>err =
+<a href=#779 id=779 data-nosnippet>779</a>            import_uvfits(<span class="kw-2">&amp;</span>fits_path, <span class="kw-2">&amp;</span>reimported, UvFitsImportOptions::default()).unwrap_err();
+<a href=#780 id=780 data-nosnippet>780</a>        <span class="macro">assert!</span>(err.to_string().contains(<span class="string">"user does not want to remove it."</span>));
+<a href=#781 id=781 data-nosnippet>781</a>    }
+<a href=#782 id=782 data-nosnippet>782</a>}
 </code></pre></div></section></main></body></html>

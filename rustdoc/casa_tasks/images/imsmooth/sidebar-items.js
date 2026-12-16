@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["imsmooth_front_end"]};

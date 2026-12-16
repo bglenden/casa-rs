@@ -586,8 +586,8 @@
 <a href=#586 id=586 data-nosnippet>586</a>}
 <a href=#587 id=587 data-nosnippet>587</a>
 <a href=#588 id=588 data-nosnippet>588</a><span class="doccomment">/// Refuse a target whose column cannot be written in place in bounded
-<a href=#589 id=589 data-nosnippet>589</a>/// memory. A StandardStMan-backed input can create and seed an
-<a href=#590 id=590 data-nosnippet>590</a>/// independently tiled scratch column. Existing StandardStMan scratch
+<a href=#589 id=589 data-nosnippet>589</a>/// memory. Untiled DATA can seed an independent tiled model. Seeding
+<a href=#590 id=590 data-nosnippet>590</a>/// corrected data requires a bounded reader. Existing StandardStMan scratch
 <a href=#591 id=591 data-nosnippet>591</a>/// columns can use the selected-row writer.
 <a href=#592 id=592 data-nosnippet>592</a></span><span class="kw">fn </span>refuse_unbounded(
 <a href=#593 id=593 data-nosnippet>593</a>    main: <span class="kw-2">&amp;</span>casa_tables::Table,
@@ -776,7 +776,7 @@
 <a href=#776 id=776 data-nosnippet>776</a>/// seeds it, so rows a pass skips read as uncorrected; `MODEL_DATA` is
 <a href=#777 id=777 data-nosnippet>777</a>/// installed and seeded directly with CASA's initial model by
 <a href=#778 id=778 data-nosnippet>778</a>/// [`tiled_update::install_seeded_tiled_model`] (or [`StandardScratch`] when
-<a href=#779 id=779 data-nosnippet>779</a>/// `DATA` uses `StandardStMan`).
+<a href=#779 id=779 data-nosnippet>779</a>/// `DATA` uses a supported untiled manager).
 <a href=#780 id=780 data-nosnippet>780</a></span><span class="kw">fn </span>add_column(ms: <span class="kw-2">&amp;mut </span>MeasurementSet, target: <span class="kw-2">&amp;</span>ResolvedTarget) -&gt; <span class="prelude-ty">Result</span>&lt;(), ObservationError&gt; {
 <a href=#781 id=781 data-nosnippet>781</a>    <span class="kw">let </span><span class="prelude-val">Some</span>((column, <span class="bool-val">true</span>)) = scratch(ms, target)<span class="question-mark">? </span><span class="kw">else </span>{
 <a href=#782 id=782 data-nosnippet>782</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
@@ -1139,7 +1139,7 @@
 <a href=#1139 id=1139 data-nosnippet>1139</a>        <span class="kw">let </span>cells = main.column_accessor(<span class="kw-2">&amp;</span>column.name).map_err(storage)<span class="question-mark">?</span>;
 <a href=#1140 id=1140 data-nosnippet>1140</a>        <span class="kw">if </span>is_standard_scratch(main, <span class="kw-2">&amp;</span>column.name) {
 <a href=#1141 id=1141 data-nosnippet>1141</a>            cells
-<a href=#1142 id=1142 data-nosnippet>1142</a>                .read_standard_array_cells_with_shape(<span class="kw-2">&amp;</span>rows, <span class="kw-2">&amp;</span>shape)
+<a href=#1142 id=1142 data-nosnippet>1142</a>                .read_checked_array_cells_with_shape(<span class="kw-2">&amp;</span>rows, <span class="kw-2">&amp;</span>shape)
 <a href=#1143 id=1143 data-nosnippet>1143</a>                .map_err(storage)<span class="question-mark">?
 <a href=#1144 id=1144 data-nosnippet>1144</a>        </span>} <span class="kw">else </span>{
 <a href=#1145 id=1145 data-nosnippet>1145</a>            cells.array_cells_owned_uncached(<span class="kw-2">&amp;</span>rows).map_err(storage)<span class="question-mark">?

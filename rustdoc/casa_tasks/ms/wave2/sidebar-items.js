@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"mod":["asdmsummary","conjugatevis","contract","cvel2","defintent","fixplanets","fixvis","flagcmd","importfitsidi","importuvfits","listfits","listhistory","listsdm","listvis","msuvbin","msuvbinflag","phaseshift","plotants","uvcontsub","vishead","visstat"]};

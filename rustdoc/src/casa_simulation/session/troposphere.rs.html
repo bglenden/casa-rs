@@ -228,7 +228,7 @@
 <a href=#228 id=228 data-nosnippet>228</a>            |layout| {
 <a href=#229 id=229 data-nosnippet>229</a>                <span class="kw">let </span>elements = layout.spectrum_len();
 <a href=#230 id=230 data-nosnippet>230</a>                (elements * size_of::&lt;Complex32&gt;()) <span class="kw">as </span>u64
-<a href=#231 id=231 data-nosnippet>231</a>                    + casa_fft::plan_pair_bytes(workers) <span class="kw">as </span>u64
+<a href=#231 id=231 data-nosnippet>231</a>                    + casa_fft::owned_plan_bytes(layout.shape, workers) <span class="kw">as </span>u64
 <a href=#232 id=232 data-nosnippet>232</a>                    + casa_fft::planning_bytes::&lt;f32&gt;(elements)
 <a href=#233 id=233 data-nosnippet>233</a>            },
 <a href=#234 id=234 data-nosnippet>234</a>        );

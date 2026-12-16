@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["AttachmentError","AttachmentMode"],"struct":["AttachmentOptions","CalibrationAttachment","ImagerAttachments","ImagerChannelSelection","OpenedMs"]};
+window.SIDEBAR_ITEMS = {"enum":["AttachmentError","AttachmentMode"],"fn":["validate_observation_selection"],"struct":["AttachmentOptions","CalibrationAttachment","ImagerAttachments","ImagerChannelSelection","OpenedMs"]};

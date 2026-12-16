@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["data_column"],"mod":["atmosphere","baseline","import","line_fit"],"struct":["SingleDishSession","SingleDishSmoothing"]};
+window.SIDEBAR_ITEMS = {"fn":["data_column"],"mod":["atmosphere","baseline","fix_scan","import","line_fit","polarization_average","time_average"],"struct":["SingleDishSession","SingleDishSmoothing"]};

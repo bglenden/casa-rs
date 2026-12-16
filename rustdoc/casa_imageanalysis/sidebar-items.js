@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["linearmosaic"],"macro":[["with_image_handle_pixels",1],["with_image_storage",1]],"mod":["analysis","convolve2d","regrid","tool"],"struct":["ComponentListImage"]};
+window.SIDEBAR_ITEMS = {"macro":[["with_image_handle_pixels",1],["with_image_storage",1]],"mod":["analysis","convolve2d","linear_mosaic","masks","metadata","polarization","regions","regrid","spatial","spectral","tool"],"struct":["ComponentListImage"]};

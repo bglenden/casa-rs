@@ -291,191 +291,203 @@
 <a href=#291 id=291 data-nosnippet>291</a>    <span class="prelude-val">Ok</span>(())
 <a href=#292 id=292 data-nosnippet>292</a>}
 <a href=#293 id=293 data-nosnippet>293</a>
-<a href=#294 id=294 data-nosnippet>294</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_table_record(
-<a href=#295 id=295 data-nosnippet>295</a>    io: <span class="kw-2">&amp;mut </span>AipsIo,
-<a href=#296 id=296 data-nosnippet>296</a>    record: <span class="kw-2">&amp;</span>RecordValue,
-<a href=#297 id=297 data-nosnippet>297</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#298 id=298 data-nosnippet>298</a>    io.putstart(<span class="string">"TableRecord"</span>, <span class="number">1</span>)<span class="question-mark">?</span>;
-<a href=#299 id=299 data-nosnippet>299</a>    write_record_desc(io, record)<span class="question-mark">?</span>;
-<a href=#300 id=300 data-nosnippet>300</a>    io.put_i32(<span class="number">1</span>)<span class="question-mark">?</span>; <span class="comment">// recordType = RecordInterface::Variable
-<a href=#301 id=301 data-nosnippet>301</a>
-<a href=#302 id=302 data-nosnippet>302</a>    </span><span class="kw">for </span>field <span class="kw">in </span>record.fields() {
-<a href=#303 id=303 data-nosnippet>303</a>        write_record_field_value(io, <span class="kw-2">&amp;</span>field.value)<span class="question-mark">?</span>;
-<a href=#304 id=304 data-nosnippet>304</a>    }
+<a href=#294 id=294 data-nosnippet>294</a><span class="doccomment">/// Write a standalone casacore `TableRecord` file, such as a saved image region.
+<a href=#295 id=295 data-nosnippet>295</a>///
+<a href=#296 id=296 data-nosnippet>296</a>/// # Errors
+<a href=#297 id=297 data-nosnippet>297</a>///
+<a href=#298 id=298 data-nosnippet>298</a>/// Returns an error if the file cannot be created or the record cannot be encoded.
+<a href=#299 id=299 data-nosnippet>299</a></span><span class="kw">pub fn </span>write_table_record_file(path: <span class="kw-2">&amp;</span>Path, record: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#300 id=300 data-nosnippet>300</a>    <span class="kw">let </span><span class="kw-2">mut </span>io = AipsIo::open(path, AipsOpenOption::New)<span class="question-mark">?</span>;
+<a href=#301 id=301 data-nosnippet>301</a>    write_table_record(<span class="kw-2">&amp;mut </span>io, record)<span class="question-mark">?</span>;
+<a href=#302 id=302 data-nosnippet>302</a>    io.close()<span class="question-mark">?</span>;
+<a href=#303 id=303 data-nosnippet>303</a>    <span class="prelude-val">Ok</span>(())
+<a href=#304 id=304 data-nosnippet>304</a>}
 <a href=#305 id=305 data-nosnippet>305</a>
-<a href=#306 id=306 data-nosnippet>306</a>    io.putend()<span class="question-mark">?</span>;
-<a href=#307 id=307 data-nosnippet>307</a>    <span class="prelude-val">Ok</span>(())
-<a href=#308 id=308 data-nosnippet>308</a>}
-<a href=#309 id=309 data-nosnippet>309</a>
-<a href=#310 id=310 data-nosnippet>310</a><span class="doccomment">/// Deserialize a `RecordValue` from a uChar byte buffer (AipsIO `TableRecord` format).
-<a href=#311 id=311 data-nosnippet>311</a>///
-<a href=#312 id=312 data-nosnippet>312</a>/// C++ `ScalarRecordColumnData` stores records as `Vector&lt;uChar&gt;` containing
-<a href=#313 id=313 data-nosnippet>313</a>/// AipsIO-serialized `TableRecord` objects. This function reverses that encoding.
-<a href=#314 id=314 data-nosnippet>314</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>deserialize_record_from_uchar(bytes: <span class="kw-2">&amp;</span>[u8]) -&gt; <span class="prelude-ty">Result</span>&lt;RecordValue, StorageError&gt; {
-<a href=#315 id=315 data-nosnippet>315</a>    <span class="kw">use </span>casa_aipsio::ByteOrder;
-<a href=#316 id=316 data-nosnippet>316</a>    <span class="kw">use </span>std::io::Cursor;
+<a href=#306 id=306 data-nosnippet>306</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_table_record(
+<a href=#307 id=307 data-nosnippet>307</a>    io: <span class="kw-2">&amp;mut </span>AipsIo,
+<a href=#308 id=308 data-nosnippet>308</a>    record: <span class="kw-2">&amp;</span>RecordValue,
+<a href=#309 id=309 data-nosnippet>309</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#310 id=310 data-nosnippet>310</a>    io.putstart(<span class="string">"TableRecord"</span>, <span class="number">1</span>)<span class="question-mark">?</span>;
+<a href=#311 id=311 data-nosnippet>311</a>    write_record_desc(io, record)<span class="question-mark">?</span>;
+<a href=#312 id=312 data-nosnippet>312</a>    io.put_i32(<span class="number">1</span>)<span class="question-mark">?</span>; <span class="comment">// recordType = RecordInterface::Variable
+<a href=#313 id=313 data-nosnippet>313</a>
+<a href=#314 id=314 data-nosnippet>314</a>    </span><span class="kw">for </span>field <span class="kw">in </span>record.fields() {
+<a href=#315 id=315 data-nosnippet>315</a>        write_record_field_value(io, <span class="kw-2">&amp;</span>field.value)<span class="question-mark">?</span>;
+<a href=#316 id=316 data-nosnippet>316</a>    }
 <a href=#317 id=317 data-nosnippet>317</a>
-<a href=#318 id=318 data-nosnippet>318</a>    <span class="kw">let </span><span class="kw-2">mut </span>io =
-<a href=#319 id=319 data-nosnippet>319</a>        AipsIo::new_read_only_with_order(Cursor::new(bytes.to_vec()), ByteOrder::BigEndian);
-<a href=#320 id=320 data-nosnippet>320</a>    read_table_record(<span class="kw-2">&amp;mut </span>io)
-<a href=#321 id=321 data-nosnippet>321</a>}
-<a href=#322 id=322 data-nosnippet>322</a>
-<a href=#323 id=323 data-nosnippet>323</a><span class="doccomment">/// Serialize a `RecordValue` to a uChar byte buffer (AipsIO `TableRecord` format).
-<a href=#324 id=324 data-nosnippet>324</a>///
-<a href=#325 id=325 data-nosnippet>325</a>/// Produces the same encoding that C++ `ScalarRecordColumnData::putRecord` writes:
-<a href=#326 id=326 data-nosnippet>326</a>/// a `TableRecord` AipsIO object serialized to a `Vector&lt;uChar&gt;`.
-<a href=#327 id=327 data-nosnippet>327</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>serialize_record_to_uchar(record: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;u8&gt;, StorageError&gt; {
-<a href=#328 id=328 data-nosnippet>328</a>    <span class="kw">use </span>casa_aipsio::ByteOrder;
-<a href=#329 id=329 data-nosnippet>329</a>    <span class="kw">use </span>std::io::Cursor;
-<a href=#330 id=330 data-nosnippet>330</a>
-<a href=#331 id=331 data-nosnippet>331</a>    <span class="kw">let </span>buf = Vec::new();
-<a href=#332 id=332 data-nosnippet>332</a>    <span class="kw">let </span><span class="kw-2">mut </span>io = AipsIo::new_write_only_with_order(Cursor::new(buf), ByteOrder::BigEndian);
-<a href=#333 id=333 data-nosnippet>333</a>    write_table_record(<span class="kw-2">&amp;mut </span>io, record)<span class="question-mark">?</span>;
-<a href=#334 id=334 data-nosnippet>334</a>    <span class="kw">let </span>cursor: Cursor&lt;Vec&lt;u8&gt;&gt; = io
-<a href=#335 id=335 data-nosnippet>335</a>        .into_inner_typed()
-<a href=#336 id=336 data-nosnippet>336</a>        .map_err(|e| StorageError::FormatMismatch(<span class="macro">format!</span>(<span class="string">"serialize_record_to_uchar: {e}"</span>)))<span class="question-mark">?</span>;
-<a href=#337 id=337 data-nosnippet>337</a>    <span class="prelude-val">Ok</span>(cursor.into_inner())
-<a href=#338 id=338 data-nosnippet>338</a>}
-<a href=#339 id=339 data-nosnippet>339</a>
-<a href=#340 id=340 data-nosnippet>340</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_empty_record_desc(io: <span class="kw-2">&amp;mut </span>AipsIo) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#341 id=341 data-nosnippet>341</a>    io.putstart(<span class="string">"RecordDesc"</span>, <span class="number">2</span>)<span class="question-mark">?</span>;
-<a href=#342 id=342 data-nosnippet>342</a>    io.put_i32(<span class="number">0</span>)<span class="question-mark">?</span>; <span class="comment">// nfields=0
-<a href=#343 id=343 data-nosnippet>343</a>    </span>io.putend()<span class="question-mark">?</span>;
-<a href=#344 id=344 data-nosnippet>344</a>    <span class="prelude-val">Ok</span>(())
-<a href=#345 id=345 data-nosnippet>345</a>}
-<a href=#346 id=346 data-nosnippet>346</a>
-<a href=#347 id=347 data-nosnippet>347</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_record_desc(io: <span class="kw-2">&amp;mut </span>AipsIo, record: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#348 id=348 data-nosnippet>348</a>    io.putstart(<span class="string">"RecordDesc"</span>, <span class="number">2</span>)<span class="question-mark">?</span>;
-<a href=#349 id=349 data-nosnippet>349</a>    io.put_i32(record.fields().len() <span class="kw">as </span>i32)<span class="question-mark">?</span>;
-<a href=#350 id=350 data-nosnippet>350</a>
-<a href=#351 id=351 data-nosnippet>351</a>    <span class="kw">for </span>field <span class="kw">in </span>record.fields() {
-<a href=#352 id=352 data-nosnippet>352</a>        io.put_string(<span class="kw-2">&amp;</span>field.name)<span class="question-mark">?</span>;
-<a href=#353 id=353 data-nosnippet>353</a>        <span class="kw">let </span>dt = value_to_casacore_data_type(<span class="kw-2">&amp;</span>field.value)<span class="question-mark">?</span>;
-<a href=#354 id=354 data-nosnippet>354</a>        io.put_i32(dt <span class="kw">as </span>i32)<span class="question-mark">?</span>;
-<a href=#355 id=355 data-nosnippet>355</a>
-<a href=#356 id=356 data-nosnippet>356</a>        <span class="kw">if </span>dt == CasacoreDataType::TpRecord {
-<a href=#357 id=357 data-nosnippet>357</a>            <span class="comment">// C++ writes an empty sub-record schema here (nfields=0).
-<a href=#358 id=358 data-nosnippet>358</a>            // The actual fields are written in write_record_field_value as
-<a href=#359 id=359 data-nosnippet>359</a>            // a full TableRecord (Variable record type).
-<a href=#360 id=360 data-nosnippet>360</a>            </span>write_empty_record_desc(io)<span class="question-mark">?</span>;
-<a href=#361 id=361 data-nosnippet>361</a>        } <span class="kw">else if </span>dt == CasacoreDataType::TpTable {
-<a href=#362 id=362 data-nosnippet>362</a>            <span class="comment">// Table keyword entries carry an additional table-desc name slot.
-<a href=#363 id=363 data-nosnippet>363</a>            // We do not model named table descriptors, so persist an empty name
-<a href=#364 id=364 data-nosnippet>364</a>            // while keeping the wire layout aligned with casacore.
-<a href=#365 id=365 data-nosnippet>365</a>            </span>io.put_string(<span class="string">""</span>)<span class="question-mark">?</span>;
-<a href=#366 id=366 data-nosnippet>366</a>        } <span class="kw">else if </span>is_array_data_type(dt) {
-<a href=#367 id=367 data-nosnippet>367</a>            <span class="comment">// A keyword array is of variable shape, as `RecordDesc::addField`
-<a href=#368 id=368 data-nosnippet>368</a>            // without a shape makes it: `IPosition(1, -1)`. The array's own
-<a href=#369 id=369 data-nosnippet>369</a>            // shape is written with its data (`write_array_record_field`).
-<a href=#370 id=370 data-nosnippet>370</a>            // Writing the current shape here would fix the field to it, and
-<a href=#371 id=371 data-nosnippet>371</a>            // `TableRecordRep::defineDataField` then refuses a later update of
-<a href=#372 id=372 data-nosnippet>372</a>            // another shape (`Record::define - fixed array conformance error`).
-<a href=#373 id=373 data-nosnippet>373</a>            </span>write_iposition(io, <span class="kw-2">&amp;</span>[-<span class="number">1</span>])<span class="question-mark">?</span>;
-<a href=#374 id=374 data-nosnippet>374</a>        }
-<a href=#375 id=375 data-nosnippet>375</a>
-<a href=#376 id=376 data-nosnippet>376</a>        io.put_string(<span class="string">""</span>)<span class="question-mark">?</span>; <span class="comment">// comment
-<a href=#377 id=377 data-nosnippet>377</a>    </span>}
-<a href=#378 id=378 data-nosnippet>378</a>
-<a href=#379 id=379 data-nosnippet>379</a>    io.putend()<span class="question-mark">?</span>;
-<a href=#380 id=380 data-nosnippet>380</a>    <span class="prelude-val">Ok</span>(())
-<a href=#381 id=381 data-nosnippet>381</a>}
-<a href=#382 id=382 data-nosnippet>382</a>
-<a href=#383 id=383 data-nosnippet>383</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_record_field_value(io: <span class="kw-2">&amp;mut </span>AipsIo, value: <span class="kw-2">&amp;</span>Value) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#384 id=384 data-nosnippet>384</a>    <span class="kw">match </span>value {
-<a href=#385 id=385 data-nosnippet>385</a>        Value::Scalar(sv) =&gt; <span class="kw">match </span>sv {
-<a href=#386 id=386 data-nosnippet>386</a>            ScalarValue::Bool(v) =&gt; io.put_bool(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#387 id=387 data-nosnippet>387</a>            ScalarValue::UInt8(v) =&gt; io.put_u8(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#388 id=388 data-nosnippet>388</a>            ScalarValue::UInt16(v) =&gt; io.put_u16(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#389 id=389 data-nosnippet>389</a>            ScalarValue::UInt32(v) =&gt; io.put_u32(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#390 id=390 data-nosnippet>390</a>            ScalarValue::Int16(v) =&gt; io.put_i16(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#391 id=391 data-nosnippet>391</a>            ScalarValue::Int32(v) =&gt; io.put_i32(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#392 id=392 data-nosnippet>392</a>            ScalarValue::Int64(v) =&gt; io.put_i64(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#393 id=393 data-nosnippet>393</a>            ScalarValue::Float32(v) =&gt; io.put_f32(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#394 id=394 data-nosnippet>394</a>            ScalarValue::Float64(v) =&gt; io.put_f64(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#395 id=395 data-nosnippet>395</a>            ScalarValue::Complex32(v) =&gt; io.put_complex32(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#396 id=396 data-nosnippet>396</a>            ScalarValue::Complex64(v) =&gt; io.put_complex64(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
-<a href=#397 id=397 data-nosnippet>397</a>            ScalarValue::String(v) =&gt; io.put_string(v)<span class="question-mark">?</span>,
-<a href=#398 id=398 data-nosnippet>398</a>        },
-<a href=#399 id=399 data-nosnippet>399</a>        Value::TableRef(path) =&gt; io.put_string(path)<span class="question-mark">?</span>,
-<a href=#400 id=400 data-nosnippet>400</a>        Value::Record(record) =&gt; {
-<a href=#401 id=401 data-nosnippet>401</a>            write_table_record(io, record)<span class="question-mark">?</span>;
-<a href=#402 id=402 data-nosnippet>402</a>        }
-<a href=#403 id=403 data-nosnippet>403</a>        Value::Array(av) =&gt; {
-<a href=#404 id=404 data-nosnippet>404</a>            write_array_record_field(io, av)<span class="question-mark">?</span>;
-<a href=#405 id=405 data-nosnippet>405</a>        }
-<a href=#406 id=406 data-nosnippet>406</a>    }
-<a href=#407 id=407 data-nosnippet>407</a>    <span class="prelude-val">Ok</span>(())
-<a href=#408 id=408 data-nosnippet>408</a>}
-<a href=#409 id=409 data-nosnippet>409</a>
-<a href=#410 id=410 data-nosnippet>410</a><span class="doccomment">/// The version 3 array object names used by RecordRep and historical casa-rs.
-<a href=#411 id=411 data-nosnippet>411</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>record_array_object_name(primitive: PrimitiveType) -&gt; <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str {
-<a href=#412 id=412 data-nosnippet>412</a>    <span class="kw">match </span>primitive {
-<a href=#413 id=413 data-nosnippet>413</a>        PrimitiveType::Bool | PrimitiveType::Complex32 | PrimitiveType::Complex64 =&gt; <span class="string">"Array&lt;void&gt;"</span>,
-<a href=#414 id=414 data-nosnippet>414</a>        PrimitiveType::UInt8 =&gt; <span class="string">"Array&lt;uChar&gt;"</span>,
-<a href=#415 id=415 data-nosnippet>415</a>        PrimitiveType::Int16 | PrimitiveType::UInt16 =&gt; <span class="string">"Array&lt;short&gt;"</span>,
-<a href=#416 id=416 data-nosnippet>416</a>        PrimitiveType::Int32 =&gt; <span class="string">"Array&lt;Int&gt;"</span>,
-<a href=#417 id=417 data-nosnippet>417</a>        PrimitiveType::UInt32 =&gt; <span class="string">"Array&lt;uInt&gt;"</span>,
-<a href=#418 id=418 data-nosnippet>418</a>        PrimitiveType::Int64 =&gt; <span class="string">"Array&lt;Int64&gt;"</span>,
-<a href=#419 id=419 data-nosnippet>419</a>        PrimitiveType::Float32 =&gt; <span class="string">"Array&lt;float&gt;"</span>,
-<a href=#420 id=420 data-nosnippet>420</a>        PrimitiveType::Float64 =&gt; <span class="string">"Array&lt;double&gt;"</span>,
-<a href=#421 id=421 data-nosnippet>421</a>        PrimitiveType::String =&gt; <span class="string">"Array&lt;String&gt;"</span>,
-<a href=#422 id=422 data-nosnippet>422</a>    }
-<a href=#423 id=423 data-nosnippet>423</a>}
-<a href=#424 id=424 data-nosnippet>424</a>
-<a href=#425 id=425 data-nosnippet>425</a><span class="doccomment">/// Write an array-typed record field to AipsIO.
-<a href=#426 id=426 data-nosnippet>426</a>///
-<a href=#427 id=427 data-nosnippet>427</a>/// The version 3 array object stores its rank and extents, followed by the
-<a href=#428 id=428 data-nosnippet>428</a>/// element count and data.
-<a href=#429 id=429 data-nosnippet>429</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_array_record_field(
-<a href=#430 id=430 data-nosnippet>430</a>    io: <span class="kw-2">&amp;mut </span>AipsIo,
-<a href=#431 id=431 data-nosnippet>431</a>    av: <span class="kw-2">&amp;</span>ArrayValue,
-<a href=#432 id=432 data-nosnippet>432</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#433 id=433 data-nosnippet>433</a>    <span class="kw">let </span>type_name = record_array_object_name(av.primitive_type());
-<a href=#434 id=434 data-nosnippet>434</a>    io.putstart(type_name, <span class="number">3</span>)<span class="question-mark">?</span>;
-<a href=#435 id=435 data-nosnippet>435</a>
-<a href=#436 id=436 data-nosnippet>436</a>    <span class="kw">let </span>shape = stored_shape_ref(av.shape());
-<a href=#437 id=437 data-nosnippet>437</a>    io.put_u32(shape.len() <span class="kw">as </span>u32)<span class="question-mark">?</span>;
-<a href=#438 id=438 data-nosnippet>438</a>    <span class="kw">for </span><span class="kw-2">&amp;</span>extent <span class="kw">in </span>shape {
-<a href=#439 id=439 data-nosnippet>439</a>        io.put_u32(extent <span class="kw">as </span>u32)<span class="question-mark">?</span>;
-<a href=#440 id=440 data-nosnippet>440</a>    }
-<a href=#441 id=441 data-nosnippet>441</a>    io.put_u32(av.len() <span class="kw">as </span>u32)<span class="question-mark">?</span>;
-<a href=#442 id=442 data-nosnippet>442</a>    write_array_elements(io, av)<span class="question-mark">?</span>;
-<a href=#443 id=443 data-nosnippet>443</a>
-<a href=#444 id=444 data-nosnippet>444</a>    io.putend()<span class="question-mark">?</span>;
-<a href=#445 id=445 data-nosnippet>445</a>    <span class="prelude-val">Ok</span>(())
-<a href=#446 id=446 data-nosnippet>446</a>}
+<a href=#318 id=318 data-nosnippet>318</a>    io.putend()<span class="question-mark">?</span>;
+<a href=#319 id=319 data-nosnippet>319</a>    <span class="prelude-val">Ok</span>(())
+<a href=#320 id=320 data-nosnippet>320</a>}
+<a href=#321 id=321 data-nosnippet>321</a>
+<a href=#322 id=322 data-nosnippet>322</a><span class="doccomment">/// Deserialize a `RecordValue` from a uChar byte buffer (AipsIO `TableRecord` format).
+<a href=#323 id=323 data-nosnippet>323</a>///
+<a href=#324 id=324 data-nosnippet>324</a>/// C++ `ScalarRecordColumnData` stores records as `Vector&lt;uChar&gt;` containing
+<a href=#325 id=325 data-nosnippet>325</a>/// AipsIO-serialized `TableRecord` objects. This function reverses that encoding.
+<a href=#326 id=326 data-nosnippet>326</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>deserialize_record_from_uchar(bytes: <span class="kw-2">&amp;</span>[u8]) -&gt; <span class="prelude-ty">Result</span>&lt;RecordValue, StorageError&gt; {
+<a href=#327 id=327 data-nosnippet>327</a>    <span class="kw">use </span>casa_aipsio::ByteOrder;
+<a href=#328 id=328 data-nosnippet>328</a>    <span class="kw">use </span>std::io::Cursor;
+<a href=#329 id=329 data-nosnippet>329</a>
+<a href=#330 id=330 data-nosnippet>330</a>    <span class="kw">let </span><span class="kw-2">mut </span>io =
+<a href=#331 id=331 data-nosnippet>331</a>        AipsIo::new_read_only_with_order(Cursor::new(bytes.to_vec()), ByteOrder::BigEndian);
+<a href=#332 id=332 data-nosnippet>332</a>    read_table_record(<span class="kw-2">&amp;mut </span>io)
+<a href=#333 id=333 data-nosnippet>333</a>}
+<a href=#334 id=334 data-nosnippet>334</a>
+<a href=#335 id=335 data-nosnippet>335</a><span class="doccomment">/// Serialize a `RecordValue` to a uChar byte buffer (AipsIO `TableRecord` format).
+<a href=#336 id=336 data-nosnippet>336</a>///
+<a href=#337 id=337 data-nosnippet>337</a>/// Produces the same encoding that C++ `ScalarRecordColumnData::putRecord` writes:
+<a href=#338 id=338 data-nosnippet>338</a>/// a `TableRecord` AipsIO object serialized to a `Vector&lt;uChar&gt;`.
+<a href=#339 id=339 data-nosnippet>339</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>serialize_record_to_uchar(record: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;u8&gt;, StorageError&gt; {
+<a href=#340 id=340 data-nosnippet>340</a>    <span class="kw">use </span>casa_aipsio::ByteOrder;
+<a href=#341 id=341 data-nosnippet>341</a>    <span class="kw">use </span>std::io::Cursor;
+<a href=#342 id=342 data-nosnippet>342</a>
+<a href=#343 id=343 data-nosnippet>343</a>    <span class="kw">let </span>buf = Vec::new();
+<a href=#344 id=344 data-nosnippet>344</a>    <span class="kw">let </span><span class="kw-2">mut </span>io = AipsIo::new_write_only_with_order(Cursor::new(buf), ByteOrder::BigEndian);
+<a href=#345 id=345 data-nosnippet>345</a>    write_table_record(<span class="kw-2">&amp;mut </span>io, record)<span class="question-mark">?</span>;
+<a href=#346 id=346 data-nosnippet>346</a>    <span class="kw">let </span>cursor: Cursor&lt;Vec&lt;u8&gt;&gt; = io
+<a href=#347 id=347 data-nosnippet>347</a>        .into_inner_typed()
+<a href=#348 id=348 data-nosnippet>348</a>        .map_err(|e| StorageError::FormatMismatch(<span class="macro">format!</span>(<span class="string">"serialize_record_to_uchar: {e}"</span>)))<span class="question-mark">?</span>;
+<a href=#349 id=349 data-nosnippet>349</a>    <span class="prelude-val">Ok</span>(cursor.into_inner())
+<a href=#350 id=350 data-nosnippet>350</a>}
+<a href=#351 id=351 data-nosnippet>351</a>
+<a href=#352 id=352 data-nosnippet>352</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_empty_record_desc(io: <span class="kw-2">&amp;mut </span>AipsIo) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#353 id=353 data-nosnippet>353</a>    io.putstart(<span class="string">"RecordDesc"</span>, <span class="number">2</span>)<span class="question-mark">?</span>;
+<a href=#354 id=354 data-nosnippet>354</a>    io.put_i32(<span class="number">0</span>)<span class="question-mark">?</span>; <span class="comment">// nfields=0
+<a href=#355 id=355 data-nosnippet>355</a>    </span>io.putend()<span class="question-mark">?</span>;
+<a href=#356 id=356 data-nosnippet>356</a>    <span class="prelude-val">Ok</span>(())
+<a href=#357 id=357 data-nosnippet>357</a>}
+<a href=#358 id=358 data-nosnippet>358</a>
+<a href=#359 id=359 data-nosnippet>359</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_record_desc(io: <span class="kw-2">&amp;mut </span>AipsIo, record: <span class="kw-2">&amp;</span>RecordValue) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#360 id=360 data-nosnippet>360</a>    io.putstart(<span class="string">"RecordDesc"</span>, <span class="number">2</span>)<span class="question-mark">?</span>;
+<a href=#361 id=361 data-nosnippet>361</a>    io.put_i32(record.fields().len() <span class="kw">as </span>i32)<span class="question-mark">?</span>;
+<a href=#362 id=362 data-nosnippet>362</a>
+<a href=#363 id=363 data-nosnippet>363</a>    <span class="kw">for </span>field <span class="kw">in </span>record.fields() {
+<a href=#364 id=364 data-nosnippet>364</a>        io.put_string(<span class="kw-2">&amp;</span>field.name)<span class="question-mark">?</span>;
+<a href=#365 id=365 data-nosnippet>365</a>        <span class="kw">let </span>dt = value_to_casacore_data_type(<span class="kw-2">&amp;</span>field.value)<span class="question-mark">?</span>;
+<a href=#366 id=366 data-nosnippet>366</a>        io.put_i32(dt <span class="kw">as </span>i32)<span class="question-mark">?</span>;
+<a href=#367 id=367 data-nosnippet>367</a>
+<a href=#368 id=368 data-nosnippet>368</a>        <span class="kw">if </span>dt == CasacoreDataType::TpRecord {
+<a href=#369 id=369 data-nosnippet>369</a>            <span class="comment">// C++ writes an empty sub-record schema here (nfields=0).
+<a href=#370 id=370 data-nosnippet>370</a>            // The actual fields are written in write_record_field_value as
+<a href=#371 id=371 data-nosnippet>371</a>            // a full TableRecord (Variable record type).
+<a href=#372 id=372 data-nosnippet>372</a>            </span>write_empty_record_desc(io)<span class="question-mark">?</span>;
+<a href=#373 id=373 data-nosnippet>373</a>        } <span class="kw">else if </span>dt == CasacoreDataType::TpTable {
+<a href=#374 id=374 data-nosnippet>374</a>            <span class="comment">// Table keyword entries carry an additional table-desc name slot.
+<a href=#375 id=375 data-nosnippet>375</a>            // We do not model named table descriptors, so persist an empty name
+<a href=#376 id=376 data-nosnippet>376</a>            // while keeping the wire layout aligned with casacore.
+<a href=#377 id=377 data-nosnippet>377</a>            </span>io.put_string(<span class="string">""</span>)<span class="question-mark">?</span>;
+<a href=#378 id=378 data-nosnippet>378</a>        } <span class="kw">else if </span>is_array_data_type(dt) {
+<a href=#379 id=379 data-nosnippet>379</a>            <span class="comment">// A keyword array is of variable shape, as `RecordDesc::addField`
+<a href=#380 id=380 data-nosnippet>380</a>            // without a shape makes it: `IPosition(1, -1)`. The array's own
+<a href=#381 id=381 data-nosnippet>381</a>            // shape is written with its data (`write_array_record_field`).
+<a href=#382 id=382 data-nosnippet>382</a>            // Writing the current shape here would fix the field to it, and
+<a href=#383 id=383 data-nosnippet>383</a>            // `TableRecordRep::defineDataField` then refuses a later update of
+<a href=#384 id=384 data-nosnippet>384</a>            // another shape (`Record::define - fixed array conformance error`).
+<a href=#385 id=385 data-nosnippet>385</a>            </span>write_iposition(io, <span class="kw-2">&amp;</span>[-<span class="number">1</span>])<span class="question-mark">?</span>;
+<a href=#386 id=386 data-nosnippet>386</a>        }
+<a href=#387 id=387 data-nosnippet>387</a>
+<a href=#388 id=388 data-nosnippet>388</a>        io.put_string(<span class="string">""</span>)<span class="question-mark">?</span>; <span class="comment">// comment
+<a href=#389 id=389 data-nosnippet>389</a>    </span>}
+<a href=#390 id=390 data-nosnippet>390</a>
+<a href=#391 id=391 data-nosnippet>391</a>    io.putend()<span class="question-mark">?</span>;
+<a href=#392 id=392 data-nosnippet>392</a>    <span class="prelude-val">Ok</span>(())
+<a href=#393 id=393 data-nosnippet>393</a>}
+<a href=#394 id=394 data-nosnippet>394</a>
+<a href=#395 id=395 data-nosnippet>395</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_record_field_value(io: <span class="kw-2">&amp;mut </span>AipsIo, value: <span class="kw-2">&amp;</span>Value) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#396 id=396 data-nosnippet>396</a>    <span class="kw">match </span>value {
+<a href=#397 id=397 data-nosnippet>397</a>        Value::Scalar(sv) =&gt; <span class="kw">match </span>sv {
+<a href=#398 id=398 data-nosnippet>398</a>            ScalarValue::Bool(v) =&gt; io.put_bool(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#399 id=399 data-nosnippet>399</a>            ScalarValue::UInt8(v) =&gt; io.put_u8(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#400 id=400 data-nosnippet>400</a>            ScalarValue::UInt16(v) =&gt; io.put_u16(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#401 id=401 data-nosnippet>401</a>            ScalarValue::UInt32(v) =&gt; io.put_u32(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#402 id=402 data-nosnippet>402</a>            ScalarValue::Int16(v) =&gt; io.put_i16(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#403 id=403 data-nosnippet>403</a>            ScalarValue::Int32(v) =&gt; io.put_i32(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#404 id=404 data-nosnippet>404</a>            ScalarValue::Int64(v) =&gt; io.put_i64(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#405 id=405 data-nosnippet>405</a>            ScalarValue::Float32(v) =&gt; io.put_f32(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#406 id=406 data-nosnippet>406</a>            ScalarValue::Float64(v) =&gt; io.put_f64(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#407 id=407 data-nosnippet>407</a>            ScalarValue::Complex32(v) =&gt; io.put_complex32(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#408 id=408 data-nosnippet>408</a>            ScalarValue::Complex64(v) =&gt; io.put_complex64(<span class="kw-2">*</span>v)<span class="question-mark">?</span>,
+<a href=#409 id=409 data-nosnippet>409</a>            ScalarValue::String(v) =&gt; io.put_string(v)<span class="question-mark">?</span>,
+<a href=#410 id=410 data-nosnippet>410</a>        },
+<a href=#411 id=411 data-nosnippet>411</a>        Value::TableRef(path) =&gt; io.put_string(path)<span class="question-mark">?</span>,
+<a href=#412 id=412 data-nosnippet>412</a>        Value::Record(record) =&gt; {
+<a href=#413 id=413 data-nosnippet>413</a>            write_table_record(io, record)<span class="question-mark">?</span>;
+<a href=#414 id=414 data-nosnippet>414</a>        }
+<a href=#415 id=415 data-nosnippet>415</a>        Value::Array(av) =&gt; {
+<a href=#416 id=416 data-nosnippet>416</a>            write_array_record_field(io, av)<span class="question-mark">?</span>;
+<a href=#417 id=417 data-nosnippet>417</a>        }
+<a href=#418 id=418 data-nosnippet>418</a>    }
+<a href=#419 id=419 data-nosnippet>419</a>    <span class="prelude-val">Ok</span>(())
+<a href=#420 id=420 data-nosnippet>420</a>}
+<a href=#421 id=421 data-nosnippet>421</a>
+<a href=#422 id=422 data-nosnippet>422</a><span class="doccomment">/// The version 3 array object names used by RecordRep and historical casa-rs.
+<a href=#423 id=423 data-nosnippet>423</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>record_array_object_name(primitive: PrimitiveType) -&gt; <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str {
+<a href=#424 id=424 data-nosnippet>424</a>    <span class="kw">match </span>primitive {
+<a href=#425 id=425 data-nosnippet>425</a>        PrimitiveType::Bool | PrimitiveType::Complex32 | PrimitiveType::Complex64 =&gt; <span class="string">"Array&lt;void&gt;"</span>,
+<a href=#426 id=426 data-nosnippet>426</a>        PrimitiveType::UInt8 =&gt; <span class="string">"Array&lt;uChar&gt;"</span>,
+<a href=#427 id=427 data-nosnippet>427</a>        PrimitiveType::Int16 | PrimitiveType::UInt16 =&gt; <span class="string">"Array&lt;short&gt;"</span>,
+<a href=#428 id=428 data-nosnippet>428</a>        PrimitiveType::Int32 =&gt; <span class="string">"Array&lt;Int&gt;"</span>,
+<a href=#429 id=429 data-nosnippet>429</a>        PrimitiveType::UInt32 =&gt; <span class="string">"Array&lt;uInt&gt;"</span>,
+<a href=#430 id=430 data-nosnippet>430</a>        PrimitiveType::Int64 =&gt; <span class="string">"Array&lt;Int64&gt;"</span>,
+<a href=#431 id=431 data-nosnippet>431</a>        PrimitiveType::Float32 =&gt; <span class="string">"Array&lt;float&gt;"</span>,
+<a href=#432 id=432 data-nosnippet>432</a>        PrimitiveType::Float64 =&gt; <span class="string">"Array&lt;double&gt;"</span>,
+<a href=#433 id=433 data-nosnippet>433</a>        PrimitiveType::String =&gt; <span class="string">"Array&lt;String&gt;"</span>,
+<a href=#434 id=434 data-nosnippet>434</a>    }
+<a href=#435 id=435 data-nosnippet>435</a>}
+<a href=#436 id=436 data-nosnippet>436</a>
+<a href=#437 id=437 data-nosnippet>437</a><span class="doccomment">/// Write an array-typed record field to AipsIO.
+<a href=#438 id=438 data-nosnippet>438</a>///
+<a href=#439 id=439 data-nosnippet>439</a>/// The version 3 array object stores its rank and extents, followed by the
+<a href=#440 id=440 data-nosnippet>440</a>/// element count and data.
+<a href=#441 id=441 data-nosnippet>441</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_array_record_field(
+<a href=#442 id=442 data-nosnippet>442</a>    io: <span class="kw-2">&amp;mut </span>AipsIo,
+<a href=#443 id=443 data-nosnippet>443</a>    av: <span class="kw-2">&amp;</span>ArrayValue,
+<a href=#444 id=444 data-nosnippet>444</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#445 id=445 data-nosnippet>445</a>    <span class="kw">let </span>type_name = record_array_object_name(av.primitive_type());
+<a href=#446 id=446 data-nosnippet>446</a>    io.putstart(type_name, <span class="number">3</span>)<span class="question-mark">?</span>;
 <a href=#447 id=447 data-nosnippet>447</a>
-<a href=#448 id=448 data-nosnippet>448</a><span class="doccomment">/// Write an array's elements in casacore's order, the first axis fastest,
-<a href=#449 id=449 data-nosnippet>449</a>/// whatever the array's memory layout: an array held in C layout, or a
-<a href=#450 id=450 data-nosnippet>450</a>/// strided view, is written as the logical array it is, and an array in
-<a href=#451 id=451 data-nosnippet>451</a>/// Fortran layout is read straight from memory, as before. The reader
-<a href=#452 id=452 data-nosnippet>452</a>/// ([`read_array_record_field`]) rebuilds Fortran-layout arrays.
-<a href=#453 id=453 data-nosnippet>453</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_array_elements(io: <span class="kw-2">&amp;mut </span>AipsIo, av: <span class="kw-2">&amp;</span>ArrayValue) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
-<a href=#454 id=454 data-nosnippet>454</a>    <span class="kw">match </span>av {
-<a href=#455 id=455 data-nosnippet>455</a>        ArrayValue::Bool(a) =&gt; {
-<a href=#456 id=456 data-nosnippet>456</a>            <span class="comment">// casacore's TypeIO stores Booleans bit-packed, eight to a byte;
-<a href=#457 id=457 data-nosnippet>457</a>            // one byte each is a record casacore refuses ("part of object
-<a href=#458 id=458 data-nosnippet>458</a>            // not read").
-<a href=#459 id=459 data-nosnippet>459</a>            </span><span class="kw">let </span>flags: Vec&lt;bool&gt; = casacore_order(a).copied().collect();
-<a href=#460 id=460 data-nosnippet>460</a>            io.put_bool_slice(<span class="kw-2">&amp;</span>flags, <span class="bool-val">false</span>)<span class="question-mark">?</span>;
-<a href=#461 id=461 data-nosnippet>461</a>            <span class="prelude-val">Ok</span>(())
-<a href=#462 id=462 data-nosnippet>462</a>        }
-<a href=#463 id=463 data-nosnippet>463</a>        ArrayValue::UInt8(a) =&gt; put_each(io, a, AipsIo::put_u8),
-<a href=#464 id=464 data-nosnippet>464</a>        ArrayValue::Int16(a) =&gt; put_each(io, a, AipsIo::put_i16),
-<a href=#465 id=465 data-nosnippet>465</a>        ArrayValue::UInt16(a) =&gt; put_each(io, a, AipsIo::put_u16),
-<a href=#466 id=466 data-nosnippet>466</a>        ArrayValue::Int32(a) =&gt; put_each(io, a, AipsIo::put_i32),
-<a href=#467 id=467 data-nosnippet>467</a>        ArrayValue::UInt32(a) =&gt; put_each(io, a, AipsIo::put_u32),
-<a href=#468 id=468 data-nosnippet>468</a>        ArrayValue::Float32(a) =&gt; put_each(io, a, AipsIo::put_f32),
-<a href=#469 id=469 data-nosnippet>469</a>        ArrayValue::Float64(a) =&gt; put_each(io, a, AipsIo::put_f64),
-<a href=#470 id=470 data-nosnippet>470</a>        ArrayValue::Int64(a) =&gt; put_each(io, a, AipsIo::put_i64),
-<a href=#471 id=471 data-nosnippet>471</a>        ArrayValue::Complex32(a) =&gt; put_each(io, a, AipsIo::put_complex32),
-<a href=#472 id=472 data-nosnippet>472</a>        ArrayValue::Complex64(a) =&gt; put_each(io, a, AipsIo::put_complex64),
-<a href=#473 id=473 data-nosnippet>473</a>        ArrayValue::String(a) =&gt; {
-<a href=#474 id=474 data-nosnippet>474</a>            <span class="kw">for </span>s <span class="kw">in </span>casacore_order(a) {
-<a href=#475 id=475 data-nosnippet>475</a>                io.put_string(s)<span class="question-mark">?</span>;
-<a href=#476 id=476 data-nosnippet>476</a>            }
-<a href=#477 id=477 data-nosnippet>477</a>            <span class="prelude-val">Ok</span>(())
-<a href=#478 id=478 data-nosnippet>478</a>        }
-<a href=#479 id=479 data-nosnippet>479</a>    }
-<a href=#480 id=480 data-nosnippet>480</a>}
+<a href=#448 id=448 data-nosnippet>448</a>    <span class="kw">let </span>shape = stored_shape_ref(av.shape());
+<a href=#449 id=449 data-nosnippet>449</a>    io.put_u32(shape.len() <span class="kw">as </span>u32)<span class="question-mark">?</span>;
+<a href=#450 id=450 data-nosnippet>450</a>    <span class="kw">for </span><span class="kw-2">&amp;</span>extent <span class="kw">in </span>shape {
+<a href=#451 id=451 data-nosnippet>451</a>        io.put_u32(extent <span class="kw">as </span>u32)<span class="question-mark">?</span>;
+<a href=#452 id=452 data-nosnippet>452</a>    }
+<a href=#453 id=453 data-nosnippet>453</a>    io.put_u32(av.len() <span class="kw">as </span>u32)<span class="question-mark">?</span>;
+<a href=#454 id=454 data-nosnippet>454</a>    write_array_elements(io, av)<span class="question-mark">?</span>;
+<a href=#455 id=455 data-nosnippet>455</a>
+<a href=#456 id=456 data-nosnippet>456</a>    io.putend()<span class="question-mark">?</span>;
+<a href=#457 id=457 data-nosnippet>457</a>    <span class="prelude-val">Ok</span>(())
+<a href=#458 id=458 data-nosnippet>458</a>}
+<a href=#459 id=459 data-nosnippet>459</a>
+<a href=#460 id=460 data-nosnippet>460</a><span class="doccomment">/// Write an array's elements in casacore's order, the first axis fastest,
+<a href=#461 id=461 data-nosnippet>461</a>/// whatever the array's memory layout: an array held in C layout, or a
+<a href=#462 id=462 data-nosnippet>462</a>/// strided view, is written as the logical array it is, and an array in
+<a href=#463 id=463 data-nosnippet>463</a>/// Fortran layout is read straight from memory, as before. The reader
+<a href=#464 id=464 data-nosnippet>464</a>/// ([`read_array_record_field`]) rebuilds Fortran-layout arrays.
+<a href=#465 id=465 data-nosnippet>465</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write_array_elements(io: <span class="kw-2">&amp;mut </span>AipsIo, av: <span class="kw-2">&amp;</span>ArrayValue) -&gt; <span class="prelude-ty">Result</span>&lt;(), StorageError&gt; {
+<a href=#466 id=466 data-nosnippet>466</a>    <span class="kw">match </span>av {
+<a href=#467 id=467 data-nosnippet>467</a>        ArrayValue::Bool(a) =&gt; {
+<a href=#468 id=468 data-nosnippet>468</a>            <span class="comment">// casacore's TypeIO stores Booleans bit-packed, eight to a byte;
+<a href=#469 id=469 data-nosnippet>469</a>            // one byte each is a record casacore refuses ("part of object
+<a href=#470 id=470 data-nosnippet>470</a>            // not read").
+<a href=#471 id=471 data-nosnippet>471</a>            </span><span class="kw">let </span>flags: Vec&lt;bool&gt; = casacore_order(a).copied().collect();
+<a href=#472 id=472 data-nosnippet>472</a>            io.put_bool_slice(<span class="kw-2">&amp;</span>flags, <span class="bool-val">false</span>)<span class="question-mark">?</span>;
+<a href=#473 id=473 data-nosnippet>473</a>            <span class="prelude-val">Ok</span>(())
+<a href=#474 id=474 data-nosnippet>474</a>        }
+<a href=#475 id=475 data-nosnippet>475</a>        ArrayValue::UInt8(a) =&gt; put_each(io, a, AipsIo::put_u8),
+<a href=#476 id=476 data-nosnippet>476</a>        ArrayValue::Int16(a) =&gt; put_each(io, a, AipsIo::put_i16),
+<a href=#477 id=477 data-nosnippet>477</a>        ArrayValue::UInt16(a) =&gt; put_each(io, a, AipsIo::put_u16),
+<a href=#478 id=478 data-nosnippet>478</a>        ArrayValue::Int32(a) =&gt; put_each(io, a, AipsIo::put_i32),
+<a href=#479 id=479 data-nosnippet>479</a>        ArrayValue::UInt32(a) =&gt; put_each(io, a, AipsIo::put_u32),
+<a href=#480 id=480 data-nosnippet>480</a>        ArrayValue::Float32(a) =&gt; put_each(io, a, AipsIo::put_f32),
+<a href=#481 id=481 data-nosnippet>481</a>        ArrayValue::Float64(a) =&gt; put_each(io, a, AipsIo::put_f64),
+<a href=#482 id=482 data-nosnippet>482</a>        ArrayValue::Int64(a) =&gt; put_each(io, a, AipsIo::put_i64),
+<a href=#483 id=483 data-nosnippet>483</a>        ArrayValue::Complex32(a) =&gt; put_each(io, a, AipsIo::put_complex32),
+<a href=#484 id=484 data-nosnippet>484</a>        ArrayValue::Complex64(a) =&gt; put_each(io, a, AipsIo::put_complex64),
+<a href=#485 id=485 data-nosnippet>485</a>        ArrayValue::String(a) =&gt; {
+<a href=#486 id=486 data-nosnippet>486</a>            <span class="kw">for </span>s <span class="kw">in </span>casacore_order(a) {
+<a href=#487 id=487 data-nosnippet>487</a>                io.put_string(s)<span class="question-mark">?</span>;
+<a href=#488 id=488 data-nosnippet>488</a>            }
+<a href=#489 id=489 data-nosnippet>489</a>            <span class="prelude-val">Ok</span>(())
+<a href=#490 id=490 data-nosnippet>490</a>        }
+<a href=#491 id=491 data-nosnippet>491</a>    }
+<a href=#492 id=492 data-nosnippet>492</a>}
 </code></pre></div></section></main></body></html>

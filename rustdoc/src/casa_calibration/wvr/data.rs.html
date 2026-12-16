@@ -281,35 +281,39 @@
 <a href=#281 id=281 data-nosnippet>281</a>    </span><span class="kw">let </span>values = std::array::from_fn(|slot| {
 <a href=#282 id=282 data-nosnippet>282</a>        f64::from(data[[slot % correlations, slot / correlations]].re) - offset[slot]
 <a href=#283 id=283 data-nosnippet>283</a>    });
-<a href=#284 id=284 data-nosnippet>284</a>    <span class="prelude-val">Ok</span>(values
-<a href=#285 id=285 data-nosnippet>285</a>        .iter()
-<a href=#286 id=286 data-nosnippet>286</a>        .all(|<span class="kw-2">&amp;</span>value| <span class="number">2.7 </span>&lt; value &amp;&amp; value &lt; <span class="number">300.0</span>)
-<a href=#287 id=287 data-nosnippet>287</a>        .then_some(values))
-<a href=#288 id=288 data-nosnippet>288</a>}
-<a href=#289 id=289 data-nosnippet>289</a>
-<a href=#290 id=290 data-nosnippet>290</a><span class="kw">fn </span>read_offsets(table: <span class="kw-2">&amp;</span>Table) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(f64, i32, Temperatures)&gt;, MsError&gt; {
-<a href=#291 id=291 data-nosnippet>291</a>    <span class="kw">let </span><span class="kw-2">mut </span>offsets = Vec::with_capacity(table.row_count());
-<a href=#292 id=292 data-nosnippet>292</a>    <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..table.row_count() {
-<a href=#293 id=293 data-nosnippet>293</a>        <span class="kw">let </span>ScalarValue::Float64(time) = table.cell_accessor(row, <span class="string">"TIME"</span>)<span class="question-mark">?</span>.scalar()<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#294 id=294 data-nosnippet>294</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Offsets Table TIME must be Float64"</span>));
-<a href=#295 id=295 data-nosnippet>295</a>        };
-<a href=#296 id=296 data-nosnippet>296</a>        <span class="kw">let </span>ScalarValue::Int32(antenna) = table.cell_accessor(row, <span class="string">"ANTENNA"</span>)<span class="question-mark">?</span>.scalar()<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#297 id=297 data-nosnippet>297</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Offsets Table ANTENNA must be Int32"</span>));
-<a href=#298 id=298 data-nosnippet>298</a>        };
-<a href=#299 id=299 data-nosnippet>299</a>        <span class="kw">let </span>ArrayValue::Float64(values) = table.cell_accessor(row, <span class="string">"OFFSETS"</span>)<span class="question-mark">?</span>.array()<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#300 id=300 data-nosnippet>300</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Offsets Table OFFSETS must be Float64"</span>));
-<a href=#301 id=301 data-nosnippet>301</a>        };
-<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">if </span>values.shape() != [<span class="number">4</span>] {
-<a href=#303 id=303 data-nosnippet>303</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Offsets Table requires four offsets per row"</span>));
-<a href=#304 id=304 data-nosnippet>304</a>        }
-<a href=#305 id=305 data-nosnippet>305</a>        <span class="kw">let </span>values = std::array::from_fn(|channel| values[[channel]]);
-<a href=#306 id=306 data-nosnippet>306</a>        offsets.push((<span class="kw-2">*</span>time, <span class="kw-2">*</span>antenna, values));
-<a href=#307 id=307 data-nosnippet>307</a>    }
-<a href=#308 id=308 data-nosnippet>308</a>    offsets.sort_by(|left, right| left.<span class="number">0</span>.total_cmp(<span class="kw-2">&amp;</span>right.<span class="number">0</span>));
-<a href=#309 id=309 data-nosnippet>309</a>    <span class="prelude-val">Ok</span>(offsets)
-<a href=#310 id=310 data-nosnippet>310</a>}
-<a href=#311 id=311 data-nosnippet>311</a>
-<a href=#312 id=312 data-nosnippet>312</a><span class="kw">fn </span>invalid(message: <span class="kw">impl </span>Into&lt;String&gt;) -&gt; MsError {
-<a href=#313 id=313 data-nosnippet>313</a>    MsError::InvalidInput(message.into())
+<a href=#284 id=284 data-nosnippet>284</a>    <span class="prelude-val">Ok</span>(valid_temperatures(values))
+<a href=#285 id=285 data-nosnippet>285</a>}
+<a href=#286 id=286 data-nosnippet>286</a>
+<a href=#287 id=287 data-nosnippet>287</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>valid_temperatures(values: Temperatures) -&gt; <span class="prelude-ty">Option</span>&lt;Temperatures&gt; {
+<a href=#288 id=288 data-nosnippet>288</a>    values
+<a href=#289 id=289 data-nosnippet>289</a>        .iter()
+<a href=#290 id=290 data-nosnippet>290</a>        .all(|<span class="kw-2">&amp;</span>value| <span class="number">2.7 </span>&lt; value &amp;&amp; value &lt; <span class="number">300.0</span>)
+<a href=#291 id=291 data-nosnippet>291</a>        .then_some(values)
+<a href=#292 id=292 data-nosnippet>292</a>}
+<a href=#293 id=293 data-nosnippet>293</a>
+<a href=#294 id=294 data-nosnippet>294</a><span class="kw">fn </span>read_offsets(table: <span class="kw-2">&amp;</span>Table) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(f64, i32, Temperatures)&gt;, MsError&gt; {
+<a href=#295 id=295 data-nosnippet>295</a>    <span class="kw">let </span><span class="kw-2">mut </span>offsets = Vec::with_capacity(table.row_count());
+<a href=#296 id=296 data-nosnippet>296</a>    <span class="kw">for </span>row <span class="kw">in </span><span class="number">0</span>..table.row_count() {
+<a href=#297 id=297 data-nosnippet>297</a>        <span class="kw">let </span>ScalarValue::Float64(time) = table.cell_accessor(row, <span class="string">"TIME"</span>)<span class="question-mark">?</span>.scalar()<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#298 id=298 data-nosnippet>298</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Offsets Table TIME must be Float64"</span>));
+<a href=#299 id=299 data-nosnippet>299</a>        };
+<a href=#300 id=300 data-nosnippet>300</a>        <span class="kw">let </span>ScalarValue::Int32(antenna) = table.cell_accessor(row, <span class="string">"ANTENNA"</span>)<span class="question-mark">?</span>.scalar()<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#301 id=301 data-nosnippet>301</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Offsets Table ANTENNA must be Int32"</span>));
+<a href=#302 id=302 data-nosnippet>302</a>        };
+<a href=#303 id=303 data-nosnippet>303</a>        <span class="kw">let </span>ArrayValue::Float64(values) = table.cell_accessor(row, <span class="string">"OFFSETS"</span>)<span class="question-mark">?</span>.array()<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#304 id=304 data-nosnippet>304</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Offsets Table OFFSETS must be Float64"</span>));
+<a href=#305 id=305 data-nosnippet>305</a>        };
+<a href=#306 id=306 data-nosnippet>306</a>        <span class="kw">if </span>values.shape() != [<span class="number">4</span>] {
+<a href=#307 id=307 data-nosnippet>307</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(invalid(<span class="string">"Offsets Table requires four offsets per row"</span>));
+<a href=#308 id=308 data-nosnippet>308</a>        }
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="kw">let </span>values = std::array::from_fn(|channel| values[[channel]]);
+<a href=#310 id=310 data-nosnippet>310</a>        offsets.push((<span class="kw-2">*</span>time, <span class="kw-2">*</span>antenna, values));
+<a href=#311 id=311 data-nosnippet>311</a>    }
+<a href=#312 id=312 data-nosnippet>312</a>    offsets.sort_by(|left, right| left.<span class="number">0</span>.total_cmp(<span class="kw-2">&amp;</span>right.<span class="number">0</span>));
+<a href=#313 id=313 data-nosnippet>313</a>    <span class="prelude-val">Ok</span>(offsets)
 <a href=#314 id=314 data-nosnippet>314</a>}
+<a href=#315 id=315 data-nosnippet>315</a>
+<a href=#316 id=316 data-nosnippet>316</a><span class="kw">fn </span>invalid(message: <span class="kw">impl </span>Into&lt;String&gt;) -&gt; MsError {
+<a href=#317 id=317 data-nosnippet>317</a>    MsError::InvalidInput(message.into())
+<a href=#318 id=318 data-nosnippet>318</a>}
 </code></pre></div></section></main></body></html>

@@ -1,0 +1,3879 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+        <link rel="prev" href="../reference/task-parameters/">
+      
+      
+        <link rel="next" href="../reference/casa-compatibility/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>CASA Task and Tool Coverage - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#casa-task-and-tool-coverage" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              CASA Task and Tool Coverage
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#tasks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tasks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tools" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tools
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#methods" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Methods
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Methods">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#agentflagger" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        agentflagger
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#atcafiller" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        atcafiller
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#atmosphere" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        atmosphere
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#calanalysis" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        calanalysis
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#calibrater" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        calibrater
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#componentlist" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        componentlist
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#coordsys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        coordsys
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#functional" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        functional
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#imagemetadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        imagemetadata
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#imagepol" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        imagepol
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#imager" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        imager
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#iterbotsink" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        iterbotsink
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#linearmosaic" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        linearmosaic
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#logsink" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        logsink
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#measures" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        measures
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#miriadfiller" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        miriadfiller
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#msmetadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        msmetadata
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mstransformer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mstransformer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#msuvbinner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        msuvbinner
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#quanta" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        quanta
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#regionmanager" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        regionmanager
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sakura" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        sakura
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sdm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        sdm
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sidebandseparator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        sidebandseparator
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#simulator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        simulator
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#simutil" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        simutil
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#singledishms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        singledishms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#spectralline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        spectralline
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesisdeconvolver" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisdeconvolver
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesisimager" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisimager
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesisimstore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisimstore
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesismaskhandler" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesismaskhandler
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesisnormalizer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisnormalizer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesisutils" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisutils
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        table
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tablerow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        tablerow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#vlafiller" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        vlafiller
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#vpmanager" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        vpmanager
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#wvr" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        wvr
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#tasks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tasks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tools" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tools
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#methods" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Methods
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Methods">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#agentflagger" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        agentflagger
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#atcafiller" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        atcafiller
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#atmosphere" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        atmosphere
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#calanalysis" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        calanalysis
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#calibrater" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        calibrater
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#componentlist" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        componentlist
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#coordsys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        coordsys
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#functional" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        functional
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        image
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#imagemetadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        imagemetadata
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#imagepol" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        imagepol
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#imager" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        imager
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#iterbotsink" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        iterbotsink
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#linearmosaic" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        linearmosaic
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#logsink" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        logsink
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#measures" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        measures
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#miriadfiller" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        miriadfiller
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#msmetadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        msmetadata
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mstransformer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mstransformer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#msuvbinner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        msuvbinner
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#quanta" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        quanta
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#regionmanager" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        regionmanager
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sakura" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        sakura
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sdm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        sdm
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sidebandseparator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        sidebandseparator
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#simulator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        simulator
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#simutil" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        simutil
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#singledishms" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        singledishms
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#spectralline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        spectralline
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesisdeconvolver" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisdeconvolver
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesisimager" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisimager
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesisimstore" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisimstore
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesismaskhandler" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesismaskhandler
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesisnormalizer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisnormalizer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#synthesisutils" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        synthesisutils
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        table
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tablerow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        tablerow
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#vlafiller" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        vlafiller
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#vpmanager" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        vpmanager
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#wvr" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        wvr
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="casa-task-and-tool-coverage">CASA task and tool coverage<a class="headerlink" href="#casa-task-and-tool-coverage" title="Permanent link">&para;</a></h1>
+<p>CASA 6.7.6.14 · 128 tasks including <code>plotms</code> · 39 top-level tool classes with 1,108 public methods. The tables also list the <code>msuvbinner</code> submodule and the <code>simutil</code> Python helper separately.</p>
+<p>Use <a href="#tasks">tasks</a> to check a call or <a href="#tools">tools</a> to find a method. The <a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/">compatibility reference</a> gives signatures, reviewed parameters and evidence. R1.1 covers headless use. MPI, HPG and interactive GUI workflows are outside this profile.</p>
+<ul>
+<li><strong>Implemented</strong> covers the declared behavior of a reviewed task or a supported method. A method without a separate review uses the binding's declared scope.</li>
+<li><strong>Partial</strong> means some inputs or modes are unsupported. Default-only parameters reject non-default values.</li>
+<li><strong>Available</strong> means the task has a native entry point and lacks a full parameter review. A matching signature alone does not establish scientific equivalence.</li>
+<li><strong>Not implemented</strong> includes missing entry points and explicit refusals. Disabled and deprecated methods in CASA are counted separately.</li>
+</ul>
+<h2 id="tasks">Tasks<a class="headerlink" href="#tasks" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Status</th>
+<th>Scope and evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>accor</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>apparentsens</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>appendantab</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>applycal</code></td>
+<td>Partial</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#applycal">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>asdmsummary</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>bandpass</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>blcal</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>calstat</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#calstat">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>clearcal</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#clearcal">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>clearstat</code></td>
+<td>Not implemented</td>
+<td>Clears lingering casacore C++ table locks in an interactive CASA session. Unnecessary in casa-rs's stateless task execution.</td>
+</tr>
+<tr>
+<td><code>concat</code></td>
+<td>Partial</td>
+<td>Entry point verified. Parameter review pending. Default only on <code>respectname</code>, <code>timesort</code>.</td>
+</tr>
+<tr>
+<td><code>conjugatevis</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>cvel</code></td>
+<td>Not implemented</td>
+<td>Deprecated CASA predecessor superseded by <code>cvel2</code> (and <code>mstransform</code>), both implemented in casa-rs.</td>
+</tr>
+<tr>
+<td><code>cvel2</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>deconvolve</code></td>
+<td>Partial</td>
+<td>Entry point verified. Parameter review pending. Default only on <code>interactive</code>.</td>
+</tr>
+<tr>
+<td><code>defintent</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>delmod</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#delmod">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>exportasdm</code></td>
+<td>Not implemented</td>
+<td>Writes MeasurementSets back into raw ALMA/EVLA ASDM XML+BDF archives. Niche archival export outside standard reduction workflows.</td>
+</tr>
+<tr>
+<td><code>exportfits</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>exportuvfits</code></td>
+<td>Not implemented</td>
+<td>Legacy UVFITS visibility exporter. Modern interoperability workflows exchange MSv2/MSv4 directories or FITS images (<code>exportfits</code>).</td>
+</tr>
+<tr>
+<td><code>feather</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>fixplanets</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>fixvis</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>flagcmd</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>flagdata</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>flagmanager</code></td>
+<td>Partial</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#flagmanager">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>fluxscale</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#fluxscale">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>fringefit</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>ft</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#ft">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>gaincal</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>gencal</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#gencal">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>getantposalma</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#getantposalma">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>getcalmodvla</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>getephemtable</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>getjyperkalma</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#getjyperkalma">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>hanningsmooth</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imbaseline</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imcollapse</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imcontsub</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imdev</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imfit</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imhead</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imhistory</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>immath</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>immoments</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>impbcor</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>importasap</code></td>
+<td>Not implemented</td>
+<td>Legacy ASAP/ATNF Scantable single-dish format importer superseded by modern SDM/MSv2/MSv4 workflows.</td>
+</tr>
+<tr>
+<td><code>importasdm</code></td>
+<td>Partial</td>
+<td>Entry point verified. Parameter review pending. Default only on <code>createmms</code>, <code>separationaxis</code>, <code>numsubms</code>, <code>corr_mode</code>, <code>srt</code>, <code>time_sampling</code>, <code>ocorr_mode</code>, <code>compression</code>, <code>lazy</code>, <code>asis</code>, <code>wvr_corrected_data</code>, <code>ignore_time</code>, <code>savecmds</code>, <code>outfile</code>, <code>overwrite</code>, <code>bdfflags</code>, <code>with_pointing_correction</code>, <code>polyephem_tabtimestep</code>. Eager import of selected fixed-field scans.</td>
+</tr>
+<tr>
+<td><code>importatca</code></td>
+<td>Not implemented</td>
+<td>Telescope-specific importer for legacy ATCA RPFITS raw data.</td>
+</tr>
+<tr>
+<td><code>importfits</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>importfitsidi</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>importgmrt</code></td>
+<td>Not implemented</td>
+<td>Telescope-specific importer for legacy GMRT LTA/FITS raw correlator files.</td>
+</tr>
+<tr>
+<td><code>importmiriad</code></td>
+<td>Not implemented</td>
+<td>Telescope-specific importer for legacy MIRIAD visibility datasets (use <code>importuvfits</code> for standard UVFITS interchange).</td>
+</tr>
+<tr>
+<td><code>importnro</code></td>
+<td>Not implemented</td>
+<td>Telescope-specific importer for Nobeyama 45m NOSTAR single-dish raw format.</td>
+</tr>
+<tr>
+<td><code>importuvfits</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>importvla</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>impv</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imrebin</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imreframe</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imregrid</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imsmooth</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imstat</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imsubimage</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imtrans</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>imval</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>initweights</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#initweights">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>listcal</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#listcal">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>listfits</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>listhistory</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>listobs</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>listpartition</code></td>
+<td>Not implemented</td>
+<td>Summarizes sub-MS partitions inside a CASA Multi-MS container. casa-rs operates natively on single MeasurementSets.</td>
+</tr>
+<tr>
+<td><code>listsdm</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>listvis</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>makemask</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>mstransform</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>msuvbin</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>msuvbinflag</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>nrobeamaverage</code></td>
+<td>Not implemented</td>
+<td>Nobeyama 45m on-the-fly multi-beam averaging utility specific to NRO reductions.</td>
+</tr>
+<tr>
+<td><code>partition</code></td>
+<td>Not implemented</td>
+<td>Creates CASA Multi-MS (MMS) directory trees for MPI cluster execution. casa-rs parallelizes natively across threads/GPU.</td>
+</tr>
+<tr>
+<td><code>pccor</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>phaseshift</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>plotants</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>plotbandpass</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#plotbandpass">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>plotms</code></td>
+<td>Partial</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#plotms">Parameter review</a> Default only on <code>plotindex</code>, <code>extendflag</code>, <code>extcorr</code>, <code>extchannel</code>, <code>clearplots</code>.</td>
+</tr>
+<tr>
+<td><code>plotprofilemap</code></td>
+<td>Not implemented</td>
+<td>Specialized multi-panel image profile map plotter outside headless core data-reduction workflows.</td>
+</tr>
+<tr>
+<td><code>plotweather</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#plotweather">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>polcal</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>polfromgain</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#polfromgain">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>predictcomp</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>rerefant</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#rerefant">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>rmfit</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>rmtables</code></td>
+<td>Not implemented</td>
+<td>CASA shell helper for deleting table directories while invalidating casacore's global table cache. Use standard filesystem removal (<code>shutil.rmtree</code> / <code>rm -rf</code>).</td>
+</tr>
+<tr>
+<td><code>sdatmcor</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#sdatmcor">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>sdbaseline</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#sdbaseline">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>sdcal</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#sdcal">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>sdfit</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#sdfit">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>sdfixscan</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>sdgaincal</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#sdgaincal">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>sdintimaging</code></td>
+<td>Partial</td>
+<td>Entry point verified. Parameter review pending. Default only on <code>interactive</code>. Conditional limits on <code>computepastep</code>, <code>rotatepastep</code>. Stokes I. Use an explicit channel count for multi-term MFS.</td>
+</tr>
+<tr>
+<td><code>sdpolaverage</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>sdsidebandsplit</code></td>
+<td>Not implemented</td>
+<td>Niche double-sideband Fourier sideband-deconvolution task for legacy DSB single-dish observations.</td>
+</tr>
+<tr>
+<td><code>sdsmooth</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#sdsmooth">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>sdtimeaverage</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>setjy</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>simalma</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>simanalyze</code></td>
+<td>Partial</td>
+<td>Entry point verified. Parameter review pending. Default only on <code>interactive</code>.</td>
+</tr>
+<tr>
+<td><code>simobserve</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#simobserve">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>slsearch</code></td>
+<td>Not implemented</td>
+<td>Queries local CASA spectral-line Splatalogue tables. External/online line-catalog lookup is outside core reduction.</td>
+</tr>
+<tr>
+<td><code>smoothcal</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#smoothcal">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>specfit</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>specflux</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>specsmooth</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>splattotable</code></td>
+<td>Not implemented</td>
+<td>Converts exported Splatalogue ASCII dumps into casacore spectral-line tables.</td>
+</tr>
+<tr>
+<td><code>split</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>spxfit</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>statwt</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#statwt">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>tclean</code></td>
+<td>Partial</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#tclean">Parameter review</a> Default only on <code>interactive</code>. Conditional limits on <code>computepastep</code>, <code>rotatepastep</code>.</td>
+</tr>
+<tr>
+<td><code>testconcat</code></td>
+<td>Not implemented</td>
+<td>Metadata-only Multi-MS concatenation helper for CASA's partitioned MS workflow. Use <code>concat</code> instead.</td>
+</tr>
+<tr>
+<td><code>tsdimaging</code></td>
+<td>Partial</td>
+<td>Entry point verified. Parameter review pending. Default only on <code>scan</code>, <code>timerange</code>, <code>outframe</code>, <code>mode</code>, <code>veltype</code>, <code>specmode</code>, <code>interpolation</code>, <code>pointingcolumn</code>, <code>convertfirst</code>, <code>projection</code>, <code>stokes</code>, <code>clipminmax</code>.</td>
+</tr>
+<tr>
+<td><code>uvcontsub</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>uvcontsub_old</code></td>
+<td>Not implemented</td>
+<td>Deprecated CASA predecessor superseded by <code>uvcontsub</code> (implemented in casa-rs).</td>
+</tr>
+<tr>
+<td><code>uvmodelfit</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#uvmodelfit">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>uvsub</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#uvsub">Parameter review</a></td>
+</tr>
+<tr>
+<td><code>virtualconcat</code></td>
+<td>Not implemented</td>
+<td>Creates Multi-MS virtual links across sub-MS directories. Use <code>concat</code> on standard MeasurementSets.</td>
+</tr>
+<tr>
+<td><code>vishead</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>visstat</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>widebandpbcor</code></td>
+<td>Available</td>
+<td>Entry point verified. Parameter review pending.</td>
+</tr>
+<tr>
+<td><code>wvrgcal</code></td>
+<td>Implemented</td>
+<td><a href="https://bglenden.github.io/casa-rs/reference/casa-compatibility/#wvrgcal">Parameter review</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="tools">Tools<a class="headerlink" href="#tools" title="Permanent link">&para;</a></h2>
+<p>Select a class to see every public method grouped by status. Counts exclude Python internals, constructors and casa-rs extensions.</p>
+<table>
+<thead>
+<tr>
+<th>Class</th>
+<th style="text-align: right;">Total</th>
+<th style="text-align: right;">Implemented</th>
+<th style="text-align: right;">Partial</th>
+<th style="text-align: right;">Not implemented</th>
+<th style="text-align: right;">Disabled in CASA</th>
+<th style="text-align: right;">Deprecated in CASA</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="#agentflagger">agentflagger</a></td>
+<td style="text-align: right;">19</td>
+<td style="text-align: right;">19</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#atcafiller">atcafiller</a></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#atmosphere">atmosphere</a></td>
+<td style="text-align: right;">69</td>
+<td style="text-align: right;">69</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#calanalysis">calanalysis</a></td>
+<td style="text-align: right;">25</td>
+<td style="text-align: right;">25</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#calibrater">calibrater</a></td>
+<td style="text-align: right;">37</td>
+<td style="text-align: right;">27</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#componentlist">componentlist</a></td>
+<td style="text-align: right;">61</td>
+<td style="text-align: right;">61</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#coordsys">coordsys</a></td>
+<td style="text-align: right;">69</td>
+<td style="text-align: right;">69</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#functional">functional</a></td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#image">image</a></td>
+<td style="text-align: right;">103</td>
+<td style="text-align: right;">103</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#imagemetadata">imagemetadata</a></td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#imagepol">imagepol</a></td>
+<td style="text-align: right;">34</td>
+<td style="text-align: right;">34</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#imager">imager</a></td>
+<td style="text-align: right;">59</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">45</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#iterbotsink">iterbotsink</a></td>
+<td style="text-align: right;">12</td>
+<td style="text-align: right;">11</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#linearmosaic">linearmosaic</a></td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#logsink">logsink</a></td>
+<td style="text-align: right;">23</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">23</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#measures">measures</a></td>
+<td style="text-align: right;">48</td>
+<td style="text-align: right;">48</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#miriadfiller">miriadfiller</a></td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#ms">ms</a></td>
+<td style="text-align: right;">77</td>
+<td style="text-align: right;">77</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#msmetadata">msmetadata</a></td>
+<td style="text-align: right;">103</td>
+<td style="text-align: right;">103</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#mstransformer">mstransformer</a></td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#msuvbinner">msuvbinner</a></td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#quanta">quanta</a></td>
+<td style="text-align: right;">57</td>
+<td style="text-align: right;">57</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#regionmanager">regionmanager</a></td>
+<td style="text-align: right;">23</td>
+<td style="text-align: right;">23</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#sakura">sakura</a></td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#sdm">sdm</a></td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#sidebandseparator">sidebandseparator</a></td>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#simulator">simulator</a></td>
+<td style="text-align: right;">33</td>
+<td style="text-align: right;">23</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td><a href="#simutil">simutil</a></td>
+<td style="text-align: right;">57</td>
+<td style="text-align: right;">54</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#singledishms">singledishms</a></td>
+<td style="text-align: right;">15</td>
+<td style="text-align: right;">15</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#spectralline">spectralline</a></td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#synthesisdeconvolver">synthesisdeconvolver</a></td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#synthesisimager">synthesisimager</a></td>
+<td style="text-align: right;">31</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#synthesisimstore">synthesisimstore</a></td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#synthesismaskhandler">synthesismaskhandler</a></td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#synthesisnormalizer">synthesisnormalizer</a></td>
+<td style="text-align: right;">17</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#synthesisutils">synthesisutils</a></td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">14</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#table">table</a></td>
+<td style="text-align: right;">83</td>
+<td style="text-align: right;">83</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#tablerow">tablerow</a></td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#vlafiller">vlafiller</a></td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#vpmanager">vpmanager</a></td>
+<td style="text-align: right;">21</td>
+<td style="text-align: right;">21</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><a href="#wvr">wvr</a></td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<h2 id="methods">Methods<a class="headerlink" href="#methods" title="Permanent link">&para;</a></h2>
+<h3 id="agentflagger">agentflagger<a class="headerlink" href="#agentflagger" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>deleteflagversion</code>, <code>done</code>, <code>getflagversionlist</code>, <code>init</code>, <code>open</code>, <code>parseagentparameters</code>, <code>parseantintparameters</code>, <code>parseclipparameters</code>, <code>parseelevationparameters</code>, <code>parseextendparameters</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>parsemanualparameters</code>, <code>parsequackparameters</code>, <code>parsesummaryparameters</code>, <code>parsetfcropparameters</code>, <code>printflagselection</code>, <code>restoreflagversion</code>, <code>run</code>, <code>saveflagversion</code>, <code>selectdata</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="atcafiller">atcafiller<a class="headerlink" href="#atcafiller" title="Permanent link">&para;</a></h3>
+<p>Low-level C++ filler backend for legacy ATCA RPFITS data (paired with <code>importatca</code>).</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not implemented</td>
+<td><code>fill</code>, <code>opacities</code>, <code>open</code>, <code>select</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="atmosphere">atmosphere<a class="headerlink" href="#atmosphere" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>addSpectralWindow</code>, <code>close</code>, <code>done</code>, <code>getAbsCOLines</code>, <code>getAbsDryCont</code>, <code>getAbsH2OCont</code>, <code>getAbsH2OLines</code>, <code>getAbsN2OLines</code>, <code>getAbsO2Lines</code>, <code>getAbsO3Lines</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getAbsTotalDry</code>, <code>getAbsTotalWet</code>, <code>getAirMass</code>, <code>getAtmVersion</code>, <code>getAverageTebbSky</code>, <code>getAverageTrjSky</code>, <code>getBandwidth</code>, <code>getBasicAtmParms</code>, <code>getCOLinesOpacity</code>, <code>getCOLinesPathLength</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getChanFreq</code>, <code>getChanNum</code>, <code>getChanSep</code>, <code>getDispersivePathLength</code>, <code>getDispersivePhaseDelay</code>, <code>getDispersiveWetPathLength</code>, <code>getDispersiveWetPhaseDelay</code>, <code>getDryContOpacity</code>, <code>getDryOpacity</code>, <code>getDryOpacitySpec</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getGroundWH2O</code>, <code>getH2OContOpacity</code>, <code>getH2OLinesOpacity</code>, <code>getMaxFreq</code>, <code>getMinFreq</code>, <code>getN2OLinesOpacity</code>, <code>getN2OLinesPathLength</code>, <code>getNonDispersiveDryPathLength</code>, <code>getNonDispersiveDryPhaseDelay</code>, <code>getNonDispersivePathLength</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getNonDispersivePhaseDelay</code>, <code>getNonDispersiveWetPathLength</code>, <code>getNonDispersiveWetPhaseDelay</code>, <code>getNumChan</code>, <code>getNumLayers</code>, <code>getNumSpectralWindows</code>, <code>getO2LinesOpacity</code>, <code>getO2LinesPathLength</code>, <code>getO3LinesOpacity</code>, <code>getO3LinesPathLength</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getProfile</code>, <code>getRefChan</code>, <code>getRefFreq</code>, <code>getSkyBackgroundTemperature</code>, <code>getSpectralWindow</code>, <code>getTebbSky</code>, <code>getTebbSkySpec</code>, <code>getTrjSky</code>, <code>getTrjSkySpec</code>, <code>getUserWH2O</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getWetOpacity</code>, <code>getWetOpacitySpec</code>, <code>initAtmProfile</code>, <code>initSpectralWindow</code>, <code>listAtmosphereTypes</code>, <code>setAirMass</code>, <code>setSkyBackgroundTemperature</code>, <code>setUserWH2O</code>, <code>updateAtmProfile</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="calanalysis">calanalysis<a class="headerlink" href="#calanalysis" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>antenna</code>, <code>antenna1</code>, <code>antenna2</code>, <code>calname</code>, <code>close</code>, <code>feed</code>, <code>field</code>, <code>fit</code>, <code>freq</code>, <code>get</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>msname</code>, <code>numantenna</code>, <code>numantenna1</code>, <code>numantenna2</code>, <code>numchannel</code>, <code>numfeed</code>, <code>numfield</code>, <code>numspw</code>, <code>numtime</code>, <code>open</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>partype</code>, <code>polbasis</code>, <code>spw</code>, <code>time</code>, <code>viscal</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="calibrater">calibrater<a class="headerlink" href="#calibrater" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>accumulate</code>, <code>close</code>, <code>createcaltable</code>, <code>delmod</code>, <code>done</code>, <code>fluxscale</code>, <code>initcalset</code>, <code>initweights</code>, <code>linpolcor</code>, <code>listcal</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>modelfit</code>, <code>open</code>, <code>parsecallibfile</code>, <code>plotcal</code>, <code>rerefant</code>, <code>reset</code>, <code>selectvis</code>, <code>setcorrdepflags</code>, <code>setptmodel</code>, <code>setsolvebandpoly</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>setsolvegainspline</code>, <code>setvi</code>, <code>smooth</code>, <code>specifycal</code>, <code>state</code>, <code>updatecaltable</code>, <code>validatecallib</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>activityrec</code>, <code>correct</code>, <code>corrupt</code>, <code>posangcal</code>, <code>returndict</code>, <code>setapply</code>, <code>setcallib</code>, <code>setmodel</code>, <code>setsolve</code>, <code>solve</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="componentlist">componentlist<a class="headerlink" href="#componentlist" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>add</code>, <code>addcomponent</code>, <code>asciitocomponentlist</code>, <code>close</code>, <code>concatenate</code>, <code>convertfluxpol</code>, <code>convertfluxunit</code>, <code>convertfrequnit</code>, <code>convertrefdir</code>, <code>convertshape</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>deselect</code>, <code>done</code>, <code>edit</code>, <code>fromrecord</code>, <code>getcomponent</code>, <code>getfluxerror</code>, <code>getfluxpol</code>, <code>getfluxunit</code>, <code>getfluxvalue</code>, <code>getfreq</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getfreqframe</code>, <code>getfrequnit</code>, <code>getfreqvalue</code>, <code>getkeyword</code>, <code>getlabel</code>, <code>getrefdir</code>, <code>getrefdirdec</code>, <code>getrefdirframe</code>, <code>getrefdirra</code>, <code>getshape</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getspectrum</code>, <code>haskeyword</code>, <code>indices</code>, <code>iscomponentlist</code>, <code>isphysical</code>, <code>length</code>, <code>open</code>, <code>purge</code>, <code>putkeyword</code>, <code>recover</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>remove</code>, <code>rename</code>, <code>replace</code>, <code>sample</code>, <code>select</code>, <code>selected</code>, <code>setflux</code>, <code>setfreq</code>, <code>setfreqframe</code>, <code>setlabel</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>setrefdir</code>, <code>setrefdirframe</code>, <code>setshape</code>, <code>setspectrum</code>, <code>setstokesspectrum</code>, <code>shapetype</code>, <code>simulate</code>, <code>sort</code>, <code>spectrumtype</code>, <code>summarize</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>torecord</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="coordsys">coordsys<a class="headerlink" href="#coordsys" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>addcoordinate</code>, <code>axesmap</code>, <code>axiscoordinatetypes</code>, <code>conversiontype</code>, <code>convert</code>, <code>convertdirection</code>, <code>convertmany</code>, <code>coordinatetype</code>, <code>copy</code>, <code>done</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>epoch</code>, <code>findaxis</code>, <code>findaxisbyname</code>, <code>findcoordinate</code>, <code>frequencytofrequency</code>, <code>frequencytovelocity</code>, <code>fromrecord</code>, <code>getconversiontype</code>, <code>increment</code>, <code>lineartransform</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>names</code>, <code>naxes</code>, <code>ncoordinates</code>, <code>newcoordsys</code>, <code>observer</code>, <code>parentname</code>, <code>projection</code>, <code>referencecode</code>, <code>referencepixel</code>, <code>referencevalue</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>reorder</code>, <code>replace</code>, <code>restfrequency</code>, <code>setconversiontype</code>, <code>setdirection</code>, <code>setepoch</code>, <code>setincrement</code>, <code>setlineartransform</code>, <code>setnames</code>, <code>setobserver</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>setparentname</code>, <code>setprojection</code>, <code>setreferencecode</code>, <code>setreferencelocation</code>, <code>setreferencepixel</code>, <code>setreferencevalue</code>, <code>setrestfrequency</code>, <code>setspectral</code>, <code>setstokes</code>, <code>settabular</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>settelescope</code>, <code>setunits</code>, <code>stokes</code>, <code>subimage</code>, <code>summary</code>, <code>telescope</code>, <code>toabs</code>, <code>toabsmany</code>, <code>topixel</code>, <code>topixelmany</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>torecord</code>, <code>torel</code>, <code>torelmany</code>, <code>toworld</code>, <code>toworldmany</code>, <code>transpose</code>, <code>type</code>, <code>units</code>, <code>velocitytofrequency</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="functional">functional<a class="headerlink" href="#functional" title="Permanent link">&para;</a></h3>
+<p>Legacy C++ analytic 1D/2D function-evaluation wrapper. Standard Python workflows use NumPy/SciPy directly.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not implemented</td>
+<td><code>done</code>, <code>f</code>, <code>gaussian1d</code>, <code>gaussian2d</code>, <code>ndim</code>, <code>polynomial</code>, <code>powerlogpoly</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="image">image<a class="headerlink" href="#image" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>adddegaxes</code>, <code>addnoise</code>, <code>beamarea</code>, <code>beamforconvolvedsize</code>, <code>boundingbox</code>, <code>boxcar</code>, <code>brightnessunit</code>, <code>calc</code>, <code>calcmask</code>, <code>close</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>collapse</code>, <code>commonbeam</code>, <code>continuumsub</code>, <code>convertflux</code>, <code>convolve</code>, <code>convolve2d</code>, <code>coordmeasures</code>, <code>coordsys</code>, <code>crop</code>, <code>decimate</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>decompose</code>, <code>deconvolvecomponentlist</code>, <code>deconvolvefrombeam</code>, <code>deviation</code>, <code>dohistory</code>, <code>done</code>, <code>fft</code>, <code>findsources</code>, <code>fitcomponents</code>, <code>fitprofile</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>fitsheader</code>, <code>fromarray</code>, <code>fromcomplist</code>, <code>fromfits</code>, <code>fromimage</code>, <code>fromrecord</code>, <code>fromshape</code>, <code>getchunk</code>, <code>getprofile</code>, <code>getregion</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getslice</code>, <code>hanning</code>, <code>haslock</code>, <code>histograms</code>, <code>history</code>, <code>imagecalc</code>, <code>imageconcat</code>, <code>insert</code>, <code>isconform</code>, <code>isopen</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>ispersistent</code>, <code>lock</code>, <code>makearray</code>, <code>makecomplex</code>, <code>maketestimage</code>, <code>maskhandler</code>, <code>maxfit</code>, <code>miscinfo</code>, <code>modify</code>, <code>moments</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>name</code>, <code>newimage</code>, <code>newimagefromarray</code>, <code>newimagefromfile</code>, <code>newimagefromfits</code>, <code>newimagefromimage</code>, <code>newimagefromshape</code>, <code>open</code>, <code>pad</code>, <code>pbcor</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>pixeltype</code>, <code>pixelvalue</code>, <code>putchunk</code>, <code>putregion</code>, <code>pv</code>, <code>rebin</code>, <code>regrid</code>, <code>remove</code>, <code>removefile</code>, <code>rename</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>replacemaskedpixels</code>, <code>restoringbeam</code>, <code>rotate</code>, <code>rotatebeam</code>, <code>sepconvolve</code>, <code>set</code>, <code>setbrightnessunit</code>, <code>setcoordsys</code>, <code>sethistory</code>, <code>setmiscinfo</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>setrestoringbeam</code>, <code>shape</code>, <code>statistics</code>, <code>subimage</code>, <code>summary</code>, <code>tofits</code>, <code>topixel</code>, <code>torecord</code>, <code>toworld</code>, <code>transpose</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>twopointcorrelation</code>, <code>type</code>, <code>unlock</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="imagemetadata">imagemetadata<a class="headerlink" href="#imagemetadata" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>add</code>, <code>close</code>, <code>done</code>, <code>get</code>, <code>list</code>, <code>open</code>, <code>remove</code>, <code>set</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="imagepol">imagepol<a class="headerlink" href="#imagepol" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>close</code>, <code>complexfraclinpol</code>, <code>complexlinpol</code>, <code>depolratio</code>, <code>done</code>, <code>fourierrotationmeasure</code>, <code>fraclinpol</code>, <code>fractotpol</code>, <code>imagepoltestimage</code>, <code>linpolint</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>linpolposang</code>, <code>makecomplex</code>, <code>open</code>, <code>pol</code>, <code>rotationmeasure</code>, <code>sigma</code>, <code>sigmadepolratio</code>, <code>sigmafraclinpol</code>, <code>sigmafractotpol</code>, <code>sigmalinpolint</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>sigmalinpolposang</code>, <code>sigmastokes</code>, <code>sigmastokesi</code>, <code>sigmastokesq</code>, <code>sigmastokesu</code>, <code>sigmastokesv</code>, <code>sigmatotpolint</code>, <code>stokes</code>, <code>stokesi</code>, <code>stokesq</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>stokesu</code>, <code>stokesv</code>, <code>summary</code>, <code>totpolint</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="imager">imager<a class="headerlink" href="#imager" title="Permanent link">&para;</a></h3>
+<p>Legacy imager. See also <a href="#synthesisimager">synthesisimager</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>close</code>, <code>done</code>, <code>ft</code>, <code>open</code>, <code>predictcomp</code>, <code>selectvis</code>, <code>setjy</code>, <code>settaylorterms</code>, <code>ssoflux</code>, <code>uvrange</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>defineimage</code>, <code>setoptions</code>, <code>setsdoptions</code>, <code>setvp</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>advise</code>, <code>advisechansel</code>, <code>apparentsens</code>, <code>approximatepsf</code>, <code>boxmask</code>, <code>calcuvw</code>, <code>clean</code>, <code>clipimage</code>, <code>clipvis</code>, <code>drawmask</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>exprmask</code>, <code>feather</code>, <code>filter</code>, <code>fitpsf</code>, <code>fixvis</code>, <code>getweightgrid</code>, <code>linearmosaic</code>, <code>make</code>, <code>makeimage</code>, <code>makemodelfromsd</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>mapextent</code>, <code>mask</code>, <code>mem</code>, <code>nnls</code>, <code>pb</code>, <code>plotsummary</code>, <code>plotuv</code>, <code>plotvis</code>, <code>plotweights</code>, <code>pointingsampling</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>regionmask</code>, <code>regiontoimagemask</code>, <code>residual</code>, <code>restore</code>, <code>sensitivity</code>, <code>setbeam</code>, <code>setmfcontrol</code>, <code>setscales</code>, <code>setsmallscalebias</code>, <code>setweightgrid</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>smooth</code>, <code>stop</code>, <code>summary</code>, <code>updateresidual</code>, <code>weight</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="iterbotsink">iterbotsink<a class="headerlink" href="#iterbotsink" title="Permanent link">&para;</a></h3>
+<p>Headless iteration control. Pause is limited to the idle state.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>changestopflag</code>, <code>cleanComplete</code>, <code>done</code>, <code>endmajorcycle</code>, <code>getiterationdetails</code>, <code>getiterationsummary</code>, <code>getminorcyclecontrols</code>, <code>mergeexecrecord</code>, <code>mergeinitrecord</code>, <code>resetminorcycleinfo</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>setupiteration</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>pauseforinteraction</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="linearmosaic">linearmosaic<a class="headerlink" href="#linearmosaic" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>defineoutputimage</code>, <code>makemosaic</code>, <code>saultweightimage</code>, <code>setlinmostype</code>, <code>setoutputimage</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="logsink">logsink<a class="headerlink" href="#logsink" title="Permanent link">&para;</a></h3>
+<p>CASA C++ logging daemon wrapper. casa-rs uses standard Rust/Python diagnostics.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not implemented</td>
+<td><code>clearFilterMsgList</code>, <code>filter</code>, <code>filterMsg</code>, <code>getMemoryTotal</code>, <code>getNumCPUs</code>, <code>getOrigin</code>, <code>id</code>, <code>localId</code>, <code>logfile</code>, <code>ompGetNumThreads</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>ompNumThreadsTest</code>, <code>ompSetNumThreads</code>, <code>origin</code>, <code>post</code>, <code>postLocally</code>, <code>processorOrigin</code>, <code>setMemoryFraction</code>, <code>setMemoryTotal</code>, <code>setNumCPUs</code>, <code>setglobal</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>setlogfile</code>, <code>showconsole</code>, <code>version</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="measures">measures<a class="headerlink" href="#measures" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>addxvalue</code>, <code>asbaseline</code>, <code>baseline</code>, <code>cometangdiam</code>, <code>cometdist</code>, <code>cometname</code>, <code>comettopo</code>, <code>comettype</code>, <code>direction</code>, <code>dirshow</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>doframe</code>, <code>done</code>, <code>doppler</code>, <code>earthmagnetic</code>, <code>epoch</code>, <code>expand</code>, <code>framecomet</code>, <code>framenow</code>, <code>frequency</code>, <code>getoffset</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getref</code>, <code>gettype</code>, <code>getvalue</code>, <code>ismeasure</code>, <code>linelist</code>, <code>listcodes</code>, <code>measure</code>, <code>observatory</code>, <code>obslist</code>, <code>posangle</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>position</code>, <code>radialvelocity</code>, <code>rise</code>, <code>riseset</code>, <code>separation</code>, <code>shift</code>, <code>show</code>, <code>showframe</code>, <code>source</code>, <code>sourcelist</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>spectralline</code>, <code>todoppler</code>, <code>tofrequency</code>, <code>toradialvelocity</code>, <code>torestfrequency</code>, <code>touvw</code>, <code>type</code>, <code>uvw</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="miriadfiller">miriadfiller<a class="headerlink" href="#miriadfiller" title="Permanent link">&para;</a></h3>
+<p>Low-level C++ filler backend for legacy MIRIAD visibility datasets (paired with <code>importmiriad</code>).</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not implemented</td>
+<td><code>fill</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="ms">ms<a class="headerlink" href="#ms" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>addephemeris</code>, <code>asdmref</code>, <code>close</code>, <code>concatenate</code>, <code>continuumsub</code>, <code>continuumsubold</code>, <code>contsub</code>, <code>createmultims</code>, <code>cvel</code>, <code>cvelfreqs</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>done</code>, <code>fromfits</code>, <code>fromfitsidi</code>, <code>getdata</code>, <code>getdataold</code>, <code>getfielddirmeas</code>, <code>getreferencedtables</code>, <code>getscansummary</code>, <code>getspectralwindowinfo</code>, <code>hanningsmooth</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>ismultims</code>, <code>iswritable</code>, <code>iterend</code>, <code>iterendold</code>, <code>iterinit</code>, <code>iterinitold</code>, <code>iternext</code>, <code>iternextold</code>, <code>iterorigin</code>, <code>iteroriginold</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>lister</code>, <code>listfits</code>, <code>listhistory</code>, <code>metadata</code>, <code>msselect</code>, <code>msselectedindices</code>, <code>msseltoindex</code>, <code>name</code>, <code>ngetdata</code>, <code>niterend</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>niterinit</code>, <code>niternext</code>, <code>niterorigin</code>, <code>nrow</code>, <code>nrowold</code>, <code>oldstatwt</code>, <code>open</code>, <code>partition</code>, <code>putdata</code>, <code>putdataold</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>range</code>, <code>rangeold</code>, <code>regridspw</code>, <code>reset</code>, <code>select</code>, <code>selectchannel</code>, <code>selectchannelold</code>, <code>selectinit</code>, <code>selectinitold</code>, <code>selectold</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>selectpolarization</code>, <code>selectpolarizationold</code>, <code>selecttaql</code>, <code>selecttaqlold</code>, <code>sort</code>, <code>split</code>, <code>statistics</code>, <code>statisticsold</code>, <code>statwt</code>, <code>summary</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>testconcatenate</code>, <code>timesort</code>, <code>tofits</code>, <code>uvsub</code>, <code>virtconcatenate</code>, <code>writehistory</code>, <code>writehistory_batch</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="msmetadata">msmetadata<a class="headerlink" href="#msmetadata" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>almaspws</code>, <code>antennadiameter</code>, <code>antennaids</code>, <code>antennanames</code>, <code>antennaoffset</code>, <code>antennaposition</code>, <code>antennasforscan</code>, <code>antennastations</code>, <code>bandwidths</code>, <code>baseband</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>baselines</code>, <code>chanavgspws</code>, <code>chaneffbws</code>, <code>chanfreqs</code>, <code>chanres</code>, <code>chanwidths</code>, <code>close</code>, <code>corrbit</code>, <code>corrprodsforpol</code>, <code>corrtypesforpol</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>datadescids</code>, <code>done</code>, <code>effexposuretime</code>, <code>exposuretime</code>, <code>fdmspws</code>, <code>fieldnames</code>, <code>fieldsforintent</code>, <code>fieldsforname</code>, <code>fieldsforscan</code>, <code>fieldsforscans</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>fieldsforsource</code>, <code>fieldsforsources</code>, <code>fieldsforspw</code>, <code>fieldsfortimes</code>, <code>intents</code>, <code>intentsforfield</code>, <code>intentsforscan</code>, <code>intentsforspw</code>, <code>meanfreq</code>, <code>name</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>namesforfields</code>, <code>namesforspws</code>, <code>nantennas</code>, <code>narrays</code>, <code>nbaselines</code>, <code>nchan</code>, <code>ncorrforpol</code>, <code>nfields</code>, <code>nobservations</code>, <code>nrows</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>nscans</code>, <code>nsources</code>, <code>nspw</code>, <code>nstates</code>, <code>observatorynames</code>, <code>observatoryposition</code>, <code>observers</code>, <code>open</code>, <code>phasecenter</code>, <code>pointingdirection</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>polidfordatadesc</code>, <code>projects</code>, <code>propermotions</code>, <code>refdir</code>, <code>reffreq</code>, <code>restfreqs</code>, <code>rxbands</code>, <code>scannumbers</code>, <code>scansforfield</code>, <code>scansforfields</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>scansforintent</code>, <code>scansforspw</code>, <code>scansforspws</code>, <code>scansforstate</code>, <code>scansfortimes</code>, <code>schedule</code>, <code>sideband</code>, <code>sourcedirs</code>, <code>sourceidforfield</code>, <code>sourceidsfromsourcetable</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>sourcenames</code>, <code>sourcetimes</code>, <code>spwfordatadesc</code>, <code>spwsforbaseband</code>, <code>spwsforfield</code>, <code>spwsforfields</code>, <code>spwsforintent</code>, <code>spwsfornames</code>, <code>spwsforscan</code>, <code>spwsforscans</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>statesforscan</code>, <code>statesforscans</code>, <code>subwindows</code>, <code>summary</code>, <code>tdmspws</code>, <code>timerangeforobs</code>, <code>timesforfield</code>, <code>timesforintent</code>, <code>timesforscan</code>, <code>timesforscans</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>timesforspws</code>, <code>transitions</code>, <code>wvrspws</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="mstransformer">mstransformer<a class="headerlink" href="#mstransformer" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>config</code>, <code>done</code>, <code>mergespwtables</code>, <code>open</code>, <code>run</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="msuvbinner">msuvbinner<a class="headerlink" href="#msuvbinner" title="Permanent link">&para;</a></h3>
+<p>Import from <code>casars.tools.msuvbinner</code>. Selection excludes baseline, scan and UV range.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>filloutputms</code>, <code>setoutputms</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>selectdata</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="quanta">quanta<a class="headerlink" href="#quanta" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>abs</code>, <code>acos</code>, <code>add</code>, <code>angle</code>, <code>asin</code>, <code>atan</code>, <code>atan2</code>, <code>canon</code>, <code>canonical</code>, <code>ceil</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>check</code>, <code>checkfreq</code>, <code>compare</code>, <code>constants</code>, <code>convert</code>, <code>convertdop</code>, <code>convertfreq</code>, <code>cos</code>, <code>define</code>, <code>div</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>done</code>, <code>eq</code>, <code>exp</code>, <code>fits</code>, <code>floor</code>, <code>formxxx</code>, <code>ge</code>, <code>getformat</code>, <code>getunit</code>, <code>getvalue</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>gt</code>, <code>isangle</code>, <code>isquantity</code>, <code>le</code>, <code>log</code>, <code>log10</code>, <code>lt</code>, <code>map</code>, <code>maprec</code>, <code>mul</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>ne</code>, <code>neg</code>, <code>norm</code>, <code>pow</code>, <code>quantity</code>, <code>setformat</code>, <code>sin</code>, <code>splitdate</code>, <code>sqrt</code>, <code>sub</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>tan</code>, <code>time</code>, <code>toangle</code>, <code>tos</code>, <code>totime</code>, <code>type</code>, <code>unit</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="regionmanager">regionmanager<a class="headerlink" href="#regionmanager" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>absreltype</code>, <code>box</code>, <code>complement</code>, <code>concatenation</code>, <code>deletefromtable</code>, <code>difference</code>, <code>done</code>, <code>frombcs</code>, <code>fromfiletorecord</code>, <code>fromrecordtotable</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>fromtabletorecord</code>, <code>fromtext</code>, <code>fromtextfile</code>, <code>intersection</code>, <code>ispixelregion</code>, <code>isworldregion</code>, <code>makeunion</code>, <code>namesintable</code>, <code>selectedchannels</code>, <code>setcoordinates</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>tofile</code>, <code>wbox</code>, <code>wpolygon</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="sakura">sakura<a class="headerlink" href="#sakura" title="Permanent link">&para;</a></h3>
+<p>CASA-internal single-dish SIMD C++ helper binding. <code>casa-rs</code> implements single-dish array kernels natively in Rust.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not implemented</td>
+<td><code>cleanup_sakura</code>, <code>initialize_sakura</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="sdm">sdm<a class="headerlink" href="#sdm" title="Permanent link">&para;</a></h3>
+<p>Low-level CASA SDM/BDF C++ binding. High-level native tasks <code>importasdm</code>, <code>asdmsummary</code>, and <code>listsdm</code> implement ASDM access in Rust.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not implemented</td>
+<td><code>fromms</code>, <code>summarystr</code>, <code>toms</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="sidebandseparator">sidebandseparator<a class="headerlink" href="#sidebandseparator" title="Permanent link">&para;</a></h3>
+<p>Low-level C++ backend for <code>sdsidebandsplit</code> double-sideband deconvolution.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not implemented</td>
+<td><code>close</code>, <code>done</code>, <code>open</code>, <code>separate</code>, <code>set_imageband_frequency</code>, <code>setboth</code>, <code>setlimit</code>, <code>setshift</code>, <code>setsolveother</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="simulator">simulator<a class="headerlink" href="#simulator" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>close</code>, <code>done</code>, <code>name</code>, <code>observe</code>, <code>observemany</code>, <code>open</code>, <code>reset</code>, <code>setapply</code>, <code>setauto</code>, <code>setconfig</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>setfeed</code>, <code>setfield</code>, <code>setgain</code>, <code>setleakage</code>, <code>setlimits</code>, <code>setmosaicfield</code>, <code>setnoise</code>, <code>setseed</code>, <code>setspwindow</code>, <code>settimes</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>settrop</code>, <code>summary</code>, <code>type</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>corrupt</code>, <code>openfromms</code>, <code>predict</code>, <code>setdata</code>, <code>setoptions</code>, <code>setvp</code></td>
+</tr>
+<tr>
+<td>Disabled in CASA</td>
+<td><code>setbandpass</code>, <code>setpa</code>, <code>setpointingerror</code></td>
+</tr>
+<tr>
+<td>Deprecated in CASA</td>
+<td><code>oldsetnoise</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="simutil">simutil<a class="headerlink" href="#simutil" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>applyRotate</code>, <code>approxBeam</code>, <code>average_direction</code>, <code>bandname</code>, <code>baselineLengths</code>, <code>calc_pointings2</code>, <code>cellsize</code>, <code>closereport</code>, <code>dir_m2s</code>, <code>dir_s2m</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>direction_splitter</code>, <code>endfig</code>, <code>ephemeris</code>, <code>flatimage</code>, <code>getBaseTriangularTiling</code>, <code>getShiftTriangularTiling</code>, <code>getTrianglePoints</code>, <code>getTriangularTiling</code>, <code>getdatum</code>, <code>is4d</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>isEven</code>, <code>isdirection</code>, <code>ismstp</code>, <code>isquantity</code>, <code>isreport</code>, <code>itrf2loc</code>, <code>itrf2locname</code>, <code>locxyz2itrf</code>, <code>long2xyz</code>, <code>median_direction</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>modifymodel</code>, <code>msg</code>, <code>needsFiller</code>, <code>newfig</code>, <code>nextfig</code>, <code>noisetemp</code>, <code>openreport</code>, <code>plotants</code>, <code>polsettings</code>, <code>read_pointings</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>readantenna</code>, <code>sensitivity</code>, <code>setcfg</code>, <code>sfBeam1d</code>, <code>spectral</code>, <code>statim</code>, <code>tconpc</code>, <code>tmgeod</code>, <code>utm2long</code>, <code>utm2xyz</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>wrapang</code>, <code>write_pointings</code>, <code>xyz2long</code>, <code>xyz2long_old</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>convimage</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>imclean</code>, <code>imtclean</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="singledishms">singledishms<a class="headerlink" href="#singledishms" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>apply_baseline_table</code>, <code>atmcor</code>, <code>close</code>, <code>done</code>, <code>fit_line</code>, <code>importasap</code>, <code>importnro</code>, <code>name</code>, <code>open</code>, <code>set_selection</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>smooth</code>, <code>subtract_baseline</code>, <code>subtract_baseline_cspline</code>, <code>subtract_baseline_sinusoid</code>, <code>subtract_baseline_variable</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="spectralline">spectralline<a class="headerlink" href="#spectralline" title="Permanent link">&para;</a></h3>
+<p>Low-level C++ backend for local Splatalogue spectral-line table queries (paired with <code>slsearch</code> / <code>splattotable</code>).</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not implemented</td>
+<td><code>chemnames</code>, <code>close</code>, <code>done</code>, <code>list</code>, <code>nrows</code>, <code>open</code>, <code>search</code>, <code>species</code>, <code>splattotable</code>, <code>torecord</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="synthesisdeconvolver">synthesisdeconvolver<a class="headerlink" href="#synthesisdeconvolver" title="Permanent link">&para;</a></h3>
+<p>Högbom, Clark and two-term point-scale MT-MFS. No interactive viewer.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>done</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>checkrestoringbeam</code>, <code>estimatememory</code>, <code>executeminorcycle</code>, <code>initminorcycle</code>, <code>pbcor</code>, <code>restore</code>, <code>setupdeconvolution</code>, <code>setupmask</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>interactivegui</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="synthesisimager">synthesisimager<a class="headerlink" href="#synthesisimager" title="Permanent link">&para;</a></h3>
+<p>Single field, standard Stokes I grid, natural, uniform or Briggs weighting. Use <code>selectdata</code> and <code>defineimage</code> records. Continuum density exchange uses one untapered grid. See <a href="https://github.com/bglenden/casa-rs/issues/2791">setup and estimates</a>, <a href="https://github.com/bglenden/casa-rs/issues/2792">standalone imaging</a> and <a href="https://github.com/bglenden/casa-rs/issues/2793">convolution functions</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>done</code>, <code>hpg_enabled</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>apparentsens</code>, <code>defineimage</code>, <code>executemajorcycle</code>, <code>getImageName</code>, <code>getcsys</code>, <code>getimstore</code>, <code>getweightdensity</code>, <code>makepb</code>, <code>makepsf</code>, <code>normalizerinfo</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>predictmodel</code>, <code>selectdata</code>, <code>setweightdensity</code>, <code>setweighting</code>, <code>unlockimages</code>, <code>updatenchan</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>drygridding</code>, <code>estimatememory</code>, <code>fillcfcache</code>, <code>inithpg</code>, <code>initmpi</code>, <code>makeimage</code>, <code>makesdimage</code>, <code>makesdpsf</code>, <code>releasempi</code>, <code>reloadcfcache</code></td>
+</tr>
+<tr>
+<td>Not implemented</td>
+<td><code>setdata</code>, <code>setimage</code>, <code>tuneselectdata</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="synthesisimstore">synthesisimstore<a class="headerlink" href="#synthesisimstore" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>done</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="synthesismaskhandler">synthesismaskhandler<a class="headerlink" href="#synthesismaskhandler" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>done</code>, <code>pruneregions</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="synthesisnormalizer">synthesisnormalizer<a class="headerlink" href="#synthesisnormalizer" title="Permanent link">&para;</a></h3>
+<p>Single-term continuum and one untapered density map. See <a href="https://github.com/bglenden/casa-rs/issues/2794">facets, multiple Taylor terms and density maps</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>done</code>, <code>getimstore</code>, <code>setimstore</code>, <code>unlockimages</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>dividemodelbyweight</code>, <code>dividepsfbyweight</code>, <code>divideresidualbyweight</code>, <code>divideweightbysumwt</code>, <code>gatherpsfweight</code>, <code>gatherresidual</code>, <code>gatherweightdensity</code>, <code>makepsfbeamset</code>, <code>multiplymodelbyweight</code>, <code>normalizeprimarybeam</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>scattermodel</code>, <code>scatterweightdensity</code>, <code>setupnormalizer</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="synthesisutils">synthesisutils<a class="headerlink" href="#synthesisutils" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>done</code>, <code>getOptimumSize</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>advisechansel</code>, <code>apply_freq_dep_pb</code>, <code>checkgridparams</code>, <code>checkimageparams</code>, <code>checkselectionparams</code>, <code>contdatapartition</code>, <code>cube_to_taylor_sum</code>, <code>cubedataimagepartition</code>, <code>cubedatapartition</code>, <code>cubeimagepartition</code></td>
+</tr>
+<tr>
+<td>Partial</td>
+<td><code>fitPsfBeam</code>, <code>remove_freq_dep_pb</code>, <code>taylor_coeffs_to_cube</code>, <code>updateimpars</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="table">table<a class="headerlink" href="#table" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>addcols</code>, <code>addreadmeline</code>, <code>addrows</code>, <code>browse</code>, <code>calc</code>, <code>clearlocks</code>, <code>close</code>, <code>colarraytype</code>, <code>coldatatype</code>, <code>colfieldnames</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>colkeywordnames</code>, <code>colnames</code>, <code>copy</code>, <code>copyrows</code>, <code>create</code>, <code>createmultitable</code>, <code>datachanged</code>, <code>done</code>, <code>endianformat</code>, <code>fieldnames</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>flush</code>, <code>fromASDM</code>, <code>fromascii</code>, <code>fromfits</code>, <code>getcell</code>, <code>getcellslice</code>, <code>getcol</code>, <code>getcoldesc</code>, <code>getcoliter</code>, <code>getcolkeyword</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>getcolkeywords</code>, <code>getcolshapestring</code>, <code>getcolslice</code>, <code>getdesc</code>, <code>getdminfo</code>, <code>getkeyword</code>, <code>getkeywords</code>, <code>getvarcol</code>, <code>haslock</code>, <code>info</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>iscelldefined</code>, <code>ismultiused</code>, <code>isopened</code>, <code>isscalarcol</code>, <code>isvarcol</code>, <code>iswritable</code>, <code>keywordnames</code>, <code>listlocks</code>, <code>lock</code>, <code>lockoptions</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>name</code>, <code>ncols</code>, <code>nrows</code>, <code>ok</code>, <code>open</code>, <code>putcell</code>, <code>putcellslice</code>, <code>putcol</code>, <code>putcolkeyword</code>, <code>putcolkeywords</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>putcolslice</code>, <code>putinfo</code>, <code>putkeyword</code>, <code>putkeywords</code>, <code>putvarcol</code>, <code>query</code>, <code>removecolkeyword</code>, <code>removecols</code>, <code>removekeyword</code>, <code>removerows</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>renamecol</code>, <code>resync</code>, <code>row</code>, <code>rownumbers</code>, <code>selectrows</code>, <code>setmaxcachesize</code>, <code>showcache</code>, <code>statistics</code>, <code>summary</code>, <code>taql</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>testincrstman</code>, <code>toasciifmt</code>, <code>unlock</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="tablerow">tablerow<a class="headerlink" href="#tablerow" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>done</code>, <code>get</code>, <code>iswritable</code>, <code>put</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="vlafiller">vlafiller<a class="headerlink" href="#vlafiller" title="Permanent link">&para;</a></h3>
+<p>Low-level C++ filler for historical VLA export tapes. High-level native task <code>importvla</code> is implemented directly in Rust.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Not implemented</td>
+<td><code>fill</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="vpmanager">vpmanager<a class="headerlink" href="#vpmanager" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>createantresp</code>, <code>getanttypes</code>, <code>getrespimagename</code>, <code>getuserdefault</code>, <code>getvp</code>, <code>getvps</code>, <code>loadfromtable</code>, <code>numvps</code>, <code>reset</code>, <code>saveastable</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>setcannedpb</code>, <code>setpbairy</code>, <code>setpbantresptable</code>, <code>setpbcospoly</code>, <code>setpbgauss</code>, <code>setpbimage</code>, <code>setpbinvpoly</code>, <code>setpbnumeric</code>, <code>setpbpoly</code>, <code>setuserdefault</code></td>
+</tr>
+<tr>
+<td>Implemented</td>
+<td><code>summarizevps</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="wvr">wvr<a class="headerlink" href="#wvr" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Methods</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Implemented</td>
+<td><code>gcal</code></td>
+</tr>
+</tbody>
+</table>
+<!-- Generated with the built package by python scripts/generate-casa-coverage.py --write -->
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": [], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

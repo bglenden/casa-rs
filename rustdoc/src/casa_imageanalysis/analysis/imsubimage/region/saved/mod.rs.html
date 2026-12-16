@@ -719,7 +719,7 @@
 <a href=#719 id=719 data-nosnippet>719</a>                <span class="string">"invalid saved ellipsoid bounds"</span>.into(),
 <a href=#720 id=720 data-nosnippet>720</a>            ));
 <a href=#721 id=721 data-nosnippet>721</a>        }
-<a href=#722 id=722 data-nosnippet>722</a>        <span class="kw">let </span>epsilon = <span class="number">10.0f32</span>.powi((<span class="number">2.0 </span>* f64::from(radius)).log10() <span class="kw">as </span>i32 - <span class="number">5</span>);
+<a href=#722 id=722 data-nosnippet>722</a>        <span class="kw">let </span>epsilon = <span class="kw">super</span>::ellipse_mask::epsilon(radius);
 <a href=#723 id=723 data-nosnippet>723</a>        <span class="kw">let </span>lo = ((center - radius + <span class="number">1.0 </span>- epsilon) <span class="kw">as </span>i64).max(<span class="number">0</span>);
 <a href=#724 id=724 data-nosnippet>724</a>        <span class="kw">let </span>hi = ((center + radius + epsilon) <span class="kw">as </span>i64).min((full_shape[axis] - <span class="number">1</span>) <span class="kw">as </span>i64);
 <a href=#725 id=725 data-nosnippet>725</a>        <span class="kw">if </span>center + radius &lt; <span class="number">0.0 </span>|| center - radius &gt; (full_shape[axis] - <span class="number">1</span>) <span class="kw">as </span>f32 || lo &gt; hi {

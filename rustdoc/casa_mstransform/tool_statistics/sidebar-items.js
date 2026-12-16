@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["tool_statistics"],"struct":["ToolStatisticsOptions"]};
+window.SIDEBAR_ITEMS = {"fn":["tool_statistics"],"mod":["task"],"struct":["ToolStatisticsOptions"]};

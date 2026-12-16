@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["vishead_front_end"]};

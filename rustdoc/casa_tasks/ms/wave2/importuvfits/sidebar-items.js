@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["importuvfits_front_end"]};

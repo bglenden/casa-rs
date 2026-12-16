@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["MakemaskFreqs","MakemaskMode"],"fn":["makemask","split_mask_target"],"struct":["MakemaskRequest","MakemaskSummary"]};

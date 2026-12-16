@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {};
+window.SIDEBAR_ITEMS = {"fn":["sdfixscan_front_end","sdpolaverage_front_end","sdtimeaverage_front_end"]};

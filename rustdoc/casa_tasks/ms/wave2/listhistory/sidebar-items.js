@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["listhistory_front_end"]};

@@ -353,6 +353,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/casa-compatibility/" class="md-nav__link">
         
   
@@ -678,10 +706,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#remaining-guide-coverage" class="md-nav__link">
+  <a href="#guide-coverage" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Remaining guide coverage
+        Guide coverage
       
     </span>
   </a>
@@ -707,7 +735,7 @@
 
 <h1 id="vla-self-calibration">VLA self-calibration<a class="headerlink" href="#vla-self-calibration" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-05
+Last reality check: 2026-12-14
 Verification: just docs-check</p>
 <p>The original replay used revision 42559 of the VLA Self-calibration Tutorial
 and the published <code>VLASelf-calibrationTutorial.tar</code> package, including
@@ -895,7 +923,7 @@ and Taylor 0 model reached <code>1.34e-3</code>, <code>1.92e-3</code> and <code>
 respectively. Its spectral index reached <code>5.08e-3</code> and one pixel mask
 disagreed. Coordinate metadata matched for all 56 products. Both engines
 recorded matching beam parameters for 32 products and omitted the beam for
-the other 24. The option 2 image differences remain open.</p>
+the other 24. The owner accepted the four recorded option 2 differences for R1.1 (#176).</p>
 <p>A second option 2 comparison ran the first-round and option 2 <code>applycal</code>
 calls in sequence on a fresh copy of <code>obj.ms</code>, using gain tables generated
 by the CASA replay. Both engines then read that single
@@ -962,6 +990,10 @@ The largest common-valid difference, 0.322, is at <code>(798, 531)</code>.
 For the 148 common-valid pixels with CASA Taylor 0 intensity at least
 1 mJy/beam, the largest absolute spectral-index difference is 0.00695.
 <a href="../artifacts/vla-imaging-follow-up.pdf">Independent and shared-checkpoint images</a></p>
+<p>The exception is limited to the documented independent option 2 CLEAN
+runs and the single spectral-index mask pixel. The guide result remains
+52 of 56 products within the original limits. Keep the seven-product
+shared-checkpoint check and all other guide tolerances unchanged.</p>
 <h2 id="9600-square-widefield-diagnostic">9,600-square widefield diagnostic<a class="headerlink" href="#9600-square-widefield-diagnostic" title="Permanent link">&para;</a></h2>
 <p>CASA completed the guide's <code>niter=0</code> widefield run with 18 W-projection
 planes. The original native product plan requested 24,396,013,150 bytes,
@@ -1036,7 +1068,7 @@ paired replay panels and their differences. Figure 2A marks the four
 outlying sources and displays 8 × 8 pixel averages. Figure 2B uses the
 original pixel sampling and a sky extent estimated from the screenshot
 ticks. <a href="../artifacts/vla-selfcal-guide-review.pdf">Guide visual review (PDF)</a></p>
-<h2 id="remaining-guide-coverage">Remaining guide coverage<a class="headerlink" href="#remaining-guide-coverage" title="Permanent link">&para;</a></h2>
+<h2 id="guide-coverage">Guide coverage<a class="headerlink" href="#guide-coverage" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>

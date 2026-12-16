@@ -347,8 +347,8 @@
 <a href=#347 id=347 data-nosnippet>347</a>    <span class="kw">if </span>!selected.is_empty() {
 <a href=#348 id=348 data-nosnippet>348</a>        <span class="kw">let </span>rows: Vec&lt;<span class="kw">_</span>&gt; = selected.iter().copied().collect();
 <a href=#349 id=349 data-nosnippet>349</a>        table
-<a href=#350 id=350 data-nosnippet>350</a>            .prepare_write()
-<a href=#351 id=351 data-nosnippet>351</a>            .save_selected_rows(<span class="kw-2">&amp;</span>[<span class="string">"TIME"</span>, ID_COLUMN], <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
+<a href=#350 id=350 data-nosnippet>350</a>            .prepare_patch()<span class="question-mark">?
+<a href=#351 id=351 data-nosnippet>351</a>            </span>.save_selected_rows(<span class="kw-2">&amp;</span>[<span class="string">"TIME"</span>, ID_COLUMN], <span class="kw-2">&amp;</span>rows)<span class="question-mark">?</span>;
 <a href=#352 id=352 data-nosnippet>352</a>    }
 <a href=#353 id=353 data-nosnippet>353</a>    lock.release()<span class="question-mark">?</span>;
 <a href=#354 id=354 data-nosnippet>354</a>    <span class="prelude-val">Ok</span>(())

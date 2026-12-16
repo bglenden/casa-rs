@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["apparentsens_front_end","apparentsens_front_end_with_cancel","apparentsens_task_schema_bundle"],"struct":["ApparentSensRun","ApparentSensTaskResult"]};

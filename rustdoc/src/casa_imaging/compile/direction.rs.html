@@ -345,7 +345,7 @@
 <a href=#345 id=345 data-nosnippet>345</a>/// direction coordinate `coordinate`, or `None` when it lies 90° or more
 <a href=#346 id=346 data-nosnippet>346</a>/// from the coordinate's reference direction. The SIN projection would
 <a href=#347 id=347 data-nosnippet>347</a>/// otherwise mirror such a pointing onto the near hemisphere.
-<a href=#348 id=348 data-nosnippet>348</a></span><span class="kw">fn </span>pointing_pixel(
+<a href=#348 id=348 data-nosnippet>348</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>pointing_pixel(
 <a href=#349 id=349 data-nosnippet>349</a>    coordinate: <span class="kw-2">&amp;</span>casa_coordinates::CoordinateModel,
 <a href=#350 id=350 data-nosnippet>350</a>    pointing: [f64; <span class="number">2</span>],
 <a href=#351 id=351 data-nosnippet>351</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;[f64; <span class="number">2</span>]&gt;, casa_coordinates::CoordinateError&gt; {

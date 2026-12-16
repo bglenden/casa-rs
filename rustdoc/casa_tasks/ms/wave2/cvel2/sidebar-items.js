@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["cvel2_front_end"]};

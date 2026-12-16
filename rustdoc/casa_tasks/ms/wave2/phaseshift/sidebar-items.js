@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["phaseshift_front_end"]};

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["write_visibility_listing"],"struct":["ToolListerOptions"]};
+window.SIDEBAR_ITEMS = {"fn":["write_visibility_listing"],"mod":["task"],"struct":["ToolListerOptions"]};

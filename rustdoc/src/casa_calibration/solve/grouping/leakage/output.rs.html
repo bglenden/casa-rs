@@ -17,26 +17,26 @@
 <a href=#17 id=17 data-nosnippet>17</a>
 <a href=#18 id=18 data-nosnippet>18</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>write(
 <a href=#19 id=19 data-nosnippet>19</a>    ms: <span class="kw-2">&amp;</span>MeasurementSet,
-<a href=#20 id=20 data-nosnippet>20</a>    request: <span class="kw-2">&amp;</span>LeakageSolveRequest,
-<a href=#21 id=21 data-nosnippet>21</a>    selected_rows: <span class="kw-2">&amp;</span>[SelectedSolveRow],
-<a href=#22 id=22 data-nosnippet>22</a>    solutions: <span class="kw-2">&amp;</span>[LeakageSolution],
-<a href=#23 id=23 data-nosnippet>23</a>    channel_bin_widths: BTreeMap&lt;i32, usize&gt;,
-<a href=#24 id=24 data-nosnippet>24</a>    control: SolveControl&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#25 id=25 data-nosnippet>25</a>) -&gt; <span class="prelude-ty">Result</span>&lt;usize, GainSolveError&gt; {
-<a href=#26 id=26 data-nosnippet>26</a>    control.check()<span class="question-mark">?</span>;
-<a href=#27 id=27 data-nosnippet>27</a>    <span class="kw">if </span>solutions.is_empty() {
-<a href=#28 id=28 data-nosnippet>28</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="number">0</span>);
-<a href=#29 id=29 data-nosnippet>29</a>    }
-<a href=#30 id=30 data-nosnippet>30</a>    <span class="kw">let </span>complex = request.kind != LeakageSolveKind::PosAng;
-<a href=#31 id=31 data-nosnippet>31</a>    <span class="kw">let </span><span class="kw-2">mut </span>writer = CalibrationTableWriter::with_mode(
-<a href=#32 id=32 data-nosnippet>32</a>        ms,
-<a href=#33 id=33 data-nosnippet>33</a>        CalibrationTableDescriptor {
-<a href=#34 id=34 data-nosnippet>34</a>            output: <span class="kw-2">&amp;</span>request.output,
-<a href=#35 id=35 data-nosnippet>35</a>            schema: new_calibration_table_schema(complex),
-<a href=#36 id=36 data-nosnippet>36</a>            subtype: request.kind.subtype(),
-<a href=#37 id=37 data-nosnippet>37</a>            parameter_type: <span class="prelude-val">Some</span>(<span class="kw">if </span>complex { <span class="string">"Complex" </span>} <span class="kw">else </span>{ <span class="string">"Float" </span>}),
-<a href=#38 id=38 data-nosnippet>38</a>            measurement_set_name: ms
-<a href=#39 id=39 data-nosnippet>39</a>                .path()
+<a href=#20 id=20 data-nosnippet>20</a>    path: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>std::path::Path&gt;,
+<a href=#21 id=21 data-nosnippet>21</a>    request: <span class="kw-2">&amp;</span>LeakageSolveRequest,
+<a href=#22 id=22 data-nosnippet>22</a>    selected_rows: <span class="kw-2">&amp;</span>[SelectedSolveRow],
+<a href=#23 id=23 data-nosnippet>23</a>    solutions: <span class="kw-2">&amp;</span>[LeakageSolution],
+<a href=#24 id=24 data-nosnippet>24</a>    channel_bin_widths: BTreeMap&lt;i32, usize&gt;,
+<a href=#25 id=25 data-nosnippet>25</a>    control: SolveControl&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#26 id=26 data-nosnippet>26</a>) -&gt; <span class="prelude-ty">Result</span>&lt;usize, GainSolveError&gt; {
+<a href=#27 id=27 data-nosnippet>27</a>    control.check()<span class="question-mark">?</span>;
+<a href=#28 id=28 data-nosnippet>28</a>    <span class="kw">if </span>solutions.is_empty() {
+<a href=#29 id=29 data-nosnippet>29</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="number">0</span>);
+<a href=#30 id=30 data-nosnippet>30</a>    }
+<a href=#31 id=31 data-nosnippet>31</a>    <span class="kw">let </span>complex = request.kind != LeakageSolveKind::PosAng;
+<a href=#32 id=32 data-nosnippet>32</a>    <span class="kw">let </span><span class="kw-2">mut </span>writer = CalibrationTableWriter::with_mode(
+<a href=#33 id=33 data-nosnippet>33</a>        ms,
+<a href=#34 id=34 data-nosnippet>34</a>        CalibrationTableDescriptor {
+<a href=#35 id=35 data-nosnippet>35</a>            output: <span class="kw-2">&amp;</span>request.output,
+<a href=#36 id=36 data-nosnippet>36</a>            schema: new_calibration_table_schema(complex),
+<a href=#37 id=37 data-nosnippet>37</a>            subtype: request.kind.subtype(),
+<a href=#38 id=38 data-nosnippet>38</a>            parameter_type: <span class="prelude-val">Some</span>(<span class="kw">if </span>complex { <span class="string">"Complex" </span>} <span class="kw">else </span>{ <span class="string">"Float" </span>}),
+<a href=#39 id=39 data-nosnippet>39</a>            measurement_set_name: path
 <a href=#40 id=40 data-nosnippet>40</a>                .map_or_else(|| <span class="string">"&lt;memory&gt;"</span>.into(), |path| path.display().to_string()),
 <a href=#41 id=41 data-nosnippet>41</a>            include_polarization_basis: <span class="bool-val">true</span>,
 <a href=#42 id=42 data-nosnippet>42</a>            time_extra_precision_column: <span class="prelude-val">None</span>,

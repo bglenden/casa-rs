@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["Advice","Request"],"fn":["advise","channel_intervals"]};

@@ -282,7 +282,7 @@
 <a href=#282 id=282 data-nosnippet>282</a>        <span class="kw">let </span><span class="kw-2">mut </span>raw = <span class="macro">vec!</span>[<span class="number">0u8</span>; bucket_size <span class="kw">as </span>usize];
 <a href=#283 id=283 data-nosnippet>283</a>        raw[<span class="number">4</span>..<span class="number">4 </span>+ bucket.data.len()].copy_from_slice(<span class="kw-2">&amp;</span>bucket.data);
 <a href=#284 id=284 data-nosnippet>284</a>
-<a href=#285 id=285 data-nosnippet>285</a>        <span class="kw">let </span>index_start = bucket_size <span class="kw">as </span>usize - index_area.len();
+<a href=#285 id=285 data-nosnippet>285</a>        <span class="kw">let </span>index_start = <span class="number">4 </span>+ bucket.data.len();
 <a href=#286 id=286 data-nosnippet>286</a>        <span class="kw">let </span>index_offset = index_start <span class="kw">as </span>u32;
 <a href=#287 id=287 data-nosnippet>287</a>        <span class="kw">if </span>big_endian {
 <a href=#288 id=288 data-nosnippet>288</a>            raw[<span class="number">0</span>..<span class="number">4</span>].copy_from_slice(<span class="kw-2">&amp;</span>index_offset.to_be_bytes());
@@ -716,14 +716,14 @@
 <a href=#716 id=716 data-nosnippet>716</a>    <span class="kw">let </span><span class="kw-2">mut </span>raw = <span class="macro">vec!</span>[<span class="number">0u8</span>; bucket_size];
 <a href=#717 id=717 data-nosnippet>717</a>    raw[<span class="number">4</span>..<span class="number">4 </span>+ data.len()].copy_from_slice(data);
 <a href=#718 id=718 data-nosnippet>718</a>
-<a href=#719 id=719 data-nosnippet>719</a>    <span class="kw">let </span>index_start = bucket_size - index_area.len();
+<a href=#719 id=719 data-nosnippet>719</a>    <span class="kw">let </span>index_start = <span class="number">4 </span>+ data.len();
 <a href=#720 id=720 data-nosnippet>720</a>    <span class="kw">let </span>index_offset = index_start <span class="kw">as </span>u32;
 <a href=#721 id=721 data-nosnippet>721</a>    <span class="kw">if </span>big_endian {
 <a href=#722 id=722 data-nosnippet>722</a>        raw[<span class="number">0</span>..<span class="number">4</span>].copy_from_slice(<span class="kw-2">&amp;</span>index_offset.to_be_bytes());
 <a href=#723 id=723 data-nosnippet>723</a>    } <span class="kw">else </span>{
 <a href=#724 id=724 data-nosnippet>724</a>        raw[<span class="number">0</span>..<span class="number">4</span>].copy_from_slice(<span class="kw-2">&amp;</span>index_offset.to_le_bytes());
 <a href=#725 id=725 data-nosnippet>725</a>    }
-<a href=#726 id=726 data-nosnippet>726</a>    raw[index_start..].copy_from_slice(<span class="kw-2">&amp;</span>index_area);
+<a href=#726 id=726 data-nosnippet>726</a>    raw[index_start..index_start + index_area.len()].copy_from_slice(<span class="kw-2">&amp;</span>index_area);
 <a href=#727 id=727 data-nosnippet>727</a>    <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(raw))
 <a href=#728 id=728 data-nosnippet>728</a>}
 <a href=#729 id=729 data-nosnippet>729</a>

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["FixScanMode","FixScanSize"],"fn":["fix_scan"],"struct":["FixScanPressedOut","FixScanReport","SingleDishFixScan"]};

@@ -353,6 +353,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../reference/casa-compatibility/" class="md-nav__link">
         
   
@@ -767,24 +795,34 @@ the dependency checker. They are numbered so that code can cite them.</p>
    failures. Anything else is a bug and panics naming the invariant;
    <code>unreachable!</code> and <code>assert!</code> in production carry a message and are rare.</li>
 <li><strong>No environment switches in libraries.</strong> Diagnostic switches are
-   <code>ImagingRequest.diagnostics</code> fields; a library reads no <code>std::env</code>.</li>
-<li><strong>No narration.</strong> Comments say why, not what: no step numbering,
+   <code>ImagingRequest.diagnostics</code> fields. Libraries may resolve relative paths
+   against the working directory. Two boundaries also accept caller settings
+   for path discovery (#709).</li>
+<li><code>casa-measures</code> locates catalogs through <code>CASA_RS_MEASURESPATH</code> or the
+     home directory (<code>HOME</code>, with <code>USERPROFILE</code> as a Windows fallback).
+     <code>CASA_RS_VLA_GAINCURVES</code> and <code>CASARS_EP_VLA_SURFACE</code> select VLA files.</li>
+<li>The task runtime accepts <code>CASA_RS_STATE_DIR</code> for managed state.
+     Antenna configuration discovery using <code>CASADATA</code>, <code>CASAPATH</code> or
+     <code>CASA_RS_SIMOBSERVE_CONFIG_ROOT</code> belongs in frontends.</li>
+</ol>
+<p>The <a href="https://github.com/bglenden/casa-rs/blob/main/resources/imaging-architecture/dependency-policy.json">dependency policy</a>
+   lists the permitted calls by file.
+10. <strong>No narration.</strong> Comments say why, not what: no step numbering,
     restated signatures or history. Rustdoc on public items states the
-    contract.</li>
-<li><strong>Delete in the same change.</strong> A replacement migrates its callers and
+    contract.
+11. <strong>Delete in the same change.</strong> A replacement migrates its callers and
     deletes the displaced code, tests, docs and resources in one PR; git
-    history is the reference.</li>
-<li><strong>Tests test laws and contracts:</strong> adjoint identities, conservation,
+    history is the reference.
+12. <strong>Tests test laws and contracts:</strong> adjoint identities, conservation,
     tolerance against a reference and resource bounds, not fixture-specific
     numbers. A test of an implementation detail that is not a promised
     contract is deleted. Resource-bound laws compare a charge with measured
     allocation (<code>capacity()</code>, RSS, footprint), not one formula with another.
     Interop laws use an independent casacore reader in its own process, held
-    open across the write.</li>
-<li><strong>No mode, flag or route to preserve old machinery.</strong> A mechanism the
+    open across the write.
+13. <strong>No mode, flag or route to preserve old machinery.</strong> A mechanism the
     shared types cannot express is raised as an issue, not kept as a second
-    path.</li>
-</ol>
+    path.</p>
 <h2 id="approved-dependency-classes">Approved dependency classes<a class="headerlink" href="#approved-dependency-classes" title="Permanent link">&para;</a></h2>
 <ul>
 <li>N-dimensional arrays and numeric containers: <code>ndarray</code></li>

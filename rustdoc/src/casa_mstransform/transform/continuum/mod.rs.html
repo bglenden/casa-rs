@@ -430,7 +430,7 @@
 <a href=#430 id=430 data-nosnippet>430</a>    <span class="kw-2">*</span>scalar = ArrayValue::Float32(means.into_dyn());
 <a href=#431 id=431 data-nosnippet>431</a>}
 <a href=#432 id=432 data-nosnippet>432</a>
-<a href=#433 id=433 data-nosnippet>433</a><span class="kw">fn </span>evaluate(coefficients: <span class="kw-2">&amp;</span>[f64], x: f64) -&gt; f64 {
+<a href=#433 id=433 data-nosnippet>433</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>evaluate(coefficients: <span class="kw-2">&amp;</span>[f64], x: f64) -&gt; f64 {
 <a href=#434 id=434 data-nosnippet>434</a>    coefficients
 <a href=#435 id=435 data-nosnippet>435</a>        .iter()
 <a href=#436 id=436 data-nosnippet>436</a>        .rev()
@@ -441,6 +441,8 @@
 <a href=#441 id=441 data-nosnippet>441</a>    MsTransformError::Spectrum(error.to_string())
 <a href=#442 id=442 data-nosnippet>442</a>}
 <a href=#443 id=443 data-nosnippet>443</a>
-<a href=#444 id=444 data-nosnippet>444</a><span class="attr">#[cfg(test)]
-<a href=#445 id=445 data-nosnippet>445</a></span><span class="kw">mod </span>memory;
+<a href=#444 id=444 data-nosnippet>444</a><span class="kw">pub mod </span>uvcontsub;
+<a href=#445 id=445 data-nosnippet>445</a>
+<a href=#446 id=446 data-nosnippet>446</a><span class="attr">#[cfg(test)]
+<a href=#447 id=447 data-nosnippet>447</a></span><span class="kw">mod </span>memory;
 </code></pre></div></section></main></body></html>

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["detect_epoch_reference","raw_field_phase_direction","raw_field_reference_direction","resolve_direction_reference","resolve_direction_reference_selected"],"struct":["MsCalEngine","UvwRotation"]};
+window.SIDEBAR_ITEMS = {"fn":["detect_epoch_reference","raw_field_phase_direction","raw_field_reference_direction","recalculate_ms_uvw","recalculate_ms_uvw_holding","resolve_direction_reference","resolve_direction_reference_selected"],"struct":["IntegrationUvwProjection","MsCalEngine","RecalculateUvwOptions","UvwFrameRotation","UvwRotation"]};

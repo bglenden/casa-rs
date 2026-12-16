@@ -75,7 +75,7 @@
 <a href=#75 id=75 data-nosnippet>75</a><span class="kw">impl </span>BeamPixels {
 <a href=#76 id=76 data-nosnippet>76</a>    <span class="doccomment">/// The pixels of `valid` where the published `.pb`, `pb` (zero at or
 <a href=#77 id=77 data-nosnippet>77</a>    /// below the cutoff), is positive and where it exceeds `pbmask`.
-<a href=#78 id=78 data-nosnippet>78</a>    </span><span class="kw">fn </span>new(
+<a href=#78 id=78 data-nosnippet>78</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>new(
 <a href=#79 id=79 data-nosnippet>79</a>        pb: <span class="kw">impl </span>Iterator&lt;Item = <span class="prelude-ty">Result</span>&lt;f32, ProductsError&gt;&gt;,
 <a href=#80 id=80 data-nosnippet>80</a>        valid: <span class="kw-2">&amp;</span>[bool],
 <a href=#81 id=81 data-nosnippet>81</a>        pbmask: f32,

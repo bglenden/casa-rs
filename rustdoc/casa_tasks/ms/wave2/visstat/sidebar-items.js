@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["visstat_front_end"]};

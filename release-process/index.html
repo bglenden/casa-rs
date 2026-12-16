@@ -353,6 +353,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../reference/casa-compatibility/" class="md-nav__link">
         
   
@@ -661,6 +689,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#review-fixes-on-later-branches" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review fixes on later branches
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#rehearse-and-qualify-the-candidate" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -773,7 +812,7 @@
 
 <h1 id="release-process">Release process<a class="headerlink" href="#release-process" title="Permanent link">&para;</a></h1>
 <p>Truth class: normative
-Last reality check: 2026-12-11
+Last reality check: 2026-12-13
 Verification: just docs-check</p>
 <h2 id="define-the-release-scope-and-milestone">Define the release scope and milestone<a class="headerlink" href="#define-the-release-scope-and-milestone" title="Permanent link">&para;</a></h2>
 <p>Before feature freeze, record the public Python and CLI interfaces, MSv2 and
@@ -820,6 +859,13 @@ Include its path and what is unclear before changing its disposition.</p>
 <li>Check the root <code>README.md</code> and <code>docs/install.md</code> against the release scope.
   Verify the install commands, supported platforms and Python versions,
   runtime data requirements, known limitations, and upgrade and rollback links.</li>
+<li>Review and refresh the complete CASA task and tool compatibility inventory
+  (<code>resources/casa-compat/casa-6.7.6.14/inventory.json</code> and
+  <code>resources/casa-compat/casa-6.7.6.14/unimplemented.json</code>) using
+  <code>scripts/test-casa-inventory.sh</code> and <code>python3 scripts/check-casa-inventory.py</code>.
+  Verify that newly implemented tasks and tools move out of the unimplemented
+  lists, remaining unimplemented items have accurate categories and reasons,
+  and <code>README.md</code> matches the release scope.</li>
 <li>Review <code>frontends/casars-python/README.md</code> separately. It supplies the Python
   package description used by the distribution metadata.</li>
 <li>Edit <code>AGENTS.md</code> when its standing contributor rules change.
@@ -842,13 +888,36 @@ snapshot. Refresh that snapshot in one preparation PR when the next
 candidate is ready to qualify. Once <code>main</code> moves on to the next release,
 select the fixes and preparation that belong on the release branch.
 Each tag continues to point to the commit published for that version.</p>
+<h2 id="review-fixes-on-later-branches">Review fixes on later branches<a class="headerlink" href="#review-fixes-on-later-branches" title="Permanent link">&para;</a></h2>
+<p>Before preparing each RC, final release, or patch, compare the starting
+commit with the latest remote tips of <code>main</code> and any branches targeting
+later releases. Repeat this review even when advancing from one RC to
+the next or promoting an accepted RC to final.</p>
+<ol>
+<li>Review commits, PRs, and linked issues for important fixes missing
+   from the candidate. Prioritize incorrect scientific results, data loss
+   or corruption, crashes, security issues, and installation or compatibility
+   regressions. Check whether the affected code ships in this series and
+   whether an equivalent fix is already present under a different commit.</li>
+<li>Present the relevant fixes to the repository owner together. For each,
+   link the PR or commit, explain the impact of deferring it, identify
+   dependencies and backport risks, and recommend inclusion or deferral.
+   Ask which fixes to include and wait for an explicit decision before
+   importing them or proceeding with an unresolved choice.</li>
+<li>Record the candidate and branch revisions reviewed and the owner's
+   decisions in the release PR or milestone. If no important fixes apply,
+   record that finding and continue. Bring approved fixes and their
+   regression tests into the preparation PR and qualify the resulting
+   candidate.</li>
+</ol>
 <h2 id="rehearse-and-qualify-the-candidate">Rehearse and qualify the candidate<a class="headerlink" href="#rehearse-and-qualify-the-candidate" title="Permanent link">&para;</a></h2>
 <p>Use this sequence for an RC, final release, or patch. Keep the commit
 untagged throughout rehearsal, including in the local checkout.</p>
 <p>See <a href="../install/">Install</a> for checkout builds and published wheels. Run
 <code>scripts/release.sh --help</code> for the release script's gates and options.</p>
 <ol>
-<li>Select the <code>main</code> revision that supplies the release work. If the
+<li>Start with the <a href="#review-fixes-on-later-branches">review of fixes on later branches</a>.
+   Select the <code>main</code> revision that supplies the release work. If the
    candidate uses a separate branch, bring in the applicable changes
    together. When the candidate is meant to contain all the selected
    <code>main</code> work, compare the complete trees and check that any differences
@@ -935,8 +1004,9 @@ workflows when qualifying a final release or patch.</p>
 <h2 id="finalize-the-release-before-tagging">Finalize the release before tagging<a class="headerlink" href="#finalize-the-release-before-tagging" title="Permanent link">&para;</a></h2>
 <ol>
 <li>Resolve findings from rehearsal and finish the release-facing
-   documentation, including the README, install guide, limitations, and
-   upgrade and rollback instructions. For every release and release
+   documentation, including the README, install guide, limitations, the CASA
+   task/tool compatibility inventory (<code>inventory.json</code> and <code>unimplemented.json</code>),
+   and upgrade and rollback instructions. For every release and release
    candidate, update the copy-and-paste commands in the <a href="../install/">install guide</a>
    and release notes with the new GitHub tag and Python package version.
    Before tagging, check the version pins against the rehearsal wheel
@@ -958,6 +1028,10 @@ workflows when qualifying a final release or patch.</p>
    when setting up the publisher. When adopting immutable GitHub releases,
    qualify the draft workflow that attaches all assets before publication.
    See <a href="https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases">GitHub's immutable release guidance</a>.</li>
+<li>Refresh the <a href="#review-fixes-on-later-branches">review of fixes on later branches</a>
+   for changes since the recorded revisions, including any new branches.
+   Resolve new choices with the owner before requesting tag approval.
+   If the candidate changes, repeat the affected qualification steps.</li>
 <li>Record the exact candidate commit, planned tag, workflow runs,
    platform and Python versions, results, and finished notes in the release
    PR or milestone. Obtain owner approval for that commit before creating
@@ -997,11 +1071,13 @@ and download source. If publishing to PyPI, also test a clean wheel-only
 install of the published release. Record the
 published checks in the release PR or milestone.</p>
 <h2 id="promote-the-rc-to-final">Promote the RC to final<a class="headerlink" href="#promote-the-rc-to-final" title="Permanent link">&para;</a></h2>
-<p>Start from the accepted RC on the same release branch. Incorporate
-feedback, update the version to the final number, and repeat the untagged
+<p>Start from the accepted RC on the same release branch. Review
+<a href="#review-fixes-on-later-branches">fixes on later branches</a> before promotion.
+Incorporate feedback, update the version to the final number, and repeat the untagged
 qualification and approvals before tagging. If executable behavior or
-packaging changes during RC acceptance, rehearse and publish the next RC
-before promoting. Close the milestone once its required issues and final
+packaging changes during RC acceptance, including through an approved
+backport, rehearse and publish the next RC before promoting.
+Close the milestone once its required issues and final
 release verification are complete.</p>
 <h2 id="respond-to-a-broken-public-release">Respond to a broken public release<a class="headerlink" href="#respond-to-a-broken-public-release" title="Permanent link">&para;</a></h2>
 <p>Stop promotion of an affected candidate. Record the affected versions and

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["ImvalData"],"fn":["imval"],"struct":["ImvalOutcome","ImvalRequest"]};

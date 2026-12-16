@@ -42,7 +42,7 @@
 <a href=#42 id=42 data-nosnippet>42</a><span class="kw">pub use </span>beam::{RestoringBeam, fit_restoring_beam};
 <a href=#43 id=43 data-nosnippet>43</a><span class="kw">pub use </span>demand::ContinuumGenerationDemand;
 <a href=#44 id=44 data-nosnippet>44</a><span class="kw">pub use </span>error::ProductsError;
-<a href=#45 id=45 data-nosnippet>45</a><span class="kw">pub use </span>generation::produce_continuum_members;
+<a href=#45 id=45 data-nosnippet>45</a><span class="kw">pub use </span>generation::{adjust_residual_pixel, produce_continuum_members};
 <a href=#46 id=46 data-nosnippet>46</a><span class="kw">pub use </span>mvc_cube::{
 <a href=#47 id=47 data-nosnippet>47</a>    MvcCubePlane, MvcCubePrimaryBeam, read_mvc_cube_plane, read_mvc_cube_primary_beam,
 <a href=#48 id=48 data-nosnippet>48</a>};
@@ -61,9 +61,10 @@
 <a href=#61 id=61 data-nosnippet>61</a><span class="kw">pub use </span>saved_mosaic_beam::SavedMosaicBeam;
 <a href=#62 id=62 data-nosnippet>62</a><span class="kw">pub use </span>source::{ContinuumProductInputs, FacetSumWeights, PrimaryBeamCentres};
 <a href=#63 id=63 data-nosnippet>63</a><span class="kw">pub use </span>storage::{ProductStoragePlan, ProductWindow, ProductWindowExecutor, ProductWindowLayout};
-<a href=#64 id=64 data-nosnippet>64</a><span class="kw">pub use </span>taylor_beam::TaylorPrimaryBeamAccumulator;
-<a href=#65 id=65 data-nosnippet>65</a><span class="kw">pub use </span>visibility::VisibilityProductCompletion;
-<a href=#66 id=66 data-nosnippet>66</a><span class="kw">pub use </span>writer::{CasaImageDomainOutput, CasaImageWriter, publish_staged_image};
-<a href=#67 id=67 data-nosnippet>67</a>
-<a href=#68 id=68 data-nosnippet>68</a><span class="kw">pub use </span>taylor_moments::TaylorMomentAccumulator;
+<a href=#64 id=64 data-nosnippet>64</a><span class="kw">pub use </span>taylor::{RestoredTaylorPair, restore_taylor_pair};
+<a href=#65 id=65 data-nosnippet>65</a><span class="kw">pub use </span>taylor_beam::TaylorPrimaryBeamAccumulator;
+<a href=#66 id=66 data-nosnippet>66</a><span class="kw">pub use </span>visibility::VisibilityProductCompletion;
+<a href=#67 id=67 data-nosnippet>67</a><span class="kw">pub use </span>writer::{CasaImageDomainOutput, CasaImageWriter, publish_staged_image};
+<a href=#68 id=68 data-nosnippet>68</a>
+<a href=#69 id=69 data-nosnippet>69</a><span class="kw">pub use </span>taylor_moments::{TaylorMomentAccumulator, normalize_moment};
 </code></pre></div></section></main></body></html>

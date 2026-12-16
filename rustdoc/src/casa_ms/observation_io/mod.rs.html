@@ -66,14 +66,14 @@
 <a href=#66 id=66 data-nosnippet>66</a>    visit_msv2_main_rows, visit_msv2_scan_samples,
 <a href=#67 id=67 data-nosnippet>67</a>};
 <a href=#68 id=68 data-nosnippet>68</a><span class="attr">#[cfg(all(unix, feature = <span class="string">"msv4"</span>))]
-<a href=#69 id=69 data-nosnippet>69</a></span><span class="kw">pub use </span>msv4::copy_held_msv4;
+<a href=#69 id=69 data-nosnippet>69</a></span><span class="kw">pub use </span>msv4::update::remove_data_group <span class="kw">as </span>remove_msv4_data_group;
 <a href=#70 id=70 data-nosnippet>70</a><span class="attr">#[cfg(all(unix, feature = <span class="string">"msv4"</span>))]
-<a href=#71 id=71 data-nosnippet>71</a></span><span class="kw">pub use </span>msv4::update::remove_data_group <span class="kw">as </span>remove_msv4_data_group;
+<a href=#71 id=71 data-nosnippet>71</a></span><span class="kw">pub use </span>msv4::{AntennaGainCurve, SystemTemperatures, copy_held_msv4};
 <a href=#72 id=72 data-nosnippet>72</a><span class="attr">#[cfg(feature = <span class="string">"msv4"</span>)]
 <a href=#73 id=73 data-nosnippet>73</a></span><span class="kw">pub use </span>msv4::{
 <a href=#74 id=74 data-nosnippet>74</a>    Msv4CatalogueSource, Msv4Codec, Msv4Cursor, Msv4Observation, Msv4ProcessingSetWriter,
 <a href=#75 id=75 data-nosnippet>75</a>    Msv4StorageOptions, Msv4TimeSelection, Msv4WriteCounters, Msv4WriteScratch, Msv4Writer,
-<a href=#76 id=76 data-nosnippet>76</a>    STATION_NAMED, check_fields, kept_samples, unix_times,
+<a href=#76 id=76 data-nosnippet>76</a>    PhaseCalibration, STATION_NAMED, check_fields, kept_samples, unix_times,
 <a href=#77 id=77 data-nosnippet>77</a>};
 <a href=#78 id=78 data-nosnippet>78</a><span class="kw">pub use </span>namespace::{
 <a href=#79 id=79 data-nosnippet>79</a>    AntennaNamespace, NamespaceAntenna, NamespaceField, NamespaceRows, NamespaceWindow,

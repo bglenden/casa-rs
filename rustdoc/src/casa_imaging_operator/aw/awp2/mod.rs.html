@@ -14,7 +14,7 @@
 <a href=#14 id=14 data-nosnippet>14</a><span class="kw">use </span><span class="kw">crate</span>::accumulator::Mode;
 <a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span><span class="kw">crate</span>::convolution::{
 <a href=#16 id=16 data-nosnippet>16</a>    CellHold, ConvolutionFunctionSet, DenseCell, GridEdge, ImageCorrection, KernelNormalisation,
-<a href=#17 id=17 data-nosnippet>17</a>    MuellerRouting, RowContext, TapFootprint, TapLayout, mosaic_pointing_on_image,
+<a href=#17 id=17 data-nosnippet>17</a>    MuellerRouting, RowContext, TapFootprint, TapLayout, TapUse, mosaic_pointing_on_image,
 <a href=#18 id=18 data-nosnippet>18</a>};
 <a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span><span class="kw">crate</span>::dense::{OversampledPlane, dense_cell, dense_cell_bytes};
 <a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span><span class="kw">crate</span>::error::OperatorError;
@@ -736,318 +736,337 @@
 <a href=#736 id=736 data-nosnippet>736</a>}
 <a href=#737 id=737 data-nosnippet>737</a>
 <a href=#738 id=738 data-nosnippet>738</a><span class="kw">impl </span>Awp2 {
-<a href=#739 id=739 data-nosnippet>739</a>    <span class="kw">fn </span>prediction_group(<span class="kw-2">&amp;</span><span class="self">self</span>, key: CfKey) -&gt; usize {
-<a href=#740 id=740 data-nosnippet>740</a>        <span class="kw">let </span>pa = usize::from(key.cube) / <span class="self">self</span>.frequencies_hz.len();
-<a href=#741 id=741 data-nosnippet>741</a>        pa * <span class="self">self</span>.w_planes.len() + usize::from(key.group) % <span class="self">self</span>.w_planes.len()
+<a href=#739 id=739 data-nosnippet>739</a>    <span class="kw">fn </span>zero_w_group(<span class="kw-2">&amp;</span><span class="self">self</span>, key: CfKey) -&gt; usize {
+<a href=#740 id=740 data-nosnippet>740</a>        <span class="kw">let </span>group = usize::from(key.group);
+<a href=#741 id=741 data-nosnippet>741</a>        group - group % <span class="self">self</span>.w_planes.len()
 <a href=#742 id=742 data-nosnippet>742</a>    }
 <a href=#743 id=743 data-nosnippet>743</a>
-<a href=#744 id=744 data-nosnippet>744</a>    <span class="kw">fn </span>holder_conjugates(<span class="kw-2">&amp;</span><span class="self">self</span>, group: usize, w_positive: bool) -&gt; bool {
-<a href=#745 id=745 data-nosnippet>745</a>        <span class="comment">// The signed row index encodes W's sign only when its W index
-<a href=#746 id=746 data-nosnippet>746</a>        // is nonzero. The holder conjugates a zero or negative row.
-<a href=#747 id=747 data-nosnippet>747</a>        </span>group == <span class="number">0 </span>|| (!group.is_multiple_of(<span class="self">self</span>.w_planes.len()) &amp;&amp; w_positive)
-<a href=#748 id=748 data-nosnippet>748</a>    }
-<a href=#749 id=749 data-nosnippet>749</a>
-<a href=#750 id=750 data-nosnippet>750</a>    <span class="doccomment">/// Bytes retained after the screen and interpolation workspaces are freed.
-<a href=#751 id=751 data-nosnippet>751</a>    </span><span class="attr">#[must_use]
-<a href=#752 id=752 data-nosnippet>752</a>    </span><span class="kw">pub fn </span>resident_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#753 id=753 data-nosnippet>753</a>        (std::mem::size_of_val(<span class="self">self</span>.frequencies_hz.as_ref())
-<a href=#754 id=754 data-nosnippet>754</a>            + std::mem::size_of_val(<span class="self">self</span>.w_planes.as_ref())
-<a href=#755 id=755 data-nosnippet>755</a>            + std::mem::size_of_val(<span class="self">self</span>.pa_centres.as_ref())
-<a href=#756 id=756 data-nosnippet>756</a>            + std::mem::size_of_val(<span class="self">self</span>.imaging.as_ref())
-<a href=#757 id=757 data-nosnippet>757</a>            + std::mem::size_of_val(<span class="self">self</span>.weight.as_ref())
-<a href=#758 id=758 data-nosnippet>758</a>            + <span class="self">self
-<a href=#759 id=759 data-nosnippet>759</a>                </span>.imaging
-<a href=#760 id=760 data-nosnippet>760</a>                .iter()
-<a href=#761 id=761 data-nosnippet>761</a>                .chain(<span class="kw-2">&amp;</span><span class="self">self</span>.weight)
-<a href=#762 id=762 data-nosnippet>762</a>                .map(DenseCell::bytes)
-<a href=#763 id=763 data-nosnippet>763</a>                .sum::&lt;usize&gt;()) <span class="kw">as </span>u64
-<a href=#764 id=764 data-nosnippet>764</a>            + <span class="self">self</span>.mueller.bytes()
-<a href=#765 id=765 data-nosnippet>765</a>            + <span class="self">self</span>.correction.resident_bytes()
-<a href=#766 id=766 data-nosnippet>766</a>    }
-<a href=#767 id=767 data-nosnippet>767</a>}
-<a href=#768 id=768 data-nosnippet>768</a>
-<a href=#769 id=769 data-nosnippet>769</a><span class="kw">impl </span>ConvolutionFunctionSet <span class="kw">for </span>Awp2 {
-<a href=#770 id=770 data-nosnippet>770</a>    <span class="kw">fn </span>key(<span class="kw-2">&amp;</span><span class="self">self</span>, row: <span class="kw-2">&amp;</span>RowContext, freq_hz: f64, w_lambda: f64) -&gt; CfKey {
-<a href=#771 id=771 data-nosnippet>771</a>        <span class="comment">// AWConvFuncHolder compares the gridding frequency directly, using
-<a href=#772 id=772 data-nosnippet>772</a>        // the lower frequency when distances tie.
-<a href=#773 id=773 data-nosnippet>773</a>        </span><span class="kw">let </span>(frequency, <span class="kw">_</span>) = <span class="kw">super</span>::nearest(<span class="kw-2">&amp;</span><span class="self">self</span>.frequencies_hz, freq_hz);
-<a href=#774 id=774 data-nosnippet>774</a>        <span class="comment">// The holder selects the W plane at the visibility buffer's
-<a href=#775 id=775 data-nosnippet>775</a>        // mean native frequency, independently of the channel's A term.
-<a href=#776 id=776 data-nosnippet>776</a>        </span><span class="kw">let </span>w = (w_lambda * <span class="self">self</span>.row_frequency_hz / freq_hz).abs();
-<a href=#777 id=777 data-nosnippet>777</a>        <span class="kw">let </span>(w_index, <span class="kw">_</span>) = <span class="kw">super</span>::nearest(<span class="kw-2">&amp;</span><span class="self">self</span>.w_planes, w);
-<a href=#778 id=778 data-nosnippet>778</a>        <span class="kw">let </span>(pa, prediction_pa) = <span class="kw">if </span><span class="self">self</span>.pa_centres.is_empty() {
-<a href=#779 id=779 data-nosnippet>779</a>            (<span class="number">0</span>, <span class="number">0</span>)
-<a href=#780 id=780 data-nosnippet>780</a>        } <span class="kw">else </span>{
-<a href=#781 id=781 data-nosnippet>781</a>            <span class="kw">let </span>pa = f64::from(-row.parallactic_angle_rad[<span class="number">0</span>] <span class="kw">as </span>f32 + <span class="self">self</span>.feed_angle_rad);
-<a href=#782 id=782 data-nosnippet>782</a>            <span class="kw">let </span>rotated = pa - std::f64::consts::PI;
-<a href=#783 id=783 data-nosnippet>783</a>            (
-<a href=#784 id=784 data-nosnippet>784</a>                <span class="kw">super</span>::nearest(<span class="kw-2">&amp;</span><span class="self">self</span>.pa_centres, pa).<span class="number">0</span>,
-<a href=#785 id=785 data-nosnippet>785</a>                <span class="kw">super</span>::nearest(<span class="kw-2">&amp;</span><span class="self">self</span>.pa_centres, rotated.sin().atan2(rotated.cos())).<span class="number">0</span>,
-<a href=#786 id=786 data-nosnippet>786</a>            )
-<a href=#787 id=787 data-nosnippet>787</a>        };
-<a href=#788 id=788 data-nosnippet>788</a>        <span class="comment">// A residual sample uses both keys. Keep the prediction PA in the
-<a href=#789 id=789 data-nosnippet>789</a>        // high part of cube so the placement still needs only one key.
-<a href=#790 id=790 data-nosnippet>790</a>        </span>CfKey::new(
-<a href=#791 id=791 data-nosnippet>791</a>            (pa * <span class="self">self</span>.w_planes.len() + w_index) <span class="kw">as </span>u16,
-<a href=#792 id=792 data-nosnippet>792</a>            (prediction_pa * <span class="self">self</span>.frequencies_hz.len() + frequency) <span class="kw">as </span>u16,
-<a href=#793 id=793 data-nosnippet>793</a>        )
-<a href=#794 id=794 data-nosnippet>794</a>    }
-<a href=#795 id=795 data-nosnippet>795</a>
-<a href=#796 id=796 data-nosnippet>796</a>    <span class="kw">fn </span>taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, key: CfKey, _hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; TapLayout&lt;<span class="lifetime">'s</span>&gt; {
-<a href=#797 id=797 data-nosnippet>797</a>        <span class="kw">let </span>frequencies = <span class="self">self</span>.frequencies_hz.len();
-<a href=#798 id=798 data-nosnippet>798</a>        <span class="self">self</span>.imaging[usize::from(key.group) * frequencies + usize::from(key.cube) % frequencies]
-<a href=#799 id=799 data-nosnippet>799</a>            .layout()
-<a href=#800 id=800 data-nosnippet>800</a>    }
-<a href=#801 id=801 data-nosnippet>801</a>
-<a href=#802 id=802 data-nosnippet>802</a>    <span class="kw">fn </span>max_half_support(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; [u16; <span class="number">2</span>] {
-<a href=#803 id=803 data-nosnippet>803</a>        [<span class="self">self</span>.half_support; <span class="number">2</span>]
-<a href=#804 id=804 data-nosnippet>804</a>    }
-<a href=#805 id=805 data-nosnippet>805</a>
-<a href=#806 id=806 data-nosnippet>806</a>    <span class="kw">fn </span>weight_taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, key: CfKey, _hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; <span class="prelude-ty">Option</span>&lt;TapLayout&lt;<span class="lifetime">'s</span>&gt;&gt; {
-<a href=#807 id=807 data-nosnippet>807</a>        <span class="kw">let </span>frequencies = <span class="self">self</span>.frequencies_hz.len();
-<a href=#808 id=808 data-nosnippet>808</a>        <span class="kw">let </span>pa = usize::from(key.group) / <span class="self">self</span>.w_planes.len();
-<a href=#809 id=809 data-nosnippet>809</a>        <span class="prelude-val">Some</span>(<span class="self">self</span>.weight[pa * frequencies + usize::from(key.cube) % frequencies].layout())
-<a href=#810 id=810 data-nosnippet>810</a>    }
-<a href=#811 id=811 data-nosnippet>811</a>
-<a href=#812 id=812 data-nosnippet>812</a>    <span class="kw">fn </span>psf_taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, <span class="kw-2">mut </span>key: CfKey, hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; TapLayout&lt;<span class="lifetime">'s</span>&gt; {
-<a href=#813 id=813 data-nosnippet>813</a>        key.group -= (usize::from(key.group) % <span class="self">self</span>.w_planes.len()) <span class="kw">as </span>u16;
-<a href=#814 id=814 data-nosnippet>814</a>        <span class="self">self</span>.taps(key, hold)
+<a href=#744 id=744 data-nosnippet>744</a>    <span class="kw">fn </span>prediction_group(<span class="kw-2">&amp;</span><span class="self">self</span>, key: CfKey) -&gt; usize {
+<a href=#745 id=745 data-nosnippet>745</a>        <span class="kw">let </span>pa = usize::from(key.cube) / <span class="self">self</span>.frequencies_hz.len();
+<a href=#746 id=746 data-nosnippet>746</a>        pa * <span class="self">self</span>.w_planes.len() + usize::from(key.group) % <span class="self">self</span>.w_planes.len()
+<a href=#747 id=747 data-nosnippet>747</a>    }
+<a href=#748 id=748 data-nosnippet>748</a>
+<a href=#749 id=749 data-nosnippet>749</a>    <span class="kw">fn </span>holder_conjugates(<span class="kw-2">&amp;</span><span class="self">self</span>, group: usize, w_positive: bool) -&gt; bool {
+<a href=#750 id=750 data-nosnippet>750</a>        <span class="comment">// The signed row index encodes W's sign only when its W index
+<a href=#751 id=751 data-nosnippet>751</a>        // is nonzero. The holder conjugates a zero or negative row.
+<a href=#752 id=752 data-nosnippet>752</a>        </span>group == <span class="number">0 </span>|| (!group.is_multiple_of(<span class="self">self</span>.w_planes.len()) &amp;&amp; w_positive)
+<a href=#753 id=753 data-nosnippet>753</a>    }
+<a href=#754 id=754 data-nosnippet>754</a>
+<a href=#755 id=755 data-nosnippet>755</a>    <span class="doccomment">/// Bytes retained after the screen and interpolation workspaces are freed.
+<a href=#756 id=756 data-nosnippet>756</a>    </span><span class="attr">#[must_use]
+<a href=#757 id=757 data-nosnippet>757</a>    </span><span class="kw">pub fn </span>resident_bytes(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#758 id=758 data-nosnippet>758</a>        (std::mem::size_of_val(<span class="self">self</span>.frequencies_hz.as_ref())
+<a href=#759 id=759 data-nosnippet>759</a>            + std::mem::size_of_val(<span class="self">self</span>.w_planes.as_ref())
+<a href=#760 id=760 data-nosnippet>760</a>            + std::mem::size_of_val(<span class="self">self</span>.pa_centres.as_ref())
+<a href=#761 id=761 data-nosnippet>761</a>            + std::mem::size_of_val(<span class="self">self</span>.imaging.as_ref())
+<a href=#762 id=762 data-nosnippet>762</a>            + std::mem::size_of_val(<span class="self">self</span>.weight.as_ref())
+<a href=#763 id=763 data-nosnippet>763</a>            + <span class="self">self
+<a href=#764 id=764 data-nosnippet>764</a>                </span>.imaging
+<a href=#765 id=765 data-nosnippet>765</a>                .iter()
+<a href=#766 id=766 data-nosnippet>766</a>                .chain(<span class="kw-2">&amp;</span><span class="self">self</span>.weight)
+<a href=#767 id=767 data-nosnippet>767</a>                .map(DenseCell::bytes)
+<a href=#768 id=768 data-nosnippet>768</a>                .sum::&lt;usize&gt;()) <span class="kw">as </span>u64
+<a href=#769 id=769 data-nosnippet>769</a>            + <span class="self">self</span>.mueller.bytes()
+<a href=#770 id=770 data-nosnippet>770</a>            + <span class="self">self</span>.correction.resident_bytes()
+<a href=#771 id=771 data-nosnippet>771</a>    }
+<a href=#772 id=772 data-nosnippet>772</a>}
+<a href=#773 id=773 data-nosnippet>773</a>
+<a href=#774 id=774 data-nosnippet>774</a><span class="kw">impl </span>ConvolutionFunctionSet <span class="kw">for </span>Awp2 {
+<a href=#775 id=775 data-nosnippet>775</a>    <span class="kw">fn </span>key(<span class="kw-2">&amp;</span><span class="self">self</span>, row: <span class="kw-2">&amp;</span>RowContext, freq_hz: f64, w_lambda: f64) -&gt; CfKey {
+<a href=#776 id=776 data-nosnippet>776</a>        <span class="comment">// AWConvFuncHolder compares the gridding frequency directly, using
+<a href=#777 id=777 data-nosnippet>777</a>        // the lower frequency when distances tie.
+<a href=#778 id=778 data-nosnippet>778</a>        </span><span class="kw">let </span>(frequency, <span class="kw">_</span>) = <span class="kw">super</span>::nearest(<span class="kw-2">&amp;</span><span class="self">self</span>.frequencies_hz, freq_hz);
+<a href=#779 id=779 data-nosnippet>779</a>        <span class="comment">// The holder selects the W plane at the visibility buffer's
+<a href=#780 id=780 data-nosnippet>780</a>        // mean native frequency, independently of the channel's A term.
+<a href=#781 id=781 data-nosnippet>781</a>        </span><span class="kw">let </span>w = (w_lambda * <span class="self">self</span>.row_frequency_hz / freq_hz).abs();
+<a href=#782 id=782 data-nosnippet>782</a>        <span class="kw">let </span>(w_index, <span class="kw">_</span>) = <span class="kw">super</span>::nearest(<span class="kw-2">&amp;</span><span class="self">self</span>.w_planes, w);
+<a href=#783 id=783 data-nosnippet>783</a>        <span class="kw">let </span>(pa, prediction_pa) = <span class="kw">if </span><span class="self">self</span>.pa_centres.is_empty() {
+<a href=#784 id=784 data-nosnippet>784</a>            (<span class="number">0</span>, <span class="number">0</span>)
+<a href=#785 id=785 data-nosnippet>785</a>        } <span class="kw">else </span>{
+<a href=#786 id=786 data-nosnippet>786</a>            <span class="kw">let </span>pa = f64::from(-row.parallactic_angle_rad[<span class="number">0</span>] <span class="kw">as </span>f32 + <span class="self">self</span>.feed_angle_rad);
+<a href=#787 id=787 data-nosnippet>787</a>            <span class="kw">let </span>rotated = pa - std::f64::consts::PI;
+<a href=#788 id=788 data-nosnippet>788</a>            (
+<a href=#789 id=789 data-nosnippet>789</a>                <span class="kw">super</span>::nearest(<span class="kw-2">&amp;</span><span class="self">self</span>.pa_centres, pa).<span class="number">0</span>,
+<a href=#790 id=790 data-nosnippet>790</a>                <span class="kw">super</span>::nearest(<span class="kw-2">&amp;</span><span class="self">self</span>.pa_centres, rotated.sin().atan2(rotated.cos())).<span class="number">0</span>,
+<a href=#791 id=791 data-nosnippet>791</a>            )
+<a href=#792 id=792 data-nosnippet>792</a>        };
+<a href=#793 id=793 data-nosnippet>793</a>        <span class="comment">// A residual sample uses both keys. Keep the prediction PA in the
+<a href=#794 id=794 data-nosnippet>794</a>        // high part of cube so the placement still needs only one key.
+<a href=#795 id=795 data-nosnippet>795</a>        </span>CfKey::new(
+<a href=#796 id=796 data-nosnippet>796</a>            (pa * <span class="self">self</span>.w_planes.len() + w_index) <span class="kw">as </span>u16,
+<a href=#797 id=797 data-nosnippet>797</a>            (prediction_pa * <span class="self">self</span>.frequencies_hz.len() + frequency) <span class="kw">as </span>u16,
+<a href=#798 id=798 data-nosnippet>798</a>        )
+<a href=#799 id=799 data-nosnippet>799</a>    }
+<a href=#800 id=800 data-nosnippet>800</a>
+<a href=#801 id=801 data-nosnippet>801</a>    <span class="kw">fn </span>taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, key: CfKey, _hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; TapLayout&lt;<span class="lifetime">'s</span>&gt; {
+<a href=#802 id=802 data-nosnippet>802</a>        <span class="kw">let </span>frequencies = <span class="self">self</span>.frequencies_hz.len();
+<a href=#803 id=803 data-nosnippet>803</a>        <span class="self">self</span>.imaging[usize::from(key.group) * frequencies + usize::from(key.cube) % frequencies]
+<a href=#804 id=804 data-nosnippet>804</a>            .layout()
+<a href=#805 id=805 data-nosnippet>805</a>    }
+<a href=#806 id=806 data-nosnippet>806</a>
+<a href=#807 id=807 data-nosnippet>807</a>    <span class="kw">fn </span>max_half_support(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; [u16; <span class="number">2</span>] {
+<a href=#808 id=808 data-nosnippet>808</a>        [<span class="self">self</span>.half_support; <span class="number">2</span>]
+<a href=#809 id=809 data-nosnippet>809</a>    }
+<a href=#810 id=810 data-nosnippet>810</a>
+<a href=#811 id=811 data-nosnippet>811</a>    <span class="kw">fn </span>weight_taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, key: CfKey, _hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; <span class="prelude-ty">Option</span>&lt;TapLayout&lt;<span class="lifetime">'s</span>&gt;&gt; {
+<a href=#812 id=812 data-nosnippet>812</a>        <span class="kw">let </span>frequencies = <span class="self">self</span>.frequencies_hz.len();
+<a href=#813 id=813 data-nosnippet>813</a>        <span class="kw">let </span>pa = usize::from(key.group) / <span class="self">self</span>.w_planes.len();
+<a href=#814 id=814 data-nosnippet>814</a>        <span class="prelude-val">Some</span>(<span class="self">self</span>.weight[pa * frequencies + usize::from(key.cube) % frequencies].layout())
 <a href=#815 id=815 data-nosnippet>815</a>    }
 <a href=#816 id=816 data-nosnippet>816</a>
-<a href=#817 id=817 data-nosnippet>817</a>    <span class="kw">fn </span>prediction_taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, <span class="kw-2">mut </span>key: CfKey, hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; TapLayout&lt;<span class="lifetime">'s</span>&gt; {
-<a href=#818 id=818 data-nosnippet>818</a>        key.group = <span class="self">self</span>.prediction_group(key) <span class="kw">as </span>u16;
+<a href=#817 id=817 data-nosnippet>817</a>    <span class="kw">fn </span>psf_taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, <span class="kw-2">mut </span>key: CfKey, hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; TapLayout&lt;<span class="lifetime">'s</span>&gt; {
+<a href=#818 id=818 data-nosnippet>818</a>        key.group = <span class="self">self</span>.zero_w_group(key) <span class="kw">as </span>u16;
 <a href=#819 id=819 data-nosnippet>819</a>        <span class="self">self</span>.taps(key, hold)
 <a href=#820 id=820 data-nosnippet>820</a>    }
 <a href=#821 id=821 data-nosnippet>821</a>
-<a href=#822 id=822 data-nosnippet>822</a>    <span class="kw">fn </span>adjoint_conjugates(<span class="kw-2">&amp;</span><span class="self">self</span>, key: CfKey, mode: Mode, w_positive: bool) -&gt; bool {
-<a href=#823 id=823 data-nosnippet>823</a>        <span class="kw">if </span><span class="self">self</span>.pa_centres.is_empty() {
-<a href=#824 id=824 data-nosnippet>824</a>            <span class="kw">return </span>w_positive;
-<a href=#825 id=825 data-nosnippet>825</a>        }
-<a href=#826 id=826 data-nosnippet>826</a>        <span class="kw">match </span>mode {
-<a href=#827 id=827 data-nosnippet>827</a>            Mode::Data =&gt; <span class="self">self</span>.holder_conjugates(usize::from(key.group), w_positive),
-<a href=#828 id=828 data-nosnippet>828</a>            Mode::Psf =&gt; usize::from(key.group) &lt; <span class="self">self</span>.w_planes.len(),
-<a href=#829 id=829 data-nosnippet>829</a>            Mode::Weight =&gt; <span class="bool-val">false</span>,
+<a href=#822 id=822 data-nosnippet>822</a>    <span class="kw">fn </span>prediction_taps&lt;<span class="lifetime">'s</span>&gt;(<span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>, <span class="kw-2">mut </span>key: CfKey, hold: <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="kw-2">mut </span>CellHold) -&gt; TapLayout&lt;<span class="lifetime">'s</span>&gt; {
+<a href=#823 id=823 data-nosnippet>823</a>        key.group = <span class="self">self</span>.prediction_group(key) <span class="kw">as </span>u16;
+<a href=#824 id=824 data-nosnippet>824</a>        <span class="self">self</span>.taps(key, hold)
+<a href=#825 id=825 data-nosnippet>825</a>    }
+<a href=#826 id=826 data-nosnippet>826</a>
+<a href=#827 id=827 data-nosnippet>827</a>    <span class="kw">fn </span>adjoint_conjugates(<span class="kw-2">&amp;</span><span class="self">self</span>, key: CfKey, mode: Mode, w_positive: bool) -&gt; bool {
+<a href=#828 id=828 data-nosnippet>828</a>        <span class="kw">if </span><span class="self">self</span>.pa_centres.is_empty() {
+<a href=#829 id=829 data-nosnippet>829</a>            <span class="kw">return </span>w_positive;
 <a href=#830 id=830 data-nosnippet>830</a>        }
-<a href=#831 id=831 data-nosnippet>831</a>    }
-<a href=#832 id=832 data-nosnippet>832</a>
-<a href=#833 id=833 data-nosnippet>833</a>    <span class="kw">fn </span>prediction_conjugates(<span class="kw-2">&amp;</span><span class="self">self</span>, key: CfKey, w_positive: bool) -&gt; bool {
-<a href=#834 id=834 data-nosnippet>834</a>        <span class="kw">if </span><span class="self">self</span>.pa_centres.is_empty() {
-<a href=#835 id=835 data-nosnippet>835</a>            <span class="kw">return </span>w_positive;
-<a href=#836 id=836 data-nosnippet>836</a>        }
-<a href=#837 id=837 data-nosnippet>837</a>        <span class="self">self</span>.holder_conjugates(<span class="self">self</span>.prediction_group(key), w_positive)
-<a href=#838 id=838 data-nosnippet>838</a>    }
-<a href=#839 id=839 data-nosnippet>839</a>
-<a href=#840 id=840 data-nosnippet>840</a>    <span class="kw">fn </span>mueller(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>MuellerRouting {
-<a href=#841 id=841 data-nosnippet>841</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.mueller
-<a href=#842 id=842 data-nosnippet>842</a>    }
-<a href=#843 id=843 data-nosnippet>843</a>
-<a href=#844 id=844 data-nosnippet>844</a>    <span class="kw">fn </span>image_correction(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>ImageCorrection {
-<a href=#845 id=845 data-nosnippet>845</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.correction
-<a href=#846 id=846 data-nosnippet>846</a>    }
-<a href=#847 id=847 data-nosnippet>847</a>
-<a href=#848 id=848 data-nosnippet>848</a>    <span class="kw">fn </span>normalisation(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; KernelNormalisation {
-<a href=#849 id=849 data-nosnippet>849</a>        KernelNormalisation::UnitSum
-<a href=#850 id=850 data-nosnippet>850</a>    }
-<a href=#851 id=851 data-nosnippet>851</a>
-<a href=#852 id=852 data-nosnippet>852</a>    <span class="kw">fn </span>pointing_ramp(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#853 id=853 data-nosnippet>853</a>        <span class="bool-val">true
-<a href=#854 id=854 data-nosnippet>854</a>    </span>}
-<a href=#855 id=855 data-nosnippet>855</a>
-<a href=#856 id=856 data-nosnippet>856</a>    <span class="kw">fn </span>admits_pointing(<span class="kw-2">&amp;</span><span class="self">self</span>, geometry: <span class="kw-2">&amp;</span>GridGeometry, offset_rad: [f64; <span class="number">2</span>]) -&gt; bool {
-<a href=#857 id=857 data-nosnippet>857</a>        mosaic_pointing_on_image(geometry, offset_rad)
-<a href=#858 id=858 data-nosnippet>858</a>    }
-<a href=#859 id=859 data-nosnippet>859</a>
-<a href=#860 id=860 data-nosnippet>860</a>    <span class="kw">fn </span>grid_edge(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; GridEdge {
-<a href=#861 id=861 data-nosnippet>861</a>        GridEdge::Clipped
-<a href=#862 id=862 data-nosnippet>862</a>    }
-<a href=#863 id=863 data-nosnippet>863</a>
-<a href=#864 id=864 data-nosnippet>864</a>    <span class="kw">fn </span>corrects_weight_image(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#865 id=865 data-nosnippet>865</a>        <span class="bool-val">false
-<a href=#866 id=866 data-nosnippet>866</a>    </span>}
-<a href=#867 id=867 data-nosnippet>867</a>
-<a href=#868 id=868 data-nosnippet>868</a>    <span class="kw">fn </span>tap_footprint(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; TapFootprint {
-<a href=#869 id=869 data-nosnippet>869</a>        <span class="comment">// The device tables use the placement key for each kind.
-<a href=#870 id=870 data-nosnippet>870</a>        </span>TapFootprint::of(
-<a href=#871 id=871 data-nosnippet>871</a>            <span class="self">self</span>.imaging.iter().map(DenseCell::layout).chain(
-<a href=#872 id=872 data-nosnippet>872</a>                <span class="self">self</span>.weight
-<a href=#873 id=873 data-nosnippet>873</a>                    .iter()
-<a href=#874 id=874 data-nosnippet>874</a>                    .cycle()
-<a href=#875 id=875 data-nosnippet>875</a>                    .take(<span class="self">self</span>.imaging.len())
-<a href=#876 id=876 data-nosnippet>876</a>                    .map(DenseCell::layout),
-<a href=#877 id=877 data-nosnippet>877</a>            ),
-<a href=#878 id=878 data-nosnippet>878</a>        )
-<a href=#879 id=879 data-nosnippet>879</a>    }
-<a href=#880 id=880 data-nosnippet>880</a>
-<a href=#881 id=881 data-nosnippet>881</a>    <span class="kw">fn </span>hermitian_symmetry(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw">crate</span>::convolution::HermitianSymmetry {
-<a href=#882 id=882 data-nosnippet>882</a>        <span class="kw">crate</span>::convolution::HermitianSymmetry::General
-<a href=#883 id=883 data-nosnippet>883</a>    }
-<a href=#884 id=884 data-nosnippet>884</a>}
-<a href=#885 id=885 data-nosnippet>885</a>
-<a href=#886 id=886 data-nosnippet>886</a><span class="kw">fn </span>invalid(reason: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str) -&gt; OperatorError {
-<a href=#887 id=887 data-nosnippet>887</a>    OperatorError::ConvolutionFunction { reason }
-<a href=#888 id=888 data-nosnippet>888</a>}
-<a href=#889 id=889 data-nosnippet>889</a>
-<a href=#890 id=890 data-nosnippet>890</a><span class="attr">#[cfg(test)]
-<a href=#891 id=891 data-nosnippet>891</a></span><span class="kw">mod </span>tests {
-<a href=#892 id=892 data-nosnippet>892</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#893 id=893 data-nosnippet>893</a>
-<a href=#894 id=894 data-nosnippet>894</a>    <span class="attr">#[test]
-<a href=#895 id=895 data-nosnippet>895</a>    </span><span class="kw">fn </span>awp2_pa_growth_keeps_the_crop_centred() {
-<a href=#896 id=896 data-nosnippet>896</a>        <span class="comment">// In the narrow CASA comparison the holder grows from 306 to
-<a href=#897 id=897 data-nosnippet>897</a>        // 360 fine pixels. Its resized PA plane must keep its phase origin.
-<a href=#898 id=898 data-nosnippet>898</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>axis: Vec&lt;<span class="kw">_</span>&gt; = (<span class="number">0</span>..<span class="number">360</span>)
-<a href=#899 id=899 data-nosnippet>899</a>            .map(|pixel| {
-<a href=#900 id=900 data-nosnippet>900</a>                <span class="prelude-val">Some</span>(LanczosTaps {
-<a href=#901 id=901 data-nosnippet>901</a>                    first: pixel,
-<a href=#902 id=902 data-nosnippet>902</a>                    weights: [[<span class="number">0.0</span>; <span class="number">2</span>]; <span class="number">6</span>],
-<a href=#903 id=903 data-nosnippet>903</a>                })
-<a href=#904 id=904 data-nosnippet>904</a>            })
-<a href=#905 id=905 data-nosnippet>905</a>            .collect();
-<a href=#906 id=906 data-nosnippet>906</a>        crop_lanczos_axis(<span class="kw-2">&amp;mut </span>axis, <span class="number">153</span>);
-<a href=#907 id=907 data-nosnippet>907</a>        <span class="macro">assert!</span>(axis[..<span class="number">27</span>].iter().all(Option::is_none));
-<a href=#908 id=908 data-nosnippet>908</a>        <span class="macro">assert!</span>(axis[<span class="number">333</span>..].iter().all(Option::is_none));
-<a href=#909 id=909 data-nosnippet>909</a>        <span class="macro">assert_eq!</span>(axis[<span class="number">180</span>].as_ref().unwrap().first, <span class="number">180</span>);
-<a href=#910 id=910 data-nosnippet>910</a>        <span class="macro">assert_eq!</span>(axis[<span class="number">27</span>].as_ref().unwrap().first, <span class="number">27</span>);
-<a href=#911 id=911 data-nosnippet>911</a>        <span class="macro">assert_eq!</span>(axis[<span class="number">332</span>].as_ref().unwrap().first, <span class="number">332</span>);
-<a href=#912 id=912 data-nosnippet>912</a>    }
-<a href=#913 id=913 data-nosnippet>913</a>
-<a href=#914 id=914 data-nosnippet>914</a>    <span class="attr">#[test]
-<a href=#915 id=915 data-nosnippet>915</a>    </span><span class="kw">fn </span>awp2_squint_uses_the_casa_compact_aperture() {
-<a href=#916 id=916 data-nosnippet>916</a>        <span class="kw">let </span>cell_rad = <span class="number">1.6_f64</span>.to_radians() / <span class="number">3600.0</span>;
-<a href=#917 id=917 data-nosnippet>917</a>        <span class="kw">let </span>geometry = GridGeometry::new(
-<a href=#918 id=918 data-nosnippet>918</a>            <span class="kw">crate</span>::ImageExtent {
-<a href=#919 id=919 data-nosnippet>919</a>                shape: [<span class="number">1200</span>; <span class="number">2</span>],
-<a href=#920 id=920 data-nosnippet>920</a>                increment_rad: [-cell_rad, cell_rad],
-<a href=#921 id=921 data-nosnippet>921</a>                reference_pixel: [<span class="number">600</span>; <span class="number">2</span>],
-<a href=#922 id=922 data-nosnippet>922</a>            },
-<a href=#923 id=923 data-nosnippet>923</a>            <span class="kw">crate</span>::GridPadding::None,
-<a href=#924 id=924 data-nosnippet>924</a>        )
-<a href=#925 id=925 data-nosnippet>925</a>        .unwrap();
-<a href=#926 id=926 data-nosnippet>926</a>        <span class="kw">let </span>sampling = Awp2Sampling::squinted(<span class="kw-2">&amp;</span>geometry).unwrap();
-<a href=#927 id=927 data-nosnippet>927</a>        <span class="macro">assert_eq!</span>((sampling.aperture_side, sampling.sky_side), (<span class="number">512</span>, <span class="number">512</span>));
-<a href=#928 id=928 data-nosnippet>928</a>        <span class="macro">assert_eq!</span>(sampling.beam_cell_rad, <span class="number">4.6875e-5</span>);
-<a href=#929 id=929 data-nosnippet>929</a>        <span class="macro">assert_eq!</span>(sampling.oversampling, <span class="number">9</span>);
-<a href=#930 id=930 data-nosnippet>930</a>    }
-<a href=#931 id=931 data-nosnippet>931</a>
-<a href=#932 id=932 data-nosnippet>932</a>    <span class="attr">#[test]
-<a href=#933 id=933 data-nosnippet>933</a>    </span><span class="kw">fn </span>awp2_small_field_uses_the_casa_aperture_and_sampling() {
-<a href=#934 id=934 data-nosnippet>934</a>        <span class="kw">let </span>cell_rad = <span class="number">8.0_f64</span>.to_radians() / <span class="number">3600.0</span>;
-<a href=#935 id=935 data-nosnippet>935</a>        <span class="kw">let </span>geometry = GridGeometry::new(
-<a href=#936 id=936 data-nosnippet>936</a>            <span class="kw">crate</span>::ImageExtent {
-<a href=#937 id=937 data-nosnippet>937</a>                shape: [<span class="number">100</span>; <span class="number">2</span>],
-<a href=#938 id=938 data-nosnippet>938</a>                increment_rad: [-cell_rad, cell_rad],
-<a href=#939 id=939 data-nosnippet>939</a>                reference_pixel: [<span class="number">50</span>; <span class="number">2</span>],
-<a href=#940 id=940 data-nosnippet>940</a>            },
-<a href=#941 id=941 data-nosnippet>941</a>            <span class="kw">crate</span>::GridPadding::None,
-<a href=#942 id=942 data-nosnippet>942</a>        )
-<a href=#943 id=943 data-nosnippet>943</a>        .unwrap();
-<a href=#944 id=944 data-nosnippet>944</a>        <span class="kw">let </span>sampling = Awp2Sampling::new(<span class="kw-2">&amp;</span>geometry, <span class="bool-val">true</span>).unwrap();
-<a href=#945 id=945 data-nosnippet>945</a>        <span class="comment">// Captured from BeamCalc::calculateAperture and makeAConvFunc.
-<a href=#946 id=946 data-nosnippet>946</a>        </span><span class="macro">assert_eq!</span>(
-<a href=#947 id=947 data-nosnippet>947</a>            (
-<a href=#948 id=948 data-nosnippet>948</a>                sampling.aperture_side,
-<a href=#949 id=949 data-nosnippet>949</a>                sampling.sky_side,
-<a href=#950 id=950 data-nosnippet>950</a>                sampling.oversampling
-<a href=#951 id=951 data-nosnippet>951</a>            ),
-<a href=#952 id=952 data-nosnippet>952</a>            (<span class="number">624</span>, <span class="number">52</span>, <span class="number">100</span>)
-<a href=#953 id=953 data-nosnippet>953</a>        );
-<a href=#954 id=954 data-nosnippet>954</a>    }
-<a href=#955 id=955 data-nosnippet>955</a>
-<a href=#956 id=956 data-nosnippet>956</a>    <span class="attr">#[test]
-<a href=#957 id=957 data-nosnippet>957</a>    </span><span class="kw">fn </span>awp2_two_field_sampling_matches_the_captured_convolution_grid() {
-<a href=#958 id=958 data-nosnippet>958</a>        <span class="kw">let </span>cell_rad = <span class="number">10.0_f64</span>.to_radians() / <span class="number">3600.0</span>;
-<a href=#959 id=959 data-nosnippet>959</a>        <span class="kw">let </span>geometry = GridGeometry::new(
-<a href=#960 id=960 data-nosnippet>960</a>            <span class="kw">crate</span>::ImageExtent {
-<a href=#961 id=961 data-nosnippet>961</a>                shape: [<span class="number">512</span>; <span class="number">2</span>],
-<a href=#962 id=962 data-nosnippet>962</a>                increment_rad: [-cell_rad, cell_rad],
-<a href=#963 id=963 data-nosnippet>963</a>                reference_pixel: [<span class="number">256</span>; <span class="number">2</span>],
-<a href=#964 id=964 data-nosnippet>964</a>            },
-<a href=#965 id=965 data-nosnippet>965</a>            <span class="kw">crate</span>::GridPadding::None,
-<a href=#966 id=966 data-nosnippet>966</a>        )
-<a href=#967 id=967 data-nosnippet>967</a>        .unwrap();
-<a href=#968 id=968 data-nosnippet>968</a>        <span class="kw">let </span>sampling = Awp2Sampling::new(<span class="kw-2">&amp;</span>geometry, <span class="bool-val">false</span>).unwrap();
-<a href=#969 id=969 data-nosnippet>969</a>        <span class="comment">// refim_mawproject.ms, SPW 1: makeAConvFunc keeps the full aperture.
-<a href=#970 id=970 data-nosnippet>970</a>        </span><span class="macro">assert_eq!</span>((sampling.aperture_side, sampling.sky_side), (<span class="number">1024</span>, <span class="number">1024</span>));
-<a href=#971 id=971 data-nosnippet>971</a>        <span class="macro">assert_eq!</span>(sampling.oversampling, <span class="number">20</span>);
-<a href=#972 id=972 data-nosnippet>972</a>        <span class="macro">assert_eq!</span>(resampled_side(<span class="number">38</span>, sampling.factor()), <span class="number">200</span>);
-<a href=#973 id=973 data-nosnippet>973</a>
-<a href=#974 id=974 data-nosnippet>974</a>        <span class="comment">// A wider two-field image keeps the original 512-pixel beam grid.
-<a href=#975 id=975 data-nosnippet>975</a>        // The holder would use FFT resampling there, which is still guarded.
-<a href=#976 id=976 data-nosnippet>976</a>        </span><span class="kw">let </span>wide_cell = <span class="number">2.0 </span>* cell_rad;
-<a href=#977 id=977 data-nosnippet>977</a>        <span class="kw">let </span>wide = GridGeometry::new(
-<a href=#978 id=978 data-nosnippet>978</a>            <span class="kw">crate</span>::ImageExtent {
-<a href=#979 id=979 data-nosnippet>979</a>                increment_rad: [-wide_cell, wide_cell],
-<a href=#980 id=980 data-nosnippet>980</a>                ..geometry.image()
-<a href=#981 id=981 data-nosnippet>981</a>            },
-<a href=#982 id=982 data-nosnippet>982</a>            <span class="kw">crate</span>::GridPadding::None,
-<a href=#983 id=983 data-nosnippet>983</a>        )
-<a href=#984 id=984 data-nosnippet>984</a>        .unwrap();
-<a href=#985 id=985 data-nosnippet>985</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
-<a href=#986 id=986 data-nosnippet>986</a>            Awp2Sampling::new(<span class="kw-2">&amp;</span>wide, <span class="bool-val">false</span>),
-<a href=#987 id=987 data-nosnippet>987</a>            <span class="prelude-val">Err</span>(OperatorError::ConvolutionFunction {
-<a href=#988 id=988 data-nosnippet>988</a>                reason: <span class="string">"AWP2 FFT resampling remains unsupported (#1071)"</span>,
-<a href=#989 id=989 data-nosnippet>989</a>            })
-<a href=#990 id=990 data-nosnippet>990</a>        ));
-<a href=#991 id=991 data-nosnippet>991</a>    }
+<a href=#831 id=831 data-nosnippet>831</a>        <span class="kw">match </span>mode {
+<a href=#832 id=832 data-nosnippet>832</a>            Mode::Data =&gt; <span class="self">self</span>.holder_conjugates(usize::from(key.group), w_positive),
+<a href=#833 id=833 data-nosnippet>833</a>            Mode::Psf =&gt; usize::from(key.group) &lt; <span class="self">self</span>.w_planes.len(),
+<a href=#834 id=834 data-nosnippet>834</a>            Mode::Weight =&gt; <span class="bool-val">false</span>,
+<a href=#835 id=835 data-nosnippet>835</a>        }
+<a href=#836 id=836 data-nosnippet>836</a>    }
+<a href=#837 id=837 data-nosnippet>837</a>
+<a href=#838 id=838 data-nosnippet>838</a>    <span class="kw">fn </span>prediction_conjugates(<span class="kw-2">&amp;</span><span class="self">self</span>, key: CfKey, w_positive: bool) -&gt; bool {
+<a href=#839 id=839 data-nosnippet>839</a>        <span class="kw">if </span><span class="self">self</span>.pa_centres.is_empty() {
+<a href=#840 id=840 data-nosnippet>840</a>            <span class="kw">return </span>w_positive;
+<a href=#841 id=841 data-nosnippet>841</a>        }
+<a href=#842 id=842 data-nosnippet>842</a>        <span class="self">self</span>.holder_conjugates(<span class="self">self</span>.prediction_group(key), w_positive)
+<a href=#843 id=843 data-nosnippet>843</a>    }
+<a href=#844 id=844 data-nosnippet>844</a>
+<a href=#845 id=845 data-nosnippet>845</a>    <span class="kw">fn </span>mueller(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>MuellerRouting {
+<a href=#846 id=846 data-nosnippet>846</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.mueller
+<a href=#847 id=847 data-nosnippet>847</a>    }
+<a href=#848 id=848 data-nosnippet>848</a>
+<a href=#849 id=849 data-nosnippet>849</a>    <span class="kw">fn </span>image_correction(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>ImageCorrection {
+<a href=#850 id=850 data-nosnippet>850</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.correction
+<a href=#851 id=851 data-nosnippet>851</a>    }
+<a href=#852 id=852 data-nosnippet>852</a>
+<a href=#853 id=853 data-nosnippet>853</a>    <span class="kw">fn </span>normalisation(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; KernelNormalisation {
+<a href=#854 id=854 data-nosnippet>854</a>        KernelNormalisation::UnitSum
+<a href=#855 id=855 data-nosnippet>855</a>    }
+<a href=#856 id=856 data-nosnippet>856</a>
+<a href=#857 id=857 data-nosnippet>857</a>    <span class="kw">fn </span>pointing_ramp(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#858 id=858 data-nosnippet>858</a>        <span class="bool-val">true
+<a href=#859 id=859 data-nosnippet>859</a>    </span>}
+<a href=#860 id=860 data-nosnippet>860</a>
+<a href=#861 id=861 data-nosnippet>861</a>    <span class="kw">fn </span>admits_pointing(<span class="kw-2">&amp;</span><span class="self">self</span>, geometry: <span class="kw-2">&amp;</span>GridGeometry, offset_rad: [f64; <span class="number">2</span>]) -&gt; bool {
+<a href=#862 id=862 data-nosnippet>862</a>        mosaic_pointing_on_image(geometry, offset_rad)
+<a href=#863 id=863 data-nosnippet>863</a>    }
+<a href=#864 id=864 data-nosnippet>864</a>
+<a href=#865 id=865 data-nosnippet>865</a>    <span class="kw">fn </span>grid_edge(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; GridEdge {
+<a href=#866 id=866 data-nosnippet>866</a>        GridEdge::Clipped
+<a href=#867 id=867 data-nosnippet>867</a>    }
+<a href=#868 id=868 data-nosnippet>868</a>
+<a href=#869 id=869 data-nosnippet>869</a>    <span class="kw">fn </span>corrects_weight_image(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#870 id=870 data-nosnippet>870</a>        <span class="bool-val">false
+<a href=#871 id=871 data-nosnippet>871</a>    </span>}
+<a href=#872 id=872 data-nosnippet>872</a>
+<a href=#873 id=873 data-nosnippet>873</a>    <span class="kw">fn </span>tap_id(<span class="kw-2">&amp;</span><span class="self">self</span>, key: CfKey, usage: TapUse) -&gt; (CfKey, TapUse) {
+<a href=#874 id=874 data-nosnippet>874</a>        <span class="kw">let </span>group = <span class="kw">match </span>usage {
+<a href=#875 id=875 data-nosnippet>875</a>            TapUse::Predict =&gt; <span class="self">self</span>.prediction_group(key),
+<a href=#876 id=876 data-nosnippet>876</a>            TapUse::Grid(Mode::Data) =&gt; usize::from(key.group),
+<a href=#877 id=877 data-nosnippet>877</a>            TapUse::Grid(Mode::Psf | Mode::Weight) =&gt; <span class="self">self</span>.zero_w_group(key),
+<a href=#878 id=878 data-nosnippet>878</a>        };
+<a href=#879 id=879 data-nosnippet>879</a>        <span class="kw">let </span>frequency = usize::from(key.cube) % <span class="self">self</span>.frequencies_hz.len();
+<a href=#880 id=880 data-nosnippet>880</a>        <span class="kw">let </span>mode = <span class="kw">if </span>usage == TapUse::Grid(Mode::Weight) {
+<a href=#881 id=881 data-nosnippet>881</a>            Mode::Weight
+<a href=#882 id=882 data-nosnippet>882</a>        } <span class="kw">else </span>{
+<a href=#883 id=883 data-nosnippet>883</a>            Mode::Data
+<a href=#884 id=884 data-nosnippet>884</a>        };
+<a href=#885 id=885 data-nosnippet>885</a>        (
+<a href=#886 id=886 data-nosnippet>886</a>            CfKey::new(group <span class="kw">as </span>u16, frequency <span class="kw">as </span>u16),
+<a href=#887 id=887 data-nosnippet>887</a>            TapUse::Grid(mode),
+<a href=#888 id=888 data-nosnippet>888</a>        )
+<a href=#889 id=889 data-nosnippet>889</a>    }
+<a href=#890 id=890 data-nosnippet>890</a>
+<a href=#891 id=891 data-nosnippet>891</a>    <span class="kw">fn </span>tap_footprint(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; TapFootprint {
+<a href=#892 id=892 data-nosnippet>892</a>        TapFootprint::of(
+<a href=#893 id=893 data-nosnippet>893</a>            <span class="self">self</span>.imaging
+<a href=#894 id=894 data-nosnippet>894</a>                .iter()
+<a href=#895 id=895 data-nosnippet>895</a>                .chain(<span class="kw-2">&amp;</span><span class="self">self</span>.weight)
+<a href=#896 id=896 data-nosnippet>896</a>                .map(DenseCell::layout),
+<a href=#897 id=897 data-nosnippet>897</a>        )
+<a href=#898 id=898 data-nosnippet>898</a>    }
+<a href=#899 id=899 data-nosnippet>899</a>
+<a href=#900 id=900 data-nosnippet>900</a>    <span class="kw">fn </span>hermitian_symmetry(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw">crate</span>::convolution::HermitianSymmetry {
+<a href=#901 id=901 data-nosnippet>901</a>        <span class="kw">crate</span>::convolution::HermitianSymmetry::General
+<a href=#902 id=902 data-nosnippet>902</a>    }
+<a href=#903 id=903 data-nosnippet>903</a>}
+<a href=#904 id=904 data-nosnippet>904</a>
+<a href=#905 id=905 data-nosnippet>905</a><span class="kw">fn </span>invalid(reason: <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str) -&gt; OperatorError {
+<a href=#906 id=906 data-nosnippet>906</a>    OperatorError::ConvolutionFunction { reason }
+<a href=#907 id=907 data-nosnippet>907</a>}
+<a href=#908 id=908 data-nosnippet>908</a>
+<a href=#909 id=909 data-nosnippet>909</a><span class="attr">#[cfg(test)]
+<a href=#910 id=910 data-nosnippet>910</a></span><span class="kw">mod </span>tests {
+<a href=#911 id=911 data-nosnippet>911</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
+<a href=#912 id=912 data-nosnippet>912</a>
+<a href=#913 id=913 data-nosnippet>913</a>    <span class="attr">#[test]
+<a href=#914 id=914 data-nosnippet>914</a>    </span><span class="kw">fn </span>awp2_pa_growth_keeps_the_crop_centred() {
+<a href=#915 id=915 data-nosnippet>915</a>        <span class="comment">// In the narrow CASA comparison the holder grows from 306 to
+<a href=#916 id=916 data-nosnippet>916</a>        // 360 fine pixels. Its resized PA plane must keep its phase origin.
+<a href=#917 id=917 data-nosnippet>917</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>axis: Vec&lt;<span class="kw">_</span>&gt; = (<span class="number">0</span>..<span class="number">360</span>)
+<a href=#918 id=918 data-nosnippet>918</a>            .map(|pixel| {
+<a href=#919 id=919 data-nosnippet>919</a>                <span class="prelude-val">Some</span>(LanczosTaps {
+<a href=#920 id=920 data-nosnippet>920</a>                    first: pixel,
+<a href=#921 id=921 data-nosnippet>921</a>                    weights: [[<span class="number">0.0</span>; <span class="number">2</span>]; <span class="number">6</span>],
+<a href=#922 id=922 data-nosnippet>922</a>                })
+<a href=#923 id=923 data-nosnippet>923</a>            })
+<a href=#924 id=924 data-nosnippet>924</a>            .collect();
+<a href=#925 id=925 data-nosnippet>925</a>        crop_lanczos_axis(<span class="kw-2">&amp;mut </span>axis, <span class="number">153</span>);
+<a href=#926 id=926 data-nosnippet>926</a>        <span class="macro">assert!</span>(axis[..<span class="number">27</span>].iter().all(Option::is_none));
+<a href=#927 id=927 data-nosnippet>927</a>        <span class="macro">assert!</span>(axis[<span class="number">333</span>..].iter().all(Option::is_none));
+<a href=#928 id=928 data-nosnippet>928</a>        <span class="macro">assert_eq!</span>(axis[<span class="number">180</span>].as_ref().unwrap().first, <span class="number">180</span>);
+<a href=#929 id=929 data-nosnippet>929</a>        <span class="macro">assert_eq!</span>(axis[<span class="number">27</span>].as_ref().unwrap().first, <span class="number">27</span>);
+<a href=#930 id=930 data-nosnippet>930</a>        <span class="macro">assert_eq!</span>(axis[<span class="number">332</span>].as_ref().unwrap().first, <span class="number">332</span>);
+<a href=#931 id=931 data-nosnippet>931</a>    }
+<a href=#932 id=932 data-nosnippet>932</a>
+<a href=#933 id=933 data-nosnippet>933</a>    <span class="attr">#[test]
+<a href=#934 id=934 data-nosnippet>934</a>    </span><span class="kw">fn </span>awp2_squint_uses_the_casa_compact_aperture() {
+<a href=#935 id=935 data-nosnippet>935</a>        <span class="kw">let </span>cell_rad = <span class="number">1.6_f64</span>.to_radians() / <span class="number">3600.0</span>;
+<a href=#936 id=936 data-nosnippet>936</a>        <span class="kw">let </span>geometry = GridGeometry::new(
+<a href=#937 id=937 data-nosnippet>937</a>            <span class="kw">crate</span>::ImageExtent {
+<a href=#938 id=938 data-nosnippet>938</a>                shape: [<span class="number">1200</span>; <span class="number">2</span>],
+<a href=#939 id=939 data-nosnippet>939</a>                increment_rad: [-cell_rad, cell_rad],
+<a href=#940 id=940 data-nosnippet>940</a>                reference_pixel: [<span class="number">600</span>; <span class="number">2</span>],
+<a href=#941 id=941 data-nosnippet>941</a>            },
+<a href=#942 id=942 data-nosnippet>942</a>            <span class="kw">crate</span>::GridPadding::None,
+<a href=#943 id=943 data-nosnippet>943</a>        )
+<a href=#944 id=944 data-nosnippet>944</a>        .unwrap();
+<a href=#945 id=945 data-nosnippet>945</a>        <span class="kw">let </span>sampling = Awp2Sampling::squinted(<span class="kw-2">&amp;</span>geometry).unwrap();
+<a href=#946 id=946 data-nosnippet>946</a>        <span class="macro">assert_eq!</span>((sampling.aperture_side, sampling.sky_side), (<span class="number">512</span>, <span class="number">512</span>));
+<a href=#947 id=947 data-nosnippet>947</a>        <span class="macro">assert_eq!</span>(sampling.beam_cell_rad, <span class="number">4.6875e-5</span>);
+<a href=#948 id=948 data-nosnippet>948</a>        <span class="macro">assert_eq!</span>(sampling.oversampling, <span class="number">9</span>);
+<a href=#949 id=949 data-nosnippet>949</a>    }
+<a href=#950 id=950 data-nosnippet>950</a>
+<a href=#951 id=951 data-nosnippet>951</a>    <span class="attr">#[test]
+<a href=#952 id=952 data-nosnippet>952</a>    </span><span class="kw">fn </span>awp2_small_field_uses_the_casa_aperture_and_sampling() {
+<a href=#953 id=953 data-nosnippet>953</a>        <span class="kw">let </span>cell_rad = <span class="number">8.0_f64</span>.to_radians() / <span class="number">3600.0</span>;
+<a href=#954 id=954 data-nosnippet>954</a>        <span class="kw">let </span>geometry = GridGeometry::new(
+<a href=#955 id=955 data-nosnippet>955</a>            <span class="kw">crate</span>::ImageExtent {
+<a href=#956 id=956 data-nosnippet>956</a>                shape: [<span class="number">100</span>; <span class="number">2</span>],
+<a href=#957 id=957 data-nosnippet>957</a>                increment_rad: [-cell_rad, cell_rad],
+<a href=#958 id=958 data-nosnippet>958</a>                reference_pixel: [<span class="number">50</span>; <span class="number">2</span>],
+<a href=#959 id=959 data-nosnippet>959</a>            },
+<a href=#960 id=960 data-nosnippet>960</a>            <span class="kw">crate</span>::GridPadding::None,
+<a href=#961 id=961 data-nosnippet>961</a>        )
+<a href=#962 id=962 data-nosnippet>962</a>        .unwrap();
+<a href=#963 id=963 data-nosnippet>963</a>        <span class="kw">let </span>sampling = Awp2Sampling::new(<span class="kw-2">&amp;</span>geometry, <span class="bool-val">true</span>).unwrap();
+<a href=#964 id=964 data-nosnippet>964</a>        <span class="comment">// Captured from BeamCalc::calculateAperture and makeAConvFunc.
+<a href=#965 id=965 data-nosnippet>965</a>        </span><span class="macro">assert_eq!</span>(
+<a href=#966 id=966 data-nosnippet>966</a>            (
+<a href=#967 id=967 data-nosnippet>967</a>                sampling.aperture_side,
+<a href=#968 id=968 data-nosnippet>968</a>                sampling.sky_side,
+<a href=#969 id=969 data-nosnippet>969</a>                sampling.oversampling
+<a href=#970 id=970 data-nosnippet>970</a>            ),
+<a href=#971 id=971 data-nosnippet>971</a>            (<span class="number">624</span>, <span class="number">52</span>, <span class="number">100</span>)
+<a href=#972 id=972 data-nosnippet>972</a>        );
+<a href=#973 id=973 data-nosnippet>973</a>    }
+<a href=#974 id=974 data-nosnippet>974</a>
+<a href=#975 id=975 data-nosnippet>975</a>    <span class="attr">#[test]
+<a href=#976 id=976 data-nosnippet>976</a>    </span><span class="kw">fn </span>awp2_two_field_sampling_matches_the_captured_convolution_grid() {
+<a href=#977 id=977 data-nosnippet>977</a>        <span class="kw">let </span>cell_rad = <span class="number">10.0_f64</span>.to_radians() / <span class="number">3600.0</span>;
+<a href=#978 id=978 data-nosnippet>978</a>        <span class="kw">let </span>geometry = GridGeometry::new(
+<a href=#979 id=979 data-nosnippet>979</a>            <span class="kw">crate</span>::ImageExtent {
+<a href=#980 id=980 data-nosnippet>980</a>                shape: [<span class="number">512</span>; <span class="number">2</span>],
+<a href=#981 id=981 data-nosnippet>981</a>                increment_rad: [-cell_rad, cell_rad],
+<a href=#982 id=982 data-nosnippet>982</a>                reference_pixel: [<span class="number">256</span>; <span class="number">2</span>],
+<a href=#983 id=983 data-nosnippet>983</a>            },
+<a href=#984 id=984 data-nosnippet>984</a>            <span class="kw">crate</span>::GridPadding::None,
+<a href=#985 id=985 data-nosnippet>985</a>        )
+<a href=#986 id=986 data-nosnippet>986</a>        .unwrap();
+<a href=#987 id=987 data-nosnippet>987</a>        <span class="kw">let </span>sampling = Awp2Sampling::new(<span class="kw-2">&amp;</span>geometry, <span class="bool-val">false</span>).unwrap();
+<a href=#988 id=988 data-nosnippet>988</a>        <span class="comment">// refim_mawproject.ms, SPW 1: makeAConvFunc keeps the full aperture.
+<a href=#989 id=989 data-nosnippet>989</a>        </span><span class="macro">assert_eq!</span>((sampling.aperture_side, sampling.sky_side), (<span class="number">1024</span>, <span class="number">1024</span>));
+<a href=#990 id=990 data-nosnippet>990</a>        <span class="macro">assert_eq!</span>(sampling.oversampling, <span class="number">20</span>);
+<a href=#991 id=991 data-nosnippet>991</a>        <span class="macro">assert_eq!</span>(resampled_side(<span class="number">38</span>, sampling.factor()), <span class="number">200</span>);
 <a href=#992 id=992 data-nosnippet>992</a>
-<a href=#993 id=993 data-nosnippet>993</a>    <span class="attr">#[test]
-<a href=#994 id=994 data-nosnippet>994</a>    </span><span class="kw">fn </span>awp2_refuses_wider_than_beam_support_even_with_lanczos() {
-<a href=#995 id=995 data-nosnippet>995</a>        <span class="kw">let </span>cell_rad = <span class="number">120.0_f64</span>.to_radians() / <span class="number">3600.0</span>;
-<a href=#996 id=996 data-nosnippet>996</a>        <span class="kw">let </span>geometry = GridGeometry::new(
+<a href=#993 id=993 data-nosnippet>993</a>        <span class="comment">// A wider two-field image keeps the original 512-pixel beam grid.
+<a href=#994 id=994 data-nosnippet>994</a>        // The holder would use FFT resampling there, which is still guarded.
+<a href=#995 id=995 data-nosnippet>995</a>        </span><span class="kw">let </span>wide_cell = <span class="number">2.0 </span>* cell_rad;
+<a href=#996 id=996 data-nosnippet>996</a>        <span class="kw">let </span>wide = GridGeometry::new(
 <a href=#997 id=997 data-nosnippet>997</a>            <span class="kw">crate</span>::ImageExtent {
-<a href=#998 id=998 data-nosnippet>998</a>                shape: [<span class="number">100</span>; <span class="number">2</span>],
-<a href=#999 id=999 data-nosnippet>999</a>                increment_rad: [-cell_rad, cell_rad],
-<a href=#1000 id=1000 data-nosnippet>1000</a>                reference_pixel: [<span class="number">50</span>; <span class="number">2</span>],
-<a href=#1001 id=1001 data-nosnippet>1001</a>            },
-<a href=#1002 id=1002 data-nosnippet>1002</a>            <span class="kw">crate</span>::GridPadding::None,
-<a href=#1003 id=1003 data-nosnippet>1003</a>        )
-<a href=#1004 id=1004 data-nosnippet>1004</a>        .unwrap();
-<a href=#1005 id=1005 data-nosnippet>1005</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
-<a href=#1006 id=1006 data-nosnippet>1006</a>            Awp2Sampling::new(<span class="kw-2">&amp;</span>geometry, <span class="bool-val">false</span>),
-<a href=#1007 id=1007 data-nosnippet>1007</a>            <span class="prelude-val">Err</span>(OperatorError::ConvolutionFunction {
-<a href=#1008 id=1008 data-nosnippet>1008</a>                reason: <span class="string">"AWP2 wider-than-beam support remains unsupported (#1071)"</span>,
-<a href=#1009 id=1009 data-nosnippet>1009</a>            })
-<a href=#1010 id=1010 data-nosnippet>1010</a>        ));
-<a href=#1011 id=1011 data-nosnippet>1011</a>    }
-<a href=#1012 id=1012 data-nosnippet>1012</a>
-<a href=#1013 id=1013 data-nosnippet>1013</a>    <span class="attr">#[test]
-<a href=#1014 id=1014 data-nosnippet>1014</a>    </span><span class="kw">fn </span>awp2_rounds_the_resample_size_after_promoting_its_factor() {
-<a href=#1015 id=1015 data-nosnippet>1015</a>        <span class="comment">// A 56-square image at 8 arcsec has a 30-square cropped sky and
-<a href=#1016 id=1016 data-nosnippet>1016</a>        // 100x oversampling. The Float factor rounds above 5600 / 30.
-<a href=#1017 id=1017 data-nosnippet>1017</a>        </span><span class="macro">assert_eq!</span>(resampled_side(<span class="number">12</span>, <span class="number">5600.0_f32 </span>/ <span class="number">30.0</span>), <span class="number">2248</span>);
-<a href=#1018 id=1018 data-nosnippet>1018</a>    }
-<a href=#1019 id=1019 data-nosnippet>1019</a>
-<a href=#1020 id=1020 data-nosnippet>1020</a>    <span class="attr">#[test]
-<a href=#1021 id=1021 data-nosnippet>1021</a>    </span><span class="kw">fn </span>awp2_interpolation_uses_the_casa_float_sinc_table() {
-<a href=#1022 id=1022 data-nosnippet>1022</a>        <span class="kw">let </span>table: Vec&lt;<span class="kw">_</span>&gt; = (-<span class="number">4000</span>..<span class="number">4000</span>)
-<a href=#1023 id=1023 data-nosnippet>1023</a>            .map(|i| sinc((i <span class="kw">as </span>f64 / <span class="number">1000.0</span>) <span class="kw">as </span>f32))
-<a href=#1024 id=1024 data-nosnippet>1024</a>            .collect();
-<a href=#1025 id=1025 data-nosnippet>1025</a>        <span class="comment">// A single nonzero input also isolates the sinc-table multiplication
-<a href=#1026 id=1026 data-nosnippet>1026</a>        // from roundoff in a general convolution.
-<a href=#1027 id=1027 data-nosnippet>1027</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>input = [Complex32::default(); <span class="number">12 </span>* <span class="number">12</span>];
-<a href=#1028 id=1028 data-nosnippet>1028</a>        input[<span class="number">6 </span>* <span class="number">12 </span>+ <span class="number">6</span>] = Complex32::new(<span class="number">0.9771961</span>, <span class="number">0.0</span>);
-<a href=#1029 id=1029 data-nosnippet>1029</a>        <span class="kw">let </span>taps = lanczos_axis(<span class="number">12</span>, <span class="number">2312</span>, <span class="number">1400</span>, <span class="kw-2">&amp;</span>table);
-<a href=#1030 id=1030 data-nosnippet>1030</a>        <span class="kw">let </span>value = interpolate(
-<a href=#1031 id=1031 data-nosnippet>1031</a>            <span class="kw-2">&amp;</span>input,
-<a href=#1032 id=1032 data-nosnippet>1032</a>            <span class="number">12</span>,
-<a href=#1033 id=1033 data-nosnippet>1033</a>            taps[<span class="number">757</span>].as_ref().unwrap(),
-<a href=#1034 id=1034 data-nosnippet>1034</a>            taps[<span class="number">679</span>].as_ref().unwrap(),
-<a href=#1035 id=1035 data-nosnippet>1035</a>        );
-<a href=#1036 id=1036 data-nosnippet>1036</a>        <span class="comment">// sinc(0.295) sinc(0.098) sinc(-0.109) sinc(-0.037),
-<a href=#1037 id=1037 data-nosnippet>1037</a>        // evaluated at the four entries selected by MathUtils::sinc.
-<a href=#1038 id=1038 data-nosnippet>1038</a>        </span><span class="kw">let </span>expected = <span class="number">0.9771961_f64
-<a href=#1039 id=1039 data-nosnippet>1039</a>            </span>* [<span class="number">0.295_f64</span>, <span class="number">0.098</span>, -<span class="number">0.109</span>, -<span class="number">0.037</span>]
-<a href=#1040 id=1040 data-nosnippet>1040</a>                .into_iter()
-<a href=#1041 id=1041 data-nosnippet>1041</a>                .map(|v| {
-<a href=#1042 id=1042 data-nosnippet>1042</a>                    <span class="kw">let </span>a = std::f64::consts::PI * v;
-<a href=#1043 id=1043 data-nosnippet>1043</a>                    a.sin() / a
-<a href=#1044 id=1044 data-nosnippet>1044</a>                })
-<a href=#1045 id=1045 data-nosnippet>1045</a>                .product::&lt;f64&gt;();
-<a href=#1046 id=1046 data-nosnippet>1046</a>        <span class="macro">assert!</span>(
-<a href=#1047 id=1047 data-nosnippet>1047</a>            (f64::from(value.re) - expected).abs() &lt; <span class="number">2.0e-7</span>,
-<a href=#1048 id=1048 data-nosnippet>1048</a>            <span class="string">"{value} vs {expected}"
-<a href=#1049 id=1049 data-nosnippet>1049</a>        </span>);
-<a href=#1050 id=1050 data-nosnippet>1050</a>        <span class="macro">assert_eq!</span>(value.im, <span class="number">0.0</span>);
-<a href=#1051 id=1051 data-nosnippet>1051</a>    }
-<a href=#1052 id=1052 data-nosnippet>1052</a>}
+<a href=#998 id=998 data-nosnippet>998</a>                increment_rad: [-wide_cell, wide_cell],
+<a href=#999 id=999 data-nosnippet>999</a>                ..geometry.image()
+<a href=#1000 id=1000 data-nosnippet>1000</a>            },
+<a href=#1001 id=1001 data-nosnippet>1001</a>            <span class="kw">crate</span>::GridPadding::None,
+<a href=#1002 id=1002 data-nosnippet>1002</a>        )
+<a href=#1003 id=1003 data-nosnippet>1003</a>        .unwrap();
+<a href=#1004 id=1004 data-nosnippet>1004</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
+<a href=#1005 id=1005 data-nosnippet>1005</a>            Awp2Sampling::new(<span class="kw-2">&amp;</span>wide, <span class="bool-val">false</span>),
+<a href=#1006 id=1006 data-nosnippet>1006</a>            <span class="prelude-val">Err</span>(OperatorError::ConvolutionFunction {
+<a href=#1007 id=1007 data-nosnippet>1007</a>                reason: <span class="string">"AWP2 FFT resampling remains unsupported (#1071)"</span>,
+<a href=#1008 id=1008 data-nosnippet>1008</a>            })
+<a href=#1009 id=1009 data-nosnippet>1009</a>        ));
+<a href=#1010 id=1010 data-nosnippet>1010</a>    }
+<a href=#1011 id=1011 data-nosnippet>1011</a>
+<a href=#1012 id=1012 data-nosnippet>1012</a>    <span class="attr">#[test]
+<a href=#1013 id=1013 data-nosnippet>1013</a>    </span><span class="kw">fn </span>awp2_refuses_wider_than_beam_support_even_with_lanczos() {
+<a href=#1014 id=1014 data-nosnippet>1014</a>        <span class="kw">let </span>cell_rad = <span class="number">120.0_f64</span>.to_radians() / <span class="number">3600.0</span>;
+<a href=#1015 id=1015 data-nosnippet>1015</a>        <span class="kw">let </span>geometry = GridGeometry::new(
+<a href=#1016 id=1016 data-nosnippet>1016</a>            <span class="kw">crate</span>::ImageExtent {
+<a href=#1017 id=1017 data-nosnippet>1017</a>                shape: [<span class="number">100</span>; <span class="number">2</span>],
+<a href=#1018 id=1018 data-nosnippet>1018</a>                increment_rad: [-cell_rad, cell_rad],
+<a href=#1019 id=1019 data-nosnippet>1019</a>                reference_pixel: [<span class="number">50</span>; <span class="number">2</span>],
+<a href=#1020 id=1020 data-nosnippet>1020</a>            },
+<a href=#1021 id=1021 data-nosnippet>1021</a>            <span class="kw">crate</span>::GridPadding::None,
+<a href=#1022 id=1022 data-nosnippet>1022</a>        )
+<a href=#1023 id=1023 data-nosnippet>1023</a>        .unwrap();
+<a href=#1024 id=1024 data-nosnippet>1024</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(
+<a href=#1025 id=1025 data-nosnippet>1025</a>            Awp2Sampling::new(<span class="kw-2">&amp;</span>geometry, <span class="bool-val">false</span>),
+<a href=#1026 id=1026 data-nosnippet>1026</a>            <span class="prelude-val">Err</span>(OperatorError::ConvolutionFunction {
+<a href=#1027 id=1027 data-nosnippet>1027</a>                reason: <span class="string">"AWP2 wider-than-beam support remains unsupported (#1071)"</span>,
+<a href=#1028 id=1028 data-nosnippet>1028</a>            })
+<a href=#1029 id=1029 data-nosnippet>1029</a>        ));
+<a href=#1030 id=1030 data-nosnippet>1030</a>    }
+<a href=#1031 id=1031 data-nosnippet>1031</a>
+<a href=#1032 id=1032 data-nosnippet>1032</a>    <span class="attr">#[test]
+<a href=#1033 id=1033 data-nosnippet>1033</a>    </span><span class="kw">fn </span>awp2_rounds_the_resample_size_after_promoting_its_factor() {
+<a href=#1034 id=1034 data-nosnippet>1034</a>        <span class="comment">// A 56-square image at 8 arcsec has a 30-square cropped sky and
+<a href=#1035 id=1035 data-nosnippet>1035</a>        // 100x oversampling. The Float factor rounds above 5600 / 30.
+<a href=#1036 id=1036 data-nosnippet>1036</a>        </span><span class="macro">assert_eq!</span>(resampled_side(<span class="number">12</span>, <span class="number">5600.0_f32 </span>/ <span class="number">30.0</span>), <span class="number">2248</span>);
+<a href=#1037 id=1037 data-nosnippet>1037</a>    }
+<a href=#1038 id=1038 data-nosnippet>1038</a>
+<a href=#1039 id=1039 data-nosnippet>1039</a>    <span class="attr">#[test]
+<a href=#1040 id=1040 data-nosnippet>1040</a>    </span><span class="kw">fn </span>awp2_interpolation_uses_the_casa_float_sinc_table() {
+<a href=#1041 id=1041 data-nosnippet>1041</a>        <span class="kw">let </span>table: Vec&lt;<span class="kw">_</span>&gt; = (-<span class="number">4000</span>..<span class="number">4000</span>)
+<a href=#1042 id=1042 data-nosnippet>1042</a>            .map(|i| sinc((i <span class="kw">as </span>f64 / <span class="number">1000.0</span>) <span class="kw">as </span>f32))
+<a href=#1043 id=1043 data-nosnippet>1043</a>            .collect();
+<a href=#1044 id=1044 data-nosnippet>1044</a>        <span class="comment">// A single nonzero input also isolates the sinc-table multiplication
+<a href=#1045 id=1045 data-nosnippet>1045</a>        // from roundoff in a general convolution.
+<a href=#1046 id=1046 data-nosnippet>1046</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>input = [Complex32::default(); <span class="number">12 </span>* <span class="number">12</span>];
+<a href=#1047 id=1047 data-nosnippet>1047</a>        input[<span class="number">6 </span>* <span class="number">12 </span>+ <span class="number">6</span>] = Complex32::new(<span class="number">0.9771961</span>, <span class="number">0.0</span>);
+<a href=#1048 id=1048 data-nosnippet>1048</a>        <span class="kw">let </span>taps = lanczos_axis(<span class="number">12</span>, <span class="number">2312</span>, <span class="number">1400</span>, <span class="kw-2">&amp;</span>table);
+<a href=#1049 id=1049 data-nosnippet>1049</a>        <span class="kw">let </span>value = interpolate(
+<a href=#1050 id=1050 data-nosnippet>1050</a>            <span class="kw-2">&amp;</span>input,
+<a href=#1051 id=1051 data-nosnippet>1051</a>            <span class="number">12</span>,
+<a href=#1052 id=1052 data-nosnippet>1052</a>            taps[<span class="number">757</span>].as_ref().unwrap(),
+<a href=#1053 id=1053 data-nosnippet>1053</a>            taps[<span class="number">679</span>].as_ref().unwrap(),
+<a href=#1054 id=1054 data-nosnippet>1054</a>        );
+<a href=#1055 id=1055 data-nosnippet>1055</a>        <span class="comment">// sinc(0.295) sinc(0.098) sinc(-0.109) sinc(-0.037),
+<a href=#1056 id=1056 data-nosnippet>1056</a>        // evaluated at the four entries selected by MathUtils::sinc.
+<a href=#1057 id=1057 data-nosnippet>1057</a>        </span><span class="kw">let </span>expected = <span class="number">0.9771961_f64
+<a href=#1058 id=1058 data-nosnippet>1058</a>            </span>* [<span class="number">0.295_f64</span>, <span class="number">0.098</span>, -<span class="number">0.109</span>, -<span class="number">0.037</span>]
+<a href=#1059 id=1059 data-nosnippet>1059</a>                .into_iter()
+<a href=#1060 id=1060 data-nosnippet>1060</a>                .map(|v| {
+<a href=#1061 id=1061 data-nosnippet>1061</a>                    <span class="kw">let </span>a = std::f64::consts::PI * v;
+<a href=#1062 id=1062 data-nosnippet>1062</a>                    a.sin() / a
+<a href=#1063 id=1063 data-nosnippet>1063</a>                })
+<a href=#1064 id=1064 data-nosnippet>1064</a>                .product::&lt;f64&gt;();
+<a href=#1065 id=1065 data-nosnippet>1065</a>        <span class="macro">assert!</span>(
+<a href=#1066 id=1066 data-nosnippet>1066</a>            (f64::from(value.re) - expected).abs() &lt; <span class="number">2.0e-7</span>,
+<a href=#1067 id=1067 data-nosnippet>1067</a>            <span class="string">"{value} vs {expected}"
+<a href=#1068 id=1068 data-nosnippet>1068</a>        </span>);
+<a href=#1069 id=1069 data-nosnippet>1069</a>        <span class="macro">assert_eq!</span>(value.im, <span class="number">0.0</span>);
+<a href=#1070 id=1070 data-nosnippet>1070</a>    }
+<a href=#1071 id=1071 data-nosnippet>1071</a>}
 </code></pre></div></section></main></body></html>

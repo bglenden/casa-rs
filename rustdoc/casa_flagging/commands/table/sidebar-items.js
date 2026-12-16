@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["clear_flag_cmd_table","read_flag_cmd_table","update_flag_cmd_applied","write_flag_cmd_file","write_flag_cmd_table"]};

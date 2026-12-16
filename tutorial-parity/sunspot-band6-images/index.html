@@ -353,6 +353,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/casa-compatibility/" class="md-nav__link">
         
   
@@ -621,6 +649,125 @@
     
   
   
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#rescaled-feathering-replay" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rescaled feathering replay
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Rescaled feathering replay">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#guide-panels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Guide panels
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Guide panels">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#figure-1-disk-scaling-and-coordinates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Figure 1 · Disk scaling and coordinates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#figure-2-direction-regrid" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Figure 2 · Direction regrid
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#figure-3-disk-crop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Figure 3 · Disk crop
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#figure-4-primary-beam" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Figure 4 · Primary beam
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#figure-5-beam-multiplication" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Figure 5 · Beam multiplication
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#figure-6-interferometer-crop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Figure 6 · Interferometer crop
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#figure-7-combination-and-brightness" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Figure 7 · Combination and brightness
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
 </nav>
                   </div>
                 </div>
@@ -638,9 +785,9 @@
 
 <h1 id="sunspot-band-6-image-domain-comparison">Sunspot Band 6 image-domain comparison<a class="headerlink" href="#sunspot-band-6-image-domain-comparison" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-05
+Last reality check: 2026-12-14
 Verification: CASA 6.7.6.14 and native image products read independently by CASA</p>
-<p>This comparison starts from the published Sunspot FITS images and the
+<p>The initial control starts from the published Sunspot FITS images and the
 coordinate and brightness operations in guide revision 41508.
 The archive supplies a synthesized interferometer image and an
 unrescaled total-power image. Its published combined image also used
@@ -662,7 +809,7 @@ image and rescaled total-power image were unavailable for this run.
 <td><code>1b9df888fe609eab511a26fd02c387b8a0a08a5884f404598b3466c0749f833e</code></td>
 </tr>
 <tr>
-<td>Published <code>Sunspot_Band6_CalibratedData.tgz</code>, inventoried for the remaining replay</td>
+<td>Published <code>Sunspot_Band6_CalibratedData.tgz</code>, used for the replay beam</td>
 <td><code>7f472ec825a9e851d6c6070a89f9df7ed0362915c421200c27fe01d35d2c6080</code></td>
 </tr>
 </tbody>
@@ -723,9 +870,124 @@ The cropped FITS files agreed in all checked coordinate fields and beams.</p>
 <p>The feathering control reads the same two CASA-generated crops with
 <code>sdfactor=1</code>. The total-power input to this control has no primary-beam
 scaling. Its output beam and coordinate metadata match between engines.
-The primary-beam multiplication, the final primary-beam correction,
-the rescaled total-power steps and the guide's combined image in Kelvin
-remain open.</p>
+The following replay covers the remaining steps on the rescaled map.</p>
+<h2 id="rescaled-feathering-replay">Rescaled feathering replay<a class="headerlink" href="#rescaled-feathering-replay" title="Permanent link">&para;</a></h2>
+<p>The <a href="https://casaguides.nrao.edu/index.php?oldid=41652">single-dish recipe, revision 41652</a>
+specifies <code>imstat(region="circle[[400pix,400pix],80pix]")</code> followed by
+<code>immath(expr="IM0*"+str(5900./res["mean"][0]))</code>. Follow that executable
+recipe for reproducibility. The nearby prose describes an 80 arcsec square.
+The command selects a circle of radius 240 arcsec on this 3 arcsec grid.
+The two apertures differ. This comparison tests the published command
+with the tutorial's <code>sdfactor=1</code>. Science calibration and tuning that
+factor are outside the feathering exercise.</p>
+<p>Use the two hash-verified archives above. Each implementation starts
+with its own <code>importfits</code> of the original 800² single-dish map and the
+512² synthesized map. CASA 6.7.6.14 and native Python both measured
+20,081 pixels and 6,276.95217098 K. A separate double-precision mean
+over FITS pixels satisfying (x − 400)² + (y − 400)² ≤ 80² gave
+6,276.952170978 K. The shared image-region reader now accepts single
+CRTF circles inline and from files, using the same parser and inclusion
+test as <code>imsubimage</code>. No public signatures, file formats, provider
+contracts or dependencies changed.</p>
+<p>Use the <a href="../sunspot-band6/#dirty-interferometer-mosaic">dirty mosaic recipe</a>
+on the calibrated interferometer MS ending in <code>X2a8d.ms.split.cal</code> to
+generate the common beam. The FITS archive does not include that table.
+Starting with each rescaled disk, follow the
+<a href="../sunspot-band6/#feathering-and-kelvin-export">conversion and feathering sequence</a>.
+Each engine now computes its own regrids, crops, beam multiplication,
+feathered image, primary-beam correction and Kelvin FITS file. To apply
+one dimensionless beam at both header frequencies, copy each operand's
+coordinate grid and replace its pixels with that engine's cropped beam.
+CASA's image tool performs this fixture step for both runs. No reference
+sky pixels enter the native computation.</p>
+<table>
+<thead>
+<tr>
+<th>Product</th>
+<th style="text-align: right;">Normalized RMS against CASA</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Disk after scaling</td>
+<td style="text-align: right;">4.84e-8</td>
+</tr>
+<tr>
+<td>Converted disk</td>
+<td style="text-align: right;">7.38e-8</td>
+</tr>
+<tr>
+<td>Regridded disk</td>
+<td style="text-align: right;">6.88e-8</td>
+</tr>
+<tr>
+<td>Disk crop and FITS</td>
+<td style="text-align: right;">6.74e-8</td>
+</tr>
+<tr>
+<td>Regridded beam and crop</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Beam-weighted disk</td>
+<td style="text-align: right;">7.02e-8</td>
+</tr>
+<tr>
+<td>Interferometer input, crop and crop FITS</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Feathered image</td>
+<td style="text-align: right;">3.22e-7</td>
+</tr>
+<tr>
+<td>Corrected image</td>
+<td style="text-align: right;">3.24e-7</td>
+</tr>
+<tr>
+<td>Final Kelvin table and FITS</td>
+<td style="text-align: right;">3.25e-7</td>
+</tr>
+</tbody>
+</table>
+<p>All twelve image tables agreed in shape, units, masks and finite-pixel
+locations. CASA reported the cropped disk beam as 26.7224109999984
+versus 26.722410999998402 arcsec. All three FITS pairs agree in BUNIT,
+direction axis types, reference pixels and values, increments and beam
+parameters (relative tolerance 1e-8, absolute 1e-11). The difference
+panels use independent symmetric scales in each product's units.</p>
+<p>Three fresh-directory runs alternated engine order on the same host.
+Summing import through crop export and beam regrid through Kelvin export
+per trial gave 454, 405 and 410 ms for CASA and 556, 748 and 543 ms for
+casa-rs. Median elapsed times were 410 and 556 ms. Both include the
+coordinate fixture step. These exclude interpreter startup and the
+common beam generation. The native final stage took about 356 ms
+versus 186 ms for CASA. The timing includes table copies and I/O and
+does not isolate the FFT.</p>
+<h3 id="guide-panels">Guide panels<a class="headerlink" href="#guide-panels" title="Permanent link">&para;</a></h3>
+<p>Each link opens the corresponding original figure. The paired images
+below it use a common colour scale for CASA and casa-rs, followed by
+the signed difference. Axes follow FITS pixel order. CARTA display
+controls and annotation styling are illustrative.</p>
+<h4 id="figure-1-disk-scaling-and-coordinates"><a href="https://casaguides.nrao.edu/images/8/89/Sunspot_singledish_coordinate_unit_CASA_6.5.4.png">Figure 1 · Disk scaling and coordinates</a><a class="headerlink" href="#figure-1-disk-scaling-and-coordinates" title="Permanent link">&para;</a></h4>
+<p><img alt="Disk scaling and coordinates, scaled comparison" src="../sunspot-band6/scaled.png" /></p>
+<p><img alt="Disk scaling and coordinates, jyb comparison" src="../sunspot-band6/jyb.png" /></p>
+<h4 id="figure-2-direction-regrid"><a href="https://casaguides.nrao.edu/images/3/3d/Sunspot_singledish_regrid_CASA_6.5.4.png">Figure 2 · Direction regrid</a><a class="headerlink" href="#figure-2-direction-regrid" title="Permanent link">&para;</a></h4>
+<p><img alt="Direction regrid, rg comparison" src="../sunspot-band6/rg.png" /></p>
+<h4 id="figure-3-disk-crop"><a href="https://casaguides.nrao.edu/images/e/e9/Sunspot_singledish_regrid_trim_CASA_6.5.4.png">Figure 3 · Disk crop</a><a class="headerlink" href="#figure-3-disk-crop" title="Permanent link">&para;</a></h4>
+<p><img alt="Disk crop, rgsub comparison" src="../sunspot-band6/rgsub.png" /></p>
+<h4 id="figure-4-primary-beam"><a href="https://casaguides.nrao.edu/images/a/a6/Sunspot_PB_trim_CASA_6.5.4.png">Figure 4 · Primary beam</a><a class="headerlink" href="#figure-4-primary-beam" title="Permanent link">&para;</a></h4>
+<p><img alt="Primary beam, pbgrid comparison" src="../sunspot-band6/pbgrid.png" /></p>
+<p><img alt="Primary beam, pbsub comparison" src="../sunspot-band6/pbsub.png" /></p>
+<h4 id="figure-5-beam-multiplication"><a href="https://casaguides.nrao.edu/images/7/72/Sunspot_singledish_regrid_trim_PBcorrect_CASA_6.5.4.png">Figure 5 · Beam multiplication</a><a class="headerlink" href="#figure-5-beam-multiplication" title="Permanent link">&para;</a></h4>
+<p><img alt="Beam multiplication, low comparison" src="../sunspot-band6/low.png" /></p>
+<h4 id="figure-6-interferometer-crop"><a href="https://casaguides.nrao.edu/images/4/4e/Sunspot_synth_trim_CASA_6.5.4.png">Figure 6 · Interferometer crop</a><a class="headerlink" href="#figure-6-interferometer-crop" title="Permanent link">&para;</a></h4>
+<p><img alt="Interferometer crop, hi comparison" src="../sunspot-band6/hi.png" /></p>
+<p><img alt="Interferometer crop, hisub comparison" src="../sunspot-band6/hisub.png" /></p>
+<h4 id="figure-7-combination-and-brightness"><a href="https://casaguides.nrao.edu/images/b/b1/Sunspot_final_6.5.4.png">Figure 7 · Combination and brightness</a><a class="headerlink" href="#figure-7-combination-and-brightness" title="Permanent link">&para;</a></h4>
+<p><img alt="Combination and brightness, combined comparison" src="../sunspot-band6/combined.png" /></p>
+<p><img alt="Combination and brightness, corrected comparison" src="../sunspot-band6/corrected.png" /></p>
+<p><img alt="Combination and brightness, kelvin comparison" src="../sunspot-band6/kelvin.png" /></p>
 
 
 

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["defintent_front_end"]};

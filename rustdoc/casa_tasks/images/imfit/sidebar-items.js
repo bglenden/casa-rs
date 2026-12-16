@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["imfit_front_end"]};

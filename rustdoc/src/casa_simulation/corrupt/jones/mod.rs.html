@@ -425,7 +425,7 @@
 <a href=#425 id=425 data-nosnippet>425</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>fbm(per_window: <span class="kw-2">&amp;</span>[usize], slots: usize, antennas: usize) -&gt; <span class="self">Self </span>{
 <a href=#426 id=426 data-nosnippet>426</a>        <span class="kw">let </span>spectrum = slots / <span class="number">2 </span>+ <span class="number">1</span>;
 <a href=#427 id=427 data-nosnippet>427</a>        <span class="kw">let </span>transform = <span class="kw">if </span>slots &gt;= MINIMUM_SCREEN_SLOTS {
-<a href=#428 id=428 data-nosnippet>428</a>            casa_fft::plan_pair_bytes(<span class="number">1</span>) <span class="kw">as </span>u64
+<a href=#428 id=428 data-nosnippet>428</a>            casa_fft::owned_plan_bytes([<span class="number">1</span>, slots], <span class="number">1</span>) <span class="kw">as </span>u64
 <a href=#429 id=429 data-nosnippet>429</a>                + casa_fft::planning_bytes::&lt;f64&gt;(spectrum)
 <a href=#430 id=430 data-nosnippet>430</a>                + (spectrum * size_of::&lt;Complex64&gt;()) <span class="kw">as </span>u64
 <a href=#431 id=431 data-nosnippet>431</a>        } <span class="kw">else </span>{

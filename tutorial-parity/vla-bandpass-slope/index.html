@@ -1,0 +1,1189 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>VLA G192 bandpass slope - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#vla-g192-bandpass-slope" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              VLA G192 bandpass slope
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#calibration-sequence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calibration sequence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reference-fit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reference fit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#calibration-products" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calibration products
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#plot-controls" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Plot controls
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#accepted-differences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accepted differences
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#guide-figure-index" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Guide figure index
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="vla-g192-bandpass-slope">VLA G192 bandpass slope<a class="headerlink" href="#vla-g192-bandpass-slope" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-14
+Verification: just docs-check</p>
+<p><a href="https://casaguides.nrao.edu/index.php?oldid=42408">Guide revision 42408</a> ·
+<a href="https://casa.nrao.edu/Data/EVLA/G192/G192-BP.ms.tar.gz">Public archive</a> ·
+<a href="https://github.com/bglenden/casa-rs/issues/179">Issue 179</a></p>
+<p>Use two fresh copies of <code>G192-BP.ms</code>. The 3,556,577,469-byte archive
+has SHA-256 <code>40a27f81c5cfaa7b8499447524bd5a712b0348052594ea361a9845a29d33cb61</code>.
+The VLA <code>3C147_A.im</code> model has 11 files and 1,190,441 bytes excluding
+table locks. Its <a href="https://github.com/bglenden/casa-rs/blob/main/suites/perf/imager/perf_harness/tree_identity.py">tree hash</a>
+is <code>2a9822d30c51d72f261a45f83a2aa368f07dcdd6923556f8c849728b30439a3d</code>.
+Keep the MS and model outside routine tests.</p>
+<h2 id="calibration-sequence">Calibration sequence<a class="headerlink" href="#calibration-sequence" title="Permanent link">&para;</a></h2>
+<p>Import the six tasks from <code>casatasks</code> for CASA 6.7.6.14 and
+<code>casars.tasks</code> for the native replay. Run the following in a fresh
+directory for each provider. The guide's editing, antenna plot,
+PlotMS and Matplotlib steps are excluded from this numerical control.</p>
+<div class="codehilite"><pre><span></span><code><span class="n">visbase</span> <span class="o">=</span> <span class="s2">"G192-BP"</span>
+<span class="n">id_ms</span> <span class="o">=</span> <span class="n">visbase</span> <span class="o">+</span> <span class="s2">".ms"</span>
+<span class="n">listobs</span><span class="p">(</span><span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span> <span class="n">listfile</span><span class="o">=</span><span class="n">visbase</span> <span class="o">+</span> <span class="s2">"_list.txt"</span><span class="p">)</span>
+<span class="n">id_flx</span> <span class="o">=</span> <span class="s2">"3C147"</span>
+<span class="n">id_bp</span> <span class="o">=</span> <span class="s2">"3c84-J0319+413"</span>
+<span class="n">id_ref</span> <span class="o">=</span> <span class="s2">"ea05"</span>
+<span class="n">setjy</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">field</span><span class="o">=</span><span class="n">id_flx</span><span class="p">,</span>
+    <span class="n">scalebychan</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">standard</span><span class="o">=</span><span class="s2">"Perley-Butler 2017"</span><span class="p">,</span>
+    <span class="n">model</span><span class="o">=</span><span class="n">id_flx</span> <span class="o">+</span> <span class="s2">"_A.im"</span><span class="p">,</span>
+    <span class="n">usescratch</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">gaincal</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">caltable</span><span class="o">=</span><span class="s2">"cal.ign"</span><span class="p">,</span>
+    <span class="n">refant</span><span class="o">=</span><span class="n">id_ref</span><span class="p">,</span>
+    <span class="n">minsnr</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+    <span class="n">field</span><span class="o">=</span><span class="n">id_bp</span><span class="p">,</span>
+    <span class="n">gaintype</span><span class="o">=</span><span class="s2">"G"</span><span class="p">,</span>
+    <span class="n">spw</span><span class="o">=</span><span class="s2">"*:60~68"</span><span class="p">,</span>
+    <span class="n">solint</span><span class="o">=</span><span class="s2">"int"</span><span class="p">,</span>
+    <span class="n">calmode</span><span class="o">=</span><span class="s2">"p"</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">gaincal</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">caltable</span><span class="o">=</span><span class="s2">"cal.dly"</span><span class="p">,</span>
+    <span class="n">refant</span><span class="o">=</span><span class="n">id_ref</span><span class="p">,</span>
+    <span class="n">minsnr</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+    <span class="n">gaintable</span><span class="o">=</span><span class="p">[</span><span class="s2">"cal.ign"</span><span class="p">],</span>
+    <span class="n">field</span><span class="o">=</span><span class="n">id_bp</span><span class="p">,</span>
+    <span class="n">gaintype</span><span class="o">=</span><span class="s2">"K"</span><span class="p">,</span>
+    <span class="n">spw</span><span class="o">=</span><span class="s2">"*:5~122"</span><span class="p">,</span>
+    <span class="n">solint</span><span class="o">=</span><span class="s2">"inf"</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">bandpass</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">caltable</span><span class="o">=</span><span class="s2">"cal.bp"</span><span class="p">,</span>
+    <span class="n">refant</span><span class="o">=</span><span class="n">id_ref</span><span class="p">,</span>
+    <span class="n">gaintable</span><span class="o">=</span><span class="p">[</span><span class="s2">"cal.ign"</span><span class="p">,</span> <span class="s2">"cal.dly"</span><span class="p">],</span>
+    <span class="n">field</span><span class="o">=</span><span class="n">id_bp</span><span class="p">,</span>
+    <span class="n">solnorm</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">bandtype</span><span class="o">=</span><span class="s2">"B"</span><span class="p">,</span>
+    <span class="n">solint</span><span class="o">=</span><span class="s2">"inf"</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">gaincal</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">caltable</span><span class="o">=</span><span class="s2">"cal.ign2pha"</span><span class="p">,</span>
+    <span class="n">refant</span><span class="o">=</span><span class="n">id_ref</span><span class="p">,</span>
+    <span class="n">minsnr</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+    <span class="n">gaintable</span><span class="o">=</span><span class="p">[</span><span class="s2">"cal.dly"</span><span class="p">,</span> <span class="s2">"cal.bp"</span><span class="p">],</span>
+    <span class="n">field</span><span class="o">=</span><span class="n">id_flx</span> <span class="o">+</span> <span class="s2">","</span> <span class="o">+</span> <span class="n">id_bp</span><span class="p">,</span>
+    <span class="n">gaintype</span><span class="o">=</span><span class="s2">"G"</span><span class="p">,</span>
+    <span class="n">solint</span><span class="o">=</span><span class="s2">"int"</span><span class="p">,</span>
+    <span class="n">calmode</span><span class="o">=</span><span class="s2">"p"</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">gaincal</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">caltable</span><span class="o">=</span><span class="s2">"cal.ign2"</span><span class="p">,</span>
+    <span class="n">refant</span><span class="o">=</span><span class="n">id_ref</span><span class="p">,</span>
+    <span class="n">minsnr</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+    <span class="n">gaintable</span><span class="o">=</span><span class="p">[</span><span class="s2">"cal.dly"</span><span class="p">,</span> <span class="s2">"cal.bp"</span><span class="p">,</span> <span class="s2">"cal.ign2pha"</span><span class="p">],</span>
+    <span class="n">field</span><span class="o">=</span><span class="n">id_flx</span> <span class="o">+</span> <span class="s2">","</span> <span class="o">+</span> <span class="n">id_bp</span><span class="p">,</span>
+    <span class="n">gaintype</span><span class="o">=</span><span class="s2">"G"</span><span class="p">,</span>
+    <span class="n">solint</span><span class="o">=</span><span class="s2">"inf"</span><span class="p">,</span>
+    <span class="n">calmode</span><span class="o">=</span><span class="s2">"ap"</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">flux_bp</span> <span class="o">=</span> <span class="n">fluxscale</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">caltable</span><span class="o">=</span><span class="s2">"cal.ign2"</span><span class="p">,</span>
+    <span class="n">fluxtable</span><span class="o">=</span><span class="s2">"cal.bpflx"</span><span class="p">,</span>
+    <span class="n">reference</span><span class="o">=</span><span class="n">id_flx</span><span class="p">,</span>
+    <span class="n">transfer</span><span class="o">=</span><span class="n">id_bp</span><span class="p">,</span>
+    <span class="n">listfile</span><span class="o">=</span><span class="n">visbase</span> <span class="o">+</span> <span class="s2">"_"</span> <span class="o">+</span> <span class="n">id_bp</span> <span class="o">+</span> <span class="s2">"_fluxinfo.txt"</span><span class="p">,</span>
+    <span class="n">fitorder</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">setjy</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">field</span><span class="o">=</span><span class="n">id_bp</span><span class="p">,</span>
+    <span class="n">scalebychan</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">standard</span><span class="o">=</span><span class="s2">"fluxscale"</span><span class="p">,</span>
+    <span class="n">fluxdict</span><span class="o">=</span><span class="n">flux_bp</span><span class="p">,</span>
+    <span class="n">usescratch</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">gaincal</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">caltable</span><span class="o">=</span><span class="s2">"cal.ign.redo"</span><span class="p">,</span>
+    <span class="n">refant</span><span class="o">=</span><span class="n">id_ref</span><span class="p">,</span>
+    <span class="n">minsnr</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+    <span class="n">field</span><span class="o">=</span><span class="n">id_bp</span><span class="p">,</span>
+    <span class="n">gaintype</span><span class="o">=</span><span class="s2">"G"</span><span class="p">,</span>
+    <span class="n">spw</span><span class="o">=</span><span class="s2">"*:60~68"</span><span class="p">,</span>
+    <span class="n">solint</span><span class="o">=</span><span class="s2">"int"</span><span class="p">,</span>
+    <span class="n">calmode</span><span class="o">=</span><span class="s2">"p"</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">gaincal</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">caltable</span><span class="o">=</span><span class="s2">"cal.dly.redo"</span><span class="p">,</span>
+    <span class="n">refant</span><span class="o">=</span><span class="n">id_ref</span><span class="p">,</span>
+    <span class="n">minsnr</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+    <span class="n">gaintable</span><span class="o">=</span><span class="p">[</span><span class="s2">"cal.ign.redo"</span><span class="p">],</span>
+    <span class="n">field</span><span class="o">=</span><span class="n">id_bp</span><span class="p">,</span>
+    <span class="n">gaintype</span><span class="o">=</span><span class="s2">"K"</span><span class="p">,</span>
+    <span class="n">spw</span><span class="o">=</span><span class="s2">"*:5~122"</span><span class="p">,</span>
+    <span class="n">solint</span><span class="o">=</span><span class="s2">"inf"</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">bandpass</span><span class="p">(</span>
+    <span class="n">vis</span><span class="o">=</span><span class="n">id_ms</span><span class="p">,</span>
+    <span class="n">caltable</span><span class="o">=</span><span class="s2">"cal.bp.redo"</span><span class="p">,</span>
+    <span class="n">refant</span><span class="o">=</span><span class="n">id_ref</span><span class="p">,</span>
+    <span class="n">gaintable</span><span class="o">=</span><span class="p">[</span><span class="s2">"cal.ign.redo"</span><span class="p">,</span> <span class="s2">"cal.dly.redo"</span><span class="p">],</span>
+    <span class="n">field</span><span class="o">=</span><span class="n">id_bp</span><span class="p">,</span>
+    <span class="n">solnorm</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">bandtype</span><span class="o">=</span><span class="s2">"B"</span><span class="p">,</span>
+    <span class="n">solint</span><span class="o">=</span><span class="s2">"inf"</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<h2 id="reference-fit">Reference fit<a class="headerlink" href="#reference-fit" title="Permanent link">&para;</a></h2>
+<p>CASA's independent fit gives 27.1658484 ± 0.0318190 Jy at
+32.5128043 GHz and spectral index −0.6257194 ± 0.0096584. The guide
+reports 27.1658 Jy at 32.5128 GHz and −0.625721. Use the measured
+<code>fluxscale</code> dictionary in the second <code>setjy</code> call, including its
+reference frequency. The guide values are rounded display values.</p>
+<p>The native fit is 27.1658395 ± 0.0318181 Jy with index
+−0.62571946 ± 0.00965809. Reference frequencies differ by 0.000134 Hz.
+Across all 64 spectral windows and all four Stokes entries, solution
+counts match exactly. Flux and flux uncertainty have normalized RMS
+differences of 2.24e-6 and 2.75e-6 respectively. The largest flux
+difference is 0.000172 Jy.</p>
+<h2 id="calibration-products">Calibration products<a class="headerlink" href="#calibration-products" title="Permanent link">&para;</a></h2>
+<p>Read both outputs using CASA's table tool. Compare row counts,
+<code>ANTENNA1</code>, <code>FIELD_ID</code>, <code>SPECTRAL_WINDOW_ID</code> and flags exactly.
+Compare <code>TIME</code> in seconds. For the remaining columns, use the L2
+norm of the difference divided by the CASA norm on jointly unflagged
+samples, converting to double precision before subtraction. The delay
+parameter is real (<code>FPARAM</code>), the others complex (<code>CPARAM</code>).</p>
+<table>
+<thead>
+<tr>
+<th>Table</th>
+<th style="text-align: right;">Rows</th>
+<th style="text-align: right;">Unflagged samples</th>
+<th style="text-align: right;">Parameter normalized RMS</th>
+<th style="text-align: right;">SNR normalized RMS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>cal.ign</td>
+<td style="text-align: right;">123136</td>
+<td style="text-align: right;">205572</td>
+<td style="text-align: right;">1.56e-6</td>
+<td style="text-align: right;">6.99e-7</td>
+</tr>
+<tr>
+<td>cal.dly</td>
+<td style="text-align: right;">1664</td>
+<td style="text-align: right;">2778</td>
+<td style="text-align: right;">4.62e-6</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>cal.bp</td>
+<td style="text-align: right;">1664</td>
+<td style="text-align: right;">354886</td>
+<td style="text-align: right;">1.81e-6</td>
+<td style="text-align: right;">2.00e-6</td>
+</tr>
+<tr>
+<td>cal.ign2pha</td>
+<td style="text-align: right;">204672</td>
+<td style="text-align: right;">341694</td>
+<td style="text-align: right;">1.36e-6</td>
+<td style="text-align: right;">6.63e-6</td>
+</tr>
+<tr>
+<td>cal.ign2</td>
+<td style="text-align: right;">3328</td>
+<td style="text-align: right;">5556</td>
+<td style="text-align: right;">1.07e-6</td>
+<td style="text-align: right;">9.40e-6</td>
+</tr>
+<tr>
+<td>cal.bpflx</td>
+<td style="text-align: right;">3328</td>
+<td style="text-align: right;">5556</td>
+<td style="text-align: right;">1.54e-6</td>
+<td style="text-align: right;">9.40e-6</td>
+</tr>
+<tr>
+<td>cal.ign.redo</td>
+<td style="text-align: right;">123136</td>
+<td style="text-align: right;">205572</td>
+<td style="text-align: right;">1.53e-6</td>
+<td style="text-align: right;">1.09e-6</td>
+</tr>
+<tr>
+<td>cal.dly.redo</td>
+<td style="text-align: right;">1664</td>
+<td style="text-align: right;">2778</td>
+<td style="text-align: right;">4.32e-6</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>cal.bp.redo</td>
+<td style="text-align: right;">1664</td>
+<td style="text-align: right;">354886</td>
+<td style="text-align: right;">1.71e-6</td>
+<td style="text-align: right;">2.56e-6</td>
+</tr>
+</tbody>
+</table>
+<p>All nine tables agree on the exact checks above. The largest time
+difference is 36.24 µs, in the corrected bandpass. Of 40 structured
+<code>listobs</code> entries, 39 match exactly. Scan 6's mean exposure differs
+because of <a href="../../CASA%20%28C%2B%2B%29%20bugs/#listobs-scan-mean-exposure-on-g192-179">CASA's chunk weighting</a>.</p>
+<h2 id="plot-controls">Plot controls<a class="headerlink" href="#plot-controls" title="Permanent link">&para;</a></h2>
+<p>Run <code>plotants</code> with antenna indices, separately with logarithmic and
+linear positioning. The linear PDFs agree byte for byte after removing
+the creation date. The logarithmic page streams have 34,057 matching
+tokens by position with numeric differences below 1.01e-10.</p>
+<p>For <code>plotms</code> export text with the GUI disabled. Compare all columns
+other than the ordinate exactly in output order. All 2,778 delay
+points against antenna number and all 1,210,048 model amplitude
+points against frequency for 3c84-J0319+413 on ea05&amp;ea02 match those
+keys. The ordinate normalized RMS values are 4.61e-6 and 1.11e-6.</p>
+<p>Export all antennas together for the calibration plots, retaining both
+antenna IDs and names on every point. The abscissa and every non-ordinate
+column match in order on these additional exports.</p>
+<table>
+<thead>
+<tr>
+<th>Table and selection</th>
+<th style="text-align: right;">Points per ordinate</th>
+<th style="text-align: right;">Amplitude normalized RMS</th>
+<th style="text-align: right;">Phase normalized RMS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>cal.ign</td>
+<td style="text-align: right;">205572</td>
+<td style="text-align: right;">—</td>
+<td style="text-align: right;">1.30e-6</td>
+</tr>
+<tr>
+<td>cal.ign2, 3C147</td>
+<td style="text-align: right;">2778</td>
+<td style="text-align: right;">1.75e-6</td>
+<td style="text-align: right;">0.00490</td>
+</tr>
+<tr>
+<td>cal.ign2, 3C84</td>
+<td style="text-align: right;">2778</td>
+<td style="text-align: right;">2.06e-6</td>
+<td style="text-align: right;">0.13899</td>
+</tr>
+<tr>
+<td>cal.bp, SPWs 0–31</td>
+<td style="text-align: right;">175956</td>
+<td style="text-align: right;">1.61e-6</td>
+<td style="text-align: right;">1.64e-5</td>
+</tr>
+<tr>
+<td>cal.bp, SPWs 32–63</td>
+<td style="text-align: right;">178930</td>
+<td style="text-align: right;">1.48e-6</td>
+<td style="text-align: right;">1.34e-5</td>
+</tr>
+<tr>
+<td>cal.bp.redo, SPWs 0–31</td>
+<td style="text-align: right;">175956</td>
+<td style="text-align: right;">1.42e-6</td>
+<td style="text-align: right;">1.44e-5</td>
+</tr>
+<tr>
+<td>cal.bp.redo, SPWs 32–63</td>
+<td style="text-align: right;">178930</td>
+<td style="text-align: right;">1.42e-6</td>
+<td style="text-align: right;">1.34e-5</td>
+</tr>
+</tbody>
+</table>
+<p>The two cal.ign2 phase comparisons exceed 0.001 normalized RMS.
+The corresponding RMS differences are 0.00008611° and 0.00002477°
+(maxima 0.00099714° and 0.00028971°). For 3C84 the standard deviation
+of CASA's phase is only 0.00017781°. Sorting each provider's exported
+phases and comparing with the sorted angles of its own unflagged complex
+gains gives normalized RMS below 1.28e-6 in all four checks. The small
+absolute differences already exist in the gains.</p>
+<p><a href="../artifacts/g192-bandpass.pdf">Flux transfer and bandpass comparison panels</a>
+show both receptors before and after the slope correction. Differences
+are native minus CASA with phase wrapped to ±180°. Each pair shares the
+CASA 1st and 99th percentile limits. Difference panels use the 99th
+percentile of absolute error. The numerical comparisons include all
+unflagged values.</p>
+<h2 id="accepted-differences">Accepted differences<a class="headerlink" href="#accepted-differences" title="Permanent link">&para;</a></h2>
+<p>On 2026-12-14 the owner accepted the scan 6 exposure discrepancy and
+the two near-zero <code>cal.ign2</code> phase differences above for this replay.
+Keep the relative errors visible. The approval leaves the comparison
+threshold unchanged for other products.</p>
+<p>As an independent check on the model plots, read unflagged complex
+<code>MODEL_DATA</code> from both measurement sets. The 16,588,166 values on
+3C147 baselines to ea03 agree within 3.32e-6 normalized RMS. For
+3C84 across all baselines, 271,971,756 values agree within 3.26e-7.</p>
+<h2 id="guide-figure-index">Guide figure index<a class="headerlink" href="#guide-figure-index" title="Permanent link">&para;</a></h2>
+<p>The <a href="../artifacts/g192-guide-review.pdf">side-by-side review</a> pairs the
+17 guide figures with fresh plots and difference panels. Page 21
+compares the guide's abridged observation listing and fitted spectrum.
+The oracle is the repository's CASA 6.7.6.14, newer than the ticket's
+6.7.5-9. No numerical result here is attributed to the older build.</p>
+<p>For Figure 2, use <code>field='3C147'</code>, <code>antenna='ea03'</code>,
+<code>xaxis='freq'</code>, <code>yaxis='amp'</code>, <code>ydatacolumn='model'</code> and
+<code>coloraxis='ant2'</code>. Concatenate 64 CASA text exports in SPW order.
+The single CASA export was stopped after the partitioned check finished.
+Every frequency and all metadata match the full native export in order
+over 16,588,166 points. Amplitude normalized RMS is 2.225e-6 or less.
+The two model panels display every 257th and 23rd point respectively.
+Colors identify the second antenna in the model panels. The guide
+uses that grouping in Figure 2. Comparisons use every point.</p>
+<p>The <a href="../artifacts/g192-diagnostics.pdf">calibration diagnostic panels</a>
+use a common ordinate range for each CASA and native pair. The right
+column shows native minus CASA in the same units with an independent
+scale. Each color denotes a spectral window.</p>
+<table>
+<thead>
+<tr>
+<th>Guide</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1a–b</td>
+<td>Logarithmic and linear antenna PDF comparisons above</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Review page 3, 3C147 on baselines to ea03</td>
+</tr>
+<tr>
+<td>3a–c</td>
+<td>Diagnostic pages 1–6, all populated antennas grouped by ID, elapsed time from the first plotted sample</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Diagnostic page 7, delay in ns by antenna ID</td>
+</tr>
+<tr>
+<td>5a–b and 6a–b</td>
+<td>Diagnostic page 8, ea06 (ID 4), amplitude and phase for windows 0–31 and 32–63</td>
+</tr>
+<tr>
+<td>7</td>
+<td><a href="../artifacts/g192-bandpass.pdf">Flux transfer</a>, page 1, in spectral window order</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Review page 16, 3C84 on ea05 &amp; ea02</td>
+</tr>
+<tr>
+<td>9a–b and 10a–b</td>
+<td>Diagnostic page 9, same ea06 selection after correction</td>
+</tr>
+</tbody>
+</table>
+<p>Diagnostic page 10 covers the additional gain amplitude and phase
+inspection for both calibrators. All calibrations ran sequentially
+within each provider. The twelve timed calls above totalled 560.276 s
+for CASA and 676.628 s for casa-rs, excluding diagnostic plots.
+The Mac was concurrently processing other
+measurement sets, so these runs do not establish relative speed.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

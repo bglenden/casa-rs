@@ -353,6 +353,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/casa-compatibility/" class="md-nav__link">
         
   
@@ -647,6 +675,139 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Concatenation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#r11-writer-checks-on-the-full-resolution-controls" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        R1.1 writer checks on the full-resolution controls
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#public-rust-concat-with-asdm-preservation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Public Rust concat with ASDM preservation
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#guide-output-inventory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Guide output inventory
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Guide output inventory">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#combined-visibility-weights" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Combined visibility weights
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#full-archive-comparison" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Full archive comparison
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#locating-the-line-channels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Locating the line channels
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delivered-weights-before-concatenation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivered weights before concatenation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#reweighted-combination" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reweighted combination
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#co-replay" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CO replay
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#co-spectrum-control" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        CO spectrum control
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#additional-averaging-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Additional averaging checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -668,7 +829,7 @@
 
 <h1 id="m100-visibility-weights">M100 visibility weights<a class="headerlink" href="#m100-visibility-weights" title="Permanent link">&para;</a></h1>
 <p>Truth class: current descriptive
-Last reality check: 2026-12-05
+Last reality check: 2026-12-13
 Verification: just docs-check</p>
 <p>The M100 checks use the ALMA Data Weights and Combination guide at
 revision 42056. They replay the guide's line-free channel weighting on
@@ -763,6 +924,400 @@ SPECTRAL_WINDOW BBC_NO. The two concat products and the guide's combined
 plots remain open.
 <a href="https://github.com/bglenden/casa-rs/issues/939">Native concat scope</a> ·
 <a href="https://casaguides.nrao.edu/index.php?oldid=42056">Guide revision</a></p>
+<h3 id="r11-writer-checks-on-the-full-resolution-controls">R1.1 writer checks on the full-resolution controls<a class="headerlink" href="#r11-writer-checks-on-the-full-resolution-controls" title="Permanent link">&para;</a></h3>
+<p>The earlier POINTING schema refusal was resolved in
+<a href="https://github.com/bglenden/casa-rs/commit/98d55ff47">the MSv2 concatenation change</a>.
+For the current comparison, select <code>FIELD_ID==1 &amp;&amp; SCAN_NUMBER IN [11]</code>
+from the 12 m MS and <code>FIELD_ID==1 &amp;&amp; SCAN_NUMBER IN [11,47]</code> from the
+7 m MS with a deep, value-copy table selection. This retains all four
+and six data descriptions respectively. The two 7 m windows selected
+by <code>statwt</code> are a subset of the windows in the concatenation.</p>
+<p>Compare the 2,310 output rows through CASA 6.7.6.14 table reads. The
+7 m MS stores autocorrelations before cross-correlations in each
+integration. Restoring the input order within each integration removes
+792 apparent ANTENNA1 mismatches. Match the arrays in that order, with
+no sorting during comparison.</p>
+<table>
+<thead>
+<tr>
+<th>Writer control</th>
+<th>DATA, flags, weights, UVW, IDs and times</th>
+<th>SIGMA</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Original inputs with scales 1 and 0.193</td>
+<td>Exact</td>
+<td>344 values differ, normalized RMS 3.86e-8</td>
+</tr>
+<tr>
+<td>Independently reweighted inputs, unit scales</td>
+<td>Exact</td>
+<td>Exact</td>
+</tr>
+</tbody>
+</table>
+<p>These comparisons exercise the shared creation writer directly. Both
+providers' <code>statwt</code> outputs agree on all 18,129,600 channel flags and
+all 4,620 values each of WEIGHT and SIGMA. The CALDEVICE input counts
+are 1,828 and 36. CASA keeps only the 12 m table. The writer retains
+1,864 rows and remaps the 7 m antenna and spectral-window IDs. The
+public task's metadata checks and the combined plots still need
+qualification under <a href="https://github.com/bglenden/casa-rs/issues/168">#168</a>.</p>
+<h3 id="public-rust-concat-with-asdm-preservation">Public Rust concat with ASDM preservation<a class="headerlink" href="#public-rust-concat-with-asdm-preservation" title="Permanent link">&para;</a></h3>
+<p>Both full-resolution controls above also passed through the public Rust
+concat entry point. The same 344 SIGMA differences remained on the scaled
+run. All compared MAIN columns matched exactly on the reweighted run.
+The task reported its existing HISTORY, OBSERVATION SCHEDULE and
+SCHEDULE_TYPE omissions.</p>
+<p>On the scaled output, CASA 6.7.6.14 reopened six 12 m and eight 7 m raw
+tables through the <a href="../w49a/#raw-asdm-tables">ASDM provenance record</a>.
+All files except table locks matched the input bytes. The 12 m observation
+0 maps to output 0. The 7 m observations 0 and 2 map to 3 and 5.</p>
+<h2 id="guide-output-inventory">Guide output inventory<a class="headerlink" href="#guide-output-inventory" title="Permanent link">&para;</a></h2>
+<p>The links in the first column open the original figures from
+<a href="https://casaguides.nrao.edu/index.php?oldid=42056">revision 42056</a>.
+The full-resolution examples start from different files than the
+introductory CO-only example. Keep their spectral-window numbers separate.</p>
+<table>
+<thead>
+<tr>
+<th>Guide output</th>
+<th>Selection and interpretation</th>
+<th>Replay status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/1/19/Combine_CO_WT_6.1.png">Combined CO weights</a> and <a href="https://casaguides.nrao.edu/images/3/3a/M100_combine_vel_6.1.png">velocity spectrum</a></td>
+<td>Three CO windows, channel 200 for weights, LSRK at 115.271201800 GHz for velocity</td>
+<td>Recreate the three input windows with the linked split recipe. See the CO replay below.</td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/c/c0/12m_WT_4.2.1.png">Figure 1</a> and <a href="https://casaguides.nrao.edu/images/c/c1/7m_WT_4.2.1.png">Figure 2</a></td>
+<td>Windows 0–2, channel 200, each array and a two-colour overlay</td>
+<td>Historical CASA 4.2.1 reduction. The delivered archive weights cannot establish its starting calibration.</td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/7/71/Intcombo_0.193_WT.png">Figure 3</a></td>
+<td>Scaled concat, windows 0–2 and 4–6, channel 200</td>
+<td>Use both delivered inputs and scale the 7 m weights by 0.193.</td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/2/2c/12m_amp_ch_Spw0.png">Figure 4a</a> and <a href="https://casaguides.nrao.edu/images/2/24/7m_amp_ch.png">Figure 4b</a></td>
+<td>Amplitude by channel, per window, averaged across scans</td>
+<td>Paired panels on the scan selections below check the line-free channel choices.</td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/8/86/12m_calwtF_WT.png">Figure 5a</a> and <a href="https://casaguides.nrao.edu/images/0/08/7m_calwtF_WT.png">Figure 5b</a></td>
+<td>Weights after amplitude calibration with <code>calwt=False</code></td>
+<td>Requires the pre-application calibration state. Already calibrated data do not reconstruct this illustration.</td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/f/f3/M100_statwt.png">Figure 6</a></td>
+<td>Reweighted concat, windows 0, 7 and 9</td>
+<td>The full selection and a channel-200 control agree with CASA. The original caption records the old factor-of-two difference.</td>
+</tr>
+</tbody>
+</table>
+<p>The guide also requests <code>listobs</code> for the two inputs and both combined
+outputs. Compare the structured observation and scan summaries independently
+of path formatting and textual precision.</p>
+<h3 id="combined-visibility-weights">Combined visibility weights<a class="headerlink" href="#combined-visibility-weights" title="Permanent link">&para;</a></h3>
+<p>Run <code>concat</code> on the two extracted MS directories, in 12 m then 7 m
+order, with <code>visweightscale=[1.,0.193]</code>. The CASA run used the path
+tokenization workaround for spaces in the working directory. For Figure 3
+use the full archives. For the Figure 6 control use the independently
+reweighted 2,310-row selection above, unit scales and a single channel
+per window. Both Python implementations use the same plotting calls.</p>
+<div class="codehilite"><pre><span></span><code><span class="n">plotms</span><span class="p">(</span><span class="n">vis</span><span class="o">=</span><span class="n">scaled</span><span class="p">,</span> <span class="n">xaxis</span><span class="o">=</span><span class="s2">"uvdist"</span><span class="p">,</span> <span class="n">yaxis</span><span class="o">=</span><span class="s2">"wt"</span><span class="p">,</span> <span class="n">spw</span><span class="o">=</span><span class="s2">"0~2:200,4~6:200"</span><span class="p">,</span>
+       <span class="n">coloraxis</span><span class="o">=</span><span class="s2">"spw"</span><span class="p">,</span> <span class="n">showgui</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">plotrange</span><span class="o">=</span><span class="p">[</span><span class="mf">0.</span><span class="p">,</span><span class="mf">250.</span><span class="p">,</span><span class="mf">0.</span><span class="p">,</span><span class="mf">2.5</span><span class="p">],</span>
+       <span class="n">width</span><span class="o">=</span><span class="mi">900</span><span class="p">,</span> <span class="n">height</span><span class="o">=</span><span class="mi">600</span><span class="p">,</span> <span class="n">dpi</span><span class="o">=</span><span class="mi">100</span><span class="p">,</span> <span class="n">plotfile</span><span class="o">=</span><span class="s2">"scaled.png"</span><span class="p">)</span>
+<span class="n">plotms</span><span class="p">(</span><span class="n">vis</span><span class="o">=</span><span class="n">reweighted</span><span class="p">,</span> <span class="n">xaxis</span><span class="o">=</span><span class="s2">"uvdist"</span><span class="p">,</span> <span class="n">yaxis</span><span class="o">=</span><span class="s2">"wt"</span><span class="p">,</span> <span class="n">spw</span><span class="o">=</span><span class="s2">"0:200,7:200,9:200"</span><span class="p">,</span>
+       <span class="n">coloraxis</span><span class="o">=</span><span class="s2">"spw"</span><span class="p">,</span> <span class="n">showgui</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">plotfile</span><span class="o">=</span><span class="s2">"unit.png"</span><span class="p">)</span>
+</code></pre></div>
+
+<table>
+<thead>
+<tr>
+<th>Original guide</th>
+<th>CASA 6.7.6.14</th>
+<th>casa-rs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/7/71/Intcombo_0.193_WT.png">Figure 3</a></td>
+<td><img alt="CASA scaled weights" src="../artifacts/m100-scaled-casa.png" /></td>
+<td><img alt="Native scaled weights" src="../artifacts/m100-scaled-native.png" /></td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/f/f3/M100_statwt.png">Figure 6</a>, control</td>
+<td><img alt="CASA statwt control" src="../artifacts/m100-unit-casa.png" /></td>
+<td><img alt="Native statwt control" src="../artifacts/m100-unit-native.png" /></td>
+</tr>
+</tbody>
+</table>
+<p>The renderers use different palettes. Compare TXT exports by counting
+each triple of window, UV distance in metres and weight at CASA's six
+significant digits, retaining duplicates. All 491,674 scaled points and
+all 1,074 reweighted control points match. On the smaller scaled control,
+the previous native export included 480 flagged points. Excluding
+fully flagged bins as for UV distance in wavelengths gives the same
+2,508 points as CASA. Both axes now support direct PNG export.</p>
+<p>With <code>verbose=True</code>, the structured <code>listobs</code> results agreed recursively
+on the original 12 m, original 7 m and combined scaled MS (273,441,
+177,120 and 450,561 records). Compare dictionary keys and array shapes
+exactly, text exactly and numerical fields with absolute tolerance 1e-6.</p>
+<h3 id="full-archive-comparison">Full archive comparison<a class="headerlink" href="#full-archive-comparison" title="Permanent link">&para;</a></h3>
+<p>Use independent writable copies of the extracted MS directories for
+each engine's <code>statwt</code> run, retaining every field and scan. Apply the
+same window and fit selections as in the controls, then pass both MSs
+to <code>concat</code> without scaling. The scaled route uses the unmodified inputs.
+The structured reweighted <code>listobs</code> result also matched (450,561
+records and 122 top-level entries).</p>
+<p>The two combined MSs on each route have 449,706 rows at different
+physical positions. CASA preserves input order. The shared writer
+visits partitions in turn. For this guide the owner accepted comparison
+by the unique key <code>(TIME, FIELD_ID, DATA_DESC_ID, ANTENNA1, ANTENNA2)</code>.
+Check key uniqueness on each side before pairing rows. Consumers that
+address rows by number must account for this difference.
+<a href="https://github.com/bglenden/casa-rs/issues/2766">Physical row order follow-up #2766</a></p>
+<p>For the scaled run, all 3,545,326,080 DATA values and as many channel
+flags agreed exactly. Of 901,122 SIGMA entries, 69,122 differed with
+normalized RMS 3.745e-8. WEIGHT matched exactly. On both routes, the
+keys, scan, observation, state, processor and array IDs, UVW, time
+centroids, intervals, exposures and row flags matched exactly. All
+901,122 WEIGHT and SIGMA values on the reweighted route also matched,
+as did every DATA and FLAG value on that route.</p>
+<p>The public API and stored formats are unchanged by the PlotMS fix.
+The full inputs stay outside routine test gates. For the small
+synthetic comparison run <code>tools/casa-compat/plotms_ms_coordinate_pairs_oracle.py</code>
+with CASA Python, the native package on its import path, <code>--only uv</code>
+and <code>--work</code> set to a new directory.</p>
+<h3 id="locating-the-line-channels">Locating the line channels<a class="headerlink" href="#locating-the-line-channels" title="Permanent link">&para;</a></h3>
+<p>On the original field and scan controls, run the guide's amplitude
+selection with <code>xaxis="channel"</code>, <code>yaxis="amp"</code>, <code>avgtime="1e8"</code>,
+<code>avgscan=True</code>, <code>iteraxis="spw"</code>, <code>exprange="all"</code> and <code>showgui=False</code>.
+Both engines generated all four 12 m and six 7 m PNGs. Compare their
+corresponding TXT exports in file order. Each exported field except
+amplitude agreed exactly. The 12 m and 7 m files contained 572,832
+and 210,168 points with amplitude normalized RMS 5.19e-7 and 5.66e-7.
+These are scan controls, so the displayed amplitude ranges need not
+reproduce the historical full-data figures.</p>
+<table>
+<thead>
+<tr>
+<th>Guide and selected window</th>
+<th>CASA 6.7.6.14</th>
+<th>casa-rs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/2/2c/12m_amp_ch_Spw0.png">Figure 4a</a>, 12 m window 0</td>
+<td><img alt="CASA 12 m amplitudes" src="../artifacts/m100-12m-amp-casa.png" /></td>
+<td><img alt="Native 12 m amplitudes" src="../artifacts/m100-12m-amp-native.png" /></td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/2/24/7m_amp_ch.png">Figure 4b</a>, 7 m window 3</td>
+<td><img alt="CASA 7 m amplitudes" src="../artifacts/m100-7m-amp-casa.png" /></td>
+<td><img alt="Native 7 m amplitudes" src="../artifacts/m100-7m-amp-native.png" /></td>
+</tr>
+</tbody>
+</table>
+<h3 id="delivered-weights-before-concatenation">Delivered weights before concatenation<a class="headerlink" href="#delivered-weights-before-concatenation" title="Permanent link">&para;</a></h3>
+<p>Run <code>plotms</code> on each complete archive with <code>spw="0~2:200"</code>,
+<code>xaxis="uvdist"</code>, <code>yaxis="wt"</code>, <code>coloraxis="spw"</code> and no averaging.
+At the TXT export precision all 414,120 points in the 12 m plot and
+77,554 in the 7 m plot match, including multiplicities. These panels
+compare the delivered weights on identical inputs. The guide labels
+its example as a CASA 4.2.1 reduction.</p>
+<table>
+<thead>
+<tr>
+<th>Original guide</th>
+<th>CASA 6.7.6.14</th>
+<th>casa-rs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/c/c0/12m_WT_4.2.1.png">Figure 1</a></td>
+<td><img alt="CASA 12 m weights" src="../artifacts/m100-12m-wt-casa.png" /></td>
+<td><img alt="Native 12 m weights" src="../artifacts/m100-12m-wt-native.png" /></td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/c/c1/7m_WT_4.2.1.png">Figure 2</a></td>
+<td><img alt="CASA 7 m weights" src="../artifacts/m100-7m-wt-casa.png" /></td>
+<td><img alt="Native 7 m weights" src="../artifacts/m100-7m-wt-native.png" /></td>
+</tr>
+</tbody>
+</table>
+<h3 id="reweighted-combination">Reweighted combination<a class="headerlink" href="#reweighted-combination" title="Permanent link">&para;</a></h3>
+<p>For Figure 6, run the two full reweighted combinations through
+<code>plotms(xaxis="uvdist", yaxis="weight", coloraxis="spw", spw="0,7,9")</code>
+without channel selection. Compare the multiset of exported coordinates
+at six significant digits to allow for partition order. All 187,990
+points agree, including multiplicities.</p>
+<table>
+<thead>
+<tr>
+<th>Original guide</th>
+<th>CASA 6.7.6.14</th>
+<th>casa-rs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/f/f3/M100_statwt.png">Figure 6</a></td>
+<td><img alt="CASA reweighted combination" src="../artifacts/m100-fig6-casa.png" /></td>
+<td><img alt="Native reweighted combination" src="../artifacts/m100-fig6-native.png" /></td>
+</tr>
+</tbody>
+</table>
+<p>Elapsed seconds for single full-archive task calls on the same machine
+are shown below. Disk traffic from other work overlapped these runs.
+The timings describe replay cost only. The native writer also preserves
+donor tables that CASA omits.</p>
+<table>
+<thead>
+<tr>
+<th>Task</th>
+<th style="text-align: right;">CASA 6.7.6.14</th>
+<th style="text-align: right;">casa-rs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scaled concat</td>
+<td style="text-align: right;">236.17</td>
+<td style="text-align: right;">237.95</td>
+</tr>
+<tr>
+<td>12 m statwt</td>
+<td style="text-align: right;">35.59</td>
+<td style="text-align: right;">30.27</td>
+</tr>
+<tr>
+<td>7 m statwt</td>
+<td style="text-align: right;">23.45</td>
+<td style="text-align: right;">30.97</td>
+</tr>
+<tr>
+<td>Unit-scale concat after statwt</td>
+<td style="text-align: right;">252.27</td>
+<td style="text-align: right;">353.96</td>
+</tr>
+</tbody>
+</table>
+<h3 id="co-replay">CO replay<a class="headerlink" href="#co-replay" title="Permanent link">&para;</a></h3>
+<p>The <a href="https://casaguides.nrao.edu/index.php?oldid=42118">linked M100 combination recipe</a>
+gives the split selections. In each engine independently, use
+<code>split(field="M100", datacolumn="data", keepflags=False)</code> with <code>spw="0"</code>
+on the delivered 12 m MS and <code>spw="3,5"</code> on the 7 m MS. Use both outputs
+in that order with <code>concat</code> and unit weights. For the three weight panels
+use <code>xaxis="uvdist", yaxis="wt", coloraxis="spw"</code>. The multiset of
+(window, distance, weight) agrees at six significant digits in every panel.</p>
+<table>
+<thead>
+<tr>
+<th>Selection and point count</th>
+<th>CASA 6.7.6.14</th>
+<th>casa-rs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>12 m, <code>0:200</code>, 138,040</td>
+<td><img alt="CASA CO 12 m" src="../artifacts/m100-co12-casa.png" /></td>
+<td><img alt="Native CO 12 m" src="../artifacts/m100-co12-native.png" /></td>
+</tr>
+<tr>
+<td>7 m, <code>0~1:200</code>, 49,950</td>
+<td><img alt="CASA CO 7 m" src="../artifacts/m100-co7-casa.png" /></td>
+<td><img alt="Native CO 7 m" src="../artifacts/m100-co7-native.png" /></td>
+</tr>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/1/19/Combine_CO_WT_6.1.png">Combined</a>, <code>0~2:200</code>, 187,990</td>
+<td><img alt="CASA CO combined" src="../artifacts/m100-coboth-casa.png" /></td>
+<td><img alt="Native CO combined" src="../artifacts/m100-coboth-native.png" /></td>
+</tr>
+</tbody>
+</table>
+<p>For amplitude against baseline length, use the combined CO table with
+<code>avgchannel="5000", avgscan=True, xaxis="uvdist", yaxis="amp", coloraxis="spw"</code>.
+PlotMS includes scan in the time span only when time averaging is active
+(<code>MSCache.cc</code> in casaplotms 2.9.1). This channel-only request leaves
+integrations separate. Match by scan, field, antennas, time, window and
+correlation. All 187,990 keys are unique and present in both exports.
+Distances in metres agree exactly. Amplitude normalized RMS is 1.66e-6.</p>
+<table>
+<thead>
+<tr>
+<th>Guide command</th>
+<th>CASA 6.7.6.14</th>
+<th>casa-rs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CO amplitude against baseline</td>
+<td><img alt="CASA CO amplitudes" src="../artifacts/m100-coamp-casa.png" /></td>
+<td><img alt="Native CO amplitudes" src="../artifacts/m100-coamp-native.png" /></td>
+</tr>
+</tbody>
+</table>
+<p>The optional black/red overlay requires a persistent PlotMS session.
+The second native call rejects <code>plotindex=1, clearplots=False</code>.
+The individual Figure 1 and 2 exports above test the two series.
+A session implementation must retain the first series, render both
+on a shared distance and weight scale and clear both on the next
+<code>clearplots=True</code> request. The two historical Figure 5 panels remain
+illustrations until pre-calibration visibilities and the original gain
+tables are available for a paired <code>applycal(calwt=False)</code> run.</p>
+<h3 id="co-spectrum-control">CO spectrum control<a class="headerlink" href="#co-spectrum-control" title="Permanent link">&para;</a></h3>
+<p>To isolate the velocity transform, split field 1, window 0 and antenna
+pair <code>0&amp;1</code> from the combined CASA CO table using the data column. Use the
+same split table in both engines. Plot amplitude against velocity with
+<code>avgchannel="5", avgtime="1e8", avgscan=True, coloraxis="spw", transform=True,
+freqframe="LSRK", restfreq="115.271201800GHz"</code>. Both PNGs use automatic
+axes. The high amplitude pair near 1,100 km/s and the line shape agree
+visually. On this baseline CASA's velocity TXT export stalled after the
+header, including with <code>verbose=False</code>. Its channel export with the same
+averaging completed. Comparing those amplitudes in order with the
+native velocity TXT gives 1,472 points and normalized RMS 3.13e-7.
+This checks amplitudes only. The full velocity export was stopped
+after native memory exceeded 12 GB. A full replay needs bounded
+aggregation by integration, baseline, channel bin and correlation and a
+check of the LSRK coordinates across all three windows.</p>
+<table>
+<thead>
+<tr>
+<th>Guide example</th>
+<th>CASA 6.7.6.14</th>
+<th>casa-rs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://casaguides.nrao.edu/images/3/3a/M100_combine_vel_6.1.png">CO spectrum</a>, single baseline</td>
+<td><img alt="CASA CO spectrum" src="../artifacts/m100-line-casa.png" /></td>
+<td><img alt="Native CO spectrum" src="../artifacts/m100-line-native.png" /></td>
+</tr>
+</tbody>
+</table>
+<h3 id="additional-averaging-checks">Additional averaging checks<a class="headerlink" href="#additional-averaging-checks" title="Permanent link">&para;</a></h3>
+<p>The copied PlotMS 2.9.1 <code>test_averaging_chan</code> and
+<code>test_averaging_timescan</code> cases pass on both implementations with
+<code>pm_ngc5921.ms</code>. For the first case, 407,754 exported amplitudes
+agree to 2.73e-7 normalized RMS. For the second, the entire TXT export
+matches byte for byte (1,190,700 points). The native time series uses
+the shared per-baseline time groups when crossing scan boundaries.
+Previously the export had 47,628 extra points. JPEG exports use quality
+99 to match the reference quantization tables. The paired synthetic UV
+oracle checks those tables separately from the numerical coordinates.</p>
 
 
 

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"mod":["basis","clipped_fit","line_finder"]};

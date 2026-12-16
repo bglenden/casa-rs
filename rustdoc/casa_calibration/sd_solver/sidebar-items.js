@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["is_sky_subtype","lock_solve_output"],"mod":["edges","gain","position_switch"],"struct":["SingleDishSolveControls"]};
+window.SIDEBAR_ITEMS = {"fn":["is_sky_subtype","lock_solve_output"],"mod":["edges","gain","position_switch","position_switch_observation"],"struct":["SingleDishSolveControls"]};

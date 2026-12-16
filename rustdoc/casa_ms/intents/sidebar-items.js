@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["DefintentMode"],"fn":["apply_defintent"],"struct":["DefintentReport","DefintentRequest"]};

@@ -807,109 +807,117 @@
 <a href=#807 id=807 data-nosnippet>807</a>            }
 <a href=#808 id=808 data-nosnippet>808</a>            <span class="kw">let </span>channels = group.select_channels(selections, path)<span class="question-mark">?</span>;
 <a href=#809 id=809 data-nosnippet>809</a>            coordinates.clear();
-<a href=#810 id=810 data-nosnippet>810</a>            apply_clip_array(
-<a href=#811 id=811 data-nosnippet>811</a>                <span class="kw-2">&amp;</span>values[index].data,
-<a href=#812 id=812 data-nosnippet>812</a>                <span class="kw-2">&amp;</span>group.current_flags,
-<a href=#813 id=813 data-nosnippet>813</a>                <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>channels),
-<a href=#814 id=814 data-nosnippet>814</a>                ClipOptions {
-<a href=#815 id=815 data-nosnippet>815</a>                    projections,
-<a href=#816 id=816 data-nosnippet>816</a>                    ..options
-<a href=#817 id=817 data-nosnippet>817</a>                },
-<a href=#818 id=818 data-nosnippet>818</a>                path,
-<a href=#819 id=819 data-nosnippet>819</a>                group.row(),
-<a href=#820 id=820 data-nosnippet>820</a>                <span class="kw-2">&amp;mut </span>coordinates,
-<a href=#821 id=821 data-nosnippet>821</a>            )<span class="question-mark">?</span>;
-<a href=#822 id=822 data-nosnippet>822</a>            <span class="kw">let </span>[ant1, ant2] = first.antennas();
-<a href=#823 id=823 data-nosnippet>823</a>            <span class="kw">let </span>row = RowSampleMetadata {
-<a href=#824 id=824 data-nosnippet>824</a>                row: index,
-<a href=#825 id=825 data-nosnippet>825</a>                field: first.field(),
-<a href=#826 id=826 data-nosnippet>826</a>                spw: group.spw,
-<a href=#827 id=827 data-nosnippet>827</a>                scan: first.chunk_key().<span class="number">0</span>[<span class="number">2</span>],
-<a href=#828 id=828 data-nosnippet>828</a>                ant1,
-<a href=#829 id=829 data-nosnippet>829</a>                ant2,
-<a href=#830 id=830 data-nosnippet>830</a>            };
-<a href=#831 id=831 data-nosnippet>831</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>(corr, chan) <span class="kw">in </span><span class="kw-2">&amp;</span>coordinates {
-<a href=#832 id=832 data-nosnippet>832</a>                push_sample(<span class="kw-2">&amp;mut </span>samples, row, corr, chan, <span class="number">0.</span>, <span class="number">0.</span>, <span class="bool-val">false</span>);
-<a href=#833 id=833 data-nosnippet>833</a>            }
-<a href=#834 id=834 data-nosnippet>834</a>        }
-<a href=#835 id=835 data-nosnippet>835</a>        <span class="kw">let </span>matched = <span class="macro">vec!</span>[<span class="bool-val">true</span>; samples.len()];
-<a href=#836 id=836 data-nosnippet>836</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.stage(<span class="kw-2">&amp;</span>samples, <span class="kw-2">&amp;</span>matched, <span class="bool-val">true</span>))
-<a href=#837 id=837 data-nosnippet>837</a>    }
-<a href=#838 id=838 data-nosnippet>838</a>}
-<a href=#839 id=839 data-nosnippet>839</a>
-<a href=#840 id=840 data-nosnippet>840</a><span class="kw">impl </span>SharedFlagView {
-<a href=#841 id=841 data-nosnippet>841</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>extend_implicit(<span class="kw-2">&amp;mut </span><span class="self">self</span>, path: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;ChangeSet, FlaggingError&gt; {
-<a href=#842 id=842 data-nosnippet>842</a>        <span class="kw">let </span>samples = <span class="self">self
-<a href=#843 id=843 data-nosnippet>843</a>            </span>.load_samples(
-<a href=#844 id=844 data-nosnippet>844</a>                SharedAgentSelection::default(),
-<a href=#845 id=845 data-nosnippet>845</a>                <span class="prelude-val">None</span>,
-<a href=#846 id=846 data-nosnippet>846</a>                <span class="kw-2">&amp;</span>FlagDataRequest::default(),
-<a href=#847 id=847 data-nosnippet>847</a>                path,
-<a href=#848 id=848 data-nosnippet>848</a>            )<span class="question-mark">?
-<a href=#849 id=849 data-nosnippet>849</a>            </span>.samples;
-<a href=#850 id=850 data-nosnippet>850</a>        <span class="kw">let </span><span class="kw-2">mut </span>modified = <span class="macro">vec!</span>[<span class="bool-val">false</span>; samples.len()];
-<a href=#851 id=851 data-nosnippet>851</a>        <span class="kw">let </span>baseline = |sample: <span class="kw-2">&amp;</span>Sample| <span class="self">self</span>.rows[sample.row].members[<span class="number">0</span>].baseline_key();
-<a href=#852 id=852 data-nosnippet>852</a>        <span class="kw">let </span>groups = samples.chunk_by(|a, b| baseline(a) == baseline(b));
-<a href=#853 id=853 data-nosnippet>853</a>        extend_autoflag_grouped(groups, <span class="kw-2">&amp;</span>samples, <span class="kw-2">&amp;mut </span>modified);
-<a href=#854 id=854 data-nosnippet>854</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.stage(<span class="kw-2">&amp;</span>samples, <span class="kw-2">&amp;</span>modified, <span class="bool-val">true</span>))
-<a href=#855 id=855 data-nosnippet>855</a>    }
-<a href=#856 id=856 data-nosnippet>856</a>
-<a href=#857 id=857 data-nosnippet>857</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>extend(
-<a href=#858 id=858 data-nosnippet>858</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#859 id=859 data-nosnippet>859</a>        selection: SharedAgentSelection&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#860 id=860 data-nosnippet>860</a>        request: <span class="kw-2">&amp;</span>FlagDataRequest,
-<a href=#861 id=861 data-nosnippet>861</a>        path: <span class="kw-2">&amp;</span>str,
-<a href=#862 id=862 data-nosnippet>862</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;ChangeSet, FlaggingError&gt; {
-<a href=#863 id=863 data-nosnippet>863</a>        <span class="kw">if </span>!extend::valid_request(request) {
-<a href=#864 id=864 data-nosnippet>864</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(ChangeSet {
-<a href=#865 id=865 data-nosnippet>865</a>                agent_skipped: <span class="bool-val">true</span>,
-<a href=#866 id=866 data-nosnippet>866</a>                ..ChangeSet::default()
-<a href=#867 id=867 data-nosnippet>867</a>            });
-<a href=#868 id=868 data-nosnippet>868</a>        }
-<a href=#869 id=869 data-nosnippet>869</a>        <span class="kw">let </span>loaded = <span class="self">self</span>.load_samples(selection, <span class="prelude-val">None</span>, request, path)<span class="question-mark">?</span>;
-<a href=#870 id=870 data-nosnippet>870</a>        <span class="kw">let </span>baseline = |sample: <span class="kw-2">&amp;</span>Sample| <span class="self">self</span>.rows[sample.row].members[<span class="number">0</span>].baseline_key();
-<a href=#871 id=871 data-nosnippet>871</a>        <span class="kw">let </span><span class="kw-2">mut </span>samples = loaded.samples;
-<a href=#872 id=872 data-nosnippet>872</a>        <span class="kw">let </span><span class="kw-2">mut </span>grown = Vec::with_capacity(samples.len());
-<a href=#873 id=873 data-nosnippet>873</a>        <span class="kw">for </span>group <span class="kw">in </span>samples.chunk_by_mut(|a, b| baseline(a) == baseline(b)) {
-<a href=#874 id=874 data-nosnippet>874</a>            check_cancelled(<span class="self">self</span>.cancellation.as_ref())<span class="question-mark">?</span>;
-<a href=#875 id=875 data-nosnippet>875</a>            <span class="kw">for </span>(index, sample) <span class="kw">in </span>group.iter_mut().enumerate() {
-<a href=#876 id=876 data-nosnippet>876</a>                sample.index = index;
-<a href=#877 id=877 data-nosnippet>877</a>            }
-<a href=#878 id=878 data-nosnippet>878</a>            grown.extend(extend::grow(group, request));
-<a href=#879 id=879 data-nosnippet>879</a>        }
-<a href=#880 id=880 data-nosnippet>880</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.stage(<span class="kw-2">&amp;</span>samples, <span class="kw-2">&amp;</span>grown, request.action.value()))
-<a href=#881 id=881 data-nosnippet>881</a>    }
-<a href=#882 id=882 data-nosnippet>882</a>
-<a href=#883 id=883 data-nosnippet>883</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>antint(
-<a href=#884 id=884 data-nosnippet>884</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
-<a href=#885 id=885 data-nosnippet>885</a>        ms: <span class="kw-2">&amp;</span>MeasurementSet,
-<a href=#886 id=886 data-nosnippet>886</a>        selection: SharedAgentSelection&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#887 id=887 data-nosnippet>887</a>        request: <span class="kw-2">&amp;</span>FlagDataRequest,
-<a href=#888 id=888 data-nosnippet>888</a>        path: <span class="kw-2">&amp;</span>str,
-<a href=#889 id=889 data-nosnippet>889</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;ChangeSet, FlaggingError&gt; {
-<a href=#890 id=890 data-nosnippet>890</a>        <span class="kw">let </span>loaded = <span class="self">self</span>.load_samples(selection, <span class="prelude-val">None</span>, request, path)<span class="question-mark">?</span>;
-<a href=#891 id=891 data-nosnippet>891</a>        <span class="kw">let </span>timed = <span class="self">self
-<a href=#892 id=892 data-nosnippet>892</a>            </span>.rows
-<a href=#893 id=893 data-nosnippet>893</a>            .iter()
-<a href=#894 id=894 data-nosnippet>894</a>            .enumerate()
-<a href=#895 id=895 data-nosnippet>895</a>            .map(|(index, row)| row.members[<span class="number">0</span>].projected(index, row.time))
-<a href=#896 id=896 data-nosnippet>896</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#897 id=897 data-nosnippet>897</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(affected) =
-<a href=#898 id=898 data-nosnippet>898</a>            antint::affected_average_rows(ms, timed, <span class="kw-2">&amp;</span>request.antint, path, |row| {
-<a href=#899 id=899 data-nosnippet>899</a>                <span class="kw-2">&amp;</span><span class="self">self</span>.rows[row].original_flags
-<a href=#900 id=900 data-nosnippet>900</a>            })<span class="question-mark">?
-<a href=#901 id=901 data-nosnippet>901</a>        </span><span class="kw">else </span>{
-<a href=#902 id=902 data-nosnippet>902</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(ChangeSet {
-<a href=#903 id=903 data-nosnippet>903</a>                agent_skipped: <span class="bool-val">true</span>,
-<a href=#904 id=904 data-nosnippet>904</a>                ..ChangeSet::default()
-<a href=#905 id=905 data-nosnippet>905</a>            });
-<a href=#906 id=906 data-nosnippet>906</a>        };
-<a href=#907 id=907 data-nosnippet>907</a>        <span class="kw">let </span>mask = loaded
-<a href=#908 id=908 data-nosnippet>908</a>            .samples
-<a href=#909 id=909 data-nosnippet>909</a>            .iter()
-<a href=#910 id=910 data-nosnippet>910</a>            .map(|sample| affected.binary_search(<span class="kw-2">&amp;</span>sample.row).is_ok())
-<a href=#911 id=911 data-nosnippet>911</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#912 id=912 data-nosnippet>912</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.stage(<span class="kw-2">&amp;</span>loaded.samples, <span class="kw-2">&amp;</span>mask, <span class="bool-val">true</span>))
-<a href=#913 id=913 data-nosnippet>913</a>    }
-<a href=#914 id=914 data-nosnippet>914</a>}
+<a href=#810 id=810 data-nosnippet>810</a>            <span class="kw">let </span>eval_flags = <span class="kw">if </span>request.action.value() {
+<a href=#811 id=811 data-nosnippet>811</a>                std::borrow::Cow::Borrowed(<span class="kw-2">&amp;</span>group.current_flags)
+<a href=#812 id=812 data-nosnippet>812</a>            } <span class="kw">else </span>{
+<a href=#813 id=813 data-nosnippet>813</a>                std::borrow::Cow::Owned(ndarray::ArrayD::from_elem(
+<a href=#814 id=814 data-nosnippet>814</a>                    group.current_flags.shape(),
+<a href=#815 id=815 data-nosnippet>815</a>                    <span class="bool-val">false</span>,
+<a href=#816 id=816 data-nosnippet>816</a>                ))
+<a href=#817 id=817 data-nosnippet>817</a>            };
+<a href=#818 id=818 data-nosnippet>818</a>            apply_clip_array(
+<a href=#819 id=819 data-nosnippet>819</a>                <span class="kw-2">&amp;</span>values[index].data,
+<a href=#820 id=820 data-nosnippet>820</a>                eval_flags.as_ref(),
+<a href=#821 id=821 data-nosnippet>821</a>                <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>channels),
+<a href=#822 id=822 data-nosnippet>822</a>                ClipOptions {
+<a href=#823 id=823 data-nosnippet>823</a>                    projections,
+<a href=#824 id=824 data-nosnippet>824</a>                    ..options
+<a href=#825 id=825 data-nosnippet>825</a>                },
+<a href=#826 id=826 data-nosnippet>826</a>                path,
+<a href=#827 id=827 data-nosnippet>827</a>                group.row(),
+<a href=#828 id=828 data-nosnippet>828</a>                <span class="kw-2">&amp;mut </span>coordinates,
+<a href=#829 id=829 data-nosnippet>829</a>            )<span class="question-mark">?</span>;
+<a href=#830 id=830 data-nosnippet>830</a>            <span class="kw">let </span>[ant1, ant2] = first.antennas();
+<a href=#831 id=831 data-nosnippet>831</a>            <span class="kw">let </span>row = RowSampleMetadata {
+<a href=#832 id=832 data-nosnippet>832</a>                row: index,
+<a href=#833 id=833 data-nosnippet>833</a>                field: first.field(),
+<a href=#834 id=834 data-nosnippet>834</a>                spw: group.spw,
+<a href=#835 id=835 data-nosnippet>835</a>                scan: first.chunk_key().<span class="number">0</span>[<span class="number">2</span>],
+<a href=#836 id=836 data-nosnippet>836</a>                ant1,
+<a href=#837 id=837 data-nosnippet>837</a>                ant2,
+<a href=#838 id=838 data-nosnippet>838</a>            };
+<a href=#839 id=839 data-nosnippet>839</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>(corr, chan) <span class="kw">in </span><span class="kw-2">&amp;</span>coordinates {
+<a href=#840 id=840 data-nosnippet>840</a>                push_sample(<span class="kw-2">&amp;mut </span>samples, row, corr, chan, <span class="number">0.</span>, <span class="number">0.</span>, <span class="bool-val">false</span>);
+<a href=#841 id=841 data-nosnippet>841</a>            }
+<a href=#842 id=842 data-nosnippet>842</a>        }
+<a href=#843 id=843 data-nosnippet>843</a>        <span class="kw">let </span>matched = <span class="macro">vec!</span>[<span class="bool-val">true</span>; samples.len()];
+<a href=#844 id=844 data-nosnippet>844</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.stage(<span class="kw-2">&amp;</span>samples, <span class="kw-2">&amp;</span>matched, request.action.value()))
+<a href=#845 id=845 data-nosnippet>845</a>    }
+<a href=#846 id=846 data-nosnippet>846</a>}
+<a href=#847 id=847 data-nosnippet>847</a>
+<a href=#848 id=848 data-nosnippet>848</a><span class="kw">impl </span>SharedFlagView {
+<a href=#849 id=849 data-nosnippet>849</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>extend_implicit(<span class="kw-2">&amp;mut </span><span class="self">self</span>, path: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;ChangeSet, FlaggingError&gt; {
+<a href=#850 id=850 data-nosnippet>850</a>        <span class="kw">let </span>samples = <span class="self">self
+<a href=#851 id=851 data-nosnippet>851</a>            </span>.load_samples(
+<a href=#852 id=852 data-nosnippet>852</a>                SharedAgentSelection::default(),
+<a href=#853 id=853 data-nosnippet>853</a>                <span class="prelude-val">None</span>,
+<a href=#854 id=854 data-nosnippet>854</a>                <span class="kw-2">&amp;</span>FlagDataRequest::default(),
+<a href=#855 id=855 data-nosnippet>855</a>                path,
+<a href=#856 id=856 data-nosnippet>856</a>            )<span class="question-mark">?
+<a href=#857 id=857 data-nosnippet>857</a>            </span>.samples;
+<a href=#858 id=858 data-nosnippet>858</a>        <span class="kw">let </span><span class="kw-2">mut </span>modified = <span class="macro">vec!</span>[<span class="bool-val">false</span>; samples.len()];
+<a href=#859 id=859 data-nosnippet>859</a>        <span class="kw">let </span>baseline = |sample: <span class="kw-2">&amp;</span>Sample| <span class="self">self</span>.rows[sample.row].members[<span class="number">0</span>].baseline_key();
+<a href=#860 id=860 data-nosnippet>860</a>        <span class="kw">let </span>groups = samples.chunk_by(|a, b| baseline(a) == baseline(b));
+<a href=#861 id=861 data-nosnippet>861</a>        extend_autoflag_grouped(groups, <span class="kw-2">&amp;</span>samples, <span class="kw-2">&amp;mut </span>modified);
+<a href=#862 id=862 data-nosnippet>862</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.stage(<span class="kw-2">&amp;</span>samples, <span class="kw-2">&amp;</span>modified, <span class="bool-val">true</span>))
+<a href=#863 id=863 data-nosnippet>863</a>    }
+<a href=#864 id=864 data-nosnippet>864</a>
+<a href=#865 id=865 data-nosnippet>865</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>extend(
+<a href=#866 id=866 data-nosnippet>866</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#867 id=867 data-nosnippet>867</a>        selection: SharedAgentSelection&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#868 id=868 data-nosnippet>868</a>        request: <span class="kw-2">&amp;</span>FlagDataRequest,
+<a href=#869 id=869 data-nosnippet>869</a>        path: <span class="kw-2">&amp;</span>str,
+<a href=#870 id=870 data-nosnippet>870</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;ChangeSet, FlaggingError&gt; {
+<a href=#871 id=871 data-nosnippet>871</a>        <span class="kw">if </span>!extend::valid_request(request) {
+<a href=#872 id=872 data-nosnippet>872</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(ChangeSet {
+<a href=#873 id=873 data-nosnippet>873</a>                agent_skipped: <span class="bool-val">true</span>,
+<a href=#874 id=874 data-nosnippet>874</a>                ..ChangeSet::default()
+<a href=#875 id=875 data-nosnippet>875</a>            });
+<a href=#876 id=876 data-nosnippet>876</a>        }
+<a href=#877 id=877 data-nosnippet>877</a>        <span class="kw">let </span>loaded = <span class="self">self</span>.load_samples(selection, <span class="prelude-val">None</span>, request, path)<span class="question-mark">?</span>;
+<a href=#878 id=878 data-nosnippet>878</a>        <span class="kw">let </span>baseline = |sample: <span class="kw-2">&amp;</span>Sample| <span class="self">self</span>.rows[sample.row].members[<span class="number">0</span>].baseline_key();
+<a href=#879 id=879 data-nosnippet>879</a>        <span class="kw">let </span><span class="kw-2">mut </span>samples = loaded.samples;
+<a href=#880 id=880 data-nosnippet>880</a>        <span class="kw">let </span><span class="kw-2">mut </span>grown = Vec::with_capacity(samples.len());
+<a href=#881 id=881 data-nosnippet>881</a>        <span class="kw">for </span>group <span class="kw">in </span>samples.chunk_by_mut(|a, b| baseline(a) == baseline(b)) {
+<a href=#882 id=882 data-nosnippet>882</a>            check_cancelled(<span class="self">self</span>.cancellation.as_ref())<span class="question-mark">?</span>;
+<a href=#883 id=883 data-nosnippet>883</a>            <span class="kw">for </span>(index, sample) <span class="kw">in </span>group.iter_mut().enumerate() {
+<a href=#884 id=884 data-nosnippet>884</a>                sample.index = index;
+<a href=#885 id=885 data-nosnippet>885</a>            }
+<a href=#886 id=886 data-nosnippet>886</a>            grown.extend(extend::grow(group, request));
+<a href=#887 id=887 data-nosnippet>887</a>        }
+<a href=#888 id=888 data-nosnippet>888</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.stage(<span class="kw-2">&amp;</span>samples, <span class="kw-2">&amp;</span>grown, request.action.value()))
+<a href=#889 id=889 data-nosnippet>889</a>    }
+<a href=#890 id=890 data-nosnippet>890</a>
+<a href=#891 id=891 data-nosnippet>891</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>antint(
+<a href=#892 id=892 data-nosnippet>892</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>,
+<a href=#893 id=893 data-nosnippet>893</a>        ms: <span class="kw-2">&amp;</span>MeasurementSet,
+<a href=#894 id=894 data-nosnippet>894</a>        selection: SharedAgentSelection&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#895 id=895 data-nosnippet>895</a>        request: <span class="kw-2">&amp;</span>FlagDataRequest,
+<a href=#896 id=896 data-nosnippet>896</a>        path: <span class="kw-2">&amp;</span>str,
+<a href=#897 id=897 data-nosnippet>897</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;ChangeSet, FlaggingError&gt; {
+<a href=#898 id=898 data-nosnippet>898</a>        <span class="kw">let </span>loaded = <span class="self">self</span>.load_samples(selection, <span class="prelude-val">None</span>, request, path)<span class="question-mark">?</span>;
+<a href=#899 id=899 data-nosnippet>899</a>        <span class="kw">let </span>timed = <span class="self">self
+<a href=#900 id=900 data-nosnippet>900</a>            </span>.rows
+<a href=#901 id=901 data-nosnippet>901</a>            .iter()
+<a href=#902 id=902 data-nosnippet>902</a>            .enumerate()
+<a href=#903 id=903 data-nosnippet>903</a>            .map(|(index, row)| row.members[<span class="number">0</span>].projected(index, row.time))
+<a href=#904 id=904 data-nosnippet>904</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#905 id=905 data-nosnippet>905</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(affected) =
+<a href=#906 id=906 data-nosnippet>906</a>            antint::affected_average_rows(ms, timed, <span class="kw-2">&amp;</span>request.antint, path, |row| {
+<a href=#907 id=907 data-nosnippet>907</a>                <span class="kw-2">&amp;</span><span class="self">self</span>.rows[row].original_flags
+<a href=#908 id=908 data-nosnippet>908</a>            })<span class="question-mark">?
+<a href=#909 id=909 data-nosnippet>909</a>        </span><span class="kw">else </span>{
+<a href=#910 id=910 data-nosnippet>910</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(ChangeSet {
+<a href=#911 id=911 data-nosnippet>911</a>                agent_skipped: <span class="bool-val">true</span>,
+<a href=#912 id=912 data-nosnippet>912</a>                ..ChangeSet::default()
+<a href=#913 id=913 data-nosnippet>913</a>            });
+<a href=#914 id=914 data-nosnippet>914</a>        };
+<a href=#915 id=915 data-nosnippet>915</a>        <span class="kw">let </span>mask = loaded
+<a href=#916 id=916 data-nosnippet>916</a>            .samples
+<a href=#917 id=917 data-nosnippet>917</a>            .iter()
+<a href=#918 id=918 data-nosnippet>918</a>            .map(|sample| affected.binary_search(<span class="kw-2">&amp;</span>sample.row).is_ok())
+<a href=#919 id=919 data-nosnippet>919</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#920 id=920 data-nosnippet>920</a>        <span class="prelude-val">Ok</span>(<span class="self">self</span>.stage(<span class="kw-2">&amp;</span>loaded.samples, <span class="kw-2">&amp;</span>mask, request.action.value()))
+<a href=#921 id=921 data-nosnippet>921</a>    }
+<a href=#922 id=922 data-nosnippet>922</a>}
 </code></pre></div></section></main></body></html>

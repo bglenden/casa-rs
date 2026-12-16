@@ -8,8 +8,8 @@
 <a href=#8 id=8 data-nosnippet>8</a>    BlockShape, OVERLAPPED_BLOCKS, RowSamples, chunk_bytes_per_row, source_block_bytes,
 <a href=#9 id=9 data-nosnippet>9</a>};
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span>casa_imaging_runtime::{
-<a href=#11 id=11 data-nosnippet>11</a>    Admitted, BOOTSTRAP_SOURCE_BYTES, Demand, HostResources, ResourcePolicy, admit, free_memory,
-<a href=#12 id=12 data-nosnippet>12</a>    row_layout,
+<a href=#11 id=11 data-nosnippet>11</a>    Admitted, BOOTSTRAP_SOURCE_BYTES, Demand, HostResources, ResourcePolicy, admit_owned,
+<a href=#12 id=12 data-nosnippet>12</a>    free_memory, row_layout,
 <a href=#13 id=13 data-nosnippet>13</a>};
 <a href=#14 id=14 data-nosnippet>14</a><span class="kw">use </span>casa_observation::{AccessRequest, Observation, PartitionEstimate};
 <a href=#15 id=15 data-nosnippet>15</a>
@@ -318,70 +318,77 @@
 <a href=#318 id=318 data-nosnippet>318</a>        extra_decode_staging,
 <a href=#319 id=319 data-nosnippet>319</a>        <span class="string">"observation-batch source plan"
 <a href=#320 id=320 data-nosnippet>320</a>    </span>);
-<a href=#321 id=321 data-nosnippet>321</a>    <span class="kw">let </span>reservation = admit(
-<a href=#322 id=322 data-nosnippet>322</a>        host,
-<a href=#323 id=323 data-nosnippet>323</a>        policy,
-<a href=#324 id=324 data-nosnippet>324</a>        <span class="kw-2">&amp;</span>Demand {
-<a href=#325 id=325 data-nosnippet>325</a>            phase: <span class="string">"observation-batch source"</span>,
-<a href=#326 id=326 data-nosnippet>326</a>            memory: (source <span class="kw">as </span>u64).saturating_add(passes(rows)),
-<a href=#327 id=327 data-nosnippet>327</a>        },
-<a href=#328 id=328 data-nosnippet>328</a>    )<span class="question-mark">?</span>;
-<a href=#329 id=329 data-nosnippet>329</a>    <span class="attr">#[cfg(test)]
-<a href=#330 id=330 data-nosnippet>330</a>    </span><span class="kw">super</span>::aggregation_probe::record_grant(reservation.memory(), rows, <span class="kw-2">&amp;</span>times_per_batch);
-<a href=#331 id=331 data-nosnippet>331</a>    <span class="prelude-val">Ok</span>(Admitted {
-<a href=#332 id=332 data-nosnippet>332</a>        value: Batching {
-<a href=#333 id=333 data-nosnippet>333</a>            times_per_batch,
-<a href=#334 id=334 data-nosnippet>334</a>            rows,
-<a href=#335 id=335 data-nosnippet>335</a>            survey_bytes,
-<a href=#336 id=336 data-nosnippet>336</a>            decode_lanes,
-<a href=#337 id=337 data-nosnippet>337</a>        },
-<a href=#338 id=338 data-nosnippet>338</a>        reservation,
-<a href=#339 id=339 data-nosnippet>339</a>    })
-<a href=#340 id=340 data-nosnippet>340</a>}
-<a href=#341 id=341 data-nosnippet>341</a>
-<a href=#342 id=342 data-nosnippet>342</a><span class="kw">fn </span>align_times_per_batch(raw: usize, natural_times: usize, decode_lane_bytes: usize) -&gt; usize {
-<a href=#343 id=343 data-nosnippet>343</a>    <span class="kw">if </span>decode_lane_bytes &gt; <span class="number">0 </span>&amp;&amp; natural_times &gt; <span class="number">1 </span>&amp;&amp; raw &gt;= natural_times {
-<a href=#344 id=344 data-nosnippet>344</a>        (raw / natural_times) * natural_times
-<a href=#345 id=345 data-nosnippet>345</a>    } <span class="kw">else </span>{
-<a href=#346 id=346 data-nosnippet>346</a>        raw
-<a href=#347 id=347 data-nosnippet>347</a>    }
-<a href=#348 id=348 data-nosnippet>348</a>}
-<a href=#349 id=349 data-nosnippet>349</a>
-<a href=#350 id=350 data-nosnippet>350</a><span class="kw">fn </span>select_decode_lanes(
-<a href=#351 id=351 data-nosnippet>351</a>    lane_bytes: usize,
-<a href=#352 id=352 data-nosnippet>352</a>    workers: usize,
-<a href=#353 id=353 data-nosnippet>353</a>    quarter: u64,
-<a href=#354 id=354 data-nosnippet>354</a>    remaining: u64,
-<a href=#355 id=355 data-nosnippet>355</a>) -&gt; (usize, usize) {
-<a href=#356 id=356 data-nosnippet>356</a>    <span class="kw">if </span>lane_bytes == <span class="number">0 </span>|| workers &lt;= <span class="number">1 </span>{
-<a href=#357 id=357 data-nosnippet>357</a>        <span class="kw">return </span>(<span class="number">1</span>, <span class="number">0</span>);
-<a href=#358 id=358 data-nosnippet>358</a>    }
-<a href=#359 id=359 data-nosnippet>359</a>    <span class="kw">let </span>extra_budget = usize::try_from((quarter / <span class="number">2</span>).min(remaining)).unwrap_or(usize::MAX);
-<a href=#360 id=360 data-nosnippet>360</a>    <span class="kw">let </span>extra_lanes = (extra_budget / lane_bytes).min(workers - <span class="number">1</span>);
-<a href=#361 id=361 data-nosnippet>361</a>    (<span class="number">1 </span>+ extra_lanes, extra_lanes.saturating_mul(lane_bytes))
-<a href=#362 id=362 data-nosnippet>362</a>}
-<a href=#363 id=363 data-nosnippet>363</a>
-<a href=#364 id=364 data-nosnippet>364</a><span class="attr">#[cfg(test)]
-<a href=#365 id=365 data-nosnippet>365</a></span><span class="kw">mod </span>tests {
-<a href=#366 id=366 data-nosnippet>366</a>    <span class="kw">use super</span>::{align_times_per_batch, select_decode_lanes};
-<a href=#367 id=367 data-nosnippet>367</a>
-<a href=#368 id=368 data-nosnippet>368</a>    <span class="attr">#[test]
-<a href=#369 id=369 data-nosnippet>369</a>    </span><span class="kw">fn </span>align_times_per_batch_rounds_down_msv4_chunks_when_at_least_one_fits() {
-<a href=#370 id=370 data-nosnippet>370</a>        <span class="macro">assert_eq!</span>(align_times_per_batch(<span class="number">47</span>, <span class="number">10</span>, <span class="number">4096</span>), <span class="number">40</span>);
-<a href=#371 id=371 data-nosnippet>371</a>        <span class="macro">assert_eq!</span>(align_times_per_batch(<span class="number">20</span>, <span class="number">10</span>, <span class="number">4096</span>), <span class="number">20</span>);
-<a href=#372 id=372 data-nosnippet>372</a>        <span class="macro">assert_eq!</span>(align_times_per_batch(<span class="number">2</span>, <span class="number">3</span>, <span class="number">4096</span>), <span class="number">2</span>);
-<a href=#373 id=373 data-nosnippet>373</a>        <span class="macro">assert_eq!</span>(align_times_per_batch(<span class="number">47</span>, <span class="number">10</span>, <span class="number">0</span>), <span class="number">47</span>);
-<a href=#374 id=374 data-nosnippet>374</a>        <span class="macro">assert_eq!</span>(align_times_per_batch(<span class="number">47</span>, <span class="number">1</span>, <span class="number">4096</span>), <span class="number">47</span>);
-<a href=#375 id=375 data-nosnippet>375</a>    }
-<a href=#376 id=376 data-nosnippet>376</a>
-<a href=#377 id=377 data-nosnippet>377</a>    <span class="attr">#[test]
-<a href=#378 id=378 data-nosnippet>378</a>    </span><span class="kw">fn </span>select_decode_lanes_respects_worker_count_and_remaining_headroom() {
-<a href=#379 id=379 data-nosnippet>379</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">0</span>, <span class="number">8</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>), (<span class="number">1</span>, <span class="number">0</span>));
-<a href=#380 id=380 data-nosnippet>380</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">1024</span>, <span class="number">1</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>), (<span class="number">1</span>, <span class="number">0</span>));
-<a href=#381 id=381 data-nosnippet>381</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">1024</span>, <span class="number">4</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>, <span class="number">512</span>), (<span class="number">1</span>, <span class="number">0</span>));
-<a href=#382 id=382 data-nosnippet>382</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">1024</span>, <span class="number">4</span>, <span class="number">1024</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>), (<span class="number">1</span>, <span class="number">0</span>));
-<a href=#383 id=383 data-nosnippet>383</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">1024</span>, <span class="number">4</span>, <span class="number">4096</span>, <span class="number">10_000</span>), (<span class="number">3</span>, <span class="number">2048</span>));
-<a href=#384 id=384 data-nosnippet>384</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">1024</span>, <span class="number">4</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>), (<span class="number">4</span>, <span class="number">3072</span>));
-<a href=#385 id=385 data-nosnippet>385</a>    }
-<a href=#386 id=386 data-nosnippet>386</a>}
+<a href=#321 id=321 data-nosnippet>321</a>    <span class="kw">let </span>memory = (source <span class="kw">as </span>u64).saturating_add(passes(rows));
+<a href=#322 id=322 data-nosnippet>322</a>    <span class="kw">let </span>reservation = admit_owned(
+<a href=#323 id=323 data-nosnippet>323</a>        host,
+<a href=#324 id=324 data-nosnippet>324</a>        policy,
+<a href=#325 id=325 data-nosnippet>325</a>        <span class="kw-2">&amp;</span>Demand {
+<a href=#326 id=326 data-nosnippet>326</a>            phase: <span class="string">"observation-batch source"</span>,
+<a href=#327 id=327 data-nosnippet>327</a>            memory,
+<a href=#328 id=328 data-nosnippet>328</a>        },
+<a href=#329 id=329 data-nosnippet>329</a>        <span class="number">0</span>,
+<a href=#330 id=330 data-nosnippet>330</a>        casa_imaging_runtime::OwnerBytes {
+<a href=#331 id=331 data-nosnippet>331</a>            visibilities: source <span class="kw">as </span>u64,
+<a href=#332 id=332 data-nosnippet>332</a>            scratch: memory - source <span class="kw">as </span>u64,
+<a href=#333 id=333 data-nosnippet>333</a>            ..Default::default()
+<a href=#334 id=334 data-nosnippet>334</a>        },
+<a href=#335 id=335 data-nosnippet>335</a>    )<span class="question-mark">?</span>;
+<a href=#336 id=336 data-nosnippet>336</a>    <span class="attr">#[cfg(test)]
+<a href=#337 id=337 data-nosnippet>337</a>    </span><span class="kw">super</span>::aggregation_probe::record_grant(reservation.memory(), rows, <span class="kw-2">&amp;</span>times_per_batch);
+<a href=#338 id=338 data-nosnippet>338</a>    <span class="prelude-val">Ok</span>(Admitted {
+<a href=#339 id=339 data-nosnippet>339</a>        value: Batching {
+<a href=#340 id=340 data-nosnippet>340</a>            times_per_batch,
+<a href=#341 id=341 data-nosnippet>341</a>            rows,
+<a href=#342 id=342 data-nosnippet>342</a>            survey_bytes,
+<a href=#343 id=343 data-nosnippet>343</a>            decode_lanes,
+<a href=#344 id=344 data-nosnippet>344</a>        },
+<a href=#345 id=345 data-nosnippet>345</a>        reservation,
+<a href=#346 id=346 data-nosnippet>346</a>    })
+<a href=#347 id=347 data-nosnippet>347</a>}
+<a href=#348 id=348 data-nosnippet>348</a>
+<a href=#349 id=349 data-nosnippet>349</a><span class="kw">fn </span>align_times_per_batch(raw: usize, natural_times: usize, decode_lane_bytes: usize) -&gt; usize {
+<a href=#350 id=350 data-nosnippet>350</a>    <span class="kw">if </span>decode_lane_bytes &gt; <span class="number">0 </span>&amp;&amp; natural_times &gt; <span class="number">1 </span>&amp;&amp; raw &gt;= natural_times {
+<a href=#351 id=351 data-nosnippet>351</a>        (raw / natural_times) * natural_times
+<a href=#352 id=352 data-nosnippet>352</a>    } <span class="kw">else </span>{
+<a href=#353 id=353 data-nosnippet>353</a>        raw
+<a href=#354 id=354 data-nosnippet>354</a>    }
+<a href=#355 id=355 data-nosnippet>355</a>}
+<a href=#356 id=356 data-nosnippet>356</a>
+<a href=#357 id=357 data-nosnippet>357</a><span class="kw">fn </span>select_decode_lanes(
+<a href=#358 id=358 data-nosnippet>358</a>    lane_bytes: usize,
+<a href=#359 id=359 data-nosnippet>359</a>    workers: usize,
+<a href=#360 id=360 data-nosnippet>360</a>    quarter: u64,
+<a href=#361 id=361 data-nosnippet>361</a>    remaining: u64,
+<a href=#362 id=362 data-nosnippet>362</a>) -&gt; (usize, usize) {
+<a href=#363 id=363 data-nosnippet>363</a>    <span class="kw">if </span>lane_bytes == <span class="number">0 </span>|| workers &lt;= <span class="number">1 </span>{
+<a href=#364 id=364 data-nosnippet>364</a>        <span class="kw">return </span>(<span class="number">1</span>, <span class="number">0</span>);
+<a href=#365 id=365 data-nosnippet>365</a>    }
+<a href=#366 id=366 data-nosnippet>366</a>    <span class="kw">let </span>extra_budget = usize::try_from((quarter / <span class="number">2</span>).min(remaining)).unwrap_or(usize::MAX);
+<a href=#367 id=367 data-nosnippet>367</a>    <span class="kw">let </span>extra_lanes = (extra_budget / lane_bytes).min(workers - <span class="number">1</span>);
+<a href=#368 id=368 data-nosnippet>368</a>    (<span class="number">1 </span>+ extra_lanes, extra_lanes.saturating_mul(lane_bytes))
+<a href=#369 id=369 data-nosnippet>369</a>}
+<a href=#370 id=370 data-nosnippet>370</a>
+<a href=#371 id=371 data-nosnippet>371</a><span class="attr">#[cfg(test)]
+<a href=#372 id=372 data-nosnippet>372</a></span><span class="kw">mod </span>tests {
+<a href=#373 id=373 data-nosnippet>373</a>    <span class="kw">use super</span>::{align_times_per_batch, select_decode_lanes};
+<a href=#374 id=374 data-nosnippet>374</a>
+<a href=#375 id=375 data-nosnippet>375</a>    <span class="attr">#[test]
+<a href=#376 id=376 data-nosnippet>376</a>    </span><span class="kw">fn </span>align_times_per_batch_rounds_down_msv4_chunks_when_at_least_one_fits() {
+<a href=#377 id=377 data-nosnippet>377</a>        <span class="macro">assert_eq!</span>(align_times_per_batch(<span class="number">47</span>, <span class="number">10</span>, <span class="number">4096</span>), <span class="number">40</span>);
+<a href=#378 id=378 data-nosnippet>378</a>        <span class="macro">assert_eq!</span>(align_times_per_batch(<span class="number">20</span>, <span class="number">10</span>, <span class="number">4096</span>), <span class="number">20</span>);
+<a href=#379 id=379 data-nosnippet>379</a>        <span class="macro">assert_eq!</span>(align_times_per_batch(<span class="number">2</span>, <span class="number">3</span>, <span class="number">4096</span>), <span class="number">2</span>);
+<a href=#380 id=380 data-nosnippet>380</a>        <span class="macro">assert_eq!</span>(align_times_per_batch(<span class="number">47</span>, <span class="number">10</span>, <span class="number">0</span>), <span class="number">47</span>);
+<a href=#381 id=381 data-nosnippet>381</a>        <span class="macro">assert_eq!</span>(align_times_per_batch(<span class="number">47</span>, <span class="number">1</span>, <span class="number">4096</span>), <span class="number">47</span>);
+<a href=#382 id=382 data-nosnippet>382</a>    }
+<a href=#383 id=383 data-nosnippet>383</a>
+<a href=#384 id=384 data-nosnippet>384</a>    <span class="attr">#[test]
+<a href=#385 id=385 data-nosnippet>385</a>    </span><span class="kw">fn </span>select_decode_lanes_respects_worker_count_and_remaining_headroom() {
+<a href=#386 id=386 data-nosnippet>386</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">0</span>, <span class="number">8</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>), (<span class="number">1</span>, <span class="number">0</span>));
+<a href=#387 id=387 data-nosnippet>387</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">1024</span>, <span class="number">1</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>), (<span class="number">1</span>, <span class="number">0</span>));
+<a href=#388 id=388 data-nosnippet>388</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">1024</span>, <span class="number">4</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>, <span class="number">512</span>), (<span class="number">1</span>, <span class="number">0</span>));
+<a href=#389 id=389 data-nosnippet>389</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">1024</span>, <span class="number">4</span>, <span class="number">1024</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>), (<span class="number">1</span>, <span class="number">0</span>));
+<a href=#390 id=390 data-nosnippet>390</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">1024</span>, <span class="number">4</span>, <span class="number">4096</span>, <span class="number">10_000</span>), (<span class="number">3</span>, <span class="number">2048</span>));
+<a href=#391 id=391 data-nosnippet>391</a>        <span class="macro">assert_eq!</span>(select_decode_lanes(<span class="number">1024</span>, <span class="number">4</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>, <span class="number">1 </span>&lt;&lt; <span class="number">30</span>), (<span class="number">4</span>, <span class="number">3072</span>));
+<a href=#392 id=392 data-nosnippet>392</a>    }
+<a href=#393 id=393 data-nosnippet>393</a>}
 </code></pre></div></section></main></body></html>

@@ -1,0 +1,1459 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>ALMA IRAS16293 Band 9 imaging - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#alma-iras16293-band-9-imaging" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              ALMA IRAS16293 Band 9 imaging
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#scope-and-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scope and checks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#input-and-continuum" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Input and continuum
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#spectral-line-preparation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Spectral line preparation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#h13cn-cube-investigation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        H13CN cube investigation
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="H13CN cube investigation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#partial-channel-flags-in-cube-density" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Partial channel flags in cube density
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#full-mosaic-after-the-density-correction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Full mosaic after the density correction
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#replaying-casas-two-uvw-frames" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replaying CASA's two UVW frames
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#sky-masks-for-the-half-windows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sky masks for the half windows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#half-window-products" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Half-window products
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#half-window-uvw-controls" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Half-window UVW controls
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#figure-inventory-and-remaining-scope" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Figure inventory and remaining scope
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="alma-iras16293-band-9-imaging">ALMA IRAS16293 Band 9 imaging<a class="headerlink" href="#alma-iras16293-band-9-imaging" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-14
+Verification: just docs-check</p>
+<p><a href="https://casaguides.nrao.edu/index.php?oldid=41617">Guide revision 41617</a> ·
+<a href="https://bulk.cv.nrao.edu/almadata/public/casaguides/IRAS16293_Band9_6.6.6/">Data and masks</a> ·
+<a href="https://github.com/bglenden/casa-rs/issues/162">Issue 162</a></p>
+<h2 id="scope-and-checks">Scope and checks<a class="headerlink" href="#scope-and-checks" title="Permanent link">&para;</a></h2>
+<p>Compare CASA 6.7.6.14 and native CPU tasks on independent copies of
+<code>IRAS16293_Band9.calibrated.tavg.ms</code>. The calibrated archive has SHA-256
+<code>70e1864ae4422e987075f212d4211e1b8356f271a77e7c2eae7e880e4342ec3d</code>.
+Use the supplied masks in place of interactive drawing. Check identities,
+flags and pixel masks separately from the relative L2 error of valid
+samples (target 0.001). This is a partial report pending the line products
+and visual comparison.</p>
+<h2 id="input-and-continuum">Input and continuum<a class="headerlink" href="#input-and-continuum" title="Permanent link">&para;</a></h2>
+<p>The input has 52,996 rows, four observations, seven fields and four spectral
+windows. Both listobs records have 2,132 flattened keys. The 229 differing
+integration times and the calibration control below are described in
+<a href="../../CASA%20%28C%2B%2B%29%20bugs/">CASA defects</a>. For the two amplitude versus
+UV distance plots, export text with avgchannel 3840, retaining field and
+window IDs. Window 1 and all windows give 27,634 and 103,880 points.
+Metadata and distances agree after sorting. Amplitude errors are
+1.632e-6 and 1.622e-6 respectively.</p>
+<p>For figure 4, plot DATA amplitude against channel for field 3 with
+avgtime 1e8 and avgscan enabled. Pool the windows and keep observation,
+window, baseline and polarization in the point key. Before the fix the
+native export merged observations and returned only 2,296,320 points.
+The shared time planner now produces the same 7,376,640 points as CASA.
+All 15 exported fields match after ordering by key and channel, including
+the scan label for baselines that first appear later in a buffer.</p>
+<p>Save Original, apply the guide's line flags, then split channels 20–3819
+of each window at width 200. All 407,009,280 input flags, row flags and
+2,013,848 output data and flag samples agree. So do baseline, field,
+time, data description, weight, sigma and spectral coordinates.</p>
+<p>Use the supplied continuum mask, then the previous mask for subsequent
+rounds. Use mosaic, phase center 3, 720 square pixels at 0.028 arcsec,
+Briggs robust 0.5 and Högbom with 1,000 iterations allowed per round.
+The two phase solves use T, DV14 and solint inf. The amplitude and phase
+solve combines scans and fields with the second phase table applied.</p>
+<table>
+<thead>
+<tr>
+<th>Round</th>
+<th style="text-align: right;">Threshold (mJy)</th>
+<th style="text-align: right;">Iterations</th>
+<th style="text-align: right;">Maximum image product error</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Initial</td>
+<td style="text-align: right;">75</td>
+<td style="text-align: right;">716</td>
+<td style="text-align: right;">1.006e-6</td>
+</tr>
+<tr>
+<td>Phase 1</td>
+<td style="text-align: right;">50</td>
+<td style="text-align: right;">1,000</td>
+<td style="text-align: right;">6.68e-7</td>
+</tr>
+<tr>
+<td>Phase 2</td>
+<td style="text-align: right;">40</td>
+<td style="text-align: right;">1,000</td>
+<td style="text-align: right;">7.24e-7</td>
+</tr>
+<tr>
+<td>Amplitude and phase, split CASA application</td>
+<td style="text-align: right;">40</td>
+<td style="text-align: right;">1,000</td>
+<td style="text-align: right;">9.74e-7</td>
+</tr>
+</tbody>
+</table>
+<p>Each run used four major cycles. Pixel masks agree for all eight products
+in each of the first three rounds and all nine in the controlled final
+round. The three gain tables contain 13,590, 13,590 and 240 rows with
+matching IDs and flags. Maximum time differences are 3.82, 4.77 and
+96.33 microseconds. Gain errors are 8.82e-7, 1.67e-6 and 2.36e-7.
+SNR errors are 9.21e-7, 9.69e-7 and 4.10e-7.</p>
+<p>Two differences are important for interpreting the comparison.</p>
+<ul>
+<li>Before the writer fix, MODEL_DATA errors after the first three images are 0.13680, 0.08157
+  and 0.08170. After phase 2 CASA writes zero for 5,418 of 1,329,294
+  unflagged samples, exactly those with a flagged opposite hand.
+  The other 1,323,876 samples agree to 5.62e-7. MosaicFT and GridFT
+  both call FTMachine::getInterpolateArrays and setSpectralFlag. Apply
+  the existing continuum Stokes I flag rule to primary-beam prediction
+  too. The final controlled replay agrees across all 2,013,848 model
+  cells to 5.95e-7, including exact zeros for all 5,418 affected cells.
+  The regression mosaic_model_suppresses_all_correlations_of_a_partly_flagged_channel
+  failed before the change and passes with it. The writer reads the
+  existing prediction flag slice and retains no additional storage.</li>
+<li>A single CASA applycal call introduces 7,830 extra flags on scan 38.
+  The original final image has 797 mask differences, with errors of
+  0.01692 restored, 0.04361 PB-corrected, 0.3977 model and 0.07289
+  residual. Restoring Original and splitting only the CASA application
+  by field removes every extra flag. After immath with box
+  <code>221,160,493,430</code> and exportfits, the controlled and native 273 by 271
+  crops agree to 3.60e-7 with identical finite support. Both differ from
+  the archived guide FITS by 0.05576. The archived image is a separate
+  comparison from the same-input live runs.</li>
+</ul>
+<h2 id="spectral-line-preparation">Spectral line preparation<a class="headerlink" href="#spectral-line-preparation" title="Permanent link">&para;</a></h2>
+<p>Restore Original on independent copies of the unaveraged input. Use
+uvcontsub with the guide's continuum channels
+<code>0:20~1700;2500~3820,1:20~400;500~1100;1900~3000;3450~3800,2:20~1700;2200~3100,3:800~1600;2900~3300</code>.
+Comparing all 52,996 output rows in order gives identical times, fields,
+baselines, data descriptions, weights, flags and row flags. Of 407,009,280
+complex samples, 1,261 differ, with relative L2 error 4.88e-11 overall.</p>
+<p>Apply the second phase and amplitude tables with the same field split
+for CASA as above. All flags match and CORRECTED_DATA agrees to 1.402e-6.</p>
+<h2 id="h13cn-cube-investigation">H13CN cube investigation<a class="headerlink" href="#h13cn-cube-investigation" title="Permanent link">&para;</a></h2>
+<p>Use the supplied H13CN mask, 60 LSRK channels from −10 km/s in steps
+of 0.5 km/s, 690.55207 GHz, phase center 3, mosaic with mosweight,
+briggsbwtaper robust 0.5, common beam and 220 mJy stopping threshold.
+Both runs took five major cycles. CASA used 3,773 iterations and native
+used 3,778. The CLEAN mask matches exactly. The following comparison
+<strong>fails</strong> the image gate.</p>
+<table>
+<thead>
+<tr>
+<th>Product</th>
+<th style="text-align: right;">Relative L2</th>
+<th style="text-align: right;">Validity differences</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PSF</td>
+<td style="text-align: right;">0.005828</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Sum of weights</td>
+<td style="text-align: right;">0.001934</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Weight</td>
+<td style="text-align: right;">0.000277</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Primary beam</td>
+<td style="text-align: right;">0.000173</td>
+<td style="text-align: right;">2,110</td>
+</tr>
+<tr>
+<td>Restored</td>
+<td style="text-align: right;">0.02024</td>
+<td style="text-align: right;">2,110</td>
+</tr>
+<tr>
+<td>PB-corrected</td>
+<td style="text-align: right;">0.02092</td>
+<td style="text-align: right;">2,110</td>
+</tr>
+<tr>
+<td>Residual</td>
+<td style="text-align: right;">0.02081</td>
+<td style="text-align: right;">2,110</td>
+</tr>
+<tr>
+<td>Model</td>
+<td style="text-align: right;">0.29107</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Cropped FITS cube</td>
+<td style="text-align: right;">0.01733</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Moment 0</td>
+<td style="text-align: right;">0.00978</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Positive velocity / dispersion</td>
+<td style="text-align: right;">0.02165 / 0.06232</td>
+<td style="text-align: right;">19 each</td>
+</tr>
+<tr>
+<td>Negative velocity / dispersion</td>
+<td style="text-align: right;">0.01417 / 0.07530</td>
+<td style="text-align: right;">23 each</td>
+</tr>
+</tbody>
+</table>
+<p>On the same CASA crop and mask, native immoments and exportfits agree
+on all five maps to 2.33e-6 or better with identical finite support.
+Use channels 10–44 and the guide's positive and negative inclusion
+ranges. The CASA mask expression parser requires a path without a hyphen
+or explicit quoting.</p>
+<p>On the same CASA MS the native dirty PSF changes by only 3.17e-16
+relative to the original native PSF. Switching both tasks to natural
+weighting gives exact weight sums and PSF error 1.06e-7. At field 3's
+own center the PSF error is 0.002636 with briggsbwtaper and 0.002638
+with plain Briggs. The bandwidth taper and off-axis rotation alone
+therefore cannot explain the discrepancy.</p>
+<h3 id="partial-channel-flags-in-cube-density">Partial channel flags in cube density<a class="headerlink" href="#partial-channel-flags-in-cube-density" title="Permanent link">&para;</a></h3>
+<p>The centered SPW 1 selection has 37 rows with just one hand flagged
+throughout the 241-channel probe at native channels 3331–3571. On a
+scratch copy replace each pair of flags with its logical OR. Repeating
+the centered native run with this copy against CASA on the <strong>unchanged</strong>
+input reduces the PSF error to 1.53e-7 and the weight sum error to
+1.36e-8. CASA on the altered copy gives the same comparison.</p>
+<p>BriggsCubeWeightor constructs a GridFT for the density pass. Its
+FTMachine::setSpectralFlag combines correlations before Stokes I
+mapping. The old native density counted the remaining hand even though
+the imaging pass rejected the channel. The shared density calculation
+now uses the same sample eligibility as imaging, then counts the
+parallel hands. This removes the per-sample vector of hand indices
+and adds no retained storage. The operator test
+<code>cube_and_standard_density_reject_partly_flagged_channels</code> checks
+both orientations and the fully usable case.</p>
+<p>For the three-channel refim_alma_mosaic.ms comparison, use the geometry
+and weighting in the copied test_mosaic_briggsbwtaper case. The case
+is skipped upstream pending CAS-13420. Direct comparisons on the updated
+build give identical masks, PSF error 0.000551, weight sum error 1.17e-5
+and restored and residual errors 0.000632. This is a separate comparison
+and does not count the skipped case as passed.</p>
+<h3 id="full-mosaic-after-the-density-correction">Full mosaic after the density correction<a class="headerlink" href="#full-mosaic-after-the-density-correction" title="Permanent link">&para;</a></h3>
+<p>Repeat the 60-channel clean using the identical CASA-calibrated MS for
+both imagers. The updated native run uses 3,779 iterations and five
+major cycles. The CLEAN mask remains exact. The primary beam, restored
+image and residual have 1,965 differing mask pixels. These results
+supersede the initial run for the shared-input comparison.</p>
+<table>
+<thead>
+<tr>
+<th>Product</th>
+<th style="text-align: right;">Native relative L2</th>
+<th style="text-align: right;">Validity differences</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PSF</td>
+<td style="text-align: right;">0.004878</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Sum of weights</td>
+<td style="text-align: right;">0.0003002</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Weight</td>
+<td style="text-align: right;">0.000258</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Primary beam</td>
+<td style="text-align: right;">0.000167</td>
+<td style="text-align: right;">1,965</td>
+</tr>
+<tr>
+<td>Restored</td>
+<td style="text-align: right;">0.01825</td>
+<td style="text-align: right;">1,965</td>
+</tr>
+<tr>
+<td>PB-corrected</td>
+<td style="text-align: right;">0.01889</td>
+<td style="text-align: right;">1,965</td>
+</tr>
+<tr>
+<td>Residual</td>
+<td style="text-align: right;">0.01879</td>
+<td style="text-align: right;">1,965</td>
+</tr>
+<tr>
+<td>Model</td>
+<td style="text-align: right;">0.29130</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Cropped FITS cube</td>
+<td style="text-align: right;">0.01540</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Moment 0</td>
+<td style="text-align: right;">0.00742</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Positive velocity / dispersion</td>
+<td style="text-align: right;">0.01720 / 0.05234</td>
+<td style="text-align: right;">16 each</td>
+</tr>
+<tr>
+<td>Negative velocity / dispersion</td>
+<td style="text-align: right;">0.00458 / 0.02179</td>
+<td style="text-align: right;">12 each</td>
+</tr>
+</tbody>
+</table>
+<h3 id="replaying-casas-two-uvw-frames">Replaying CASA's two UVW frames<a class="headerlink" href="#replaying-casas-two-uvw-frames" title="Permanent link">&para;</a></h3>
+<p>Change only the cube density coordinates in a diagnostic build. Rotate
+each original baseline from its field direction to field 3 using
+GridFtProjection::between_j2000_directions for accumulation. Look up
+the weight at the original MS baseline. This reproduces the
+<a href="../../CASA%20%28C%2B%2B%29%20bugs/">documented CASA behavior</a> from #712 and #818.
+The production operator keeps one consistent mosaic frame for both.</p>
+<p>The control and CASA both stop at 3,773 iterations and five major cycles.
+PSF error falls to 1.12e-7, sum of weights to 1.38e-8, restored image
+to 1.39e-6, residual to 1.43e-6 and model to 2.30e-6. One validity
+pixel differs at zero-based (638, 605, 0, 37), where CASA blanks the
+primary beam and the control gives 0.20000005 at the 0.2 cutoff.
+It lies outside the guide crop. All six FITS masks match in the control
+and the largest FITS error is 7.48e-5 for absorption dispersion.
+The control identifies the cause. The independent failures remain visible.</p>
+<p>For R1.1 the owner accepted the H13CN differences attributable to this
+UVW frame mismatch. Keep the consistent native frame. This exception
+does not cover unrelated mask, calibration or CLEAN differences.</p>
+<h3 id="sky-masks-for-the-half-windows">Sky masks for the half windows<a class="headerlink" href="#sky-masks-for-the-half-windows" title="Permanent link">&para;</a></h3>
+<p>On the first three channels of window 0a, compare the CASA and native
+720 × 720 CLEAN masks for the guide’s 0.75 and 1.0 arcsec circles.
+Both select 18,792 pixels across the three planes with zero differences.
+The shared CRTF rasterizer unions each shape into one direction plane.
+Retained support is one Boolean per spatial pixel regardless of the
+number of circles. The two copied upstream <code>test_mask</code> cases pass.</p>
+<h3 id="half-window-products">Half-window products<a class="headerlink" href="#half-window-products" title="Permanent link">&para;</a></h3>
+<p>Use the shared continuum-subtracted CASA MS and the two guide circles.
+Each selection has 950 output channels, width 2, starting at channel
+20 (a) or 1918 (b). Run both engines independently with the guide’s
+500 iteration budget, 220 mJy threshold and common restoring beam.
+Compare full 720-square products in ten-plane blocks, then apply
+<code>immath</code> to the PB-corrected image with box <code>221,160,493,430</code> and
+export the 273 × 271 × 950 crop to FITS. The table gives normalized
+RMS against CASA on common valid samples. Counts in the last column
+are differing validity pixels for the full restored image and FITS.</p>
+<table>
+<thead>
+<tr>
+<th>SPW half</th>
+<th style="text-align: right;">PSF</th>
+<th style="text-align: right;">Sum of weights</th>
+<th style="text-align: right;">PB</th>
+<th style="text-align: right;">Weight</th>
+<th style="text-align: right;">Restored</th>
+<th style="text-align: right;">PB-corrected</th>
+<th style="text-align: right;">Residual</th>
+<th style="text-align: right;">Model</th>
+<th style="text-align: right;">FITS</th>
+<th style="text-align: right;">Validity differences</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0a</td>
+<td style="text-align: right;">0.0054445</td>
+<td style="text-align: right;">0.000231719</td>
+<td style="text-align: right;">0.000164275</td>
+<td style="text-align: right;">0.000250144</td>
+<td style="text-align: right;">0.0212857</td>
+<td style="text-align: right;">0.0225111</td>
+<td style="text-align: right;">0.0213277</td>
+<td style="text-align: right;">0.161657</td>
+<td style="text-align: right;">0.0187332</td>
+<td style="text-align: right;">28,608 / 0</td>
+</tr>
+<tr>
+<td>0b</td>
+<td style="text-align: right;">0.00554574</td>
+<td style="text-align: right;">0.000265797</td>
+<td style="text-align: right;">0.000194779</td>
+<td style="text-align: right;">0.000288497</td>
+<td style="text-align: right;">0.0219872</td>
+<td style="text-align: right;">0.0234366</td>
+<td style="text-align: right;">0.0220119</td>
+<td style="text-align: right;">0.180621</td>
+<td style="text-align: right;">0.0183604</td>
+<td style="text-align: right;">33,081 / 0</td>
+</tr>
+<tr>
+<td>1a</td>
+<td style="text-align: right;">0.00504259</td>
+<td style="text-align: right;">0.000247297</td>
+<td style="text-align: right;">0.000168938</td>
+<td style="text-align: right;">0.000256725</td>
+<td style="text-align: right;">0.0176706</td>
+<td style="text-align: right;">0.0199002</td>
+<td style="text-align: right;">0.0179841</td>
+<td style="text-align: right;">0.35349</td>
+<td style="text-align: right;">0.0133236</td>
+<td style="text-align: right;">29,440 / 0</td>
+</tr>
+<tr>
+<td>1b</td>
+<td style="text-align: right;">0.00493679</td>
+<td style="text-align: right;">0.000238871</td>
+<td style="text-align: right;">0.000153866</td>
+<td style="text-align: right;">0.000235457</td>
+<td style="text-align: right;">0.0189329</td>
+<td style="text-align: right;">0.0200429</td>
+<td style="text-align: right;">0.0189577</td>
+<td style="text-align: right;">0.183714</td>
+<td style="text-align: right;">0.0161192</td>
+<td style="text-align: right;">26,401 / 0</td>
+</tr>
+<tr>
+<td>2a</td>
+<td style="text-align: right;">0.0053673</td>
+<td style="text-align: right;">0.000304701</td>
+<td style="text-align: right;">0.000184653</td>
+<td style="text-align: right;">0.00027947</td>
+<td style="text-align: right;">0.0218381</td>
+<td style="text-align: right;">0.0231588</td>
+<td style="text-align: right;">0.0218686</td>
+<td style="text-align: right;">0.168544</td>
+<td style="text-align: right;">0.0183672</td>
+<td style="text-align: right;">32,665 / 0</td>
+</tr>
+<tr>
+<td>2b</td>
+<td style="text-align: right;">0.00534986</td>
+<td style="text-align: right;">0.000292114</td>
+<td style="text-align: right;">0.00017822</td>
+<td style="text-align: right;">0.0002653</td>
+<td style="text-align: right;">0.0214764</td>
+<td style="text-align: right;">0.0225828</td>
+<td style="text-align: right;">0.0215716</td>
+<td style="text-align: right;">0.299753</td>
+<td style="text-align: right;">0.017952</td>
+<td style="text-align: right;">33,210 / 0</td>
+</tr>
+<tr>
+<td>3a</td>
+<td style="text-align: right;">0.00497592</td>
+<td style="text-align: right;">0.000244083</td>
+<td style="text-align: right;">0.000174462</td>
+<td style="text-align: right;">0.00025408</td>
+<td style="text-align: right;">0.0195865</td>
+<td style="text-align: right;">0.0209585</td>
+<td style="text-align: right;">0.0196796</td>
+<td style="text-align: right;">0.307206</td>
+<td style="text-align: right;">0.0158616</td>
+<td style="text-align: right;">29,953 / 0</td>
+</tr>
+<tr>
+<td>3b</td>
+<td style="text-align: right;">0.00506415</td>
+<td style="text-align: right;">0.000259894</td>
+<td style="text-align: right;">0.000178863</td>
+<td style="text-align: right;">0.000268713</td>
+<td style="text-align: right;">0.0199285</td>
+<td style="text-align: right;">0.0210347</td>
+<td style="text-align: right;">0.020057</td>
+<td style="text-align: right;">0.230845</td>
+<td style="text-align: right;">0.0171847</td>
+<td style="text-align: right;">28,656 / 0</td>
+</tr>
+</tbody>
+</table>
+<p>All eight production CLEAN masks agree exactly across 3,939,840,000
+pixels. Every FITS crop has the same validity flags as CASA. The
+0a FITS reference frequencies differ by 0.024 Hz at 703.25 GHz.
+The production image and FITS errors exceed the 0.001 gate in all
+eight windows.</p>
+<h3 id="half-window-uvw-controls">Half-window UVW controls<a class="headerlink" href="#half-window-uvw-controls" title="Permanent link">&para;</a></h3>
+<p>Repeat the H13CN density frame diagnostic separately on every half.
+Each control matches CASA's reported iterations and major cycles.
+All three paths take two major cycles except on 3b, which takes three.
+The last column counts PB validity differences in the control.</p>
+<table>
+<thead>
+<tr>
+<th>Half</th>
+<th style="text-align: right;">CASA iterations</th>
+<th style="text-align: right;">Production iterations</th>
+<th style="text-align: right;">Control PSF</th>
+<th style="text-align: right;">Control restored</th>
+<th style="text-align: right;">Control residual</th>
+<th style="text-align: right;">Control model</th>
+<th style="text-align: right;">Control FITS</th>
+<th style="text-align: right;">PB differences</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0a</td>
+<td style="text-align: right;">6223</td>
+<td style="text-align: right;">6277</td>
+<td style="text-align: right;">9.19135e-08</td>
+<td style="text-align: right;">1.42867e-06</td>
+<td style="text-align: right;">1.43022e-06</td>
+<td style="text-align: right;">2.55404e-07</td>
+<td style="text-align: right;">1.2422e-06</td>
+<td style="text-align: right;">93</td>
+</tr>
+<tr>
+<td>0b</td>
+<td style="text-align: right;">1906</td>
+<td style="text-align: right;">1909</td>
+<td style="text-align: right;">9.16034e-08</td>
+<td style="text-align: right;">5.87287e-05</td>
+<td style="text-align: right;">5.87754e-05</td>
+<td style="text-align: right;">2.1989e-07</td>
+<td style="text-align: right;">1.23875e-06</td>
+<td style="text-align: right;">79</td>
+</tr>
+<tr>
+<td>1a</td>
+<td style="text-align: right;">5396</td>
+<td style="text-align: right;">5394</td>
+<td style="text-align: right;">1.10954e-07</td>
+<td style="text-align: right;">0.000102052</td>
+<td style="text-align: right;">0.000103253</td>
+<td style="text-align: right;">2.77585e-07</td>
+<td style="text-align: right;">9.02087e-07</td>
+<td style="text-align: right;">64</td>
+</tr>
+<tr>
+<td>1b</td>
+<td style="text-align: right;">1190</td>
+<td style="text-align: right;">1191</td>
+<td style="text-align: right;">1.11326e-07</td>
+<td style="text-align: right;">1.41359e-06</td>
+<td style="text-align: right;">1.41498e-06</td>
+<td style="text-align: right;">2.11342e-07</td>
+<td style="text-align: right;">1.22652e-06</td>
+<td style="text-align: right;">71</td>
+</tr>
+<tr>
+<td>2a</td>
+<td style="text-align: right;">3253</td>
+<td style="text-align: right;">3237</td>
+<td style="text-align: right;">9.878e-08</td>
+<td style="text-align: right;">1.39999e-06</td>
+<td style="text-align: right;">1.40126e-06</td>
+<td style="text-align: right;">3.18535e-07</td>
+<td style="text-align: right;">1.23615e-06</td>
+<td style="text-align: right;">41</td>
+</tr>
+<tr>
+<td>2b</td>
+<td style="text-align: right;">5797</td>
+<td style="text-align: right;">5806</td>
+<td style="text-align: right;">9.78127e-08</td>
+<td style="text-align: right;">1.38084e-06</td>
+<td style="text-align: right;">1.38551e-06</td>
+<td style="text-align: right;">3.47332e-07</td>
+<td style="text-align: right;">1.18587e-06</td>
+<td style="text-align: right;">45</td>
+</tr>
+<tr>
+<td>3a</td>
+<td style="text-align: right;">2787</td>
+<td style="text-align: right;">2775</td>
+<td style="text-align: right;">8.87893e-08</td>
+<td style="text-align: right;">8.01018e-05</td>
+<td style="text-align: right;">8.03701e-05</td>
+<td style="text-align: right;">2.89684e-07</td>
+<td style="text-align: right;">1.13498e-06</td>
+<td style="text-align: right;">63</td>
+</tr>
+<tr>
+<td>3b</td>
+<td style="text-align: right;">12151</td>
+<td style="text-align: right;">12124</td>
+<td style="text-align: right;">8.88356e-08</td>
+<td style="text-align: right;">3.2702e-05</td>
+<td style="text-align: right;">3.28651e-05</td>
+<td style="text-align: right;">3.13304e-07</td>
+<td style="text-align: right;">1.16723e-06</td>
+<td style="text-align: right;">58</td>
+</tr>
+</tbody>
+</table>
+<p>The largest normalized RMS across all control products is 0.000223
+or less. Every control FITS validity flag matches and the largest
+FITS error is 1.25e-6 or less. All PB validity differences lie outside
+the crop and within 3.46e-7 of the 0.2 cutoff on the valid side.
+On 0b, one additional residual pixel differs by more than 0.0001
+Jy/beam on common support. At (218, 33, 0, 591) both masks are valid,
+CASA's PB is 0.20000002, CASA stores zero residual and the diagnostic
+stores −0.1208564 Jy/beam. This pixel also lies outside the crop.
+The owner extended the <a href="../../CASA%20%28C%2B%2B%29%20bugs/#iras16293-replay-of-the-cube-density-frame-mismatch-162">R1.1 UVW exception</a>
+to all eight half-windows. The production operator retains its
+consistent frame. The owner separately accepted the 514 PB validity differences
+and the additional 0b residual outlier for R1.1. All lie outside
+the guide crops. The original comparisons and tolerances remain
+unchanged.</p>
+<h2 id="figure-inventory-and-remaining-scope">Figure inventory and remaining scope<a class="headerlink" href="#figure-inventory-and-remaining-scope" title="Permanent link">&para;</a></h2>
+<p>The <a href="../artifacts/iras16293-guide-review.pdf">15-page review</a> covers
+the pointing illustration, figures 2–5, both panels numbered 6,
+the continuum crop, the line moments, a velocity selection and the
+density control. Figures 7–10 were unavailable from the guide media API.
+Phase and amplitude summaries use the gain tables. Figure 5 uses the
+first model on a fresh split. All 15,337 exported point identities
+match and the amplitude error is 1.011e-6. The field 0 velocity panel
+is visual only. CASA's velocity text export wrote headers and stalled
+both on the whole selection and on field 3. PNG export succeeded.
+All eight half-window cleans and FITS comparisons are complete.
+No API, dependency, persisted format or provider contract changed.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

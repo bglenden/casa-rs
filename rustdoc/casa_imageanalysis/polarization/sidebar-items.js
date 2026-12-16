@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["rmfit"],"struct":["FourierRmOptions","ImagePolTool","RmfitRequest","RmfitSummary","RotationMeasureOptions"]};

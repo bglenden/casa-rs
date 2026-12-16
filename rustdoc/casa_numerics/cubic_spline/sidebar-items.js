@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["SplineBoundary"],"fn":["evaluate_unit_cubic_spline","solve_tridiagonal","try_unit_cubic_spline_derivatives"],"struct":["CubicSpline","SplineRealOps"],"trait":["SplineReal"]};

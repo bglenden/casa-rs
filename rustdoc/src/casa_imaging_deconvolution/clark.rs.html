@@ -41,7 +41,7 @@
 <a href=#41 id=41 data-nosnippet>41</a>}
 <a href=#42 id=42 data-nosnippet>42</a>
 <a href=#43 id=43 data-nosnippet>43</a><span class="kw">const fn </span>clark_prepared_bytes&lt;<span class="kw">const </span>N: usize&gt;(shape: PlaneShape) -&gt; u64 {
-<a href=#44 id=44 data-nosnippet>44</a>    N <span class="kw">as </span>u64 * LinearRefresh::bytes(shape) + (N * size_of::&lt;LinearRefresh&gt;()) <span class="kw">as </span>u64
+<a href=#44 id=44 data-nosnippet>44</a>    N <span class="kw">as </span>u64 * LinearRefresh::centred_bytes(shape) + (N * size_of::&lt;LinearRefresh&gt;()) <span class="kw">as </span>u64
 <a href=#45 id=45 data-nosnippet>45</a>}
 <a href=#46 id=46 data-nosnippet>46</a>
 <a href=#47 id=47 data-nosnippet>47</a><span class="kw">impl</span>&lt;<span class="kw">const </span>N: usize&gt; ClarkPolarized&lt;N&gt; {

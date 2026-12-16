@@ -134,7 +134,7 @@
 <a href=#134 id=134 data-nosnippet>134</a>    (sample.field, sample.antenna, sample.feed)
 <a href=#135 id=135 data-nosnippet>135</a>}
 <a href=#136 id=136 data-nosnippet>136</a>
-<a href=#137 id=137 data-nosnippet>137</a><span class="kw">fn </span>sin_offset((longitude, latitude): (f64, f64), (lon0, lat0): (f64, f64)) -&gt; [f64; <span class="number">2</span>] {
+<a href=#137 id=137 data-nosnippet>137</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>sin_offset((longitude, latitude): (f64, f64), (lon0, lat0): (f64, f64)) -&gt; [f64; <span class="number">2</span>] {
 <a href=#138 id=138 data-nosnippet>138</a>    <span class="kw">let </span>(sin_lat, cos_lat) = latitude.sin_cos();
 <a href=#139 id=139 data-nosnippet>139</a>    <span class="kw">let </span>(sin_lat0, cos_lat0) = lat0.sin_cos();
 <a href=#140 id=140 data-nosnippet>140</a>    <span class="kw">let </span>(sin_delta, cos_delta) = (longitude - lon0).sin_cos();

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["write_model_scratch_msv4"]};
+window.SIDEBAR_ITEMS = {"fn":["write_component_scratch_msv4","write_model_scratch_msv4"]};
