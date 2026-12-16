@@ -23,7 +23,7 @@ ROOT_DOCS = {
 }
 PERF_PATHS = (
     "scripts/tutorial_parity/", "tools/atmosphere/", "suites/perf/imager/",
-    "tools/simulation/",
+    "tools/simulation/", "tools/tutorial-parity/", "tutorials/",
 )
 CRATE_AREAS = {"src", "resources", "tests", "examples", "benches"}
 TWO_SEGMENT_ROOTS = {"crates", "surfaces", "frontends", "dev", "suites"}

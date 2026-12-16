@@ -36,6 +36,13 @@ class ScopeTests(unittest.TestCase):
         self.assertTrue(scope.docs and scope.perf)
         self.assertEqual(scope.python, "none")
 
+    def test_tutorial_changes_select_perf_tools_without_full_rust(self):
+        scope = affected_scope(["tutorials/sim_alma_ppdisk.py", "tools/tutorial-parity/registry.json"])
+        self.assertEqual(scope.rust, "static")
+        self.assertTrue(scope.perf)
+        self.assertFalse(scope.docs)
+        self.assertEqual(scope.python, "none")
+
     def test_new_workspace_roots_select_owning_packages(self):
         owners = {
             "libs/casacore/casa-tables": "casa-tables",
