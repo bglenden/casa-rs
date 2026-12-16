@@ -10,6 +10,24 @@ from casars.tools import table
 from test_msexplore_formats import trial_store
 
 
+def test_field_against_time_uses_one_point_per_buffer(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    output = tmp_path / "field.txt"
+    args = dict(vis=str(source), xaxis="time", yaxis="field", coloraxis="scan",
+                showgui=False, plotfile=str(output), overwrite=True)
+    assert tasks.plotms(**args) is None
+    # CASA PlotMS 2.9.1 collapses all 10 baselines at each time.
+    points = [line.split() for line in output.read_text().splitlines() if line and not line.startswith("#")]
+    assert len(points) == 12
+    for index, point in enumerate(points):
+        assert point[0] == point[9] == f"{4895231290.733 + 10 * index:.3f}"
+        assert point[1:5] == ["0", "0", "1", "0"]
+    assert tasks.plotms(**(args | {"plotfile": str(output.with_suffix(".png"))})) is None
+    assert output.with_suffix(".png").read_bytes().startswith(b"\x89PNG")
+    with pytest.raises(tasks.TaskExecutionError, match="#1032"):
+        tasks.plotms(**args, averagedata=True, avgtime="30")
+
+
 def pointing_source(tmp_path):
     path = trial_store(tmp_path, "ms_trial.ms")
     reader = table()
