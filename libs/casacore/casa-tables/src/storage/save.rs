@@ -701,12 +701,14 @@ impl CompositeStorage {
                         .then_some(desc.col_name.as_str())
                 })
                 .collect();
-            let use_direct_indexed_rows = matches!(
-                group.dm_kind,
-                DataManagerKind::StandardStMan | DataManagerKind::IncrementalStMan
-            ) && filtered_rows.len() == effective_row_count
-                && group_col_indices.is_some()
-                && override_columns.is_empty();
+            // The indexed writers read the original cells, bypassing projection.
+            let direct_indices = group_col_indices.as_ref().filter(|_| {
+                matches!(
+                    group.dm_kind,
+                    DataManagerKind::StandardStMan | DataManagerKind::IncrementalStMan
+                ) && filtered_rows.len() == effective_row_count
+                    && override_columns.is_empty()
+            });
             let group_col_index = group_col_indices
                 .as_ref()
                 .and_then(|indices| (indices.len() == 1).then_some(indices[0]));
@@ -795,7 +797,7 @@ impl CompositeStorage {
                 continue;
             }
             let group_rows =
-                if group_values.is_none() && !use_direct_indexed_rows && override_sources.is_none()
+                if group_values.is_none() && direct_indices.is_none() && override_sources.is_none()
                 {
                     Some(project_rows_for_group(
                         filtered_rows,
@@ -803,7 +805,7 @@ impl CompositeStorage {
                         &group_col_descs,
                         group_col_indices.as_deref(),
                         column_overrides,
-                    ))
+                    )?)
                 } else {
                     None
                 };
@@ -819,7 +821,7 @@ impl CompositeStorage {
                         group_col_indices.is_some(),
                         if group_values.is_some() {
                             "borrowed_values"
-                        } else if use_direct_indexed_rows {
+                        } else if direct_indices.is_some() {
                             "direct_rows"
                         } else if override_sources.is_some() {
                             "override_sources"
@@ -852,7 +854,7 @@ impl CompositeStorage {
                             big_endian,
                             name,
                         )?
-                    } else if let Some(group_col_indices) = group_col_indices.as_ref() {
+                    } else if let Some(group_col_indices) = direct_indices {
                         write_ssm_file_indexed(
                             &data_path,
                             &group_col_descs,
@@ -891,7 +893,7 @@ impl CompositeStorage {
                             override_sources,
                             big_endian,
                         )?
-                    } else if let Some(group_col_indices) = group_col_indices.as_ref() {
+                    } else if let Some(group_col_indices) = direct_indices {
                         write_ism_file_indexed(
                             &data_path,
                             &group_col_descs,

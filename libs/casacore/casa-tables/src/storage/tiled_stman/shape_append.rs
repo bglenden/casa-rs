@@ -41,8 +41,16 @@ impl ShapeAppend {
         donor: &Path,
         columns: &[&str],
     ) -> Result<Self, StorageError> {
-        let target_dat = table_control::read_table_dat(&target.join("table.dat"))?;
-        let donor_dat = table_control::read_table_dat(&donor.join("table.dat"))?;
+        // A casacore writer can publish row additions in table.lock before
+        // rewriting table.dat. Match Table::open and the staged edit snapshot
+        // on both sides, including when no column can be copied encoded.
+        let descriptor = |path: &Path| -> Result<TableDatContents, StorageError> {
+            let mut dat = table_control::read_table_dat(&path.join("table.dat"))?;
+            dat.set_row_count(dat.effective_row_count(path, None));
+            Ok(dat)
+        };
+        let target_dat = descriptor(target)?;
+        let donor_dat = descriptor(donor)?;
         let payload_names = fs::read_dir(target)?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect::<std::io::Result<BTreeSet<_>>>()?;
