@@ -10491,8 +10491,749 @@
           "copy": false
         }
       ],
-      "state": "pending",
-      "runs": []
+      "state": "failed",
+      "runs": [
+        {
+          "native_build": "700500667044b036abb045d4025b1ca7cf2914f7",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 5211.409,
+          "native_seconds": 4424.746,
+          "casa_log_sha256": "e94ca47dd852784befff80f2c010753397b8d6fe379b9655a6f8f4e0e74cca0a",
+          "native_log_sha256": "a256e0a9d5c4781731a01a2f7dd4a83d222de75b2ff92fdbfb45fe454c4f18d1",
+          "original_comparison_sha256": "a0d4c4be8031726ad3d770a899bf790ed8119b999a18986f1b3e013c2d2d6d17",
+          "state": "failed",
+          "executed_script_sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835",
+          "build_kind": "macOS arm64 installed Python 3.12 wheel",
+          "wheel_sha256": "15a0aa32227f7c01b2be9b2dc7cecc73e40378a216d5ed7faaa44f4ff71a6846",
+          "guide_driver": "Same script as the release commit. The annual EVLA records are replayed through a local HTTP proxy. See mg0414-inputs.json for checksums.",
+          "note": "Same pinned NRAO baseline records served to both engines. Elapsed times include storage contention. Earlier network interruptions are excluded.",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "vla_mg0414_pband_line",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 2,
+                  "scans": 10,
+                  "rows": 1179738
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 2,
+                  "scans": 10,
+                  "rows": 1179738
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "MG0414_d1_data.ms": {
+                "rows": 1179738,
+                "native_rows": 1179738,
+                "samples": 2199031632,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 1781452400,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 1.1680318188789326e-11,
+                  "CORRECTED_DATA": 0.00021504347631878242,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": true
+              },
+              "MG0414_d1_calibrated.ms": {
+                "rows": 905179,
+                "native_rows": 905179,
+                "samples": 843626828,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 812850742,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0001919064769328346,
+                  "MODEL_DATA": 0.013396319497555724,
+                  "CORRECTED_DATA": 0.0001941851516528168,
+                  "WEIGHT": 2.1438962019059568e-07,
+                  "SIGMA": 0.0
+                },
+                "passed": false
+              },
+              "MG0414_d1_sc1.ms": {
+                "rows": 905179,
+                "native_rows": 905179,
+                "samples": 843626828,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 812038052,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.00019367391458457268,
+                  "MODEL_DATA": 0.0023676999217741765,
+                  "CORRECTED_DATA": 0.00019139857153350435,
+                  "WEIGHT": 2.930997715808775e-07,
+                  "SIGMA": 1.1279011992669186e-07
+                },
+                "passed": false
+              },
+              "MG0414_d1_sc2.ms": {
+                "rows": 904274,
+                "native_rows": 904274,
+                "samples": 842783368,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 811906046,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.00019126048094653215,
+                  "MODEL_DATA": 0.0018162689970800604,
+                  "CORRECTED_DATA": 0.0001918046139376051,
+                  "WEIGHT": 3.061472987767845e-05,
+                  "SIGMA": 1.523682231263033e-07
+                },
+                "passed": false
+              },
+              "MG0414_d1_sc3ap.ms": {
+                "rows": 904127,
+                "native_rows": 904127,
+                "samples": 842646364,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 15260,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 666711720,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 7.751584196670411e-05,
+                  "WEIGHT": 3.109806312415879e-05,
+                  "SIGMA": 1.680474894983494e-05
+                },
+                "passed": false
+              }
+            },
+            "caltables": {
+              "antpos.cal": {
+                "rows": 27,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 81,
+                "cparam_nrms": 0.0,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "tecim.cal": {
+                "rows": 84267,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 84267,
+                "cparam_nrms": 5.116722456967252e-08,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "rq.cal": {
+                "rows": 264924,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 1059668,
+                "cparam_nrms": 0.0,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "delays.cal": {
+                "rows": 27,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 52,
+                "cparam_nrms": 9.244939320096464e-05,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "bpphase.gcal": {
+                "rows": 6858,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 12986,
+                "cparam_nrms": 1.0022666267276803e-05,
+                "passed": true,
+                "snr_nrms": 2.97396682764698e-06
+              },
+              "bandpass.cal": {
+                "rows": 81,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 70044,
+                "cparam_nrms": 0.00016583788724335683,
+                "passed": true,
+                "snr_nrms": 0.0010407544066319665
+              },
+              "intphase.gcal": {
+                "rows": 6858,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 12986,
+                "cparam_nrms": 3.0058310641781086e-05,
+                "passed": true,
+                "snr_nrms": 7.4729758665953996e-06
+              },
+              "scanphase.gcal": {
+                "rows": 81,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 156,
+                "cparam_nrms": 2.6282071376335052e-05,
+                "passed": true,
+                "snr_nrms": 3.05409744587206e-06
+              },
+              "amp.gcal": {
+                "rows": 81,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 156,
+                "cparam_nrms": 1.5028257996729777e-05,
+                "passed": true,
+                "snr_nrms": 1.491464170514385e-06
+              },
+              "sc1.gcal": {
+                "rows": 3537,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 6812,
+                "cparam_nrms": 0.0014466040584844193,
+                "passed": false,
+                "snr_nrms": 0.0005123939213796215
+              },
+              "sc2.gcal": {
+                "rows": 7047,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 13548,
+                "cparam_nrms": 0.0013788272220426657,
+                "passed": false,
+                "snr_nrms": 2.2034842609545993e-05
+              },
+              "sc3ap.gcal": {
+                "rows": 7047,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 13548,
+                "cparam_nrms": 3.654987189201217e-05,
+                "passed": true,
+                "snr_nrms": 1.2390917547879523e-05
+              }
+            },
+            "images": {
+              "MG0414_d1_cont_R03.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.10785444453598693,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_R03.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_R03.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.01535781052293708,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_R03.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_R03.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.11695747451170531,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_R03.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.12032241863430988,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_R03.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.3625822053742933,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc1.R03.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0674180448370327,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc1.R03.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc1.R03.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0019255693335546796,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc1.R03.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc1.R03.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.11695749725132273,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc1.R03.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.1196448757072895,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc1.R03.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.3625822053742933,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc2_R03.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.06142281644450748,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc2_R03.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc2_R03.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0015120049123179778,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc2_R03.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc2_R03.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.11696927669507498,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc2_R03.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.13115507343762872,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc2_R03.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.36255896537505455,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc3ap_R03.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.05178384894555076,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc3ap_R03.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc3ap_R03.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0009172866981017336,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc3ap_R03.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc3ap_R03.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.09143636327738693,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc3ap_R03.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.10883496991642361,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc3ap_R03.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.26650938028343707,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.image": {
+                "casa_exists": true,
+                "native_exists": false,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.image.pbcor": {
+                "casa_exists": true,
+                "native_exists": false,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.mask": {
+                "casa_exists": true,
+                "native_exists": false,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.model": {
+                "casa_exists": true,
+                "native_exists": false,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.pb": {
+                "casa_exists": true,
+                "native_exists": false,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.psf": {
+                "casa_exists": true,
+                "native_exists": false,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.residual": {
+                "casa_exists": true,
+                "native_exists": false,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.sumwt": {
+                "casa_exists": true,
+                "native_exists": false,
+                "passed": false
+              }
+            },
+            "pngs": {
+              "MG0414_d1_data.ms.IGS_TEC_at_site.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "MG0414_d1_data.ms/.IGS_TEC_at_site.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_3C48_corr_amp_freq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_3C48_corr_amp_time.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_3C48_corr_amp_time_post_ea17.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_3C48_corr_phase_freq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_3C48_corr_phase_time.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_3C48_preapply_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_3C48_preapply_amp_time.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_3C48_preapply_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_3C48_preapply_scanphase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_delays_cal.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_ea01_post_flag.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              },
+              "plotms_ea01_pre_flag.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true
+              }
+            },
+            "passed": false,
+            "task_errors": {
+              "native/task_gaps/tclean_line_cube": "TaskExecutionError: tclean failed: native imaging run refused: products needs 483484505035 bytes but the resource policy leaves 11738321329 free"
+            }
+          }
+        }
+      ]
     },
     {
       "id": "sim_alma_ppdisk",

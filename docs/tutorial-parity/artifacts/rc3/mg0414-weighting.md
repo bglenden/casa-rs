@@ -54,3 +54,24 @@ Use the complete first and last target scans, 8 and 15, with the flags saved bef
 Each column is a norm of a difference, so adding columns does not recover the net difference. On these scans the first effect tracks the initial model. In the second solve the incoming data have already had those first gains applied. The largest change comes from replacing those data. Neither full-table failure is counted as a pass.
 
 The saved WEIGHT column of the second phase-calibrated MeasurementSet has already been modified by the **next** amplitude and phase application. Using that column for the earlier image gives a CASA PSF error of 0.0553. Reconstructing the original weights from inverse squared SIGMA reduces it to 0.0000000982. The control record retains both results.
+
+### Checking all four continuum images
+
+For the last three continuum images, reconstruct each major-cycle PSF and residual from that engine’s saved data and model. Use the flag version preceding the next application or flagging step, and the weights effective at the time of imaging. The six replays have sum-of-weights relative error below 0.00000005, PSF normalized RMS below 0.00000014 and residual normalized RMS below 0.00000070. This tests the gridding and final subtraction with the chosen models. Only the first image has the additional common-input and independently selected component test above.
+
+## Flagging and spectral line
+
+The full unmodified guide compared 842,646,364 flags in the last MeasurementSet. All flags agreed before RFLAG. The 31.69 million differences in the earlier #2805 report arose when RFLAG did not run. In this run, both tasks executed.
+
+| Flag version | Autocorrelation differences | Cross-correlation differences |
+| --- | ---: | ---: |
+| Before RFLAG | 0 | 0 |
+| After RFLAG | 15,248 | 22 |
+| After flagging ea09 | 15,248 | 20 |
+| After flagging ea14 | 15,248 | 12 |
+
+CASA’s RFLAG on a private copy of the native DATA with the pre-RFLAG flags restored matched every native flag and row flag. The changes follow the data supplied to RFLAG. The final visibility DATA, WEIGHT and SIGMA have normalized RMS of 0.00007752, 0.00003110 and 0.00001680, respectively. The remaining flag differences fail the exact comparison.
+
+The final line cube did not start on the 24 GiB Mac. Its `tclean` settings include `niter=10000000` and no major-cycle limit. The resource check estimated 483,484,505,035 bytes for product creation with 11,738,321,329 bytes available. This is a memory estimate for a worst-case history of cycles, not the observed memory use. The CASA log shows a threshold stop at 18,760 iterations in five major cycles. The unmodified run retains the task error and the eight missing cube products.
+
+A 32 by 32 cube on the small Linux installation fixture also fails the estimate with the 10-million-iteration ceiling on both the installed RC3 and a main development build. Setting `nmajor=32` in that diagnostic lets it stop at the high test threshold after zero minor iterations. See the [full controls](mg0414-controls.json) for the exact parameters. A successful capped control cannot satisfy the unmodified guide test.

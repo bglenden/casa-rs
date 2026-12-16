@@ -2,7 +2,18 @@
 
 The [release/1.0 build](https://github.com/bglenden/casa-rs/commit/ca93e5877c4928818ca85c9e72132c1ca0f1dec6) is untagged. It includes [#2803](https://github.com/bglenden/casa-rs/pull/2803), [#2808](https://github.com/bglenden/casa-rs/pull/2808) and [#2810](https://github.com/bglenden/casa-rs/pull/2810). The shared fixes landed on main in [#2804](https://github.com/bglenden/casa-rs/pull/2804), [#2807](https://github.com/bglenden/casa-rs/pull/2807) and [#2809](https://github.com/bglenden/casa-rs/pull/2809). This branch holds evidence separately so that adding results cannot move the release commit.
 
-The planned tag is `v1.0.0-rc3`. The final [release CI](https://github.com/bglenden/casa-rs/actions/runs/49921092502) and [Python Release rehearsal](https://github.com/bglenden/casa-rs/actions/runs/49921097666) are for `ca93e5877`. The strict documentation job passed. All 4,459 regular files in the source distribution have identical names, executable permissions and content to the preceding build. The installed results below refer to that earlier build until the final wheel checks are recorded.
+The planned tag is `v1.0.0-rc3`. **This commit is blocked.** [Release CI](https://github.com/bglenden/casa-rs/actions/runs/49921092502) found one Rust test failure. The unmodified MG0414 guide separately reported a refusal to start the last cube. Neither result is waived.
+
+## Checks on ca93e5877
+
+[Python Release](https://github.com/bglenden/casa-rs/actions/runs/49921097666) built all nine files and skipped publication. The [package and test record](final-package.json) includes archive and member digests, job results, installed test names, C++ interoperability and the raw measurements. The SHA-256 of the release bundle is `477abb66746fe6d834ab7c52c3446cf90af723ae0ab4e569f1e6e3ad3b716e87`. It identifies this rehearsal only.
+
+- The [comparison with the preceding build](member-comparison.json) checked uncompressed member bytes and executable permissions. The 4,459-file source distribution and both FFTW files are byte-identical. All three Mac extensions are identical. Each Linux extension differs only in the GNU build ID and the static symbol name table. The executable sections are identical.
+- The three Python versions on each platform below installed the new wheels and ran `tclean` from clean environments. Both sets of 65 Python 3.12 cases passed. The selected round-trip columns matched exactly and the rollback checks passed.
+- All 14 CPU and Metal rows met the numerical, mask and beam checks. Maximum normalized RMS was 0.00000391. The same two raw inventory checks failed on the CASA `.gridwt` directory.
+- `just release-cpp-interop` passed with casacore 3.7.1 in 258 seconds on the same Git tree. There were 552 passes, no failures and ten ignored entries. The record identifies each ignored case.
+- The [Rust test job](https://github.com/bglenden/casa-rs/actions/runs/49921092502/job/153860375567) had 6,878 passes, one failure and 48 skips. Planning a measured 8191 by 8191 real double-precision FFT on Linux retained 2,265,120 bytes. That exceeds the 2,097,152-byte per-pair charge. An isolated local run passed. The hosted observation still disproves the bound. The aggregate lint and test job reported the same failure. The docs, Python package, smoke and performance tooling jobs passed.
+- The [review of subsequent fixes](https://github.com/bglenden/casa-rs/pull/2803) was refreshed through main `70f409b48` and `prep/1.1.0-rc1` at `ee482d463`. The latter changes the 1.1 version and release documents. The FFTW allowance in [#2704](https://github.com/bglenden/casa-rs/pull/2704) applies to this Linux failure. Both branches also need the static-mask resource check investigated in [MG0414](mg0414-weighting.md).
 
 ## Installed packages from the preceding build
 
@@ -21,7 +32,7 @@ The [preceding build](https://github.com/bglenden/casa-rs/commit/700500667044b03
 
 ## Tutorial results
 
-[All 20 guides](guides.md) passed Jupytext conversion and notebook parsing. The [measurements](guides.json) record individual builds, inputs, task errors, wall times and product comparisons. They span development runs and rehearsal wheels. Start with the [audit of the original #2805 dispositions](historical-products.md) before interpreting a failure. No accepted difference is counted as a numerical pass.
+[All 20 guides](guides.md) passed Jupytext conversion and notebook parsing. The [measurements](guides.json) record individual builds, inputs, task errors, wall times and product comparisons. They span development runs and rehearsal wheels. Eight passed outright, eleven had at least one raw failure and one stops at unsupported single-dish import options. Of 369 historically listed products, 156 now pass, 174 fail and 39 were not measured. Eight more product failures were outside the old list. Start with the [audit of the original #2805 dispositions](historical-products.md) before interpreting a failure. No accepted difference is counted as a numerical pass.
 
 The [1.0 investigation](https://github.com/bglenden/casa-rs/blob/ca93e5877c4928818ca85c9e72132c1ca0f1dec6/docs/tutorial-parity/rc3.md) gives the controls and scope for each guide. The following observations matter for review.
 
@@ -34,7 +45,7 @@ The [1.0 investigation](https://github.com/bglenden/casa-rs/blob/ca93e5877c49288
 | G55 and VLA self-calibration | G55 differs in 2,452 of 699,494,400 flags. Replaying both flaggers on either common input matched exactly. Four spectral-index masks in the self-calibration guide differ at the data-dependent cutoff. Earlier missing plots are preserved in the scores. The later coordinate controls are separate. |
 | W49A, 3C391 and the Sunspot mosaic | The earlier CLEAN and weighting investigations still apply to the corresponding measurements. W49A reaches 0.0284 normalized RMS on a restored image. The initial 3C391 multiscale image differs by 0.00107 and its residual by 0.02474. The self-calibrated images pass. For the Sunspot guide the final Kelvin image differs by 0.0271 after the long Clark CLEAN. The single-dish image now agrees to 0.0000662. |
 | ALMA disk and ACA simulations | A CLEAN selection between peaks differing by seven parts per million explains the disk model discrepancy. The restored image agrees within 0.0000882. CASA stopped before producing four ACA feather products. [Feathering on common inputs](guide-controls.json) checks that step separately. |
-| MG0414 | Both engines use the [same NRAO correction records](mg0414-inputs.json). Full HTTP and HTTPS downloads agreed for all 17 years. A separate antenna-position control gave identical offsets and flags. An [independent replay of the initial image](mg0414-weighting.md) traces its 0.107854 difference to the precision of the Briggs density. The spectral cube is still being checked. |
+| MG0414 | Both engines use the [same NRAO correction records](mg0414-inputs.json). Full HTTP and HTTPS downloads agreed for all 17 years. A separate antenna-position control gave identical offsets and flags. An [independent replay of the initial image](mg0414-weighting.md) traces its 0.107854 difference to the precision of the Briggs density. CASA reproduced every native RFLAG decision on native data. The original guide had 12 cross-correlation and 15,248 autocorrelation flag differences after manual selections. Its cube failed the memory check. |
 
 ## Compatibility with upstream tests
 

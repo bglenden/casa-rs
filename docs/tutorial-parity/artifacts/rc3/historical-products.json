@@ -4,15 +4,15 @@
     "path": "tools/tutorial-parity/registry.json",
     "sha256": "7c6c17ee311f97edee6668c1654f03ae59dff68f184bd64664558bab75881f29"
   },
-  "observations_sha256": "a42b2671e432fe2c816d4682f80ce521b35edf8a269b4cc4a09332233166c7cf",
+  "observations_sha256": "62abfc80ce955bc8f7cb2c974001e8608de6881d0f5a0218d4579087bafbab94",
   "observations_file": "guides.json",
   "scoring_changes": 0,
   "totals": {
     "other": 8,
     "listed": 369,
-    "passing": 135,
-    "failing": 141,
-    "unmeasured": 93
+    "passing": 156,
+    "failing": 174,
+    "unmeasured": 39
   },
   "guides": [
     {
@@ -4634,10 +4634,11 @@
     },
     {
       "id": "vla_mg0414_pband_line",
-      "guide_result": "pending",
-      "last_run_index": null,
+      "guide_result": "failed",
+      "last_run_index": 0,
       "counts": {
-        "unmeasured": 54,
+        "passing": 21,
+        "failing": 33,
         "other": 0,
         "listed": 54
       },
@@ -4646,379 +4647,811 @@
           "name": "MG0414_d1_data.ms",
           "historically_listed": true,
           "historical_note": "DATA (0.0), setjy Perley-Butler 2017 MODEL_DATA (1.17e-11), WEIGHT (0.0), SIGMA (0.0) NRMS and flags (0 diffs across 1.78B samples) pass strictly; CORRECTED_DATA (0.120 NRMS) differs because tecim.cal was absent (#2797).",
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "MG0414_d1_data.ms"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_calibrated.ms",
           "historically_listed": true,
           "historical_note": "Strict row-count match (905,179 rows); lacks MODEL_DATA column on native because tclean fails on EVLA P-band CasaEvlaCommon (#2798); same for MG0414_d1_sc1.ms (905,179 rows) and MG0414_d1_sc2.ms (904,274 rows).",
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "MG0414_d1_calibrated.ms"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_sc1.ms",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "MG0414_d1_sc1.ms"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_sc2.ms",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "MG0414_d1_sc2.ms"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_sc3ap.ms",
           "historically_listed": true,
           "historical_note": "31.69M flag disagreements (plus downstream 6.27% DATA / 3.57% WEIGHT diff) from skipped full-MS flagdata(mode='rflag') (#2780) and missing tecim/tclean (#2797, #2798).",
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "MG0414_d1_sc3ap.ms"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "tecim.cal",
           "historically_listed": true,
           "historical_note": "casars lacks casatasks.private.tec_maps helper (#2797); standalone gencal(caltype='tecim') probe from CASA's IGS_TEC.im passes strictly (84,267 rows, 0 flag diffs, 5.12e-8 CPARAM NRMS, #172).",
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "tecim.cal"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "delays.cal",
           "historically_listed": true,
           "historical_note": "End-to-end 7.39e-2 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 9.24e-5 NRMS and 0 flag diffs.",
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "delays.cal"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "bpphase.gcal",
           "historically_listed": true,
           "historical_note": "End-to-end 0.461 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 1.56e-6 NRMS and 0 flag diffs.",
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "bpphase.gcal"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "intphase.gcal",
           "historically_listed": true,
           "historical_note": "End-to-end 0.461 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 2.90e-5 NRMS and 0 flag diffs.",
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "intphase.gcal"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "scanphase.gcal",
           "historically_listed": true,
           "historical_note": "End-to-end 0.456 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 2.70e-5 NRMS and 0 flag diffs.",
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "scanphase.gcal"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "sc1.gcal",
           "historically_listed": true,
           "historical_note": "Isolated probe on CASA's post-tclean MG0414_d1_calibrated.ms passes strictly (3,537 rows, 0 flag diffs, 9.17e-7 NRMS).",
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "sc1.gcal"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "sc2.gcal",
           "historically_listed": true,
           "historical_note": "Isolated probe on CASA's MG0414_d1_sc1.ms gives 7,047 rows, 0 flag diffs, 1.64e-3 CPARAM NRMS.",
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "sc2.gcal"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "sc3ap.gcal",
           "historically_listed": true,
           "historical_note": "Isolated probe on CASA's MG0414_d1_sc2.ms passes strictly (7,047 rows, 0 flag diffs, 8.09e-4 NRMS).",
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "sc3ap.gcal"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_data.ms.IGS_TEC_at_site.png",
           "historically_listed": true,
           "historical_note": "Generated only by CASA's casatasks.private.tec_maps (#2797).",
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "MG0414_d1_data.ms.IGS_TEC_at_site.png"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "plotms_3C48_corr_amp_time_post_ea17.png",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "plotms_3C48_corr_amp_time_post_ea17.png"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "plotms_3C48_corr_phase_time.png",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "plotms_3C48_corr_phase_time.png"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "plotms_3C48_preapply_amp_time.png",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "plotms_3C48_preapply_amp_time.png"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "plotms_3C48_preapply_scanphase.png",
           "historically_listed": true,
           "historical_note": "plotms rejects avgchannel='1e8' scientific notation string (#2801); applies to all 4 time-averaged plotms PNGs (all 8 other plotms PNGs pass strictly).",
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "plotms_3C48_preapply_scanphase.png"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_R03.image",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_R03.image"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_R03.mask",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_R03.mask"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_R03.model",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_R03.model"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_R03.pb",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_R03.pb"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_R03.psf",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_R03.psf"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_R03.residual",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_R03.residual"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_R03.sumwt",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_R03.sumwt"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc1.R03.image",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc1.R03.image"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc1.R03.mask",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc1.R03.mask"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc1.R03.model",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc1.R03.model"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc1.R03.pb",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc1.R03.pb"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc1.R03.psf",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc1.R03.psf"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc1.R03.residual",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc1.R03.residual"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc1.R03.sumwt",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc1.R03.sumwt"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc2_R03.image",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc2_R03.image"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc2_R03.mask",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc2_R03.mask"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc2_R03.model",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc2_R03.model"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc2_R03.pb",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc2_R03.pb"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc2_R03.psf",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc2_R03.psf"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc2_R03.residual",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc2_R03.residual"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc2_R03.sumwt",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc2_R03.sumwt"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc3ap_R03.image",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc3ap_R03.image"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc3ap_R03.mask",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc3ap_R03.mask"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc3ap_R03.model",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc3ap_R03.model"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc3ap_R03.pb",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc3ap_R03.pb"
+              ],
+              "passed": true
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc3ap_R03.psf",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc3ap_R03.psf"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc3ap_R03.residual",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc3ap_R03.residual"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_cont_sc3ap_R03.sumwt",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_cont_sc3ap_R03.sumwt"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_line_sc3ap_vel_R03.image",
           "historically_listed": true,
           "historical_note": "Native tclean rejects EVLA P-band (389.92 / 386.28 MHz) in CasaEvlaCommon (#2798); applies to all 36 MG0414_d1_cont_* and MG0414_d1_line_sc3ap_vel_R03.* images.",
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_line_sc3ap_vel_R03.image"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_line_sc3ap_vel_R03.image.pbcor",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_line_sc3ap_vel_R03.image.pbcor"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_line_sc3ap_vel_R03.mask",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_line_sc3ap_vel_R03.mask"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_line_sc3ap_vel_R03.model",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_line_sc3ap_vel_R03.model"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_line_sc3ap_vel_R03.pb",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_line_sc3ap_vel_R03.pb"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_line_sc3ap_vel_R03.psf",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_line_sc3ap_vel_R03.psf"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_line_sc3ap_vel_R03.residual",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_line_sc3ap_vel_R03.residual"
+              ],
+              "passed": false
+            }
+          ]
         },
         {
           "name": "MG0414_d1_line_sc3ap_vel_R03.sumwt",
           "historically_listed": true,
           "historical_note": null,
-          "result": "unmeasured",
-          "observations": []
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "MG0414_d1_line_sc3ap_vel_R03.sumwt"
+              ],
+              "passed": false
+            }
+          ]
         }
       ]
     },

@@ -23,7 +23,7 @@ Each line identifies its own build. Some development runs preceded the installed
 | `vla_g55_flagging` | development | 1,115.26 | 1,470.65 | 1/2 | – | 9/11 | failed |
 | `vla_g192_bandpass_slope` | development | 625.24 | 623.70 | 1/1 | – | 22/22 | pass |
 | `vla_3c129_pband_continuum` | fa950b459 | 30,305.57 | 27,976.40 | 1/3 | 5/32 | 22/23 | failed |
-| `vla_mg0414_pband_line` | – | – | – | – | – | – | pending |
+| `vla_mg0414_pband_line` | 700500667 | 5,211.41 | 4,424.75 | 1/5 | 9/36 | 14/14 | failed |
 | `sim_alma_ppdisk` | fa950b459 | 14.88 | 10.66 | – | 11/15 | 4/4 | failed |
 | `sim_vla_ppdisk` | fa950b459 | 612.20 | 248.22 | 14/14 | 134/134 | 29/29 | pass |
 | `sim_alma_simalma` | fa950b459 | 215.94 | 40.08 | 5/5 | 55/55 | 14/14 | pass |

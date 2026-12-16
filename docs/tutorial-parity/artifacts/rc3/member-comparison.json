@@ -1,0 +1,313 @@
+{
+  "after": "ca93e5877c4928818ca85c9e72132c1ca0f1dec6",
+  "assets": {
+    "build-fftw.sh": {
+      "after_contents": "a764d46ff98896e37840b0d9d18530cf87f8384ceba1aa0fcb756a27cdae34c1",
+      "after_sha256": "067289a9ff360a1b59b91cb1747baf95f4b960f5ab3323c0d4b06f49439ab9f6",
+      "before_contents": "a764d46ff98896e37840b0d9d18530cf87f8384ceba1aa0fcb756a27cdae34c1",
+      "before_sha256": "067289a9ff360a1b59b91cb1747baf95f4b960f5ab3323c0d4b06f49439ab9f6",
+      "changed_members": {},
+      "members": 1,
+      "same_file": true
+    },
+    "casa_rs_python-1.0.0rc3-cp310-cp310-macosx_11_0_arm64.whl": {
+      "after_contents": "60ef69a634e6b5ebeb7de8d7c54a61198dfa60db2b3dbd908e9ee5c6647a63ea",
+      "after_sha256": "24ceb5780793f7c562f7820b528ded848521418c47648374042cfb17cf2390ed",
+      "before_contents": "8984da4b43b360eaa51db4617e6a075e052f6aadb904a8321a454b03c568777f",
+      "before_sha256": "5f97685c95a03399254688da66942bc4abe2b2f57f4728dc8d6bea5761474468",
+      "changed_members": {
+        "casa_rs_python-1.0.0rc3.dist-info/RECORD": {
+          "after": [
+            "30818a6a8eb5514dd33cf12f15c0b711cf35a5fa7728a9b8b14ffd28e77f5957",
+            0
+          ],
+          "before": [
+            "02c5ec3684f425742264890e97f5ff8fe2063db6e610ae3a872892a7380632d6",
+            0
+          ]
+        },
+        "casa_rs_python-1.0.0rc3.dist-info/sboms/casars-python.cyclonedx.json": {
+          "after": [
+            "ba8d8f3d721f90be2f3c94e76440c94d4523a7e3c7b46abc09b7f344f0466de1",
+            0
+          ],
+          "before": [
+            "b5b76f77965d1683f65debe71041e0bfd9f57c535cf22cd939ee7de3b212b547",
+            0
+          ]
+        }
+      },
+      "extension_sha256": "89bbe921d608be2cc1b70ddca2d86ccb1ac7bb79060ac565b5f02eb2e543efe1",
+      "members": 37,
+      "same_extension": true,
+      "same_file": false,
+      "same_runtime_payload": true
+    },
+    "casa_rs_python-1.0.0rc3-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+      "after_contents": "a283a43436dd713e3c313d1e71a41ef5b8d887bf7005d58eb07d62c3d87f7c39",
+      "after_sha256": "c0a3db0abbf90fa722e0ae2292881f2f4ee801b978da0067cba98a6b8d9571c5",
+      "before_contents": "be840d19fbccf3ebcc046cf8946f2439d65be9109357956f2d304b11d2289d4a",
+      "before_sha256": "6b6f1f2f8624289de76ab032e3bc2ede847aeb82254430e14c8d763d6943b061",
+      "changed_members": {
+        "casa_rs_python-1.0.0rc3.dist-info/RECORD": {
+          "after": [
+            "d3c52fc6e11ec315e6527b2e203800bbd5293544a9e86c86492e127302fc0ef8",
+            0
+          ],
+          "before": [
+            "53bdcec49a3925fea59c6ed1db88d2305a21c7f9b27aae5f3ea34afa9dd18349",
+            0
+          ]
+        },
+        "casa_rs_python-1.0.0rc3.dist-info/sboms/casars-python.cyclonedx.json": {
+          "after": [
+            "51e938920b4350433356d0022cec4b0f40db5e8a688f07123f2e3d001ca41641",
+            0
+          ],
+          "before": [
+            "906095e30ef0391cdee893efda98d3159f13bceccd169d8397adbabb5259c80c",
+            0
+          ]
+        },
+        "casars/_core.cpython-310-x86_64-linux-gnu.so": {
+          "after": [
+            "1d1672657b0319f6dc384f066ea3af89bafd906db301320287f3ac0793a387b2",
+            73
+          ],
+          "before": [
+            "a2107277dc00d707af293e54cb7702cbd80f77803fc680193af777a745e9690d",
+            73
+          ]
+        }
+      },
+      "elf": {
+        "differences": {
+          ".note.gnu.build-id": {
+            "after": "20c0b3c155ef716cf5c55f14746711c56df7e2ea244fc75f4305f6e3df15d192",
+            "before": "45274c976dd55b93c68a22c770815a4bd71603b3eb2931a24e437132f5525d41",
+            "length": 36
+          },
+          ".strtab": {
+            "after": "b893b0828ed4784a815ea0c9f1722fd7ca147c03ec9fba8385db5ce011b06fdf",
+            "before": "0aa2e506cec1bb56a78af42c7df63e9832a64e71d9a05dbabed69e4061925a8e",
+            "length": 10565280
+          }
+        },
+        "sha256_common_allocated_sections_except_build_id": "4e91b275fc96b150e435647271faf71f6651f73209c67c3dbef6bca199bf37e4"
+      },
+      "extension_sha256": "1d1672657b0319f6dc384f066ea3af89bafd906db301320287f3ac0793a387b2",
+      "members": 37,
+      "same_extension": false,
+      "same_file": false,
+      "same_runtime_payload": false
+    },
+    "casa_rs_python-1.0.0rc3-cp311-cp311-macosx_11_0_arm64.whl": {
+      "after_contents": "6b53d97e131632451bed9bbc1f131cc9715bc32c8eeee97eafcf6f6f40049ae2",
+      "after_sha256": "57396c0950a24f0000e4ff1443fef47eae0b356b6b2466d7a5ab086d34916228",
+      "before_contents": "8aad92105ce43bca11a2ddfa2e303e13144999e5cbf3fd88a808267c530ba552",
+      "before_sha256": "3b846199337b17989afc72e34ecea35e39f6d3460b3d0b61f88cde14276dd697",
+      "changed_members": {
+        "casa_rs_python-1.0.0rc3.dist-info/RECORD": {
+          "after": [
+            "5c62efa52414e9ef0f6e8a9e74b048829226fc30f8363ea4db588e08865d71b6",
+            0
+          ],
+          "before": [
+            "13b079d67de094b72ffeacf94f3ea25aee0a37fbae9c563724c2cb2d2d96a119",
+            0
+          ]
+        },
+        "casa_rs_python-1.0.0rc3.dist-info/sboms/casars-python.cyclonedx.json": {
+          "after": [
+            "ba8d8f3d721f90be2f3c94e76440c94d4523a7e3c7b46abc09b7f344f0466de1",
+            0
+          ],
+          "before": [
+            "b5b76f77965d1683f65debe71041e0bfd9f57c535cf22cd939ee7de3b212b547",
+            0
+          ]
+        }
+      },
+      "extension_sha256": "aa70a8cc4880ddf5a481bbc88686397df7eedf581480570a0c45d56df5753a0c",
+      "members": 37,
+      "same_extension": true,
+      "same_file": false,
+      "same_runtime_payload": true
+    },
+    "casa_rs_python-1.0.0rc3-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+      "after_contents": "de4d6e5f473201077c34a298a226ec14fac2dbae474d675e00f763d209299780",
+      "after_sha256": "b6fd0a58a4c76a286bc3032ca180f0fb80475a6522d344ea13616a9af7d3ff73",
+      "before_contents": "cad4bba825ce1c3af682c9424b3923fc0410657f868951af922c40ed5a656908",
+      "before_sha256": "05cb991515c139662e46b8b92fca6c2f04019ef7809642c8db842eb341b18b2e",
+      "changed_members": {
+        "casa_rs_python-1.0.0rc3.dist-info/RECORD": {
+          "after": [
+            "cdcd1fd52e853e2bd8e61bacbda9c8d6f5f059cd0b389b513aad8857811b5e07",
+            0
+          ],
+          "before": [
+            "2d4ffd982b1bc34c7c4a09621e439485ef91e6f6a62f1ef748e33fb4af7e7c28",
+            0
+          ]
+        },
+        "casa_rs_python-1.0.0rc3.dist-info/sboms/casars-python.cyclonedx.json": {
+          "after": [
+            "51e938920b4350433356d0022cec4b0f40db5e8a688f07123f2e3d001ca41641",
+            0
+          ],
+          "before": [
+            "906095e30ef0391cdee893efda98d3159f13bceccd169d8397adbabb5259c80c",
+            0
+          ]
+        },
+        "casars/_core.cpython-311-x86_64-linux-gnu.so": {
+          "after": [
+            "60ed1ed4ab4de2017ec647fcc0d40af5aa3598e592b9a7cc02d26e0e4a39ccba",
+            73
+          ],
+          "before": [
+            "e69d3037eb0768063bf55b8f25391cf1e31958453e0d1f219701101d54737399",
+            73
+          ]
+        }
+      },
+      "elf": {
+        "differences": {
+          ".note.gnu.build-id": {
+            "after": "dafe85fdf6c52735bf137c1e89493fc851324b5d9eabda84759a5f7452181f2a",
+            "before": "d63b41ebe0d75c7db9249bc6f369cd46be486d48609bb1dcc56c9628c083b9a9",
+            "length": 36
+          },
+          ".strtab": {
+            "after": "2dd19a7409d1327092a4873863cffcd65c24951a70cf16469ae93b5e3ece6437",
+            "before": "45e4b94ca43eaf295c80987c207e50cc9093e220d20dcbb36ed3f9d543e6c774",
+            "length": 10564524
+          }
+        },
+        "sha256_common_allocated_sections_except_build_id": "48a53ab3266089729ccb10bb4e65bd8fc1f27fd1694b47582e429e28bae95c42"
+      },
+      "extension_sha256": "60ed1ed4ab4de2017ec647fcc0d40af5aa3598e592b9a7cc02d26e0e4a39ccba",
+      "members": 37,
+      "same_extension": false,
+      "same_file": false,
+      "same_runtime_payload": false
+    },
+    "casa_rs_python-1.0.0rc3-cp312-cp312-macosx_11_0_arm64.whl": {
+      "after_contents": "ee43967635671ee72262ca689717cfac1021f89cc6c2e1a3ac2cf84366a7f41c",
+      "after_sha256": "df862b2235e04f9985fd4577f367c5001776fe98c7b64885052462b114068c5a",
+      "before_contents": "74f75587851921128597d1ee4b87ff09024f7d76ec83c40e39ee9eb5e02091d6",
+      "before_sha256": "15a0aa32227f7c01b2be9b2dc7cecc73e40378a216d5ed7faaa44f4ff71a6846",
+      "changed_members": {
+        "casa_rs_python-1.0.0rc3.dist-info/RECORD": {
+          "after": [
+            "99ef9e168588ab8cc4da39f0cc04a845543dbff14b26515894445ae98e899a8c",
+            0
+          ],
+          "before": [
+            "c7e7942e9fa3aa72a539808aefefd6f92cde8e54c807855d995a2f0544ae1547",
+            0
+          ]
+        },
+        "casa_rs_python-1.0.0rc3.dist-info/sboms/casars-python.cyclonedx.json": {
+          "after": [
+            "ba8d8f3d721f90be2f3c94e76440c94d4523a7e3c7b46abc09b7f344f0466de1",
+            0
+          ],
+          "before": [
+            "b5b76f77965d1683f65debe71041e0bfd9f57c535cf22cd939ee7de3b212b547",
+            0
+          ]
+        }
+      },
+      "extension_sha256": "8dcdd99b450f19136c1dccde5babb4c0d372fccaa20f2af57b3f0c25c4c823b7",
+      "members": 37,
+      "same_extension": true,
+      "same_file": false,
+      "same_runtime_payload": true
+    },
+    "casa_rs_python-1.0.0rc3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+      "after_contents": "8f62ed2b2def61b971e38b8721d807ce6d9ea08763bebabc6467b4301e771d4c",
+      "after_sha256": "6175018bc8bad9c484d110f260d1a3e5dd1a9ae6f764127cc3fb4d42f85fe452",
+      "before_contents": "2cae0f1da39ce82ee99db8c882ac73b7e2cc533e0e8d539cf8cb95300ba6ca4f",
+      "before_sha256": "28fae021fd0c3c9ae8ac28c16bc1f29e71366ace4f2580c55325e59b9911257e",
+      "changed_members": {
+        "casa_rs_python-1.0.0rc3.dist-info/RECORD": {
+          "after": [
+            "21282c55ba50b26e24ba5cbe8d3b4f1b92c7eaa156b72f1a2d045103a5d4855d",
+            0
+          ],
+          "before": [
+            "097b3531019b95526ced681ffef409badb4ca30f78f1ae7e2d127df31d1a6de8",
+            0
+          ]
+        },
+        "casa_rs_python-1.0.0rc3.dist-info/sboms/casars-python.cyclonedx.json": {
+          "after": [
+            "51e938920b4350433356d0022cec4b0f40db5e8a688f07123f2e3d001ca41641",
+            0
+          ],
+          "before": [
+            "906095e30ef0391cdee893efda98d3159f13bceccd169d8397adbabb5259c80c",
+            0
+          ]
+        },
+        "casars/_core.cpython-312-x86_64-linux-gnu.so": {
+          "after": [
+            "cac51c93a21ed6ba12263d96c423ca1e88706b1a8156d5f63456bdb913f6dcec",
+            73
+          ],
+          "before": [
+            "5ee7669bb93b8220d75a8494b86670072af8b87f135661bc8253cdec672b680e",
+            73
+          ]
+        }
+      },
+      "elf": {
+        "differences": {
+          ".note.gnu.build-id": {
+            "after": "fb5fbf1f7d02061365a444ddc63c3b6a71ca2fb0395a128b4965ddfd94aae07c",
+            "before": "87fbabc29b2f0ed43a292d907e246dac8c63e4ca2a5ac7209a1e110d9da03a53",
+            "length": 36
+          },
+          ".strtab": {
+            "after": "362da6636fb69e413186d9df13e8e94240222e005eb9a01061139c6bef1288f1",
+            "before": "b125c5d1ed84971b1f3d4fb28ee2a37f56afcd712230f40ca1cf05bac22b42bb",
+            "length": 10565617
+          }
+        },
+        "sha256_common_allocated_sections_except_build_id": "2d214c9e98753fee601a80ca4205b76bda9c9777fe52bed55c93c9f74acb95b9"
+      },
+      "extension_sha256": "cac51c93a21ed6ba12263d96c423ca1e88706b1a8156d5f63456bdb913f6dcec",
+      "members": 37,
+      "same_extension": false,
+      "same_file": false,
+      "same_runtime_payload": false
+    },
+    "casa_rs_python-1.0.0rc3.tar.gz": {
+      "after_contents": "35bf38c2acbbc5f32ca63c9f9e91a7b7eafddb07c87dee84994ca789a7de64ff",
+      "after_sha256": "b0b963da4212a729ce3375140baf96806a06c51cd3def552eb89af1a5b29b1e8",
+      "before_contents": "35bf38c2acbbc5f32ca63c9f9e91a7b7eafddb07c87dee84994ca789a7de64ff",
+      "before_sha256": "b0b963da4212a729ce3375140baf96806a06c51cd3def552eb89af1a5b29b1e8",
+      "changed_members": {},
+      "members": 4459,
+      "same_file": true
+    },
+    "fftw-3.3.11.tar.gz": {
+      "after_contents": "feb4104b25da61ecc4e3109c9076def67e18b8e82e1e64cc0dc9cdd5d4b5646b",
+      "after_sha256": "5630c24cdeb33b131612f7eb4b1a9934234754f9f388ff8617458d0be6f239a1",
+      "before_contents": "feb4104b25da61ecc4e3109c9076def67e18b8e82e1e64cc0dc9cdd5d4b5646b",
+      "before_sha256": "5630c24cdeb33b131612f7eb4b1a9934234754f9f388ff8617458d0be6f239a1",
+      "changed_members": {},
+      "members": 1,
+      "same_file": true
+    }
+  },
+  "before": "700500667044b036abb045d4025b1ca7cf2914f7",
+  "documentation_changed": [
+    "docs/CASA (C++) bugs.md",
+    "docs/tutorial-parity/m100-data-weights.md",
+    "docs/tutorial-parity/vla-3c129-pband.md"
+  ],
+  "linux_comparison": "Each installed extension matched the corresponding wheel member. The only differences were the GNU build ID and the static symbol name table. Compared ELF64 file headers, every section, gaps and the remaining bytes. The shared digest covers the file-backed SHF_ALLOC sections except the build ID in file offset order.",
+  "method": "For each wheel or Python sdist, compare the name, SHA-256 of the uncompressed content and executable bits of each regular file. Compare the whole-file hash for each FFTW asset. The archive digest for publication always refers to the complete final file."
+}

@@ -1,0 +1,605 @@
+{
+  "assets": {
+    "build-fftw.sh": {
+      "bytes": 1980,
+      "platform": "mac",
+      "sha256": "067289a9ff360a1b59b91cb1747baf95f4b960f5ab3323c0d4b06f49439ab9f6"
+    },
+    "casa_rs_python-1.0.0rc3-cp310-cp310-macosx_11_0_arm64.whl": {
+      "bytes": 36433437,
+      "platform": "mac",
+      "record": 37,
+      "sha256": "24ceb5780793f7c562f7820b528ded848521418c47648374042cfb17cf2390ed",
+      "version": "1.0.0rc3"
+    },
+    "casa_rs_python-1.0.0rc3-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+      "bytes": 41866335,
+      "platform": "linux",
+      "record": 37,
+      "sha256": "c0a3db0abbf90fa722e0ae2292881f2f4ee801b978da0067cba98a6b8d9571c5",
+      "version": "1.0.0rc3"
+    },
+    "casa_rs_python-1.0.0rc3-cp311-cp311-macosx_11_0_arm64.whl": {
+      "bytes": 36433799,
+      "platform": "mac",
+      "record": 37,
+      "sha256": "57396c0950a24f0000e4ff1443fef47eae0b356b6b2466d7a5ab086d34916228",
+      "version": "1.0.0rc3"
+    },
+    "casa_rs_python-1.0.0rc3-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+      "bytes": 41863212,
+      "platform": "linux",
+      "record": 37,
+      "sha256": "b6fd0a58a4c76a286bc3032ca180f0fb80475a6522d344ea13616a9af7d3ff73",
+      "version": "1.0.0rc3"
+    },
+    "casa_rs_python-1.0.0rc3-cp312-cp312-macosx_11_0_arm64.whl": {
+      "bytes": 36411475,
+      "platform": "mac",
+      "record": 37,
+      "sha256": "df862b2235e04f9985fd4577f367c5001776fe98c7b64885052462b114068c5a",
+      "version": "1.0.0rc3"
+    },
+    "casa_rs_python-1.0.0rc3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+      "bytes": 41865925,
+      "platform": "linux",
+      "record": 37,
+      "sha256": "6175018bc8bad9c484d110f260d1a3e5dd1a9ae6f764127cc3fb4d42f85fe452",
+      "version": "1.0.0rc3"
+    },
+    "casa_rs_python-1.0.0rc3.tar.gz": {
+      "bytes": 34931597,
+      "files": 4459,
+      "platform": "sdist",
+      "sha256": "b0b963da4212a729ce3375140baf96806a06c51cd3def552eb89af1a5b29b1e8",
+      "version": "1.0.0rc3"
+    },
+    "fftw-3.3.11.tar.gz": {
+      "bytes": 4310712,
+      "files": 4952,
+      "platform": "mac",
+      "sha256": "5630c24cdeb33b131612f7eb4b1a9934234754f9f388ff8617458d0be6f239a1"
+    }
+  },
+  "bundle_sha256": "477abb66746fe6d834ab7c52c3446cf90af723ae0ab4e569f1e6e3ad3b716e87",
+  "ci": {
+    "conclusion": null,
+    "created_at": "2026-12-16T22:28:51Z",
+    "event": "workflow_dispatch",
+    "head_branch": "release/1.0",
+    "head_sha": "ca93e5877c4928818ca85c9e72132c1ca0f1dec6",
+    "html_url": "https://github.com/bglenden/casa-rs/actions/runs/49921092502",
+    "id": 49921092502,
+    "jobs": [
+      {
+        "completed_at": "2026-12-16T22:45:32Z",
+        "conclusion": "success",
+        "id": 153859650859,
+        "name": "smoke",
+        "started_at": "2026-12-16T22:28:54Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-16T22:29:59Z",
+        "conclusion": "success",
+        "id": 153859651389,
+        "name": "ci_scope",
+        "started_at": "2026-12-16T22:28:54Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": null,
+        "conclusion": null,
+        "id": 153859651425,
+        "name": "coverage",
+        "started_at": "2026-12-16T22:28:54Z",
+        "status": "in_progress"
+      },
+      {
+        "completed_at": "2026-12-16T22:30:38Z",
+        "conclusion": "success",
+        "id": 153860375477,
+        "name": "perf_tools",
+        "started_at": "2026-12-16T22:30:01Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-16T23:13:19Z",
+        "conclusion": "success",
+        "id": 153860375542,
+        "name": "python_package",
+        "started_at": "2026-12-16T22:30:01Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-16T23:12:35Z",
+        "conclusion": "failure",
+        "id": 153860375567,
+        "name": "rust_checks",
+        "started_at": "2026-12-16T22:30:01Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-16T22:45:00Z",
+        "conclusion": "success",
+        "id": 153860375586,
+        "name": "docs",
+        "started_at": "2026-12-16T22:30:05Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-16T23:13:24Z",
+        "conclusion": "failure",
+        "id": 153887917615,
+        "name": "lint_test",
+        "started_at": "2026-12-16T23:13:21Z",
+        "status": "completed"
+      }
+    ],
+    "path": ".github/workflows/ci.yml",
+    "run_attempt": 1,
+    "status": "in_progress",
+    "updated_at": "2026-12-16T23:13:22Z"
+  },
+  "cpp_interop": {
+    "casacore": "3.7.1",
+    "command": "just release-cpp-interop",
+    "failed": 0,
+    "ignored": 10,
+    "ignored_targets": [
+      [
+        "known_real_archives_match_casa_when_available",
+        "real-data parity matrix; run explicitly with --ignored --nocapture"
+      ],
+      [
+        "held_image_reader_child",
+        "a child process of the held-reader interop tests"
+      ],
+      [
+        "vlass_mfs_frequency_converter_lifecycle_probe",
+        "VLASS metadata diagnosis only"
+      ],
+      [
+        "bench_external_main_rows_vs_cpp",
+        "performance helper for external MeasurementSet MAIN-table scans"
+      ],
+      [
+        "bench_external_open_and_main_rows_vs_cpp",
+        "performance helper for external MeasurementSet open + MAIN scans"
+      ],
+      [
+        "debug_external_ms_row_vs_cpp",
+        "debug helper for inspecting one external MeasurementSet row"
+      ],
+      [
+        "parity_ag189_revision_era_export",
+        "requires CASA Python and real VLA export files"
+      ],
+      [
+        "parity_as758_c030425_xp1",
+        "requires CASA Python and real VLA export files"
+      ],
+      [
+        "parity_as758_c030426_xp5",
+        "requires CASA Python and real VLA export files"
+      ],
+      [
+        "held_image_reader_child",
+        "a child process of the held-reader interop tests"
+      ]
+    ],
+    "log_sha256": "d0ee8adeb692825e69b7795e0633ba0de1667cd7fb8024a5e9cd2f4fe323c490",
+    "passed": 552,
+    "source": "1078bcdbfd78144f51f7ebaabbd9d97d9f4821b9",
+    "tree": "37c4161b82d640301ac80c66617595addae4640f",
+    "wall_seconds": 258
+  },
+  "focused_case_ids": [
+    "test_applycal_formats::test_applycal_msv2_msv4_parity_modes",
+    "test_applycal_formats::test_applycal_msv4_refusals",
+    "test_applycal_formats::test_applycal_msv4_selection_and_strict_parity",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[backup-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[backup-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[clip-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[clip-imaginary-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[clip-imaginary-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[clip-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[extend-frequency-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[extend-frequency-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[extend-polarization-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[extend-polarization-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[manual-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[manual-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[negated-selection-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[negated-selection-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[preview-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[preview-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[quack-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[quack-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[rflag-diagnostics-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[rflag-diagnostics-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[rflag-narrow-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[rflag-narrow-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[rflag-other-plane-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[rflag-other-plane-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[rflag-wide-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[rflag-wide-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[summary-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[summary-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[tfcrop-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[tfcrop-tsys]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[unflag-bandpass]",
+    "test_calibration_flagging_regression::test_calibration_flags_match_casa[unflag-tsys]",
+    "test_calibration_updates_formats::test_clearcal_delmod_uvsub_formats",
+    "test_calibration_updates_formats::test_ft_creates_a_fresh_msv4_model_group",
+    "test_calibration_updates_formats::test_initweights_and_statwt_formats",
+    "test_calibration_updates_formats::test_msv4_calibration_typed_refusals",
+    "test_calibration_updates_formats::test_setjy_ft_uvmodelfit_and_accor_formats",
+    "test_calibration_updates_formats::test_uvsub_initializes_a_fresh_msv4_corrected_group[base]",
+    "test_calibration_updates_formats::test_uvsub_initializes_a_fresh_msv4_corrected_group[raw]",
+    "test_flagdata_formats::test_flagdata_msv4_mutating_modes_list_and_calculate",
+    "test_flagdata_formats::test_flagdata_summary_counts_stored_flags_in_both_formats",
+    "test_flagdata_formats::test_flagdata_summary_intersects_field_scan_and_whole_window[ms-1-J1617-7717]",
+    "test_flagdata_formats::test_flagdata_summary_intersects_field_scan_and_whole_window[ps.zarr-0-J1617-7717_0]",
+    "test_gaincal_delay_regression::test_gaincal_delay_and_application_match_casa[different-width-ap-KCROSS]",
+    "test_gaincal_delay_regression::test_gaincal_delay_and_application_match_casa[different-width-ap-K]",
+    "test_gaincal_delay_regression::test_gaincal_delay_and_application_match_casa[same-width-ap-KCROSS]",
+    "test_gaincal_delay_regression::test_gaincal_delay_and_application_match_casa[same-width-ap-K]",
+    "test_gaincal_delay_regression::test_gaincal_delay_and_application_match_casa[single-a-KCROSS]",
+    "test_gaincal_delay_regression::test_gaincal_delay_and_application_match_casa[single-a-K]",
+    "test_gaincal_delay_regression::test_gaincal_delay_and_application_match_casa[single-ap-KCROSS]",
+    "test_gaincal_delay_regression::test_gaincal_delay_and_application_match_casa[single-ap-K]",
+    "test_gaincal_delay_regression::test_gaincal_delay_and_application_match_casa[single-p-KCROSS]",
+    "test_gaincal_delay_regression::test_gaincal_delay_and_application_match_casa[single-p-K]",
+    "test_msconvert_formats::test_msconvert_selects_new_store_format[msv2-msv2]",
+    "test_msconvert_formats::test_msconvert_selects_new_store_format[msv2-msv4]",
+    "test_msconvert_formats::test_msconvert_selects_new_store_format[msv4-msv2]",
+    "test_msconvert_formats::test_msconvert_selects_new_store_format[msv4-msv4]",
+    "test_plotms_formats::test_elevation_against_time_uses_array_position_per_buffer",
+    "test_plotms_formats::test_field_against_time_uses_one_point_per_buffer",
+    "test_plotms_formats::test_plotms_native_pointing_honors_degree_direction_units",
+    "test_plotms_formats::test_plotms_nearest_declination_txt_in_both_formats",
+    "test_plotms_formats::test_uv_distance_uses_time_averaged_visibilities_before_model_division"
+  ],
+  "installed": {
+    "linux": {
+      "log_sha256": "60e99cdbc3a45aaf645ef2affa4655f8dc2afc0e16419dc5c86efe0648933b65",
+      "minimum": "GitHub Actions ran the Linux wheels on glibc 2.17.",
+      "passed": 65,
+      "python": [
+        "3.10.21",
+        "3.11.16",
+        "3.12.14"
+      ],
+      "rollback": [
+        "1.0.0rc2",
+        "1.0.0rc3",
+        "1.0.0rc2",
+        "1.0.0rc3"
+      ],
+      "round_trip": "('TIME', 'ANTENNA1', 'ANTENNA2', 'DATA', 'FLAG', 'WEIGHT') ('CHAN_FREQ', 'REF_FREQUENCY')",
+      "smoke": "Isolated import and tclean, PSF and residual present, measures snapshot installed",
+      "smokes": 3,
+      "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+      "test_python": "3.12.14",
+      "wheel_files": [
+        "casa_rs_python-1.0.0rc3-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+        "casa_rs_python-1.0.0rc3-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+        "casa_rs_python-1.0.0rc3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+      ],
+      "xml_sha256": "f812aa4fd4c1f508f2423f1294640656d1b78d4913da927f630dbbff25783614"
+    },
+    "mac": {
+      "limit": "Gatekeeper enabled. The shared Mac was already used for testing. This does not cover a fresh Mac or macOS 11.",
+      "log_sha256": "46e7a9cf4769b2ac216dd28bb6e97eea15baa26d0e84c28538284b3c7b364019",
+      "passed": 65,
+      "python": [
+        "3.10.22",
+        "3.11.18",
+        "3.12.12"
+      ],
+      "rollback": [
+        "1.0.0rc2",
+        "1.0.0rc3",
+        "1.0.0rc2",
+        "1.0.0rc3"
+      ],
+      "round_trip": "('TIME', 'ANTENNA1', 'ANTENNA2', 'DATA', 'FLAG', 'WEIGHT') ('CHAN_FREQ', 'REF_FREQUENCY')",
+      "smoke": "Isolated import and tclean, PSF and residual present, measures snapshot installed",
+      "smokes": 3,
+      "system": "macOS-27.2.1-arm64-arm-64bit",
+      "test_python": "3.12.12",
+      "wheel_files": [
+        "casa_rs_python-1.0.0rc3-cp310-cp310-macosx_11_0_arm64.whl",
+        "casa_rs_python-1.0.0rc3-cp311-cp311-macosx_11_0_arm64.whl",
+        "casa_rs_python-1.0.0rc3-cp312-cp312-macosx_11_0_arm64.whl"
+      ],
+      "xml_sha256": "3a388a30517023e96541c103a56cb899e02315aca18917abf6f3f176bd70072d"
+    }
+  },
+  "release_workflow": {
+    "conclusion": "success",
+    "created_at": "2026-12-16T22:28:52Z",
+    "event": "workflow_dispatch",
+    "head_branch": "release/1.0",
+    "head_sha": "ca93e5877c4928818ca85c9e72132c1ca0f1dec6",
+    "html_url": "https://github.com/bglenden/casa-rs/actions/runs/49921097666",
+    "id": 49921097666,
+    "jobs": [
+      {
+        "completed_at": "2026-12-16T22:30:23Z",
+        "conclusion": "success",
+        "id": 153859669556,
+        "name": "Resolve release version",
+        "started_at": "2026-12-16T22:28:56Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-16T22:46:03Z",
+        "conclusion": "success",
+        "id": 153860643454,
+        "name": "Build sdist",
+        "started_at": "2026-12-16T22:30:25Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-16T23:03:25Z",
+        "conclusion": "success",
+        "id": 153860643465,
+        "name": "Build release assets (linux-x86_64)",
+        "started_at": "2026-12-16T22:30:25Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-16T23:12:04Z",
+        "conclusion": "success",
+        "id": 153860643521,
+        "name": "Build release assets (macos-arm64)",
+        "started_at": "2026-12-16T22:30:29Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-16T22:30:23Z",
+        "conclusion": "skipped",
+        "id": 153860646106,
+        "name": "release_checks",
+        "started_at": "2026-12-16T22:30:23Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-16T23:12:04Z",
+        "conclusion": "skipped",
+        "id": 153887169903,
+        "name": "Publish release artifacts",
+        "started_at": "2026-12-16T23:12:05Z",
+        "status": "completed"
+      }
+    ],
+    "path": ".github/workflows/python-release.yml",
+    "run_attempt": 1,
+    "status": "completed",
+    "updated_at": "2026-12-16T23:12:05Z"
+  },
+  "revision": "ca93e5877c4928818ca85c9e72132c1ca0f1dec6",
+  "rust_failure": {
+    "allowed_bytes": 2097152,
+    "decision": "Blocking. The local result cannot establish the required upper bound. The aggregate check reports this same error.",
+    "failed": 1,
+    "job": "https://github.com/bglenden/casa-rs/actions/runs/49921092502/job/153860375567",
+    "linux_local_recheck": "passed",
+    "local_recheck_log_sha256": "d5161d2074de909505344a195db1ecacb4ec03e9479dcb5a8f03064ddeb21c43",
+    "passed": 6878,
+    "retained_bytes": 2265120,
+    "skipped": 48,
+    "target": "casa-fft::api",
+    "test": "plan_memory::a_measured_prime_pair_fits_the_linux_cache_charge"
+  },
+  "t15": {
+    "engines": {
+      "cpu": "CPU",
+      "gpu": "Metal"
+    },
+    "platform": "macOS arm64 CPython 3.12.4 with CASA 6.7.6.14 tools and installed wheel modules",
+    "reference": "T1.5 CASA point-source image products",
+    "reference_notes": "Raw inventory failures retained for CASA density scratch file #980.",
+    "rows": [
+      {
+        "absent": [],
+        "beams": 1.675458776216427e-07,
+        "engine": "cpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-cube-briggs",
+        "nrms": 2.5183080898827516e-06,
+        "ok": true,
+        "seconds": 4.051,
+        "sumwt": 0.0
+      },
+      {
+        "absent": [
+          [
+            ".gridwt",
+            "missing in casa-rs"
+          ]
+        ],
+        "beams": 2.334119659344572e-07,
+        "engine": "cpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-cube-briggs-global",
+        "nrms": 2.5524432565306874e-06,
+        "ok": false,
+        "seconds": 2.277,
+        "sumwt": 1.1874015273070885e-07
+      },
+      {
+        "absent": [],
+        "beams": 1.1415927799279678e-07,
+        "engine": "cpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-cube-briggs-offset-dirty",
+        "nrms": 8.26992850699782e-08,
+        "ok": true,
+        "seconds": 0.814,
+        "sumwt": 6.015770703846375e-08
+      },
+      {
+        "absent": [],
+        "beams": 1.1415927799279678e-07,
+        "engine": "cpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-cube-briggs-offset",
+        "nrms": 2.813980934453235e-06,
+        "ok": true,
+        "seconds": 1.611,
+        "sumwt": 6.015770703846375e-08
+      },
+      {
+        "absent": [],
+        "beams": 7.900391859436228e-08,
+        "engine": "cpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-mfs-dirty",
+        "nrms": 7.68762849056249e-08,
+        "ok": true,
+        "seconds": 0.84,
+        "sumwt": 0.0
+      },
+      {
+        "absent": [],
+        "beams": 1.2249611809801748e-07,
+        "engine": "cpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-cubedata",
+        "nrms": 7.617061485418004e-07,
+        "ok": true,
+        "seconds": 1.974,
+        "sumwt": 0.0
+      },
+      {
+        "absent": [],
+        "beams": 0.0,
+        "engine": "cpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-mfs-clark-briggs",
+        "nrms": 2.2962298316876887e-06,
+        "ok": true,
+        "seconds": 2.568,
+        "sumwt": 0.0
+      },
+      {
+        "absent": [],
+        "beams": 1.7344119294240037e-07,
+        "engine": "gpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-cube-briggs",
+        "nrms": 3.7012385311945706e-06,
+        "ok": true,
+        "seconds": 2.188,
+        "sumwt": 0.0
+      },
+      {
+        "absent": [
+          [
+            ".gridwt",
+            "missing in casa-rs"
+          ]
+        ],
+        "beams": 2.31088630809106e-07,
+        "engine": "gpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-cube-briggs-global",
+        "nrms": 3.879893917852397e-06,
+        "ok": false,
+        "seconds": 1.837,
+        "sumwt": 1.1874015273070885e-07
+      },
+      {
+        "absent": [],
+        "beams": 1.991241127651798e-07,
+        "engine": "gpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-cube-briggs-offset-dirty",
+        "nrms": 3.198687477379305e-06,
+        "ok": true,
+        "seconds": 0.672,
+        "sumwt": 6.015770703846375e-08
+      },
+      {
+        "absent": [],
+        "beams": 1.991241127651798e-07,
+        "engine": "gpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-cube-briggs-offset",
+        "nrms": 3.902506662037444e-06,
+        "ok": true,
+        "seconds": 1.28,
+        "sumwt": 6.015770703846375e-08
+      },
+      {
+        "absent": [],
+        "beams": 7.900391859436228e-08,
+        "engine": "gpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-mfs-dirty",
+        "nrms": 2.848127729224248e-06,
+        "ok": true,
+        "seconds": 1.315,
+        "sumwt": 0.0
+      },
+      {
+        "absent": [],
+        "beams": 1.327738508804931e-07,
+        "engine": "gpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-cubedata",
+        "nrms": 2.5936782462608636e-06,
+        "ok": true,
+        "seconds": 1.503,
+        "sumwt": 0.0
+      },
+      {
+        "absent": [],
+        "beams": 1.0612028585833642e-07,
+        "engine": "gpu",
+        "flag": [],
+        "masks": 0,
+        "name": "point-mfs-clark-briggs",
+        "nrms": 3.3419972133397617e-06,
+        "ok": true,
+        "seconds": 2.889,
+        "sumwt": 0.0
+      }
+    ]
+  },
+  "tag_created": false,
+  "tree": "37c4161b82d640301ac80c66617595addae4640f",
+  "zip_files": {
+    "linux": {
+      "digest": "sha256:19c526e6d557645493a37621310173572d236896384f94620e35ec63bd4c2205",
+      "id": 17059855448,
+      "name": "release-assets-linux-x86_64"
+    },
+    "mac": {
+      "digest": "sha256:f9ab3d3164f1ccb1c258f743667efb08f7271d1e7d0b3b2dcb054fde242d0694",
+      "id": 17058784236,
+      "name": "release-assets-macos-arm64"
+    },
+    "sdist": {
+      "digest": "sha256:5d76e2717ce48c974a7d035bc8acb65679b882b4fda22da526045de595b86a2a",
+      "id": 17058070691,
+      "name": "python-sdist"
+    }
+  }
+}
