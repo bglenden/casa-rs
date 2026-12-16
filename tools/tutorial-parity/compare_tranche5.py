@@ -32,167 +32,6 @@ def _compare_ms_if_present(
     return compare_deterministic_ms(c_ms, n_ms, casatools, np, columns=columns, nrms_limit=NRMS_LIMIT)
 
 
-def _compare_ms_sorted_by_ddid(
-    c_ms: Path,
-    n_ms: Path,
-    casatools: Any,
-    np: Any,
-    *,
-    columns: tuple[str, ...],
-    nrms_limit: float = NRMS_LIMIT,
-    time_atol_s: float = 2e-6,
-) -> dict[str, Any]:
-    """Compare multi-SPW or reordered MSs chunked per DATA_DESC_ID sorted by TIME, ANTENNA1, ANTENNA2."""
-    if not (c_ms.is_dir() and n_ms.is_dir()):
-        return {"casa_exists": c_ms.is_dir(), "native_exists": n_ms.is_dir(), "passed": False}
-
-    tb_c = casatools.table()
-    tb_n = casatools.table()
-    tb_c.open(str(c_ms))
-    tb_n.open(str(n_ms))
-    try:
-        c_rows = int(tb_c.nrows())
-        n_rows = int(tb_n.nrows())
-        c_names = set(tb_c.colnames())
-        n_names = set(tb_n.colnames())
-        c_cols_present = [col for col in columns if col in c_names]
-        n_cols_present = [col for col in columns if col in n_names]
-        if c_rows != n_rows or set(c_cols_present) != set(n_cols_present):
-            return {"rows": c_rows, "native_rows": n_rows, "passed": False}
-
-        c_dd_all = np.asarray(tb_c.getcol("DATA_DESC_ID"))
-        n_dd_all = np.asarray(tb_n.getcol("DATA_DESC_ID"))
-        c_a1_all = np.asarray(tb_c.getcol("ANTENNA1"))
-        n_a1_all = np.asarray(tb_n.getcol("ANTENNA1"))
-        c_a2_all = np.asarray(tb_c.getcol("ANTENNA2"))
-        n_a2_all = np.asarray(tb_n.getcol("ANTENNA2"))
-        row_order_equal = bool(
-            np.array_equal(c_dd_all, n_dd_all)
-            and np.array_equal(c_a1_all, n_a1_all)
-            and np.array_equal(c_a2_all, n_a2_all)
-        )
-
-        c_ddids = sorted({int(x) for x in np.unique(c_dd_all)})
-        n_ddids = sorted({int(x) for x in np.unique(n_dd_all)})
-        if c_ddids != n_ddids:
-            return {"rows": c_rows, "native_rows": n_rows, "ddids_equal": False, "passed": False}
-
-        flag_diff = 0
-        rflag_diff = 0
-        common_unflagged = 0
-        time_max_abs = 0.0
-        uvw_max_abs = 0.0
-        diff_sq_sum: dict[str, float] = {col: 0.0 for col in c_cols_present}
-        ref_sq_sum: dict[str, float] = {col: 0.0 for col in c_cols_present}
-        any_diff: dict[str, bool] = {col: False for col in c_cols_present}
-        non_finite = False
-
-        for ddid in c_ddids:
-            sc = tb_c.query(f"DATA_DESC_ID=={ddid}", sortlist="TIME, ANTENNA1, ANTENNA2")
-            sn = tb_n.query(f"DATA_DESC_ID=={ddid}", sortlist="TIME, ANTENNA1, ANTENNA2")
-            try:
-                sub_c_rows = int(sc.nrows())
-                sub_n_rows = int(sn.nrows())
-                if sub_c_rows != sub_n_rows:
-                    return {
-                        "rows": c_rows,
-                        "native_rows": n_rows,
-                        "ddid": ddid,
-                        "ddid_rows": sub_c_rows,
-                        "native_ddid_rows": sub_n_rows,
-                        "passed": False,
-                    }
-                if sub_c_rows == 0:
-                    continue
-                cell_elems = int(np.asarray(sc.getcell("FLAG", 0)).size)
-                chunk_rows = max(256, min(50_000, 2_000_000 // max(1, cell_elems)))
-                for start in range(0, sub_c_rows, chunk_rows):
-                    nrow = min(chunk_rows, sub_c_rows - start)
-                    c_flag = np.asarray(sc.getcol("FLAG", startrow=start, nrow=nrow))
-                    n_flag = np.asarray(sn.getcol("FLAG", startrow=start, nrow=nrow))
-                    if c_flag.shape != n_flag.shape:
-                        return {"rows": c_rows, "native_rows": n_rows, "ddid": ddid, "passed": False}
-                    c_rflag = np.asarray(sc.getcol("FLAG_ROW", startrow=start, nrow=nrow))
-                    n_rflag = np.asarray(sn.getcol("FLAG_ROW", startrow=start, nrow=nrow))
-                    c_time = np.asarray(sc.getcol("TIME", startrow=start, nrow=nrow), dtype=np.float64)
-                    n_time = np.asarray(sn.getcol("TIME", startrow=start, nrow=nrow), dtype=np.float64)
-                    c_uvw = np.asarray(sc.getcol("UVW", startrow=start, nrow=nrow), dtype=np.float64)
-                    n_uvw = np.asarray(sn.getcol("UVW", startrow=start, nrow=nrow), dtype=np.float64)
-
-                    flag_diff += int(np.count_nonzero(c_flag != n_flag))
-                    rflag_diff += int(np.count_nonzero(c_rflag != n_rflag))
-                    if c_time.size:
-                        time_max_abs = max(time_max_abs, float(np.max(np.abs(n_time - c_time))))
-                    if c_uvw.size:
-                        uvw_max_abs = max(uvw_max_abs, float(np.max(np.abs(n_uvw - c_uvw))))
-
-                    valid = ~(c_flag | n_flag)
-                    common_unflagged += int(np.count_nonzero(valid))
-                    row_valid = (
-                        ~np.all(c_flag | n_flag, axis=(0, 1)) if c_flag.ndim == 3 else np.ones(nrow, dtype=bool)
-                    )
-                    for col in c_cols_present:
-                        c_arr = np.asarray(sc.getcol(col, startrow=start, nrow=nrow))
-                        n_arr = np.asarray(sn.getcol(col, startrow=start, nrow=nrow))
-                        if c_arr.shape != n_arr.shape:
-                            return {"rows": c_rows, "native_rows": n_rows, "ddid": ddid, "passed": False}
-                        if c_arr.shape == c_flag.shape:
-                            if not np.any(valid):
-                                continue
-                            c_sel = np.asarray(c_arr[valid], dtype=np.complex128)
-                            n_sel = np.asarray(n_arr[valid], dtype=np.complex128)
-                        else:
-                            if not np.any(row_valid):
-                                continue
-                            c_sel = np.asarray(c_arr[..., row_valid], dtype=np.complex128)
-                            n_sel = np.asarray(n_arr[..., row_valid], dtype=np.complex128)
-                        if not np.all(np.isfinite(c_sel)) or not np.all(np.isfinite(n_sel)):
-                            non_finite = True
-                            continue
-                        delta = n_sel - c_sel
-                        diff_sq_sum[col] += float(np.sum(delta.real * delta.real + delta.imag * delta.imag))
-                        ref_sq_sum[col] += float(np.sum(c_sel.real * c_sel.real + c_sel.imag * c_sel.imag))
-                        if not any_diff[col] and np.any(delta != 0):
-                            any_diff[col] = True
-            finally:
-                sc.close()
-                sn.close()
-    finally:
-        tb_c.close()
-        tb_n.close()
-
-    if non_finite:
-        raise AssertionError("non-finite values in MS column")
-
-    col_nrms: dict[str, float] = {}
-    cols_ok = True
-    for col in c_cols_present:
-        denom = float(np.sqrt(ref_sq_sum[col]))
-        num = float(np.sqrt(diff_sq_sum[col]))
-        nrms = num / denom if denom > 0.0 else (0.0 if not any_diff[col] else float("inf"))
-        col_nrms[col] = nrms
-        cols_ok &= nrms <= nrms_limit
-
-    passed = (
-        flag_diff == 0
-        and rflag_diff == 0
-        and time_max_abs <= time_atol_s
-        and cols_ok
-    )
-    return {
-        "rows": c_rows,
-        "native_rows": n_rows,
-        "row_order_equal": row_order_equal,
-        "flag_disagreements": flag_diff,
-        "flag_row_disagreements": rflag_diff,
-        "common_unflagged_samples": common_unflagged,
-        "time_max_abs_s": time_max_abs,
-        "uvw_max_abs_m": uvw_max_abs,
-        "column_nrms": col_nrms,
-        "passed": bool(passed),
-    }
-
-
 def _compare_cal_if_present(c_cal: Path, n_cal: Path, casatools: Any, np: Any) -> dict[str, Any]:
     if not (c_cal.is_dir() and n_cal.is_dir()):
         return {"casa_exists": c_cal.is_dir(), "native_exists": n_cal.is_dir(), "passed": False}
@@ -395,25 +234,28 @@ def compare_vla_3c129_pband_continuum(
     all_passed = bool(listobs_rep["passed"])
 
     ms_reports = {
-        "3C129.ms": _compare_ms_sorted_by_ddid(
+        "3C129.ms": compare_deterministic_ms(
             casa_dir / "3C129.ms",
             native_dir / "3C129.ms",
             casatools,
             np,
+            align_by_key=True,
             columns=("DATA", "WEIGHT", "SIGMA"),
         ),
-        "3C129_pband.ms": _compare_ms_sorted_by_ddid(
+        "3C129_pband.ms": compare_deterministic_ms(
             casa_dir / "3C129_pband.ms",
             native_dir / "3C129_pband.ms",
             casatools,
             np,
+            align_by_key=True,
             columns=("DATA", "MODEL_DATA", "CORRECTED_DATA", "WEIGHT", "SIGMA"),
         ),
-        "3C129_pband_target.ms": _compare_ms_sorted_by_ddid(
+        "3C129_pband_target.ms": compare_deterministic_ms(
             casa_dir / "3C129_pband_target.ms",
             native_dir / "3C129_pband_target.ms",
             casatools,
             np,
+            align_by_key=True,
             columns=("DATA", "MODEL_DATA", "CORRECTED_DATA", "WEIGHT", "SIGMA"),
         ),
     }

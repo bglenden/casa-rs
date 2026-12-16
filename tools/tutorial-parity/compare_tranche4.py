@@ -151,12 +151,14 @@ def compare_alma_m100_data_weights(
         "M100_Intcombo_0.193.ms",
         "M100_Band3_statwt.ms",
     ):
-        rep = _compare_ms_if_present(
+        rep = compare_deterministic_ms(
             casa_dir / ms_name,
             native_dir / ms_name,
             casatools,
             np,
             columns=("DATA", "WEIGHT", "SIGMA"),
+            align_by_key=True,
+            check_all_samples=True,
         )
         ms_reports[ms_name] = rep
         all_passed &= bool(rep["passed"])
