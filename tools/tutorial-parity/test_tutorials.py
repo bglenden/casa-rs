@@ -20,11 +20,24 @@ TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 
-from compare_helpers import compare_listobs_summary, is_casa_image_dir  # noqa: E402
+from compare_helpers import compare_listobs_summary, is_casa_image_dir, task_errors  # noqa: E402
 from fetch_casaguide import wikitext_to_jupytext  # noqa: E402
 from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
 from plot_compare import compare_png_pairs, inspect_png  # noqa: E402
 from run_tutorial_parity import check_all, load_registry, write_summary  # noqa: E402
+
+
+def test_caught_execution_errors_are_not_deferred_steps(tmp_path: Path) -> None:
+    casa, native = tmp_path / "casa", tmp_path / "native"
+    for root in (casa, native):
+        root.mkdir()
+        summary = {"deferred": {"plotants": "outside 1.0"}, "task_gaps": {"concat": "bad table"}}
+        (root / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    errors = task_errors(casa, native)
+    assert errors == {"casa/task_gaps/concat": "bad table", "native/task_gaps/concat": "bad table"}
+    assert classify_result({"passed": True, "comparison": {"task_errors": errors}})[0] == "FAIL"
+    (native / "summary.json").write_text(json.dumps({"plotms_errors": {"test.png": "bad axis"}}))
+    assert task_errors(casa, native)["native/plotms_errors/test.png"] == "bad axis"
 
 
 def test_listobs_requires_real_counts_for_each_dataset(tmp_path: Path) -> None:

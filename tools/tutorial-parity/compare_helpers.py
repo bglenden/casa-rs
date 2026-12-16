@@ -24,6 +24,20 @@ def nrms(actual: Any, expected: Any) -> float:
     return diff / denom if denom > 0 else (0.0 if diff == 0 else math.inf)
 
 
+def task_errors(casa_dir: Path, native_dir: Path) -> dict[str, str]:
+    """A caught exception is still a failed step, even if both engines raised it."""
+    errors = {}
+    for engine, root in (("casa", casa_dir), ("native", native_dir)):
+        path = root / "summary.json"
+        if not path.is_file():
+            continue  # Some simulation guides only publish products.
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        for group in ("task_gaps", "plotms_errors"):
+            for name, detail in summary.get(group, {}).items():
+                errors[f"{engine}/{group}/{name}"] = detail
+    return errors
+
+
 def _listobs_counts(summary: dict[str, Any], keys: tuple[str, ...]) -> dict[str, dict[str, int]]:
     counts = {}
     for key in keys:

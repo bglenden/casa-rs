@@ -29,6 +29,7 @@ from compare_helpers import (  # noqa: E402
     discover_image_relpaths,
     discover_ms_relpaths,
     inspect_native_only_image,
+    task_errors,
 )
 from compare_tranche3 import (  # noqa: E402
     compare_alma_sunspot_band6_feathering,
@@ -609,7 +610,22 @@ def compare_sim_alma_simalma(
     plots_dir: Path | None = None,
     rel_root: Path | None = None,
 ) -> dict[str, Any]:
-    return _compare_sim_suite(casa_dir, native_dir, projects=[("m51", True)], plots_dir=plots_dir, rel_root=rel_root)
+    result = _compare_sim_suite(casa_dir, native_dir, projects=[("m51", True)], plots_dir=plots_dir, rel_root=rel_root)
+    # CASA can overwrite a TP diagnostic with the ACA synthesis model
+    # (#2773). Compare that candidate explicitly without waiving the
+    # failure against the identically named file.
+    for suffix in (".flat.regrid", ".flat.regrid.conv"):
+        name = f"m51/m51.aca.tp.skymodel{suffix}"
+        entry = result["images"].get(name)
+        if entry is None or entry["passed"]:
+            continue
+        import casatools
+        import numpy as np
+
+        alternate = native_dir / f"m51/m51.aca.cycle12.skymodel{suffix}"
+        if (casa_dir / name).is_dir() and alternate.is_dir():
+            entry["aca_model_control"] = compare_sim_deterministic_image(casa_dir / name, alternate, casatools, np)
+    return result
 
 
 def compare_sim_aca(
@@ -699,6 +715,10 @@ def main() -> int:
         plots_dir=plots_dir,
         rel_root=args.out.parent,
     )
+    errors = task_errors(args.casa_dir, args.native_dir)
+    if errors:
+        result["task_errors"] = errors
+        result["passed"] = False
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2, allow_nan=False))

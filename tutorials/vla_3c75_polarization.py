@@ -101,6 +101,7 @@ SUMMARY: dict[str, Any] = {
     "listobs": {},
     "plotms_errors": {},
     "task_gaps": {},
+    "deferred": {},
 }
 
 _SEARCH_ROOTS = (
@@ -1483,7 +1484,7 @@ if widebandpbcor is not None:
     widebandpbcor(vis='3C75.ms',imagename='3C75_initial',nterms=2, action='pbcor',
                   spwlist=[0,1,2,3,4,5,6,7], chanlist=[32,32,32,32,32,32,32,32], weightlist=[1,1,1,1,1,1,1,1])
 else:
-    SUMMARY['task_gaps']['widebandpbcor'] = 'Deferred to Phase 1.1 (#2699)'
+    SUMMARY['deferred']['widebandpbcor'] = 'Deferred to Phase 1.1 (#2699)'
 
 # %% [markdown]
 # The task will produce primary beam corrected images of our target (3C75_initial.pbcor.image.tt0, 3C75_initial.pbcor.image.tt1, 3C75_initial.pbcor.image.alpha, 3C75_initial.pbcor.image.alpha.error). You can open image 3C75_initial.pbcor.image.tt0 in [CARTA](https://cartavis.org/), and compare it to screenshots in Figure 15. You will see noise (and signal) at the edges of the image has indeed increased.
@@ -1796,7 +1797,7 @@ if widebandpbcor is not None:
     widebandpbcor(vis='3C75.ms', imagename='3C75_final_large', nterms=2, threshold='1.0mJy/beam', action='pbcor',
                   spwlist=[0,1,2,3,4,5,6,7], chanlist=[32,32,32,32,32,32,32,32], weightlist=[1,1,1,1,1,1,1,1])
 else:
-    SUMMARY['task_gaps']['widebandpbcor'] = 'Deferred to Phase 1.1 (#2699)'
+    SUMMARY['deferred']['widebandpbcor'] = 'Deferred to Phase 1.1 (#2699)'
 
 # %% [markdown]
 # For further study of polarization properties, you might want to convert the Stokes images into something more useful for scientific analysis. We will use CASA to calculate polarization intensity, $\sqrt{Q^2 + U^2 + V^2}$, and polarization angle, ${atan2 (U,Q) \over 2}$, maps from the final Stokes I,Q,U,V images. You can then look at those with [CARTA](https://cartavis.org/). For example, Figure 19B shows the polarization intensity image. Since we've yet to apply any mask, the polarization angle image made in the next step will also contain values from low signal-to-noise data.
@@ -2040,7 +2041,7 @@ if rmfit is not None:
     except Exception as exc:
         _record_or_raise('rmfit', exc)
 else:
-    SUMMARY['task_gaps']['rmfit'] = 'Deferred to Phase 1.1 (#2699)'
+    SUMMARY['deferred']['rmfit'] = 'Deferred to Phase 1.1 (#2699)'
 
 # %% [markdown]
 # | *[Guide figure: CASA6.5.4_3C75_rmscript_8chan4px.png](https://casaguides.nrao.edu/index.php/File%3ACASA6.5.4_3C75_rmscript_8chan4px.png)* | *[Guide figure: 3C75-rmfit-8chan-CARTA-CASA6.5.4.png](https://casaguides.nrao.edu/index.php/File%3A3C75-rmfit-8chan-CARTA-CASA6.5.4.png)* |

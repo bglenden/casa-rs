@@ -86,6 +86,7 @@ SUMMARY: dict[str, Any] = {
     "listobs": {},
     "plotms_errors": {},
     "task_gaps": {},
+    "deferred": {},
 }
 
 MS_NAME = "MG0414_d1_data.ms"
@@ -410,7 +411,7 @@ if plotants is not None:
     # If you would like to see another view of the antennas you may plot them on a log plot
     plotants(vis='MG0414_d1_data.ms',logpos=True,figfile='ant_logplot.png')
 else:
-    SUMMARY['task_gaps']['plotants'] = 'Deferred to Phase 1.1 (#2699)'
+    SUMMARY['deferred']['plotants'] = 'Deferred to Phase 1.1 (#2699)'
 
 # %% [markdown]
 # ### Flagging
@@ -917,7 +918,7 @@ except Exception as exc:
 if msview is not None and RUN_INTERACTIVE_PLOTS:
     msview('MG0414_d1_sc3ap.ms')
 else:
-    SUMMARY['task_gaps']['msview'] = 'Deferred GUI viewer (#2699)'
+    SUMMARY['deferred']['msview'] = 'Deferred GUI viewer (#2699)'
 
 # %% [markdown]
 # Keep in mind that when the data is properly calibrated, it is easier to recognize low-level imperfections which may have to be flagged to improve the image quality. In this case, the noisier baselines are seen with lighter colors (see Figure 12). Hovering over these baselines will report a number pair such as 8-16, 8-17, etc. in the [msview](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.visualization.msview.html). From this we can tell that baselines 8-# and 12-# (which correspond to antennas ea09 and ea14) have significantly higher noise than the other antennas, something which was not picked up by the automated flagging routine. Additionally, for a number of baselines, the data quality looks relatively poor. We flag these antennas and baselines via the CASA [flagdata](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.flagging.flagdata.html) task before imaging the data.

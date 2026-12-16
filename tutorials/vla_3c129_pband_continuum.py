@@ -94,6 +94,7 @@ SUMMARY: dict[str, Any] = {
     "listobs": {},
     "plotms_errors": {},
     "task_gaps": {},
+    "deferred": {},
 }
 
 ASDM_NAME = "imag-test-copy.57080.956837025464"
@@ -380,7 +381,7 @@ if plotants is not None:
     except Exception as exc:
         _record_or_raise('plotants', exc)
 else:
-    SUMMARY['task_gaps']['plotants'] = 'Deferred to Phase 1.1 (#2699)'
+    SUMMARY['deferred']['plotants'] = 'Deferred to Phase 1.1 (#2699)'
 
 # %% [markdown]
 # ## Initial processing steps - Hanning smoothing, Antenna Position, Requantizer Gain, Ionospheric Correction

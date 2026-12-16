@@ -59,6 +59,7 @@ SUMMARY: dict[str, object] = {
     "engine": ENGINE,
     "plotms_errors": {},
     "task_gaps": {},
+    "deferred": {},
     "listobs": {},
     "imstat": {},
 }
@@ -911,7 +912,7 @@ if HAS_TP_IMAGE and imcontsub is not None:
     )
     _remove_products(['M100.residualbaseline.image'])
 elif HAS_TP_IMAGE and imcontsub is None:
-    SUMMARY['task_gaps']['imcontsub'] = 'imcontsub is deferred to 1.1 (#2699)'
+    SUMMARY['deferred']['imcontsub'] = 'imcontsub is deferred to 1.1 (#2699)'
 
 # %% [markdown]
 # This task has two outputs - the baselined data is returned in the same input file (*image name - M100_TP_CO_cube.spw3.image.bl*), while the subtracted component is returned in ''M100.residual baseline.image"". We have no further need for the subtracted component, and it can be discarded.

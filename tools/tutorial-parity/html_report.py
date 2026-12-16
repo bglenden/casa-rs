@@ -456,6 +456,9 @@ def _find_failing_items(result: dict[str, Any]) -> list[tuple[str, str]]:
         failures.append(("execution", f"rc casa={result.get('casa_rc')}, casa-rs={result.get('native_rc')}"))
         return failures
 
+    failures.extend((name, str(detail)) for name, detail in (comp.get("task_errors") or {}).items())
+    if comp.get("manual_automask_restarted") is False:
+        failures.append(("manual_automask_restarted", "missing successful restart"))
     for name, info in (comp.get("images") or {}).items():
         if isinstance(info, dict) and not info.get("passed", True):
             nrms = info.get("nrms")
@@ -479,7 +482,7 @@ def _find_failing_items(result: dict[str, Any]) -> list[tuple[str, str]]:
 
     listobs = comp.get("listobs")
     if isinstance(listobs, dict) and not listobs.get("passed", True):
-        failures.append(("listobs", "field/scan count mismatch"))
+        failures.append(("listobs", "missing or different field, scan or row counts"))
 
     for name, info in (comp.get("pngs") or {}).items():
         passed = info.get("passed", True) if isinstance(info, dict) else bool(info)
@@ -512,7 +515,7 @@ def classify_result(result: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
     known_notes: list[str] = list(result.get("known_dispositions") or [])
     failures = _find_failing_items(result)
 
-    if result.get("passed"):
+    if result.get("passed") and not failures:
         status = "PASS"
     elif (
         result.get("casa_rc", 0) == 0

@@ -60,6 +60,7 @@ SUMMARY: dict[str, object] = {
     "engine": ENGINE,
     "plotms_errors": {},
     "task_gaps": {},
+    "deferred": {},
     "flag_summaries": {},
 }
 
@@ -498,7 +499,7 @@ if ENGINE == 'casa' and RUN_INTERACTIVE_PLOTS and msview is not None:
 if flagcmd is not None:
     flagcmd(vis='SNR_G55_10s.ms', inpmode='table', reason='any', action='plot', plotfile='flaggingreason_vs_time.png')
 else:
-    SUMMARY['task_gaps']['flagcmd_plot'] = 'flagcmd is not implemented in 1.0 (#2699)'
+    SUMMARY['deferred']['flagcmd_plot'] = 'flagcmd is not implemented in 1.0 (#2699)'
 
 # %% [markdown]
 # Open the *flaggingreason_vs_time.png* with your favorite image viewing program. Figure 8 shows several instances of online flagging. Most notably, ea28 and ea08 had some subreflector issues throughout the observing session. Online flags are instances of possible missing data, including:
@@ -516,7 +517,7 @@ else:
 if RUN_FLAGCMD_APPLY and flagcmd is not None:
     flagcmd(vis='SNR_G55_10s.ms', inpmode='table', reason='any', action='apply', flagbackup=False)
 elif flagcmd is None:
-    SUMMARY['task_gaps']['flagcmd_apply'] = 'flagcmd is not implemented in 1.0 (#2699)'
+    SUMMARY['deferred']['flagcmd_apply'] = 'flagcmd is not implemented in 1.0 (#2699)'
 
 # %% [markdown]
 # - inpmode='table': Will use the online-flags imported to the FLAG_CMD sub-table from the Flags.xml file. This was done during the importing of our data with [importasdm](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.data.importasdm.html). Note that the FLAG_CMD sub-table already includes a 1.5 second time buffer, as was requested during the importing of the data (parameter *tbuff=1.5*).

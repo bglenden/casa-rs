@@ -56,6 +56,7 @@ os.chdir(WORK_DIR)
 SUMMARY: dict[str, object] = {
     "engine": ENGINE,
     "task_gaps": {},
+    "deferred": {},
     "listobs": {},
     "imhead": {},
     "imstat": {},
@@ -954,7 +955,7 @@ if RUN_SDINTIMAGING and sdintimaging is not None:
         pbmask=0.3,
     )
 elif sdintimaging is None:
-    SUMMARY['task_gaps']['sdintimaging'] = 'sdintimaging is deferred to 1.1 (#2750)'
+    SUMMARY['deferred']['sdintimaging'] = 'sdintimaging is deferred to 1.1 (#2750)'
 
 # %% [markdown]
 # Below are the compared moment 0 maps between `sdintimaging` and with `feather`.
