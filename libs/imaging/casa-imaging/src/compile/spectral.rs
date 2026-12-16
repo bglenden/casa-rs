@@ -855,10 +855,14 @@ fn cube_law(
         cube_store_reads(request, (stores, reference), frame, &setup)?;
     let tabular = setup.output_channel_table_hz.is_some();
     let (reference_frequency_hz, increment_hz) = first_and_increment(&setup, output_channels)?;
-    let source_rest_hz =
-        source_rest_frequency(catalogue, frame.field_id, &survey.spectral_windows)?;
+    let explicit_rest_hz = request.restfreq.first().copied();
+    let source_rest_hz = if explicit_rest_hz.is_some() {
+        None
+    } else {
+        source_rest_frequency(catalogue, frame.field_id, &survey.spectral_windows)
+    };
     let (resolved_rest_hz, image_rest_frequency_hz) =
-        cube_rest_frequency_hz(request.restfreq.first().copied(), source_rest_hz, band_hz);
+        cube_rest_frequency_hz(explicit_rest_hz, source_rest_hz, band_hz);
     let (rest_frequency, doppler) = match resolved_rest_hz {
         None => (
             RestFrequency::NotApplicable,
@@ -1142,11 +1146,7 @@ fn source_frame_cube_law(
         .restfreq
         .first()
         .copied()
-        .or(source_rest_frequency(
-            catalogue,
-            frame.field_id,
-            &survey.spectral_windows,
-        )?)
+        .or_else(|| source_rest_frequency(catalogue, frame.field_id, &survey.spectral_windows))
         .ok_or(PrepareError::RestFrequencyMissing)?;
     Ok(AxisLaw {
         selected_source_channels: Cow::Owned(vec![reads.channels]),
@@ -1333,36 +1333,30 @@ pub(super) fn imaging_time_scale(reference: EpochRef) -> Result<TimeScale, Prepa
     }
 }
 
-/// The rest frequency the field's source states over the selected windows
-/// (MSv2 `SOURCE::REST_FREQUENCY`, MSv4 `LINE_REST_FREQUENCY`), if any: the
-/// first line of each record for a selected window or for every window
-/// ([`Catalogue::source_records`]), which must agree.
+/// The rest frequency CASA's `SynthesisParamsImage::buildCoordinateSystemCore`
+/// resolves via `MSDopplerUtil::dopplerInfo(restfreqvec, spwids(0), fld)` when
+/// explicit `restfreq` is not given: the first positive line of the first
+/// selected window's matching source record ([`Catalogue::source_records`]).
+/// Disagreeing lines in later records or other selected windows do not error.
 fn source_rest_frequency(
     catalogue: &Catalogue,
     field_id: usize,
     spectral_windows: &[SourceSpectralWindow],
-) -> Result<Option<f64>, PrepareError> {
+) -> Option<f64> {
+    let first_window = spectral_windows.first()?;
     let field = FieldId(u32::try_from(field_id).expect("a FIELD row is an u32 id"));
-    let mut resolved = None;
-    for window in spectral_windows {
-        let window = WindowId(u32::try_from(window.spw_id).expect("a window id fits u32"));
-        for record in catalogue.source_records(field, window) {
-            let Some(value) = record
+    let window = WindowId(u32::try_from(first_window.spw_id).expect("a window id fits u32"));
+    catalogue
+        .source_records(field, window)
+        .into_iter()
+        .find_map(|record| {
+            record
                 .rest_frequencies
                 .as_ref()
                 .and_then(|lines| lines.first())
                 .map(casa_core::measures::frequency::MFrequency::hz)
                 .filter(|value| *value > 0.0)
-            else {
-                continue;
-            };
-            if resolved.is_some_and(|prior: f64| prior.to_bits() != value.to_bits()) {
-                return Err(PrepareError::RestFrequencyConflict);
-            }
-            resolved = Some(value);
-        }
-    }
-    Ok(resolved)
+        })
 }
 
 /// CASA's precedence for a cube's rest frequency: the request's, else the

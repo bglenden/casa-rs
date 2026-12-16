@@ -4,18 +4,32 @@
 //! rounding at radial bin edges and the values its `.pb` holds.
 
 #[test]
-fn evla_common_beams_cover_the_l_s_c_and_x_bands_only() {
-    // casa-numerics holds CASA's fits and their nearest-frequency rule;
-    // imaging fails closed outside L, S, C and X.
+fn evla_common_beams_cover_all_evla_bands_and_reject_gaps() {
+    // casa-numerics holds CASA's fits and their nearest-frequency rule across
+    // all nine EVLA bands (PBMath1DEVLA::feed); imaging fails closed outside
+    // and between those bands.
     for (frequency_hz, supported) in [
+        (0.224e9, false),
+        (0.225e9, true),
+        (0.3e9, true),
+        (0.479e9, true),
+        (0.480e9, false),
         (850.0e6, false),
+        (0.900e9, false),
         (1.4e9, true),
         (2.0e9, true),
         (3.0e9, true),
         (6.0e9, true),
         (8.4e9, true),
-        (12.001e9, false),
-        (0.3e9, false),
+        (12.001e9, true),
+        (15.0e9, true),
+        (18.5e9, false),
+        (22.0e9, true),
+        (27.0e9, false),
+        (33.0e9, true),
+        (40.0e9, false),
+        (44.0e9, true),
+        (55.0e9, false),
     ] {
         assert_eq!(
             super::evla_common_pattern(frequency_hz).is_some(),
@@ -56,14 +70,20 @@ fn beam_coverage_includes_vla_nvss_and_keeps_evla_band_limits() {
         (CasaVlaBand, 54.880e9, true),
         (CasaVlaBand, 55.0e9, true),
         (CasaVlaBand, 55.008e9, true),
+        (CasaEvlaCommon, 0.224e9, false),
+        (CasaEvlaCommon, 0.344e9, true),
         (CasaEvlaCommon, 0.9e9, false),
         (CasaEvlaCommon, 1.4e9, true),
         (CasaEvlaCommon, 3.0e9, true),
         (CasaEvlaCommon, 6.0e9, true),
         (CasaEvlaCommon, 8.001e9, true),
         (CasaEvlaCommon, 8.43475521036566e9, true),
-        (CasaEvlaCommon, 12.001e9, false),
-        (CasaEvlaCommon, 44.0e9, false),
+        (CasaEvlaCommon, 12.001e9, true),
+        (CasaEvlaCommon, 18.5e9, false),
+        (CasaEvlaCommon, 22.0e9, true),
+        (CasaEvlaCommon, 33.0e9, true),
+        (CasaEvlaCommon, 44.0e9, true),
+        (CasaEvlaCommon, 55.0e9, false),
     ] {
         assert_eq!(
             super::primary_beam_frequency_supported(model, frequency_hz),
@@ -91,6 +111,27 @@ fn evla_common_s_band_uses_casa_sampled_power_lookup() {
     let actual = pattern.power(radius_arcmin_ghz);
     assert!((actual - expected_power as f32).abs() < 1.0e-7);
     assert!(super::evla_common_pattern(850.0e6).is_none());
+}
+
+#[test]
+fn evla_common_p_band_uses_five_term_casa_sampled_power_lookup() {
+    let pattern =
+        super::evla_common_pattern(344.0e6).expect("344 MHz is in EVLA P band");
+    assert_eq!(
+        pattern.coefficients(),
+        &[1.0, -0.974e-3, 4.09e-7, -0.76e-10, 0.53e-14]
+    );
+    let sample_index = 2_210.0_f64;
+    let inverse_increment = 9_999.0_f64 / 58.0;
+    let sampled_radius_arcmin_ghz = sample_index / inverse_increment;
+    let radius_arcmin_ghz = sampled_radius_arcmin_ghz + 0.75 / inverse_increment;
+    let x2 = sampled_radius_arcmin_ghz * sampled_radius_arcmin_ghz;
+    let expected_power =
+        1.0 - 0.974e-3 * x2 + 4.09e-7 * x2.powi(2) - 0.76e-10 * x2.powi(3) + 0.53e-14 * x2.powi(4);
+    let actual = pattern.power(radius_arcmin_ghz);
+    assert!((actual - expected_power as f32).abs() < 1.0e-7);
+    assert!(super::evla_common_pattern(224.0e6).is_none());
+    assert!(super::evla_common_pattern(480.0e6).is_none());
 }
 
 #[test]
