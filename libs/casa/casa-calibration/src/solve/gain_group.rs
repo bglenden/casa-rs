@@ -45,6 +45,7 @@ fn solve_closed_group_with_control(
             min_baselines_per_antenna: request.min_baselines_per_antenna,
             group_seed: None,
             correlation_dependent_flags,
+            independent_input_flags: request.correlation_dependent_flags,
             defer_reference: true,
             robustness: request.robustness.enabled().then_some(&request.robustness),
             control,

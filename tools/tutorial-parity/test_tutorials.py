@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Unit and smoke tests for the Jupytext tutorial scripts and parity harness."""
+
+from __future__ import annotations
+
+import ast
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageDraw
+
+TOOLS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parents[1]
+sys.path.insert(0, str(TOOLS_DIR))
+
+from compare_helpers import is_casa_image_dir  # noqa: E402
+from fetch_casaguide import wikitext_to_jupytext  # noqa: E402
+from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
+from plot_compare import compare_png_pairs, inspect_png  # noqa: E402
+from run_tutorial_parity import check_all, load_registry, write_summary  # noqa: E402
+
+
+class WikitextConverterTests(unittest.TestCase):
+    def test_converts_prose_headings_math_tables_and_python_blocks(self) -> None:
+        sample = """
+[[Category: Tests]]
+== Introduction ==
+Here is '''bold''' and ''italic'' prose with <tt>imhead</tt> and {{tclean_6.6.6}}.
+See [https://casaguides.nrao.edu CASA Guides] and [[First Look at Imaging|imaging]].
+
+* First item
+* Second item
+
+<math>\\alpha = 1.5</math>
+
+{|
+! ColA !! ColB
+|-
+| 1 || 2
+|}
+
+<source lang="bash">
+ls -la
+</source>
+
+<source lang="python">
+x = 1 + 2
+</source>
+"""
+        out = wikitext_to_jupytext(
+            sample,
+            title="Sample Guide",
+            page_url="https://casaguides.nrao.edu/index.php?title=Sample&oldid=123",
+            oldid=123,
+        )
+        ast.parse(out)
+        self.assertIn("formats: py:percent", out)
+        self.assertIn("# SPDX-License-Identifier: LGPL-3.0-or-later", out)
+        self.assertIn("oldid=123", out)
+        self.assertIn("# ## Introduction", out)
+        self.assertIn("**bold**", out)
+        self.assertIn("*italic*", out)
+        self.assertIn("`tclean`", out)
+        self.assertIn("$\\alpha = 1.5$", out)
+        self.assertIn("# | ColA | ColB |", out)
+        self.assertIn("# ```bash", out)
+        self.assertIn("# %%\nx = 1 + 2", out)
+
+    def test_pre_with_equals_banner_does_not_become_heading(self) -> None:
+        sample = "== Section ==\n<pre>\n=========\n</pre>\n"
+        out = wikitext_to_jupytext(
+            sample,
+            title="Banner",
+            page_url="https://casaguides.nrao.edu/index.php?oldid=1",
+            oldid=1,
+        )
+        ast.parse(out)
+        self.assertIn("# ```text\n# =========\n# ```", out)
+
+    def test_strips_html_comments_and_converts_level1_heading(self) -> None:
+        sample = "= Top Section =\nVisible text.\n<!--\n=== Hidden ===\n<source lang=\"python\">\nbad_code()\n</source>\n-->\n"
+        out = wikitext_to_jupytext(
+            sample,
+            title="Comments",
+            page_url="https://casaguides.nrao.edu/index.php?oldid=2",
+            oldid=2,
+        )
+        ast.parse(out)
+        self.assertIn("# ## Top Section", out)
+        self.assertNotIn("bad_code()", out)
+        self.assertNotIn("Hidden", out)
+
+
+class RegistryAndTutorialStructureTests(unittest.TestCase):
+    def test_registry_lists_all_30_runnable_tutorials(self) -> None:
+        entries = load_registry()
+        self.assertEqual(len(entries), 30)
+        self.assertEqual(len({e["id"] for e in entries}), 30)
+
+    def test_implemented_tutorials_pass_structural_checks(self) -> None:
+        self.assertEqual(check_all(require_jupytext=False), 0)
+
+
+class PlotCompareTests(unittest.TestCase):
+    def test_different_sizes_non_blank_renders_composite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            casa_png = root / "casa" / "fig.png"
+            native_png = root / "native" / "fig.png"
+            casa_png.parent.mkdir(parents=True)
+            native_png.parent.mkdir(parents=True)
+
+            c_img = Image.new("RGB", (200, 120), (255, 255, 255))
+            ImageDraw.Draw(c_img).line([(10, 10), (190, 110)], fill=(10, 40, 180), width=4)
+            c_img.save(casa_png)
+
+            n_img = Image.new("RGB", (300, 180), (255, 255, 255))
+            ImageDraw.Draw(n_img).rectangle([40, 30, 260, 150], outline=(200, 30, 30), width=4)
+            n_img.save(native_png)
+
+            report = compare_png_pairs(
+                casa_png.parent,
+                native_png.parent,
+                root / "plots",
+                rel_paths=["fig.png"],
+                rel_root=root,
+            )
+            entry = report["fig.png"]
+            self.assertTrue(entry["passed"])
+            self.assertTrue(entry["casa_non_blank"])
+            self.assertTrue(entry["native_non_blank"])
+            self.assertEqual(entry["casa_size"], [200, 120])
+            self.assertEqual(entry["native_size"], [300, 180])
+            self.assertEqual(entry["side_by_side"], "plots/fig.side_by_side.png")
+            comp_info = inspect_png(root / entry["side_by_side"])
+            self.assertTrue(comp_info["valid"])
+            self.assertTrue(comp_info["non_blank"])
+
+    def test_blank_native_png_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            casa_png = root / "casa" / "fig.png"
+            native_png = root / "native" / "fig.png"
+            casa_png.parent.mkdir(parents=True)
+            native_png.parent.mkdir(parents=True)
+
+            c_img = Image.new("RGB", (120, 90), (255, 255, 255))
+            ImageDraw.Draw(c_img).ellipse([20, 20, 100, 70], fill=(0, 120, 200))
+            c_img.save(casa_png)
+            Image.new("RGB", (120, 90), (255, 255, 255)).save(native_png)
+
+            report = compare_png_pairs(
+                casa_png.parent,
+                native_png.parent,
+                root / "plots",
+                rel_paths=["fig.png"],
+                rel_root=root,
+            )
+            entry = report["fig.png"]
+            self.assertFalse(entry["passed"])
+            self.assertFalse(entry["native_non_blank"])
+            self.assertIsNotNone(entry["side_by_side"])
+
+    def test_missing_native_png_fails_without_composite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            casa_png = root / "casa" / "fig.png"
+            native_dir = root / "native"
+            casa_png.parent.mkdir(parents=True)
+            native_dir.mkdir(parents=True)
+
+            c_img = Image.new("RGB", (100, 100), (255, 255, 255))
+            ImageDraw.Draw(c_img).line([(0, 0), (99, 99)], fill=(0, 0, 0), width=3)
+            c_img.save(casa_png)
+
+            report = compare_png_pairs(
+                casa_png.parent,
+                native_dir,
+                root / "plots",
+                rel_paths=["fig.png"],
+                rel_root=root,
+            )
+            entry = report["fig.png"]
+            self.assertFalse(entry["passed"])
+            self.assertTrue(entry["casa_exists"])
+            self.assertFalse(entry["native_exists"])
+            self.assertIsNone(entry["side_by_side"])
+
+    def test_write_summary_embeds_side_by_side_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "demo_tut"
+            plot_file = run_dir / "plots" / "demo.side_by_side.png"
+            plot_file.parent.mkdir(parents=True)
+            Image.new("RGB", (40, 20), (120, 120, 120)).save(plot_file)
+
+            results = [
+                {
+                    "id": "demo_tut",
+                    "phase": "1.0",
+                    "run_dir": str(run_dir),
+                    "casa_seconds": 1.25,
+                    "native_seconds": 0.75,
+                    "passed": True,
+                    "known_dispositions": [],
+                    "comparison": {
+                        "pngs": {
+                            "demo.png": {
+                                "passed": True,
+                                "side_by_side": "plots/demo.side_by_side.png",
+                            }
+                        }
+                    },
+                }
+            ]
+            report_dir = root / "report"
+            write_summary(results, report_dir)
+            summary_md = (report_dir / "summary.md").read_text(encoding="utf-8")
+            self.assertIn("## Side-by-side plot comparisons", summary_md)
+            self.assertIn("![demo_tut: demo.png](../demo_tut/plots/demo.side_by_side.png)", summary_md)
+            self.assertTrue((report_dir / "summary.json").is_file())
+            self.assertTrue((report_dir / "report.html").is_file())
+
+
+class HtmlReportTests(unittest.TestCase):
+    def test_classify_result_statuses(self) -> None:
+        pass_res = {"id": "ok", "passed": True, "casa_rc": 0, "native_rc": 0, "comparison": {"passed": True}}
+        self.assertEqual(classify_result(pass_res)[0], "PASS")
+
+        known_res = {
+            "id": "known",
+            "passed": False,
+            "casa_rc": 0,
+            "native_rc": 0,
+            "known_disposition_products": ["img.residual"],
+            "product_notes": {"img.residual": "Tracked in #2595"},
+            "comparison": {"passed": False, "images": {"img.residual": {"passed": False, "nrms": 0.02}}},
+        }
+        status, diffs = classify_result(known_res)
+        self.assertEqual(status, "KNOWN_DISPOSITION")
+        self.assertEqual(diffs[0]["category"], "Known Disposition")
+        self.assertIn("#2595", diffs[0]["reason"])
+
+        fail_res = {
+            "id": "bad",
+            "passed": False,
+            "casa_rc": 0,
+            "native_rc": 0,
+            "known_disposition_products": ["img.residual"],
+            "comparison": {"passed": False, "images": {"img.image": {"passed": False, "nrms": 0.05}}},
+        }
+        self.assertEqual(classify_result(fail_res)[0], "FAIL")
+
+        rc_fail = {"id": "crash", "passed": False, "casa_rc": 0, "native_rc": 2, "comparison": {"passed": True}}
+        self.assertEqual(classify_result(rc_fail)[0], "FAIL")
+
+        cal_fail = {
+            "id": "cal_bad",
+            "passed": False,
+            "casa_rc": 0,
+            "native_rc": 0,
+            "comparison": {"passed": False, "caltables": {"phase.cal": {"passed": False, "cparam_nrms": 0.02}}},
+        }
+        self.assertEqual(classify_result(cal_fail)[0], "FAIL")
+        cal_known = {
+            **cal_fail,
+            "known_disposition_products": ["phase.cal"],
+            "product_notes": {"phase.cal": "Expected caltable divergence"},
+        }
+        self.assertEqual(classify_result(cal_known)[0], "KNOWN_DISPOSITION")
+
+    def test_is_casa_image_dir_distinguishes_images_from_subtables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            img_dir = root / "demo.image"
+            img_dir.mkdir()
+            (img_dir / "table.dat").write_bytes(b"casacore")
+            (img_dir / "table.info").write_text("Type = Image\nSubType = PagedImage\n", encoding="utf-8")
+
+            ms_dir = root / "sim.ms.Ant0"
+            ms_dir.mkdir()
+            (ms_dir / "table.dat").write_bytes(b"casacore")
+            (ms_dir / "table.info").write_text("Type = MeasurementSet\n", encoding="utf-8")
+
+            missing_info = root / "incomplete.dir"
+            missing_info.mkdir()
+            (missing_info / "table.dat").write_bytes(b"casacore")
+
+            self.assertTrue(is_casa_image_dir(img_dir))
+            self.assertFalse(is_casa_image_dir(ms_dir))
+            self.assertFalse(is_casa_image_dir(missing_info))
+
+    def test_html_report_renders_caltables_and_stochastic_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            results = [
+                {
+                    "id": "stoch_cal_tut",
+                    "script": "tutorials/stoch_cal_tut.py",
+                    "phase": "1.0",
+                    "run_dir": str(root),
+                    "casa_rc": 0,
+                    "native_rc": 0,
+                    "casa_seconds": 5.0,
+                    "native_seconds": 2.0,
+                    "passed": True,
+                    "comparison": {
+                        "passed": True,
+                        "caltables": {
+                            "phase_1.cal": {
+                                "rows": 156,
+                                "flag_disagreements": 0,
+                                "cparam_nrms": 1.4e-5,
+                                "snr_nrms": 1.2e-5,
+                                "passed": True,
+                            }
+                        },
+                        "measurement_sets": {
+                            "noisy.ms": {
+                                "rows": 200,
+                                "flag_disagreements": 0,
+                                "rel_rms_diff": 0.012,
+                                "rms_casa": 1.5,
+                                "rms_native": 1.518,
+                                "passed": True,
+                            }
+                        },
+                        "images": {
+                            "noisy.image": {
+                                "mask_mismatch": 0,
+                                "rel_rms_diff": 0.008,
+                                "unit_ok": True,
+                                "passed": True,
+                            }
+                        },
+                    },
+                }
+            ]
+            report_path = write_html_report(results, root, total_registered=30, embed_images=False)
+            content = report_path.read_text(encoding="utf-8")
+            self.assertIn('<h4 class="sub-heading">Calibration Tables</h4>', content)
+            self.assertIn("phase_1.cal", content)
+            self.assertIn("stochastic RMS diff 1.2%", content)
+            self.assertIn("stochastic RMS diff 0.8%", content)
+
+    def test_write_html_report_layout_escaping_and_embed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "sim_tut"
+            plot_file = run_dir / "plots" / "fig.side_by_side.png"
+            plot_file.parent.mkdir(parents=True)
+            Image.new("RGB", (60, 40), (200, 100, 50)).save(plot_file)
+
+            results = [
+                {
+                    "id": "sim_tut",
+                    "script": "tutorials/sim_tut.py",
+                    "phase": "1.0",
+                    "run_dir": str(run_dir),
+                    "guide_title": "Disk <script>alert(1)</script>",
+                    "guide_url": "https://casaguides.nrao.edu/index.php/Sample",
+                    "guide_oldid": 41893,
+                    "tasks": ["simobserve", "imstat"],
+                    "casa_rc": 0,
+                    "native_rc": 0,
+                    "casa_seconds": 10.0,
+                    "native_seconds": 2.5,
+                    "passed": False,
+                    "known_dispositions": ["Custom <hourangle> adaptation"],
+                    "known_disposition_products": ["img.residual"],
+                    "product_notes": {"img.residual": "Minor-cycle tie tracked in #2595"},
+                    "comparison": {
+                        "oracle": "CASA 6.7.6-14",
+                        "passed": False,
+                        "measurement_set": {"rows": 100, "data_nrms": 1.2e-7, "uvw_max_m": 2.0e-7, "flags_weights_sigma": "exact"},
+                        "images": {
+                            "img.residual": {"nrms": 0.02, "mask_mismatch": 0, "unit_ok": True, "passed": False},
+                        },
+                        "fits": {"out.fits": {"shape": [16, 16], "nrms": 0.0, "mask_mismatch": 0, "passed": True}},
+                        "imstat": {"stat1": {"passed": True, "diffs": {}}},
+                        "pngs": {
+                            "fig.png": {
+                                "passed": True,
+                                "casa_size": [60, 40],
+                                "native_size": [60, 40],
+                                "casa_non_blank": True,
+                                "native_non_blank": True,
+                                "side_by_side": "plots/fig.side_by_side.png",
+                            }
+                        },
+                    },
+                }
+            ]
+            report_path = write_html_report(results, root, total_registered=30, embed_images=False)
+            content = report_path.read_text(encoding="utf-8")
+            self.assertIn('<meta name="color-scheme" content="light dark">', content)
+            self.assertIn('<main id="main-content"', content)
+            self.assertLess(content.index('id="overview"'), content.index('id="tutorial-sim_tut"'))
+            self.assertIn("4.00x faster", content)
+            self.assertIn("Minor-cycle tie tracked in", content)
+            self.assertIn("issues/2595", content)
+            self.assertNotIn("<script>alert(1)</script>", content)
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", content)
+            self.assertIn('<dialog id="plot-lightbox"', content)
+            self.assertIn('src="sim_tut/plots/fig.side_by_side.png"', content)
+
+            embedded = write_html_report(results, root, out_path=root / "embedded.html", embed_images=True)
+            self.assertIn("data:image/png;base64,", embedded.read_text(encoding="utf-8"))
+
+    def test_collect_results_from_work_root_reads_logs_and_comparison(self) -> None:
+        import json as json_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "sim_alma_ppdisk"
+            run_dir.mkdir(parents=True)
+            (run_dir / "casa.log").write_text("$ python script.py (engine=casa, rc=0, elapsed=9.800s)\n", encoding="utf-8")
+            (run_dir / "native.log").write_text("$ python script.py (engine=native, rc=0, elapsed=4.375s)\n", encoding="utf-8")
+            (run_dir / "comparison.json").write_text(json_mod.dumps({"passed": True, "images": {}}), encoding="utf-8")
+
+            results = collect_results_from_work_root(root, load_registry())
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["id"], "sim_alma_ppdisk")
+            self.assertEqual(results[0]["casa_seconds"], 9.8)
+            self.assertEqual(results[0]["native_seconds"], 4.375)
+            self.assertTrue(results[0]["passed"])
+
+
+def test_sim_alma_ppdisk_synthetic_smoke(tmp_path: Path) -> None:
+    pytest.importorskip("casars")
+    pytest.importorskip("matplotlib")
+    fits = pytest.importorskip("astropy.io.fits")
+    import numpy as np
+
+    tutorial = REPO_ROOT / "tutorials" / "sim_alma_ppdisk.py"
+    if not tutorial.is_file():
+        pytest.skip("sim_alma_ppdisk.py not created yet")
+
+    model = tmp_path / "ppdisk672_GHz_50pc.fits"
+    header = fits.Header()
+    header.update(
+        CTYPE1="RA---SIN",
+        CTYPE2="DEC--SIN",
+        CTYPE3="STOKES",
+        CTYPE4="FREQ",
+        CUNIT1="deg",
+        CUNIT2="deg",
+        CUNIT4="Hz",
+        CRPIX1=17.0,
+        CRPIX2=17.0,
+        CRPIX3=1.0,
+        CRPIX4=1.0,
+        CRVAL1=270.0001291667,
+        CRVAL2=-22.9998888889,
+        CRVAL3=1.0,
+        CRVAL4=672e9,
+        CDELT1=-0.02 / 3600,
+        CDELT2=0.02 / 3600,
+        CDELT3=1.0,
+        CDELT4=8e9,
+        RADESYS="FK5",
+        EQUINOX=2000.0,
+        SPECSYS="LSRK",
+        BUNIT="Jy/pixel",
+    )
+    pixels = np.zeros((1, 1, 32, 32), dtype=np.float32)
+    pixels[0, 0, 16, 16] = 0.1
+    fits.writeto(model, pixels, header)
+
+    config = tmp_path / "alma.out20.cfg"
+    offsets = [(0, 0), (70, -15), (100, 35), (-10, 70), (50, 85), (40, 25), (-40, -45), (130, 105)]
+    config.write_text(
+        "# observatory=ALMA\n# coordsys=XYZ\n"
+        + "".join(
+            f"{2225021.1636 + dx} {-5440082.36994 + dy} -2481681.15054 12 A{i:02d}\n"
+            for i, (dx, dy) in enumerate(offsets)
+        ),
+        encoding="utf-8",
+    )
+
+    env = os.environ.copy()
+    env["CASA_RS_TUTORIAL_ENGINE"] = "native"
+    env["CASA_RS_TUTORIAL_WORK_DIR"] = str(tmp_path)
+    env["CASA_RS_TUTORIAL_ANTENNALIST"] = str(config)
+    env["MPLBACKEND"] = "Agg"
+
+    subprocess.run([sys.executable, str(tutorial)], cwd=tmp_path, env=env, check=True)
+    for png in (
+        "psim2.alma.out20.skymodel.png",
+        "psim2.alma.out20.observe.png",
+        "psim2.alma.out20.image.png",
+        "psim2.alma.out20.analysis.png",
+    ):
+        path = tmp_path / "psim2" / png
+        assert path.is_file() and path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

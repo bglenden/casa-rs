@@ -25,8 +25,8 @@ else
 fi
 
 if command -v ruff >/dev/null 2>&1; then
-  echo "check-python-lint: running ruff check frontends/casars-python"
-  ruff check frontends/casars-python
+  echo "check-python-lint: running ruff check frontends/casars-python tutorials tools/tutorial-parity"
+  ruff check frontends/casars-python tutorials tools/tutorial-parity
 else
   echo "check-python-lint: skipping ruff (not installed)"
 fi

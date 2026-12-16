@@ -538,7 +538,8 @@ fn partition_channel_bins(
         return Ok(Vec::new());
     }
     let needs_channel_bins = plot.x_axis.uses_channel_bins()
-        || plot.y_axes.iter().copied().any(MsAxis::uses_channel_bins);
+        || plot.y_axes.iter().copied().any(MsAxis::uses_channel_bins)
+        || plot.color_by == MsColorAxis::Channel;
     if !needs_channel_bins {
         let first = selected_channels[0];
         let last = selected_channels[selected_channels.len() - 1];
@@ -1157,7 +1158,7 @@ fn emit_sample_points(
 
     for &corr_slot in effective_corrs {
         let corr_label = batch.correlations[corr_slot].label();
-        let ids = SampleIds {
+        let mut ids = SampleIds {
             catalogue: ctx.catalogue,
             partition,
             field_id: info.field_id,
@@ -1165,8 +1166,8 @@ fn emit_sample_points(
             baseline: info.baseline,
             time_mjd_s: info.time_mjd_s,
             corr: ctx.correlation_required.then_some((corr_label, corr_slot)),
+            channel: None,
         };
-        let series_group = series_group_for(ctx.plot.color_by, &ids);
         let panels = panels_for_sample(ctx.plot.iteration.iteraxis, &ids, &mut ctx.time_slots);
         let iter_corrs: &[usize] = if ctx.correlation_required {
             std::slice::from_ref(&corr_slot)
@@ -1175,6 +1176,8 @@ fn emit_sample_points(
         };
 
         for bin in bins {
+            ids.channel = Some(bin.display_channel());
+            let series_group = series_group_for(ctx.plot.color_by, &ids);
             let mut bin_vals = Vec::new();
             let mut bin_weights = Vec::new();
             let mut bin_flags = Vec::new();

@@ -836,6 +836,8 @@ pub enum MsColorAxis {
     Baseline,
     /// Group by polarization correlation.
     Correlation,
+    /// Group by spectral channel.
+    Channel,
 }
 
 impl MsColorAxis {
@@ -850,6 +852,7 @@ impl MsColorAxis {
             Self::Antenna2 => "antenna2",
             Self::Baseline => "baseline",
             Self::Correlation => "correlation",
+            Self::Channel => "channel",
         }
     }
 
@@ -864,6 +867,7 @@ impl MsColorAxis {
             "ant2" | "antenna2" => Ok(Self::Antenna2),
             "baseline" => Ok(Self::Baseline),
             "correlation" | "corr" => Ok(Self::Correlation),
+            "channel" | "chan" => Ok(Self::Channel),
             other => Err(format!("unsupported color axis {other:?}")),
         }
     }

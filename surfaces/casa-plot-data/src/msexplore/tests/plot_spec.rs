@@ -556,6 +556,7 @@ fn columns_colors_and_export_formats_have_stable_aliases() {
         (MsColorAxis::Antenna2, &["ant2", "antenna2"][..]),
         (MsColorAxis::Baseline, &["baseline"][..]),
         (MsColorAxis::Correlation, &["correlation", "corr"][..]),
+        (MsColorAxis::Channel, &["channel", "chan"][..]),
     ];
     for (axis, aliases) in color_axes {
         assert_eq!(axis.to_string(), axis.as_str());

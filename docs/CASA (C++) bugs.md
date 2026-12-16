@@ -12634,6 +12634,18 @@ nanosecond times before converting them to MeasurementSet seconds.
 The selected rows' eight columns agree with CASA's full table.
 [CASA 6.7.6.14 converter](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/tools/sdm/sdm_cmpt.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2#5021)
 
+## `simanalyze` crashes calling `feather` when combining TP + INT datasets (#2769)
+
+On CASA 6.7.6.14, calling `simanalyze(project="m51c", vis="m51c.aca.i.ms,m51c.aca.tp.sd.ms", ...)` in the ACA Simulation tutorial (`tutorials/sim_aca.py`) fails during the TP + interferometric combination step with:
+
+```text
+TypeError: 'module' object is not callable
+  File ".../casatasks/private/task_simanalyze.py", line 666, in simanalyze
+    feather(imagename+".feather.image",imagename+".image",featherimage)
+```
+
+This matches the upstream CASA 6 known-issue warning documented on the CASA Guides page (`ACA_Simulation`, `oldid=36834`). `casa-rs` executes the full `simanalyze` TP + ACA feathering and 12 m combination workflow without error.
+
 ## `imagepol.complexlinpol` and `complexfraclinpol` leak output directories on unequal-beam errors
 
 On a multi-beam Stokes cube whose per-channel beams differ across `I`/`Q`/`U`
@@ -13558,3 +13570,96 @@ and clearing rejected turn counts. A pixel's fit statistic changing
 with the order of unrelated spectra and a masked pixel inheriting a
 previous fit's output are correctness defects. Keep the independent
 weighted fit and the unchanged upstream comparisons in #2699.
+
+## simanalyze nondeterministic glob skymodel selection during simalma (#2773)
+
+In upstream CASA `casatasks/src/private/task_simanalyze.py` (`lines 217,
+244–257`), automatic skymodel discovery strips only `".ms"` from the MS file
+name (`skymodel_searchstring = tmpstring.replace(".ms", "")`) without stripping
+`".noisy"`, and initializes `skymodel_index = 0` over unsorted
+`glob.glob(fileroot + "/" + project + "*.skymodel")` results. On multi-array
+`simalma` runs with thermal noise (`pwv > 0`, e.g., the M51 `sim_alma_simalma`
+tutorial), both `m51.aca.cycle12.noisy.ms`, `m51.alma.cycle12.3.noisy.ms`, and
+`m51.concat.ms` fail to match any `*.skymodel` filename and fall back to
+`skymodels[0]` in OS `readdir` order. When filesystem directory iteration
+places `m51.aca.tp.skymodel` first, CASA's interferometric `simanalyze` step
+overwrites `m51.aca.tp.skymodel.flat.regrid` and
+`m51.aca.tp.skymodel.flat.regrid.conv` (already produced during the TP analysis
+step) with the interferometric cell size (`-4.848e-7` rad ≈ `0.1"` instead of
+the TP cell `-9.512e-6` rad ≈ `1.96"`). Comparing CASA's overwritten
+`m51.aca.tp.skymodel.flat.regrid` against `casa-rs`'s interferometric
+`m51.aca.cycle12.skymodel.flat.regrid` measured NRMS = `1.87 × 10⁻¹¹`.
+
+`casa-rs` (`casa-simulation::simanalyze::plan`) strips `".noisy"` after the
+visibility suffix when matching MS names to skymodels and sorts non-TP
+skymodels ahead of `*.tp.skymodel` when imaging interferometric MS inputs
+(including `*.concat.ms`), keeping deterministic array skymodel pairing and
+preserving the TP `.regrid{.conv}` analysis products.
+
+## Briggs density grid single-precision summation drift on oversampled arrays (#2778)
+
+In upstream CASA `casatools/src/code/msvis/MSVis/VisImagingWeight.cc` (`lines
+364, 447`), `VisImagingWeight` allocates and accumulates the Briggs UV weight
+density grid `a_gwt_p` in single-precision `Matrix<Float>` (`f32`). On strongly
+oversampled compact interferometric arrays — such as the W49A 0.05″ replay
+(`imsize=1280`, `weighting='briggs'`, `robust=0`; see
+[W49A precision analysis](tutorial-parity/w49a.md#precision-of-the-briggs-density)),
+where D-configuration oversamples the synthesized beam by ~150× and millions of
+visibilities fall into the central few UV cells — sequential `f32` accumulation
+loses low-order bits and drifts monotonically as compactness increases (`A`:
+`2.17e-5`, `B`: `3.49e-4`, `C`: `1.85e-3`, `D`: `6.60e-3` relative `sumwt`
+difference between single- and double-precision accumulation, matching the
+measured CASA vs `casa-rs` `sumwt` errors of `2.18e-5`, `3.48e-4`, `1.85e-3`,
+and `6.60e-3`).
+
+`casa-rs` (`casa-imaging-operator::weighting::DensityGrid`) accumulates the
+Briggs density grid in double precision (`f64`) so density sums and derived
+Briggs weights are exact and deterministic across parallel chunk orderings
+rather than reproducing sequential non-associative `f32` summation drift.
+
+## Mosaic Clark CLEAN chaotic bifurcation on pathological Sunspot Band 6 sidelobes (#2777)
+
+On the 149-pointing Sunspot Band 6 mosaic (`uid___A002_Xae00c5_X2a8d.ms.split.cal`,
+`imsize=[512, 512]`, `cell="0.4arcsec"`, `gridder="mosaic"`,
+`deconvolver="clark"`, `weighting="briggs"`, `robust=1.0`, `mosweight=True`,
+`pbmask=0.73`), `casa-rs` and CASA 6.7.6.14 match tightly on all dirty setup
+products (`.pb` NRMS `7.38e-8`, `.psf` `1.52e-5`, `.sumwt` `1.16e-7`), yet
+end-to-end 100,000-iteration Clark CLEAN diverges by `0.358` NRMS on `.image`
+because CASA triggers stop code 4 (`Peak residual increased by 10% from
+minimum`) across minor cycles 2–10 while `casa-rs` cleans monotonically.
+
+Paired controls establish two causes combining into a standard nonlinear tie-break
+bifurcation rather than a solver or gridding defect:
+
+1. **Exact solver parity on identical inputs.** Running `deconvolve(deconvolver="clark", niter=10000, gain=0.1, threshold="1.0Jy")` from identical CASA 4-channel dirty `.psf`, `.residual`, and `.mask` produces exact parity across all 4,000 iterations (both hitting stop code 4 and emitting `Slowing down in the minor cycle loop`): `.model` NRMS `7.98e-8`, `.residual` NRMS `1.90e-7`, `.image` NRMS `1.64e-7`, and `0` support pixel differences.
+2. **Half-tap boundary quantization on outer pointings + extreme PSF instability.** On outer mosaic pointings (`~162` pixels from image center, `|Δx / n_x| ≈ 0.32`), nearest-neighbor lookup in CASA's `convSampling = 10` convolution table introduces a discrete `11.4°` phase step whenever a visibility crosses a `k + 0.05` half-tap boundary (isolated to `DA41&DA59`, field 3, channel 65 where `u_g × 10 = 120.499996`, `3.3e-8` relative from `120.5`), generating `O(1e-5)`–`5e-5` dirty PSF/residual differences. Perturbing CASA's own dirty residual by `+1e-5` relative Gaussian noise inside CASA `deconvolve` causes CASA itself to bifurcate by `73.7%` restored-image NRMS (`iterDone` `4000 -> 10000`, `modelFlux` `8000 -> 14666` Jy), while `+1e-6` stays locked at `8.76e-7` NRMS.
+3. **Rationale.** Per the core scientific-parity contract and CASA's own warning on this dataset (`Could be a PSF with bad sidelobes; Suggest using CS or Hogbom instead`), `casa-rs` preserves the verified Clark CLEAN solver (`casacore`/`ClarkCleanLatModel`) and full-precision `HetArrayConvFunc` reprojection rather than matching `O(1e-8)` half-tap boundary tie-breaks on an ill-conditioned chaotic CLEAN trajectory.
+
+## `importasdm` binary `SysPower.bin` ignores scan-time selection when `ignore_time=False` (#2799)
+
+In upstream CASA `casatools/src/tools/sdm/sdm_cmpt.cc` (`sdm::fillSysPower`,
+`lines 5015–5035`), binary `SysPower.bin` slices are filtered by selected scan
+intervals using `rowsInAScanbyTimeIntervalFunctor<SysPowerRow>` into
+`sysPowers` (`line 5021`), but `line 5033` passes the unfiltered slice
+`sysPowerRows` instead of `sysPowers`:
+
+```cpp
+const vector<SysPowerRow *>& sysPowers = selector(sysPowerRows, ignoreTime);
+...
+if (sysPowers.size() > 0)
+    fillSysPower_aux(*this, sysPowerRows, msFillers_m);
+```
+
+By contrast, CASA's `SysPower.xml` branch (`lines 5046–5053`) and all other
+auxiliary table fillers (`Feed`, `FlagCmd`, `Pointing`, `Source`, `SysCal`,
+`CalDevice`, `Weather`) pass their filtered `selectedScanRow_v` selection. On
+the VLA P-band 3C129 SDM `imag-test-copy.57080.956837025464` with
+`ignore_time=False` (`#171`), CASA leaks 5 out-of-scan `SysPower.bin` rows into
+`SYSPOWER` (`727,582` rows, causing `gencal(caltype='rq')` to emit `728,001` rows),
+whereas `casa-rs` applies the selected scan-time interval filter (`Interval::selected`)
+consistently across `SysPower.bin` and all auxiliary tables (`727,577` `SYSPOWER`
+rows and `727,947` `rq` rows). `casa-rs` retains scan-time filtering per CASA's
+documented `ignore_time=False` contract and `SysPower.xml` behavior.
+
+
+

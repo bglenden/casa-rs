@@ -483,19 +483,15 @@ pub(super) fn build_generic_visibility_scatter(
         } else {
             selected_uvw.get(row_slot).copied().unwrap_or([0.0; 3])
         };
-        let flags = selected_flags
-            .as_ref()
-            .map(|column| visibility_flags(column, row_slot, [corr_count, chan_count]))
-            .transpose()?;
         let row_arrays_started = timing_enabled.then(Instant::now);
         let weight_values = selected_weights
             .as_ref()
-            .map(|column| float_axis_values(column.get(row_slot)?, corr_count, "WEIGHT"))
+            .map(|column| float_axis_values(&*column.get(row_slot)?, corr_count, "WEIGHT"))
             .transpose()?
             .unwrap_or_else(|| vec![0.0; corr_count]);
         let sigma_values = selected_sigmas
             .as_ref()
-            .map(|column| float_axis_values(column.get(row_slot)?, corr_count, "SIGMA"))
+            .map(|column| float_axis_values(&*column.get(row_slot)?, corr_count, "SIGMA"))
             .transpose()?
             .unwrap_or_else(|| vec![0.0; corr_count]);
         let weight_spectrum_cell = match &selected_weight_spectrum {
@@ -504,7 +500,7 @@ pub(super) fn build_generic_visibility_scatter(
             None => None,
         };
         let weight_spectrum_grid = weight_spectrum_cell
-            .map(|cell| float_grid_from_array(cell, "WEIGHT_SPECTRUM"))
+            .map(|cell| float_grid_from_array(&cell, "WEIGHT_SPECTRUM"))
             .transpose()?
             .or_else(|| {
                 (needs_weight_spectrum || needs_calibrated_weights)
@@ -516,7 +512,7 @@ pub(super) fn build_generic_visibility_scatter(
             None => None,
         };
         let sigma_spectrum_grid = sigma_spectrum_cell
-            .map(|cell| float_grid_from_array(cell, "SIGMA_SPECTRUM"))
+            .map(|cell| float_grid_from_array(&cell, "SIGMA_SPECTRUM"))
             .transpose()?
             .or_else(|| {
                 (needs_sigma_spectrum || needs_observed_weights)
@@ -629,6 +625,11 @@ pub(super) fn build_generic_visibility_scatter(
         }
 
         let scan_number_value = selected_scan_numbers[row_slot];
+        let flag_plane = selected_flags
+            .as_ref()
+            .map(|column| visibility_flags(column, row_slot, [corr_count, chan_count]))
+            .transpose()?;
+        let flags = flag_plane.as_ref().map(|plane| plane.view());
         let antenna1_value = selected_antenna1[row_slot];
         let row_time_value = selected_times[row_slot];
         if let Some(coordinates) = &pointing_coordinates {
@@ -689,7 +690,7 @@ pub(super) fn build_generic_visibility_scatter(
 
         let mut row_contributed = false;
         let mut row_panels = std::collections::BTreeSet::<String>::new();
-        let group_for = |slot: usize, correlation: Option<&str>| {
+        let group_for = |slot: usize, correlation: Option<&str>, channel: Option<usize>| {
             visibility_group(
                 spec.color_by,
                 field_id_value,
@@ -700,6 +701,7 @@ pub(super) fn build_generic_visibility_scatter(
                 selected_antenna1[slot],
                 selected_antenna2[slot],
                 correlation,
+                channel,
             )
         };
         let correlation_visits = if antenna_horizontal {
@@ -728,7 +730,7 @@ pub(super) fn build_generic_visibility_scatter(
             let row_sigma = statistics
                 .as_ref()
                 .map_or(sigma_values[*corr_index], |statistics| statistics.sigma);
-            let (group_key, group_label) = group_for(row_slot, Some(corr_label));
+            let (group_key, group_label) = group_for(row_slot, Some(corr_label), None);
             let (panel_key, panel_label, iteration_rank) = iteration_group(
                 iteraxis,
                 field_id_value,
@@ -947,13 +949,26 @@ pub(super) fn build_generic_visibility_scatter(
                             .iter()
                             .find(|(slot, _)| *slot == point_correlation)
                             .map(|(_, label)| label.as_str());
-                        let (key, label) = group_for(point_row_slot, correlation);
+                        let (key, label) = group_for(
+                            point_row_slot,
+                            correlation,
+                            Some(point_bin.display_channel()),
+                        );
+                        visibility_columns.series_identity(spec, *y_index, &key, &label)
+                    });
+                    let channel_series = (spec.color_by == MsColorAxis::Channel).then(|| {
+                        let (key, label) = group_for(
+                            point_row_slot,
+                            Some(corr_label),
+                            Some(point_bin.display_channel()),
+                        );
                         visibility_columns.series_identity(spec, *y_index, &key, &label)
                     });
                     let display_series = flagged_series
                         .as_ref()
                         .filter(|_| displayed_flagged)
-                        .or(projected_series.as_ref());
+                        .or(projected_series.as_ref())
+                        .or(channel_series.as_ref());
                     let (series_key, series_label, color_group) = display_series.map_or(
                         (series_key, series_label, color_group),
                         |(key, label, color)| (key, label, color),

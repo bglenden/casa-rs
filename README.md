@@ -147,6 +147,25 @@ from casatools import image
 from casars.tools import table
 ```
 
+## Tutorials
+
+The [tutorials](tutorials/README.md) directory collects NRAO CASA Guide walkthroughs as Jupytext percent-format `.py` scripts (`# %% [markdown]` prose + `# %%` code cells) that run identically against both `casars` and CASA 6.7.6.14:
+
+- **Run a tutorial directly** (or convert on demand to a Jupyter notebook):
+  ```sh
+  python tutorials/sim_alma_ppdisk.py
+  jupytext --to ipynb tutorials/sim_alma_ppdisk.py
+  ```
+- **Compare against CASA 6.7.6.14**:
+  ```sh
+  python3 tools/tutorial-parity/run_tutorial_parity.py --run sim_alma_ppdisk --download
+  # Or run all implemented tutorials:
+  python3 tools/tutorial-parity/run_tutorial_parity.py --all-implemented --download
+  ```
+- **View the HTML comparison report**: the parity harness writes `target/tutorial-parity-runs/report.html` (with summary overview, CASA vs. `casa-rs` timings, correctness metrics, reasons for differences, and side-by-side plots). Open it in your browser (`open target/tutorial-parity-runs/report.html` on macOS), or add `--embed-images` for a single self-contained shareable file.
+
+See [tutorials/README.md](tutorials/README.md) for the full 30-tutorial tracker and harness options, and [#2769](https://github.com/bglenden/casa-rs/issues/2769) for ongoing tranches.
+
 ## Performance
 
 These wall times include scientific output writes. Each evidence link records

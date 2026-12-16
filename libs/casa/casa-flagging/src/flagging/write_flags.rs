@@ -79,6 +79,32 @@ pub(super) fn set_selected_flags(
     if channel_selections.is_none() && correlations.is_none() {
         return set_whole_row_flags(ms, selected_rows, flag, row_policy, cancellation);
     }
+    let unique_rows = unique_selected_rows(selected_rows);
+    let mut total = ChangeSet::default();
+    for batch in unique_rows.chunks(WRITE_FLAG_BATCH_ROWS) {
+        let part = set_selected_flags_batch(
+            ms,
+            batch,
+            channel_selections,
+            correlations,
+            flag,
+            row_policy,
+            cancellation,
+        )?;
+        merge_autoflag_changes(&mut total, part);
+    }
+    Ok(total)
+}
+
+fn set_selected_flags_batch(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    correlations: Option<&CorrelationSelection>,
+    flag: bool,
+    row_policy: SelectedFlagRowPolicy,
+    cancellation: Option<&Cancellation>,
+) -> Result<ChangeSet, FlaggingError> {
     let loaded = load_samples(
         ms,
         selected_rows,
@@ -158,6 +184,22 @@ pub(super) fn set_selected_flags(
 }
 
 fn set_whole_row_flags(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    flag: bool,
+    row_policy: SelectedFlagRowPolicy,
+    cancellation: Option<&Cancellation>,
+) -> Result<ChangeSet, FlaggingError> {
+    let unique_rows = unique_selected_rows(selected_rows);
+    let mut total = ChangeSet::default();
+    for batch in unique_rows.chunks(WRITE_FLAG_BATCH_ROWS) {
+        let part = set_whole_row_flags_batch(ms, batch, flag, row_policy, cancellation)?;
+        merge_autoflag_changes(&mut total, part);
+    }
+    Ok(total)
+}
+
+fn set_whole_row_flags_batch(
     ms: &mut MeasurementSet,
     selected_rows: &[usize],
     flag: bool,

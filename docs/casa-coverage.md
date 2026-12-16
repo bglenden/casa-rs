@@ -131,7 +131,7 @@ Use [tasks](#tasks) to check a call or [tools](#tools) to find a method. The [co
 | `statwt` | Implemented | [Parameter review](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#statwt) |
 | `tclean` | Partial | [Parameter review](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#tclean) Default only on `interactive`. Conditional limits on `computepastep`, `rotatepastep`. |
 | `testconcat` | Not implemented | Metadata-only Multi-MS concatenation helper for CASA's partitioned MS workflow. Use `concat` instead. |
-| `tsdimaging` | Partial | Entry point verified. Parameter review pending. Default only on `field`, `scan`, `timerange`, `outframe`, `mode`, `veltype`, `specmode`, `interpolation`, `pointingcolumn`, `convertfirst`, `projection`, `stokes`, `clipminmax`. |
+| `tsdimaging` | Partial | Entry point verified. Parameter review pending. Default only on `scan`, `timerange`, `outframe`, `mode`, `veltype`, `specmode`, `interpolation`, `pointingcolumn`, `convertfirst`, `projection`, `stokes`, `clipminmax`. |
 | `uvcontsub` | Available | Entry point verified. Parameter review pending. |
 | `uvcontsub_old` | Not implemented | Deprecated CASA predecessor superseded by `uvcontsub` (implemented in casa-rs). |
 | `uvmodelfit` | Implemented | [Parameter review](https://bglenden.github.io/casa-rs/reference/casa-compatibility/#uvmodelfit) |

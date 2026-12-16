@@ -210,6 +210,7 @@ pub(crate) struct SolveGraphOptions<'a> {
     pub(crate) min_baselines_per_antenna: usize,
     pub(crate) group_seed: Option<&'a SolveAccumulator>,
     pub(crate) correlation_dependent_flags: bool,
+    pub(crate) independent_input_flags: bool,
     pub(crate) defer_reference: bool,
     pub(crate) robustness: Option<&'a GainSolveRobustness>,
     pub(crate) control: SolveControl<'a>,
@@ -396,10 +397,9 @@ pub(crate) fn solve_graphs(
     } = start
     {
         Some(bandpass_first_guess(
-            &active,
+            graphs,
             &constrained,
-            &solved_antennas,
-            refant_id,
+            options.refant_id,
             scalar,
             independent_input_flags,
         ))
@@ -436,30 +436,41 @@ pub(crate) fn solve_graphs(
     {
         vec![guess]
     } else if options.robustness.is_some() {
-        let first_graphs = robust::first_graphs(&active);
-        let first_reference = first_graphs
-            .iter()
-            .flat_map(SolveGraph::antennas)
-            .min_by_key(|antenna| (*antenna != options.refant_id, *antenna))
-            .unwrap_or(refant_id);
-        first_guess(&first_graphs, &solved_antennas, gain_type, first_reference)
+        let first_graphs = robust::first_graphs(graphs);
+        if gain_type == GainType::G {
+            g_first_guess(
+                &first_graphs,
+                &solved_antennas,
+                options.refant_id,
+                options.independent_input_flags,
+            )
+        } else {
+            first_guess(
+                &first_graphs,
+                &solved_antennas,
+                gain_type,
+                options.refant_id,
+            )
+        }
     } else if let Some(seed) = options
         .group_seed
         .and_then(|group| group.first_g_graphs.as_ref())
     {
-        let first_reference = seed
-            .iter()
-            .flat_map(SolveGraph::antennas)
-            .min_by_key(|antenna| (*antenna != options.refant_id, *antenna))
-            .unwrap_or(refant_id);
-        first_guess(
+        g_first_guess(
             seed.as_slice(),
             &solved_antennas,
-            gain_type,
-            first_reference,
+            options.refant_id,
+            options.independent_input_flags,
+        )
+    } else if gain_type == GainType::G {
+        g_first_guess(
+            graphs,
+            &solved_antennas,
+            options.refant_id,
+            options.independent_input_flags,
         )
     } else {
-        first_guess(&active, &solved_antennas, gain_type, refant_id)
+        first_guess(graphs, &solved_antennas, gain_type, options.refant_id)
     };
     if let SolveStart::LegacyChannel(previous) = start {
         for (guess, receptor) in first.iter_mut().zip(&previous.receptors) {
@@ -545,13 +556,13 @@ pub(crate) fn solve_graphs(
 fn bandpass_first_guess(
     graphs: &[SolveGraph],
     constrained: &BTreeSet<i32>,
-    solved_antennas: &[BTreeSet<i32>],
     requested: i32,
     scalar: bool,
     independent_input_flags: bool,
 ) -> Vec<HashMap<i32, Complex64>> {
     if scalar {
-        let mut seed = first_guess(&graphs[..1], &solved_antennas[..1], GainType::G, requested);
+        let targets = vec![constrained.clone(); 1];
+        let mut seed = g_first_guess(&graphs[..1], &targets, requested, true);
         seed.push(
             constrained
                 .iter()
@@ -560,47 +571,100 @@ fn bandpass_first_guess(
         );
         return seed;
     }
-    if solved_antennas.iter().all(|ants| ants == constrained) {
-        return first_guess(graphs, solved_antennas, GainType::G, requested);
-    }
-    // GJones::guessPar shares the phase reference and mean scale across
-    // hands. With correlation-dependent flagging a surviving hand can seed it.
+    let targets = vec![constrained.clone(); graphs.len()];
+    g_first_guess(graphs, &targets, requested, independent_input_flags)
+}
+
+/// `GJones::guessPar`: seed from the unconstrained visibilities using the
+/// requested reference antenna whenever it has data (even below `minblperant`),
+/// requiring all parallel hands on a baseline to be unflagged unless
+/// `independent_input_flags` (`corrdepflags=True`) is enabled.
+fn g_first_guess(
+    graphs: &[SolveGraph],
+    target_antennas: &[BTreeSet<i32>],
+    requested: i32,
+    independent_input_flags: bool,
+) -> Vec<HashMap<i32, Complex64>> {
     let joint = graphs
         .iter()
         .flat_map(|graph| graph.weights.keys().copied())
-        .filter(|&pair| {
-            independent_input_flags || graphs.iter().all(|graph| graph.weight(pair) > 0.0)
+        .filter(|&(a, b)| {
+            a != b
+                && if independent_input_flags || graphs.len() <= 1 {
+                    graphs.iter().any(|graph| graph.weight((a, b)) > 0.0)
+                } else {
+                    graphs.iter().all(|graph| graph.weight((a, b)) > 0.0)
+                }
         })
         .collect::<BTreeSet<_>>();
     let joined_antennas = joint
         .iter()
         .flat_map(|&(a, b)| [a, b])
         .collect::<BTreeSet<_>>();
-    let Some(guess_ref) = joined_antennas
-        .get(&requested)
+    let Some(&guess_ref) = (requested >= 0)
+        .then(|| joined_antennas.get(&requested))
+        .flatten()
         .or_else(|| joined_antennas.first())
     else {
-        return graphs
+        return target_antennas
             .iter()
-            .map(|_| {
-                constrained
+            .map(|antennas| {
+                antennas
                     .iter()
                     .map(|&antenna| (antenna, Complex64::new(0.3, 0.0)))
                     .collect()
             })
             .collect();
     };
-    let mut joined = graphs.to_vec();
-    for graph in &mut joined {
-        graph.edges.retain(|pair, _| joint.contains(pair));
-        graph.weights.retain(|pair, _| joint.contains(pair));
+    let mut amplitude_sum = 0.0_f64;
+    let mut amplitude_count = 0_usize;
+    let mut guesses = vec![HashMap::new(); graphs.len()];
+    for &other in &joined_antennas {
+        if other == guess_ref || !joint.contains(&(guess_ref, other)) {
+            continue;
+        }
+        for (receptor, graph) in graphs.iter().enumerate() {
+            let weight = f64::from(graph.weight((guess_ref, other)));
+            let Some(edge) = graph.edges.get(&(guess_ref, other)) else {
+                continue;
+            };
+            if weight <= f64::EPSILON {
+                continue;
+            }
+            let mean = complex32_to_64(*edge) / weight;
+            let amplitude = mean.norm();
+            if amplitude > 0.0 {
+                amplitude_sum += amplitude;
+                amplitude_count += 1;
+                if target_antennas
+                    .get(receptor)
+                    .is_some_and(|antennas| antennas.contains(&other))
+                {
+                    guesses[receptor].insert(other, mean.conj());
+                }
+            }
+        }
     }
-    first_guess(
-        &joined,
-        &vec![constrained.clone(); graphs.len()],
-        GainType::G,
-        *guess_ref,
-    )
+    if amplitude_count > 0 {
+        let scale = (amplitude_sum / amplitude_count as f64).sqrt();
+        for (guess, antennas) in guesses.iter_mut().zip(target_antennas) {
+            for value in guess.values_mut() {
+                *value /= scale;
+            }
+            for &antenna_id in antennas {
+                guess
+                    .entry(antenna_id)
+                    .or_insert(Complex64::new(scale, 0.0));
+            }
+        }
+    } else {
+        for (guess, antennas) in guesses.iter_mut().zip(target_antennas) {
+            for &antenna_id in antennas {
+                guess.insert(antenna_id, Complex64::new(0.3, 0.0));
+            }
+        }
+    }
+    guesses
 }
 
 /// The antennas that keep at least `min_baselines_per_antenna` baselines
@@ -657,12 +721,17 @@ fn first_guess(
         .iter()
         .zip(antennas)
         .map(|(graph, antennas)| {
-            let seed = if antennas.contains(&refant_id) {
+            let graph_antennas = graph.antennas();
+            let seed = if refant_id >= 0 && graph_antennas.contains(&refant_id) {
                 refant_id
             } else {
-                antennas.first().copied().unwrap_or(refant_id)
+                graph_antennas
+                    .first()
+                    .or_else(|| antennas.first())
+                    .copied()
+                    .unwrap_or(refant_id)
             };
-            antennas
+            graph_antennas
                 .iter()
                 .filter(|antenna_id| **antenna_id != seed)
                 .filter_map(|&antenna_id| {
@@ -682,8 +751,10 @@ fn first_guess(
                             | GainType::GSpline => mean.conj(),
                             GainType::T => mean.conj() / amplitude,
                         };
-                        (antenna_id, guess)
-                    })
+                        antennas
+                            .contains(&antenna_id)
+                            .then_some((antenna_id, guess))
+                    })?
                 })
                 .collect::<HashMap<_, _>>()
         })
@@ -783,7 +854,8 @@ fn solve_lm(
                 .iter()
                 .map(|antenna_id| {
                     let hessian = hessian.get(antenna_id).copied().unwrap_or_default();
-                    let value = if hessian > f64::EPSILON {
+                    // CASA (`VisCalSolver2::solveGradHess`) checks `hess()(ipar) != 0.0`.
+                    let value = if hessian > 0.0 {
                         -gradient[antenna_id] / hessian / 2.0
                     } else {
                         Complex64::new(0.0, 0.0)

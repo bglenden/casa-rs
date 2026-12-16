@@ -100,7 +100,7 @@ fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
         ReconstructionBasis::ChannelLocal { channels: 2 },
         ReconstructionAlgorithm::Dirty,
         2,
-        [11.880e9, 128.0e6],
+        [49.900e9, 128.0e6],
         vec![ImageDomainSpec::new(
             ImageDomainRole::Main,
             ImageShape::new(SHAPE[0], SHAPE[1]),
@@ -111,7 +111,7 @@ fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
     );
     let refused =
         AnalyticPrimaryBeam::new(&problem, AnalyticPrimaryBeamModel::CasaEvlaCommon, None)
-            .expect_err("past the X band");
+            .expect_err("past the Q band");
     assert!(
         matches!(
             refused,
@@ -119,7 +119,7 @@ fn the_minor_cycles_beam_refuses_an_unsupported_frequency() {
                 model: AnalyticPrimaryBeamModel::CasaEvlaCommon,
                 output_channel: 1,
                 frequency_hz,
-            } if frequency_hz == 12.008e9
+            } if frequency_hz == 50.028e9
         ),
         "{refused:?}"
     );
@@ -283,7 +283,7 @@ fn outlier_analytic_beam_rejects_out_of_band_domain_spectral() {
                 SpectralWcs::Linear {
                     channels: 2,
                     reference_pixel: 0.0,
-                    reference_frequency_hz: 11.880e9,
+                    reference_frequency_hz: 49.900e9,
                     increment_hz: 128.0e6,
                 },
                 RestFrequency::NotApplicable,
@@ -296,7 +296,7 @@ fn outlier_analytic_beam_rejects_out_of_band_domain_spectral() {
         AnalyticPrimaryBeamModel::CasaEvlaCommon,
         None,
     )
-    .expect_err("outlier domain past X band");
+    .expect_err("outlier domain past Q band");
     assert!(
         matches!(
             refused,
@@ -304,7 +304,7 @@ fn outlier_analytic_beam_rejects_out_of_band_domain_spectral() {
                 model: AnalyticPrimaryBeamModel::CasaEvlaCommon,
                 output_channel: 1,
                 frequency_hz,
-            } if frequency_hz == 12.008e9
+            } if frequency_hz == 50.028e9
         ),
         "{refused:?}"
     );
