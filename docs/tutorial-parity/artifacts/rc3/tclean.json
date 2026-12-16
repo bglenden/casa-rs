@@ -1,0 +1,582 @@
+{
+  "RC2": {
+    "backend": "cpu",
+    "casa_tasks": "6.7.6.14",
+    "casa_tools": "6.7.6-14",
+    "case_file_sha256": "849b8bb8a55a141135ae46ae626ed8655f1c2aac802b96a58b1ed8ab98003208",
+    "native_extension_sha256": "bb40a15558b6188bfd98659d0bf67c29610b48e29d4fdeeef82ee9ac842baca1",
+    "native_revision": "0476fbacf5bc5f0a8909eee9234b85a888605aa0",
+    "precision": "f64"
+  },
+  "RC3": {
+    "backend": "cpu",
+    "casa_tasks": "6.7.6.14",
+    "casa_tools": "6.7.6-14",
+    "case_file_sha256": "849b8bb8a55a141135ae46ae626ed8655f1c2aac802b96a58b1ed8ab98003208",
+    "native_extension_sha256": "9f92134622ecc0f11ff01f2f39b45f764cd086c4398dd793b092e4e291bfec4a",
+    "native_revision": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+    "precision": "f64"
+  },
+  "cases": {
+    "test_cube.test_cube_0.1": true,
+    "test_cube.test_cube_1.1": true,
+    "test_cube.test_cube_10.1": true,
+    "test_cube.test_cube_11.1": true,
+    "test_cube.test_cube_12.1": true,
+    "test_cube.test_cube_2.1": true,
+    "test_cube.test_cube_21.1": true,
+    "test_cube.test_cube_23.1": true,
+    "test_cube.test_cube_3.1": true,
+    "test_cube.test_cube_4.1": true,
+    "test_cube.test_cube_5.1": false,
+    "test_cube.test_cube_6.1": true,
+    "test_cube.test_cube_7.1": true,
+    "test_cube.test_cube_8.1": true,
+    "test_cube.test_cube_9.1": true,
+    "test_cube.test_cube_D1.1": true,
+    "test_cube.test_cube_D2.1": true,
+    "test_cube.test_cube_badchannel_restoringbeam.1": true,
+    "test_cube.test_cube_badchannel_restoringbeam.2": true,
+    "test_cube.test_cube_chanchunks_auto.1": true,
+    "test_cube.test_cube_chanchunks_savemodel.1": true,
+    "test_cube.test_cube_common_restoringbeam.1+2": true,
+    "test_cube.test_cube_descendF1.1": true,
+    "test_cube.test_cube_descendF10.1": true,
+    "test_cube.test_cube_descendF11.1": true,
+    "test_cube.test_cube_descendF12.1": true,
+    "test_cube.test_cube_descendF13.1": true,
+    "test_cube.test_cube_descendF14.1": true,
+    "test_cube.test_cube_descendF2.1": true,
+    "test_cube.test_cube_descendF3.1": true,
+    "test_cube.test_cube_descendF4.1": true,
+    "test_cube.test_cube_descendF5.1": true,
+    "test_cube.test_cube_descendF6.1": true,
+    "test_cube.test_cube_descendF7.1": true,
+    "test_cube.test_cube_descendF8.1": true,
+    "test_cube.test_cube_descendF9.1": true,
+    "test_cube.test_cube_perchanweight_briggs.1": true,
+    "test_cube.test_cube_perchanweight_briggs.2": true,
+    "test_cube.test_cube_perchanweight_briggs.3": true,
+    "test_cube.test_cube_perchanweight_briggs.4": true,
+    "test_cube.test_cube_twoMS_startfreq.1": true,
+    "test_cube.test_cube_twoMS_startfreq.2": true,
+    "test_cube.test_cube_twoMS_startvel.1": true,
+    "test_cube.test_cube_twoMS_startvel.2": true,
+    "test_cube.test_cube_weighting_taper.1": true,
+    "test_cube.test_cube_weighting_taper.2": true,
+    "test_cube.test_cube_weighting_taper.3": true,
+    "test_cube.test_cube_weighting_taper.4": true,
+    "test_cube.test_cube_weighting_taper_cas13260.1": true,
+    "test_cube.test_cube_weighting_taper_cas13260.2": true,
+    "test_cube.test_cube_weighting_taper_cas13260.3": true,
+    "test_cube.test_cube_weighting_taper_cas13260.4": true,
+    "test_cube.test_cubedata_briggs.1": true,
+    "test_errors_failures.test_bad_freqframe_define_image.1": true,
+    "test_errors_failures.test_error_gridding.1": true,
+    "test_errors_failures.test_wrong_field_select_data.1": true,
+    "test_errors_failures.test_wrong_spw_select_data.1": true,
+    "test_hetarray_imaging.test_het_antenna_mosaic_cube_alma.1": true,
+    "test_hetarray_imaging.test_het_antenna_mosaic_cube_alma.2": true,
+    "test_hetarray_imaging.test_het_antenna_mosaic_cube_alma.3": false,
+    "test_hetarray_imaging.test_het_antenna_mosaic_cube_alma.4": false,
+    "test_hetarray_imaging.test_het_antenna_mosaic_cube_alma.5": false,
+    "test_hetarray_imaging.test_het_antenna_mosaic_cube_ngvla.1": true,
+    "test_hetarray_imaging.test_het_antenna_mosaic_cube_ngvla.2": true,
+    "test_hetarray_imaging.test_het_mosaic_mfs_alma_listofms_CAS14255fix.1": true,
+    "test_hetarray_imaging.test_het_mosaic_mfs_alma_listofms_CAS14350fix.1": true,
+    "test_hetarray_imaging.test_het_pointing_offsets_awproject_mtmfs.1": true,
+    "test_hetarray_imaging.test_het_pointing_offsets_awproject_mtmfs.4": true,
+    "test_iterbot.test_iterbot_cube_1.1": true,
+    "test_iterbot.test_iterbot_cube_2.1": true,
+    "test_iterbot.test_iterbot_cube_3.1": true,
+    "test_iterbot.test_iterbot_cube_deconvolvers.1": true,
+    "test_iterbot.test_iterbot_cube_deconvolvers.2": true,
+    "test_iterbot.test_iterbot_cube_deconvolvers.3": true,
+    "test_iterbot.test_iterbot_cube_fullsummary_false.1": true,
+    "test_iterbot.test_iterbot_cube_fullsummary_true.1": true,
+    "test_iterbot.test_iterbot_cube_nsigma.1": false,
+    "test_iterbot.test_iterbot_cube_restart_pbmask.1": true,
+    "test_iterbot.test_iterbot_cube_restart_updatedmask.1": true,
+    "test_iterbot.test_iterbot_cube_tol.1": true,
+    "test_iterbot.test_iterbot_divergence.1": true,
+    "test_iterbot.test_iterbot_fullstokes_cube_fullsummary_false.1": false,
+    "test_iterbot.test_iterbot_fullstokes_cube_fullsummary_true.1": false,
+    "test_iterbot.test_iterbot_mfs_1.1": true,
+    "test_iterbot.test_iterbot_mfs_2.1": true,
+    "test_iterbot.test_iterbot_mfs_3.1": true,
+    "test_iterbot.test_iterbot_mfs_4.1": true,
+    "test_iterbot.test_iterbot_mfs_5.1": true,
+    "test_iterbot.test_iterbot_mfs_6.1": true,
+    "test_iterbot.test_iterbot_mfs_7.1": true,
+    "test_iterbot.test_iterbot_mfs_8.1": true,
+    "test_iterbot.test_iterbot_mfs_9.1": true,
+    "test_iterbot.test_iterbot_mfs_deconvolvers.1": true,
+    "test_iterbot.test_iterbot_mfs_deconvolvers.2": true,
+    "test_iterbot.test_iterbot_mfs_deconvolvers.3": true,
+    "test_iterbot.test_iterbot_mfs_fullsummary_false.1": true,
+    "test_iterbot.test_iterbot_mfs_fullsummary_true.1": true,
+    "test_iterbot.test_iterbot_mfs_restart_pbmask.1": true,
+    "test_iterbot.test_iterbot_mfs_restart_updatedmask.1": true,
+    "test_iterbot.test_iterbot_nmajor_0.1+2": true,
+    "test_iterbot.test_iterbot_nmajor_2.1": true,
+    "test_mask.test_mask_1.2": true,
+    "test_mask.test_mask_2.2": true,
+    "test_mask.test_mask_autobox_multithresh.1": true,
+    "test_mask.test_mask_autobox_multithresh_cube_IQUV.1": true,
+    "test_mask.test_mask_autobox_multithresh_mfs_IQUV.1": true,
+    "test_mask.test_mask_autobox_multithresh_newnoise.1": true,
+    "test_mask.test_mask_autobox_multithresh_with_absorption.1": true,
+    "test_mask.test_mask_autobox_multithresh_with_nsigma.1": true,
+    "test_mask.test_mask_autobox_multithresh_with_nsigma_newnoise.1": true,
+    "test_mask.test_mask_autobox_multithresh_with_prune.1": true,
+    "test_mask.test_mask_autobox_multithresh_with_stopmask.1": true,
+    "test_mask.test_mask_expand_contstokesIQUVmask_to_cube_IQUV.1": true,
+    "test_mask.test_mask_expand_contstokesImask_to_IQUV.1": true,
+    "test_mask.test_mask_expand_contstokesImask_to_cube.1": true,
+    "test_mask.test_mask_expand_contstokesImask_to_cube_IQUV.1": true,
+    "test_mask.test_mask_expand_cubestokesImask_to_cube_IQUV.1": true,
+    "test_mask.test_mask_preserve_input_zero_mask.1": true,
+    "test_mask.test_mask_zerostart.1": true,
+    "test_modelvis.test_modelvis_1.1": true,
+    "test_modelvis.test_modelvis_10.1+2+3": true,
+    "test_modelvis.test_modelvis_11.1+2+3": true,
+    "test_modelvis.test_modelvis_12.1": true,
+    "test_modelvis.test_modelvis_13.1": true,
+    "test_modelvis.test_modelvis_14.1": true,
+    "test_modelvis.test_modelvis_15.1": true,
+    "test_modelvis.test_modelvis_16.1": false,
+    "test_modelvis.test_modelvis_17.1": false,
+    "test_modelvis.test_modelvis_18.1": true,
+    "test_modelvis.test_modelvis_19.1": true,
+    "test_modelvis.test_modelvis_2.1+2": true,
+    "test_modelvis.test_modelvis_20.1+2": true,
+    "test_modelvis.test_modelvis_21.1+2": true,
+    "test_modelvis.test_modelvis_22.1+2": true,
+    "test_modelvis.test_modelvis_23.1+2": true,
+    "test_modelvis.test_modelvis_24.1+2": false,
+    "test_modelvis.test_modelvis_25.1+2": false,
+    "test_modelvis.test_modelvis_26.1+2": true,
+    "test_modelvis.test_modelvis_27.1+2": true,
+    "test_modelvis.test_modelvis_28.1": true,
+    "test_modelvis.test_modelvis_29.1": true,
+    "test_modelvis.test_modelvis_3.1+2": true,
+    "test_modelvis.test_modelvis_4.1": true,
+    "test_modelvis.test_modelvis_9.1+2+3": true,
+    "test_mosaic_cube.test_cube_mosaic_cbFalse_mwFalse_onefield.1+2": true,
+    "test_mosaic_cube.test_cube_mosaic_cbFalse_mwFalse_onefield_upTrue.1+2": true,
+    "test_mosaic_cube.test_cube_mosaic_cbFalse_mwFalse_twofield.1+2": true,
+    "test_mosaic_cube.test_cube_mosaic_cbFalse_mwFalse_twofield_upTrue.1+2": true,
+    "test_mosaic_cube.test_cube_mosaic_cbFalse_mwTrue_onefield.1+2": true,
+    "test_mosaic_cube.test_cube_mosaic_cbFalse_mwTrue_twofield.1+2": true,
+    "test_mosaic_cube.test_cube_standard_onefield.1+2": true,
+    "test_mosaic_cube.test_cube_standard_twofield.1+2": true,
+    "test_mosaic_cube.test_cube_wproj_onefield.1+2": true,
+    "test_mosaic_cube.test_cube_wproj_onefield_autowprojplanes.1+2": true,
+    "test_mosaic_cube.test_cube_wproj_twofield.1+2": true,
+    "test_mosaic_mtmfs.test_mtmfs_awproject_cbTrue_onefield_use_standard_psf.1": true,
+    "test_mosaic_mtmfs.test_mtmfs_awproject_cbTrue_twofield_use_standard_psf.1": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_cbFalse_onefield.1+2": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_cbFalse_onefield_upTrue.1+2": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_cbFalse_twofield.1+2": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_cbFalse_twofield_upTrue.1+2": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_cbTrue_onefield.1+2": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_cbTrue_onefield_use_standard_psf.1": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_cbTrue_onefield_use_standard_psf.2": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_cbTrue_twofield.1+2": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_cbTrue_twofield_use_standard_psf.1": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_cbTrue_twofield_use_standard_psf.2": true,
+    "test_mosaic_mtmfs.test_mtmfs_mosaic_mwFalse_briggs_twofield.1": true,
+    "test_mosaic_mtmfs.test_mtmfs_standard_onefield.1+2": true,
+    "test_mosaic_mtmfs.test_mtmfs_standard_twofield.1": true,
+    "test_mosaic_mtmfs.test_mtmfs_standard_twofield.2": true,
+    "test_mtmfsviacube.test_mtmfsviacube_compare_with_mfs.1": true,
+    "test_multifield.test_multifield_facets_mfs.1": false,
+    "test_onefield.test_onefield_all_outputs_mfs.1": true,
+    "test_onefield.test_onefield_all_outputs_mtmfs.1": true,
+    "test_onefield.test_onefield_autonames.1+2+3": true,
+    "test_onefield.test_onefield_briggsabs.1": true,
+    "test_onefield.test_onefield_briggsabs.2": true,
+    "test_onefield.test_onefield_briggsabs.3": true,
+    "test_onefield.test_onefield_clark.1": true,
+    "test_onefield.test_onefield_cube_restoringbeam.1": true,
+    "test_onefield.test_onefield_cube_restoringbeam.2": true,
+    "test_onefield.test_onefield_defaults.1": true,
+    "test_onefield.test_onefield_gridders.1+2": true,
+    "test_onefield.test_onefield_hogbom.1": true,
+    "test_onefield.test_onefield_mtmfs.1": true,
+    "test_onefield.test_onefield_mtmfs_2spws_2MSs.1": true,
+    "test_onefield.test_onefield_mtmfs_restoringbeam.1": true,
+    "test_onefield.test_onefield_mtmfs_restoringbeam.2": true,
+    "test_onefield.test_onefield_multiscale.1": true,
+    "test_onefield.test_onefield_pcwdT_and_pcwdF.1": true,
+    "test_onefield.test_onefield_pcwdT_and_pcwdF.2": false,
+    "test_onefield.test_onefield_projections.1": true,
+    "test_onefield.test_onefield_psf_fit.1": true,
+    "test_onefield.test_onefield_psf_fit.2": true,
+    "test_onefield.test_onefield_psf_fit.3": true,
+    "test_onefield.test_onefield_rectangular_pixels.1": true,
+    "test_onefield.test_onefield_restart_mfs.1+2+3+4": true,
+    "test_onefield.test_onefield_restart_mtmfs.1+2+3+4+5": true,
+    "test_onefield.test_onefield_restore_mtmfs_niter0.1+2": true,
+    "test_onefield.test_onefield_restore_mtmfs_niter0.3": true,
+    "test_onefield.test_onefield_twoMS.1": true,
+    "test_onefield.test_onefield_twoMS_Briggs.1": true,
+    "test_onefield.test_onefield_twoMS_weightSpectrum.1": true,
+    "test_onefield.test_onefield_twoMS_weightSpectrum2.1": true,
+    "test_onefield.test_onefield_weighting.1": true,
+    "test_onefield.test_onefield_weighting.2": true,
+    "test_onefield.test_onefield_weighting.3": true,
+    "test_onefield.test_onefield_weighting.4": true,
+    "test_onefield.test_onefield_weighting.5": true,
+    "test_onefield.test_onefield_weighting.6": true,
+    "test_onefield.test_onefield_weighting.7": true,
+    "test_onefield.test_onefield_weighting.8": true,
+    "test_startmodel.test_startmodel_mfs_changeshape_1.1+2": true,
+    "test_startmodel.test_startmodel_mfs_changeshape_2.1+2": true,
+    "test_startmodel.test_startmodel_mfs_continue.1+2": true,
+    "test_startmodel.test_startmodel_mfs_restart.1+2": true,
+    "test_startmodel.test_startmodel_regrid_mfs.1+2": true,
+    "test_startmodel.test_startmodel_with_mask_mfs.1": true,
+    "test_startmodel.test_startmodel_with_mask_mtmfs.1": true,
+    "test_stokes.test_stokes_cube_I.1": true,
+    "test_stokes.test_stokes_cube_IQUV_fromRL.1": true,
+    "test_stokes.test_stokes_cube_IQUV_fromXY.1": true,
+    "test_stokes.test_stokes_cube_IV.1": true,
+    "test_stokes.test_stokes_cube_Q.1": true,
+    "test_stokes.test_stokes_cube_QU.1": true,
+    "test_stokes.test_stokes_cube_U.1": true,
+    "test_stokes.test_stokes_cube_V.1": true,
+    "test_stokes.test_stokes_mfs_I.1": true,
+    "test_stokes.test_stokes_mfs_IV.1": true,
+    "test_stokes.test_stokes_mfs_Q.1": true,
+    "test_stokes.test_stokes_mfs_QU.1": true,
+    "test_stokes.test_stokes_mfs_U.1": true,
+    "test_stokes.test_stokes_mfs_V.1": true,
+    "test_stokes.test_stokes_weighting.1": true,
+    "test_stokes.test_stokes_weighting.2": true,
+    "test_stokes.test_stokes_weighting.3": true,
+    "test_stokes.test_stokes_weighting.4": true,
+    "test_stokes.test_stokes_weighting.5": true,
+    "test_stokes.test_stokes_weighting.6": true,
+    "test_stokes.test_stokes_weighting.7": true,
+    "test_stokes.test_stokes_weighting.9": true,
+    "test_widefield.test_widefield_mosaicft_cube.1": true,
+    "test_widefield.test_widefield_mosaicft_mfs.1": true,
+    "test_widefield.test_widefield_mosaicft_mfs_mosweightTrue.1+2": true,
+    "test_widefield.test_widefield_mosaicft_mfs_mosweightTrue.3": true,
+    "test_widefield.test_widefield_mosaicft_mfs_mosweightTrue.4": true,
+    "test_widefield.test_widefield_mosaicft_mtmfs.1": true,
+    "test_widefield.test_widefield_mosaicft_mtmfs_conj.1": true,
+    "test_wproject.test_wterm_facets.1": true,
+    "test_wproject.test_wterm_wproject.1": true
+  },
+  "controls": {
+    "test_cube.test_cube_5.1": {
+      "RC2": {
+        "tstCubetest_freqdefstwd2.sumwt": {
+          "mask_mismatch": 0,
+          "nrms": 0.0017154257798661222
+        }
+      },
+      "RC3": {
+        "tstCubetest_freqdefstwd2.sumwt": {
+          "mask_mismatch": 0,
+          "nrms": 0.0017154257798661222
+        }
+      },
+      "identical_products": true
+    },
+    "test_hetarray_imaging.test_het_antenna_mosaic_cube_alma.3": {
+      "RC2": {
+        "tst.cross.single.image": {
+          "mask_mismatch": 2,
+          "nrms": 2.595244650604717e-06
+        },
+        "tst.cross.single.pb": {
+          "mask_mismatch": 2,
+          "nrms": 1.1947253738609473e-07
+        },
+        "tst.cross.single.residual": {
+          "mask_mismatch": 2,
+          "nrms": 3.241637784854009e-05
+        }
+      },
+      "RC3": {
+        "tst.cross.single.image": {
+          "mask_mismatch": 2,
+          "nrms": 2.595244650604717e-06
+        },
+        "tst.cross.single.pb": {
+          "mask_mismatch": 2,
+          "nrms": 1.1947253738609473e-07
+        },
+        "tst.cross.single.residual": {
+          "mask_mismatch": 2,
+          "nrms": 3.241637784854009e-05
+        }
+      },
+      "identical_products": true
+    },
+    "test_hetarray_imaging.test_het_antenna_mosaic_cube_alma.4": {
+      "RC2": {
+        "tst.all.single.image": {
+          "mask_mismatch": 2,
+          "nrms": 1.5442165236575867e-06
+        },
+        "tst.all.single.pb": {
+          "mask_mismatch": 2,
+          "nrms": 1.3190719481089443e-07
+        },
+        "tst.all.single.residual": {
+          "mask_mismatch": 2,
+          "nrms": 3.7154511817604564e-05
+        }
+      },
+      "RC3": {
+        "tst.all.single.image": {
+          "mask_mismatch": 2,
+          "nrms": 1.5442165236575867e-06
+        },
+        "tst.all.single.pb": {
+          "mask_mismatch": 2,
+          "nrms": 1.3190719481089443e-07
+        },
+        "tst.all.single.residual": {
+          "mask_mismatch": 2,
+          "nrms": 3.7154511817604564e-05
+        }
+      },
+      "identical_products": true
+    },
+    "test_hetarray_imaging.test_het_antenna_mosaic_cube_alma.5": {
+      "RC2": {
+        "tst.all.mosaic.image": {
+          "mask_mismatch": 1,
+          "nrms": 1.4048218006120249e-06
+        },
+        "tst.all.mosaic.pb": {
+          "mask_mismatch": 1,
+          "nrms": 1.7284553785599244e-07
+        },
+        "tst.all.mosaic.residual": {
+          "mask_mismatch": 1,
+          "nrms": 3.4110126534196183e-05
+        }
+      },
+      "RC3": {
+        "tst.all.mosaic.image": {
+          "mask_mismatch": 1,
+          "nrms": 1.4048218006120249e-06
+        },
+        "tst.all.mosaic.pb": {
+          "mask_mismatch": 1,
+          "nrms": 1.7284553785599244e-07
+        },
+        "tst.all.mosaic.residual": {
+          "mask_mismatch": 1,
+          "nrms": 3.4110126534196183e-05
+        }
+      },
+      "identical_products": true
+    },
+    "test_iterbot.test_iterbot_cube_nsigma.1": {
+      "RC2": {
+        "tst.residual": {
+          "mask_mismatch": 0,
+          "nrms": 0.09764802856141801
+        }
+      },
+      "RC3": {
+        "tst.residual": {
+          "mask_mismatch": 0,
+          "nrms": 0.09764802856141801
+        }
+      },
+      "identical_products": false
+    },
+    "test_iterbot.test_iterbot_fullstokes_cube_fullsummary_false.1": {
+      "RC2": {
+        "tst.image": {
+          "mask_mismatch": 0,
+          "nrms": 0.06286946669687164
+        },
+        "tst.psf": {
+          "mask_mismatch": 0,
+          "nrms": 0.05763317475139634
+        },
+        "tst.residual": {
+          "mask_mismatch": 0,
+          "nrms": 0.06406813438603576
+        },
+        "tst.sumwt": {
+          "mask_mismatch": 0,
+          "nrms": 0.05044332723053183
+        }
+      },
+      "RC3": {
+        "tst.image": {
+          "mask_mismatch": 0,
+          "nrms": 0.06286946669687164
+        },
+        "tst.psf": {
+          "mask_mismatch": 0,
+          "nrms": 0.05763317475139634
+        },
+        "tst.residual": {
+          "mask_mismatch": 0,
+          "nrms": 0.06406813438603576
+        },
+        "tst.sumwt": {
+          "mask_mismatch": 0,
+          "nrms": 0.05044332723053183
+        }
+      },
+      "identical_products": true
+    },
+    "test_iterbot.test_iterbot_fullstokes_cube_fullsummary_true.1": {
+      "RC2": {
+        "tst.image": {
+          "mask_mismatch": 0,
+          "nrms": 0.06286946669687164
+        },
+        "tst.psf": {
+          "mask_mismatch": 0,
+          "nrms": 0.05763317475139634
+        },
+        "tst.residual": {
+          "mask_mismatch": 0,
+          "nrms": 0.06406813438603576
+        },
+        "tst.sumwt": {
+          "mask_mismatch": 0,
+          "nrms": 0.05044332723053183
+        }
+      },
+      "RC3": {
+        "tst.image": {
+          "mask_mismatch": 0,
+          "nrms": 0.06286946669687164
+        },
+        "tst.psf": {
+          "mask_mismatch": 0,
+          "nrms": 0.05763317475139634
+        },
+        "tst.residual": {
+          "mask_mismatch": 0,
+          "nrms": 0.06406813438603576
+        },
+        "tst.sumwt": {
+          "mask_mismatch": 0,
+          "nrms": 0.05044332723053183
+        }
+      },
+      "identical_products": true
+    },
+    "test_modelvis.test_modelvis_16.1": {
+      "RC2": {
+        "tst.mask": {
+          "mask_mismatch": 0,
+          "nrms": 0.022923483038557263
+        }
+      },
+      "RC3": {
+        "tst.mask": {
+          "mask_mismatch": 0,
+          "nrms": 0.022923483038557263
+        }
+      },
+      "identical_products": true
+    },
+    "test_modelvis.test_modelvis_17.1": {
+      "RC2": {
+        "tst.mask": {
+          "mask_mismatch": 0,
+          "nrms": 0.022923483038557263
+        }
+      },
+      "RC3": {
+        "tst.mask": {
+          "mask_mismatch": 0,
+          "nrms": 0.022923483038557263
+        }
+      },
+      "identical_products": true
+    },
+    "test_modelvis.test_modelvis_24.1+2": {
+      "RC2": {
+        "tst.mask": {
+          "mask_mismatch": 0,
+          "nrms": 0.022923483038557263
+        }
+      },
+      "RC3": {
+        "tst.mask": {
+          "mask_mismatch": 0,
+          "nrms": 0.022923483038557263
+        }
+      },
+      "identical_products": true
+    },
+    "test_modelvis.test_modelvis_25.1+2": {
+      "RC2": {
+        "tst.mask": {
+          "mask_mismatch": 0,
+          "nrms": 0.022923483038557263
+        }
+      },
+      "RC3": {
+        "tst.mask": {
+          "mask_mismatch": 0,
+          "nrms": 0.022923483038557263
+        }
+      },
+      "identical_products": true
+    },
+    "test_multifield.test_multifield_facets_mfs.1": {
+      "RC2": {
+        "tst.image": {
+          "mask_mismatch": 2471,
+          "nrms": 8.085592238518659e-07
+        },
+        "tst.residual": {
+          "mask_mismatch": 2471,
+          "nrms": 2.726212891290332e-06
+        }
+      },
+      "RC3": {
+        "tst.image": {
+          "mask_mismatch": 2471,
+          "nrms": 8.085592238518659e-07
+        },
+        "tst.residual": {
+          "mask_mismatch": 2471,
+          "nrms": 2.726212891290332e-06
+        }
+      },
+      "identical_products": true
+    },
+    "test_onefield.test_onefield_pcwdT_and_pcwdF.2": {
+      "RC2": {
+        "tst2": {
+          "CASA_only": [
+            "tst2.gridwt"
+          ],
+          "native_only": []
+        }
+      },
+      "RC3": {
+        "tst2": {
+          "CASA_only": [
+            "tst2.gridwt"
+          ],
+          "native_only": []
+        }
+      },
+      "identical_products": true
+    }
+  },
+  "failed": 13,
+  "passed": 238,
+  "scope": "NOW without upstream skips",
+  "total": 251
+}

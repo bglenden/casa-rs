@@ -1,0 +1,319 @@
+{
+  "comparison": "Case IDs from the first paired run. Later entries are targeted checks on the stated builds. The per-build reports and raw failures stand separately.",
+  "initial_revision": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+  "current_revision": "700500667044b036abb045d4025b1ca7cf2914f7",
+  "first_vs_casa": {
+    "paired_suites": 88,
+    "tests_each": 2846,
+    "matching_case_id_digests": 88,
+    "differing_skip_ids": {
+      "tsdimaging": [
+        "sdimaging_test_selection::test_beam_id_default",
+        "sdimaging_test_selection::test_beam_id_exact",
+        "sdimaging_test_selection::test_beam_id_exprlist",
+        "sdimaging_test_selection::test_beam_id_gt",
+        "sdimaging_test_selection::test_beam_id_list",
+        "sdimaging_test_selection::test_beam_id_lt",
+        "sdimaging_test_selection::test_beam_id_range",
+        "sdimaging_test_selection::test_pol_id_default",
+        "sdimaging_test_selection::test_pol_id_exact",
+        "sdimaging_test_selection::test_pol_id_exprlist",
+        "sdimaging_test_selection::test_pol_id_gt",
+        "sdimaging_test_selection::test_pol_id_list",
+        "sdimaging_test_selection::test_pol_id_lt",
+        "sdimaging_test_selection::test_pol_id_range"
+      ]
+    }
+  },
+  "installed_checks": {
+    "accor": {
+      "platform": "Linux x86_64",
+      "xml_sha256": "226fab2e2f85e2c5bb75684825ab3f9f881ae800cd9436b31a12bc54d338658b",
+      "results": {
+        "pass": 18
+      },
+      "failure_ids": [],
+      "skipped_ids": []
+    },
+    "gaincal": {
+      "platform": "Linux x86_64",
+      "xml_sha256": "cf78f26bce03cc0b17f9cb0f60e14adf69ba5428b300b39cca75ad90dab1c1e3",
+      "results": {
+        "pass": 38,
+        "failure": 1
+      },
+      "failure_ids": [
+        "gaincal_test::test_gainTypeSpline"
+      ],
+      "skipped_ids": []
+    },
+    "setjy": {
+      "platform": "macOS arm64",
+      "xml_sha256": "d5a5eca162c3f289e32257eb705b8f68fa0601ed187ff29103e9cd9a5df91e34",
+      "results": {
+        "pass": 32
+      },
+      "failure_ids": [],
+      "skipped_ids": []
+    },
+    "bandpass": {
+      "platform": "macOS arm64",
+      "xml_sha256": "af81c265f6fbf6c0eeb136968465f656323d2693c68a4a425ddef39ee38863a9",
+      "results": {
+        "pass": 6
+      },
+      "failure_ids": [],
+      "skipped_ids": []
+    },
+    "smoothcal": {
+      "platform": "macOS arm64",
+      "xml_sha256": "f89cee849a28b44fd394d9506626eb435ad4dc6cbca62c3c9bde23891a9d0fe6",
+      "results": {
+        "pass": 13
+      },
+      "failure_ids": [],
+      "skipped_ids": []
+    },
+    "polcal": {
+      "platform": "macOS arm64",
+      "xml_sha256": "c77d47861ce82b4839e3b3b9db6b28e57bf5e29889837332fa04571bcaea995c",
+      "results": {
+        "pass": 29
+      },
+      "failure_ids": [],
+      "skipped_ids": []
+    },
+    "clearcal": {
+      "platform": "macOS arm64",
+      "xml_sha256": "d1bef1574dba3c52212d96c552a324567b4e82320d4fbd843fc3c24d90b24172",
+      "results": {
+        "pass": 8
+      },
+      "failure_ids": [],
+      "skipped_ids": []
+    },
+    "delmod": {
+      "platform": "macOS arm64",
+      "xml_sha256": "be16b487811361b43bb987f83a966b0504a9a6ec17b449c4a3e4bea1ee7c1794",
+      "results": {
+        "pass": 4
+      },
+      "failure_ids": [],
+      "skipped_ids": []
+    },
+    "flagmanager": {
+      "platform": "macOS arm64",
+      "xml_sha256": "4550212e03351f72f53649d11620d8a075cb6f3d3cf999d3468683c819eb7e4d",
+      "results": {
+        "pass": 7
+      },
+      "failure_ids": [],
+      "skipped_ids": []
+    }
+  },
+  "invalid_linux_setjy": {
+    "setup": "Linux subset with only 3 of 13 required measurement sets. Invalid as suite evidence.",
+    "xml_sha256": "a94e5db1099dace861f4dc462e0db474894e78da275929e298e42c3440e738e2",
+    "results": {
+      "failure": 25,
+      "pass": 7
+    },
+    "failure_ids": [
+      "test_ModImage::test1_UBandModelwithQBandMS",
+      "test_NullSelection::test_empty_sel_handled",
+      "test_SingleObservation::test1_SingleObservationOldModel",
+      "test_SingleObservation::test2_SingleObservationScaleByChan",
+      "test_SingleObservation::test3_SingleObservationNewModel",
+      "test_SingleObservation::test4_SingleObservationSelectByIntent",
+      "test_SingleObservation::test5_SingleObservationSelectByIntentNewModel",
+      "test_conesearch::test_searchByPosition",
+      "test_ephemtbl::test_ephemtbl1",
+      "test_ephemtbl::test_ephemtbl2",
+      "test_newStandards::test_PB2013",
+      "test_newStandards::test_PB2017",
+      "test_newStandards_MMS::test_PB2013_MMS",
+      "test_newStandards_MMS::test_PB2017_MMS",
+      "test_newVLAmodelimages::test_3C138_KaBandModel",
+      "test_newVLAmodelimages::test_3C286_KaBandModel",
+      "test_newVLAmodelimages::test_3C48_KaBandModel",
+      "test_setpol::test_setpol1",
+      "test_setpol::test_setpol2",
+      "test_setpol::test_setpol3",
+      "test_setpol::test_setpol4",
+      "test_setpol::test_setpol_wrongspix",
+      "test_setpol::testr5",
+      "test_setpol::testr6",
+      "test_tpmAsteroid::test1_tpm"
+    ],
+    "skipped_ids": []
+  },
+  "prior_failures": {
+    "simobserve": {
+      "first_failures": 14,
+      "case_ids_sha256": "2662d6823a3f62254192ff81f5690e9bb64a28bcd641bc2d46f663015b4eb8d0",
+      "rc2_failures": 14,
+      "observed_failures_after_recheck": 14,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "accor": {
+      "first_failures": 7,
+      "case_ids_sha256": "ee1d43de5fd0310ded9120e2cbeb1e29a0969db332e6e5574c8cdcd53722b8f3",
+      "same_revision_recheck": 7,
+      "current_check": 0,
+      "rc2_failures": 0,
+      "observed_failures_after_recheck": 0,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "gaincal": {
+      "first_failures": 2,
+      "case_ids_sha256": "b665755be73582fadc523e09ddf4e15a86192731313b30faa60a3626cc34186f",
+      "same_revision_recheck": 2,
+      "current_check": 1,
+      "rc2_failures": 1,
+      "observed_failures_after_recheck": 1,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "gencal": {
+      "first_failures": 3,
+      "case_ids_sha256": "2f57a6d6db56dbb394e6084488828394e543c478bf257f1d709fc19b2a485ba4",
+      "rc2_failures": 3,
+      "observed_failures_after_recheck": 3,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "getephemtable": {
+      "first_failures": 2,
+      "case_ids_sha256": "087abbde87142d03868269b4d7479a4b7e4da49bfaebd3065aa2774ab0673d12",
+      "rc2_failures": 2,
+      "observed_failures_after_recheck": 2,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "getjyperkalma": {
+      "first_failures": 6,
+      "case_ids_sha256": "2c0ccdae709b40f10393af9c59ffb5d13a303ed55e62da83fdf31499ad397aef",
+      "rc2_failures": 6,
+      "observed_failures_after_recheck": 6,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "pccor": {
+      "first_failures": 4,
+      "case_ids_sha256": "e2a21ffd6bebb47bf71b1176e74353b0b1470d9a5d1b3feca3cbe3519dcf29a7",
+      "rc2_failures": 4,
+      "observed_failures_after_recheck": 4,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "sdbaseline": {
+      "first_failures": 3,
+      "case_ids_sha256": "1199db2799e04a07468ad72d489f346037bb70eefaa408041264cd03b20be835",
+      "rc2_failures": 3,
+      "observed_failures_after_recheck": 3,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "statwt": {
+      "first_failures": 1,
+      "case_ids_sha256": "942b98aa5acba8578af501cce0442aab647a433903fd4903df95add81a9f8cf5",
+      "rc2_failures": 1,
+      "observed_failures_after_recheck": 1,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "tsdimaging": {
+      "first_failures": 163,
+      "case_ids_sha256": "ca69e570df00b23375b89e8408e06903e6b03bc1a8057ba46823dfaf1477adba",
+      "rc2_failures": 167,
+      "observed_failures_after_recheck": 163,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": [
+        "sdimaging_test_interp::test_spline_interp_single_infiles",
+        "sdimaging_test_interp_old::test_spline_interp",
+        "sdimaging_test_mapextent::test_azel_pointing",
+        "sdimaging_test_selection::test_timerange_value_default"
+      ]
+    },
+    "deconvolve": {
+      "first_failures": 136,
+      "case_ids_sha256": "95f33f29a1a101e66f22ffcc1c01cc51809f9b20bc65669cd82e265dd3791e7c",
+      "alternative_environment": "The Mac fixture run and the five-fixture Linux runs have different outcomes. Use the separate Linux RC2 and installed_fbf9d4b9c controls in deconvolve.json.",
+      "linux_fbf9d4b9c_failures": 29,
+      "linux_fixed_vs_rc2": 53
+    },
+    "imregrid": {
+      "first_failures": 7,
+      "case_ids_sha256": "cf514534a945f652c563a98ae639365571846a631bf3a9a4326e928e5d203a71",
+      "same_revision_recheck": 2,
+      "rc2_failures": 2,
+      "observed_failures_after_recheck": 2,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "image": {
+      "first_failures": 3,
+      "case_ids_sha256": "4cd2ddd62ff7dcc938862dbc94cf75177bba87d6eb024c6e3e52d4ea893a8aeb",
+      "rc2_failures": 3,
+      "observed_failures_after_recheck": 3,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "concat": {
+      "first_failures": 20,
+      "case_ids_sha256": "737e81bce5267246584300147b636c5e35d85ea9d4a8a9df2e3806a2b19714fc",
+      "rc2_failures": 20,
+      "observed_failures_after_recheck": 20,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "hanningsmooth": {
+      "first_failures": 1,
+      "case_ids_sha256": "77111ff1d54734f9b4ec8d40ce87505c95d7b159e7e274a41b86b1944c75bf45",
+      "rc2_failures": 1,
+      "observed_failures_after_recheck": 1,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "importasdm": {
+      "first_failures": 36,
+      "case_ids_sha256": "af03753a927455be660f67931f0e6fdc116acab0386410d73d9aa3397d37b633",
+      "rc2_failures": 36,
+      "observed_failures_after_recheck": 36,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "importasdm_mms": {
+      "first_failures": 12,
+      "case_ids_sha256": "1c6102f58e14e4f6577cb8f5dc132d130de2381cb96deec86a0f84947015188d",
+      "rc2_failures": 12,
+      "observed_failures_after_recheck": 12,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "importvla": {
+      "first_failures": 2,
+      "case_ids_sha256": "2da3b86cc0afb45368c182b32c74af40daeb1ccb1fcd5e172ed53acea9c3ac61",
+      "same_revision_recheck": 0,
+      "outcome": "All cases passed on APFS."
+    },
+    "listobs": {
+      "first_failures": 50,
+      "case_ids_sha256": "1fc2f3d5967b0aa1c8afc5895c06e481cc5217c7bd867072833121cdcd9c2980",
+      "rc2_failures": 50,
+      "observed_failures_after_recheck": 50,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    },
+    "ms": {
+      "first_failures": 1,
+      "case_ids_sha256": "66214e087fc4461c7bce88bfeaf2a88b79a365f4e3cb227d350504f1d28e9f9c",
+      "rc2_failures": 1,
+      "observed_failures_after_recheck": 1,
+      "additional_failures_vs_rc2": [],
+      "fewer_failures_vs_rc2": []
+    }
+  }
+}

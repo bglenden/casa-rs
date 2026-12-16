@@ -1,0 +1,5253 @@
+{
+  "registry": {
+    "commit": "8ea827a2169d65a156ba36a405cfea1eb8bea658",
+    "path": "tools/tutorial-parity/registry.json",
+    "sha256": "7c6c17ee311f97edee6668c1654f03ae59dff68f184bd64664558bab75881f29"
+  },
+  "observations_sha256": "a42b2671e432fe2c816d4682f80ce521b35edf8a269b4cc4a09332233166c7cf",
+  "observations_file": "guides.json",
+  "scoring_changes": 0,
+  "totals": {
+    "other": 8,
+    "listed": 369,
+    "passing": 135,
+    "failing": 141,
+    "unmeasured": 93
+  },
+  "guides": [
+    {
+      "id": "alma_first_look_image_analysis",
+      "guide_result": "pass",
+      "last_run_index": 0,
+      "counts": {
+        "other": 0,
+        "listed": 0
+      },
+      "products": []
+    },
+    {
+      "id": "alma_first_look_imaging",
+      "guide_result": "pass",
+      "last_run_index": 0,
+      "counts": {
+        "other": 0,
+        "listed": 0
+      },
+      "products": []
+    },
+    {
+      "id": "alma_first_look_selfcal",
+      "guide_result": "pass",
+      "last_run_index": 0,
+      "counts": {
+        "other": 0,
+        "listed": 0
+      },
+      "products": []
+    },
+    {
+      "id": "alma_automasking_twhya",
+      "guide_result": "pass",
+      "last_run_index": 1,
+      "counts": {
+        "passing": 49,
+        "other": 0,
+        "listed": 49
+      },
+      "products": [
+        {
+          "name": "twhya_dirtycube.image",
+          "historically_listed": true,
+          "historical_note": "Cube briggsbwtaper PSF/image normalization ~1.3%-3.6% NRMS vs CASA 6.7.6.14 (#2772); PB (.pb, .weight) matches strictly and 0 mask mismatches on all sweeps.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_dirtycube.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_dirtycube.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_dirtycube.psf"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_dirtycube.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_dirtycube.residual"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_dirtycube.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_dirtycube.sumwt"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_base_params.image",
+          "historically_listed": true,
+          "historical_note": "Automasking sweeps inherit the cube briggsbwtaper discrepancy tracked in #2772; all automask sweeps produce 0 mask mismatches.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_base_params.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_base_params.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_base_params.mask"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_base_params.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_base_params.model"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_base_params.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_base_params.psf"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_base_params.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_base_params.residual"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_base_params.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_base_params.sumwt"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_noise_params.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_noise_params.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_noise_params.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_noise_params.mask"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_noise_params.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_noise_params.model"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_noise_params.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_noise_params.psf"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_noise_params.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_noise_params.residual"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_noise_params.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_noise_params.sumwt"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_sidelobe_params.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_sidelobe_params.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_sidelobe_params.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_sidelobe_params.mask"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_sidelobe_params.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_sidelobe_params.model"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_sidelobe_params.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_sidelobe_params.psf"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_sidelobe_params.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_sidelobe_params.residual"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_sidelobe_params.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_sidelobe_params.sumwt"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_minbeamfrac_params.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_minbeamfrac_params.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_minbeamfrac_params.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_minbeamfrac_params.mask"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_minbeamfrac_params.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_minbeamfrac_params.model"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_minbeamfrac_params.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_minbeamfrac_params.psf"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_minbeamfrac_params.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_minbeamfrac_params.residual"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_minbeamfrac_params.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_minbeamfrac_params.sumwt"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_high_minbeamfrac_params.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_high_minbeamfrac_params.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_high_minbeamfrac_params.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_high_minbeamfrac_params.psf"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_high_minbeamfrac_params.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_high_minbeamfrac_params.residual"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_high_minbeamfrac_params.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_high_minbeamfrac_params.sumwt"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise_params.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise_params.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise_params.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise_params.mask"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise_params.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise_params.model"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise_params.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise_params.psf"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise_params.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise_params.residual"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise_params.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise_params.sumwt"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise+sidelobe_params.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise+sidelobe_params.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise+sidelobe_params.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise+sidelobe_params.mask"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise+sidelobe_params.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise+sidelobe_params.model"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise+sidelobe_params.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise+sidelobe_params.psf"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise+sidelobe_params.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise+sidelobe_params.residual"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_low_lownoise+sidelobe_params.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_low_lownoise+sidelobe_params.sumwt"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_manual+automask.image",
+          "historically_listed": true,
+          "historical_note": "Combined cube briggsbwtaper (#2772) and tclean restart=True continuation (#944) differences.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_manual+automask.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_manual+automask.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_manual+automask.model"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_manual+automask.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_manual+automask.psf"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_manual+automask.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_manual+automask.residual"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "twhya_manual+automask.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "twhya_manual+automask.sumwt"
+              ],
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "alma_sunspot_band6_feathering",
+      "guide_result": "failed",
+      "last_run_index": 0,
+      "counts": {
+        "failing": 12,
+        "passing": 5,
+        "other": 0,
+        "listed": 17
+      },
+      "products": [
+        {
+          "name": "AR12470_B6AllSpw_I.image",
+          "historically_listed": true,
+          "historical_note": "Part 2 149-pointing solar mosaic tclean(deconvolver='clark') diverges ~35.8% NRMS vs CASA (#2777), while .pb (7.38e-8), .psf (1.52e-5), .sumwt (1.16e-7), .weight (1.59e-7), and .mask (0.0) match strictly.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "AR12470_B6AllSpw_I.image"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "AR12470_B6AllSpw_I.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "AR12470_B6AllSpw_I.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "AR12470_B6AllSpw_I.model"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "AR12470_B6AllSpw_I.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "AR12470_B6AllSpw_I.residual"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "AR12470_B6AllSpw_I.image.subim",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "AR12470_B6AllSpw_I.image.subim"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "AR12470_B6AllSpw_I.pb.subim",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "AR12470_B6AllSpw_I.pb.subim"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "AR12470_B6AllSpw_I_Feather.image",
+          "historically_listed": true,
+          "historical_note": "Skipped when Part 3 tsdimaging blocks (#2776); isolated Part 4 run matches CASA to 3.23e-7 NRMS.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "AR12470_B6AllSpw_I_Feather.image"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "AR12470_B6AllSpw_I_Feather.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "AR12470_B6AllSpw_I_Feather.pbcor",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "AR12470_B6AllSpw_I_Feather.pbcor"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "AR12470_B6AllSpw_I_Feather_K.pbcor",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "AR12470_B6AllSpw_I_Feather_K.pbcor"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "AR12470_B6AllSpw_I_Feather_K.pbcor"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "AR12470_B6AllSpw_I_Feather_K.fits",
+          "historically_listed": true,
+          "historical_note": "Skipped when Part 3 tsdimaging blocks (#2776); isolated Part 4 FITS export matches CASA to 3.27e-7 NRMS.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "fits",
+                "AR12470_B6AllSpw_I_Feather_K.fits"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.im",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.im"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.im"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.regrid",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.regrid"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.regrid.subim",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.regrid.subim"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.regrid.subim.depb",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.regrid.subim.depb"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.rescl",
+          "historically_listed": true,
+          "historical_note": "Part 3 tsdimaging blocked by #2776 (field selection, auto-phasecenter, intent glob matching, moving-source TP imaging); Part 4 feathering verified separately from CASA Part 2/3 inputs matches CASA to 3.27e-7 NRMS.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.rescl"
+              ],
+              "passed": true
+            },
+            {
+              "path": [
+                "imstat",
+                "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.rescl"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.weight",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.weight"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "field_vs_time.png",
+          "historically_listed": true,
+          "historical_note": "plotms MS figure export pending in #1032.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "field_vs_time.png"
+              ],
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "alma_m100_data_weights",
+      "guide_result": "pass",
+      "last_run_index": 0,
+      "counts": {
+        "passing": 27,
+        "other": 0,
+        "listed": 27
+      },
+      "products": [
+        {
+          "name": "M100_combine_CO.ms",
+          "historically_listed": true,
+          "historical_note": "concat rejects real ALMA MS metadata outside the simulation subset (#939, #2765-#2768).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "M100_combine_CO.ms"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_Intcombo_0.193.ms",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "M100_Intcombo_0.193.ms"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_Band3_statwt.ms",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "M100_Band3_statwt.ms"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "12m_7m_WT.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "12m_7m_WT.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "12m_CO_WT.png",
+          "historically_listed": true,
+          "historical_note": "plotms MeasurementSet figure export is pending (#1032).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "12m_CO_WT.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "12m_WT.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "12m_WT.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "12m_amp_ch.png",
+          "historically_listed": true,
+          "historical_note": "Skipped on 16 GB / 3840-ch MS due to plotms avgtime='1e8', avgscan=True OOM (#2784).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "12m_amp_ch.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "12m_amp_ch_Spw0.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "12m_amp_ch_Spw0.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "12m_amp_ch_Spw1_2.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "12m_amp_ch_Spw1_2.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "12m_amp_ch_Spw2_3.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "12m_amp_ch_Spw2_3.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "12m_amp_ch_Spw3_4.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "12m_amp_ch_Spw3_4.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "12m_calwtF_WT.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "12m_calwtF_WT.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "7m_CO_WT.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "7m_CO_WT.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "7m_WT.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "7m_WT.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "7m_amp_ch.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "7m_amp_ch.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "7m_amp_ch_Spw0.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "7m_amp_ch_Spw0.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "7m_amp_ch_Spw1_2.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "7m_amp_ch_Spw1_2.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "7m_amp_ch_Spw2_3.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "7m_amp_ch_Spw2_3.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "7m_amp_ch_Spw3_4.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "7m_amp_ch_Spw3_4.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "7m_amp_ch_Spw4_5.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "7m_amp_ch_Spw4_5.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "7m_amp_ch_Spw5_6.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "7m_amp_ch_Spw5_6.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "7m_calwtF_WT.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "7m_calwtF_WT.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "Intcombo_0.193_WT.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "Intcombo_0.193_WT.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_uvdist.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "M100_combine_uvdist.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_vel.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "M100_combine_vel.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_statwt_WT.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "M100_statwt_WT.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "combine_CO_WT.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "combine_CO_WT.png"
+              ],
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "alma_m100_band3_combine",
+      "guide_result": "failed",
+      "last_run_index": 0,
+      "counts": {
+        "failing": 33,
+        "passing": 6,
+        "other": 0,
+        "listed": 39
+      },
+      "products": [
+        {
+          "name": "M100_Feather_CO.image",
+          "historically_listed": true,
+          "historical_note": "Blocked end-to-end by #2785, and standalone feather from CASA inputs fails on 2.2 kHz CO restfreq difference (#2786).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_Feather_CO.image"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "M100_Feather_CO.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_Feather_CO.image.mom0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_Feather_CO.image.mom0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_Feather_CO.image.mom0.pbcor",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_Feather_CO.image.mom0.pbcor"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_Feather_CO.image.mom1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_Feather_CO.image.mom1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_Feather_CO.image.pbcor",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_Feather_CO.image.pbcor"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "M100_Feather_CO.image.pbcor"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_TP_CO_cube.regrid",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_TP_CO_cube.regrid"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_TP_CO_cube.regrid.subim",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_TP_CO_cube.regrid.subim"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_TP_CO_cube.regrid.subim.depb",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_TP_CO_cube.regrid.subim.depb"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "M100_TP_CO_cube.regrid.subim.depb"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_TP_CO_cube.regrid.subim.mom0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_TP_CO_cube.regrid.subim.mom0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_TP_CO_cube.regrid.subim.mom1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_TP_CO_cube.regrid.subim.mom1"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.image",
+          "historically_listed": true,
+          "historical_note": "Blocked end-to-end by tclean RestFrequencyConflict on multi-SPW 7m SOURCE metadata despite explicit restfreq= (#2785); standalone post-tclean moments/pbcor/regrid/immath/exportfits pass at 0.0–2.12e-10 NRMS.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.image.mom0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.image.mom0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.image.mom0.pbcor",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.image.mom0.pbcor"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.image.mom1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.image.mom1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.image.pbcor",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.image.pbcor"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.image.subim",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.image.subim"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "M100_combine_CO_cube.image.subim"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.mask"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.model"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.pb",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.pb"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.pb.1ch",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.pb.1ch"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.pb.1ch.subim",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.pb.1ch.subim"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.pb.subim",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.pb.subim"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.psf"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.residual"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.sumwt"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.weight",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube.weight"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube_dirty.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube_dirty.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube_dirty.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube_dirty.model"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube_dirty.pb",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube_dirty.pb"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube_dirty.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube_dirty.psf"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube_dirty.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube_dirty.residual"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube_dirty.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube_dirty.sumwt"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube_dirty.weight",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "M100_combine_CO_cube_dirty.weight"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.image.fits",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "fits",
+                "M100_combine_CO_cube.image.fits"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.pb.fits",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "fits",
+                "M100_combine_CO_cube.pb.fits"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.image.mom0.fits",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "fits",
+                "M100_combine_CO_cube.image.mom0.fits"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.image.mom0.pbcor.fits",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "fits",
+                "M100_combine_CO_cube.image.mom0.pbcor.fits"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "M100_combine_CO_cube.image.mom1.fits",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "fits",
+                "M100_combine_CO_cube.image.mom1.fits"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "combine_restfreq",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "imhead",
+                "combine_restfreq"
+              ],
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "alma_m100_band3_singledish",
+      "guide_result": "unsupported",
+      "last_run_index": 0,
+      "counts": {
+        "unmeasured": 39,
+        "other": 0,
+        "listed": 39
+      },
+      "products": [
+        {
+          "name": "uid___A002_X85c183_X36f.ms",
+          "historically_listed": true,
+          "historical_note": "importasdm refuses asis, bdfflags=True, and flagbackup=True on native casa-rs (#644); downstream sdcal also fails on ALMA TP MS containing cross-correlation rows (#2783).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X85c183_X36f.ms.bl",
+          "historically_listed": true,
+          "historical_note": "Blocked end-to-end by importasdm (#644) and sdcal (#2783); standalone sdbaseline(poly, order=1) from CASA's .cal.split matches DATA to 8.24e-13 NRMS (0 flag diffs across 186.3M samples).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X85c183_X60b.ms.bl",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X8602fa_X2ab.ms.bl",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X8602fa_X577.ms.bl",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X864236_X2d4.ms.bl",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X864236_X693.ms.bl",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X86fcfa_X664.ms.bl",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X86fcfa_X96c.ms.bl",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X86fcfa_Xd9.ms.bl",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X85c183_X36f.ms.tsys",
+          "historically_listed": true,
+          "historical_note": "Blocked end-to-end by importasdm (#644); standalone gencal(caltype='tsys') from CASA-imported MS passes with 0.0 NRMS and 0 flag disagreements across 15,360 samples.",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X85c183_X36f.ms.nlc",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X85c183_X36f.ms.jy",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X85c183_X60b.ms.nlc",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X85c183_X60b.ms.jy",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X8602fa_X2ab.ms.nlc",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X8602fa_X2ab.ms.jy",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X8602fa_X577.ms.nlc",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X8602fa_X577.ms.jy",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X864236_X2d4.ms.nlc",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X864236_X2d4.ms.jy",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X864236_X693.ms.nlc",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X864236_X693.ms.jy",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X86fcfa_X664.ms.nlc",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X86fcfa_X664.ms.jy",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X86fcfa_X96c.ms.nlc",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X86fcfa_X96c.ms.jy",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X86fcfa_Xd9.ms.nlc",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X86fcfa_Xd9.ms.jy",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "M100_TP_CO_cube.spw3.image.image",
+          "historically_listed": true,
+          "historical_note": "Blocked end-to-end by #644/#2783 and standalone tsdimaging refuses field/outframe/mode (#2776).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "M100_TP_CO_cube.spw3.image.bl",
+          "historically_listed": true,
+          "historical_note": "CASA imcontsub output; imcontsub is deferred to 1.1 (#2699).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "M100_TP_CO_cube.spw3.image.integ",
+          "historically_listed": true,
+          "historical_note": "Blocked end-to-end by #2699/#2776; standalone immoments on CASA's .bl cube passes to 6.04e-10 NRMS (0 mask diffs).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X85c183_X36f.ms.tsys.plots.overlayTime/uid___A002_X85c183_X36f.ms.tsys.DA61.spw09.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X85c183_X36f.ms.tsys.plots.overlayTime/uid___A002_X85c183_X36f.ms.tsys.PM03.spw09.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "uid___A002_X85c183_X36f.ms.tsys.plots.overlayTime/uid___A002_X85c183_X36f.ms.tsys.PM04.spw09.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "vis.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "vis_Scan6,7,9,10,12,13,15.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "vis_bl.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "vis_bl_Scan6,7,9,10,12,13,15.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        }
+      ]
+    },
+    {
+      "id": "vla_3c391_continuum_mosaic",
+      "guide_result": "failed",
+      "last_run_index": 0,
+      "counts": {
+        "failing": 3,
+        "other": 0,
+        "listed": 3
+      },
+      "products": [
+        {
+          "name": "3c391_ctm_spw0_multiscale.image",
+          "historically_listed": true,
+          "historical_note": "Known #2595 minor-cycle near-tie divergence at iteration ~1,577 in the 20,000-iteration multiscale clean; 0 mask mismatches and final self-calibrated selfcal1.image agrees within 1e-3.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3c391_ctm_spw0_multiscale.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3c391_ctm_spw0_multiscale.pbcorimage",
+          "historically_listed": true,
+          "historical_note": "Propagated from the #2595 20,000-iteration pre-selfcal multiscale near-tie (PB matches to 3.36e-7 NRMS).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3c391_ctm_spw0_multiscale.pbcorimage"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3c391_ctm_spw0_multiscale.residual",
+          "historically_listed": true,
+          "historical_note": "Residual reflects the #2595 minor-cycle tie-break at step ~1,577; 0 mask mismatches.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3c391_ctm_spw0_multiscale.residual"
+              ],
+              "passed": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vla_self_calibration",
+      "guide_result": "failed",
+      "last_run_index": 0,
+      "counts": {
+        "failing": 5,
+        "other": 0,
+        "listed": 5
+      },
+      "products": [
+        {
+          "name": "obj.prelim_clean.3arcmin.alpha",
+          "historically_listed": true,
+          "historical_note": "Values match strictly (7.94e-6 NRMS); 1/810,000 pixels sits on the MTMFS intensity-threshold mask boundary.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "obj.prelim_clean.3arcmin.alpha"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "obj.prelim_clean.3arcmin.alpha.error",
+          "historically_listed": true,
+          "historical_note": "Values match strictly (8.58e-6 NRMS); 1/810,000 pixels sits on the MTMFS intensity-threshold mask boundary.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "obj.prelim_clean.3arcmin.alpha.error"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "obj.selfcal1_clean.3arcmin.alpha",
+          "historically_listed": true,
+          "historical_note": "Values match strictly (9.82e-6 NRMS); 3/810,000 pixels sit on the MTMFS intensity-threshold mask boundary.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "obj.selfcal1_clean.3arcmin.alpha"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "obj.selfcal1_clean.3arcmin.alpha.error",
+          "historically_listed": true,
+          "historical_note": "Values match strictly (1.01e-5 NRMS); 3/810,000 pixels sit on the MTMFS intensity-threshold mask boundary.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "obj.selfcal1_clean.3arcmin.alpha.error"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "plotms_compare_3s_96s_ea01_spw3.png",
+          "historically_listed": true,
+          "historical_note": "casa-rs plotms multi-layer overlay (plotindex=1, clearplots=False) is pending #1032; 23/24 PNGs pass strictly.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "plotms_compare_3s_96s_ea01_spw3.png"
+              ],
+              "passed": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vla_3c75_polarization",
+      "guide_result": "failed",
+      "last_run_index": 0,
+      "counts": {
+        "failing": 35,
+        "passing": 30,
+        "other": 0,
+        "listed": 65
+      },
+      "products": [
+        {
+          "name": "3C75_chan8.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_chan8.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_chan8.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_chan8.model"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_chan8.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_chan8.psf"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_chan8.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_chan8.residual"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_chan8.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_chan8.sumwt"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_final.Q.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final.Q.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_final.U.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final.U.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_final.pola",
+          "historically_listed": true,
+          "historical_note": "immath(mode='pola') retains nStokes=4 perplanebeams on a 1-Stokes image, failing casacore ImageInfo::checkBeamSet (#2788).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final.pola"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_final.poli",
+          "historically_listed": true,
+          "historical_note": "immath(mode='poli') retains nStokes=4 perplanebeams on a 1-Stokes image, failing casacore ImageInfo::checkBeamSet (#2788).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final.poli"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.image.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.image.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.image.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.image.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.model.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.model.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.model.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.model.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.psf.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.psf.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.psf.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.psf.tt1"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.psf.tt2",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.psf.tt2"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.residual.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.residual.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.residual.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.residual.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.sumwt.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.sumwt.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.sumwt.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.sumwt.tt1"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_final_large.sumwt.tt2",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_final_large.sumwt.tt2"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial.image.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial.image.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial.model.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial.model.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial.model.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial.model.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial.residual.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial.residual.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial.residual.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial.residual.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.alpha",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.alpha"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.alpha.error",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.alpha.error"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.image.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.image.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.image.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.image.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.model.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.model.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.model.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.model.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.psf.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.psf.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.psf.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.psf.tt1"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.psf.tt2",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.psf.tt2"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.residual.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.residual.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.residual.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.residual.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.sumwt.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.sumwt.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.sumwt.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.sumwt.tt1"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_initial_I.sumwt.tt2",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_initial_I.sumwt.tt2"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.alpha",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.alpha"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.alpha.error",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.alpha.error"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.image.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.image.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.image.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.image.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.model.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.model.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.model.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.model.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.psf.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.psf.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.psf.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.psf.tt1"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.psf.tt2",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.psf.tt2"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.residual.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.residual.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.residual.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.residual.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.sumwt.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.sumwt.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.sumwt.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.sumwt.tt1"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75_selfcal_1.sumwt.tt2",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C75_selfcal_1.sumwt.tt2"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "TDRW0001_calibrated.ms",
+          "historically_listed": true,
+          "historical_note": "DATA (0.0), MODEL_DATA (2.37e-12), CORRECTED_DATA (8.34e-4), WEIGHT/SIGMA (0.0) NRMS match; 4.29M flag disagreements because calibrator tfcrop/rflag auto-flagging is skipped on native pending #2780.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "TDRW0001_calibrated.ms"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75.ms",
+          "historically_listed": true,
+          "historical_note": "45.57M flag disagreements because residual_data tfcrop/rflag/extend is skipped on native pending #2780; propagates small residual/weight differences (DATA 1.38e-3, WEIGHT 7.45e-2 NRMS).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "3C75.ms"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "TDRW0001_calibrated.Kcross_sbd",
+          "historically_listed": true,
+          "historical_note": "End-to-end 9.60e-3 NRMS due to skipped #2780 calibrator flags; isolated post-flagging probe passes strictly at 6.67e-8 NRMS and 0 flag diffs.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "TDRW0001_calibrated.Kcross_sbd"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "TDRW0001_calibrated.Df",
+          "historically_listed": true,
+          "historical_note": "End-to-end 1.03e-2 NRMS due to skipped #2780 calibrator flags; isolated post-flagging probe passes strictly at 4.65e-6 NRMS and 0 flag diffs.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "TDRW0001_calibrated.Df"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "TDRW0001_calibrated.DfQU",
+          "historically_listed": true,
+          "historical_note": "End-to-end 1.12e-2 NRMS due to skipped #2780 calibrator flags; isolated post-flagging probe passes strictly at 2.77e-6 NRMS and 0 flag diffs.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "TDRW0001_calibrated.DfQU"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "TDRW0001_calibrated.Xf",
+          "historically_listed": true,
+          "historical_note": "End-to-end 9.65e-3 NRMS due to skipped #2780 calibrator flags; isolated post-flagging probe passes strictly at 7.40e-6 NRMS and 0 flag diffs.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "TDRW0001_calibrated.Xf"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75.ScG0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C75.ScG0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C75.ScB0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C75.ScB0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "plotms_3c75-uvdist_resid_RL.png",
+          "historically_listed": true,
+          "historical_note": "casa-rs plotms averaging derived residual column pending #1032; 28/31 tutorial PNGs pass strictly.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "plotms_3c75-uvdist_resid_RL.png"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "plotms_3c75-uvdist_resid_RR.png",
+          "historically_listed": true,
+          "historical_note": "casa-rs plotms averaging derived residual column pending #1032; 28/31 tutorial PNGs pass strictly.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "plotms_3c75-uvdist_resid_RR.png"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "plotms_kcross_sbd_delay.png",
+          "historically_listed": true,
+          "historical_note": "casa-rs plotms refuses yaxis='delay' on Kcross Jones caltables (#2787).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "plotms_kcross_sbd_delay.png"
+              ],
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vla_w49a_data_combination",
+      "guide_result": "failed",
+      "last_run_index": 0,
+      "counts": {
+        "passing": 2,
+        "failing": 10,
+        "other": 0,
+        "listed": 12
+      },
+      "products": [
+        {
+          "name": "ABCD-W49A.ms",
+          "historically_listed": true,
+          "historical_note": "concat rejects real VLA MS metadata outside the simulation subset (#939, #2765-#2766); statwt outputs A/B/C/D-W49A.ms match CASA to 0.0 NRMS.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "ABCD-W49A.ms"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "ABCDW49Auvcover.png",
+          "historically_listed": true,
+          "historical_note": "Downstream plot of ABCD-W49A.ms skipped when concat fails (#939); all 12 single-array plotms PNGs pass.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "ABCDW49Auvcover.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "Conly.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "Conly.image"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "Conly.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "Conly.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "Conly.psf"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "Conly.sumwt",
+          "historically_listed": true,
+          "historical_note": "Oversampled Briggs robust=0 sumwt/beam sensitivity difference (#2778; Conly.image numeric NRMS 9.16e-4).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "Conly.sumwt"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "Donly.image",
+          "historically_listed": true,
+          "historical_note": "150x oversampled D-config cell=0.05arcsec Briggs weight/PSF/flux difference ~0.49% NRMS (#2778).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "Donly.image"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "Donly.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "Donly.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "Donly.psf"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "Donly.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "Donly.residual"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "Donly.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "Donly.sumwt"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "W49A_combinedABCD.image",
+          "historically_listed": true,
+          "historical_note": "Unmasked 10,000-iteration Hogbom minor-cycle tie-breaks near 2.37 mJy across 1.6M pixels (#2595); peak (31.58 vs 31.60 mJy/bm) and integrated flux (31.159 vs 31.153 Jy) match to <0.08%, and .pb/.psf/.sumwt match to <=5.6e-5 NRMS.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "W49A_combinedABCD.image"
+              ],
+              "passed": false
+            },
+            {
+              "path": [
+                "imstat",
+                "W49A_combinedABCD.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "W49A_combinedABCD.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "W49A_combinedABCD.model"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "W49A_combinedABCD.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "W49A_combinedABCD.residual"
+              ],
+              "passed": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vla_g55_flagging",
+      "guide_result": "failed",
+      "last_run_index": 0,
+      "counts": {
+        "failing": 3,
+        "passing": 4,
+        "other": 0,
+        "listed": 7
+      },
+      "products": [
+        {
+          "name": "SNR_G55_10s-hanning.ms",
+          "historically_listed": true,
+          "historical_note": "DATA, WEIGHT, and SIGMA match CASA to 0.0 NRMS across 395.1M common samples; 204.5M flag differences and 1.76% CORRECTED_DATA diff result from gating full-MS tfcrop/rflag/extend (#2780). Standalone scan='190', spw='0' tfcrop+extend probe passed with 0 flag diffs and 0.0 NRMS.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "SNR_G55_10s-hanning.ms"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "SNR_G55_10s-hanning.initPh",
+          "historically_listed": true,
+          "historical_note": "Differs from CASA due to skipped upstream tfcrop (#2780) and gaincal refant/minblperant behavior when ea24 is flagged (#2781: same-MS probe showed 15/58,558 flag diffs and 0.828 global refant phase offset with 3.60e-5 snr_nrms).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "SNR_G55_10s-hanning.initPh"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "SNR_G55_10s-hanning.initBP",
+          "historically_listed": true,
+          "historical_note": "Differs in full run because upstream tfcrop was skipped (#2780); standalone same-MS probe from CASA's flagged MS passed with 0 flag disagreements and 2.56e-4 NRMS.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "SNR_G55_10s-hanning.initBP"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "flag_summary_after_tfcrop",
+          "historically_listed": true,
+          "historical_note": "Differs because full-MS flagdata(mode='tfcrop') is gated on CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG (#2780).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "imstat",
+                "flag_summary_after_tfcrop"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "flag_summary_final",
+          "historically_listed": true,
+          "historical_note": "Differs because full-MS flagdata(mode='tfcrop'|'rflag'|'extend') is gated on CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG (#2780).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "imstat",
+                "flag_summary_final"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "Elevation_vs_Time.png",
+          "historically_listed": true,
+          "historical_note": "plotms MeasurementSet elevation vs. time figure export is pending #1032; 9/11 plotms PNGs (spectrum, uvdist, initBP) pass strictly.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "Elevation_vs_Time.png"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "flaggingreason_vs_time.png",
+          "historically_listed": true,
+          "historical_note": "Generated by CASA's flagcmd(action='plot'); flagcmd is deferred to 1.1 (#2699).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "flaggingreason_vs_time.png"
+              ],
+              "passed": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vla_g192_bandpass_slope",
+      "guide_result": "pass",
+      "last_run_index": 0,
+      "counts": {
+        "passing": 1,
+        "other": 0,
+        "listed": 1
+      },
+      "products": [
+        {
+          "name": "G192-BP_3C147_model.png",
+          "historically_listed": true,
+          "historical_note": "plotms coloraxis='ant2' is not yet supported in casa-rs (#2779); MS MODEL_DATA (6.86e-7 NRMS), all 9 caltables (<=4.59e-6 NRMS), fluxscale, and 21/22 PNGs pass strictly.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "G192-BP_3C147_model.png"
+              ],
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vla_3c129_pband_continuum",
+      "guide_result": "failed",
+      "last_run_index": 0,
+      "counts": {
+        "failing": 40,
+        "passing": 7,
+        "other": 0,
+        "listed": 47
+      },
+      "products": [
+        {
+          "name": "3C129_pband.ms",
+          "historically_listed": true,
+          "historical_note": "hanningsmooth DATA (0.0 NRMS) and setjy Scaife-Heald 2012 MODEL_DATA (1.09e-19 NRMS; 8.92e-20 NRMS on spw=3 field=0) match CASA; 259.9M flag diffs and CORRECTED_DATA differ due to skipped #2780 autoflag, #644 importflags.txt, #2797 tec_maps, and #2800.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "3C129_pband.ms"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband_target.ms",
+          "historically_listed": true,
+          "historical_note": "Missing MODEL_DATA on native because tclean failed on EVLA P-band CasaEvlaCommon (#2798); upstream CORRECTED_DATA/flags differ due to #2780, #2797, #2799, and #2800.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "measurement_sets",
+                "3C129_pband_target.ms"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband.tecim",
+          "historically_listed": true,
+          "historical_note": "casars lacks casatasks.private.tec_maps helper (#2797); standalone gencal(caltype='tecim') probe from CASA's IGS_TEC.im passes strictly (19,089 rows, 0 flag diffs, 4.96e-8 CPARAM NRMS, #171).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband.tecim"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband.rq",
+          "historically_listed": true,
+          "historical_note": "importasdm drops 5 SYSPOWER rows (727,577 vs 727,582), leaving 727,947 vs 728,001 rq rows (#2799); isolated gencal(caltype='rq') on CASA's 3C129_pband.ms matches at 728,001 rows, 0 flag diffs, 0.0 NRMS.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband.rq"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband.G0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband.G0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband.K0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband.K0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband.B0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband.B0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband.K1",
+          "historically_listed": true,
+          "historical_note": "Isolated same-MS probe matches clean SPWs 0, 5, 6, 7, 10, 12 to 6.4e-8..1.7e-4 NRMS, but omits SPW 11 (351 vs 378 rows) and diverges on RFI-flagged SPWs 8, 9, 15 (#2800).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband.K1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband.B1",
+          "historically_listed": true,
+          "historical_note": "Isolated same-MS probe (using CASA K1) matches SPWs 0, 3, 4, 5, 6, 10, 12, 13 to 1.7e-6..6.8e-4 NRMS, but diverges on RFI-heavy SPWs 8, 9, 14, 15 (1,104 flag diffs, 3.84e-2 NRMS, #2800).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband.B1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband.G1",
+          "historically_listed": true,
+          "historical_note": "Isolated same-MS probe (using CASA K1/B1) matches 10/13 SPWs to 3.1e-7..4.2e-4 NRMS (0 flag diffs), while SPW 9 drops 47 timestamps (2,727 vs 3,996 rows) and SPWs 7, 13 differ (#2800).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband.G1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband.Gs1",
+          "historically_listed": true,
+          "historical_note": "Isolated smoothcal probe on CASA's G1 passes strictly (51,300 rows, 0 flag diffs, 7.11e-4 NRMS).",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband.Gs1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband_target.ScG0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband_target.ScG0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband_target.ScB0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "caltables",
+                "3C129_pband_target.ScB0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband.ms.IGS_TEC_at_site.png",
+          "historically_listed": true,
+          "historical_note": "Generated only by CASA's casatasks.private.tec_maps (#2797); all 21/21 plotms PNGs pass strictly.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "3C129_pband.ms.IGS_TEC_at_site.png"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C129_pband_plotants.png",
+          "historically_listed": true,
+          "historical_note": "plotants is deferred to Phase 1.1 (#2699); all 21/21 plotms PNGs pass strictly.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "3C129_pband_plotants.png"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.alpha",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.alpha"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.alpha.error",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.alpha.error"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.image.tt0",
+          "historically_listed": true,
+          "historical_note": "Native tclean rejects EVLA P-band frequencies (319.97 MHz) in CasaEvlaCommon (#2798); applies to all 32 3C129_initial_clean.* and 3C129_clean_sc0.* image products.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.image.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.image.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.image.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.mask"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.model.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.model.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.model.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.model.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.pb.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.pb.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.psf.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.psf.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.psf.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.psf.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.psf.tt2",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.psf.tt2"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.residual.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.residual.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.residual.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.residual.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.sumwt.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.sumwt.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.sumwt.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.sumwt.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_initial_clean.sumwt.tt2",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_initial_clean.sumwt.tt2"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.alpha",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.alpha"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.alpha.error",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.alpha.error"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.image.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.image.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.image.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.image.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.mask"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.model.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.model.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.model.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.model.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.pb.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.pb.tt0"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.psf.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.psf.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.psf.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.psf.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.psf.tt2",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.psf.tt2"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.residual.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.residual.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.residual.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.residual.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.sumwt.tt0",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.sumwt.tt0"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.sumwt.tt1",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.sumwt.tt1"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "3C129_clean_sc0.sumwt.tt2",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "3C129_clean_sc0.sumwt.tt2"
+              ],
+              "passed": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vla_mg0414_pband_line",
+      "guide_result": "pending",
+      "last_run_index": null,
+      "counts": {
+        "unmeasured": 54,
+        "other": 0,
+        "listed": 54
+      },
+      "products": [
+        {
+          "name": "MG0414_d1_data.ms",
+          "historically_listed": true,
+          "historical_note": "DATA (0.0), setjy Perley-Butler 2017 MODEL_DATA (1.17e-11), WEIGHT (0.0), SIGMA (0.0) NRMS and flags (0 diffs across 1.78B samples) pass strictly; CORRECTED_DATA (0.120 NRMS) differs because tecim.cal was absent (#2797).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_calibrated.ms",
+          "historically_listed": true,
+          "historical_note": "Strict row-count match (905,179 rows); lacks MODEL_DATA column on native because tclean fails on EVLA P-band CasaEvlaCommon (#2798); same for MG0414_d1_sc1.ms (905,179 rows) and MG0414_d1_sc2.ms (904,274 rows).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_sc1.ms",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_sc2.ms",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_sc3ap.ms",
+          "historically_listed": true,
+          "historical_note": "31.69M flag disagreements (plus downstream 6.27% DATA / 3.57% WEIGHT diff) from skipped full-MS flagdata(mode='rflag') (#2780) and missing tecim/tclean (#2797, #2798).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "tecim.cal",
+          "historically_listed": true,
+          "historical_note": "casars lacks casatasks.private.tec_maps helper (#2797); standalone gencal(caltype='tecim') probe from CASA's IGS_TEC.im passes strictly (84,267 rows, 0 flag diffs, 5.12e-8 CPARAM NRMS, #172).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "delays.cal",
+          "historically_listed": true,
+          "historical_note": "End-to-end 7.39e-2 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 9.24e-5 NRMS and 0 flag diffs.",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "bpphase.gcal",
+          "historically_listed": true,
+          "historical_note": "End-to-end 0.461 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 1.56e-6 NRMS and 0 flag diffs.",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "intphase.gcal",
+          "historically_listed": true,
+          "historical_note": "End-to-end 0.461 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 2.90e-5 NRMS and 0 flag diffs.",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "scanphase.gcal",
+          "historically_listed": true,
+          "historical_note": "End-to-end 0.456 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 2.70e-5 NRMS and 0 flag diffs.",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "sc1.gcal",
+          "historically_listed": true,
+          "historical_note": "Isolated probe on CASA's post-tclean MG0414_d1_calibrated.ms passes strictly (3,537 rows, 0 flag diffs, 9.17e-7 NRMS).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "sc2.gcal",
+          "historically_listed": true,
+          "historical_note": "Isolated probe on CASA's MG0414_d1_sc1.ms gives 7,047 rows, 0 flag diffs, 1.64e-3 CPARAM NRMS.",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "sc3ap.gcal",
+          "historically_listed": true,
+          "historical_note": "Isolated probe on CASA's MG0414_d1_sc2.ms passes strictly (7,047 rows, 0 flag diffs, 8.09e-4 NRMS).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_data.ms.IGS_TEC_at_site.png",
+          "historically_listed": true,
+          "historical_note": "Generated only by CASA's casatasks.private.tec_maps (#2797).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "plotms_3C48_corr_amp_time_post_ea17.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "plotms_3C48_corr_phase_time.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "plotms_3C48_preapply_amp_time.png",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "plotms_3C48_preapply_scanphase.png",
+          "historically_listed": true,
+          "historical_note": "plotms rejects avgchannel='1e8' scientific notation string (#2801); applies to all 4 time-averaged plotms PNGs (all 8 other plotms PNGs pass strictly).",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_R03.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_R03.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_R03.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_R03.pb",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_R03.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_R03.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_R03.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc1.R03.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc1.R03.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc1.R03.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc1.R03.pb",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc1.R03.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc1.R03.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc1.R03.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc2_R03.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc2_R03.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc2_R03.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc2_R03.pb",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc2_R03.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc2_R03.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc2_R03.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc3ap_R03.image",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc3ap_R03.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc3ap_R03.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc3ap_R03.pb",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc3ap_R03.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc3ap_R03.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_cont_sc3ap_R03.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_line_sc3ap_vel_R03.image",
+          "historically_listed": true,
+          "historical_note": "Native tclean rejects EVLA P-band (389.92 / 386.28 MHz) in CasaEvlaCommon (#2798); applies to all 36 MG0414_d1_cont_* and MG0414_d1_line_sc3ap_vel_R03.* images.",
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_line_sc3ap_vel_R03.image.pbcor",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_line_sc3ap_vel_R03.mask",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_line_sc3ap_vel_R03.model",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_line_sc3ap_vel_R03.pb",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_line_sc3ap_vel_R03.psf",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_line_sc3ap_vel_R03.residual",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        },
+        {
+          "name": "MG0414_d1_line_sc3ap_vel_R03.sumwt",
+          "historically_listed": true,
+          "historical_note": null,
+          "result": "unmeasured",
+          "observations": []
+        }
+      ]
+    },
+    {
+      "id": "sim_alma_ppdisk",
+      "guide_result": "failed",
+      "last_run_index": 0,
+      "counts": {
+        "other": 4,
+        "listed": 0
+      },
+      "products": [
+        {
+          "name": "diff",
+          "historically_listed": false,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "diff"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "fidelity",
+          "historically_listed": false,
+          "historical_note": "CASA's simanalyze truncates its fidelity noise floor to 6 decimal places via %f (docs/CASA (C++) bugs.md); compared against the full-precision medabsdevmed/sqrt(2) ratio from CASA's own conv and diff images.",
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "fidelity"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "model",
+          "historically_listed": false,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "model"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "residual",
+          "historically_listed": false,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "residual"
+              ],
+              "passed": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sim_vla_ppdisk",
+      "guide_result": "pass",
+      "last_run_index": 0,
+      "counts": {
+        "passing": 1,
+        "other": 0,
+        "listed": 1
+      },
+      "products": [
+        {
+          "name": "psimvla4mfs_uvcoverage.png",
+          "historically_listed": true,
+          "historical_note": "plotms coloraxis='channel' is not yet supported in casa-rs (#2771); deterministic MS/images match strictly (134/134 images, 14/14 MS).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "pngs",
+                "psimvla4mfs_uvcoverage.png"
+              ],
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sim_alma_simalma",
+      "guide_result": "pass",
+      "last_run_index": 0,
+      "counts": {
+        "passing": 2,
+        "other": 0,
+        "listed": 2
+      },
+      "products": [
+        {
+          "name": "m51/m51.aca.tp.skymodel.flat.regrid",
+          "historically_listed": true,
+          "historical_note": "casa-rs simalma uses the TP pixel scale instead of the interferometric cell size when regridding aca.tp.skymodel.flat (#2773).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "m51/m51.aca.tp.skymodel.flat.regrid"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "m51/m51.aca.tp.skymodel.flat.regrid.conv",
+          "historically_listed": true,
+          "historical_note": "Downstream convolution of m51.aca.tp.skymodel.flat.regrid (#2773).",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "m51/m51.aca.tp.skymodel.flat.regrid.conv"
+              ],
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sim_aca",
+      "guide_result": "failed",
+      "last_run_index": 0,
+      "counts": {
+        "passing": 1,
+        "other": 4,
+        "listed": 1
+      },
+      "products": [
+        {
+          "name": "m51c/m51c.aca.i.image",
+          "historically_listed": true,
+          "historical_note": "Upstream CASA 6.7.6.14 crashes in task_simanalyze.py:666 calling feather (docs/CASA (C++) bugs.md), leaving CASA's unit as Jy/pixel while pixels agree to 4.42e-7 NRMS and casa-rs produces valid m51c.aca.i.feather* products.",
+          "result": "passing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "m51c/m51c.aca.i.image"
+              ],
+              "passed": true
+            }
+          ]
+        },
+        {
+          "name": "m51c/m51c.aca.i.feather.diff",
+          "historically_listed": false,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "m51c/m51c.aca.i.feather.diff"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "m51c/m51c.aca.i.feather.fidelity",
+          "historically_listed": false,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "m51c/m51c.aca.i.feather.fidelity"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "m51c/m51c.aca.i.feather.image",
+          "historically_listed": false,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "m51c/m51c.aca.i.feather.image"
+              ],
+              "passed": false
+            }
+          ]
+        },
+        {
+          "name": "m51c/m51c.aca.i.feather.image.flat",
+          "historically_listed": false,
+          "historical_note": null,
+          "result": "failing",
+          "observations": [
+            {
+              "path": [
+                "images",
+                "m51c/m51c.aca.i.feather.image.flat"
+              ],
+              "passed": false
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

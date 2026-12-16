@@ -1,0 +1,63 @@
+{
+  "ba123a.ms": {
+    "data": {
+      "rows": 34540,
+      "changed_rows": 28206,
+      "changed_samples": 131390,
+      "flagged": 131390,
+      "total": 8842240,
+      "table.f17_TSM1": "9d90c6841d3af3fa7aff0bf57d05c6e6ad0e6329e880acce3f79a1f3987715d8",
+      "table.f19_TSM0": "154c2c00ce3726a35e6f0f78a2da4111f663eca382802bf667c962acd6ba2add",
+      "table.f20_TSM1": "b4c106da286f3f81336cfa5ea0c306fa84750d653068ef07e1219fa2884d983c",
+      "table.f21_TSM1": "aafd741e451def3a0ee7bdfb89b266d8eff76ae46e521d0118b614334ccc5481",
+      "table.f22_TSM1": "9a242a7c44f43d349caf347254128666897f4e6f599809aecaca6ed9eacb5562"
+    },
+    "old": {
+      "bytes": 76264320,
+      "seconds": [
+        5.02,
+        4.45,
+        4.798
+      ],
+      "median": 4.798
+    },
+    "new": {
+      "bytes": 0,
+      "seconds": [
+        4.98,
+        4.846,
+        4.358
+      ],
+      "median": 4.846
+    }
+  },
+  "uid___X02_X3d737_X1_01_small.ms": {
+    "data": {
+      "rows": 1080,
+      "changed_rows": 273,
+      "changed_samples": 19662,
+      "flagged": 19662,
+      "total": 2075220,
+      "table.f17_TSM1": "39af64734b6f552952b61c797dbe8e5b37a73810ce0b81b316477bb73f5e044e",
+      "table.f18_TSM1": "f5c36915196d408daae7f456ebe16663478998732bf12b31de18a028b6174c8c"
+    },
+    "old": {
+      "bytes": 16774560,
+      "seconds": [
+        2.051,
+        2.359,
+        1.955
+      ],
+      "median": 2.051
+    },
+    "new": {
+      "bytes": 0,
+      "seconds": [
+        1.961,
+        1.726,
+        2.048
+      ],
+      "median": 1.961
+    }
+  }
+}

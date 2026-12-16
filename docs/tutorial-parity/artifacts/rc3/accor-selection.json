@@ -1,0 +1,586 @@
+{
+  "builds": {
+    "dev16": {
+      "all": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.202383447576452,
+        "actual_rows": 27,
+        "casa_mean": 1.202383447576452,
+        "casa_rows": 27,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "all-finite": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.202383447576452,
+        "actual_rows": 27,
+        "casa_mean": 1.202383447576452,
+        "casa_rows": 27,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "finite": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.2117341756820679,
+        "actual_rows": 9,
+        "casa_mean": 1.2117341756820679,
+        "casa_rows": 9,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "integration": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 9.5367431640625e-07,
+        "actual_mean": 1.2451399111085468,
+        "actual_rows": 180,
+        "casa_mean": 1.2451399111085468,
+        "casa_rows": 180,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": false,
+        "flag_mismatches": 0
+      },
+      "scan2": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.1453650693098705,
+        "actual_rows": 6,
+        "casa_mean": 1.1453650693098705,
+        "casa_rows": 6,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "selected": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.1453650693098705,
+        "actual_rows": 6,
+        "casa_mean": 1.1453650693098705,
+        "casa_rows": 6,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "short": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 9.5367431640625e-07,
+        "actual_mean": 1.1675832635826535,
+        "actual_rows": 27,
+        "casa_mean": 1.1675832635826535,
+        "casa_rows": 27,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": false,
+        "flag_mismatches": 0
+      },
+      "single-spw": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.345020870367686,
+        "actual_rows": 3,
+        "casa_mean": 1.345020870367686,
+        "casa_rows": 3,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      }
+    },
+    "main16": {
+      "all": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.202383447576452,
+        "actual_rows": 27,
+        "casa_mean": 1.202383447576452,
+        "casa_rows": 27,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "all-finite": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.202383447576452,
+        "actual_rows": 27,
+        "casa_mean": 1.202383447576452,
+        "casa_rows": 27,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "finite": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.2117341756820679,
+        "actual_rows": 9,
+        "casa_mean": 1.2117341756820679,
+        "casa_rows": 9,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "integration": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 9.5367431640625e-07,
+        "actual_mean": 1.2451399111085468,
+        "actual_rows": 180,
+        "casa_mean": 1.2451399111085468,
+        "casa_rows": 180,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": false,
+        "flag_mismatches": 0
+      },
+      "scan2": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.1453650693098705,
+        "actual_rows": 6,
+        "casa_mean": 1.1453650693098705,
+        "casa_rows": 6,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "selected": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.1453650693098705,
+        "actual_rows": 6,
+        "casa_mean": 1.1453650693098705,
+        "casa_rows": 6,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "short": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 9.5367431640625e-07,
+        "actual_mean": 1.1675832635826535,
+        "actual_rows": 27,
+        "casa_mean": 1.1675832635826535,
+        "casa_rows": 27,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": false,
+        "flag_mismatches": 0
+      },
+      "single-spw": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.345020870367686,
+        "actual_rows": 3,
+        "casa_mean": 1.345020870367686,
+        "casa_rows": 3,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      }
+    },
+    "rc15": {
+      "all": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.202383447576452,
+        "actual_rows": 27,
+        "casa_mean": 1.202383447576452,
+        "casa_rows": 27,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "all-finite": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.202383447576452,
+        "actual_rows": 27,
+        "casa_mean": 1.202383447576452,
+        "casa_rows": 27,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "finite": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.2117341756820679,
+        "actual_rows": 9,
+        "casa_mean": 1.2117341756820679,
+        "casa_rows": 9,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "integration": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 9.5367431640625e-07,
+        "actual_mean": 1.2451399111085468,
+        "actual_rows": 180,
+        "casa_mean": 1.2451399111085468,
+        "casa_rows": 180,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": false,
+        "flag_mismatches": 0
+      },
+      "scan2": {
+        "actual_mean": 1.2117341756820679,
+        "actual_rows": 9,
+        "casa_mean": 1.1453650693098705,
+        "casa_rows": 6,
+        "equal": false
+      },
+      "selected": {
+        "actual_mean": 1.2117341756820679,
+        "actual_rows": 9,
+        "casa_mean": 1.1453650693098705,
+        "casa_rows": 6,
+        "equal": false
+      },
+      "short": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 9.5367431640625e-07,
+        "actual_mean": 1.1675832635826535,
+        "actual_rows": 27,
+        "casa_mean": 1.1675832635826535,
+        "casa_rows": 27,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": false,
+        "flag_mismatches": 0
+      },
+      "single-spw": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.345020870367686,
+        "actual_rows": 3,
+        "casa_mean": 1.345020870367686,
+        "casa_rows": 3,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      }
+    },
+    "rc2": {
+      "all": {
+        "actual_mean": 1.180175247291724,
+        "actual_rows": 24,
+        "casa_mean": 1.202383447576452,
+        "casa_rows": 27,
+        "equal": false
+      },
+      "all-finite": {
+        "actual_mean": 1.180175247291724,
+        "actual_rows": 24,
+        "casa_mean": 1.202383447576452,
+        "casa_rows": 27,
+        "equal": false
+      },
+      "finite": {
+        "actual_mean": 1.1453650693098705,
+        "actual_rows": 6,
+        "casa_mean": 1.2117341756820679,
+        "casa_rows": 9,
+        "equal": false
+      },
+      "integration": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 9.5367431640625e-07,
+        "actual_mean": 1.2451399111085468,
+        "actual_rows": 180,
+        "casa_mean": 1.2451399111085468,
+        "casa_rows": 180,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": false,
+        "flag_mismatches": 0
+      },
+      "scan2": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.1453650693098705,
+        "actual_rows": 6,
+        "casa_mean": 1.1453650693098705,
+        "casa_rows": 6,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "selected": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.1453650693098705,
+        "actual_rows": 6,
+        "casa_mean": 1.1453650693098705,
+        "casa_rows": 6,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      },
+      "short": {
+        "actual_mean": 1.145457025617361,
+        "actual_rows": 24,
+        "casa_mean": 1.1675832635826535,
+        "casa_rows": 27,
+        "equal": false
+      },
+      "single-spw": {
+        "CPARAM_max_abs_diff": 0.0,
+        "CPARAM_nrms": 0.0,
+        "INTERVAL_max_abs_diff": 0.0,
+        "TIME_max_abs_diff": 0.0,
+        "actual_mean": 1.345020870367686,
+        "actual_rows": 3,
+        "casa_mean": 1.345020870367686,
+        "casa_rows": 3,
+        "different_row_fields": {
+          "ANTENNA1": 0,
+          "ANTENNA2": 0,
+          "FIELD_ID": 0,
+          "SCAN_NUMBER": 0,
+          "SPECTRAL_WINDOW_ID": 0
+        },
+        "equal": true,
+        "flag_mismatches": 0
+      }
+    }
+  },
+  "casa": "6.7.6.14",
+  "cases": {
+    "all": {},
+    "all-finite": {
+      "solint": "3600s"
+    },
+    "finite": {
+      "scan": "2",
+      "solint": "3600s"
+    },
+    "integration": {
+      "intent": "*AMPLI*",
+      "solint": "int"
+    },
+    "scan2": {
+      "scan": "2"
+    },
+    "selected": {
+      "intent": "*AMPLI*"
+    },
+    "short": {
+      "scan": "2",
+      "solint": "30s"
+    },
+    "single-spw": {
+      "scan": "2",
+      "spw": "1"
+    }
+  },
+  "fixture": "unittest/accor/uid___X02_X3d737_X1_01_small.ms",
+  "labels": {
+    "dev16": "Development release branch after the origin fix",
+    "main16": "Development main branch after the origin fix",
+    "rc15": "fbf9d4b9cfbfd123633af37ed0ebf3f3589cfb86",
+    "rc2": "published 1.0.0rc2"
+  },
+  "task": "accor",
+  "time_comparison": "equal includes bitwise TIME equality. The short and integration checks differ by at most one binary64 step at this epoch on both fixed builds."
+}

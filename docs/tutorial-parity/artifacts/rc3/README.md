@@ -1,82 +1,53 @@
-# 1.0 RC3 preparation on 16 December 2026
+# 1.0 RC3 qualification record
 
-**Candidate unqualified.** [#2803](https://github.com/bglenden/casa-rs/pull/2803)
-proposes [d3f1627af](https://github.com/bglenden/casa-rs/commit/d3f1627af72cf546688fcb19809d85a49d4ec0c9)
-for `release/1.0`. [#2804](https://github.com/bglenden/casa-rs/pull/2804)
-carries the shared changes for main. Both merge previews matched their
-branch trees at the time of this check. The release branch still points
-to RC2. Neither the new package nor a tag has been published.
+The [release/1.0 build](https://github.com/bglenden/casa-rs/commit/ca93e5877c4928818ca85c9e72132c1ca0f1dec6) is untagged. It includes [#2803](https://github.com/bglenden/casa-rs/pull/2803), [#2808](https://github.com/bglenden/casa-rs/pull/2808) and [#2810](https://github.com/bglenden/casa-rs/pull/2810). The shared fixes landed on main in [#2804](https://github.com/bglenden/casa-rs/pull/2804), [#2807](https://github.com/bglenden/casa-rs/pull/2807) and [#2809](https://github.com/bglenden/casa-rs/pull/2809). This branch holds evidence separately so that adding results cannot move the release commit.
 
-The [machine-readable inventory](preparation.json) records the 20 scripts,
-inputs and expected checksums, registry and comparator revisions, earlier
-observations and Actions artifacts. The 20 scripts import 37 distinct
-public tasks and four tools. All 163 per-guide imports are in the registry.
-The disk example's two bundled files match their declared SHA-256 digests.
-The checkout has 494 Markdown cells. The upstream set at #2802 had 493.
-The self-calibration script adds an explanation of the phase overlay.
+The planned tag is `v1.0.0-rc3`. The final [release CI](https://github.com/bglenden/casa-rs/actions/runs/49921092502) and [Python Release rehearsal](https://github.com/bglenden/casa-rs/actions/runs/49921097666) are for `ca93e5877`. The strict documentation job passed. All 4,459 regular files in the source distribution have identical names, executable permissions and content to the preceding build. The installed results below refer to that earlier build until the final wheel checks are recorded.
 
-## Earlier guide results
+## Installed packages from the preceding build
 
-Seven passed, eight failed, four await paired results, and one requires
-unsupported raw import options. The first wheel used `fa950b459`.
-Development runs predate the current package. Timings include setup and
-I/O and some runs shared a host. None of the results below qualifies a
-new build by itself. No exception is granted by this report.
+The [preceding build](https://github.com/bglenden/casa-rs/commit/700500667044b036abb045d4025b1ca7cf2914f7) differs from this candidate in three corrected Markdown links.
 
-| Guide | Earlier run | Outcome | Observation |
-| --- | --- | --- | --- |
-| [`alma_first_look_image_analysis`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/alma_first_look_image_analysis.py) | First RC3 wheel | pass | First Look image analysis products agreed. |
-| [`alma_first_look_imaging`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/alma_first_look_imaging.py) | First RC3 wheel | pass | First Look imaging products agreed. |
-| [`alma_first_look_selfcal`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/alma_first_look_selfcal.py) | First RC3 wheel | pass | First Look self-calibration products agreed. |
-| [`alma_automasking_twhya`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/alma_automasking_twhya.py) | First RC3 wheel | pass | 62/62 images on APFS, including mask restart. The earlier HFSX restart failed. |
-| [`alma_sunspot_band6_feathering`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/alma_sunspot_band6_feathering.py) | Development | failed | Identical single-dish masks. Independent long CLEAN image error 0.353 and final Kelvin error 0.0271. |
-| [`alma_m100_data_weights`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/alma_m100_data_weights.py) | CASA control | pending | All three initial concat calls failed on the space in the volume path. A rerun with a space-free path was started. Check all seven MSes. |
-| [`alma_m100_band3_combine`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/alma_m100_band3_combine.py) | Development | failed | The dirty PSF differed by 0.0512 and sum of weights by 0.00665. Both engines reached feathering. |
-| [`alma_m100_band3_singledish`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/alma_m100_band3_singledish.py) | First RC3 wheel | unsupported | The raw TP archive needs importasdm(asis, bdfflags). The script caught the refusal. No calibrated input was substituted. |
-| [`vla_3c391_continuum_mosaic`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/vla_3c391_continuum_mosaic.py) | Development | failed | Flags matched. Initial multiscale restored image error 0.00107, PB-corrected 0.00209 and residual 0.02474. Self-calibrated images passed. |
-| [`vla_self_calibration`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/vla_self_calibration.py) | Development | failed | Both MSes and eight calibration tables passed. Four alpha or alpha.error images have one or three mask differences. |
-| [`vla_3c75_polarization`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/vla_3c75_polarization.py) | First RC3 wheel | pending | Check the restarted native run against the separate CASA output, including both MSes, calibration and images. |
-| [`vla_w49a_data_combination`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/vla_w49a_data_combination.py) | Development | failed | All five MSes and 13 plots passed. The largest restored image error was 0.0284. |
-| [`vla_g55_flagging`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/vla_g55_flagging.py) | Development | failed | 2,452 of 699,494,400 flags differ after calibration. Replaying nine steps on identical calibrated inputs gave exact flags. |
-| [`vla_g192_bandpass_slope`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/vla_g192_bandpass_slope.py) | Development | pass | The 1,769,355-row MS, nine calibration tables and 22 plots passed. |
-| [`vla_3c129_pband_continuum`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/vla_3c129_pband_continuum.py) | First RC3 wheel | pending | All 112 online commands match byte for byte. Full calibration, flagging and imaging results remain unconfirmed. |
-| [`vla_mg0414_pband_line`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/vla_mg0414_pband_line.py) | Inputs | pending | The original MS and IONEX input were staged. No result from a complete RC3 pair. |
-| [`sim_alma_ppdisk`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/sim_alma_ppdisk.py) | First RC3 wheel | failed | 11/15 images passed. Restored image error 0.0000882. Model, residual, difference and fidelity failed. |
-| [`sim_vla_ppdisk`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/sim_vla_ppdisk.py) | First RC3 wheel | pass | 14/14 MSes, 134/134 images and 29/29 plots. |
-| [`sim_alma_simalma`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/sim_alma_simalma.py) | First RC3 wheel | pass | 5/5 MSes, 55/55 images and 14/14 plots. Two TP images failed on the earlier development build. |
-| [`sim_aca`](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/tutorials/sim_aca.py) | First RC3 wheel | failed | 34/38 paired images. The CASA feather exception left four native products without a reference. |
+[Python Release](https://github.com/bglenden/casa-rs/actions/runs/49902138181) built the six wheels, source distribution, FFTW source and build recipe. Publication was skipped. The [installation record](installation.json) contains the SHA-256 of each file and the bundle, Python versions, individual test names and imaging metrics. The wheel checks covered every member in RECORD, package version, license files and platform tags.
 
-## Rehearsals
+| Environment | Checks on the installed package |
+| --- | --- |
+| Linux x86-64 | Python 3.10.21, 3.11.16 and 3.12.14 imported the extension and ran `tclean`. The 65 selected Python tests passed on 3.12. The workflow also exercised the wheels on glibc 2.17. |
+| Apple silicon | Python 3.10.22, 3.11.18 and 3.12.12 imported the extension and ran `tclean`. The same 65 tests passed on 3.12. Gatekeeper was enabled on this previously used Mac running macOS 27.2.1. Fresh-machine and macOS 11 checks remain unverified. |
+| Both platforms | Each smoke test wrote a PSF and residual. Installed measures worked. The RC2 environment still imported after the RC3 installation and switching back restored RC3. MSv2 to MSv4 to MSv2 preserved the selected main-table columns and spectral coordinates exactly. |
+| CPU and Metal | All 14 T1.5 rows passed the numerical, mask and beam checks. Maximum normalized RMS was 0.00000402. Two rows failed the inventory check on the same global-density cube. CASA leaves a temporary `.gridwt` image on disk, as documented in [the CASA behavior log](https://github.com/bglenden/casa-rs/blob/ca93e5877c4928818ca85c9e72132c1ca0f1dec6/docs/CASA%20%28C%2B%2B%29%20bugs.md). |
 
-| Run | Commit | Workflow | Result |
-| --- | --- | --- | --- |
-| [49766315937](https://github.com/bglenden/casa-rs/actions/runs/49766315937) | `fa950b459` | Python Release | success |
-| [49777566765](https://github.com/bglenden/casa-rs/actions/runs/49777566765) | `7e1515e2d` | CI | failure |
-| [49802759638](https://github.com/bglenden/casa-rs/actions/runs/49802759638) | `1fa8d7755` | Python Release | success |
-| [49811362241](https://github.com/bglenden/casa-rs/actions/runs/49811362241) | `0c4a73b07` | Python Release | failure |
+[CI on the preceding build](https://github.com/bglenden/casa-rs/actions/runs/49902132837) failed on three documentation links outside the MkDocs site. The aggregate job reported the same failure. Rust and Python passed. [#2809](https://github.com/bglenden/casa-rs/pull/2809) and [#2810](https://github.com/bglenden/casa-rs/pull/2810) change only those links. Both passed `just docs-check`, the strict MkDocs build and a check of the rendered links against the source files. A release receipt requires successful checks on the commit to tag.
 
-The failed CI run had two elevation failures in each Rust job and one
-Python elevation snapshot failure. The aggregate check failed as a
-consequence. Focused tests passed after the plotting fix. There is no
-coverage result for the updated branch. The last packaging run built
-Linux wheels and the source archive. The Apple silicon job never
-acquired a runner. All three publish jobs were skipped.
+## Tutorial results
 
-## Checks still needed
+[All 20 guides](guides.md) passed Jupytext conversion and notebook parsing. The [measurements](guides.json) record individual builds, inputs, task errors, wall times and product comparisons. They span development runs and rehearsal wheels. Start with the [audit of the original #2805 dispositions](historical-products.md) before interpreting a failure. No accepted difference is counted as a numerical pass.
 
-1. Build all six wheels, the source distribution and the FFTW assets on
-   the updated commit. Check installed scientific results, first launch,
-   package contents, platform compatibility and rollback. Run the combined
-   release CI with coverage.
-2. Finish the [guide comparisons](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/docs/tutorial-parity/rc3.md).
-   Retain the original logs, timings, reports, controls and failed
-   comparisons. Check real `setjy` calls on the new wheel, including the
-   full-model change. Collect the full vendored upstream suite reports,
-   plus tclean and PlotMS. Establish whether each outstanding result is
-   a regression, existing limitation, environment error or CASA defect.
-3. Resolve failures or record explicit owner decisions on the named
-   results. Verify the integrated tree and obtain owner approval of the
-   exact commit before creating a tag.
+The [1.0 investigation](https://github.com/bglenden/casa-rs/blob/ca93e5877c4928818ca85c9e72132c1ca0f1dec6/docs/tutorial-parity/rc3.md) gives the controls and scope for each guide. The following observations matter for review.
 
-See the [release procedure](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/docs/release-process.md) and
-[tester instructions](https://github.com/bglenden/casa-rs/blob/d3f1627af72cf546688fcb19809d85a49d4ec0c9/CHANGELOG.md#trying-rc3).
+| Guide | Interpretation of the measured result |
+| --- | --- |
+| M100 data weights | All seven MeasurementSets passed keyed comparisons, as did 491,674 overlay coordinates and 25 plots. Physical row order differs. [Re-rendering both spectra](m100-controls.json) after the margin change used all 354,664,268 samples. |
+| M100 combination and single dish | The combination reached feathering. The dirty PSF and sum of weights differ by 0.0512 and 0.00665, respectively. The two-frame CASA weighting control isolates one cause. The separate uncalibrated single-dish guide stops at ASDM import options outside 1.0. |
+| 3C129 | The first full run predates the corrections. Restored images differed by 0.07025 and 0.08130. On common data the [four corrected solves](3c129-controls.json) agreed on flags with maximum error 0.00000801 and all five smoothing controls matched. Restoring CASA's unselected correlation planes removed the TFCrop difference on the [sampled baselines](https://github.com/bglenden/casa-rs/blob/ca93e5877c4928818ca85c9e72132c1ca0f1dec6/docs/tutorial-parity/vla-3c129-pband.md). A complete post-fix image comparison is outstanding. |
+| 3C75 | Seven calibration tables passed. The old skipped-flagging explanation does not apply to this run. A model substitution reproduced the 412 flag differences on one scan and window. The [1 Jy control](3c75-controls.json) isolates a separate CASA normalization problem with Briggs weighting and linear interpolation. CASA recovered 0.5767 Jy and the native result was 1.000001 Jy. The [full comparison](https://github.com/bglenden/casa-rs/blob/ca93e5877c4928818ca85c9e72132c1ca0f1dec6/docs/tutorial-parity/vla-3c75-polarization.md) still has later CLEAN and flag differences. |
+| G55 and VLA self-calibration | G55 differs in 2,452 of 699,494,400 flags. Replaying both flaggers on either common input matched exactly. Four spectral-index masks in the self-calibration guide differ at the data-dependent cutoff. Earlier missing plots are preserved in the scores. The later coordinate controls are separate. |
+| W49A, 3C391 and the Sunspot mosaic | The earlier CLEAN and weighting investigations still apply to the corresponding measurements. W49A reaches 0.0284 normalized RMS on a restored image. The initial 3C391 multiscale image differs by 0.00107 and its residual by 0.02474. The self-calibrated images pass. For the Sunspot guide the final Kelvin image differs by 0.0271 after the long Clark CLEAN. The single-dish image now agrees to 0.0000662. |
+| ALMA disk and ACA simulations | A CLEAN selection between peaks differing by seven parts per million explains the disk model discrepancy. The restored image agrees within 0.0000882. CASA stopped before producing four ACA feather products. [Feathering on common inputs](guide-controls.json) checks that step separately. |
+| MG0414 | Both engines use the [same NRAO correction records](mg0414-inputs.json). Full HTTP and HTTPS downloads agreed for all 17 years. A separate antenna-position control gave identical offsets and flags. An [independent replay of the initial image](mg0414-weighting.md) traces its 0.107854 difference to the precision of the Briggs density. The spectral cube is still being checked. |
+
+## Compatibility with upstream tests
+
+The [paired summary](summary.md) and [machine-readable results](summary.json) give the first complete 88-suite rehearsal at `fa950b459`. CASA and casa-rs collected the same 2,846 case IDs. CASA passed 2,719, failed eight and skipped 119. The native run passed 2,268, failed 473 and skipped 105. The 14 different skip decisions were all in `tsdimaging`. These counts belong to the first wheel.
+
+The [TFCrop probe](cache.json) measured retained cell-cache bytes on two smaller inputs before and after the streaming change. Flagged samples and persisted column hashes were identical. Retained cell-cache bytes fell to zero on both inputs. This measures the cache alone.
+
+The [case audit](case-audit.json) keeps the [same-build checks](qual-rechecks.json), [published RC2 controls](rc2-checks.json) and targeted later runs distinct. APFS reduced the `imregrid` failures from seven to two and the `importvla` failures from two to zero. The `tsdimaging` failure set was smaller by four cases than RC2. See the [imaging tests](imaging.md) for the independent Linux `deconvolve` and `tclean` results.
+
+On the wheel from `700500667`, 155 of the 156 targeted upstream cases passed. All 18 ACCOR cases passed, including the original selection regression. The [eight selection comparisons](accor-selection.json) and the [gain table and case results](calibration.json) retain the early failures. The only remaining failure in these nine suites is `gaincal_test.test_gainTypeSpline`, also present in RC2. The partial Linux `setjy` directory contained three of thirteen inputs. All 32 cases passed on the Mac with complete fixtures.
+
+The [PlotMS comparison](focused-tests.json) ran the complete unmodified test file on the tested release tree and compared each case against the prior hosted package at `fbf9d4b9c`. Both passed 63 and failed 43, with identical outcomes. This is a separate check from the 88 suites.
+
+## Record history
+
+[Original preparation snapshot](preparation.md) · [Initial source inventory](preparation.json) · [Release procedure](https://github.com/bglenden/casa-rs/blob/ca93e5877c4928818ca85c9e72132c1ca0f1dec6/docs/release-process.md)

@@ -1,0 +1,335 @@
+{
+  "limits": "The model experiment covers one scan and window. Neither control changes the independent run.",
+  "model_substitution": {
+    "after_statwt": {
+      "casa": 4025890,
+      "count": 0,
+      "native": 4025890,
+      "size": 16084224
+    },
+    "captured": {
+      "casa": 4957180,
+      "count": 412,
+      "native": 4957264,
+      "size": 16084224
+    },
+    "casa_native_ref": {
+      "casa": 4957264,
+      "count": 0,
+      "native": 4957264,
+      "size": 16084224
+    },
+    "casa_ref": {
+      "casa": 4957180,
+      "count": 0,
+      "native": 4957180,
+      "size": 16084224
+    },
+    "data_nrms": 5.204636579197945e-07,
+    "full": [
+      {
+        "casa": 4025890,
+        "count": 0,
+        "native": 4025890,
+        "size": 16084224
+      },
+      {
+        "casa": 4062424,
+        "count": 123,
+        "native": 4062445,
+        "size": 16084224
+      },
+      {
+        "casa": 4081624,
+        "count": 160,
+        "native": 4081652,
+        "size": 16084224
+      },
+      {
+        "casa": 4181473,
+        "count": 161,
+        "native": 4181482,
+        "size": 16084224
+      },
+      {
+        "casa": 4213616,
+        "count": 157,
+        "native": 4213625,
+        "size": 16084224
+      },
+      {
+        "casa": 4957180,
+        "count": 412,
+        "native": 4957264,
+        "size": 16084224
+      }
+    ],
+    "model_swap_nrms": 0.00027854712167985307,
+    "native_effect": {
+      "casa": 412,
+      "count": 0,
+      "native": 412,
+      "size": 16084224
+    },
+    "native_ref": {
+      "casa": 4957264,
+      "count": 0,
+      "native": 4957264,
+      "size": 16084224
+    },
+    "prediction_nrms": 1.5858809024465866e-07,
+    "same_input": [
+      {
+        "casa": 4025890,
+        "count": 0,
+        "native": 4025890,
+        "size": 16084224
+      },
+      {
+        "casa": 4062424,
+        "count": 0,
+        "native": 4062424,
+        "size": 16084224
+      },
+      {
+        "casa": 4081624,
+        "count": 0,
+        "native": 4081624,
+        "size": 16084224
+      },
+      {
+        "casa": 4181473,
+        "count": 0,
+        "native": 4181473,
+        "size": 16084224
+      },
+      {
+        "casa": 4213616,
+        "count": 0,
+        "native": 4213616,
+        "size": 16084224
+      },
+      {
+        "casa": 4957180,
+        "count": 0,
+        "native": 4957180,
+        "size": 16084224
+      }
+    ],
+    "swap_model_effect": {
+      "casa": 412,
+      "count": 0,
+      "native": 412,
+      "size": 16084224
+    },
+    "swap_models": [
+      {
+        "casa": 4025890,
+        "count": 0,
+        "native": 4025890,
+        "size": 16084224
+      },
+      {
+        "casa": 4062424,
+        "count": 123,
+        "native": 4062445,
+        "size": 16084224
+      },
+      {
+        "casa": 4081624,
+        "count": 160,
+        "native": 4081652,
+        "size": 16084224
+      },
+      {
+        "casa": 4181473,
+        "count": 161,
+        "native": 4181482,
+        "size": 16084224
+      },
+      {
+        "casa": 4213616,
+        "count": 156,
+        "native": 4213626,
+        "size": 16084224
+      },
+      {
+        "casa": 4957180,
+        "count": 412,
+        "native": 4957264,
+        "size": 16084224
+      }
+    ]
+  },
+  "point_source": {
+    "0-briggs-linear-casa": {
+      "center": [
+        1.00000072,
+        1.00000072,
+        1.00000072,
+        1.00000072
+      ],
+      "sumwt": [
+        109.03846741,
+        109.03846741,
+        109.03846741,
+        109.03846741
+      ]
+    },
+    "0-briggs-linear-native": {
+      "center": [
+        1.00000072,
+        1.00000072,
+        1.00000072,
+        1.00000072
+      ],
+      "sumwt": [
+        109.03845978,
+        109.03845978,
+        109.03845978,
+        109.03845978
+      ]
+    },
+    "0-briggs-nearest-casa": {
+      "center": [
+        1.00000083,
+        1.00000083,
+        1.00000083,
+        1.00000083
+      ],
+      "sumwt": [
+        145.38461304,
+        145.38461304,
+        145.38461304,
+        145.38461304
+      ]
+    },
+    "0-briggs-nearest-native": {
+      "center": [
+        1.00000072,
+        1.00000072,
+        1.00000072,
+        1.00000072
+      ],
+      "sumwt": [
+        145.38461304,
+        145.38461304,
+        145.38461304,
+        145.38461304
+      ]
+    },
+    "0-natural-linear-casa": {
+      "center": [
+        1.00000072,
+        1.00000072,
+        1.00000072,
+        1.00000072
+      ],
+      "sumwt": [
+        360.0,
+        360.0,
+        360.0,
+        360.0
+      ]
+    },
+    "0-natural-linear-native": {
+      "center": [
+        1.00000072,
+        1.00000072,
+        1.00000072,
+        1.00000072
+      ],
+      "sumwt": [
+        360.0,
+        360.0,
+        360.0,
+        360.0
+      ]
+    },
+    "2-briggs-linear-casa": {
+      "center": [
+        0.57669461,
+        0.57669461,
+        0.57669461,
+        0.57669461
+      ],
+      "sumwt": [
+        138.09809875,
+        138.09809875,
+        138.09809875,
+        138.09809875
+      ]
+    },
+    "2-briggs-linear-native": {
+      "center": [
+        1.00000072,
+        1.00000072,
+        1.00000072,
+        1.00000072
+      ],
+      "sumwt": [
+        79.6403656,
+        79.6403656,
+        79.6403656,
+        79.6403656
+      ]
+    },
+    "2-briggs-nearest-casa": {
+      "center": [
+        1.00000072,
+        1.00000072,
+        1.00000072,
+        1.00000072
+      ],
+      "sumwt": [
+        130.3757782,
+        130.3757782,
+        130.3757782,
+        130.3757782
+      ]
+    },
+    "2-briggs-nearest-native": {
+      "center": [
+        1.00000072,
+        1.00000072,
+        1.00000072,
+        1.00000072
+      ],
+      "sumwt": [
+        130.37576294,
+        130.37576294,
+        130.37576294,
+        130.37576294
+      ]
+    },
+    "2-natural-linear-casa": {
+      "center": [
+        1.00000072,
+        1.00000072,
+        1.00000072,
+        1.00000072
+      ],
+      "sumwt": [
+        240.0,
+        240.0,
+        240.0,
+        240.0
+      ]
+    },
+    "2-natural-linear-native": {
+      "center": [
+        1.0000006,
+        1.0000006,
+        1.0000006,
+        1.00000072
+      ],
+      "sumwt": [
+        240.0,
+        240.0,
+        240.0,
+        240.0
+      ]
+    }
+  },
+  "setup": "1 Jy at the field center on 16 channels with unit weights. Four output planes of width 4, Briggs robust 0.5 or natural. Zero indicates no flags. Two indicates flags on channels 2, 6, 10, 14 of every other row. The suffix identifies interpolation and engine. No CLEAN or restoration."
+}
