@@ -19,6 +19,78 @@ import run_upstream_release_suites as release_runner
 import upstream_casa_suite
 
 
+def test_stage_mms_preserves_shared_subtables_inside_the_copy(tmp_path: Path) -> None:
+    # The suite directory can itself contain a link into casatestdata.
+    source = tmp_path / "observations"
+    master = source / "SUBMSS/b.ms/FIELD"
+    master.mkdir(parents=True)
+    (master / "table.dat").write_text("J2000")
+    (master / "table.lock").write_bytes(b"lock")
+    (source / "FIELD").symlink_to("SUBMSS/b.ms/FIELD")
+    (source / "SUBMSS/a.ms").mkdir()
+    (source / "SUBMSS/a.ms/FIELD").symlink_to("../b.ms/FIELD")
+    independent = source / "SUBMSS/c.ms/FIELD"
+    independent.mkdir(parents=True)
+    (independent / "table.dat").write_text("J2000")
+    group = tmp_path / "unittest/task"
+    group.mkdir(parents=True)
+    (group / "input.mms").symlink_to(source)
+
+    staged = tmp_path / "stage/input.mms"
+    upstream_casa_suite.copy_fixture(group, staged.parent)
+    copied = staged / "SUBMSS/b.ms/FIELD"
+    assert not staged.is_symlink()
+    assert not copied.is_symlink()
+    assert not copied.samefile(master)
+    assert (copied / "table.lock").read_bytes() == b"lock"
+    for alias in (staged / "FIELD", staged / "SUBMSS/a.ms/FIELD"):
+        assert alias.samefile(copied)
+        assert not alias.readlink().is_absolute()
+    (staged / "FIELD/table.dat").write_text("SATURN")
+    assert (copied / "table.dat").read_text() == "SATURN"
+    assert (staged / "SUBMSS/c.ms/FIELD/table.dat").read_text() == "J2000"
+    assert (master / "table.dat").read_text() == "J2000"
+
+
+def test_stage_mms_detects_aliases_even_when_mount_hides_links(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "input.mms"
+    master = source / "SUBMSS/first.ms/FIELD"
+    master.mkdir(parents=True)
+    (master / "table.dat").write_text("J2000")
+    (source / "FIELD").symlink_to(master)
+    # Model a network mount that presents the link as a normal directory.
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    staged = tmp_path / "stage.mms"
+    upstream_casa_suite.copy_fixture(source, staged)
+    assert (staged / "FIELD").samefile(staged / "SUBMSS/first.ms/FIELD")
+    assert not (staged / "FIELD").samefile(master)
+
+
+def test_shell_sensitive_report_path_keeps_fixture_commands_safe(tmp_path, monkeypatch):
+    # Some upstream tests pass paths from ctsys.resolve directly to os.system.
+    output = tmp_path / "external (disk)" / "reports"
+    output.mkdir(parents=True)
+    data = tmp_path / "data"
+    (data / "unittest/fixplanets").mkdir(parents=True)
+    (data / "unittest/fixplanets/titan.eml").write_text("sample")
+    suite = next(s.path for s in release_runner.discover_suites() if s.name == "fixplanets")
+    scratch = []
+
+    def capture(command, *, cwd, env, stdout, **kwargs):
+        fixtures = Path(env["CASARS_UPSTREAM_TEST_DATA"]).resolve()
+        assert not fixtures.is_relative_to(output)
+        assert cwd.parent == fixtures.parent
+        assert (fixtures / "unittest/fixplanets/titan.eml").read_text() == "sample"
+        assert Path(stdout.name).parent == output
+        assert Path(command[command.index("--junitxml") + 1]).parent == output
+        scratch.append(fixtures.parent)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(upstream_casa_suite.subprocess, "run", capture)
+    assert upstream_casa_suite.run_suite(suite, data, "casa", output, None, None, []) == 0
+    assert len(scratch) == 1 and not scratch[0].exists()
+
+
 def test_discovery_covers_all_implemented_tasks_and_upstream_tools() -> None:
     inv = json.loads(
         (REPO_ROOT / "resources/casa-compat/casa-6.7.6.14/inventory.json").read_text(

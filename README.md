@@ -39,24 +39,24 @@ might be of interest if:
 
 ## CASA coverage
 
-Check the [complete CASA task and tool tables](docs/casa-coverage.md) for
-supported calls, partial implementations, missing methods and limits on
-individual parameters. R1.1 targets headless workflows and excludes MPI,
-HPG and interactive GUI operation.
+The [complete CASA task and tool tables](docs/casa-coverage.md) describe
+the 1.1 development branch. Check the status of individual methods and
+parameters before porting a script. An available entry point can still
+have unreviewed modes. For a published wheel, use the documentation for
+its [release](https://github.com/bglenden/casa-rs/releases).
 
-## 1.0 release goals
+## 1.1 scope
 
 1. **CASA Python task and tool compatibility with good performance.** Match
-   the signatures and scientific behavior of the most recent public CASA
-   release (currently 6.7.6.14) and measure representative end-to-end
-   workloads.
+   the signatures and scientific behavior of CASA 6.7.6.14 and measure
+   representative end-to-end workloads.
 
    The Python package exposes 107 of 127 `casatasks` and 30 of 39 top-level
    `casatools` classes from CASA 6.7.6.14. It also provides `plotms` from
    `casaplotms`, the local tasks `calibrate`, `msconvert` and `msexplore`, and
-   the `casars.tools.msuvbinner` submodule. If you need another task or tool,
-   [open an issue](https://github.com/bglenden/casa-rs/issues) if you need one
-   (see also [#2699](https://github.com/bglenden/casa-rs/issues/2699)). The
+   the `casars.tools.msuvbinner` submodule. See the
+   [synthesis imaging example](frontends/casars-python/examples/synthesis_cycle.py)
+   for a complete continuum imaging cycle. The
    [CASA compatibility reference](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
    distinguishes signature coverage, supported modes, and measured behavior,
    and records the complete inventory of implemented and unimplemented items
@@ -76,9 +76,9 @@ HPG and interactive GUI operation.
 
 ### Deliberate limits
 
-- The 1.0 surface is Python and headless tasks. Use Python to render or
-  inspect plot data. CASA's desktop viewers and interactive PlotMS window
-  remain outside the [product scope](docs/adr/0017-python-first-surface.md).
+- The 1.1 release targets headless workflows. MPI, HPG and interactive
+  GUI operation are outside the [product scope](docs/adr/0017-python-first-surface.md).
+  Use Python to render or inspect plot data.
 - MSv2 storage controls such as `tileshape` and `ddistart`, and raw
   casacore table access, apply to MSv2. MSv4 uses XRADIO data groups. Review
   [conversion losses](docs/python/measurement-sets.md#conversion-limits)

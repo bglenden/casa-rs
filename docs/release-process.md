@@ -193,7 +193,12 @@ workflows when qualifying a final release or patch.
   [`tools/casa-compat/run_upstream_release_suites.py`](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/run_upstream_release_suites.py)
   against the scope manifest
   [`resources/casa-compat/upstream-release-scope.json`](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-release-scope.json)
-  (and the separate `tclean` and `plotms` harnesses). Run paired against CASA
+  and the separate [checks for `tclean`, `widebandpbcor` and `plotms`](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-plot-imaging-tests/README.md).
+  Reserve space for the largest staged fixture and its working copies.
+  If the resolved `--out` path contains shell metacharacters or spaces,
+  the runner uses the system temporary directory for those copies.
+  Set `TMPDIR` to a shell-safe local path with sufficient space before
+  starting Python. Logs and reports stay under `--out`. Run paired against CASA
   6.7.6.14 (`--implementation both`) where installed, or standalone with
   `--no-casa`. Record the generated `summary.md` and `summary.json` (plus any
   documented waivers or exclusions) in the release PR or milestone before
