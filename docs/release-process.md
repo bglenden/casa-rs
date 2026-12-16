@@ -187,18 +187,24 @@ workflows when qualifying a final release or patch.
 - **Run upstream CASA compatibility suites.** Using the rehearsal wheel
   and a `casatestdata` checkout (`CASA_RS_TESTDATA_ROOT`), run the vendored
   CASA 6.7.6.14 test suites via
-  [`tools/casa-compat/run_upstream_release_suites.py`](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/run_upstream_release_suites.py)
+  [`tools/casa-compat/run_upstream_release_suites.py`](https://github.com/bglenden/casa-rs/blob/v1.0.0-rc3/tools/casa-compat/run_upstream_release_suites.py)
   against the scope manifest
-  [`resources/casa-compat/upstream-release-scope.json`](https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-release-scope.json)
-  (and the separate `tclean` and `plotms` harnesses). Run paired against CASA
+  [`resources/casa-compat/upstream-release-scope.json`](https://github.com/bglenden/casa-rs/blob/v1.0.0-rc3/resources/casa-compat/upstream-release-scope.json)
+  and the separate [tclean and PlotMS checks](https://github.com/bglenden/casa-rs/blob/v1.0.0-rc3/resources/casa-compat/upstream-plot-imaging-tests/README.md).
+  Reserve space for the largest staged fixture and its working copies.
+  When the resolved `--out` path contains spaces or shell metacharacters,
+  the runner stages these copies in the system temporary directory.
+  Set `TMPDIR` to a local, shell-safe path with sufficient space before
+  starting Python. Logs and reports remain under `--out`. Run paired against CASA
   6.7.6.14 (`--implementation both`) where installed, or standalone with
-  `--no-casa`. Record the generated `summary.md` and `summary.json` (plus any
+  `--no-casa`. Review case IDs, differing skips, missing or malformed
+  reports and unexecuted suites alongside failures. Record the generated `summary.md` and `summary.json` (plus any
   documented waivers or exclusions) in the release PR or milestone before
   tagging an RC or final release.
 - **Run CASA Guide tutorial parity and preserve golden CASA oracle caches.**
   Verify implemented tutorials listed in
-  [`tools/tutorial-parity/registry.json`](https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/registry.json)
-  via [`tools/tutorial-parity/run_tutorial_parity.py`](https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/run_tutorial_parity.py)
+  [`tools/tutorial-parity/registry.json`](https://github.com/bglenden/casa-rs/blob/v1.0.0-rc3/tools/tutorial-parity/registry.json)
+  via [`tools/tutorial-parity/run_tutorial_parity.py`](https://github.com/bglenden/casa-rs/blob/v1.0.0-rc3/tools/tutorial-parity/run_tutorial_parity.py)
   and record the resulting summary in the release PR or milestone. Compare
   each failing product to its registry note, the guide report and the
   [CASA bug log](<CASA (C++) bugs.md>). Carry forward a documented decision

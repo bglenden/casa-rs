@@ -19,6 +19,17 @@ whitespace was removed. See the shared
   virtual display, and the pinned casaplotms package. #1032 owns the static
   casa-rs task comparisons and performance qualification.
 
+## Fixture staging for the release replay
+
+The runner copies fixture data into a private directory. For a Multi-MS it
+recreates links between tables that share the same directory in the input.
+It copies independent tables separately, even if their contents match.
+Some upstream tests pass the resolved input path to the shell unquoted.
+If `--out` resolves to a path containing spaces or shell metacharacters,
+the runner uses the system temporary directory for the staged inputs and
+working copies. Choose a shell-safe `TMPDIR` with room for both copies.
+The requested `--out` directory still holds the reports.
+
 ## Generate the tclean case inventory
 
 From the checkout root, use Python 3 to generate the case matrix and summary

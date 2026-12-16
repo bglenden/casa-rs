@@ -62,23 +62,37 @@ def discover_suites(scope: dict | None = None, *, unfiltered: bool = False) -> l
     return discovered
 
 
-def parse_junit_xml(xml_path: Path) -> dict[str, float | int]:
-    if not xml_path.is_file():
-        return {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "time": 0.0}
-    root = ET.parse(xml_path).getroot()
-    suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
-    tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
-    failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
-    errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
-    skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
-    elapsed = sum(float(s.attrib.get("time", 0.0)) for s in suites)
-    return {
-        "tests": tests,
-        "failures": failures,
-        "errors": errors,
-        "skipped": skipped,
-        "time": elapsed,
-    }
+def parse_junit_xml(xml_path: Path) -> dict:
+    """Keep test identities so matching totals cannot hide omitted cases."""
+    stats = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "time": 0.0}
+    cases = {}
+    problems = []
+    try:
+        root = ET.parse(xml_path).getroot()
+        for suite in root.iter("testsuite"):
+            for key in ("tests", "failures", "errors", "skipped"):
+                stats[key] += int(suite.get(key, "0"))
+            stats["time"] += float(suite.get("time", "0"))
+            for case in suite.findall("testcase"):
+                name = case.get("name")
+                if not name:
+                    problems.append("Unnamed test case")
+                    continue
+                case_id = f"{case.get('classname', '')}::{name}"
+                if case_id in cases:
+                    problems.append(f"Duplicate test {case_id}")
+                cases[case_id] = next(
+                    (tag for tag in ("error", "failure", "skipped") if case.find(tag) is not None),
+                    "passed",
+                )
+    except (OSError, ET.ParseError, ValueError) as exc:
+        problems.append(f"Invalid JUnit report {exc}")
+    if len(cases) != stats["tests"]:
+        problems.append(f"Found {len(cases)} distinct cases for {stats['tests']} reported tests")
+    for tag, key in (("failure", "failures"), ("error", "errors"), ("skipped", "skipped")):
+        if sum(status == tag for status in cases.values()) != stats[key]:
+            problems.append(f"Case outcomes disagree with reported {key}")
+    return {**stats, "cases": cases, "case_problems": problems}
 
 
 def render_summary_markdown(report: dict) -> str:
@@ -103,6 +117,9 @@ def render_summary_markdown(report: dict) -> str:
             f"{row['exit_code']} | {row['tests']} | {row['skipped']} | "
             f"{row['failures']} | {row['errors']} | {row['time']:.2f} | {filt} |"
         )
+    for row in report["results"]:
+        for problem in row.get("case_problems", []):
+            lines.append(f"\n- {row['suite']} ({row['implementation']}) {problem}")
     return "\n".join(lines) + "\n"
 
 
@@ -249,7 +266,10 @@ def main(argv: list[str] | None = None) -> int:
     results = []
     any_failed = False
     for spec in selected:
+        reference = None
         for mode in implementations:
+            xml_path = out_dir / f"{spec.name}-{mode}.xml"
+            xml_path.unlink(missing_ok=True)
             rc = upstream_casa_suite.run_suite(
                 spec.path,
                 casatestdata,
@@ -260,8 +280,24 @@ def main(argv: list[str] | None = None) -> int:
                 [],
                 no_casa=args.no_casa,
             )
-            xml_stats = parse_junit_xml(out_dir / f"{spec.name}-{mode}.xml")
-            passed = rc == 0 and xml_stats["failures"] == 0 and xml_stats["errors"] == 0
+            xml_stats = parse_junit_xml(xml_path)
+            cases = xml_stats["cases"]
+            if mode == "casa":
+                reference = cases
+            elif reference is not None:
+                for case_id in sorted(reference.keys() ^ cases.keys()):
+                    missing = "casa" if case_id in cases else "casa-rs"
+                    xml_stats["case_problems"].append(f"Missing from {missing} {case_id}")
+                for case_id in sorted(reference.keys() & cases.keys()):
+                    if (reference[case_id] == "skipped") != (cases[case_id] == "skipped"):
+                        xml_stats["case_problems"].append(f"Different skip status for {case_id}")
+            passed = (
+                rc == 0
+                and not xml_stats["case_problems"]
+                and xml_stats["tests"] > xml_stats["skipped"]
+                and xml_stats["failures"] == 0
+                and xml_stats["errors"] == 0
+            )
             results.append(
                 {
                     "family": spec.family,
