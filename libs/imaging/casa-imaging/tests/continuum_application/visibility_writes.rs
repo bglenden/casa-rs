@@ -744,3 +744,51 @@ fn final_continuum_prediction_matches_a_compact_materialized_spectrum() {
         "the prediction varies over the output spectrum"
     );
 }
+
+#[test]
+fn dirty_run_with_savemodel_modelcolumn_initializes_selected_model_data_to_zero() {
+    let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
+    let root = tempfile::tempdir().expect("test root");
+    let measurement_set = spectral_spacing_measurement_set(
+        root.path(),
+        "dirty-savemodel.ms",
+        4,
+        1.0e6,
+        [5.0e9, 5.0e9 + 10.0],
+    );
+    let imaging = request(
+        &measurement_set,
+        &root.path().join("dirty-savemodel"),
+        json!({
+            "deconvolver": "hogbom",
+            "niter": 0,
+            "calcres": true,
+            "spw": "0:1",
+            "channel_start": 1,
+            "channel_count": 1,
+            "savemodel": "modelcolumn",
+        }),
+    );
+
+    let result = execute_writing(&imaging);
+    let visibility = result
+        .visibility_products
+        .expect("dirty run writes MODEL_DATA");
+    assert!(visibility.sample_count() > 0);
+
+    let reopened = MeasurementSet::open(&measurement_set).expect("reopen MODEL_DATA");
+    let model_column = reopened
+        .data_column(VisibilityDataColumn::ModelData)
+        .expect("MODEL_DATA was created");
+    let ArrayValue::Complex32(model) = model_column.get(0).expect("MODEL_DATA row") else {
+        panic!("MODEL_DATA row is complex");
+    };
+    assert_eq!(model[[0, 1]], Complex32::new(0.0, 0.0));
+    for channel in [0, 2, 3] {
+        assert_eq!(
+            model[[0, channel]],
+            Complex32::new(1.0, 0.0),
+            "unselected channel {channel} keeps unity initScrCols seed"
+        );
+    }
+}

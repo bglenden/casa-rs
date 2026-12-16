@@ -814,21 +814,6 @@ impl ImagingRequest {
                 "a solving run needs minor-cycle iterations",
             );
         }
-        // CASA's separate prediction initializes each selected visibility
-        // to zero even when there is no model image to degrid.
-        let predicts_empty_column =
-            self.savemodel == SaveModel::ModelColumn && self.niter == 0 && !self.calcres;
-        if self.savemodel != SaveModel::None
-            && !self.solves()
-            && !self.has_start_model()
-            && !self.tclean_restart
-            && !predicts_empty_column
-        {
-            return invalid(
-                "savemodel, niter",
-                "MODEL_DATA needs a solved model or a start model",
-            );
-        }
         if self.savemodel == SaveModel::Virtual {
             self.validate_virtual_model()?;
         }

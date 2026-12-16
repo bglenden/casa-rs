@@ -44,7 +44,7 @@ pub(super) fn metadata_pair(spec: &MsPlotSpec) -> Option<PointDimensions> {
 
 /// Reports whether the axis pair uses array-horizontal metadata coordinates.
 pub fn array_horizontal_pair(x: MsAxis, y: MsAxis) -> bool {
-    x == MsAxis::Channel && y.uses_derived_geometry()
+    matches!(x, MsAxis::Channel | MsAxis::Time) && y.uses_derived_geometry()
 }
 
 /// Resolves the channel and baseline dimensions needed by a supported pair of metadata axes.
@@ -498,5 +498,23 @@ mod tests {
             error,
             "MeasurementSet row identifier axes require the public plotms task"
         );
+    }
+
+    #[test]
+    fn array_horizontal_pair_supports_time_and_channel_with_derived_geometry() {
+        for y in [
+            MsAxis::Elevation,
+            MsAxis::Azimuth,
+            MsAxis::HourAngle,
+            MsAxis::ParallacticAngle,
+        ] {
+            assert!(array_horizontal_pair(MsAxis::Time, y));
+            assert!(array_horizontal_pair(MsAxis::Channel, y));
+        }
+        assert!(!array_horizontal_pair(MsAxis::Time, MsAxis::Amplitude));
+        assert!(!array_horizontal_pair(
+            MsAxis::UvDistance,
+            MsAxis::Elevation
+        ));
     }
 }

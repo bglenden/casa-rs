@@ -13686,6 +13686,30 @@ consistently across `SysPower.bin` and all auxiliary tables (`727,577` `SYSPOWER
 rows and `727,947` `rq` rows). `casa-rs` retains scan-time filtering per CASA's
 documented `ignore_time=False` contract and `SysPower.xml` behavior.
 
+## `widebandpbcor` ignores tabular frequencies of non-regular `SpectralCoordinate` cubes
+
+In upstream CASA `casatasks/src/private/task_widebandpbcor.py`
+(`_calcTaylorFromCube`, lines 353–362), when `ia.imageconcat` stitches
+non-contiguous spectral windows into `pb.cube` (e.g., G55 `spwlist=[0, 1, 2, 3]`,
+`chanlist=[25, 25, 25, 25]`, true LSRK channel frequencies
+`[1.3059686, 1.4339656, 1.6979592, 1.8259561]` GHz), casacore emits a
+non-regular tabular `SpectralCoordinate` whose `axiscoordinatetypes()[3]` still
+reports `"Spectral"` rather than `"Tabular"`. CASA enters the `== "Spectral"`
+branch instead of reading `tabular2.worldvalues`, and reconstructs uniform linear
+frequencies `restfreq + chan * freqincrement`
+(`[1.3059686, 1.4792978, 1.6526270, 1.8259561]` GHz), misplacing SPW 1 by
+`+45.3` MHz and SPW 2 by `-45.4` MHz.
+
+With `weightlist=[0.5, 1.0, 0.0, 1.0]`, `pbmin=0.2`, and `reffreq=1.578964` GHz
+on `vla_g55_imaging`, both CASA and `casa-rs` evaluate identical PB cubes
+(`SNR_G55_10s.ms.MTMFS.wProj.pb.cube` NRMS `0.0`; pixel `(730, 522)` holds
+`[0.34034571, 0.26100349, 0.13156343, 0.0785661]` in both), yet CASA's shifted
+frequencies inflate the linear Taylor fit `pb.tt0` at `(730, 522)` from
+`0.19718` (`< 0.2`, masked) to `0.20611` (`>= 0.2`, unmasked), creating `1,724`
+mask disagreements and `3.4%`–`4.1%` NRMS differences in
+`pbcor.image.tt0`/`.tt1`. `casa-rs` retains the fit at the true LSRK channel
+frequencies per CASA's evident intent (`lines 361–362`).
+
 ## Restarting auto-multithresh with saved cycle masks
 
 The TW Hya automasking guide runs a standard Stokes I cube with

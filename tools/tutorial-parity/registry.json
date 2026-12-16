@@ -226,56 +226,227 @@
       "script": "tutorials/alma_first_look_line_imaging.py",
       "domain": "alma",
       "phase": "1.1",
-      "tranche": null,
-      "status": "pending",
+      "tranche": 6,
+      "status": "implemented",
       "guide_title": "First Look at Line Imaging",
       "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Line_Imaging",
-      "guide_oldid": null,
-      "datasets": [],
-      "tasks": ["plotms", "uvcontsub", "tclean"],
-      "known_dispositions": ["Requires uvcontsub (#2699)"]
+      "guide_oldid": 41726,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_selfcal.ms.tar",
+          "filename": "twhya_selfcal.ms.tar",
+          "sha256": null,
+          "extract": true,
+          "requires": ["twhya_selfcal.ms"]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "uvcontsub", "tclean", "impbcor"],
+      "known_dispositions": []
     },
     {
       "id": "alma_antennae_band7_imaging",
       "script": "tutorials/alma_antennae_band7_imaging.py",
       "domain": "alma",
       "phase": "1.1",
-      "tranche": null,
-      "status": "pending",
-      "guide_title": "Antennae Band 7 Imaging",
-      "guide_url": "https://casaguides.nrao.edu/index.php/AntennaeBand7_Imaging",
-      "guide_oldid": null,
-      "datasets": [],
-      "tasks": ["plotms", "tclean", "uvcontsub", "imstat", "immoments", "exportfits", "gaincal", "applycal"],
-      "known_dispositions": ["Requires uvcontsub (#2699)"]
+      "tranche": 7,
+      "status": "implemented",
+      "guide_title": "AntennaeBand7 Imaging 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=AntennaeBand7_Imaging_6.6.6",
+      "guide_oldid": 41615,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_CalibratedData.tgz",
+          "filename": "Antennae_Band7_CalibratedData.tgz",
+          "sha256": null,
+          "extract": true,
+          "requires": [
+            "Antennae_Band7_CalibratedData/Antennae_North.cal.ms",
+            "Antennae_Band7_CalibratedData/Antennae_South.cal.ms"
+          ]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "tclean", "uvcontsub", "imstat", "immoments", "exportfits", "gaincal", "applycal"],
+      "known_dispositions": [
+        "casa-rs completed 1.40x faster (354.74s vs CASA 498.42s); listobs, all 10 plotms PNGs, all 32/61 continuum/passing images and continuum FITS (North.Cont.Clean 1.10e-6, South.Cont.Clean 1.42e-6), and pre-selfcal uvcontsub DATA/WEIGHT/SIGMA (<=5.1e-11) pass strictly.",
+        "Pre-selfcal and post-selfcal 70-channel briggsbwtaper mosaic cubes diverge from CASA due to the documented owner-approved upstream CASA BriggsCubeWeightor two-frame UVW density mismatch (docs/CASA (C++) bugs.md, #162/#712/#818: GridFT::put rotates UVW while getWeightUniform looks up unrotated vb.uvw(), shifting .psf by 5.2e-3/8.0e-3 NRMS and 581/1395 .pb edge pixels within 0.00042 of pblimit=0.2); on unmasked Antennae_South.CO3_2Line.Clean ch38-39 CASA additionally diverges to -9.51 Jy/beam at a pb=0.2004 edge pixel.",
+        "Post-selfcal applycal flags differ on Antennae_North.cal.ms.contsub (36 rows = 11,808 cells on obs=0, scan=17, fld=10, ant=9) and Antennae_South.cal.ms.contsub (520 rows on obs=0, scan=13, fld=17..29, ant=9 plus 11 rows on obs=3, scan=64, fld=22, ant=6 straddling the 1.1s centroid shift) due to the documented upstream CASA CTTimeInterp1::interpolate stale-exact cache bug (docs/CASA (C++) bugs.md)."
+      ],
+      "known_disposition_products": [
+        "north_self_1.pcal",
+        "south_self_1.pcal",
+        "Antennae_North.cal.ms.contsub",
+        "Antennae_South.cal.ms.contsub",
+        "Antennae_North.CO3_2Line.Clean.image",
+        "Antennae_North.CO3_2Line.Clean.model",
+        "Antennae_North.CO3_2Line.Clean.pb",
+        "Antennae_North.CO3_2Line.Clean.psf",
+        "Antennae_North.CO3_2Line.Clean.residual",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_coord",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom0",
+        "Antennae_North.CO3_2Line.Clean.pcal1.model",
+        "Antennae_North.CO3_2Line.Clean.pcal1.pb",
+        "Antennae_North.CO3_2Line.Clean.pcal1.psf",
+        "Antennae_North.CO3_2Line.Clean.pcal1.residual",
+        "Antennae_North.CO3_2Line.Clean.pcal1.weight",
+        "Antennae_South.CO3_2Line.Clean.image",
+        "Antennae_South.CO3_2Line.Clean.model",
+        "Antennae_South.CO3_2Line.Clean.pb",
+        "Antennae_South.CO3_2Line.Clean.psf",
+        "Antennae_South.CO3_2Line.Clean.residual",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_coord",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom0",
+        "Antennae_South.CO3_2Line.Clean.pcal1.model",
+        "Antennae_South.CO3_2Line.Clean.pcal1.pb",
+        "Antennae_South.CO3_2Line.Clean.pcal1.psf",
+        "Antennae_South.CO3_2Line.Clean.pcal1.residual",
+        "Antennae_South.CO3_2Line.Clean.pcal1.sumwt",
+        "Antennae_South.CO3_2Line.Clean.pcal1.weight",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.fits",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_coord.fits",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord.fits",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom0.fits",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.fits",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_coord.fits",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord.fits",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom0.fits",
+        "summary_diffs"
+      ],
+      "product_notes": {
+        "Antennae_North.Cont.Dirty.image": "All continuum Dirty/Clean mosaic images and FITS pass strictly (<=1.10e-6 NRMS on North, <=1.42e-6 on South, 0 mask diffs).",
+        "north_self_1.pcal": "60/60 rows, 0/60 flag diffs; CPARAM NRMS 1.56e-3 downstream of BriggsCubeWeightor pre-selfcal cube MODEL_DATA (2.27e-3 NRMS).",
+        "south_self_1.pcal": "154/154 rows (matching CASA scan-gap boundary splitting), 0/154 flag diffs; CPARAM NRMS 2.51e-2 downstream of unmasked South.CO3_2Line.Clean divergence.",
+        "Antennae_North.cal.ms.contsub": "DATA (0.0), WEIGHT (0.0), SIGMA (0.0); 11,808 flag diffs (36 rows on obs=0 scan=17 fld=10 ant=9) from upstream CASA CTTimeInterp1 stale-exact cache bug (docs/CASA (C++) bugs.md); CORRECTED_DATA 2.11e-3, MODEL_DATA 2.27e-3.",
+        "Antennae_South.cal.ms.contsub": "DATA (5.07e-11), WEIGHT (0.0), SIGMA (0.0); 531 flag diff rows = 520 rows on obs=0 scan=13 fld=17..29 ant=9 from upstream CASA CTTimeInterp1 stale-exact bug + 11 rows on obs=3 scan=64 fld=22 ant=6 straddling the 1.1s centroid shift; MODEL_DATA 1.46e-2, CORRECTED_DATA 2.51e-2.",
+        "Antennae_North.CO3_2Line.Clean.image": "BriggsCubeWeightor two-frame UVW mismatch (#162/#712/#818; docs/CASA (C++) bugs.md) causes PSF NRMS 5.20e-3 and 581 pb edge mask diffs within 0.00029 of pblimit=0.2 -> image NRMS 1.35e-2; same cause for pcal1 cube/moments/FITS plus CTTimeInterp1 flags.",
+        "Antennae_South.CO3_2Line.Clean.image": "BriggsCubeWeightor two-frame UVW mismatch (PSF NRMS 8.02e-3, 1,395 pb edge mask diffs within 0.00042 of 0.2) plus CASA unmasked CLEAN divergence to -9.51 Jy/beam at pb=0.2004 in ch38-39 -> image NRMS 0.675; cascades into pcal1 cube/moments/FITS.",
+        "summary_diffs": "imstat_north_cont and imstat_south_cont pass strictly; imstat_north_mom0 and imstat_south_mom0 reflect downstream pcal1 cube/moment mask differences."
+      }
     },
     {
       "id": "alma_iras16293_band9_imaging",
       "script": "tutorials/alma_iras16293_band9_imaging.py",
       "domain": "alma",
       "phase": "1.1",
-      "tranche": null,
-      "status": "pending",
-      "guide_title": "IRAS16293 Band 9 Imaging",
-      "guide_url": "https://casaguides.nrao.edu/index.php/IRAS16293_Band9_-_Imaging",
+      "tranche": 7,
+      "status": "implemented",
+      "guide_title": "IRAS16293 Band9 - Imaging for CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=IRAS16293_Band9_-_Imaging_for_CASA_6.6.6",
       "guide_oldid": 41617,
-      "datasets": [],
-      "tasks": ["listobs", "plotms", "tclean", "split", "uvcontsub", "imtrans", "immoments", "exportfits", "immath", "gaincal", "applycal", "flagdata", "flagmanager"],
-      "known_dispositions": ["Requires uvcontsub (#162, #2699)"]
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/IRAS16293_Band9_6.6.6/IRAS16293_Band9.calibrated.tavg.ms.tgz",
+          "filename": "IRAS16293_Band9.calibrated.tavg.ms.tgz",
+          "sha256": null,
+          "extract": true,
+          "requires": [
+            "IRAS16293_Band9.calibrated.tavg.ms"
+          ]
+        },
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/IRAS16293_Band9_6.6.6/IRAS16293_Band9_masks.tgz",
+          "filename": "IRAS16293_Band9_masks.tgz",
+          "sha256": null,
+          "extract": true,
+          "requires": [
+            "IRAS16293_Band9_masks/IRAS16293_Band9.calibrated.cont.mask",
+            "IRAS16293_Band9_masks/IRAS16293_Band9.H13CN_8_7.mask"
+          ]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "tclean", "split", "uvcontsub", "immoments", "exportfits", "immath", "imstat", "gaincal", "applycal", "flagdata", "flagmanager"],
+      "known_dispositions": [
+        "casa-rs completed 1.64x faster (82.60s vs CASA 135.63s); listobs, all 8 plotms PNGs, all 3 selfcal tables (cont_pcal1 8.82e-7, cont_pcal2 1.66e-6, cont_apcal 2.31e-7, 0 flag diffs), and all 24 pre-apcal continuum selfcal images (cont, cont_p1, cont_p2 <=1.01e-6 NRMS, 0 mask diffs) plus H13CN masks pass strictly.",
+        "Single-call CASA applycal(cont_apcal) introduces 7,830 extra flags on scan 38 of chavg.ms (and 2,211,840 on unaveraged .contsub) via the documented upstream CASA CTTimeInterp1 stale-exact cache bug when field 4 jumps backward in time (docs/CASA (C++) bugs.md; docs/tutorial-parity/alma-iras16293.md); this causes the cont_ap (797 mask diffs, 0.3977 model NRMS) and downstream H13CN cube differences (which pass strictly within 3.60e-7 under the per-field CASA control).",
+        "H13CN_8_7 cube additionally reflects the owner-approved upstream CASA BriggsCubeWeightor two-frame UVW density mismatch (#162, docs/CASA (C++) bugs.md; docs/tutorial-parity/alma-iras16293.md). Optional third-party au.plotmosaic is omitted, and the optional 8x950-channel full-SPW cubes are gated behind CASA_RS_TUTORIAL_RUN_FULL_SPWS=1 (verified in docs/tutorial-parity/alma-iras16293.md)."
+      ],
+      "known_disposition_products": [
+        "IRAS16293_Band9.calibrated.tavg.chavg.ms",
+        "IRAS16293_Band9.calibrated.tavg.ms.contsub",
+        "IRAS16293_Band9.H13CN_8_7.image",
+        "IRAS16293_Band9.H13CN_8_7.image.pbcor",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_coord",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_dispersion_coord",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_coord",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_dispersion_coord",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.mom0",
+        "IRAS16293_Band9.H13CN_8_7.model",
+        "IRAS16293_Band9.H13CN_8_7.pb",
+        "IRAS16293_Band9.H13CN_8_7.psf",
+        "IRAS16293_Band9.H13CN_8_7.residual",
+        "IRAS16293_Band9.H13CN_8_7.sumwt",
+        "IRAS16293_Band9.H13CN_8_7.weight",
+        "IRAS16293_Band9.calibrated.cont_ap.image",
+        "IRAS16293_Band9.calibrated.cont_ap.image.pbcor",
+        "IRAS16293_Band9.calibrated.cont_ap.image.subim.pbcor",
+        "IRAS16293_Band9.calibrated.cont_ap.model",
+        "IRAS16293_Band9.calibrated.cont_ap.pb",
+        "IRAS16293_Band9.calibrated.cont_ap.psf",
+        "IRAS16293_Band9.calibrated.cont_ap.residual",
+        "IRAS16293_Band9.calibrated.cont_ap.sumwt",
+        "IRAS16293_Band9.calibrated.cont_ap.weight",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_coord.fits",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_dispersion_coord.fits",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_coord.fits",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_dispersion_coord.fits",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.fits",
+        "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.mom0.fits",
+        "IRAS16293_Band9.calibrated.cont_ap.image.subim.pbcor.fits",
+        "summary_diffs"
+      ],
+      "product_notes": {
+        "cont_pcal1": "All 3 selfcal tables pass strictly: cont_pcal1 (13,590 rows, 0 flag diffs, CPARAM 8.82e-7, SNR 9.20e-7), cont_pcal2 (13,590 rows, 0 flag diffs, 1.66e-6 / 9.68e-7), cont_apcal (240 rows, 0 flag diffs, 2.31e-7 / 3.44e-7).",
+        "IRAS16293_Band9.calibrated.cont.image": "All 24 pre-apcal continuum images (cont, cont_p1, cont_p2) pass strictly at 8.29e-8..1.01e-6 NRMS with 0 mask diffs.",
+        "IRAS16293_Band9.calibrated.tavg.chavg.ms": "DATA (0.0), WEIGHT (0.0), SIGMA (0.0), CORRECTED_DATA (1.66e-5 NRMS) match strictly; 7,830 flag diffs on scan 38 from upstream CASA CTTimeInterp1 stale-exact bug (docs/CASA (C++) bugs.md) also shift MODEL_DATA (2.71e-3 NRMS).",
+        "IRAS16293_Band9.calibrated.tavg.ms.contsub": "uvcontsub DATA (5.34e-11), WEIGHT (0.0), SIGMA (0.0), CORRECTED_DATA (2.39e-5); 2,211,840 flag diffs on scan 38 from upstream CASA CTTimeInterp1 stale-exact cache bug (docs/CASA (C++) bugs.md).",
+        "IRAS16293_Band9.calibrated.cont_ap.image": "797 mask diffs and model 0.3977 / image 1.55e-2 / subim FITS 6.15e-3 NRMS solely due to CASA's 7,830 extra CTTimeInterp1 flags on scan 38 (controlled per-field applycal passes at 3.60e-7 NRMS in docs/tutorial-parity/alma-iras16293.md).",
+        "IRAS16293_Band9.H13CN_8_7.image": "Combines upstream CASA CTTimeInterp1 scan-38 flags on .contsub and owner-approved BriggsCubeWeightor two-frame UVW mismatch (#162, docs/CASA (C++) bugs.md); H13CN_8_7.mask and .mask.subim pass strictly (0.0 NRMS, 0 diffs).",
+        "summary_diffs": "imstat_cont_subim and imstat_h13cn_mom0 reflect the downstream cont_ap / H13CN CTTimeInterp1 and #162 differences."
+      }
     },
     {
       "id": "alma_3c286_band6_polarization",
       "script": "tutorials/alma_3c286_band6_polarization.py",
       "domain": "alma",
       "phase": "1.1",
-      "tranche": null,
-      "status": "pending",
+      "tranche": 6,
+      "status": "implemented",
       "guide_title": "3C286 Band 6 Polarization Imaging",
       "guide_url": "https://casaguides.nrao.edu/index.php/3C286_Band6Pol_Imaging",
-      "guide_oldid": null,
-      "datasets": [],
-      "tasks": ["plotms", "tclean", "imhead", "imstat", "exportfits", "immath", "imfit", "gaincal", "applycal"],
-      "known_dispositions": ["Requires imfit (#2699)"]
+      "guide_oldid": 41655,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/3C286_Band6Pol_6.6.6/3C286_Band6_CalibratedData.tgz",
+          "filename": "3C286_Band6_CalibratedData.tgz",
+          "sha256": null,
+          "extract": true,
+          "requires": [
+            "3C286_Band6_CalibratedData/3c286_Band6.pol.cal.ms",
+            "3C286_Band6_CalibratedData/3c286_StokesIQUV_selfcal.mask"
+          ]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "tclean", "gaincal", "applycal", "immath", "imhead", "imstat", "imfit", "exportfits"],
+      "known_dispositions": [
+        "Owner accepted the independent self-cal Clark Stokes minor-cycle tie-break on 3c286_IQUV_final.residual (Q NRMS=1.595e-3 / 0.039 uJy diff, U NRMS=2.864e-3 / 0.089 uJy diff) and minor intermediate residual 3c286_IQUV_p1.residual (1.293e-3, 0.35 uJy diff) in docs/tutorial-parity/alma-3c286.md (#164); all 44 other images, final.image (9.42e-6), MS (4.37M rows, 0 flag diffs, CORRECTED_DATA=4.18e-6), all 3 caltables (<=1.69e-5), FITS, imfit, and 5 plotms PNGs pass strictly, and casa-rs is 2.83x faster (535.78s vs CASA 1516.29s)."
+      ],
+      "known_disposition_products": [
+        "3c286_IQUV_p1.residual",
+        "3c286_IQUV_final.residual"
+      ],
+      "product_notes": {
+        "3c286_IQUV_p1.residual": "Independent self-cal Clark minor-cycle tie-break after G1p: NRMS=1.293e-3 (0.35 uJy diff RMS, 0 mask mismatches); p1.image passes at 2.76e-5.",
+        "3c286_IQUV_final.residual": "Accepted independent self-cal Clark minor-cycle tie-break (#164): I=8.39e-5, Q=1.595e-3 (0.039 uJy diff RMS), U=2.864e-3 (0.089 uJy diff RMS), V=3.37e-5; final.image passes at 9.42e-6 NRMS."
+      }
     },
     {
       "id": "alma_renormalization",
@@ -283,13 +454,15 @@
       "domain": "alma",
       "phase": "1.1",
       "tranche": null,
-      "status": "pending",
+      "status": "reference_only",
       "guide_title": "ALMA Renormalization Correction",
       "guide_url": "https://casaguides.nrao.edu/index.php/ALMA_Renormalization_Correction",
-      "guide_oldid": null,
+      "guide_oldid": 42187,
       "datasets": [],
       "tasks": ["applycal"],
-      "known_dispositions": ["Tracked in #166"]
+      "known_dispositions": [
+        "ALMA Pipeline-only procedure (h_init, hifa_importdata, hifa_renorm, hif_mstransform, h_save) with no standalone CASA task dataset; tracked in #166."
+      ]
     },
     {
       "id": "vla_3c391_continuum_mosaic",
@@ -517,14 +690,70 @@
       "script": "tutorials/vla_irc10216_spectral_line.py",
       "domain": "vla",
       "phase": "1.1",
-      "tranche": null,
-      "status": "pending",
-      "guide_title": "VLA high frequency Spectral Line tutorial - IRC+10216",
-      "guide_url": "https://casaguides.nrao.edu/index.php?title=VLA_high_frequency_Spectral_Line_tutorial_-_IRC%2B10216",
-      "guide_oldid": null,
-      "datasets": [],
-      "tasks": ["listobs", "plotms", "gencal", "applycal", "split", "flagdata", "setjy", "gaincal", "bandpass", "fluxscale", "mstransform", "uvcontsub", "tclean", "imstat", "immoments", "impv", "statwt"],
-      "known_dispositions": ["Requires uvcontsub (#2699)"]
+      "tranche": 7,
+      "status": "implemented",
+      "guide_title": "VLA high frequency Spectral Line tutorial - IRC+10216-CASA6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=VLA_high_frequency_Spectral_Line_tutorial_-_IRC%2B10216-CASA6.7.2",
+      "guide_oldid": 42680,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/IRC10216/TDRW0001_10s.ms.tgz",
+          "filename": "TDRW0001_10s.ms.tgz",
+          "sha256": null,
+          "extract": true,
+          "requires": [
+            "TDRW0001_10s.ms"
+          ]
+        }
+      ],
+      "tasks": ["listobs", "plotants", "plotweather", "plotms", "gencal", "applycal", "split", "flagdata", "setjy", "gaincal", "bandpass", "fluxscale", "mstransform", "uvcontsub", "statwt", "vishead", "cvel2", "tclean", "imstat", "immoments", "impv", "specfit"],
+      "known_dispositions": [
+        "casa-rs completed 3.71x faster (121.48s vs CASA 450.90s); listobs, plotweather, all 22/22 PNGs (plotants, plotweather, 19/19 plotms including Elevation vs Time and plotrange=[-1, -1, 0, 1]), 8/10 caltables (all 10/10 with 0 flag disagreements), fluxscale, noise_stats rms (1.0334e-3 vs 1.0335e-3 Jy/beam), and 24/45 image products (dirty, .pb/.psf/.sumwt, interactive.mask, cont.model) pass strictly.",
+        "End-to-end differences in cal.bp (1.24e-3, +6.95s mean time shift), cal.gn (1.60e-3 overall, 4.14e-4 excluding scan 5, +8.39s / 1.82% on scan 5), TDRW0001_10s.ms.prior (1,075,456 CASA-only flag cells + 12,800 native-only ant 14 scan 5 cells + 650 FLAG_ROW syncs on fully flagged flagdata rows), and downstream irc10216.ms / imaging originate from the documented upstream CASA CTTimeInterp1::findTimeRegistration stale-exact cache bug (docs/CASA (C++) bugs.md) dropping/keeping exact timestamps on cal.pbp and cal.ign during on-the-fly calibration.",
+        "Isolated native runs from identical CASA intermediates pass strictly across every downstream task: uvcontsub+statwt (DATA 1.92e-9, WEIGHT 1.69e-9, SIGMA 1.40e-9, 0 flags), cvel2 (DATA 7.31e-8, 0 flags), tclean noise (1.48e-6), cont (5.26e-6), interactive multiscale (7.09e-7), autom multiscale+auto-multithresh (8.28e-6, mask 0.0), all 4 immoments maps (2.39e-8..6.56e-7, 0 mask diffs), impv (0.0), and 2-component specfit (15-16 significant digits identical)."
+      ],
+      "known_disposition_products": [
+        "cal.bp",
+        "cal.gn",
+        "TDRW0001_10s.ms.prior",
+        "irc10216.ms",
+        "irc10216.ms.contsub",
+        "irc10216.ms.contsub.cvel",
+        "IRC+10216_HC3N_noise.image",
+        "IRC+10216_HC3N_noise.residual",
+        "IRC+10216_HC3N_cont.image",
+        "IRC+10216_HC3N_cont.residual",
+        "IRC+10216_HC3N_interactive.image",
+        "IRC+10216_HC3N_interactive.model",
+        "IRC+10216_HC3N_interactive.residual",
+        "IRC+10216_HC3N_autom.image",
+        "IRC+10216_HC3N_autom.mask",
+        "IRC+10216_HC3N_autom.model",
+        "IRC+10216_HC3N_autom.residual",
+        "IRC+10216_HC3N_full.image",
+        "IRC+10216_HC3N_full.mask",
+        "IRC+10216_HC3N_full.model",
+        "IRC+10216_HC3N_full.residual",
+        "IRC+10216_HC3N_full.integrated",
+        "IRC+10216_HC3N_full.maximum",
+        "IRC+10216_HC3N_full.weighted_coord",
+        "IRC+10216_HC3N_full.weighted_dispersion_coord",
+        "IRC+10216_pv.image",
+        "summary_diffs"
+      ],
+      "product_notes": {
+        "cal.bp": "54 rows, 0 flag diffs; CPARAM 1.24e-3 NRMS from upstream CASA CTTimeInterp1 stale-exact cache bug shifting scan-56 cal.pbp unflagged centroid by +6.95s in CASA.",
+        "cal.gn": "1,404 rows, 0 flag diffs; CPARAM 4.14e-4 outside scan 5 (1.60e-3 overall, 1.82% SPW 0 / +8.39s mean time in scan 5 from CASA CTTimeInterp1 stale-exact cache bug on cal.ign ant 14).",
+        "TDRW0001_10s.ms.prior": "DATA (1.33e-7), MODEL_DATA (8.24e-8), WEIGHT (1.45e-7), SIGMA (8.35e-8); 1,075,456 CASA-only flag cells (scans 5/56/59) and 12,800 native-only ant 14 scan 5 cells stem from CASA CTTimeInterp1 stale-exact cache bug + shifted cal.gn scan-5 centroid; 650 FLAG_ROW syncs are on rows whose channels are 100% flagged by flagdata.",
+        "irc10216.ms": "284,080 rows, 0 flag diffs, 0 flag_row diffs, WEIGHT 1.46e-7, SIGMA 8.40e-8; DATA 3.25e-3 (2.70e-3 SPW 0, 1.12e-3 SPW 1) downstream of CTTimeInterp1-shifted cal.bp/cal.gn.",
+        "irc10216.ms.contsub": "0 flag diffs; isolated uvcontsub+statwt on CASA irc10216.ms passes at DATA 1.92e-9, WEIGHT 1.69e-9, SIGMA 1.40e-9.",
+        "irc10216.ms.contsub.cvel": "0 flag diffs; isolated cvel2 on CASA irc10216.ms.contsub passes at DATA 7.31e-8, WEIGHT 3.61e-9, SIGMA 2.20e-9.",
+        "IRC+10216_HC3N_full.image": "Downstream of calibrated target MS offset (SPW 1 1.12e-3 NRMS -> automask boundary divergence over 100k-iter multiscale); isolated noise/cont/interactive/autom tclean on CASA inputs pass at 7.09e-7..8.28e-6 NRMS (0 mask diffs).",
+        "IRC+10216_HC3N_full.integrated": "4 moment maps reflect upstream full.image offset and 4*rms includepix threshold (656 mask pixels); isolated immoments on CASA full.image passes all 4 moments at 2.39e-8..6.56e-7 NRMS (0 mask diffs).",
+        "IRC+10216_pv.image": "Reflects full.image offset (2.74e-2); isolated impv on CASA full.image passes at 0.0 NRMS (0 mask diffs).",
+        "summary_diffs": "fluxscale_results (J0954+1743 SPW 0 0.21% / SPW 1 0.003%), statwt/imstat/specfit reflect cal.gn scan-5 CTTimeInterp1 offset; isolated specfit on CASA full.image matches to 15-16 significant digits."
+      }
     },
     {
       "id": "vla_leda44055_hi21cm_line",
@@ -535,38 +764,134 @@
       "status": "pending",
       "guide_title": "HI 21cm (1.4 GHz) spectral line data reduction: LEDA 44055",
       "guide_url": "https://casaguides.nrao.edu/index.php/HI_21cm_(1.4_GHz)_spectral_line_data_reduction:_LEDA_44055-CASA6.7.2",
-      "guide_oldid": null,
+      "guide_oldid": 42382,
       "datasets": [],
       "tasks": ["listobs", "plotms", "tclean", "split", "imcontsub", "gaincal", "applycal", "bandpass", "fluxscale", "setjy", "gencal", "flagdata"],
-      "known_dispositions": ["Requires imcontsub (#173, #2699)"]
+      "known_dispositions": [
+        "Requires ~85 GB interactive NRAO Archive SDM-BDF download (TDEM0025.sb34039638.eb34043648.57965.965492013886) and multi-day upstream runtime; tracked in #173, #2769."
+      ]
     },
     {
       "id": "vla_g55_imaging",
       "script": "tutorials/vla_g55_imaging.py",
       "domain": "vla",
       "phase": "1.1",
-      "tranche": null,
-      "status": "pending",
+      "tranche": 6,
+      "status": "implemented",
       "guide_title": "VLA CASA Imaging-CASA6.5.4",
       "guide_url": "https://casaguides.nrao.edu/index.php?title=VLA_CASA_Imaging-CASA6.5.4",
-      "guide_oldid": null,
-      "datasets": [],
-      "tasks": ["tclean", "impbcor", "widebandpbcor", "imhead", "immath", "image"],
-      "known_dispositions": ["Requires widebandpbcor (#2699)"]
+      "guide_oldid": 36701,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/SNRG55/SNR_G55_10s.calib.tar.gz",
+          "filename": "SNR_G55_10s.calib.tar.gz",
+          "sha256": null,
+          "extract": true,
+          "requires": ["SNR_G55_10s.calib.ms"]
+        }
+      ],
+      "tasks": ["listobs", "tclean", "impbcor", "widebandpbcor", "imhead", "immath", "imstat"],
+      "known_dispositions": [
+        "12 supported tclean imaging runs + impbcor + widebandpbcor + imhead/immath completed 2.99x faster on casa-rs (630.90s vs CASA 1883.50s); 93/121 image products, Outlier1/2.model, dirty/niter1K/natural/uniform/briggs/MultiScale/ms.MTMFS/wProj, listobs, and imstat_pbcorr pass strictly.",
+        "Experimental deconvolver='asp' (#223) gated behind CASA_RS_TUTORIAL_RUN_ASP=1 and verified to reject cleanly on native tclean.",
+        "Upstream CASA widebandpbcor bug on non-regular concatenated SpectralCoordinate cubes (task_widebandpbcor.py:353-362; docs/CASA (C++) bugs.md) causes CASA pb.tt0/pbcor mask and value divergences.",
+        "Remaining 22 unmasked nonlinear CLEAN products + ms.MTMFS.alpha{,.error} (3/1.64M mask pixels, <=3.14e-5 NRMS) reflect minor-cycle near-tie component choices with zero mask diffs (except alpha boundary) and sub-1% peak/sumwt/PSF agreement."
+      ],
+      "known_disposition_products": [
+        "Outlier1.image",
+        "Outlier1.residual",
+        "Outlier2.image",
+        "Outlier2.residual",
+        "SNR.MS.MFS-Main.image",
+        "SNR.MS.MFS-Main.model",
+        "SNR.MS.MFS-Main.residual",
+        "SNR_G55_10s.Reg.Clean.niter10K.image",
+        "SNR_G55_10s.Reg.Clean.niter10K.model",
+        "SNR_G55_10s.Reg.Clean.niter10K.residual",
+        "SNR_G55_10s.Reg.Clean.nmajor4.image",
+        "SNR_G55_10s.Reg.Clean.nmajor4.model",
+        "SNR_G55_10s.Reg.Clean.nmajor4.residual",
+        "SNR_G55_10s.ms.MTMFS.alpha",
+        "SNR_G55_10s.ms.MTMFS.alpha.error",
+        "SNR_G55_10s.ms.MTMFS.wProj.alpha",
+        "SNR_G55_10s.ms.MTMFS.wProj.alpha.error",
+        "SNR_G55_10s.ms.MTMFS.wProj.image.tt0",
+        "SNR_G55_10s.ms.MTMFS.wProj.image.tt0-Tb",
+        "SNR_G55_10s.ms.MTMFS.wProj.image.tt1",
+        "SNR_G55_10s.ms.MTMFS.wProj.model.tt0",
+        "SNR_G55_10s.ms.MTMFS.wProj.model.tt1",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.alpha",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.alpha.error",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.tt0",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.tt1",
+        "SNR_G55_10s.ms.MTMFS.wProj.residual.tt0",
+        "SNR_G55_10s.ms.MTMFS.wProj.residual.tt1",
+        "SNR_G55_10s.calib.ms",
+        "summary_diffs"
+      ],
+      "product_notes": {
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.tt0": "Upstream CASA widebandpbcor bug on non-regular SpectralCoordinate cubes (docs/CASA (C++) bugs.md): pb.cube NRMS is 0.0 (mask_diff=0), while CASA's uniform restfreq+chan*inc frequency assumption shifts SPW1/SPW2 by +-45 MHz and expands the pbmin=0.2 mask by 1,724 pixels (tt0 NRMS 3.41e-2, tt1 NRMS 4.07e-2, alpha/alpha.error mask_diff=226).",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.tt1": "Upstream CASA widebandpbcor non-regular SpectralCoordinate bug (docs/CASA (C++) bugs.md).",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.alpha": "Upstream CASA widebandpbcor non-regular SpectralCoordinate bug (docs/CASA (C++) bugs.md).",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.alpha.error": "Upstream CASA widebandpbcor non-regular SpectralCoordinate bug (docs/CASA (C++) bugs.md).",
+        "SNR_G55_10s.ms.MTMFS.alpha": "0.1*peak_residual threshold boundary differs on 3/1,638,400 pixels; NRMS 2.44e-5 (alpha.error 3.14e-5).",
+        "SNR_G55_10s.ms.MTMFS.alpha.error": "0.1*peak_residual threshold boundary differs on 3/1,638,400 pixels; NRMS 3.14e-5.",
+        "SNR_G55_10s.Reg.Clean.niter10K.image": "Unmasked 10,000-iteration Hogbom near-tie minor-cycle component shift (image NRMS 4.61e-3, model 1.51e-1, residual 1.53e-2, peak diff 1.28 uJy/beam, 0 mask diffs; Reg.Clean.niter1K passes at 1.67e-6 NRMS).",
+        "SNR_G55_10s.Reg.Clean.nmajor4.image": "Same 10,000-iteration unmasked Hogbom near-tie minor-cycle trajectory as Reg.Clean.niter10K.",
+        "SNR.MS.MFS-Main.image": "Unmasked multi-domain multiscale Briggs minor-cycle tie-break after cycle 1 (Main image NRMS 5.00e-3, model 7.73e-3, residual 1.73e-2; Outlier1/2.model pass strictly <=7.68e-6 while Outlier1/2.image/residual reflect Main residual cross-terms; 0 mask diffs; single-domain MultiScale passes at 2.02e-5).",
+        "SNR_G55_10s.calib.ms": "0/146,124,159 flag diffs, 0 row-flag diffs, DATA/WEIGHT/SIGMA NRMS 0.0; final MODEL_DATA (from SNR.MS.MFS-Main) reflects Main model NRMS 7.73e-3 -> MODEL_DATA NRMS 1.22e-2.",
+        "SNR_G55_10s.ms.MTMFS.wProj.image.tt0": "Unmasked W-projection MT-MFS minor-cycle tie-break (image.tt0 NRMS 7.41e-3, model.tt0 1.56e-2, residual.tt0 2.06e-2; wProj PSF/sumwt pass strictly <=1.03e-4 and standard-gridder ms.MTMFS passes at 2.32e-5).",
+        "SNR_G55_10s.ms.MTMFS.wProj.image.tt0-Tb": "Brightness-temperature scaling of SNR_G55_10s.ms.MTMFS.wProj.image.tt0 (NRMS 7.41e-3); downstream imstat_tb fluxes differ by 0.70% while imstat_pbcorr passes within tolerance.",
+        "summary_diffs": "imstat_tb reflects 0.70% flux difference from ms.MTMFS.wProj.image.tt0; imstat_pbcorr passes strictly."
+      }
     },
     {
       "id": "vla_sgra_source_subtraction",
       "script": "tutorials/vla_sgra_source_subtraction.py",
       "domain": "vla",
       "phase": "1.1",
-      "tranche": null,
-      "status": "pending",
+      "tranche": 6,
+      "status": "implemented",
       "guide_title": "VLA Source Subtraction Topical Guide",
       "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Source_Subtraction_Topical_Guide",
-      "guide_oldid": null,
-      "datasets": [],
-      "tasks": ["listobs", "plotms", "tclean", "imhead", "imfit", "ft", "componentlist"],
-      "known_dispositions": ["Requires imfit (#178, #2699)"]
+      "guide_oldid": 42447,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/SgrA/VLA-combination-SgrA-files.tar.gz",
+          "filename": "VLA-combination-SgrA-files.tar.gz",
+          "sha256": null,
+          "extract": true,
+          "requires": [
+            "VLA-SgrA-Sband-Aconfig.ms",
+            "VLA-SgrA-Sband-Bconfig.ms",
+            "VLA-SgrA-Sband-Cconfig.ms"
+          ]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "tclean", "imhead", "imfit", "componentlist", "ft", "uvsub"],
+      "known_dispositions": [
+        "All 6 subtracted/inserted MSs (315.9M samples, 0 flag diffs, <=5.79e-8 CORRECTED_DATA NRMS), listobs, imfit, all 3 plotms PNGs, and 53/63 image products (SgrA-Aonly, SgrA-Bonly, SgrA-Aonly-noPNT, SgrA-Bonly-noPNT, GC-addPNT-A, and SgrA-Conly-noPNT.image=2.25e-4 NRMS) pass strictly; casa-rs is 2.49x faster (130.44s vs CASA 324.57s). Only the owner-accepted HögboM near-tie minor-cycle bifurcations documented in docs/tutorial-parity/vla-source-subtraction.md (SgrA-Conly, GC-addPNT-B, GC-addPNT-C, and SgrA-Conly-noPNT.model while .image=2.25e-4) exceed 1e-3."
+      ],
+      "known_disposition_products": [
+        "SgrA-Conly.image",
+        "SgrA-Conly.model",
+        "SgrA-Conly.residual",
+        "SgrA-Conly-noPNT.model",
+        "GC-addPNT-B.image",
+        "GC-addPNT-B.model",
+        "GC-addPNT-B.residual",
+        "GC-addPNT-C.image",
+        "GC-addPNT-C.model",
+        "GC-addPNT-C.residual"
+      ],
+      "product_notes": {
+        "SgrA-Conly.image": "Owner-accepted HögboM near-tie minor-cycle bifurcation (docs/tutorial-parity/vla-source-subtraction.md): image=6.32e-3, model=4.26e-1, residual=3.16e-2 NRMS (0 mask diffs); PSF/PB/sumwt match strictly.",
+        "SgrA-Conly-noPNT.model": "HögboM near-tie component choice: model=8.38e-2 NRMS, while restored SgrA-Conly-noPNT.image passes strictly at 2.25e-4 NRMS (0 mask diffs).",
+        "GC-addPNT-B.image": "Owner-accepted HögboM 5000-iteration minor-cycle tie-break: image=5.33e-3, model=9.27e-2, residual=3.26e-2 NRMS (0 mask diffs); PSF/PB/sumwt match strictly.",
+        "GC-addPNT-C.image": "Owner-accepted HögboM 5000-iteration minor-cycle tie-break: image=9.39e-3, model=9.57e-1, residual=8.75e-2 NRMS (0 mask diffs); PSF/PB/sumwt match strictly."
+      }
     },
     {
       "id": "sim_alma_ppdisk",

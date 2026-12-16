@@ -485,3 +485,66 @@ fn solve_accumulation_retains_unflagged_zero_visibilities() {
     assert!((graph.weights[&(0, 1)] - 4.0).abs() < 1.0e-6);
     assert!((graph.edges[&(0, 1)].re - 2.0).abs() < 1.0e-6);
 }
+
+#[test]
+fn combined_scan_solve_restarts_after_scan_gap_once_interval_expires() {
+    let mut rows = Vec::new();
+    let obs0_t0 = 4_813_268_976.77;
+    let obs1_t0 = 4_813_858_463.66;
+    for (idx, (obs, scan, time)) in [
+        (0, 9, obs0_t0),
+        (0, 17, obs0_t0 + 1_514.59),
+        (0, 25, obs0_t0 + 3_050.54),
+        (1, 26, obs1_t0),
+        (1, 34, obs1_t0 + 1_531.92),
+        (1, 42, obs1_t0 + 3_085.78),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut r = row(idx, 7, scan, 0, time);
+        r.observation_id = obs;
+        rows.push(r);
+    }
+    let combine = GainSolveCombine {
+        scans: true,
+        ..GainSolveCombine::default()
+    };
+    let finite = bucketed_rows(
+        &rows,
+        GainSolveInterval::Seconds(3600.0),
+        combine,
+        false,
+        false,
+        false,
+    );
+    let obs0_buckets: BTreeSet<_> = finite
+        .iter()
+        .filter(|(r, ..)| r.observation_id == 0)
+        .map(|(.., b)| *b)
+        .collect();
+    assert_eq!(obs0_buckets.len(), 1);
+    let obs1_scans_and_buckets: Vec<_> = finite
+        .iter()
+        .filter(|(r, ..)| r.observation_id == 1)
+        .map(|(r, _, b)| (r.scan_number, *b))
+        .collect();
+    assert_eq!(obs1_scans_and_buckets.len(), 3);
+    assert_ne!(obs1_scans_and_buckets[0].1, obs1_scans_and_buckets[1].1);
+    assert_eq!(obs1_scans_and_buckets[1].1, obs1_scans_and_buckets[2].1);
+
+    let infinite = bucketed_rows(
+        &rows,
+        GainSolveInterval::Infinite,
+        combine,
+        false,
+        false,
+        false,
+    );
+    let obs1_inf: BTreeSet<_> = infinite
+        .iter()
+        .filter(|(r, ..)| r.observation_id == 1)
+        .map(|(.., b)| *b)
+        .collect();
+    assert_eq!(obs1_inf.len(), 1);
+}

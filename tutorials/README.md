@@ -88,7 +88,27 @@ TW Hya. Correcting the flags before interpolation and preserving the
 initial cycle masks through a restart gave 62 passing image comparisons
 at the original tolerances.
 
-## Tutorial inventory (20 Phase-1.0 implemented, 1 reference-only, 9 Phase-1.1 pending)
+## Phase 1.1 verified parity results (2026-12-15/16, CASA 6.7.6.14 vs. `casa-rs`)
+
+Seven runnable Phase-1.1 tutorials were implemented, executed against CASA 6.7.6-14 (`1.32x`–`3.71x` speedup on `casa-rs`), and verified (`0` unexpected failures). `alma_renormalization` (`oldid=42187`) was marked `reference_only` (ALMA Pipeline-only tasks `#166` with no standalone public dataset), and `vla_leda44055_hi21cm_line` (`oldid=42382`) remains `pending` (requires an ~85 GB interactive NRAO Archive SDM-BDF download and multi-day upstream runtime `#173`).
+
+| Tutorial | CASA (s) | `casa-rs` (s) | Result | Key Verified Metrics |
+| --- | ---: | ---: | --- | --- |
+| `alma_first_look_line_imaging` | 17.41 | 13.15 | **PASS** | `13/13` cube/pbcor/dirty images NRMS `<= 3.94e-7` (`0` mask diffs), `44,772`-row `twhya_selfcal.ms.contsub` exact flags & `0.0` DATA, `2/2` PNGs |
+| `alma_3c286_band6_polarization` | 1516.29 | 535.78 | **Known disposition** | `4.37M`-row `3c286_Band6.pol.cal.ms` `0` flag diffs; `3/3` selfcal tables `<= 1.37e-5` (`0` flags); `44/46` images incl. `I/Q/U/V`, `poli`/`pola`/`pfrac` (`<= 3.24e-4`, `0` mask diffs) & `5/5` PNGs pass; unmasked nonlinear `IQUV_p1/final.residual` `1.29e-3`/`1.59e-3` |
+| `vla_sgra_source_subtraction` | 324.57 | 130.44 | **Known disposition** | `listobs`, `imfit`, `3/3` `plotms` PNGs, `6/6` MSs (`<= 5.79e-8` `CORRECTED_DATA`, `0` flags), & `53/63` images pass (`SgrA-Conly-noPNT.image=2.25e-4`); owner-accepted Högbom near-tie minor-cycle bifurcations on `SgrA-Conly`, `GC-addPNT-B/C`, and `SgrA-Conly-noPNT.model` |
+| `vla_g55_imaging` | 1883.50 | 630.90 | **Known disposition** | `listobs`, `146.1M`-sample MS (`0` flags, `DATA`/`WEIGHT`/`SIGMA=0.0`), `imstat_pbcorr`, & `93/121` images pass; upstream CASA `widebandpbcor` non-regular `SpectralCoordinate` bug ([`CASA (C++) bugs.md`](../docs/CASA%20(C++)%20bugs.md)) + unmasked Hogbom/MultiScale/W-proj minor-cycle near-ties (`0` mask diffs) |
+| `alma_antennae_band7_imaging` | 498.42 | 354.74 | **Known disposition** | `listobs`, `10/10` PNGs, pre-selfcal `uvcontsub` (`<= 5.07e-11`), `south_self_1.pcal` (`154` rows, `0` flags), & `32/61` continuum/FITS images (`1.10e-6`–`1.42e-6`) pass; documented upstream CASA `BriggsCubeWeightor` (`#162`/`#712`/`#818`) & `CTTimeInterp1` bugs |
+| `alma_iras16293_band9_imaging` | 135.63 | 82.60 | **Known disposition** | `listobs`, `8/8` PNGs, `3/3` caltables (`<= 1.66e-6`, `0` flags), `24/24` pre-apcal continuum images (`8.29e-8`–`1.01e-6`), `chavg.ms` & `.contsub` (`<= 5.34e-11`) pass; documented upstream CASA `CTTimeInterp1` & `BriggsCubeWeightor` bugs |
+| `vla_irc10216_spectral_line` | 450.90 | 121.48 | **Known disposition** | `listobs`, `plotweather`, `fluxscale`, `22/22` PNGs, `8/10` caltables (`10/10` `0` flags), & `24/45` images (`dirty` `<= 5.58e-4`) pass; upstream CASA `CTTimeInterp1` stale-exact bug on `cal.pbp`/`cal.ign`; isolated `uvcontsub`+`statwt`, `cvel2`, `tclean`, `immoments`, `impv`, & `specfit` from CASA intermediates match `0.0`–`8.28e-6` NRMS |
+
+General fixes landed on `feat/casa-tutorials-r11` alongside Phase-1.1 validation:
+- `uvcontsub` `FLAG_ROW` synchronization (`all_true` per-row channel flags), `tclean` `savemodel="modelcolumn"` with `niter=0, calcres=True`, and `tclean` multi-domain (`outlierfile`) `savemodel="modelcolumn"` writeback.
+- `gaincal` `MSIter2::discernEnforcedTimeBounds` scan-gap boundary splitting (`combine='scan'` across missing scan gaps).
+- `plotms` `array_horizontal_pair` support for `(Time, derived_geometry)` axes (e.g. `Time` vs. `Elevation`) and `plot_limits` equal-bound axis autoscaling (e.g. `plotrange=[-1, -1, 0, 1]`).
+- Upstream CASA `widebandpbcor` non-regular `SpectralCoordinate` cube frequency bug documented in [CASA (C++) bugs.md](../docs/CASA%20(C++)%20bugs.md).
+
+## Tutorial inventory (27 implemented, 2 reference-only, 1 Phase-1.1 pending)
 
 Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials marked **1.1** (as well as Phase-1.1 optional subsections such as `sdintimaging` [#2750] and `flagcmd`/`plotants`/`msview`/`imcontsub`/`widebandpbcor`/`rmfit` [#2699]) remain tracked in [#2769](https://github.com/bglenden/casa-rs/issues/2769).
 
@@ -115,12 +135,12 @@ Tutorials marked **1.0** target tasks and tools present in `1.0`; tutorials mark
 | `sim_alma_simalma` | [sim_alma_simalma.py](sim_alma_simalma.py) | 1.0 | Tranche 2 | Implemented |
 | `sim_aca` | [sim_aca.py](sim_aca.py) | 1.0 | Tranche 2 | Implemented |
 | `sim_corruptions_tool` | `sim_corruptions_tool.py` | 1.0 | Reference | Reference only |
-| `alma_first_look_line_imaging` | `alma_first_look_line_imaging.py` | 1.1 | 1.1 | Pending |
-| `alma_antennae_band7_imaging` | `alma_antennae_band7_imaging.py` | 1.1 | 1.1 | Pending |
-| `alma_iras16293_band9_imaging` | `alma_iras16293_band9_imaging.py` | 1.1 | 1.1 | Pending |
-| `alma_3c286_band6_polarization` | `alma_3c286_band6_polarization.py` | 1.1 | 1.1 | Pending |
-| `alma_renormalization` | `alma_renormalization.py` | 1.1 | 1.1 | Pending |
-| `vla_irc10216_spectral_line` | `vla_irc10216_spectral_line.py` | 1.1 | 1.1 | Pending |
+| `alma_first_look_line_imaging` | [alma_first_look_line_imaging.py](alma_first_look_line_imaging.py) | 1.1 | Tranche 6 | Implemented |
+| `alma_antennae_band7_imaging` | [alma_antennae_band7_imaging.py](alma_antennae_band7_imaging.py) | 1.1 | Tranche 7 | Implemented |
+| `alma_iras16293_band9_imaging` | [alma_iras16293_band9_imaging.py](alma_iras16293_band9_imaging.py) | 1.1 | Tranche 7 | Implemented |
+| `alma_3c286_band6_polarization` | [alma_3c286_band6_polarization.py](alma_3c286_band6_polarization.py) | 1.1 | Tranche 6 | Implemented |
+| `alma_renormalization` | `alma_renormalization.py` | 1.1 | Reference | Reference only |
+| `vla_irc10216_spectral_line` | [vla_irc10216_spectral_line.py](vla_irc10216_spectral_line.py) | 1.1 | Tranche 7 | Implemented |
 | `vla_leda44055_hi21cm_line` | `vla_leda44055_hi21cm_line.py` | 1.1 | 1.1 | Pending |
-| `vla_g55_imaging` | `vla_g55_imaging.py` | 1.1 | 1.1 | Pending |
-| `vla_sgra_source_subtraction` | `vla_sgra_source_subtraction.py` | 1.1 | 1.1 | Pending |
+| `vla_g55_imaging` | [vla_g55_imaging.py](vla_g55_imaging.py) | 1.1 | Tranche 6 | Implemented |
+| `vla_sgra_source_subtraction` | [vla_sgra_source_subtraction.py](vla_sgra_source_subtraction.py) | 1.1 | Tranche 6 | Implemented |
