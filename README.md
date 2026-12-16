@@ -62,6 +62,15 @@ might be of interest if:
    Provide idiomatic Rust APIs and verify exchange with casacore C++ and
    XRADIO. See [scientific acceptance and interoperability tests](TESTING.md).
 
+### Try a CASA Guide
+
+The [1.0 tutorial index](tutorials/README.md) links 20 Python scripts with
+notebook cells, from the first ALMA image to VLA calibration and imaging.
+It lists input data, how to run a small example, and which steps have
+been compared with CASA. Some guides have unsupported steps or known
+numerical differences. Read the [comparison notes](docs/tutorial-parity/rc3.md)
+before interpreting those results.
+
 ### Deliberate limits
 
 - The 1.0 surface is Python and headless tasks. Use Python to render or

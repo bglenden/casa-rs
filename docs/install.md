@@ -19,21 +19,26 @@ Tasks that perform astronomical conversions also need a measures data tree; see
 
 ## Install a Python wheel
 
-To install [RC2](https://github.com/bglenden/casa-rs/releases/tag/v1.0.0-rc2),
+After publication, to install [RC3](https://github.com/bglenden/casa-rs/releases/tag/v1.0.0-rc3),
 paste these commands into your terminal. Pip selects the matching
 wheel. You can use `python3.10` or `python3.11` in place of `python3.12`.
 
 ```bash
-python3.12 -m venv ~/venvs/casars-rc
-source ~/venvs/casars-rc/bin/activate
+python3.12 -m venv ~/venvs/casars-rc3
+source ~/venvs/casars-rc3/bin/activate
 python -m pip install --prefer-binary --only-binary=casa-rs-python \
-  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.0.0-rc2 \
-  'casa-rs-python==1.0.0rc2'
+  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.0.0-rc3 \
+  'casa-rs-python==1.0.0rc3'
 python -c 'import casars; print(casars.__version__)'
 ```
 
-The separate environment lets you try RC2 alongside an existing install.
-Run `deactivate` when finished, then reactivate your usual environment.
+The separate environment lets you try RC3 alongside an existing install.
+Run `deactivate` when finished, then reactivate your previous environment.
+For example, if you installed RC2 using the earlier instructions, run
+`source ~/venvs/casars-rc/bin/activate` and check
+`python -c 'import casars; print(casars.__version__)'`. The reported version
+should be `1.0.0rc2`. Keep independent copies of any data you will modify
+while testing.
 See the [Python guide](python/index.md) for plotting extras and examples.
 
 ## Use the Rust libraries in your own project
@@ -43,12 +48,12 @@ Best if you are writing your own Rust programs against the `casa-*` crates
 `casa-imaging`).
 
 The crates are not published on crates.io yet. Use Git dependencies pinned to
-a tag or commit, or `path` dependencies against a local checkout. For RC2, you
+a tag or commit, or `path` dependencies against a local checkout. For RC3, you
 can pin to its tag in `Cargo.toml`.
 
 ```toml
 [dependencies]
-casa-tables = { git = "https://github.com/bglenden/casa-rs", tag = "v1.0.0-rc2" }
+casa-tables = { git = "https://github.com/bglenden/casa-rs", tag = "v1.0.0-rc3" }
 ```
 
 Use [Rust](https://rustup.rs/) at least as recent as the workspace

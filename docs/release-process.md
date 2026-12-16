@@ -143,6 +143,11 @@ workflows when qualifying a final release or patch.
   `--no-casa`. Record the generated `summary.md` and `summary.json` (plus any
   documented waivers or exclusions) in the release PR or milestone before
   tagging an RC or final release.
+- **Check the tutorial backport.** For 1.0 RC3, use the
+  [paired guide procedure](tutorial-parity/rc3.md) with the installed wheel.
+  Attach the per-guide outcomes, inputs and any unresolved differences to
+  the candidate record. Keep failed comparisons visible, including
+  differences explained by a CASA defect.
 - **Check macOS first launch.** On a fresh Mac with default Gatekeeper
   settings, install a rehearsal wheel with pip, import the native Python
   extension, and run a task. Record any warnings or blocks. After publication,

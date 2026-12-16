@@ -594,6 +594,17 @@ scientific failure.
   unless the user explicitly asks for release/tag-level validation or direct
   reproduction of the heavy coverage gate.
 
+## CASA Guide tutorials
+
+Run `python3 tools/tutorial-parity/run_tutorial_parity.py --check --require-jupytext`
+and `python3 -m pytest tools/tutorial-parity` for the scripts
+and comparison runner. With casatools installed, the tests also create
+heterogeneous C++ tables and check keyed visibility comparisons across
+chunk boundaries. The [1.0 replay procedure](docs/tutorial-parity/rc3.md)
+uses an installed wheel and CASA 6.7.6.14. It includes multi-hour, multi-GB
+cases. Run affected guides during development and collect release results
+separately. Script validation alone establishes no scientific agreement.
+
 ## Releases and waivers
 
 Use the [release process](docs/release-process.md) for the untagged candidate's

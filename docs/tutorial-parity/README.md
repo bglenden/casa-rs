@@ -4,6 +4,10 @@ Truth class: current descriptive
 Last reality check: 2026-11-02
 Verification: just docs-check
 
+See [1.0 guide comparisons](rc3.md) for the 20 executable tutorials,
+the paired Python runner and the limits of each comparison. The section
+runner described below uses separate manifests and input layouts.
+
 The CASA Guide "First Look" tutorials are checked section by section by the
 declarative runner in `scripts/tutorial_parity`. Its twelve version-1 section
 manifests (`scripts/tutorial_parity/sections/`) cover First Look at Image
