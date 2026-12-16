@@ -10938,7 +10938,7 @@ and [#694](https://github.com/bglenden/casa-rs/issues/694).
 ## Smoothcal can replace another process's write-locked table
 
 With CASA 6.7.6.14 on Linux, use the gain fixture in
-[`calibration_smoothcal_oracle.py`](../tools/casa-compat/calibration_smoothcal_oracle.py).
+[`calibration_smoothcal_oracle.py`](https://github.com/bglenden/casa-rs/blob/700500667044b036abb045d4025b1ca7cf2914f7/tools/casa-compat/calibration_smoothcal_oracle.py).
 Copy the gain table to a separate output. Open that output for update
 with `lockoptions={'option': 'user'}` and take a write lock. In this
 process, `smoothcal(vis, gains, output)` rejects the open destination.
