@@ -540,7 +540,13 @@ where
     T: ImagePixel + Into<f64> + From<f32> + Copy,
     I: ImageInterface<T>,
 {
-    regrid_with(false, input, template, method, false, cancellation)
+    regrid_with(
+        RegridPurpose::Direction,
+        input,
+        template,
+        method,
+        cancellation,
+    )
 }
 
 /// CASA `LinearMosaic` regrids the weighted pointing inside the output
@@ -549,7 +555,13 @@ pub(crate) fn regrid_mosaic_pointing(
     input: &impl ImageInterface<f32>,
     template: &RegridTemplate,
 ) -> Result<Regridded<f32>, ImageError> {
-    regrid_with(false, input, template, RegridMethod::Linear, true, None)
+    regrid_with(
+        RegridPurpose::Mosaic,
+        input,
+        template,
+        RegridMethod::Linear,
+        None,
+    )
 }
 
 /// Regrid `input`'s direction and spectral axes linearly onto `template`, matching
@@ -564,7 +576,13 @@ where
     T: ImagePixel + Into<f64> + From<f32> + Copy,
     I: ImageInterface<T>,
 {
-    regrid_with(true, input, template, method, false, cancellation)
+    regrid_with(
+        RegridPurpose::Feather,
+        input,
+        template,
+        method,
+        cancellation,
+    )
 }
 
 /// Regrid `input`'s direction axes onto `template` by `method`, and its
@@ -587,15 +605,22 @@ where
     T: ImagePixel + Into<f64> + From<f32> + Copy,
     I: ImageInterface<T>,
 {
-    regrid_with(true, input, template, method, false, None)
+    regrid_with(RegridPurpose::StartModel, input, template, method, None)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RegridPurpose {
+    Direction,
+    Mosaic,
+    Feather,
+    StartModel,
 }
 
 fn regrid_with<T, I>(
-    along_frequency: bool,
+    purpose: RegridPurpose,
     input: &I,
     template: &RegridTemplate,
     method: RegridMethod,
-    mosaic_pointing: bool,
     cancellation: Option<&Cancellation>,
 ) -> Result<Regridded<T>, ImageError>
 where
@@ -605,7 +630,7 @@ where
     progress::check(cancellation)?;
     let input_shape = input.shape().to_vec();
     let plan = plan_axes(
-        along_frequency,
+        matches!(purpose, RegridPurpose::Feather | RegridPurpose::StartModel),
         input.coordinates(),
         &input_shape,
         template,
@@ -618,7 +643,9 @@ where
     // ImageRegrid::regrid skips interpolation when shape and coordinates
     // agree. Sampling an identical masked grid erodes valid edge pixels
     // unnecessarily, which also changes feather's Fourier coefficients.
-    if !along_frequency
+    // Preserve the start-model interpolation contract. Feather can plan a
+    // spectral regrid, but needs none when all pixel coordinates agree.
+    if purpose != RegridPurpose::StartModel
         && input_shape == template.shape
         && in_axis == out_axis
         && plan.spectral.is_none()
@@ -643,7 +670,7 @@ where
         });
     }
     let mut grid = positions(input_direction, output_direction, out_plane, cancellation)?;
-    let method = if mosaic_pointing
+    let method = if purpose == RegridPurpose::Mosaic
         && clip_pointing_grid(
             &mut grid,
             input_direction,

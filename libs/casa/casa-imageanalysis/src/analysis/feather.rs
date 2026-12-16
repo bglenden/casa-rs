@@ -335,21 +335,13 @@ fn regrid_low_single_beam(
     ] {
         let low_nchan = low.shape()[in_axis];
         let high_nchan = template.shape[out_axis];
-        if low_nchan >= 2 && high_nchan >= 2 {
-            return regrid_direction_and_frequency(
-                low,
-                template,
-                RegridMethod::Linear,
-                cancellation,
-            );
-        }
-        if low_nchan == 1
-            && high_nchan == 1
-            && let (CoordinateModel::Spectral(high_spec), CoordinateModel::Spectral(low_spec)) = (
-                template.coordinates.coordinate(target),
-                low.coordinates().coordinate(source),
-            )
-            && high_spec.world_frequency_ref() == low_spec.world_frequency_ref()
+        // Rest frequency labels velocities, not the grid of sky frequencies.
+        // Normalize it on the temporary template before testing equivalence,
+        // so a metadata-only difference cannot erode an aligned mask.
+        if let (CoordinateModel::Spectral(high_spec), CoordinateModel::Spectral(low_spec)) = (
+            template.coordinates.coordinate(target),
+            low.coordinates().coordinate(source),
+        ) && high_spec.world_frequency_ref() == low_spec.world_frequency_ref()
             && let Ok(patched) = high_spec
                 .clone()
                 .with_replaced_rest_frequency(low_spec.rest_frequency())
@@ -357,6 +349,14 @@ fn regrid_low_single_beam(
             template
                 .coordinates
                 .replace_coordinate(target, CoordinateModel::Spectral(Box::new(patched)));
+        }
+        if low_nchan >= 2 && high_nchan >= 2 {
+            return regrid_direction_and_frequency(
+                low,
+                template,
+                RegridMethod::Linear,
+                cancellation,
+            );
         }
     }
     regrid_direction(low, template, RegridMethod::Linear, cancellation)
