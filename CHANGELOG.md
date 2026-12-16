@@ -12,6 +12,9 @@ modes and restrictions. This release targets headless use.
 - **Imaging.** Use `sdintimaging` to combine single-dish and interferometric
   data. The [synthesis example](frontends/casars-python/examples/synthesis_cycle.py)
   shows how to run a continuum CLEAN cycle with the individual imaging tools.
+- **Calibration.** When one scan and field are selected,
+  `solint='inf'` keeps early integrations in the same solution as the
+  rest of their spectral window, even when windows start at different times.
 - **PlotMS and deconvolution.** Plot time-averaged visibility ratios
   against UV distance. Standalone `deconvolve` products retain the
   memory estimates recorded in the gridded reference image.
