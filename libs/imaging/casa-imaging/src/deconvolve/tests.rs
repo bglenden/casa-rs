@@ -693,3 +693,62 @@ fn multi_stokes_with_saved_residual_mask_does_not_panic() {
     let out = execute_deconvolve(req, test_context()).unwrap();
     assert_eq!(out.total_minor_iterations, 16);
 }
+
+#[test]
+fn standalone_products_inherit_gridding_memory_without_relabeling_the_residual() {
+    use casa_core::{RecordField, RecordValue, ScalarValue, Value};
+    let pair = |required: f32| {
+        RecordValue::new(vec![
+            RecordField::new("memreq", Value::Scalar(ScalarValue::Float32(required))),
+            RecordField::new("memavail", Value::Scalar(ScalarValue::Float32(6.0))),
+        ])
+    };
+    for (residual, sumwt) in [(None, None), (Some(0.125), None), (Some(0.25), Some(0.125))] {
+        let dir = tempfile::tempdir().unwrap();
+        let image = |name| dir.path().join(format!("clean.{name}"));
+        let prefix = dir.path().join("clean");
+        write_gaussian_psf_and_residual(&prefix, 32, 32, 1, 1, &[(16, 16, 2.0)]);
+        for (name, required) in [("residual", residual), ("sumwt", sumwt)] {
+            if let Some(value) = required {
+                let mut table = if name == "sumwt" {
+                    let mut sum = PagedImage::<f32>::create(
+                        vec![1; 4],
+                        test_coordinates(1, vec![StokesType::I]),
+                        image(name),
+                    )
+                    .unwrap();
+                    sum.put_slice(&ArrayD::from_elem(IxDyn(&[1; 4]), 1.0), &[0; 4])
+                        .unwrap();
+                    sum
+                } else {
+                    PagedImage::<f32>::open(image(name)).unwrap()
+                };
+                table.set_misc_info(pair(value)).unwrap();
+                table.save().unwrap();
+            }
+        }
+        let req = DeconvolveRequest::from_parameters(&params_with(json!({
+            "imagename": prefix, "deconvolver":"hogbom", "niter": 10,
+        })))
+        .unwrap();
+        execute_deconvolve(req, test_context()).unwrap();
+        for name in ["image", "model", "residual"] {
+            let actual = PagedImage::<f32>::read_header(image(name), 0)
+                .unwrap()
+                .misc_info;
+            let source = if name == "residual" {
+                residual
+            } else {
+                sumwt.or(residual)
+            };
+            let expected = source.map(pair);
+            for key in ["memreq", "memavail"] {
+                assert_eq!(
+                    actual.get(key),
+                    expected.as_ref().and_then(|p| p.get(key)),
+                    "{name} {key}"
+                );
+            }
+        }
+    }
+}
