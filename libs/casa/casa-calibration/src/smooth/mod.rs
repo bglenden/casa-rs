@@ -17,7 +17,8 @@ use crate::solution_edit::{edit_calibration_table, error_text};
 pub enum Smoother {
     /// Arithmetic mean of usable samples in the window.
     Mean,
-    /// Median of usable samples in the window.
+    /// Median of usable samples in the window. For solution groups longer
+    /// than 100 rows CASA uses the lower median for even sample counts.
     Median,
 }
 
@@ -376,11 +377,30 @@ fn smooth_series(
             }
             match smoother {
                 Smoother::Mean => samples.iter().sum::<f32>() / samples.len() as f32,
-                Smoother::Median => {
-                    samples.sort_unstable_by(f32::total_cmp);
-                    (samples[samples.len() / 2] + samples[(samples.len() - 1) / 2]) / 2.0
-                }
+                Smoother::Median => crate::median::masked_median(&mut samples, values.len()),
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Smoother, smooth_series};
+
+    #[test]
+    fn masked_median_uses_the_full_group_size_for_the_even_rule() {
+        // The guide's antenna series changes length, while a short
+        // smoothing window can still have only two valid samples.
+        let values = (1..=101).map(|x| x as f32).collect::<Vec<_>>();
+        let samples = [0, 1, 2];
+        let windows = [&samples[..], &samples[..2], &samples[1..2], &[]];
+        let mut valid = vec![true; 101];
+        let smooth =
+            |n, flags: &[bool], mode| smooth_series(&values[..n], &flags[..n], &windows, mode);
+        assert_eq!(smooth(100, &valid, Smoother::Median), [2., 1.5, 2., 4.]);
+        assert_eq!(smooth(101, &valid, Smoother::Median), [2., 1., 2., 4.]);
+        valid[1] = false;
+        assert_eq!(smooth(101, &valid, Smoother::Median), [1., 1., 3., 4.]);
+        assert_eq!(smooth(101, &valid, Smoother::Mean), [2., 1., 3., 4.]);
+    }
 }

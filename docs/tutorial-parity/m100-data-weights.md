@@ -1,7 +1,7 @@
 # M100 visibility weights
 
 Truth class: current descriptive
-Last reality check: 2026-12-13
+Last reality check: 2026-12-16
 Verification: just docs-check
 
 The M100 checks use the ALMA Data Weights and Combination guide at
@@ -54,17 +54,17 @@ revision.
 
 ![Paired M100 12 m and 7 m visibility weights from CASA and native PlotMS exports](artifacts/m100-post-statwt-weights.png)
 
-## Concatenation
+## Initial concatenation checks at `e83622248`
 
 The archived controls contain optional POINTING columns with zero rows.
-The native concat request stops at that schema. An isolation run used
+The native concat request stopped at that schema. An isolation run used
 copies on a path without spaces, where both engines received the same inputs
 after the four empty optional columns were removed. CASA wrote the
 `visweightscale=[1, 0.193]` output and the unscaled concat after `statwt`.
 Native concat refused the remaining preservation gaps in the ASDM and
 ancillary subtables, the FIELD direction reference columns, and
-SPECTRAL_WINDOW BBC_NO. The two concat products and the guide's combined
-plots remain open.
+SPECTRAL_WINDOW BBC_NO. This first run left both concat products and the guide's combined
+plots open. See the [updated full guide run](#full-guide-channel-plots) below.
 [Native concat scope](https://github.com/bglenden/casa-rs/issues/939) ·
 [Guide revision](https://casaguides.nrao.edu/index.php?oldid=42056)
 
@@ -320,3 +320,47 @@ the shared per-baseline time groups when crossing scan boundaries.
 Previously the export had 47,628 extra points. JPEG exports use quality
 99 to match the reference quantization tables. The paired synthetic UV
 oracle checks those tables separately from the numerical coordinates.
+
+## Full guide channel plots
+
+The [data weights guide](../../tutorials/alma_m100_data_weights.py) now
+runs through both concatenations and the plots on the full archives.
+The 1.0 RC3 native rehearsal took 2,614 s on the Mac mini, peaked at
+10.62 GiB resident memory and reported no task gaps or plotting errors.
+The CASA 6.7.6.14 reference took 5,621 s. The runs used different
+scratch storage, so the elapsed times are descriptive.
+
+All seven MeasurementSets passed the keyed comparison. The combined
+CO, scaled and reweighted tables differ in physical row order. DATA,
+FLAG and WEIGHT agree exactly, including all 3,545,326,080 samples of
+the scaled output. SIGMA differs there by 3.75 × 10⁻⁸ normalized RMS
+and agrees exactly elsewhere. The structured listobs comparison and
+all 491,674 weight-overlay coordinates match. The 25 PNG pairs passed
+the presence and nonblank checks, which do not test pixel identity.
+
+For amplitude against channel, the guide sets `avgtime='1e8'`,
+`avgscan=True`, `iteraxis='spw'` and `exprange='all'`. Reproduce the
+small 12 m control with `antenna='2&3;2&12'`, `field='1,2'` and
+`spw='0:78~105,1:78~105'`. This selection spans three observations.
+The first panel used to contain 200 points where CASA exported 600.
+A long time bin may span scans but must still respect observation and
+array boundaries. With the same time groups for export and plotting,
+the text matches all 1,200 channel and amplitude pairs at CASA's text
+precision. The unrounded coordinates sent to the renderer have identical
+channels and 0.00000109 normalized RMS or less in amplitude against that
+export across the two windows.
+
+The final rendering check repeated just the two full-size plots after
+correcting automatic margins. All ten spectral-window pages contained
+data. It used 10.92 GiB peak resident memory for the two calls together.
+
+| Input | Pages | Points rendered | Coordinate file in bytes |
+| --- | ---: | ---: | ---: |
+| 12 m | 4 | 273,378,600 | 4,374,057,600 |
+| 7 m | 6 | 81,285,668 | 1,300,570,688 |
+
+For this unthinned path, the time plan scales with selected rows. Each
+batch accumulates up to 1,048,576 correlation-channel values or one
+larger time group. Each point uses two 64-bit coordinates on disk.
+The renderer draws at most one million markers per batch, preserving
+point order, plot limits and a single legend entry per layer.

@@ -2751,14 +2751,20 @@ function: its averages go through `SkyStatus`, whose override is correct.
 Each Levenberg-Marquardt iteration recomputes chi-square and, if it is
 exactly `0.0`, prints "CHI2 IS SPURIOUSLY ZERO!" and returns `False`, so
 `Calibrater::genericGatherAndSolve` records no solution for the interval
-(and writes no table when no interval solves). Chi-square is exactly zero
-only when the current gains reproduce every unflagged sample to the last
-bit, which in practice means noise-free synthetic data whose first guess is
-already the answer. That is an exact fit, not a failure; CASA's oracle runs
-on the casa-rs gain fixtures had to add noise to get a table at all. casa-rs's `solve_graphs` keeps an exact fit as a solution. A
-chi-square that is small but not zero follows CASA's convergence rule
-unchanged, so noise-free data that converge only linearly can still reach
-CASA's 50-iteration limit and fail as CASA's would.
+(and writes no table when no interval solves). A nonzero signal can yield exactly zero
+chi-square when the initial gains already fit noise-free synthetic data.
+The CASA runs on the casa-rs gain fixtures needed added noise to produce a
+table. Native `solve_graphs` keeps such an exact fit. A small positive
+chi-square follows CASA's convergence rule, including the 50-iteration limit.
+
+There is a distinct zero-signal case where CASA correctly withholds the
+solution. At 2015-02-27 23:02:27 UTC in the [3C129 replay](tutorial-parity/vla-3c129-pband.md),
+SPW 14 has positive weights but all usable parallel-hand visibilities
+are zero. CASA 6.7.6.14 prints the same diagnostic and returns no G1
+solution. No relative gain can be estimated from these data. The native
+solver now rejects an interval with zero sample power across the usable
+baselines and receptors. Zeros still contribute to averages alongside
+nonzero samples. A vanishing complex sum alone does not imply zero power.
 
 ## `calc_pointings2`'s ALMA tiling reads an undefined `pbcoeff`
 
@@ -4175,6 +4181,13 @@ XX. Native TFCrop grows flags into the requested physical planes. An input
 flag on YY still contributes to extension in selected XX. A derived Stokes
 fit writes its contributing planes as requested.
 [TFCrop correlation oracle](https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/flagdata_tfcrop_correlations_oracle.py)
+
+In the [3C129 P-band replay](tutorial-parity/vla-3c129-pband.md), two TFCrop
+passes select cross-hands and then parallel hands. On five baselines in
+SPW 11, the fits agree when automatic extension is disabled. With extension
+enabled CASA changes unselected planes. Restoring just those planes after
+each pass makes all 1,809,920 flags agree, including after the guide's
+separate `extend` step.
 
 ## An invalid flagdata interval can yield inconsistent time-averaged flags
 
@@ -11037,6 +11050,25 @@ locks prevents a concurrent writer from changing the selected data or its
 metadata between those passes. See
 [ADR-0008](adr/0008-casacore-storage-and-bounded-measurementset-writes.md)
 and [#694](https://github.com/bglenden/casa-rs/issues/694).
+
+## Smoothcal can replace another process's write-locked table
+
+With CASA 6.7.6.14 on Linux, use the gain fixture in
+[`calibration_smoothcal_oracle.py`](../tools/casa-compat/calibration_smoothcal_oracle.py).
+Copy the gain table to a separate output. Open that output for update
+with `lockoptions={'option': 'user'}` and take a write lock. In this
+process, `smoothcal(vis, gains, output)` rejects the open destination.
+In a second CASA process it returns successfully and replaces the
+output directory (its inode changes) before the writer unlocks.
+
+`Calibrater::smooth` calls `SolvableVisCal::storeNCT`. In
+`NewCalTable::writeToDisk` the sorted table is copied with
+`deepCopy(outTableName, Table::New)`. A writer can then finish its
+edits on the old table without updating the named output. The native
+task queues behind the writer. The test observes the request in
+`table.lock`, verifies the original directory and columns while the
+lock is held, then releases it and compares all columns with CASA's
+uncontended result.
 
 ## Clearcal releases a caller's explicit table lock
 
