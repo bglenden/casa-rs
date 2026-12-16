@@ -272,6 +272,30 @@ pub fn build_uncalibrated_plotms_payload(
     load_models: Option<PlotMsModelLoader>,
     clock_labels: bool,
 ) -> Result<(MsPlotPayload, Option<i64>), String> {
+    let data = build_uncalibrated_plotms_figure(
+        ms,
+        spec,
+        columns,
+        prefer_float_data,
+        load_models,
+        clock_labels,
+        None,
+    )?;
+    Ok((data.layout, data.clock_reference))
+}
+
+/// Prepare a PlotMS figure. Supplying an array destination allows large time-averaged
+/// spectra to go directly to the renderer without materializing per-point metadata.
+/// Omit the destination for text exports, overlays and other consumers of inline points.
+pub fn build_uncalibrated_plotms_figure(
+    ms: &MeasurementSet,
+    spec: &MsExploreSpec,
+    columns: PlotMsColumnSelection<'_>,
+    prefer_float_data: bool,
+    load_models: Option<PlotMsModelLoader>,
+    clock_labels: bool,
+    arrays: Option<&Path>,
+) -> Result<PlotMsFigureData, String> {
     let mut selected =
         casa_ms::selection::resolve_casa_selection_with_system_budget(ms, &spec.selection)
             .map_err(|error| error.to_string())?;
@@ -470,7 +494,25 @@ pub fn build_uncalibrated_plotms_payload(
         .iter()
         .map(|row| row.time_mjd_seconds);
     let reference = clock_labels.then(|| reference_midnight(times)).flatten();
-    build_msexplore_payload_internal(ms, spec, true, Some(&input)).map(|plot| (plot, reference))
+    build_plotms_figure(ms, spec, &input, arrays, reference)
+}
+
+fn build_plotms_figure(
+    ms: &MeasurementSet,
+    spec: &MsExploreSpec,
+    input: &PlotMsInput<'_>,
+    arrays: Option<&Path>,
+    reference: Option<i64>,
+) -> Result<PlotMsFigureData, String> {
+    if let Some(arrays) = arrays
+        && let Some(data) = time_spectra::stream(ms, spec, input, arrays)?
+    {
+        return Ok(data);
+    }
+    Ok(PlotMsFigureData::inline(
+        build_msexplore_payload_internal(ms, spec, true, Some(input))?,
+        reference,
+    ))
 }
 
 /// Build a generic plot payload from one open MeasurementSet.

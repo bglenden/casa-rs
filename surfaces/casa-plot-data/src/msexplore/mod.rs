@@ -57,6 +57,7 @@ mod scatter_metadata;
 mod selected_columns;
 mod specification;
 mod spectral;
+mod time_spectra;
 mod visibility;
 
 use average_keys::*;
@@ -112,8 +113,10 @@ pub use plot_requests::build_calibrated_plotms_payload;
 pub use plot_requests::build_msexplore_payload;
 pub use plot_requests::build_msexplore_plot_payload;
 pub use plot_requests::build_msexplore_plot_payload_from_path;
+pub use plot_requests::build_uncalibrated_plotms_figure;
 pub use plot_requests::build_uncalibrated_plotms_payload;
 pub use plot_requests::export_msexplore_plot;
+pub use time_spectra::PlotMsFigureData;
 #[cfg(unix)]
 pub use uv_coverage::{build_observation_uv_coverage, uses_observation_uv_coverage};
 #[cfg(unix)]

@@ -32,6 +32,7 @@ mod legacy_spline;
 pub mod listing;
 mod lookup;
 mod lookup_frequency;
+mod median;
 mod model;
 pub mod model_columns;
 pub mod models;

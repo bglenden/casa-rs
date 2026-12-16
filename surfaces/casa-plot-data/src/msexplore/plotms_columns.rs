@@ -113,17 +113,24 @@ pub(super) fn uses_direct_vector_time_projection(
     let time_or_spectrum = spec.x_axis == MsAxis::Time
         || ((spec.averaging.avgscan || spec.averaging.avgfield)
             && matches!(spec.x_axis, MsAxis::Channel | MsAxis::Frequency));
-    let stored_visibility = (spec.x_axis.is_visibility_math() || time_or_spectrum)
-        && spec.y_axis().is_visibility_math()
-        && matches!(
-            spec.data_column,
-            MsDataColumn::Data | MsDataColumn::Corrected
-        )
-        && (time_or_spectrum
-            || x_column.is_none_or(|column| {
-                matches!(column, MsDataColumn::Data | MsDataColumn::Corrected)
-            }))
-        && supports_ordinary_time_axes(spec);
+    // Iteration partitions the output panels. It must not collapse observations
+    // or arrays when the time interval spans multiple scans.
+    let spectral_panels = spec.iteration.iteraxis == Some(super::MsIterationAxis::SpectralWindow)
+        && spec.x_axis == MsAxis::Channel
+        && spec.secondary_y_axis().is_none()
+        && spec.transforms.freqframe.is_none();
+    let stored_visibility =
+        (spec.x_axis.is_visibility_math() || time_or_spectrum || spectral_panels)
+            && spec.y_axis().is_visibility_math()
+            && matches!(
+                spec.data_column,
+                MsDataColumn::Data | MsDataColumn::Corrected
+            )
+            && (time_or_spectrum
+                || x_column.is_none_or(|column| {
+                    matches!(column, MsDataColumn::Data | MsDataColumn::Corrected)
+                }))
+            && (supports_ordinary_time_axes(spec) || spectral_panels);
     let shared_or_channel = supports_reduced_visibility_axes(spec)
         && (spec.secondary_y_axis().is_some()
             || spec.averaging.avgchannel.is_some_and(|width| width > 1));
