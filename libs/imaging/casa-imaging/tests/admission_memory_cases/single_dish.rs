@@ -36,6 +36,8 @@ fn grid_weight_and_streaming_are_admitted_and_retained() {
         rest_frequency_hz: None,
         windows: Vec::new(),
         antennas: Vec::new(),
+        fields: Vec::new(),
+        moving_source: None,
     };
     let context = RunContext {
         host: HOST,
@@ -160,6 +162,8 @@ fn large_raster_publication_charges_sampling_before_beam() {
         rest_frequency_hz: None,
         windows: Vec::new(),
         antennas: Vec::new(),
+        fields: Vec::new(),
+        moving_source: None,
     };
     let context = RunContext {
         host: HOST,

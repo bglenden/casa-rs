@@ -16,7 +16,12 @@ use ndarray::Array3;
 use std::sync::Arc;
 
 const BATCH_BYTES: usize = 4 << 20;
+// Retained raster sampling budget: each valid pointing sample retains
+// `size_of::<Pointing>()` (24 bytes), initially admitted at 8 MiB (~349k samples)
+// and dynamically extended under admission control up to 128 MiB (~5.59M samples)
+// to support fast-dump solar/planetary rasters without upfront OOM.
 const SAMPLING_BYTES: usize = 8 << 20;
+const MAX_SAMPLING_BYTES: usize = 128 << 20;
 
 pub(super) fn grid(
     observation: &dyn Observation,
@@ -54,9 +59,16 @@ pub(super) fn grid(
         },
     )
     .map_err(failure)?;
+    let mut sampling_admitted_bytes = SAMPLING_BYTES;
     let team = WorkerTeam::new(workers).map_err(failure)?;
     let mut sampling = Vec::new();
+    let mut first_moving_pixel: Option<[f64; 2]> = None;
     let mut date = None;
+    let fields_sel = if request.fields.is_empty() {
+        FieldSelection::All
+    } else {
+        FieldSelection::Only(request.fields.clone())
+    };
     for &partition in partitions {
         let current = observation.catalogue().partition(partition);
         let group = ["corrected", "float", "base"]
@@ -79,7 +91,7 @@ pub(super) fn grid(
             weights: WeightRequest::Stored,
             channels: request.channels.clone(),
             times: TimeSelection::All,
-            fields: FieldSelection::All,
+            fields: fields_sel.clone(),
             correlations: CorrelationRequest::ALL,
             grouping: Grouping::None,
             batch_bytes: BATCH_BYTES,
@@ -102,10 +114,28 @@ pub(super) fn grid(
                 &request.direction,
                 measures,
                 &request.antennas,
+                &request.fields,
+                request.moving_source,
+                &mut first_moving_pixel,
             )?;
             let needed = sampling.len() + pointings.len();
-            if needed > SAMPLING_BYTES / size_of::<Pointing>() {
+            let required_bytes = needed.saturating_mul(size_of::<Pointing>());
+            if required_bytes > MAX_SAMPLING_BYTES {
                 return Err(failure("raster sampling exceeds its admitted memory"));
+            }
+            if required_bytes > sampling_admitted_bytes {
+                let extra_bytes = (required_bytes - sampling_admitted_bytes).next_power_of_two();
+                let extra = admit(
+                    &context.host,
+                    &context.policy,
+                    &Demand {
+                        phase: "total-power raster sampling growth",
+                        memory: extra_bytes as u64,
+                    },
+                )
+                .map_err(failure)?;
+                memory.join(extra);
+                sampling_admitted_bytes += extra_bytes;
             }
             sampling.reserve_exact(needed.saturating_sub(sampling.len()));
             sampling.extend(pointings);

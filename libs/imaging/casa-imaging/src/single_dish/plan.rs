@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Select compatible native spectral axes and admit the grid before forming it.
-use super::{TotalPowerError, TotalPowerRequest, coordinates::rest_frequency, failure};
+use super::{MovingSource, TotalPowerError, TotalPowerRequest, coordinates::rest_frequency, failure};
 use crate::RunContext;
 use casa_coordinates::{
     Coordinate, CoordinateSystem, SpectralCoordinate, StokesCoordinate, StokesType,
@@ -8,23 +8,27 @@ use casa_coordinates::{
 use casa_imaging_runtime::{Demand, Reservation, admit};
 use casa_imaging_singledish::{FlagMerge, GridFunction, GridShape, KernelTable, TotalPowerGrid};
 use casa_numerics::PrimaryBeam;
-use casa_observation::{Catalogue, Observation, PartitionId, WindowId};
+use casa_observation::{Catalogue, FieldId, Observation, PartitionId, WindowId};
 
 pub(super) fn selected_partitions(
     catalogue: &Catalogue,
     intent: &str,
     windows: &[WindowId],
+    fields: &[FieldId],
 ) -> Result<Vec<PartitionId>, TotalPowerError> {
     let mut partitions = if intent.is_empty() {
         catalogue.partition_ids()
     } else {
         catalogue.partitions_with_intent(intent).map_err(failure)?
     };
-    partitions
-        .retain(|id| windows.is_empty() || windows.contains(&catalogue.partition(*id).window));
+    partitions.retain(|id| {
+        let entry = catalogue.partition(*id);
+        (windows.is_empty() || windows.contains(&entry.window))
+            && (fields.is_empty() || entry.fields.iter().any(|field| fields.contains(field)))
+    });
     if partitions.is_empty() {
         return Err(failure(
-            "No match found for the requested intent and spectral windows",
+            "No match found for the requested intent, field, and spectral windows",
         ));
     }
     Ok(partitions)
@@ -42,7 +46,12 @@ impl Plan {
         request: &TotalPowerRequest,
     ) -> Result<Self, TotalPowerError> {
         let catalogue = observation.catalogue();
-        let partitions = selected_partitions(catalogue, &request.intent, &request.windows)?;
+        let partitions = selected_partitions(
+            catalogue,
+            &request.intent,
+            &request.windows,
+            &request.fields,
+        )?;
         let first = *partitions
             .first()
             .ok_or_else(|| failure("No match found for the requested intent"))?;
@@ -64,15 +73,16 @@ impl Plan {
         }
         for &id in &partitions {
             let current = catalogue.partition(id);
-            if current
-                .fields
-                .iter()
-                .any(|field| catalogue.fields[field.0 as usize].ephemeris.is_some())
+            if request.moving_source == Some(MovingSource::TrackField)
+                && current
+                    .fields
+                    .iter()
+                    .filter(|field| request.fields.is_empty() || request.fields.contains(field))
+                    .any(|field| catalogue.fields[field.0 as usize].ephemeris.is_none())
             {
-                return Err(TotalPowerError::Unsupported {
-                    behavior: "moving-source total-power imaging",
-                    issue: 938,
-                });
+                return Err(failure(
+                    "TRACKFIELD requires every selected field to carry an ephemeris",
+                ));
             }
             if current.frequency_frame != entry.frequency_frame
                 || current.frequencies_hz != entry.frequencies_hz

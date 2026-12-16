@@ -3714,10 +3714,10 @@ def tsdimaging(
     """Grid total-power spectra by pointing into a CASA image and weight image.
 
     CASA's ``tsdimaging``: its parameters, defaults and return value.
-    Only CASA's defaults are accepted for ``field``, ``scan``,
-    ``timerange``, ``outframe``, ``mode``, ``veltype``, ``specmode``,
-    ``interpolation``, ``pointingcolumn``, ``convertfirst``, ``projection``,
-    ``stokes``, ``clipminmax`` where CASA reads them (see #938).
+    Only CASA's defaults are accepted for ``scan``, ``timerange``,
+    ``outframe``, ``mode``, ``veltype``, ``specmode``, ``interpolation``,
+    ``pointingcolumn``, ``convertfirst``, ``projection``, ``stokes``,
+    ``clipminmax`` where CASA reads them (see #938).
 
     Parameters:
         infiles: CASA tsdimaging's infiles.

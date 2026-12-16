@@ -271,12 +271,13 @@ impl super::Catalogue {
 
     /// The partitions CASA's selection of `intent` reads
     /// (`MSStateIndex::matchStateObsMode`): those of a state whose stored
-    /// `OBS_MODE`, split at commas and not trimmed, has an element equal to
-    /// it, without the rows of flagged states (so `"A, B"` holds `" B"`, not
-    /// `"B"`). A partition whose states are all flagged is not selected. A
-    /// partition without states (MSv4) is selected by its stated intents
-    /// alone. Rows without a state (`STATE_ID` −1) have no intents and are
-    /// never selected.
+    /// `OBS_MODE`, split at commas and not trimmed, has an element matching
+    /// any comma-separated term of `intent`, without the rows of flagged
+    /// states. Terms without `*` or `?` match literally (so `"A, B"` holds
+    /// `" B"`, not `"B"`); terms with `*` or `?` use standard glob matching.
+    /// A partition whose states are all flagged is not selected. A partition
+    /// without states (MSv4) is selected by its stated intents alone. Rows
+    /// without a state (`STATE_ID` −1) have no intents and are never selected.
     ///
     /// # Errors
     ///
@@ -290,13 +291,16 @@ impl super::Catalogue {
         let mut selected = Vec::new();
         for (index, partition) in self.partitions.iter().enumerate() {
             let matched = if partition.states.is_empty() {
-                partition.intents.iter().any(|known| known == intent)
+                partition
+                    .intents
+                    .iter()
+                    .any(|known| matches_intent_pattern(known, intent))
             } else {
                 partition.states.iter().any(|state| {
                     self.states[state.0 as usize]
                         .obs_mode
                         .split(',')
-                        .any(|element| element == intent)
+                        .any(|element| matches_intent_pattern(element, intent))
                 })
             };
             if !matched {
@@ -324,6 +328,42 @@ impl super::Catalogue {
         }
         Ok(selected)
     }
+}
+
+fn matches_intent_pattern(candidate: &str, pattern: &str) -> bool {
+    pattern.split(',').any(|term| {
+        if term.contains(['*', '?']) {
+            glob_match(candidate.as_bytes(), term.as_bytes())
+        } else {
+            candidate == term
+        }
+    })
+}
+
+fn glob_match(text: &[u8], pattern: &[u8]) -> bool {
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut match_ti = 0usize;
+    while ti < text.len() {
+        if pi < pattern.len() && (pattern[pi] == b'?' || pattern[pi] == text[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < pattern.len() && pattern[pi] == b'*' {
+            star = Some(pi);
+            match_ti = ti;
+            pi += 1;
+        } else if let Some(star_pi) = star {
+            pi = star_pi + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pattern.len() && pattern[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pattern.len()
 }
 
 /// Why intent selection refused ([`Catalogue::partitions_with_intent`](super::Catalogue::partitions_with_intent)).
@@ -529,6 +569,30 @@ mod tests {
                 intent: "OBSERVE_TARGET#ON_SOURCE".to_string(),
             })
         );
+        // Wildcard glob terms match across MSv2 OBS_MODE and MSv4 intents.
+        catalogue.partitions[0].states = vec![StateId(0)];
+        assert_eq!(
+            catalogue.partitions_with_intent("*ON_SOURCE*"),
+            Ok(vec![PartitionId(0), PartitionId(2), PartitionId(3)])
+        );
+        assert_eq!(
+            catalogue.partitions_with_intent("OBSERVE_TARGET#??_SOURCE"),
+            Ok(vec![PartitionId(0), PartitionId(3)])
+        );
+        assert_eq!(
+            catalogue.partitions_with_intent("NO_MATCH,*BANDPASS*"),
+            Ok(vec![PartitionId(2)])
+        );
+    }
+
+    #[test]
+    fn glob_matcher_covers_stars_and_question_marks() {
+        assert!(matches_intent_pattern("OBSERVE_TARGET#ON_SOURCE", "*ON_SOURCE*"));
+        assert!(matches_intent_pattern("OBSERVE_TARGET#ON_SOURCE", "OBSERVE_*"));
+        assert!(matches_intent_pattern("AB", "A?"));
+        assert!(!matches_intent_pattern("ABC", "A?"));
+        assert!(matches_intent_pattern("B", "A,B"));
+        assert!(!matches_intent_pattern("OBSERVE_TARGET#ON_SOURCE", "OBSERVE_TARGET"));
     }
 
     /// Window metadata one store leaves unstated does not keep two
