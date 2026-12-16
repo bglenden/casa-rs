@@ -10,6 +10,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -19,51 +20,43 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       python_version: ${{ steps.version.outputs.python_version }}
+      mode: ${{ steps.version.outputs.mode }}
+      run: ${{ steps.version.outputs.run }}
+      digest: ${{ steps.version.outputs.digest }}
+      channel: ${{ steps.version.outputs.channel }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
-      - name: Read workspace version and check release tag
+      - name: Test release validation
+        run: python3 -B scripts/test-release-candidate.py
+
+      - name: Check version, tag and qualification
         id: version
-        shell: python
-        run: |
-          import os
-          import re
-          import tomllib
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_candidate.py workflow
 
-          with open("Cargo.toml", "rb") as manifest:
-              version = tomllib.load(manifest)["workspace"]["package"]["version"]
-          base = r"(?:0|[1-9][0-9]*)"
-          match = re.fullmatch(rf"({base}\.{base}\.{base})(?:-rc([0-9]+))?", version)
-          if match is None:
-              raise SystemExit(f"expected a workspace version of x.y.z or x.y.z-rcN, got {version!r}")
-
-          ref = os.environ["GITHUB_REF"]
-          if ref.startswith("refs/tags/") and ref != f"refs/tags/v{version}":
-              raise SystemExit(f"tag {ref!r} does not match Cargo workspace version {version!r}")
-
-          # Maturin converts Cargo's -rcN to the PEP 440 spelling in Python metadata.
-          python_version, rc = match.groups()
-          if rc is not None:
-              python_version += f"rc{int(rc)}"
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              print(f"version={version}", file=output)
-              print(f"python_version={python_version}", file=output)
+      - name: Verify documentation and generated references
+        if: steps.version.outputs.mode != 'build' || github.event_name == 'workflow_dispatch'
+        run: scripts/docs-check.sh
 
   release_checks:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && needs.release_version.outputs.mode == 'build'
     needs: release_version
     uses: ./.github/workflows/ci.yml
 
   build_wheels:
     name: Build release assets (${{ matrix.platform }})
     needs: release_version
+    if: needs.release_version.outputs.mode == 'build'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -115,7 +108,7 @@ jobs:
             prefix="$(pwd)/.native/fftw-release"
             bash scripts/build-fftw.sh "$prefix"
             export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
-          args: --release --manifest-path frontends/casars-python/Cargo.toml --interpreter 3.10 3.11 3.12 --out dist
+          args: --locked --release --manifest-path frontends/casars-python/Cargo.toml --interpreter 3.10 3.11 3.12 --out dist
 
       - name: Smoke-test macOS wheels
         if: runner.os == 'macOS'
@@ -162,6 +155,7 @@ jobs:
   build_sdist:
     name: Build sdist
     needs: release_version
+    if: needs.release_version.outputs.mode == 'build'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -206,29 +200,62 @@ jobs:
 
   publish:
     name: Publish release artifacts
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [release_checks, build_wheels, build_sdist]
+    # Skipped build jobs are expected only with a verified hosted rehearsal.
+    if: >-
+      !cancelled() && github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') && needs.release_version.result == 'success' &&
+      ((needs.release_version.outputs.mode == 'build' &&
+        needs.release_checks.result == 'success' && needs.build_wheels.result == 'success' &&
+        needs.build_sdist.result == 'success') ||
+       (needs.release_version.outputs.mode == 'reuse' &&
+        needs.release_checks.result == 'skipped' && needs.build_wheels.result == 'skipped' &&
+        needs.build_sdist.result == 'skipped'))
+    needs: [release_version, release_checks, build_wheels, build_sdist]
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
       - name: Download wheels and FFTW source
         uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.release_version.outputs.run || github.run_id }}
           pattern: release-assets-*
           path: release-dist
           merge-multiple: true
 
-      - name: Download sdist artifact
+      - name: Download source distribution
         uses: actions/download-artifact@v4
         with:
-          pattern: python-sdist
-          path: python-dist
-          merge-multiple: true
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.release_version.outputs.run || github.run_id }}
+          name: python-sdist
+          path: release-dist
 
-      - name: Add source distribution to the release assets
+      - name: Verify release contents and rehearsal digest
+        env:
+          MODE: ${{ needs.release_version.outputs.mode }}
+          DIGEST: ${{ needs.release_version.outputs.digest }}
         run: |
-          cp python-dist/*.tar.gz release-dist/
+          if [[ "$MODE" == reuse ]]; then
+            python3 scripts/release_candidate.py assets release-dist --digest "$DIGEST"
+          else
+            python3 scripts/release_candidate.py assets release-dist
+          fi
+
+      - name: Verify requested PyPI publication is configured
+        if: needs.release_version.outputs.channel == 'github+pypi'
+        env:
+          MATURIN_PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: test -n "$MATURIN_PYPI_TOKEN"
 
       - name: Publish GitHub release assets
         uses: softprops/action-gh-release@v2
@@ -237,26 +264,16 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
 
-      - name: Set up Python for PyPI upload
-        if: ${{ !contains(github.ref_name, '-') }}
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
       - name: Publish to PyPI
-        if: ${{ !contains(github.ref_name, '-') }}
+        if: >-
+          !contains(github.ref_name, '-') &&
+          (needs.release_version.outputs.mode == 'build' || needs.release_version.outputs.channel == 'github+pypi')
         env:
           MATURIN_PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
         run: |
-          if [[ -z "${MATURIN_PYPI_TOKEN:-}" ]]; then
-            echo "PYPI_API_TOKEN is not configured; GitHub release assets were published only."
+          if [[ -z "$MATURIN_PYPI_TOKEN" ]]; then
+            echo "No PyPI token configured for this ordinary tag. Published on GitHub only."
             exit 0
           fi
-
-          python -m pip install --upgrade pip
           python -m pip install 'maturin>=1.7,<2'
-          maturin upload --non-interactive release-dist/*.whl python-dist/*.tar.gz
-
-      - name: Skip PyPI upload for prerelease tags
-        if: ${{ contains(github.ref_name, '-') }}
-        run: echo "Prerelease tag detected; GitHub release assets were published but PyPI upload was intentionally skipped."
+          maturin upload --non-interactive release-dist/*.whl release-dist/casa_rs_python-*.tar.gz
