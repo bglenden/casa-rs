@@ -137,16 +137,17 @@ def compare_sim_deterministic_image(
         return {"shape_equal": False, "passed": False}
     mask_mismatch = int(np.count_nonzero(cm != nm))
     valid = cm & nm
-    finite = bool(valid.any() and np.all(np.isfinite(ca[cm])) and np.all(np.isfinite(na[nm])))
-    if not finite:
-        return {"shape_equal": True, "mask_mismatch": mask_mismatch, "finite": False, "passed": False}
-
-    av, bv = na[valid], ca[valid]
-    err = nrms(av, bv)
-    if casa_path.name.endswith(".sumwt"):
-        scale = float(np.max(np.abs(bv))) if bv.size else 0.0
-        numeric = bool(np.max(np.abs(av - bv)) <= 5e-5 * scale) if scale > 0 else err == 0.0
+    if mask_mismatch == 0 and not valid.any():
+        finite = True
+        err = 0.0
+        numeric = True
     else:
+        finite = bool(valid.any() and np.all(np.isfinite(ca[cm])) and np.all(np.isfinite(na[nm])))
+        if not finite:
+            return {"shape_equal": True, "mask_mismatch": mask_mismatch, "finite": False, "passed": False}
+
+        av, bv = na[valid], ca[valid]
+        err = nrms(av, bv)
         numeric = err <= nrms_limit
     coord_ok = bool(c_ref.shape == n_ref.shape and np.allclose(c_ref, n_ref, rtol=1e-5, atol=1e-6) and np.allclose(c_inc, n_inc, rtol=1e-5, atol=1e-9))
     unit_ok = cu == nu

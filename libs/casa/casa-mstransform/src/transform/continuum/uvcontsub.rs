@@ -14,9 +14,10 @@ use casa_ms::schema::main_table::OptionalMainColumn;
 use casa_ms::selection::MsSelection;
 use casa_ms::{
     MeasurementSet, MeasurementSetColumnStorage, MeasurementSetColumnWriteMode,
-    MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch, MeasurementSetWriteColumnPlan,
-    MeasurementSetWritePlan, MeasurementSetWriteResources, MeasurementSetWriteSession, MsError,
-    VisibilityWriteDestination, maximum_visibility_cell_elements,
+    MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
+    MeasurementSetMutationColumnValues, MeasurementSetWriteColumnPlan, MeasurementSetWritePlan,
+    MeasurementSetWriteResources, MeasurementSetWriteSession, MsError, VisibilityWriteDestination,
+    maximum_visibility_cell_elements,
 };
 use casa_numerics::continuum::{RowWeights, fit_polynomial_row};
 use casa_tables::Table;
@@ -554,6 +555,7 @@ fn apply_uvcontsub_staged(
     let has_weight_spectrum = schema.is_some_and(|s| s.contains_column("WEIGHT_SPECTRUM"));
     let has_weight = schema.is_some_and(|s| s.contains_column("WEIGHT"));
     let has_sigma = schema.is_some_and(|s| s.contains_column("SIGMA"));
+    let has_flag_row = schema.is_some_and(|s| s.contains_column("FLAG_ROW"));
 
     let model_exists = schema.is_some_and(|s| s.contains_column("MODEL_DATA"));
     if create_model && !model_exists {
@@ -574,6 +576,16 @@ fn apply_uvcontsub_staged(
     let vis_dest = VisibilityWriteDestination::new(ms.main_table(), vis_col)
         .map_err(|e| write_err(ms_path, e))?;
     let mut col_plans: Vec<MeasurementSetWriteColumnPlan> = vis_dest.plans(elements, false);
+    if has_flag_row {
+        col_plans.push(MeasurementSetWriteColumnPlan {
+            name: "FLAG_ROW".to_owned(),
+            bytes_per_row: 1,
+            mode: MeasurementSetColumnWriteMode::Replace,
+            storage_manager: MeasurementSetColumnStorage::Persisted,
+            tile_shape: None,
+            create_source_column: None,
+        });
+    }
     if create_model {
         col_plans.push(MeasurementSetWriteColumnPlan {
             name: "MODEL_DATA".to_owned(),
@@ -608,6 +620,7 @@ fn apply_uvcontsub_staged(
         has_weight_spectrum,
         has_sigma,
         has_weight,
+        has_flag_row,
         ddids: &ddids,
         fields: &fields,
         scans: &scans,
@@ -661,6 +674,7 @@ struct FitBatchContext<'a> {
     has_weight_spectrum: bool,
     has_sigma: bool,
     has_weight: bool,
+    has_flag_row: bool,
     ddids: &'a [i32],
     fields: &'a [i32],
     scans: &'a [i32],
@@ -668,6 +682,15 @@ struct FitBatchContext<'a> {
     windows: &'a BTreeMap<i32, PreparedWindow>,
     fit_plan: &'a FitPlan,
     ms_path: &'a Path,
+}
+
+fn all_cell_flags_true(flags: &ArrayValue) -> Result<bool, MsTransformError> {
+    let ArrayValue::Bool(arr) = flags else {
+        return Err(MsTransformError::Spectrum(
+            "uvcontsub requires boolean FLAG array".into(),
+        ));
+    };
+    Ok(arr.iter().all(|&f| f))
 }
 
 fn process_fit_batch(
@@ -706,6 +729,11 @@ fn process_fit_batch(
     } else {
         Vec::new()
     };
+    let mut flag_rows = if ctx.has_flag_row {
+        Vec::with_capacity(rows.len())
+    } else {
+        Vec::new()
+    };
 
     for (slot, &row) in rows.iter().enumerate() {
         let ddid = ctx.ddids[row];
@@ -716,6 +744,10 @@ fn process_fit_batch(
         let window = ctx.windows.get(&spw_id);
         let vis = &mut vis_cells[slot];
         let flags = &flag_cells[slot];
+        if ctx.has_flag_row {
+            // Match CASA FreqAxisTVI::flagRow (accumulateFlagCube): FLAG_ROW is true iff all channels/corrs are flagged.
+            flag_rows.push(ScalarValue::Bool(all_cell_flags_true(flags)?));
+        }
         let spec = spec_cells.as_ref().and_then(|c| c.get(slot));
         let scalar = scalar_cells.as_ref().and_then(|c| c.get(slot));
 
@@ -737,6 +769,12 @@ fn process_fit_batch(
     let mut columns: Vec<MeasurementSetMutationColumnBatch> = vis_dest
         .batch(table, &rows, vis_cells, None)
         .map_err(|e| write_err(ctx.ms_path, e))?;
+    if ctx.has_flag_row {
+        columns.push(MeasurementSetMutationColumnBatch {
+            name: "FLAG_ROW".to_owned(),
+            values: MeasurementSetMutationColumnValues::Scalars(flag_rows),
+        });
+    }
     if let Some(model_dest) = model_dest {
         columns.extend(
             model_dest

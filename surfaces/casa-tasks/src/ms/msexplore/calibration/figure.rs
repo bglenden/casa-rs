@@ -513,11 +513,45 @@ pub(in crate::ms::msexplore) fn plot_limits(
             )),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    limits
+    let mut bounds: [f64; 4] = limits
         .try_into()
-        .map_err(|_| TaskFailure::validation("plotrange requires four axis bounds"))
+        .map_err(|_| TaskFailure::validation("plotrange requires four axis bounds"))?;
+    if bounds[0] == bounds[1] {
+        bounds[0] = 0.0;
+        bounds[1] = 0.0;
+    }
+    if bounds[2] == bounds[3] {
+        bounds[2] = 0.0;
+        bounds[3] = 0.0;
+    }
+    Ok(bounds)
 }
 
 fn write_failure(error: std::io::Error) -> TaskFailure {
     TaskFailure::execution(format!("write PlotMS arrays: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plot_limits;
+    use casa_contracts::ParameterValue;
+
+    #[test]
+    fn plot_limits_autoscales_equal_axis_bounds() {
+        let val = |xs: &[f64]| {
+            ParameterValue::Array(xs.iter().copied().map(ParameterValue::Float).collect())
+        };
+        assert_eq!(
+            plot_limits(Some(&val(&[-1.0, -1.0, 0.0, 1.0]))).unwrap(),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            plot_limits(Some(&val(&[1.0, 2.0, -5.0, -5.0]))).unwrap(),
+            [1.0, 2.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            plot_limits(Some(&val(&[1.0, 3.0, -2.0, 4.0]))).unwrap(),
+            [1.0, 3.0, -2.0, 4.0]
+        );
+    }
 }

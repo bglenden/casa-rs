@@ -1,7 +1,7 @@
 # Release process
 
 Truth class: normative
-Last reality check: 2026-12-13
+Last reality check: 2026-12-16
 Verification: just docs-check
 
 ## Define the release scope and milestone
@@ -196,6 +196,29 @@ workflows when qualifying a final release or patch.
   `--no-casa`. Record the generated `summary.md` and `summary.json` (plus any
   documented waivers or exclusions) in the release PR or milestone before
   tagging an RC or final release.
+- **Run CASA Guide tutorial parity and preserve golden CASA oracle caches.**
+  Verify implemented tutorials listed in
+  [`tools/tutorial-parity/registry.json`](https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/registry.json)
+  via [`tools/tutorial-parity/run_tutorial_parity.py`](https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/run_tutorial_parity.py)
+  and record the resulting summary in the release PR or milestone. Maintain
+  durable golden CASA oracle bookkeeping outside ephemeral `target/`
+  directories (on portable external SSD mirrored to long-term NAS/archive
+  storage):
+  - Retain downloaded tutorial archives (`CASA_RS_TUTORIAL_DATA_ROOT`), pinned
+    CASA oracle outputs (`<work-root>/<tutorial-id>/casa/`, `casa.log`, and
+    `casa/summary.json`), and a machine-readable `oracle_manifest.json`
+    recording the CASA version (`6.7.6-14`), `tutorials/<id>.py` SHA-256, and
+    capture timestamp.
+  - Never delete preserved `<tutorial-id>/casa/` directories during routine
+    build or runtime artifact cleanup unless the pinned CASA version, input
+    data, or tutorial task sequence changes; reuse them so subsequent RC
+    checks run only `casa-rs` (`CASA_RS_TUTORIAL_ENGINE=native`) plus
+    `compare_products.py` rather than repeating multi-hour CASA runs (~10+ h
+    for Phase 1.0 and ~1.3 h for Phase 1.1).
+  - Before disconnecting from home/NAS storage (e.g., before travel), ensure
+    required `casatestdata` (`CASA_RS_TESTDATA_ROOT`), tutorial datasets, and
+    golden CASA oracle caches are mirrored onto the portable external SSD so
+    offline RC qualification does not require multi-tens-of-GB transfers.
 - **Check macOS first launch.** On a fresh Mac with default Gatekeeper
   settings, install a rehearsal wheel with pip, import the native Python
   extension, and run a task. Record any warnings or blocks. After publication,
