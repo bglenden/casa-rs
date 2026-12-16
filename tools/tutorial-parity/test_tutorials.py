@@ -47,6 +47,37 @@ def test_disk_uses_bundled_antenna_list_with_compact_measures(tmp_path: Path) ->
     assert code == 0
 
 
+def test_aca_rejects_a_caught_feather_exception_even_without_images(tmp_path: Path) -> None:
+    casa, native = tmp_path / "casa", tmp_path / "native"
+    for root in (casa, native):
+        root.mkdir()
+        (root / "summary.json").write_text(json.dumps({"casa_simanalyze_feather_bug": False}))
+    assert task_errors(casa, native) == {}
+    (casa / "summary.json").write_text(json.dumps({"casa_simanalyze_feather_bug": True}))
+    errors = task_errors(casa, native)
+    assert "feather" in errors["casa/task_gaps/simanalyze"]
+    assert classify_result({"passed": True, "comparison": {"task_errors": errors}})[0] == "FAIL"
+
+
+def test_native_only_feather_image_has_no_comparison(tmp_path: Path) -> None:
+    from unittest.mock import Mock
+
+    import numpy as np
+
+    from compare_helpers import inspect_native_only_image
+
+    (tmp_path / "table.dat").touch()
+    (tmp_path / "table.info").write_text("Type = Image")
+    tools = Mock()
+    tools.image.return_value.getchunk.side_effect = [np.array([2.0]), np.array([True])]
+    report = inspect_native_only_image(tmp_path, tools, np, reason="missing CASA image")
+    assert report["finite"] and report["peak_native"] == 2.0
+    assert not report["passed"]
+    status, differences = classify_result({"passed": True, "comparison": {"images": {"out": report}}})
+    assert status == "FAIL"
+    assert "missing CASA image" in str(differences)
+
+
 def test_caught_execution_errors_are_not_deferred_steps(tmp_path: Path) -> None:
     casa, native = tmp_path / "casa", tmp_path / "native"
     for root in (casa, native):

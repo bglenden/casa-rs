@@ -461,6 +461,9 @@ def _find_failing_items(result: dict[str, Any]) -> list[tuple[str, str]]:
         failures.append(("manual_automask_restarted", "missing successful restart"))
     for name, info in (comp.get("images") or {}).items():
         if isinstance(info, dict) and not info.get("passed", True):
+            if info.get("known_casa_bug"):
+                failures.append((name, str(info["known_casa_bug"])))
+                continue
             nrms = info.get("nrms")
             nrms_str = f"{float(nrms):.3e}" if isinstance(nrms, (int, float)) else "n/a"
             failures.append((name, f"NRMS {nrms_str}, mask_diff={_mask_mismatches(info)}"))
