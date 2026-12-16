@@ -57,8 +57,10 @@ pub fn metadata_coordinate_pair(x: MsAxis, y: MsAxis) -> Option<PointDimensions>
     }
     let channel = match (x, y) {
         (MsAxis::Channel, MsAxis::Frequency) => true,
-        // PlotMSIndexer uses one Field and Time per visibility buffer.
-        (MsAxis::Elevation, MsAxis::Time) | (MsAxis::Time, MsAxis::Field) => false,
+        // PlotMSIndexer uses one array elevation, field and time per buffer.
+        (MsAxis::Elevation, MsAxis::Time) | (MsAxis::Time, MsAxis::Elevation | MsAxis::Field) => {
+            false
+        }
         _ => return None,
     };
     Some(PointDimensions {

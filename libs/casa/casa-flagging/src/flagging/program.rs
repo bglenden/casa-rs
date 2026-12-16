@@ -665,7 +665,16 @@ fn stage_selected_ms_request(
             channel_selections,
             correlations,
             request.action.value(),
-            selected_flag_row_policy(correlations, SelectedFlagRowPolicy::ChangedSamples),
+            // FlagAgentBase::iterateInRows applies the row flag even when
+            // all the selected samples already have the requested value.
+            selected_flag_row_policy(
+                correlations,
+                if channel_selections.is_none() {
+                    SelectedFlagRowPolicy::AllSelectedRows
+                } else {
+                    SelectedFlagRowPolicy::ChangedSamples
+                },
+            ),
             request.cancellation.as_ref(),
         ),
         FlagDataMode::Clip => apply_clip_flags(
