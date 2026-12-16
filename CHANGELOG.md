@@ -15,6 +15,11 @@ modes and restrictions. This release targets headless use.
 - **Calibration.** When one scan and field are selected,
   `solint='inf'` keeps early integrations in the same solution as the
   rest of their spectral window, even when windows start at different times.
+  Gain solves reject intervals with no measurable signal and retain
+  exact fits to nonzero data. Delay and bandpass solution times include
+  partially flagged baselines with a zero median channel weight.
+  `smoothcal` follows CASA's lower-median rule for series longer than
+  100 rows, including sparsely populated smoothing windows.
 - **PlotMS and deconvolution.** Plot time-averaged visibility ratios
   against UV distance. Standalone `deconvolve` products retain the
   memory estimates recorded in the gridded reference image.

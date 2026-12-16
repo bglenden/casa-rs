@@ -392,3 +392,27 @@ fn solve_recovers_from_tiny_previous_channel_seed_gains() {
         );
     }
 }
+
+#[test]
+fn zero_residual_requires_a_constrained_visibility_signal() {
+    // 3C129 SPW 14, 2015-02-27 23:02:27 UTC. Positive weights but
+    // zero data in both parallel hands cannot determine antenna gains.
+    let unity = Complex32::new(1.0, 0.0);
+    let solve = |data| {
+        let graph = four_antenna_graph(&[data; 4], unity);
+        solve_graphs(
+            &[graph.clone(), graph],
+            GainType::G,
+            GainSolveMode::AmplitudePhase,
+            options(3),
+            SolveStart::Guess,
+        )
+    };
+    assert!(solve(Complex32::default()).is_none());
+    // A perfect, nonzero calibration signal can also give zero chi-square.
+    let fit = solve(unity).expect("valid exact fit");
+    for receptor in fit.receptors {
+        assert_eq!(receptor.solved.len(), 4);
+        assert!(receptor.gains.values().all(|&g| g == unity));
+    }
+}
