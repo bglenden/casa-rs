@@ -215,6 +215,24 @@ the restored assertions above and post-merge qualification. The
 original private CASA import. The release wheel still needs its own run.
 Shared suites, paired scripts and supplemental tests are separate.
 
+### Fixture staging for the release replay
+
+The runner copies fixture data into a private directory. For a Multi-MS it
+recreates links between tables that share the same directory in the input.
+It copies independent tables separately, even if their contents match.
+Some upstream tests pass the resolved input path to the shell unquoted.
+If `--out` resolves to a path containing spaces or shell metacharacters,
+the runner uses the system temporary directory for the staged inputs and
+working copies. Choose a shell-safe `TMPDIR` with room for both copies.
+The requested `--out` directory still holds the reports.
+
+On 15 December 2026 a focused Apple M2 replay used CASA 6.7.6.14,
+the existing native build and casatestdata `f66117094`. The staged
+`fixplanets` MMS retained 18 root subtable links without sharing writes
+with the original. All 17 cases passed on each implementation, with the
+same case IDs as the earlier audit. This result leaves the historical
+counts above intact. Repeat the comparison on the release wheel.
+
 ### R1.1 evidence index
 
 The [initial implementation PR](https://github.com/bglenden/casa-rs/pull/2731)
