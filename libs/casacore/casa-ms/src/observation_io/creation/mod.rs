@@ -31,12 +31,15 @@
 //! feature) share this machinery; converting into an MSv2 is a plan over
 //! one input.
 
+mod column_blocks;
 mod combine;
 mod inputs;
 pub mod lockstep;
 pub mod losses;
 mod memory;
+mod msv2_ancillary;
 mod msv2_append;
+mod msv2_asdm;
 mod msv2_ephemeris;
 mod msv2_feed;
 mod msv2_identity;

@@ -12619,3 +12619,33 @@ whereas `casa-rs` applies the selected scan-time interval filter (`Interval::sel
 consistently across `SysPower.bin` and all auxiliary tables (`727,577` `SYSPOWER`
 rows and `727,947` `rq` rows). `casa-rs` retains scan-time filtering per CASA's
 documented `ignore_time=False` contract and `SysPower.xml` behavior.
+
+## W49A concat keeps only the first SYSPOWER and CALDEVICE tables (#177)
+
+Run the four `statwt(datacolumn="data")` calls and `concat` from the
+[W49A guide replay](tutorial-parity/w49a.md) with CASA 6.7.6.14. The task
+orders the inputs by observing time (B, A, D, C), copies B, then calls
+`ms.concatenate` for each donor. The C++ `MSConcat` path merges WEATHER
+and SYSCAL. It has no corresponding merge for SYSPOWER or CALDEVICE.
+
+| Table | B | A | D | C | CASA output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SYSPOWER | 290600 | 290600 | 290656 | 290653 | 290600 |
+| CALDEVICE | 27 | 27 | 27 | 27 | 27 |
+| WEATHER | 180 | 180 | 179 | 180 | 719 |
+| FLAG_CMD | 1074 | 1244 | 866 | 897 | 1074 |
+| ASDM_RECEIVER | 16 | 16 | 16 | 16 | 16 |
+
+The CASA output contains visibility rows from all four observations.
+Dropping the donor measurements leaves incomplete calibration provenance.
+For these tables the native comparison uses each original input as the
+reference, with antenna and spectral-window IDs translated to output rows.
+The output retains the original negative wildcard ID for weather records.
+An ID with no valid mapping must prevent publication.
+
+Raw ASDM tables require separate handling. Each W49A input contains
+16 ASDM_RECEIVER rows. CASA retains only B's 16. The MSv2 writer keeps
+all four tables intact because equal ASDM tags can identify different
+entities in separate observations. The [W49A replay](tutorial-parity/w49a.md#raw-asdm-tables)
+describes how to locate each copy. A unified tag and reference mapping
+is tracked in [#2765](https://github.com/bglenden/casa-rs/issues/2765).
