@@ -20,7 +20,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 
-from compare_helpers import compare_listobs_summary, is_casa_image_dir, task_errors  # noqa: E402
+from compare_helpers import compare_listobs_summary, compare_overlay_points, is_casa_image_dir, task_errors  # noqa: E402
 from fetch_casaguide import wikitext_to_jupytext  # noqa: E402
 from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
 from plot_compare import compare_png_pairs, inspect_png  # noqa: E402
@@ -58,6 +58,58 @@ def test_caught_execution_errors_are_not_deferred_steps(tmp_path: Path) -> None:
     assert classify_result({"passed": True, "comparison": {"task_errors": errors}})[0] == "FAIL"
     (native / "summary.json").write_text(json.dumps({"plotms_errors": {"test.png": "bad axis"}}))
     assert task_errors(casa, native)["native/plotms_errors/test.png"] == "bad axis"
+
+
+@pytest.mark.parametrize("script", [
+    "alma_m100_band3_singledish", "alma_m100_data_weights", "vla_3c129_pband_continuum",
+    "vla_3c75_polarization", "vla_g192_bandpass_slope", "vla_g55_flagging",
+    "vla_mg0414_pband_line", "vla_self_calibration",
+])
+def test_standalone_export_preserves_other_figures(script: str, tmp_path: Path, monkeypatch) -> None:
+    # Execute just the notebook cell. No full tutorial dataset or GUI is needed.
+    monkeypatch.chdir(tmp_path)
+    path = REPO_ROOT / "tutorials" / f"{script}.py"
+    module = ast.parse(path.read_text(encoding="utf-8"))
+    module.body = [f for f in module.body if isinstance(f, ast.FunctionDef) and f.name == "_save_plotms"]
+    assert len(module.body) == 1
+    errors = {}
+    sibling = tmp_path / "weights_layer0.png"
+    sibling.write_bytes(b"first layer")
+
+    def export(plotfile, **options):
+        if options.get("iteraxis"):
+            (tmp_path / "weights_Spw3.png").write_bytes(b"updated page")
+
+    import shutil
+
+    env = dict(WORK_DIR=tmp_path, SUMMARY={"plotms_errors": errors}, plotms=export,
+               Path=Path, RUN_INTERACTIVE_PLOTS=False, Any=object, shutil=shutil)
+    exec(compile(module, str(path), "exec"), env)
+    save = env["_save_plotms"]
+    save("weights.png")
+    assert "weights.png" in errors and not (tmp_path / "weights.png").exists()
+    errors.clear()
+    save("weights.png", iteraxis="spw")
+    assert not errors and (tmp_path / "weights.png").read_bytes() == b"updated page"
+    assert sibling.read_bytes() == b"first layer"
+
+
+def test_overlay_requires_both_series_and_checks_coordinates(tmp_path: Path) -> None:
+    casa, native = tmp_path / "casa", tmp_path / "native"
+    casa.mkdir()
+    native.mkdir()
+    name = "first.txt"
+    (casa / name).write_text("# two points\n1 0.1\n2 -2\n")
+    assert not compare_overlay_points(casa, native, name, 2)["passed"]
+    for data in ("1 0.1\n", "2 -2\n1 0.1\n", "1 0.1\n2 nan\n", "1 0.1\n2 -2.1\n", "bad"):
+        (native / name).write_text(data)
+        assert not compare_overlay_points(casa, native, name, 2)["passed"]
+    (native / name).write_text("1 0.1001\n2 -2\n")
+    assert compare_overlay_points(casa, native, name, 2)["passed"]
+    assert not compare_overlay_points(casa, native, name, 2, exact_y=True)["passed"]
+    (native / name).write_text("1 0.1\n2 -2\n")
+    assert compare_overlay_points(casa, native, name, 2, exact_y=True)["passed"]
+    assert not compare_overlay_points(casa, native, name, 3, exact_y=True)["passed"]
 
 
 def test_listobs_requires_real_counts_for_each_dataset(tmp_path: Path) -> None:

@@ -463,7 +463,7 @@
           "kind": "tar",
           "url": "https://casa.nrao.edu/Data/EVLA/Pband/P_band_3C129.tgz",
           "filename": "P_band_3C129.tgz",
-          "sha256": null,
+          "sha256": "552b8e2fbf91c043de447d0cc8b5ce3d1ab8e6965b14c97e82c9c9ac87236a82",
           "extract": true,
           "copy": false,
           "requires": ["imag-test-copy.57080.956837025464"]

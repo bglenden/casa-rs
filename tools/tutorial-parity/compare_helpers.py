@@ -26,6 +26,35 @@ def nrms(actual: Any, expected: Any) -> float:
     return diff / denom if denom > 0 else (0.0 if diff == 0 else math.inf)
 
 
+def compare_overlay_points(
+    casa_dir: Path, native_dir: Path, filename: str, expected_rows: int, *, exact_y: bool = False
+) -> dict[str, Any]:
+    """Check the plotted samples, including order, before comparing the rendered overlay."""
+    import numpy as np
+
+    try:
+        reference, actual = (
+            np.loadtxt(root / filename, usecols=(0, 1), ndmin=2) for root in (casa_dir, native_dir)
+        )
+    except (ValueError, OSError) as error:
+        return {"passed": False, "error": str(error)}
+    result = {"rows": len(reference), "native_rows": len(actual), "expected_rows": expected_rows, "passed": False}
+    if reference.shape != (expected_rows, 2) or actual.shape != reference.shape:
+        return result
+    if not np.isfinite(reference).all() or not np.isfinite(actual).all():
+        return {**result, "error": "Non-finite PlotMS coordinate"}
+    x_equal = bool(np.array_equal(actual[:, 0], reference[:, 0]))
+    difference = float(np.max(np.abs(actual[:, 1] - reference[:, 1])))
+    y_error = nrms(actual[:, 1], reference[:, 1])
+    return {
+        **result,
+        "x_equal": x_equal,
+        "max_y_error": difference,
+        "y_nrms": y_error if math.isfinite(y_error) else None,
+        "passed": x_equal and (difference == 0 if exact_y else y_error <= 1e-3),
+    }
+
+
 def task_errors(casa_dir: Path, native_dir: Path) -> dict[str, str]:
     """A caught exception is still a failed step, even if both engines raised it."""
     errors = {}

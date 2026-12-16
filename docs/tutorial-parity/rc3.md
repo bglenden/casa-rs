@@ -93,7 +93,9 @@ decision on each remaining difference.
 | [M100 data weights](m100-data-weights.md) and combination | The full-resolution 12 m and 7 m inputs have different channel counts. Compare combined rows by key and report physical order separately. The combination uses the supplied TP cube from the ACA reference archive. The optional joint SDINT step is outside 1.0. |
 | M100 single dish | The uncalibrated TP archive requires ASDM import options outside the 1.0 profile. Testing the imaging task in isolation cannot establish an end-to-end pass. |
 | [VLA 3C391](vla-3c391.md) | All flags matched in both MeasurementSets. The first multiscale CLEAN failed the restored, PB-corrected and residual comparisons at 0.00107, 0.00209 and 0.02474. The self-calibrated images passed. |
-| VLA G55, self-calibration, 3C75, 3C129 and MG0414 | Check the individual engine and product records for each guide. Optional 1.1 sections, including wideband PB correction, rotation-measure fitting, antenna plots and interactive viewers, do not contribute passes. |
+| VLA G55 | The flags agree after time and frequency cropping. A later calibration-sensitive difference affects 2,452 of 699,494,400 flags. See the controls below. |
+| VLA self-calibration | Both MeasurementSets, eight calibration tables and the SNR comparison passed. Four spectral-index or error images fail exact mask comparison. |
+| VLA 3C75, 3C129 and MG0414 | Check the individual engine and product records for each guide. Optional 1.1 sections, including wideband PB correction, rotation-measure fitting, antenna plots and interactive viewers, do not contribute passes. |
 
 See the [CASA behavior notes](<../CASA (C++) bugs.md>) for the restart,
 model metadata and sky-model selection controls. The development runs
@@ -134,6 +136,31 @@ PSF already differed by 0.0512 and the sum of weights by 0.00665. The
 controls that reproduced CASA's use of two coordinate frames in the cube
 density weights. This is an independent comparison failure. The controls
 do not establish that every later difference is due to weighting.
+
+## VLA flagging and self-calibration
+
+On G55, the initial phase and bandpass solutions have normalized errors
+of 0.0000124 and 0.00000238. The corrected visibility error is 0.00000329.
+Replaying the nine flagging and extension steps on a common calibrated
+input gave identical flags and row flags on both engines. This held with
+either engine supplying the input. It isolates the sensitivity to the
+calibrated data, while the independent runs still fail exact agreement.
+
+In the self-calibration guide, the preliminary spectral-index and error
+masks differ at one pixel. The first self-calibrated pair differ at three.
+For each engine, solving the two-term system with the PSF peaks and residual
+planes and taking 10% of the positive peak of the zeroth solution reproduced
+the intensity cutoff. Applying it to the restored intensity reproduced
+each saved mask exactly. The cutoffs were about 12.3856 and 6.28134
+microJy per beam. All four pixels lie within 0.00028 microJy per beam
+of the corresponding cutoff on both engines.
+
+For the two static overlays the native scripts export each series and
+draw the pair with Matplotlib. CASA supplies the reference overlay. The
+self-calibration phase series had 174 and six samples, with a maximum
+difference of 0.0003 degrees. Both M100 weight series agreed exactly
+over 414,120 and 77,554 samples. This checks the data used for each
+figure. Persistent PlotMS sessions remain outside the 1.0 API.
 
 ## M100 visibility matching
 
