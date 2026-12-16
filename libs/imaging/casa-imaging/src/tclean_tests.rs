@@ -332,6 +332,11 @@ fn casa_values_become_the_request_casa_rs_runs() {
             wprojplanes: NonZeroUsize::new(8)
         }
     );
+    assert_eq!(request(json!({"threshold": "1mJy/beam"})).threshold, 0.001);
+    assert_eq!(
+        refusal(json!({"threshold": "1Jy/pixel"})).parameter,
+        "threshold"
+    );
     // Bare numbers are CASA's units: Jy and arcseconds.
     let bare = request(json!({ "threshold": 0.002, "cell": 0.5, "imsize": [64, 32] }));
     assert_eq!(

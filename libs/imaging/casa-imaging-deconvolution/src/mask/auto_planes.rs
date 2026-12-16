@@ -315,8 +315,14 @@ where
 {
     validate_auto_controls(state.controls)?;
     let cells = shape[0] * shape[1];
+    // A saved user mask with identical planes is stored once. Each channel
+    // inherits that plane before auto-multithresh computes new support.
     if state.previous.is_some_and(|mask| {
-        mask.shape != shape || mask.coordinate != state.coordinate || mask.planes != planes
+        mask.shape != shape
+            || mask.coordinate != state.coordinate
+            || !mask
+                .planes
+                .covers(planes.channels(), planes.polarizations())
     }) {
         return Err(MaskError::ShapeMismatch.into());
     }

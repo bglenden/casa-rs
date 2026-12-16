@@ -144,3 +144,16 @@ fn doubles_stream_as_cpp_writes_them() {
         assert_eq!(stream_double(value), written, "{value}");
     }
 }
+
+#[test]
+fn flux_per_beam_requires_a_flux_density_and_a_literal_beam() {
+    use super::flux_per_beam_numerator;
+
+    assert_eq!(
+        flux_per_beam_numerator(" 1.200 mJy/beam "),
+        Some("1.200 mJy")
+    );
+    for invalid in ["1/beam", "1K/beam", "1Jy/pixel", "1Jy/beam/beam", "1Jy"] {
+        assert_eq!(flux_per_beam_numerator(invalid), None);
+    }
+}
