@@ -70,7 +70,7 @@ plots open. See the [updated full guide run](#full-guide-channel-plots) below.
 
 ## Full guide channel plots
 
-The [data weights guide](../../tutorials/alma_m100_data_weights.py) now
+The [data weights guide](https://github.com/bglenden/casa-rs/blob/700500667044b036abb045d4025b1ca7cf2914f7/tutorials/alma_m100_data_weights.py) now
 runs through both concatenations and the plots on the full archives.
 The 1.0 RC3 native rehearsal took 2,614 s on the Mac mini, peaked at
 10.62 GiB resident memory and reported no task gaps or plotting errors.
