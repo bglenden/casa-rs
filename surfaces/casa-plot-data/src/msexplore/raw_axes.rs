@@ -2,6 +2,7 @@
 //! Validate visibility axes before loading rows and prepare only their required geometry.
 use super::*;
 use plotms_ordinates::PointDimensions;
+#[derive(Clone, Copy)]
 pub(super) struct Axes {
     pub(super) needs_row_axes: bool,
     pub(super) array_horizontal: bool,

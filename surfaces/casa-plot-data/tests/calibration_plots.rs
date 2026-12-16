@@ -3,7 +3,11 @@
 #[path = "../../../libs/casa/casa-calibration/tests/common/mod.rs"]
 mod common;
 
+#[cfg(feature = "slow-tests")]
+use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "slow-tests")]
+use std::process::Command;
 
 use casa_core::{ArrayValue, Complex32, RecordField, RecordValue, ScalarValue, Value};
 use casa_ms::MsSelection;
@@ -112,7 +116,7 @@ fn bandpass_frequency_plot_reads_channelized_cparam() {
 #[test]
 fn casa_generated_gain_and_bandpass_tables_build_plot_payloads() {
     let dir = tempdir().expect("tempdir");
-    let (phase_gcal, _t_gcal, bandpass) = match common::generate_casa_exemplars(dir.path()) {
+    let (phase_gcal, _t_gcal, bandpass) = match generate_casa_exemplars(dir.path()) {
         Ok(paths) => paths,
         Err(reason) => {
             eprintln!("{reason}");
@@ -295,4 +299,111 @@ fn save_spectral_window_subtable(path: &Path) {
         ]))
         .expect("row");
     table.save(TableOptions::new(path)).expect("save spw");
+}
+
+#[cfg(feature = "slow-tests")]
+fn generate_casa_exemplars(output_dir: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let Some(python) = casa_test_support::discover_casa_python() else {
+        return Err("CASA calibration exemplars skipped: no CASA-capable python found via CASA_RS_CASA_PYTHON, CASA_PYTHON, python3, or python".into());
+    };
+    let Some(source_ms) = casa_test_support::casatestdata_path("measurementset/vla/ngc5921.ms")
+        .filter(|path| path.exists())
+    else {
+        return Err("CASA calibration exemplars skipped: missing ngc5921.ms under CASA_RS_TESTDATA_ROOT or ../casatestdata".into());
+    };
+    let ms_path = output_dir.join("ngc5921.ms");
+    copy_measurement_set(&source_ms, &ms_path)?;
+    let script = r#"
+import os
+from casatasks import bandpass, gaincal
+
+vis = os.environ["CASA_RS_CAL_MS"]
+out = os.environ["CASA_RS_CAL_OUT"]
+phase = os.path.join(out, "phase.gcal")
+tsolve = os.path.join(out, "t.gcal")
+bp = os.path.join(out, "b.bcal")
+
+gaincal(
+    vis=vis,
+    caltable=phase,
+    field="0",
+    spw="0",
+    solint="inf",
+    refant="VA15",
+    calmode="p",
+    minsnr=0.0,
+)
+gaincal(
+    vis=vis,
+    caltable=tsolve,
+    field="0",
+    spw="0",
+    solint="inf",
+    refant="VA15",
+    calmode="p",
+    gaintype="T",
+    minsnr=0.0,
+)
+bandpass(
+    vis=vis,
+    caltable=bp,
+    field="0",
+    spw="0",
+    solint="inf",
+    refant="VA15",
+    bandtype="B",
+    gaintable=[phase],
+    minsnr=0.0,
+)
+"#;
+    let output = Command::new(&python.program)
+        .current_dir(output_dir)
+        .env("CASA_RS_CAL_MS", &ms_path)
+        .env("CASA_RS_CAL_OUT", output_dir)
+        .arg("-c")
+        .arg(script)
+        .output()
+        .map_err(|error| format!("spawn {}: {error}", python.program.display()))?;
+    if !output.status.success() {
+        return Err(format!(
+            "CASA exemplar generation failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok((
+        output_dir.join("phase.gcal"),
+        output_dir.join("t.gcal"),
+        output_dir.join("b.bcal"),
+    ))
+}
+
+#[cfg(feature = "slow-tests")]
+fn copy_measurement_set(source: &Path, destination: &Path) -> Result<(), String> {
+    if source.is_dir() {
+        fs::create_dir_all(destination).map_err(|error| {
+            format!(
+                "create destination directory {}: {error}",
+                destination.display()
+            )
+        })?;
+        for entry in fs::read_dir(source).map_err(|error| {
+            format!(
+                "read MeasurementSet directory {}: {error}",
+                source.display()
+            )
+        })? {
+            let entry = entry.map_err(|error| format!("read directory entry: {error}"))?;
+            copy_measurement_set(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    fs::copy(source, destination).map_err(|error| {
+        format!(
+            "copy MeasurementSet file {} -> {}: {error}",
+            source.display(),
+            destination.display()
+        )
+    })?;
+    Ok(())
 }
