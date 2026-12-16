@@ -266,6 +266,13 @@ fn stream_tfcrop_batches(
     Ok(changes)
 }
 
+type TfcropGroupEvaluation = (
+    Vec<bool>,
+    Vec<bool>,
+    Vec<bool>,
+    Vec<(Option<i32>, Vec<Sample>)>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_tfcrop_groups(
     flags_by_row: &BTreeMap<usize, ArrayD<bool>>,
@@ -283,7 +290,7 @@ fn evaluate_tfcrop_groups(
     widths: Option<&[u32]>,
     corr_admitted: bool,
     view: Option<&SharedFlagView>,
-) -> Result<(Vec<bool>, Vec<bool>, Vec<bool>, Vec<(Option<i32>, Vec<Sample>)>), FlaggingError> {
+) -> Result<TfcropGroupEvaluation, FlaggingError> {
     let mut modified = vec![false; samples.len()];
     let mut freq_flags = vec![false; samples.len()];
     let mut time_flags = vec![false; samples.len()];

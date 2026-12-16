@@ -538,12 +538,9 @@ fn sdfixscan_pressed_out_overwrite_and_front_end() {
     );
 }
 
-#[test]
-fn sdcal_ps_apply_handles_mixed_autocorr_crosscorr_and_crossfeed_rows() {
-    let dir = tempdir().unwrap();
-    let ms_path = dir.path().join("mixed_sd.ms");
+fn build_mixed_sd_ms(ms_path: &Path) {
     let builder = MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data);
-    let mut ms = MeasurementSet::create(&ms_path, builder).expect("create MS");
+    let mut ms = MeasurementSet::create(ms_path, builder).expect("create MS");
     populate_sd_subtables(&mut ms);
     ms.antenna_mut()
         .unwrap()
@@ -588,7 +585,10 @@ fn sdcal_ps_apply_handles_mixed_autocorr_crosscorr_and_crossfeed_rows() {
             &[
                 ("NUM_CHAN", Value::Scalar(ScalarValue::Int32(8))),
                 ("NAME", Value::Scalar(ScalarValue::String("SPW1".into()))),
-                ("REF_FREQUENCY", Value::Scalar(ScalarValue::Float64(1.15e11))),
+                (
+                    "REF_FREQUENCY",
+                    Value::Scalar(ScalarValue::Float64(1.15e11)),
+                ),
                 (
                     "TOTAL_BANDWIDTH",
                     Value::Scalar(ScalarValue::Float64(8.0e6)),
@@ -671,7 +671,10 @@ fn sdcal_ps_apply_handles_mixed_autocorr_crosscorr_and_crossfeed_rows() {
             ("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(dd))),
             ("SCAN_NUMBER", Value::Scalar(ScalarValue::Int32(1))),
             ("STATE_ID", Value::Scalar(ScalarValue::Int32(state))),
-            ("TIME", Value::Scalar(ScalarValue::Float64(59_000.0 * 86_400.0 + t))),
+            (
+                "TIME",
+                Value::Scalar(ScalarValue::Float64(59_000.0 * 86_400.0 + t)),
+            ),
             (
                 "TIME_CENTROID",
                 Value::Scalar(ScalarValue::Float64(59_000.0 * 86_400.0 + t)),
@@ -724,11 +727,21 @@ fn sdcal_ps_apply_handles_mixed_autocorr_crosscorr_and_crossfeed_rows() {
     // Row 5: 4-pol cross-corr row (dd=2 -> spw 1, 4 pol) -> skipped safely without error/OOB
     push_row(0, 1, 0, 0, 2, 1, 10.0, Complex32::new(3.0, -1.0));
     ms.save().unwrap();
+}
+
+#[test]
+fn sdcal_ps_apply_handles_mixed_autocorr_crosscorr_and_crossfeed_rows() {
+    let dir = tempdir().unwrap();
+    let ms_path = dir.path().join("mixed_sd.ms");
+    build_mixed_sd_ms(&ms_path);
 
     let (reply, _) = run_task_in_process(
         "sdcal",
         BTreeMap::from([
-            ("infile".into(), ParameterValue::String("mixed_sd.ms".into())),
+            (
+                "infile".into(),
+                ParameterValue::String("mixed_sd.ms".into()),
+            ),
             ("calmode".into(), ParameterValue::String("ps,apply".into())),
             ("spw".into(), ParameterValue::String("1".into())),
         ]),

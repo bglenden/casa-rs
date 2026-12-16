@@ -455,7 +455,8 @@ pub(super) fn build_generic_visibility_scatter_with_averaging(
         }
         let weight_values =
             float_axis_values(&*selected_weights.get(row_slot)?, corr_count, "WEIGHT")?;
-        let sigma_values = float_axis_values(&*selected_sigmas.get(row_slot)?, corr_count, "SIGMA")?;
+        let sigma_values =
+            float_axis_values(&*selected_sigmas.get(row_slot)?, corr_count, "SIGMA")?;
         let buffer_first = time_bins
             .and_then(|plan| plan.input_buffer_first_slot(row_slot))
             .or(channel_buffer_first);

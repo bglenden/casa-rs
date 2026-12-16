@@ -120,8 +120,8 @@ mod write_flags;
 
 use autoflag_stream::*;
 use clip_quack::*;
-use rflag_stream::stream_rflag_batches;
 use rflag::*;
+use rflag_stream::stream_rflag_batches;
 use samples::*;
 use selection::*;
 pub use tfcrop::TfcropFit;

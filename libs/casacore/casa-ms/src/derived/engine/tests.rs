@@ -564,8 +564,8 @@ fn integration_uvw_projection_matches_casa_calcuvw_across_frames() {
     assert!(updated > 0);
     let reopened = MeasurementSet::open(&ms_path).unwrap();
     let uvw = crate::selection::load_uvw_column(reopened.main_table(), &[0]).unwrap()[0];
-    for axis in 0..3 {
-        let err = (uvw[axis] - cases[0].1[axis]).abs();
+    for (axis, (&value, &expected)) in uvw.iter().zip(&cases[0].1).enumerate() {
+        let err = (value - expected).abs();
         assert!(err < 1.0e-5, "recalculated row 0 axis {axis}: err={err}");
     }
 }

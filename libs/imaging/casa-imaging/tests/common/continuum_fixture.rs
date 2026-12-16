@@ -495,11 +495,13 @@ fn populate_spectral_windows_and_feeds(
         ..
     } = options;
     for spw in 0..spectral_window_count {
-        let base_frequency_hz = options.first_frequency_hz.unwrap_or(if options.native_evla_cf {
-            3.0e9
-        } else {
-            44.0e9
-        });
+        let base_frequency_hz = options
+            .first_frequency_hz
+            .unwrap_or(if options.native_evla_cf {
+                3.0e9
+            } else {
+                44.0e9
+            });
         let first_frequency_hz = base_frequency_hz + spw as f64 * 100.0e6;
         let frequency = Value::Array(ArrayValue::Float64(
             ArrayD::from_shape_vec(

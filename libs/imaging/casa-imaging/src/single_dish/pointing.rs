@@ -192,14 +192,16 @@ fn selected_direction(
     let selected = if let Some(intervals) = series.intervals_s() {
         let mut found = None;
         for tolerance in [epsilon, interval / 2.0] {
-            let max_reach = 0.5 * series.intervals_s().map_or(0.0, |v| {
-                v.iter().copied().fold(0.0_f64, f64::max)
-            }) + tolerance;
+            let max_reach = 0.5
+                * series
+                    .intervals_s()
+                    .map_or(0.0, |v| v.iter().copied().fold(0.0_f64, f64::max))
+                + tolerance;
             let lo = times.partition_point(|knot| *knot < time - max_reach);
             let hi = times.partition_point(|knot| *knot <= time + max_reach);
-            if let Some(pos) = (lo..hi)
-                .find(|&i| intervals[i] > 0.0 && (times[i] - time).abs() <= intervals[i] / 2.0 + tolerance)
-            {
+            if let Some(pos) = (lo..hi).find(|&i| {
+                intervals[i] > 0.0 && (times[i] - time).abs() <= intervals[i] / 2.0 + tolerance
+            }) {
                 found = Some(pos);
                 break;
             }
@@ -300,7 +302,11 @@ impl PointingInterpolator {
                 let pos = times.partition_point(|&t| t < time);
                 let idx = pos.saturating_sub(1).min(n - 2);
                 let dt = times[idx + 1] - times[idx];
-                let frac = if dt > 0.0 { (time - times[idx]) / dt } else { 0.0 };
+                let frac = if dt > 0.0 {
+                    (time - times[idx]) / dt
+                } else {
+                    0.0
+                };
                 [
                     dirs[idx][0] + frac * (dirs[idx + 1][0] - dirs[idx][0]),
                     dirs[idx][1] + frac * (dirs[idx + 1][1] - dirs[idx][1]),

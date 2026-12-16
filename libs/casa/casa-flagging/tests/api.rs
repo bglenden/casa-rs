@@ -1148,14 +1148,12 @@ fn multi_batch_streaming_tfcrop_rflag_and_manual_preserve_outliers_and_totals() 
             ArrayD::from_shape_vec(IxDyn(&[NUM_CORR, NUM_CHAN]).f(), data).unwrap(),
         ))
     };
-    let empty_flags = Value::Array(ArrayValue::Bool(
-        ArrayD::from_elem(IxDyn(&[NUM_CORR, NUM_CHAN]).f(), false),
-    ));
-    let unit_vec = |val: f32| {
-        Value::Array(ArrayValue::Float32(
-            ArrayD::from_elem(vec![NUM_CORR], val),
-        ))
-    };
+    let empty_flags = Value::Array(ArrayValue::Bool(ArrayD::from_elem(
+        IxDyn(&[NUM_CORR, NUM_CHAN]).f(),
+        false,
+    )));
+    let unit_vec =
+        |val: f32| Value::Array(ArrayValue::Float32(ArrayD::from_elem(vec![NUM_CORR], val)));
     let base_dir = temp.path().join("base");
     std::fs::create_dir_all(&base_dir).expect("base dir");
     let base_path = create_msexplore_fixture_ms(&base_dir);
@@ -1282,13 +1280,18 @@ fn multi_batch_streaming_tfcrop_rflag_and_manual_preserve_outliers_and_totals() 
     };
     let calc = flagdata_ms_program(
         MeasurementSet::open(&rflag_path).expect("open rflag calc MS"),
-        &[rflag_req.clone()],
+        std::slice::from_ref(&rflag_req),
         false,
         true,
         None,
     )
     .expect("rflag calculate multi-batch");
-    assert!(calc[0].as_ref().and_then(|r| r.rflag_report.as_ref()).is_some());
+    assert!(
+        calc[0]
+            .as_ref()
+            .and_then(|r| r.rflag_report.as_ref())
+            .is_some()
+    );
 
     let applied = flagdata_path(&rflag_path, &rflag_req).expect("rflag apply multi-batch");
     assert!(applied.changed_samples >= 2);

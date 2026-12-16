@@ -26,10 +26,10 @@ pub(super) fn unique_selected_rows(selected_rows: &[usize]) -> Vec<usize> {
 
 /// Group sorted `timed` rows into contiguous slices of whole baselines, each
 /// targeting at most `max_rows` rows (never splitting a single baseline group).
-pub(super) fn pack_baseline_batches<'a>(
-    timed: &'a [ClipTimedRow],
+pub(super) fn pack_baseline_batches(
+    timed: &[ClipTimedRow],
     max_rows: usize,
-) -> Vec<&'a [ClipTimedRow]> {
+) -> Vec<&[ClipTimedRow]> {
     let limit = max_rows.max(1);
     let mut batches = Vec::new();
     let mut batch_start = 0;
@@ -102,17 +102,32 @@ mod tests {
         let mut timed = Vec::new();
         // Three rows on baseline (0, 1), two rows on (0, 2), five rows on (1, 2).
         for row in 0..3 {
-            timed.push(ClipTimedRow::integration_fixture_row(row, row as f64, [0, 1]));
+            timed.push(ClipTimedRow::integration_fixture_row(
+                row,
+                row as f64,
+                [0, 1],
+            ));
         }
         for row in 3..5 {
-            timed.push(ClipTimedRow::integration_fixture_row(row, row as f64, [0, 2]));
+            timed.push(ClipTimedRow::integration_fixture_row(
+                row,
+                row as f64,
+                [0, 2],
+            ));
         }
         for row in 5..10 {
-            timed.push(ClipTimedRow::integration_fixture_row(row, row as f64, [1, 2]));
+            timed.push(ClipTimedRow::integration_fixture_row(
+                row,
+                row as f64,
+                [1, 2],
+            ));
         }
         let batches = pack_baseline_batches(&timed, 4);
         assert_eq!(batches.len(), 3);
-        assert_eq!(batches[0].iter().map(|r| r.row).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(
+            batches[0].iter().map(|r| r.row).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
         assert_eq!(batches[1].iter().map(|r| r.row).collect::<Vec<_>>(), [3, 4]);
         assert_eq!(
             batches[2].iter().map(|r| r.row).collect::<Vec<_>>(),

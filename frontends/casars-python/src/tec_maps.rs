@@ -18,10 +18,7 @@ fn ionex_err(error: IonexError) -> PyErr {
 }
 
 #[pyfunction]
-pub(crate) fn _tec_maps_observation_window(
-    py: Python<'_>,
-    vis: PathBuf,
-) -> PyResult<Py<PyAny>> {
+pub(crate) fn _tec_maps_observation_window(py: Python<'_>, vis: PathBuf) -> PyResult<Py<PyAny>> {
     let window = py
         .detach(move || ms_tec_observation_window(&vis))
         .map_err(ionex_err)?;
@@ -52,14 +49,7 @@ pub(crate) fn _tec_maps_create_from_ionex(
 ) -> PyResult<Py<PyAny>> {
     let result = py
         .detach(move || {
-            create_tec_images_from_ionex(
-                &vis,
-                &ionex_paths,
-                &tec_type,
-                &prefix,
-                site_lon,
-                site_lat,
-            )
+            create_tec_images_from_ionex(&vis, &ionex_paths, &tec_type, &prefix, site_lon, site_lat)
         })
         .map_err(ionex_err)?;
     let dict = PyDict::new(py);
@@ -95,7 +85,10 @@ pub(crate) fn _tec_maps_parse_ionex(py: Python<'_>, ionex_path: PathBuf) -> PyRe
 }
 
 #[pyfunction]
-#[expect(clippy::too_many_arguments, reason = "Matches CASA make_image arguments")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Matches CASA make_image arguments"
+)]
 pub(crate) fn _tec_maps_write_image(
     py: Python<'_>,
     path: PathBuf,

@@ -237,15 +237,11 @@ impl PagedArrayColumn<'_> {
             .map_err(|error| error.to_string())?
             .array_cells_owned(&self.row_indices[row_slot..end])
             .map_err(|error| error.to_string())?;
-        let next_window_rows = cells
-            .iter()
-            .flatten()
-            .next()
-            .map_or(window_rows, |sample| {
-                let cell_bytes = estimate_cell_bytes(sample).max(1);
-                (TARGET_PAGE_WINDOW_BYTES / cell_bytes)
-                    .clamp(MIN_PAGE_WINDOW_ROWS, MAX_PAGE_WINDOW_ROWS)
-            });
+        let next_window_rows = cells.iter().flatten().next().map_or(window_rows, |sample| {
+            let cell_bytes = estimate_cell_bytes(sample).max(1);
+            (TARGET_PAGE_WINDOW_BYTES / cell_bytes)
+                .clamp(MIN_PAGE_WINDOW_ROWS, MAX_PAGE_WINDOW_ROWS)
+        });
         *self.window.borrow_mut() = PagedWindow {
             start: row_slot,
             cells,

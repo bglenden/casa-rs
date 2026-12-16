@@ -15,9 +15,7 @@ use super::image_output::Destination;
 use super::selected_image::{check, publish};
 use super::{SPEED_OF_LIGHT_M_S, ensure_outfile_does_not_alias_input, patch_saved_coords_keyword};
 use crate::plane::PlaneIndex;
-use crate::regrid::{
-    RegridTemplate, Regridded, regrid_direction, regrid_direction_and_frequency,
-};
+use crate::regrid::{RegridTemplate, Regridded, regrid_direction, regrid_direction_and_frequency};
 use crate::{FeatherRequest, FeatherSummary};
 use casa_images::resample::RegridMethod;
 use casa_images::{
@@ -295,7 +293,9 @@ fn regrid_low_single_beam(
     // so rest-frequency differences must not block feathering matching cubes or
     // 1-channel continuum planes.
     if let (Some(target), Some(source)) = (
-        template.coordinates.find_coordinate(CoordinateType::Spectral),
+        template
+            .coordinates
+            .find_coordinate(CoordinateType::Spectral),
         low.coordinates().find_coordinate(CoordinateType::Spectral),
     ) && let [Some(out_axis), Some(in_axis)] = [
         template

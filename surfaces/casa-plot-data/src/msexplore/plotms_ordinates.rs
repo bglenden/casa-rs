@@ -427,7 +427,12 @@ impl WeightedVisibilityStats {
         })
     }
 
-    fn project(&self, axis: MsAxis, scalar_average: bool, zero_invalid_weight: bool) -> Option<f64> {
+    fn project(
+        &self,
+        axis: MsAxis,
+        scalar_average: bool,
+        zero_invalid_weight: bool,
+    ) -> Option<f64> {
         if self.count == 0 {
             return None;
         }
@@ -438,9 +443,11 @@ impl WeightedVisibilityStats {
             return if scalar_average {
                 match axis {
                     MsAxis::Amplitude => Some(self.unweighted_amp_sum / self.count as f64),
-                    MsAxis::Phase => {
-                        Some(self.unweighted_sin_sum.atan2(self.unweighted_cos_sum).to_degrees())
-                    }
+                    MsAxis::Phase => Some(
+                        self.unweighted_sin_sum
+                            .atan2(self.unweighted_cos_sum)
+                            .to_degrees(),
+                    ),
                     MsAxis::Real => Some(self.unweighted_sum.re / self.count as f64),
                     MsAxis::Imaginary => Some(self.unweighted_sum.im / self.count as f64),
                     _ => None,
@@ -459,9 +466,11 @@ impl WeightedVisibilityStats {
         if scalar_average {
             match axis {
                 MsAxis::Amplitude => Some(self.weighted_amp_sum / self.weight_sum),
-                MsAxis::Phase => {
-                    Some(self.weighted_sin_sum.atan2(self.weighted_cos_sum).to_degrees())
-                }
+                MsAxis::Phase => Some(
+                    self.weighted_sin_sum
+                        .atan2(self.weighted_cos_sum)
+                        .to_degrees(),
+                ),
                 MsAxis::Real => Some(self.weighted_sum.re / self.weight_sum),
                 MsAxis::Imaginary => Some(self.weighted_sum.im / self.weight_sum),
                 _ => None,
@@ -1355,12 +1364,25 @@ mod tests {
         for (&v, &w) in samples.iter().zip(&weights) {
             stats.push(v, w);
         }
-        assert!((stats.vector_mean().unwrap() - vector_mean(&samples, &weights).unwrap()).norm() < 1e-12);
+        assert!(
+            (stats.vector_mean().unwrap() - vector_mean(&samples, &weights).unwrap()).norm()
+                < 1e-12
+        );
         for scalar in [false, true] {
-            for axis in [MsAxis::Amplitude, MsAxis::Phase, MsAxis::Real, MsAxis::Imaginary] {
+            for axis in [
+                MsAxis::Amplitude,
+                MsAxis::Phase,
+                MsAxis::Real,
+                MsAxis::Imaginary,
+            ] {
                 let got = stats.project(axis, scalar, false).unwrap();
-                let expected = compute_weighted_visibility_math(axis, &samples, &weights, scalar, false).unwrap();
-                assert!((got - expected).abs() < 1e-12, "scalar={scalar} axis={axis:?}");
+                let expected =
+                    compute_weighted_visibility_math(axis, &samples, &weights, scalar, false)
+                        .unwrap();
+                assert!(
+                    (got - expected).abs() < 1e-12,
+                    "scalar={scalar} axis={axis:?}"
+                );
             }
         }
 
@@ -1371,11 +1393,20 @@ mod tests {
             zero_stats.push(v, w);
         }
         assert_eq!(zero_stats.vector_mean().unwrap(), Complex64::new(0.0, 0.0));
-        assert_eq!(zero_stats.project(MsAxis::Amplitude, false, true), Some(0.0));
-        for axis in [MsAxis::Amplitude, MsAxis::Phase, MsAxis::Real, MsAxis::Imaginary] {
+        assert_eq!(
+            zero_stats.project(MsAxis::Amplitude, false, true),
+            Some(0.0)
+        );
+        for axis in [
+            MsAxis::Amplitude,
+            MsAxis::Phase,
+            MsAxis::Real,
+            MsAxis::Imaginary,
+        ] {
             let got = zero_stats.project(axis, true, false).unwrap();
             let expected =
-                compute_weighted_visibility_math(axis, &samples, &zero_weights, true, false).unwrap();
+                compute_weighted_visibility_math(axis, &samples, &zero_weights, true, false)
+                    .unwrap();
             assert!((got - expected).abs() < 1e-12);
         }
     }

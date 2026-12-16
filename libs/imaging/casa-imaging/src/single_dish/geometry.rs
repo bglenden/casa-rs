@@ -9,9 +9,8 @@ use casa_core::measures::frame::MeasFrame;
 use casa_core::quanta::{Quantity, Unit};
 use casa_imaging_runtime::{Demand, admit};
 use casa_observation::{
-    AccessRequest, AntennaId, BatchBuffers, Catalogue, CorrelationRequest, FieldId,
-    FieldSelection, Grouping, Observation, PartitionId, ReadEvent, Roles, TimeSelection,
-    WeightRequest,
+    AccessRequest, AntennaId, BatchBuffers, Catalogue, CorrelationRequest, FieldId, FieldSelection,
+    Grouping, Observation, PartitionId, ReadEvent, Roles, TimeSelection, WeightRequest,
 };
 use serde_json::Value;
 
@@ -21,26 +20,43 @@ use crate::RunContext;
 const GEOMETRY_BATCH_BYTES: usize = 4 << 20;
 const ARCSEC_PER_RAD: f64 = 180.0 * 3600.0 / PI;
 
+pub(super) struct GeometrySpec<'a> {
+    pub(super) size_arg: &'a [Value],
+    pub(super) cell_arg: &'a [Value],
+    pub(super) phasecenter: &'a str,
+    pub(super) frequency_hz: f64,
+}
+
 pub(super) fn resolve_direction_and_size(
     observation: &dyn Observation,
     partitions: &[PartitionId],
     selected_fields: &[FieldId],
     selected_antennas: &[AntennaId],
-    size_arg: &[Value],
-    cell_arg: &[Value],
-    phasecenter: &str,
-    frequency_hz: f64,
+    spec: GeometrySpec<'_>,
     context: &RunContext,
 ) -> Result<(DirectionCoordinate, [usize; 2], Option<MovingSource>), TotalPowerError> {
+    let GeometrySpec {
+        size_arg,
+        cell_arg,
+        phasecenter,
+        frequency_hz,
+    } = spec;
     let catalogue = observation.catalogue();
-    let cell = resolve_cell(catalogue, partitions[0], selected_antennas, cell_arg, frequency_hz)?;
+    let cell = resolve_cell(
+        catalogue,
+        partitions[0],
+        selected_antennas,
+        cell_arg,
+        frequency_hz,
+    )?;
     let parsed_phase = parse_phasecenter(catalogue, selected_fields, phasecenter)?;
 
     let need_extent = size_arg.is_empty()
-        || size_arg
-            .iter()
-            .any(|v| v.as_i64().is_some_and(|n| n <= 0))
-        || matches!(parsed_phase, PhaseSpec::Auto { .. } | PhaseSpec::Moving { .. });
+        || size_arg.iter().any(|v| v.as_i64().is_some_and(|n| n <= 0))
+        || matches!(
+            parsed_phase,
+            PhaseSpec::Auto { .. } | PhaseSpec::Moving { .. }
+        );
 
     let (center, extent, base_frame, moving_source) = if need_extent {
         let base_frame = parsed_phase.frame();
@@ -239,11 +255,7 @@ fn resolve_imsize(
     extent: Option<[f64; 2]>,
     cell: [f64; 2],
 ) -> Result<[usize; 2], TotalPowerError> {
-    if !size_arg.is_empty()
-        && size_arg
-            .iter()
-            .all(|v| v.as_i64().is_some_and(|n| n > 0))
-    {
+    if !size_arg.is_empty() && size_arg.iter().all(|v| v.as_i64().is_some_and(|n| n > 0)) {
         let axis_size = |axis: usize| -> Result<usize, TotalPowerError> {
             size_arg
                 .get(axis)
@@ -379,7 +391,8 @@ fn pointing_extent(
     let max_lon = longitudes.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let min_lat = latitudes.iter().copied().fold(f64::INFINITY, f64::min);
     let max_lat = latitudes.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let center = first_moving_center.unwrap_or([0.5 * (min_lon + max_lon), 0.5 * (min_lat + max_lat)]);
+    let center =
+        first_moving_center.unwrap_or([0.5 * (min_lon + max_lon), 0.5 * (min_lat + max_lat)]);
     let decl_corr = center[1].cos().abs().max(1.0e-8);
     Ok(PointingExtent {
         center,
@@ -416,15 +429,19 @@ pub(super) fn moving_direction(
             let j2000 = casa_core::measures::ephemeris::topocentric_j2000(
                 sample.position_m,
                 ephem.frame(),
-                &obs_pos,
+                obs_pos,
                 frame,
             )
             .map_err(failure)?;
-            let azel = j2000.convert_to(DirectionRef::AZEL, frame).map_err(failure)?;
+            let azel = j2000
+                .convert_to(DirectionRef::AZEL, frame)
+                .map_err(failure)?;
             return azel.convert_to(out_frame, frame).map_err(failure);
         }
     };
-    let azel = body_dir.convert_to(DirectionRef::AZEL, frame).map_err(failure)?;
+    let azel = body_dir
+        .convert_to(DirectionRef::AZEL, frame)
+        .map_err(failure)?;
     azel.convert_to(out_frame, frame).map_err(failure)
 }
 

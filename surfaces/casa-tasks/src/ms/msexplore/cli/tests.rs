@@ -488,9 +488,18 @@ fn avgchannel_accepts_scientific_notation_integers_and_rejects_invalid_values() 
         .map_err(|failure| failure.message)
     };
 
-    assert_eq!(parse_plotms("1e8").expect("1e8").avgchannel, Some(100_000_000));
-    assert_eq!(parse_plotms("2.5e3").expect("2.5e3").avgchannel, Some(2_500));
-    assert_eq!(parse_plotms("1e30").expect("1e30").avgchannel, Some(usize::MAX));
+    assert_eq!(
+        parse_plotms("1e8").expect("1e8").avgchannel,
+        Some(100_000_000)
+    );
+    assert_eq!(
+        parse_plotms("2.5e3").expect("2.5e3").avgchannel,
+        Some(2_500)
+    );
+    assert_eq!(
+        parse_plotms("1e30").expect("1e30").avgchannel,
+        Some(usize::MAX)
+    );
 
     for bad in ["-1", "-1e8", "1.5", "1e-2", "inf", "NaN"] {
         let error = parse_plotms(bad).expect_err(&format!("expected {bad:?} to be rejected"));

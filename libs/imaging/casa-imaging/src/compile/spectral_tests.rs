@@ -320,7 +320,11 @@ fn explicit_cube_restfreq_succeeds_when_source_rows_disagree() {
         .field_mut()
         .expect("FIELD")
         .table_mut()
-        .fill_column_range("SOURCE_ID", RowRange::new(0, 1), Value::Scalar(ScalarValue::Int32(0)))
+        .fill_column_range(
+            "SOURCE_ID",
+            RowRange::new(0, 1),
+            Value::Scalar(ScalarValue::Int32(0)),
+        )
         .expect("set SOURCE_ID");
     let source = stored
         .subtable_mut(SubtableId::Source)

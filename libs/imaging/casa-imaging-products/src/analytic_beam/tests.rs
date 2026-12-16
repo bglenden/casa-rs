@@ -115,8 +115,7 @@ fn evla_common_s_band_uses_casa_sampled_power_lookup() {
 
 #[test]
 fn evla_common_p_band_uses_five_term_casa_sampled_power_lookup() {
-    let pattern =
-        super::evla_common_pattern(344.0e6).expect("344 MHz is in EVLA P band");
+    let pattern = super::evla_common_pattern(344.0e6).expect("344 MHz is in EVLA P band");
     assert_eq!(
         pattern.coefficients(),
         &[1.0, -0.974e-3, 4.09e-7, -0.76e-10, 0.53e-14]

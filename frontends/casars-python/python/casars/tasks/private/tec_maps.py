@@ -110,7 +110,7 @@ def _locate_or_fetch_ionex(ymd_date: str) -> tuple[Path | None, str]:
                 ftps.quit()
             except ftplib.all_errors:
                 pass
-    except (ftplib.all_errors, OSError, subprocess.SubprocessError):
+    except (*ftplib.all_errors, OSError, subprocess.SubprocessError):
         return None, ""
     return None, ""
 

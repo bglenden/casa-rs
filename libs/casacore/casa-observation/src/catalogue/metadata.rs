@@ -587,12 +587,21 @@ mod tests {
 
     #[test]
     fn glob_matcher_covers_stars_and_question_marks() {
-        assert!(matches_intent_pattern("OBSERVE_TARGET#ON_SOURCE", "*ON_SOURCE*"));
-        assert!(matches_intent_pattern("OBSERVE_TARGET#ON_SOURCE", "OBSERVE_*"));
+        assert!(matches_intent_pattern(
+            "OBSERVE_TARGET#ON_SOURCE",
+            "*ON_SOURCE*"
+        ));
+        assert!(matches_intent_pattern(
+            "OBSERVE_TARGET#ON_SOURCE",
+            "OBSERVE_*"
+        ));
         assert!(matches_intent_pattern("AB", "A?"));
         assert!(!matches_intent_pattern("ABC", "A?"));
         assert!(matches_intent_pattern("B", "A,B"));
-        assert!(!matches_intent_pattern("OBSERVE_TARGET#ON_SOURCE", "OBSERVE_TARGET"));
+        assert!(!matches_intent_pattern(
+            "OBSERVE_TARGET#ON_SOURCE",
+            "OBSERVE_TARGET"
+        ));
     }
 
     /// Window metadata one store leaves unstated does not keep two

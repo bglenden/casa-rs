@@ -218,11 +218,7 @@ pub(super) fn prepare(
     })
 }
 
-fn sort_skymodel_candidates(
-    models: &mut [PathBuf],
-    search: &str,
-    prefer_interferometric: bool,
-) {
+fn sort_skymodel_candidates(models: &mut [PathBuf], search: &str, prefer_interferometric: bool) {
     models.sort_by_key(|path| {
         let name = path.file_name().unwrap().to_string_lossy();
         (

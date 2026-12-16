@@ -844,7 +844,11 @@ fn linear_feed_parang_propagates_prior_flags_in_viscal_order() {
                     cell.set(Value::Array(ArrayValue::Float64(
                         ArrayD::from_shape_vec(
                             vec![3],
-                            vec![-1_601_185.4 + 100.0 * (ant as f64), -5_041_977.5, 3_554_875.9],
+                            vec![
+                                -1_601_185.4 + 100.0 * (ant as f64),
+                                -5_041_977.5,
+                                3_554_875.9,
+                            ],
                         )
                         .unwrap(),
                     )))
@@ -883,7 +887,9 @@ fn linear_feed_parang_propagates_prior_flags_in_viscal_order() {
         let zero = Complex32::new(0.0, 0.0);
         let data = ArrayD::from_shape_vec(
             IxDyn(&[4, 2]).f(),
-            vec![stokes_i, zero, zero, stokes_i, stokes_i, zero, zero, stokes_i],
+            vec![
+                stokes_i, zero, zero, stokes_i, stokes_i, zero, zero, stokes_i,
+            ],
         )
         .unwrap();
         let flags = ArrayD::from_shape_vec(IxDyn(&[4, 2]).f(), vec![false; 8]).unwrap();

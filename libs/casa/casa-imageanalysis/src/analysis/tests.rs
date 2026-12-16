@@ -149,7 +149,9 @@ fn immath_pol_modes_reduce_multi_stokes_perplanebeams_to_single_stokes() {
     let mut image = PagedImage::<f32>::create(vec![3, 2, 4, 3], coordinates, &source).unwrap();
     let data = casa_core::ArrayD::from_shape_vec(
         ndarray::IxDyn(&[3, 2, 4, 3]).f(),
-        (0..(3 * 2 * 4 * 3)).map(|v| (v as f32 + 1.0) * 0.1).collect(),
+        (0..(3 * 2 * 4 * 3))
+            .map(|v| (v as f32 + 1.0) * 0.1)
+            .collect(),
     )
     .unwrap();
     image.put_slice(&data, &[0, 0, 0, 0]).unwrap();

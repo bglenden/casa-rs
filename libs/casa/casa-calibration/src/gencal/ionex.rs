@@ -148,10 +148,11 @@ struct HeaderState {
 /// Returns an error if the MeasurementSet or its `OBSERVATION` table cannot be
 /// read or contains no finite time ranges.
 pub fn ms_tec_observation_window(ms_path: &Path) -> Result<MsObservationTecWindow, IonexError> {
-    let ms = MeasurementSet::open(ms_path).map_err(|e| IonexError::MeasurementSet(e.to_string()))?;
-    let obs = ms
-        .subtable(SubtableId::Observation)
-        .ok_or_else(|| IonexError::MeasurementSet("MeasurementSet missing OBSERVATION subtable".into()))?;
+    let ms =
+        MeasurementSet::open(ms_path).map_err(|e| IonexError::MeasurementSet(e.to_string()))?;
+    let obs = ms.subtable(SubtableId::Observation).ok_or_else(|| {
+        IonexError::MeasurementSet("MeasurementSet missing OBSERVATION subtable".into())
+    })?;
     let col = obs
         .column_accessor("TIME_RANGE")
         .map_err(|e| IonexError::MeasurementSet(e.to_string()))?;
@@ -244,12 +245,14 @@ pub fn parse_ionex_str(text: &str) -> Result<IonexGrid, IonexError> {
     parse_ionex_reader(text.as_bytes())
 }
 
+type IonexGridState = (Array3<f32>, Array3<f32>, usize, usize, usize, f64, f64, f64);
+
 fn parse_ionex_reader<R: BufRead>(mut reader: R) -> Result<IonexGrid, IonexError> {
     let mut header = HeaderState::default();
     let mut line = String::new();
     let mut section = Section::Header;
 
-    let mut grid: Option<(Array3<f32>, Array3<f32>, usize, usize, usize, f64, f64, f64)> = None;
+    let mut grid: Option<IonexGridState> = None;
     let mut tec_map_count = 0_usize;
     let mut rms_map_count = 0_usize;
     let mut active_map_idx: Option<usize> = None;
@@ -269,25 +272,28 @@ fn parse_ionex_reader<R: BufRead>(mut reader: R) -> Result<IonexGrid, IonexError
 
         if section == Section::Header {
             if label == "END OF HEADER" {
-                let num_maps = header
-                    .num_maps
-                    .filter(|&n| n >= 2)
-                    .ok_or_else(|| IonexError::InvalidFormat("MAPS IN FILE missing or < 2".into()))?;
-                let (start_lat, end_lat, dlat) = header
-                    .lat
-                    .ok_or_else(|| IonexError::InvalidFormat("LAT1 / LAT2 / DLAT missing".into()))?;
-                let (start_lon, end_lon, dlon) = header
-                    .lon
-                    .ok_or_else(|| IonexError::InvalidFormat("LON1 / LON2 / DLON missing".into()))?;
+                let num_maps = header.num_maps.filter(|&n| n >= 2).ok_or_else(|| {
+                    IonexError::InvalidFormat("MAPS IN FILE missing or < 2".into())
+                })?;
+                let (start_lat, end_lat, dlat) = header.lat.ok_or_else(|| {
+                    IonexError::InvalidFormat("LAT1 / LAT2 / DLAT missing".into())
+                })?;
+                let (start_lon, end_lon, dlon) = header.lon.ok_or_else(|| {
+                    IonexError::InvalidFormat("LON1 / LON2 / DLON missing".into())
+                })?;
                 if dlat == 0.0 || dlon == 0.0 {
-                    return Err(IonexError::InvalidFormat("DLAT/DLON must be nonzero".into()));
+                    return Err(IonexError::InvalidFormat(
+                        "DLAT/DLON must be nonzero".into(),
+                    ));
                 }
                 let points_lat = grid_point_count(start_lat, end_lat, dlat, "LAT")?;
                 let points_lon = grid_point_count(start_lon, end_lon, dlon, "LON")?;
                 let scale = 10.0_f64.powi(header.exponent.unwrap_or(-1));
                 let tec = Array3::zeros((points_lon, points_lat, num_maps).f());
                 let rms = Array3::zeros((points_lon, points_lat, num_maps).f());
-                grid = Some((tec, rms, points_lon, points_lat, num_maps, start_lat, dlat, scale));
+                grid = Some((
+                    tec, rms, points_lon, points_lat, num_maps, start_lat, dlat, scale,
+                ));
                 section = Section::Body;
                 continue;
             }
@@ -346,7 +352,11 @@ fn parse_ionex_reader<R: BufRead>(mut reader: R) -> Result<IonexGrid, IonexError
                 section = Section::Body;
             }
             "LAT/LON1/LON2/DLON/H" if matches!(section, Section::Tec | Section::Rms) => {
-                let target = if section == Section::Tec { &mut *tec } else { &mut *rms };
+                let target = if section == Section::Tec {
+                    &mut *tec
+                } else {
+                    &mut *rms
+                };
                 flush_lat_row(
                     target,
                     active_map_idx,
@@ -371,7 +381,10 @@ fn parse_ionex_reader<R: BufRead>(mut reader: R) -> Result<IonexGrid, IonexError
                 active_lat_idx = Some(lat_idx as usize);
             }
             _ if matches!(section, Section::Tec | Section::Rms) && active_lat_idx.is_some() => {
-                let data_part = if trimmed.len() >= 60 && !label.is_empty() && label.chars().any(|c| c.is_ascii_alphabetic()) {
+                let data_part = if trimmed.len() >= 60
+                    && !label.is_empty()
+                    && label.chars().any(|c| c.is_ascii_alphabetic())
+                {
                     &trimmed[..60]
                 } else {
                     trimmed
@@ -457,7 +470,11 @@ fn ionex_label(line: &str) -> String {
         .join(" ")
 }
 
-fn parse_header_line(trimmed: &str, label: &str, header: &mut HeaderState) -> Result<(), IonexError> {
+fn parse_header_line(
+    trimmed: &str,
+    label: &str,
+    header: &mut HeaderState,
+) -> Result<(), IonexError> {
     let body = trimmed
         .rfind(label)
         .filter(|_| !label.is_empty())
@@ -525,9 +542,7 @@ fn parse_ionex_lat(line: &str) -> Result<f64, IonexError> {
     let trimmed = line.trim_start();
     let mut end = 0;
     for (idx, ch) in trimmed.char_indices() {
-        if idx == 0 && (ch == '-' || ch == '+') {
-            end = idx + ch.len_utf8();
-        } else if ch.is_ascii_digit() || ch == '.' {
+        if (idx == 0 && (ch == '-' || ch == '+')) || ch.is_ascii_digit() || ch == '.' {
             end = idx + ch.len_utf8();
         } else {
             break;
@@ -685,6 +700,10 @@ pub fn sample_site_zenith_tec(
 /// # Errors
 ///
 /// Returns an error if the image directory cannot be replaced or written.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Matches CASA TEC image LinearCoordinate parameter set"
+)]
 pub fn write_tec_image(
     path: &Path,
     ref_lon_deg: f64,
@@ -713,8 +732,8 @@ pub fn write_tec_image(
 
     let shape = data.shape().to_vec();
     let dyn_data = data.view().into_dyn();
-    let mut image =
-        PagedImage::<f32>::create(shape, coords, path).map_err(|e| IonexError::Image(e.to_string()))?;
+    let mut image = PagedImage::<f32>::create(shape, coords, path)
+        .map_err(|e| IonexError::Image(e.to_string()))?;
     image
         .put_slice_view(dyn_data, &[0, 0, 0])
         .map_err(|e| IonexError::Image(e.to_string()))?;
@@ -920,78 +939,87 @@ mod tests {
         assert_eq!(opened.axis_names(), ["Long", "Lat", "Time"]);
         assert_eq!(
             opened.table().keywords().get("TYPE"),
-            Some(&Value::Scalar(ScalarValue::String("IGS_Final_Product".into())))
+            Some(&Value::Scalar(ScalarValue::String(
+                "IGS_Final_Product".into()
+            )))
         );
         let pixels = opened.get().unwrap();
         assert!((pixels[[0, 0, 0]] - 12.0).abs() < 1e-5);
         assert!((pixels[[0, 2, 0]] - 10.0).abs() < 1e-5);
     }
 
-    #[test]
-    fn create_tec_images_from_ionex_feeds_gencal_tecim() {
-        use crate::gencal::{GencalRequest, GencalServiceOptions, GencalType, gencal_with_output_mode};
-        use crate::output::CalibrationOutputMode;
-        use casa_core::{ArrayValue, PrimitiveType, RecordField, RecordValue};
-        use casa_ms::schema::{self, SubtableId};
-        use casa_ms::{ColumnDef, ColumnKind, MeasurementSetBuilder};
-        use ndarray::{ArrayD, IxDyn};
+    fn ionex_default_col(c: &casa_ms::ColumnDef) -> Value {
+        use casa_core::{ArrayValue, PrimitiveType};
+        use casa_ms::ColumnKind;
+        use ndarray::ArrayD;
 
-        fn default_col(c: &ColumnDef) -> Value {
-            match c.column_kind {
-                ColumnKind::Scalar => match c.data_type {
-                    PrimitiveType::Int32 => Value::Scalar(ScalarValue::Int32(0)),
-                    PrimitiveType::Float64 => Value::Scalar(ScalarValue::Float64(0.0)),
-                    PrimitiveType::Bool => Value::Scalar(ScalarValue::Bool(false)),
-                    PrimitiveType::String => Value::Scalar(ScalarValue::String(String::new())),
-                    _ => Value::Scalar(ScalarValue::Float64(0.0)),
-                },
-                ColumnKind::FixedArray { shape } => {
-                    let n: usize = shape.iter().product();
-                    Value::Array(ArrayValue::Float64(
-                        ArrayD::from_shape_vec(shape.to_vec(), vec![0.0; n]).unwrap(),
-                    ))
-                }
-                ColumnKind::VariableArray { ndim } => {
-                    let shape = vec![1; ndim];
-                    let n: usize = shape.iter().product();
-                    match c.data_type {
-                        PrimitiveType::Bool => Value::Array(ArrayValue::Bool(
-                            ArrayD::from_shape_vec(shape, vec![false; n]).unwrap(),
-                        )),
-                        PrimitiveType::Float32 => Value::Array(ArrayValue::Float32(
-                            ArrayD::from_shape_vec(shape, vec![0.0; n]).unwrap(),
-                        )),
-                        PrimitiveType::Int32 => Value::Array(ArrayValue::Int32(
-                            ArrayD::from_shape_vec(shape, vec![0; n]).unwrap(),
-                        )),
-                        PrimitiveType::String => Value::Array(ArrayValue::String(
-                            ArrayD::from_shape_vec(shape, vec![String::new(); n]).unwrap(),
-                        )),
-                        _ => Value::Array(ArrayValue::Float64(
-                            ArrayD::from_shape_vec(shape, vec![0.0; n]).unwrap(),
-                        )),
-                    }
+        match c.column_kind {
+            ColumnKind::Scalar => match c.data_type {
+                PrimitiveType::Int32 => Value::Scalar(ScalarValue::Int32(0)),
+                PrimitiveType::Float64 => Value::Scalar(ScalarValue::Float64(0.0)),
+                PrimitiveType::Bool => Value::Scalar(ScalarValue::Bool(false)),
+                PrimitiveType::String => Value::Scalar(ScalarValue::String(String::new())),
+                _ => Value::Scalar(ScalarValue::Float64(0.0)),
+            },
+            ColumnKind::FixedArray { shape } => {
+                let n: usize = shape.iter().product();
+                Value::Array(ArrayValue::Float64(
+                    ArrayD::from_shape_vec(shape.to_vec(), vec![0.0; n]).unwrap(),
+                ))
+            }
+            ColumnKind::VariableArray { ndim } => {
+                let shape = vec![1; ndim];
+                let n: usize = shape.iter().product();
+                match c.data_type {
+                    PrimitiveType::Bool => Value::Array(ArrayValue::Bool(
+                        ArrayD::from_shape_vec(shape, vec![false; n]).unwrap(),
+                    )),
+                    PrimitiveType::Float32 => Value::Array(ArrayValue::Float32(
+                        ArrayD::from_shape_vec(shape, vec![0.0; n]).unwrap(),
+                    )),
+                    PrimitiveType::Int32 => Value::Array(ArrayValue::Int32(
+                        ArrayD::from_shape_vec(shape, vec![0; n]).unwrap(),
+                    )),
+                    PrimitiveType::String => Value::Array(ArrayValue::String(
+                        ArrayD::from_shape_vec(shape, vec![String::new(); n]).unwrap(),
+                    )),
+                    _ => Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(shape, vec![0.0; n]).unwrap(),
+                    )),
                 }
             }
         }
-        fn sub_row(defs: &[ColumnDef], overrides: &[(&str, Value)]) -> RecordValue {
-            RecordValue::new(
-                defs.iter()
-                    .map(|c| {
-                        let v = overrides
-                            .iter()
-                            .find(|(k, _)| *k == c.name)
-                            .map_or_else(|| default_col(c), |(_, val)| val.clone());
-                        RecordField::new(c.name, v)
-                    })
-                    .collect(),
-            )
-        }
+    }
 
-        let dir = tempdir().unwrap();
-        let ms_path = dir.path().join("vla_tec.ms");
-        let mut ms = MeasurementSet::create(&ms_path, MeasurementSetBuilder::new()).unwrap();
-        let t0 = 57_645.0_f64 * SECONDS_PER_DAY;
+    fn ionex_sub_row(
+        defs: &[casa_ms::ColumnDef],
+        overrides: &[(&str, Value)],
+    ) -> casa_core::RecordValue {
+        use casa_core::{RecordField, RecordValue};
+
+        RecordValue::new(
+            defs.iter()
+                .map(|c| {
+                    let v = overrides
+                        .iter()
+                        .find(|(k, _)| *k == c.name)
+                        .map_or_else(|| ionex_default_col(c), |(_, val)| val.clone());
+                    RecordField::new(c.name, v)
+                })
+                .collect(),
+        )
+    }
+
+    fn build_vla_tec_ms(ms_path: &Path, t0: f64) {
+        use casa_core::{ArrayValue, RecordField, RecordValue};
+        use casa_ms::schema::{self, SubtableId};
+        use casa_ms::{ColumnDef, MeasurementSetBuilder};
+        use ndarray::{ArrayD, IxDyn};
+
+        let sub_row = ionex_sub_row;
+        let default_col = ionex_default_col;
+
+        let mut ms = MeasurementSet::create(ms_path, MeasurementSetBuilder::new()).unwrap();
         ms.antenna_mut()
             .unwrap()
             .add_antenna(
@@ -1044,10 +1072,7 @@ mod tests {
                 schema::spectral_window::REQUIRED_COLUMNS,
                 &[
                     ("NUM_CHAN", Value::Scalar(ScalarValue::Int32(1))),
-                    (
-                        "REF_FREQUENCY",
-                        Value::Scalar(ScalarValue::Float64(3.0e8)),
-                    ),
+                    ("REF_FREQUENCY", Value::Scalar(ScalarValue::Float64(3.0e8))),
                     (
                         "CHAN_FREQ",
                         Value::Array(ArrayValue::Float64(
@@ -1111,7 +1136,9 @@ mod tests {
                 .iter()
                 .map(|c| {
                     let val = match c.name() {
-                        "TIME" | "TIME_CENTROID" => Value::Scalar(ScalarValue::Float64(t0 + 2700.0)),
+                        "TIME" | "TIME_CENTROID" => {
+                            Value::Scalar(ScalarValue::Float64(t0 + 2700.0))
+                        }
                         "INTERVAL" | "EXPOSURE" => Value::Scalar(ScalarValue::Float64(10.0)),
                         "SCAN_NUMBER" => Value::Scalar(ScalarValue::Int32(1)),
                         "FLAG" => Value::Array(ArrayValue::Bool(ArrayD::from_elem(
@@ -1131,7 +1158,10 @@ mod tests {
                         _ => all_cols
                             .iter()
                             .find(|def| def.name == c.name())
-                            .map_or_else(|| Value::Scalar(ScalarValue::Int32(0)), |d| default_col(d)),
+                            .map_or_else(
+                                || Value::Scalar(ScalarValue::Int32(0)),
+                                |d| default_col(d),
+                            ),
                     };
                     RecordField::new(c.name(), val)
                 })
@@ -1139,7 +1169,19 @@ mod tests {
         );
         ms.main_table_mut().add_row(main_row).unwrap();
         ms.save().unwrap();
-        drop(ms);
+    }
+
+    #[test]
+    fn create_tec_images_from_ionex_feeds_gencal_tecim() {
+        use crate::gencal::{
+            GencalRequest, GencalServiceOptions, GencalType, gencal_with_output_mode,
+        };
+        use crate::output::CalibrationOutputMode;
+
+        let dir = tempdir().unwrap();
+        let ms_path = dir.path().join("vla_tec.ms");
+        let t0 = 57_645.0_f64 * SECONDS_PER_DAY;
+        build_vla_tec_ms(&ms_path, t0);
 
         let ionex_path = dir.path().join("igsg2580.16i");
         let mut global_ionex = String::from(

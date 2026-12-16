@@ -436,7 +436,13 @@ mod tests {
 
     #[test]
     fn delay_axis_supports_all_k_delay_subtypes_and_fringe() {
-        for subtype in ["K Jones", "Kcross Jones", "KMBD Jones", "K WVR", "Fringe Jones"] {
+        for subtype in [
+            "K Jones",
+            "Kcross Jones",
+            "KMBD Jones",
+            "K WVR",
+            "Fringe Jones",
+        ] {
             assert!(
                 axis_supports_subtype(Axis::Delay, subtype, true),
                 "{subtype} should support delay with FPARAM"
@@ -450,7 +456,13 @@ mod tests {
             "KAntPos Jones",
             true
         ));
-        assert_eq!(default_axes("Kcross Jones"), [Axis::Antenna1, Axis::Amplitude]);
-        assert_eq!(default_axes("KMBD Jones"), [Axis::Antenna1, Axis::Amplitude]);
+        assert_eq!(
+            default_axes("Kcross Jones"),
+            [Axis::Antenna1, Axis::Amplitude]
+        );
+        assert_eq!(
+            default_axes("KMBD Jones"),
+            [Axis::Antenna1, Axis::Amplitude]
+        );
     }
 }

@@ -351,6 +351,10 @@ fn solve_recovers_from_tiny_previous_channel_seed_gains() {
     assert_eq!(receptor.solved, BTreeSet::from([0, 1, 2]));
     for ant in [0, 1, 2] {
         let diff = (receptor.gains[&ant] - Complex32::new(1.0, 0.0)).norm();
-        assert!(diff < 1.0e-4, "ant {ant} gain {:?} diff {diff}", receptor.gains[&ant]);
+        assert!(
+            diff < 1.0e-4,
+            "ant {ant} gain {:?} diff {diff}",
+            receptor.gains[&ant]
+        );
     }
 }

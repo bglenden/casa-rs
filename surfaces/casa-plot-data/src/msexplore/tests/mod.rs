@@ -174,11 +174,8 @@ fn paged_array_column_crosses_windows_and_preserves_window_on_spectrum_probe() {
     let schema = ms.main_table().schema().expect("main schema").clone();
     for row in 0..2200 {
         let data = ArrayValue::Complex32(
-            ArrayD::from_shape_vec(
-                vec![1, 1],
-                vec![Complex32::new(row as f32, 0.0)],
-            )
-            .expect("data shape"),
+            ArrayD::from_shape_vec(vec![1, 1], vec![Complex32::new(row as f32, 0.0)])
+                .expect("data shape"),
         );
         let fields = schema
             .columns()
@@ -197,9 +194,8 @@ fn paged_array_column_crosses_windows_and_preserves_window_on_spectrum_probe() {
     }
 
     let rows: Vec<usize> = (0..2200).collect();
-    let column =
-        super::selected_columns::SelectedArrayColumn::load(ms.main_table(), "DATA", &rows)
-            .expect("load paged DATA");
+    let column = super::selected_columns::SelectedArrayColumn::load(ms.main_table(), "DATA", &rows)
+        .expect("load paged DATA");
 
     // Read row 0 (initial window [0..128]) then row 2180 (new window starting >= 2180).
     let first = column.get(0).expect("row 0");

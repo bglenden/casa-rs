@@ -2,9 +2,9 @@
 //! Chunked streaming execution for `flagdata(mode='rflag')`.
 
 use super::rflag::{
-    RFlagHistograms, RFlagThresholds, RflagContext, apply_rflag_result,
-    extend_rflag_selected_channels, extend_autoflag_grouped, rflag_accumulate_group_histograms,
-    rflag_group_flags, rflag_threshold_maps_with_roundoff, validate_rflag_matrix_scales,
+    RFlagHistograms, RFlagThresholds, RflagContext, apply_rflag_result, extend_autoflag_grouped,
+    extend_rflag_selected_channels, rflag_accumulate_group_histograms, rflag_group_flags,
+    rflag_threshold_maps_with_roundoff, validate_rflag_matrix_scales,
 };
 use super::*;
 
@@ -247,7 +247,7 @@ fn apply_single_rflag_batch(
     batch: &[clip_time::ClipTimedRow],
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     request: &FlagDataRequest,
-    mut columns: Option<&mut ClipColumns>,
+    columns: Option<&mut ClipColumns>,
     correlations: Option<&correlation::RflagCorrelations>,
     active: bool,
     widths: Option<&[u32]>,
@@ -260,7 +260,7 @@ fn apply_single_rflag_batch(
         channel_selections,
         request,
         AutomaticSampleSource {
-            columns: columns.as_deref_mut(),
+            columns,
             fit: active,
             seconds: None,
             widths,
@@ -284,13 +284,9 @@ fn apply_single_rflag_batch(
     } else {
         vec![0.0; context.model_roundoff.len()]
     };
-    let chunk_thresholds = rflag_threshold_maps_with_roundoff(
-        &fit_groups,
-        request,
-        context,
-        &mut roundoff_buf,
-    )?
-    .scaled(request, true);
+    let chunk_thresholds =
+        rflag_threshold_maps_with_roundoff(&fit_groups, request, context, &mut roundoff_buf)?
+            .scaled(request, true);
     let cutoff = chunk_thresholds.representative_pair();
     let mut part = apply_rflag_batch(
         ms,
@@ -359,7 +355,9 @@ fn compute_multi_batch_thresholds(
             )?;
         }
     }
-    Ok(chunk_histograms.into_thresholds(request, true).scaled(request, true))
+    Ok(chunk_histograms
+        .into_thresholds(request, true)
+        .scaled(request, true))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -367,7 +365,7 @@ fn validate_streamed_rflag_matrix_scales(
     ms: &MeasurementSet,
     timed: &[clip_time::ClipTimedRow],
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
-    mut columns: Option<&mut ClipColumns>,
+    columns: Option<&mut ClipColumns>,
     correlations: Option<&correlation::RflagCorrelations>,
     widths: Option<&[u32]>,
     request: &FlagDataRequest,
@@ -395,7 +393,7 @@ fn validate_streamed_rflag_matrix_scales(
         channel_selections,
         request,
         AutomaticSampleSource {
-            columns: columns.as_deref_mut(),
+            columns,
             fit: false,
             seconds: None,
             widths,

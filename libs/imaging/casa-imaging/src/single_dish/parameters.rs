@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Resolve the explicit-geometry, native-channel subset of CASA's task.
-use super::{TotalPowerError, TotalPowerProducts, TotalPowerRequest, coordinates, failure, geometry};
+use super::{
+    TotalPowerError, TotalPowerProducts, TotalPowerRequest, coordinates, failure, geometry,
+};
 use crate::RunContext;
 use casa_coordinates::Coordinate;
 use casa_core::quanta::{Quantity, Unit};
@@ -133,17 +135,24 @@ impl TotalPowerParameters<'_> {
         } else {
             Some(number_or_quantity(rest, "Hz")?)
         };
-        let ref_freq_hz =
-            coordinates::rest_frequency(catalogue, selected[0], rest_frequency_hz, !windows.is_empty())?;
+        let ref_freq_hz = coordinates::rest_frequency(
+            catalogue,
+            selected[0],
+            rest_frequency_hz,
+            !windows.is_empty(),
+        )?;
+        let phasecenter = self.text("phasecenter")?;
         let (direction, size, moving_source) = geometry::resolve_direction_and_size(
             observation,
             &selected,
             &fields,
             &antennas,
-            &sizes,
-            &cells,
-            self.text("phasecenter")?,
-            ref_freq_hz,
+            geometry::GeometrySpec {
+                size_arg: &sizes,
+                cell_arg: &cells,
+                phasecenter,
+                frequency_hz: ref_freq_hz,
+            },
             context,
         )?;
         let cell_width_rad = direction.increment()[0].abs();
@@ -408,8 +417,7 @@ mod tests {
     use casa_observation::FieldEntry;
 
     fn dummy_catalogue(fields: &[&str]) -> Catalogue {
-        let mut cat = Catalogue::default();
-        cat.fields = fields
+        let entries = fields
             .iter()
             .map(|name| FieldEntry {
                 name: (*name).into(),
@@ -424,7 +432,10 @@ mod tests {
                 ephemeris: None,
             })
             .collect();
-        cat
+        Catalogue {
+            fields: entries,
+            ..Catalogue::default()
+        }
     }
 
     #[test]

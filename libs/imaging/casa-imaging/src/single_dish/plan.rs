@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Select compatible native spectral axes and admit the grid before forming it.
-use super::{MovingSource, TotalPowerError, TotalPowerRequest, coordinates::rest_frequency, failure};
+use super::{
+    MovingSource, TotalPowerError, TotalPowerRequest, coordinates::rest_frequency, failure,
+};
 use crate::RunContext;
 use casa_coordinates::{
     Coordinate, CoordinateSystem, SpectralCoordinate, StokesCoordinate, StokesType,
