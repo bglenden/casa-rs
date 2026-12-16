@@ -264,6 +264,9 @@ pub(crate) fn solve_group(
         solve_mode,
         SolveGraphOptions {
             group_seed: Some(&group),
+            // GJones::guessPar checks correlation 0 twice for one-hand
+            // data. The empty second output slot cannot veto a baseline.
+            independent_input_flags: options.independent_input_flags || group.single_parallel_hand,
             defer_reference: true,
             ..options
         },
