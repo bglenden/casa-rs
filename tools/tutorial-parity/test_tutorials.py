@@ -200,6 +200,70 @@ def test_rerun_does_not_reuse_passing_result(tmp_path: Path, monkeypatch: pytest
         runner.run_tutorial(entry, data_root=work, **args)
 
 
+def test_interrupted_guide_preserves_partial_log_and_runs_next_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import run_tutorial_parity as runner
+
+    entry = {"id": "example", "phase": "1.0", "script": "unused", "datasets": []}
+
+    def run(command, **kwargs):
+        if command[0] == "casa":
+            raise subprocess.TimeoutExpired(command, 2, output=b"last image", stderr=b"in progress")
+        return subprocess.CompletedProcess(command, 0, "native completed", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = runner.run_tutorial(
+        entry, data_root=tmp_path / "data", work_root=tmp_path / "work", casa_python=Path("casa"),
+        native_python=Path("native"), measures_path=tmp_path, allow_download=False, timeout=2,
+    )
+    assert not result["passed"] and (result["casa_rc"], result["native_rc"]) == (124, 0)
+    log = (tmp_path / "work/example/casa.log").read_text()
+    assert "last image" in log and "in progress" in log and "Timed out after 2s" in log
+
+
+def test_batch_records_missing_data_and_replaces_old_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import run_tutorial_parity as runner
+
+    entries = [
+        {"id": tid, "phase": "1.0", "status": "implemented", "script": "example.py",
+         "datasets": [{"kind": "tar", "filename": "missing.tar"}]}
+        for tid in ("first", "second")
+    ]
+    work = tmp_path / "work"
+    (work / "first").mkdir(parents=True)
+    (work / "first/comparison.json").write_text('{"passed":true}')
+    for engine in ("casa", "native"):
+        (work / f"first/{engine}.log").write_text(f"(engine={engine}, rc=0, elapsed=1.0s)\n")
+    monkeypatch.setattr(runner, "load_registry", lambda: entries)
+    monkeypatch.setattr(sys, "argv", ["run", "--all-implemented", "--work-root", str(work),
+                                      "--data-root", str(tmp_path / "data")])
+    assert runner.main() == 1
+    results = json.loads((work / "summary.json").read_text())
+    assert len(results) == 2 and results == collect_results_from_work_root(work, entries)
+    assert all(not r["passed"] and "missing.tar" in r["comparison"]["error"] for r in results)
+
+
+def test_named_tutorial_sumwt_uses_peak_tolerance(monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+    from compare_products import _load_module
+
+    tc = _load_module("tclean_compare", REPO_ROOT / "tools/casa-compat/tclean_compare.py")
+    monkeypatch.setattr(tc, "metadata", lambda *args: dict.fromkeys((
+        "unit", "stokes", "units", "codes", "projection", "referencevalue", "referencepixel",
+        "increment", "restfreq", "projection_parameters",
+    ), 0))
+
+    class Reader:
+        def read(self, path):
+            return np.array([1.00006 if path == "native" else 1.0]), np.array([True]), None
+
+    def passes(name):
+        return tc.compare_product("native", "casa", name, Reader(), None, np)["passed"]
+
+    assert passes("Donly.image") and not passes("Donly.sumwt")
+
+
 class PlotCompareTests(unittest.TestCase):
     def test_different_sizes_non_blank_renders_composite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
