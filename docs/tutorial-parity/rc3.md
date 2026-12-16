@@ -15,7 +15,8 @@ checkout at the candidate revision and an installed package.
 
 Use a native Python environment with the wheel and plotting dependencies,
 a separate CASA 6.7.6.14 Python interpreter with casatools and casaplotms,
-and a local measures directory. Choose a fresh working directory on a
+and a local measures directory. The disk example stages its FITS model and
+antenna list from the checkout, so the compact measures tables suffice. Choose a fresh working directory on a
 filesystem that supports CASA table locking. Avoid spaces in the path for
 the external CASA tools. Set `NATIVE_PYTHON`, `CASA_PYTHON` and
 `CASA_RS_MEASURESPATH` to absolute paths. On macOS, if the soft file

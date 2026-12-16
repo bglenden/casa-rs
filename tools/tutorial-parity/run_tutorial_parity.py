@@ -253,7 +253,9 @@ def _run_engine(
     if engine == "casa":
         env["CASASITECONFIG"] = str(siteconfig_path)
         env.setdefault("DISPLAY", ":0")
-    antenna_cfg = measures_path / "alma" / "simmos" / "alma.out20.cfg"
+    antenna_cfg = work_dir / "alma.out20.cfg"
+    if not antenna_cfg.is_file():
+        antenna_cfg = measures_path / "alma" / "simmos" / "alma.out20.cfg"
     if antenna_cfg.is_file():
         env["CASA_RS_TUTORIAL_ANTENNALIST"] = str(antenna_cfg)
 

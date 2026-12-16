@@ -27,6 +27,26 @@ from plot_compare import compare_png_pairs, inspect_png  # noqa: E402
 from run_tutorial_parity import check_all, load_registry, write_summary  # noqa: E402
 
 
+def test_disk_uses_bundled_antenna_list_with_compact_measures(tmp_path: Path) -> None:
+    import run_tutorial_parity as runner
+
+    entry = next(item for item in load_registry() if item["id"] == "sim_alma_ppdisk")
+    data, work = tmp_path / "data", tmp_path / "work"
+    runner.stage_datasets(entry, data, allow_download=False)
+    runner._copy_inputs(data, work, entry)
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import os, pathlib\n"
+        "cfg = pathlib.Path(os.environ['CASA_RS_TUTORIAL_ANTENNALIST'])\n"
+        "assert cfg.samefile('alma.out20.cfg')\n"
+    )
+    code, _ = runner._run_engine(
+        probe, "native", Path(sys.executable), work, data, tmp_path / "native.log",
+        measures_path=tmp_path / "compact", siteconfig_path=tmp_path / "site.py", timeout=10,
+    )
+    assert code == 0
+
+
 def test_caught_execution_errors_are_not_deferred_steps(tmp_path: Path) -> None:
     casa, native = tmp_path / "casa", tmp_path / "native"
     for root in (casa, native):
