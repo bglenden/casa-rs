@@ -12,6 +12,9 @@ modes and restrictions. This release targets headless use.
 - **Imaging.** Use `sdintimaging` to combine single-dish and interferometric
   data. The [synthesis example](frontends/casars-python/examples/synthesis_cycle.py)
   shows how to run a continuum CLEAN cycle with the individual imaging tools.
+- **PlotMS and deconvolution.** Plot time-averaged visibility ratios
+  against UV distance. Standalone `deconvolve` products retain the
+  memory estimates recorded in the gridded reference image.
 - **Image analysis.** Fit sources with `imfit`, extract spectra with
   `specflux` and fit rotation measures with `rmfit`. Rotation measure
   statistics are independent of the preceding spectrum. See the

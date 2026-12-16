@@ -54,8 +54,29 @@ pub struct CasaImageWriter {
     alternate_coordinates: Option<Vec<(ImageDomainRole, CoordinateSystem)>>,
     main_psf_coordinates: Option<Arc<CoordinateSystem>>,
     mem_alpha: Option<f32>,
-    product_memory_gib: Option<[f32; 2]>,
+    product_memory_gib: Option<ProductMemory>,
     staged: Arc<Mutex<Vec<StagedImage>>>,
+}
+
+#[derive(Clone, Copy)]
+enum ProductMemory {
+    Admitted([f32; 2]),
+    Inherited(Option<[f32; 2]>),
+}
+
+fn saved_memory(path: &Path) -> Result<Option<[f32; 2]>, ProductsError> {
+    let header =
+        PagedImage::<f32>::read_header(path, 64 * 1024).map_err(|source| ProductsError::Image {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let value = |key| match header.misc_info.get(key) {
+        Some(Value::Scalar(ScalarValue::Float32(v))) => Some(*v),
+        _ => None,
+    };
+    Ok(value("memreq")
+        .zip(value("memavail"))
+        .map(|(required, available)| [required, available]))
 }
 
 /// Where one compiled image domain's members are written, and their
@@ -208,8 +229,28 @@ impl CasaImageWriter {
     /// Record the admitted product phase's peak demand and available budget
     /// in bytes. CASA image miscinfo expresses both values in GiB.
     pub fn set_product_memory(&mut self, required: u64, available: u64) {
-        self.product_memory_gib =
-            Some([required, available].map(|bytes| bytes as f32 / (1u64 << 30) as f32));
+        self.product_memory_gib = Some(ProductMemory::Admitted(
+            [required, available].map(|bytes| bytes as f32 / (1u64 << 30) as f32),
+        ));
+    }
+
+    /// In standalone deconvolution, preserve the gridding memory metadata of
+    /// replaced images. New members inherit the reference image's pair in GiB.
+    ///
+    /// # Errors
+    /// Returns an image error if the reference header cannot be read.
+    pub fn inherit_product_memory(&mut self, reference: &Path) -> Result<(), ProductsError> {
+        self.product_memory_gib = Some(ProductMemory::Inherited(saved_memory(reference)?));
+        Ok(())
+    }
+
+    fn member_memory(&self, target: &Path) -> Result<Option<[f32; 2]>, ProductsError> {
+        match self.product_memory_gib {
+            Some(ProductMemory::Admitted(pair)) => Ok(Some(pair)),
+            Some(ProductMemory::Inherited(_)) if target.is_dir() => saved_memory(target),
+            Some(ProductMemory::Inherited(pair)) => Ok(pair),
+            None => Ok(None),
+        }
     }
 
     /// Use the separately gridded main PSF's coordinates for its image.
@@ -661,6 +702,7 @@ impl CasaImageWriter {
             path: target.to_path_buf(),
             source,
         };
+        let memory = self.member_memory(target)?;
         let mut tile = layout.shape();
         tile[layout.spectral_axis()] = 1;
         let mut image = PagedImage::<f32>::create_with_tile_shape_and_cache(
@@ -702,7 +744,7 @@ impl CasaImageWriter {
             RecordField::new("mpiprocs", Value::Scalar(ScalarValue::Int32(1))),
             RecordField::new("chnchnks", Value::Scalar(ScalarValue::Int32(1))),
         ];
-        if let Some([required, available]) = self.product_memory_gib {
+        if let Some([required, available]) = memory {
             for (name, value) in [("memreq", required), ("memavail", available)] {
                 miscinfo.push(RecordField::new(
                     name,
