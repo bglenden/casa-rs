@@ -163,6 +163,28 @@ def compare_observed_time_derived(root, native):
                            (controls["title"], "Time (MJD seconds)", "Phase:data/model (vector) (degrees)"))
 
 
+def compare_uv_distance_derived(root, native):
+    # The 3C75 guide plots residual amplitudes against projected baseline
+    # length. UVW, DATA and MODEL_DATA each need their own weighted mean.
+    vis, integration, _ = prepare_time_fixture(root)
+    with opened(vis, True) as table:
+        sigma = table.getcol("SIGMA_SPECTRUM")
+        sigma[0, 1] = np.where(integration % 2 == 0, 1, .5)
+        table.putcol("SIGMA_SPECTRUM", sigma)
+        uvw = table.getcol("UVW")
+        uvw[0], uvw[1] = 2 * integration + 5, 12 - integration
+        table.putcol("UVW", uvw)
+    base = request(vis) | dict(xaxis="uvdist", xdatacolumn="", yaxis="amp", expformat="txt")
+    for interval, spw, count in (("20", "0:1", 3), ("30", "0:0~3", 6)):
+        for name, column in (("ratio", "data/model_vector"), ("residual", "corrected-model_vector")):
+            controls = base | dict(avgtime=interval, spw=spw, ydatacolumn=column)
+            expected, actual = (root / f"{name}{interval}.{engine}.txt" for engine in ("casa", "native"))
+            assert reference(**controls, plotfile=str(expected)) is None
+            assert native(**controls, plotfile=str(actual)) is None
+            assert compare_text(actual, expected) == count
+            print(f"{name}: {count} matching UV distances and amplitudes at {interval}s", flush=True)
+
+
 def compare_scalar_expressions(root, native):
     vis, integration, start = prepare_time_fixture(root)
     with opened(vis, True) as table:
@@ -621,6 +643,9 @@ def main():
         observed = root / "observed"
         observed.mkdir()
         compare_observed_time_derived(observed, native)
+        uv_distance = root / "uv-distance"
+        uv_distance.mkdir()
+        compare_uv_distance_derived(uv_distance, native)
         scalar = root / "scalar"
         scalar.mkdir()
         compare_scalar_expressions(scalar, native)
