@@ -501,6 +501,49 @@ fn a_mosweight_density_keeps_each_measurement_sets_fields_apart() {
     );
 }
 
+/// CASA keys per-channel density by both MS and field in a frequency
+/// mosaic. Repeating the same field IDs in a different MS doubles the
+/// weight in each plane without altering the response.
+#[test]
+fn per_field_cube_density_is_independent_across_measurement_sets() {
+    let track = || {
+        let mut setup = super::mosaic::setup();
+        setup.noise_jy = 0.0;
+        setup.spectral_windows = vec![SpectralSetup {
+            name: "mosaic-cube".into(),
+            start_frequency_hz: 50e9,
+            channel_width_hz: 1e6,
+            channel_count: 4,
+        }];
+        Observation::synthesise_setup(setup, &[("point", POINT)])
+    };
+    let first = track();
+    let other = track();
+    let mut params = mosaic_controls("briggsbwtaper");
+    params["specmode"] = json!("cube");
+    params["perchanweightdensity"] = json!(true);
+    params["nchan"] = json!(4);
+    let (_, alone) = first.image("cube-single", params.clone());
+    let stores = [first.measurement_set(), other.measurement_set()];
+    let (_, both) = first.image_stores(&stores, "cube-pair", params.clone());
+    assert_products(&both, &alone, &[".psf", ".residual", ".pb"], "cube pair");
+    let one = alone.get(".sumwt").channel_values();
+    let two = both.get(".sumwt").channel_values();
+    assert_eq!(one.len(), 4);
+    assert_eq!(two.len(), 4);
+    for (once, twice) in one.into_iter().zip(two) {
+        assert!(
+            once > 0. && (twice - 2. * once).abs() < 1e-5 * once,
+            "sumwt {twice} vs {once} for one MS"
+        );
+    }
+    params["mosweight"] = json!(false);
+    let Err(reason) = first.try_image_stores(&stores, "cube-shared", params) else {
+        panic!("shared multi-MS cube density requires a separate swing estimate");
+    };
+    assert!(reason.contains("#980"), "{reason}");
+}
+
 /// A cube's passes skip a window compile finds no channel of reaching the
 /// axis only if its rows confirm it (#1081), so what a pass places is what a
 /// write places, which reads every window: a run saving the model refuses a

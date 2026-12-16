@@ -167,7 +167,7 @@ fn stage(
     for rows in selected.rows.chunks(256) {
         request.check_cancelled()?;
         let main = table.main_table();
-        let flags = clip_time::read_flags_uncached(main, rows, &path)?;
+        let flags = clip_time::read_flags(main, rows, &path)?;
         let data = clip
             .as_ref()
             .map(|_| {

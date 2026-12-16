@@ -98,18 +98,18 @@ def _stage_ms(name: str) -> None:
     raise FileNotFoundError(f"Required MeasurementSet {name} not found under {WORK_DIR} or {DATA_ROOT}")
 
 
-def _remove_products(prefixes: list[str]) -> None:
-    for prefix in prefixes:
-        for path in WORK_DIR.glob(f"{prefix}*"):
-            if path.is_symlink() or path.is_file():
-                path.unlink()
-            elif path.is_dir():
-                shutil.rmtree(path)
+def _remove_product(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
 
 
 _stage_ms("uid___A002_Xae00c5_X2a8d.ms.split.cal")
 _stage_ms("uid___A002_Xae00c5_X2e6b.ms.split.cal")
-_remove_products(["AR12470_B6AllSpw_I", "uid___A002_Xae00c5_X2e6b.PM03", "field_vs_time.png"])
+for _prefix in ("AR12470_B6AllSpw_I", "uid___A002_Xae00c5_X2e6b.PM03", "field_vs_time.png"):
+    for _path in WORK_DIR.glob(f"{_prefix}*"):
+        _remove_product(_path)
 
 # %% [markdown]
 # ## Overview
@@ -282,7 +282,7 @@ if HAS_SD_IMAGE:
 # units --
 #         -- cunit1: rad
 #         -- cunit2: rad
-#         -- cunit3: 
+#         -- cunit3:
 #         -- cunit4: Hz
 # ```
 #
@@ -305,7 +305,7 @@ if HAS_SD_IMAGE:
     SUMMARY["convK2Jb"] = float(convK2Jb)
 
     # create a new image with scaled values
-    os.system(f"rm -rf {sd_base}.jyb.im")
+    _remove_product(WORK_DIR / f"{sd_base}.jyb.im")
 
     immath(imagename=sd_base + ".rescl", expr="IM0/" + convK2Jb, outfile=sd_base + ".jyb.im")
 
@@ -314,11 +314,11 @@ if HAS_SD_IMAGE:
 
 # %% [markdown]
 # ### Obtain the RA/Dec Coordinate of the Sun Center at the Reference Time
-# Before starting the combination process in CASA, we need to know the RA/Dec coordinate of the sun center at the reference time, which is used during the interferometric observation, because the observing time of the TP-array is not exactly the same. The Sun was moving on the RA/Dec coordinate frame during the gap between these observations. We need to shift the coordinate of the full-sun image based on the coordinate of the sun center at the reference time. The reference time of the observation is:  
+# Before starting the combination process in CASA, we need to know the RA/Dec coordinate of the sun center at the reference time, which is used during the interferometric observation, because the observing time of the TP-array is not exactly the same. The Sun was moving on the RA/Dec coordinate frame during the gap between these observations. We need to shift the coordinate of the full-sun image based on the coordinate of the sun center at the reference time. The reference time of the observation is:
 #  *19:49:00UT, December 18 2015*.
 #
-# We obtain the RA/Dec coordinate of the sun center estimated from [JPL's HORIZONS system](http://ssd.jpl.nasa.gov/horizons.cgi):  
-#  ''RA: 266.01898 degree  
+# We obtain the RA/Dec coordinate of the sun center estimated from [JPL's HORIZONS system](http://ssd.jpl.nasa.gov/horizons.cgi):
+#  ''RA: 266.01898 degree
 #  Dec: -23.38648 degrees.''
 #
 # ### Change the Coordinate
@@ -358,8 +358,8 @@ if HAS_SD_IMAGE:
 # %%
 # In CASA
 if HAS_SD_IMAGE:
-    os.system(f"rm -rf {sd_base}.jyb.regrid")
-    os.system(f"rm -rf {sd_base}.jyb.regrid.subim")
+    _remove_product(WORK_DIR / f"{sd_base}.jyb.regrid")
+    _remove_product(WORK_DIR / f"{sd_base}.jyb.regrid.subim")
 
     imregrid(imagename=sd_base + ".jyb.im", template=if_base + ".image", axes=[0, 1], output=sd_base + ".jyb.regrid")
 
@@ -380,8 +380,8 @@ if HAS_SD_IMAGE:
 # %%
 # In CASA
 if HAS_SD_IMAGE:
-    os.system(f"rm -rf {if_base}.pb.subim")
-    os.system(f"rm -rf {sd_base}.jyb.regrid.subim.depb")
+    _remove_product(WORK_DIR / f"{if_base}.pb.subim")
+    _remove_product(WORK_DIR / f"{sd_base}.jyb.regrid.subim.depb")
 
     imsubimage(imagename=if_base + ".pb", outfile=if_base + ".pb.subim", box="100,100,400,400")
 
@@ -411,7 +411,7 @@ if HAS_SD_IMAGE:
 # %%
 # In CASA
 if HAS_SD_IMAGE:
-    os.system(f"rm -rf {if_base}.image.subim")
+    _remove_product(WORK_DIR / f"{if_base}.image.subim")
 
     imsubimage(imagename=if_base + ".image", outfile=if_base + ".image.subim", box="100,100,400,400")
 
@@ -430,7 +430,7 @@ if HAS_SD_IMAGE:
 # %%
 # In CASA
 if HAS_SD_IMAGE:
-    os.system(f"rm -rf {combined_base}.image")
+    _remove_product(WORK_DIR / f"{combined_base}.image")
 
     feather(
         imagename=combined_base + ".image",
@@ -449,7 +449,7 @@ if HAS_SD_IMAGE:
 # %%
 # In CASA
 if HAS_SD_IMAGE:
-    os.system(f"rm -rf {combined_base}.pbcor")
+    _remove_product(WORK_DIR / f"{combined_base}.pbcor")
 
     impbcor(imagename=combined_base + ".image", pbimage=if_base + ".pb.subim", outfile=combined_base + ".pbcor", mode="divide")
 
@@ -475,7 +475,7 @@ if HAS_SD_IMAGE:
     SUMMARY["convJb2K"] = float(convJb2K)
 
     # create a new image with scaled values
-    os.system(f"rm -rf {combined_base}_K.pbcor")
+    _remove_product(WORK_DIR / f"{combined_base}_K.pbcor")
 
     immath(imagename=combined_base + ".pbcor", expr="IM0*" + convJb2K, outfile=combined_base + "_K.pbcor")
 
@@ -488,7 +488,7 @@ if HAS_SD_IMAGE:
 # %%
 # In CASA
 if HAS_SD_IMAGE:
-    os.system(f"rm -rf {combined_base}_K.fits")
+    _remove_product(WORK_DIR / f"{combined_base}_K.fits")
 
     exportfits(imagename=combined_base + "_K.pbcor", fitsimage=combined_base + "_K.fits")
 

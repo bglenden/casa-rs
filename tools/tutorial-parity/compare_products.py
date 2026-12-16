@@ -20,6 +20,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from compare_helpers import (  # noqa: E402
+    FEATHER_ERROR,
     compare_caltable,
     compare_deterministic_ms,
     compare_listobs_summary,
@@ -29,6 +30,7 @@ from compare_helpers import (  # noqa: E402
     discover_image_relpaths,
     discover_ms_relpaths,
     inspect_native_only_image,
+    task_errors,
 )
 from compare_tranche3 import (  # noqa: E402
     compare_alma_sunspot_band6_feathering,
@@ -305,16 +307,8 @@ def compare_alma_first_look_imaging(
     vla = _load_module("vla_3c391_tutorial", REPO_ROOT / "tools" / "casa-compat" / "vla_3c391_tutorial.py")
     reader = tc.load_reader()
 
-    all_passed = True
-    # Compare listobs summary fields
-    casa_summary = json.loads((casa_dir / "summary.json").read_text(encoding="utf-8"))
-    native_summary = json.loads((native_dir / "summary.json").read_text(encoding="utf-8"))
-    listobs_c = casa_summary.get("listobs", {})
-    listobs_n = native_summary.get("listobs", {})
-    num_fields_ok = listobs_c.get("num_fields") == listobs_n.get("num_fields")
-    nscans_ok = listobs_c.get("nscans") == listobs_n.get("nscans")
-    listobs_ok = bool(num_fields_ok and nscans_ok)
-    all_passed &= listobs_ok
+    listobs_rep = compare_listobs_summary(casa_dir, native_dir, keys=("listobs", "smoothed_listobs"))
+    all_passed = bool(listobs_rep["passed"])
 
     # Compare image stems
     image_products: dict[str, Any] = {}
@@ -351,7 +345,7 @@ def compare_alma_first_look_imaging(
     return {
         "oracle": f"CASA {casatools.version_string()}",
         "passed": bool(all_passed),
-        "listobs": {"num_fields_ok": num_fields_ok, "nscans_ok": nscans_ok, "passed": listobs_ok},
+        "listobs": listobs_rep,
         "measurement_sets": {"twhya_smoothed.ms": ms_report},
         "images": image_products,
         "pngs": pngs,
@@ -368,6 +362,8 @@ def compare_vla_3c391_continuum_mosaic(
     sys.path.insert(0, str(REPO_ROOT / "tools" / "casa-compat"))
     vla = _load_module("vla_3c391_tutorial", REPO_ROOT / "tools" / "casa-compat" / "vla_3c391_tutorial.py")
     result = vla.compare(casa_dir, native_dir)
+    result["listobs"] = compare_listobs_summary(casa_dir, native_dir, keys=("obs_dict",))
+    result["passed"] &= result["listobs"]["passed"]
     if any(casa_dir.rglob("*.png")) or any(native_dir.rglob("*.png")):
         resolved_plots_dir = plots_dir if plots_dir is not None else native_dir.parent / "plots"
         resolved_rel_root = rel_root if rel_root is not None else native_dir.parent
@@ -459,28 +455,31 @@ def compare_alma_automasking_twhya(
     all_passed = bool(listobs_rep["passed"])
 
     image_products: dict[str, Any] = {}
-    stems = [
-        ("twhya_dirtycube", ["image", "model", "pb", "psf", "residual", "sumwt"]),
-        ("twhya_base_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
-        ("twhya_low_noise_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
-        ("twhya_low_sidelobe_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
-        ("twhya_low_minbeamfrac_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
-        ("twhya_high_minbeamfrac_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
-        ("twhya_low_lownoise_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
-        ("twhya_low_lownoise+sidelobe_params", ["image", "mask", "model", "pb", "psf", "residual", "sumwt"]),
-    ]
-    for stem, suffixes in stems:
-        for suffix in suffixes:
+    restarted = all(
+        json.loads((directory / "summary.json").read_text(encoding="utf-8")).get("manual_automask_restarted") is True
+        for directory in (casa_dir, native_dir)
+    )
+    all_passed &= restarted
+    for stem in (
+        "twhya_dirtycube",
+        "twhya_base_params",
+        "twhya_low_noise_params",
+        "twhya_low_sidelobe_params",
+        "twhya_low_minbeamfrac_params",
+        "twhya_high_minbeamfrac_params",
+        "twhya_low_lownoise_params",
+        "twhya_low_lownoise+sidelobe_params",
+        "twhya_manual+automask",
+    ):
+        for suffix in ("image", "mask", "model", "pb", "psf", "residual", "sumwt"):
+            if stem == "twhya_dirtycube" and suffix == "mask":
+                continue
             name = f"{stem}.{suffix}"
-            if (casa_dir / name).is_dir() or (native_dir / name).is_dir():
-                res = tc.compare_product(native_dir / name, casa_dir / name, name, reader, casatools, np)
-                image_products[name] = res
-                all_passed &= bool(res["passed"])
-
-    for suffix in ("image", "mask", "model", "pb", "psf", "residual", "sumwt"):
-        name = f"twhya_manual+automask.{suffix}"
-        if (casa_dir / name).is_dir() and (native_dir / name).is_dir():
-            res = tc.compare_product(native_dir / name, casa_dir / name, name, reader, casatools, np)
+            c_path, n_path = casa_dir / name, native_dir / name
+            if c_path.is_dir() and n_path.is_dir():
+                res = tc.compare_product(n_path, c_path, name, reader, casatools, np)
+            else:
+                res = {"casa_exists": c_path.is_dir(), "native_exists": n_path.is_dir(), "passed": False}
             image_products[name] = res
             all_passed &= bool(res["passed"])
 
@@ -488,6 +487,7 @@ def compare_alma_automasking_twhya(
         "oracle": f"CASA {casatools.version_string()}",
         "passed": bool(all_passed),
         "listobs": listobs_rep,
+        "manual_automask_restarted": restarted,
         "images": image_products,
     }
 
@@ -620,7 +620,22 @@ def compare_sim_alma_simalma(
     plots_dir: Path | None = None,
     rel_root: Path | None = None,
 ) -> dict[str, Any]:
-    return _compare_sim_suite(casa_dir, native_dir, projects=[("m51", True)], plots_dir=plots_dir, rel_root=rel_root)
+    result = _compare_sim_suite(casa_dir, native_dir, projects=[("m51", True)], plots_dir=plots_dir, rel_root=rel_root)
+    # CASA can overwrite a TP diagnostic with the ACA synthesis model
+    # (#2773). Compare that candidate explicitly without waiving the
+    # failure against the identically named file.
+    for suffix in (".flat.regrid", ".flat.regrid.conv"):
+        name = f"m51/m51.aca.tp.skymodel{suffix}"
+        entry = result["images"].get(name)
+        if entry is None or entry["passed"]:
+            continue
+        import casatools
+        import numpy as np
+
+        alternate = native_dir / f"m51/m51.aca.cycle12.skymodel{suffix}"
+        if (casa_dir / name).is_dir() and alternate.is_dir():
+            entry["aca_model_control"] = compare_sim_deterministic_image(casa_dir / name, alternate, casatools, np)
+    return result
 
 
 def compare_sim_aca(
@@ -638,7 +653,7 @@ def compare_sim_aca(
         native_dir,
         projects=[("m51c", True)],
         native_only_prefixes=("m51c/m51c.aca.i.feather.",) if has_casa_bug else (),
-        casa_bug_reason="CASA 6.7.6.14 simanalyze crashed calling feather (TypeError: 'module' object is not callable)" if has_casa_bug else "",
+        casa_bug_reason=FEATHER_ERROR if has_casa_bug else "",
         plots_dir=plots_dir,
         rel_root=rel_root,
     )
@@ -717,6 +732,10 @@ def main() -> int:
         plots_dir=plots_dir,
         rel_root=args.out.parent,
     )
+    errors = task_errors(args.casa_dir, args.native_dir)
+    if errors:
+        result["task_errors"] = errors
+        result["passed"] = False
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2, allow_nan=False))

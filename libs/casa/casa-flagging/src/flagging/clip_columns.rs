@@ -167,7 +167,7 @@ impl ClipColumns {
             for (&spw, &row) in first_rows {
                 let value = table
                     .column_accessor(operand.name)
-                    .and_then(|column| column.array_cells_owned(&[row]))
+                    .and_then(|column| column.array_cells_owned_uncached(&[row]))
                     .map_err(|source| FlaggingError::MutateFlags {
                         path: path.to_string(),
                         reason: format!("read first selected {} row {row}: {source}", operand.name),
@@ -197,6 +197,8 @@ impl ClipColumns {
             .map_or((None, Vec::new()), |models| {
                 (Some(models.cells), models.fourier)
             });
+        // A streaming agent can eventually visit every visibility. Retaining
+        // its completed batches would turn the table cache into a full DATA copy.
         let mut read = |name: &str| {
             if name == "MODEL_DATA"
                 && let Some(cells) = model.take()
@@ -205,7 +207,7 @@ impl ClipColumns {
             }
             ms.main_table()
                 .column_accessor(name)
-                .and_then(|column| column.array_cells_owned(rows))
+                .and_then(|column| column.array_cells_owned_uncached(rows))
                 .map_err(|source| FlaggingError::MutateFlags {
                     path: path.to_string(),
                     reason: format!("read selected {name} rows: {source}"),

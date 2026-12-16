@@ -39,6 +39,19 @@ impl fmt::Display for QuantumError {
 
 impl std::error::Error for QuantumError {}
 
+/// Returns the explicit flux density in a per-beam quantity such as `1mJy/beam`.
+///
+/// Use only when a parameter already implies one synthesized beam. Verify
+/// the numerator is conformant to Jy and require the literal denominator,
+/// since beam and pixel share a dimension in the casacore unit table.
+/// The returned text retains the input prefix and numeric precision.
+pub fn flux_per_beam_numerator(text: &str) -> Option<&str> {
+    let flux = text.trim().strip_suffix("/beam")?.trim();
+    let quantity = flux.parse::<Quantity>().ok()?;
+    quantity.get_value_in(&Unit::new("Jy").ok()?).ok()?;
+    Some(flux)
+}
+
 /// casacore's `Unit(name)`: the name normalised as `Unit::check` normalises
 /// it, then read.
 pub fn casacore_unit(name: &str) -> Result<Unit, QuantumError> {

@@ -59,6 +59,7 @@ SUMMARY: dict[str, object] = {
     "engine": ENGINE,
     "plotms_errors": {},
     "task_gaps": {},
+    "deferred": {},
     "listobs": {},
     "imstat": {},
 }
@@ -105,17 +106,24 @@ def _remove_products(names: list[str]) -> None:
 
 def _save_plotms(plotfile: str, **kwargs: object) -> None:
     target = Path(plotfile)
-    for existing in WORK_DIR.glob(f"{target.stem}*{target.suffix}"):
-        existing.unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
+    # Iterated exports can add a page suffix. A different figure may share
+    # this prefix, so only consider pages written by the current call.
+    pattern = f"{target.stem}_*{target.suffix}"
+    previous = {p: p.stat().st_mtime_ns for p in WORK_DIR.glob(pattern) if p.is_file()}
     try:
         plotms(plotfile=plotfile, showgui=RUN_INTERACTIVE_PLOTS, overwrite=True, **kwargs)
     except Exception as exc:
         SUMMARY["plotms_errors"][plotfile] = f"{type(exc).__name__}: {exc}"
         return
-    if not target.is_file():
-        matches = sorted(WORK_DIR.glob(f"{target.stem}_*{target.suffix}"))
+    if not target.is_file() and kwargs.get("iteraxis"):
+        matches = sorted(
+            p for p in WORK_DIR.glob(pattern) if p.is_file() and p.stat().st_mtime_ns != previous.get(p)
+        )
         if matches:
             shutil.copy2(matches[0], target)
+    if not target.is_file():
+        SUMMARY["plotms_errors"][plotfile] = "PlotMS did not write the requested figure"
 
 
 def _discover_tp_spws(ms_path: str) -> tuple[list[int], list[int]]:
@@ -338,10 +346,7 @@ if HAS_X36F_MS:
         listfile='uid___A002_X85c183_X36f.ms.listobs',
         overwrite=True,
     )
-    SUMMARY['listobs']['uid___A002_X85c183_X36f.ms'] = {
-        'num_fields': int(_lobs.get('num_fields', 0)) if isinstance(_lobs, dict) else 0,
-        'nscans': int(_lobs.get('nscans', 0)) if isinstance(_lobs, dict) else 0,
-    }
+    SUMMARY['listobs']['uid___A002_X85c183_X36f.ms'] = _lobs
 
 # %% [markdown]
 # The output will be written in a file named uid___A002_X85c183_X36f.ms.listobs which you can (and should) view at your leisure.
@@ -354,7 +359,7 @@ if HAS_X36F_MS:
 #   1    none M100                12:22:54.360000 +15.48.50.60000 J2000   1          61509
 #
 # Spectral Windows:  (25 unique spectral windows and 2 unique polarization setups)
-#   SpwID  Name                           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs  
+#   SpwID  Name                           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs
 #   0      WVR#NOMINAL                         4   TOPO  184550.000   1500000.000   7500000.0 187550.0000        0  XX
 #   1      ALMA_RB_03#BB_1#SW-01#FULL_RES    124   TOPO   91955.512    -15625.000   1937500.0  90994.5750        1  XX  YY
 #   2      ALMA_RB_03#BB_1#SW-01#CH_AVG        1   TOPO   90978.950   1734375.000   1734375.0  90978.9500        1  XX  YY
@@ -382,58 +387,58 @@ if HAS_X36F_MS:
 #   24     ALMA_RB_03#BB_4#SW-01#CH_AVG        1   TOPO  114681.906   1992187.500   1992187.5 114681.9059        4  XX  YY
 #
 # Sources: 48
-#   ID   Name                SpwId RestFreq(MHz)  SysVel(km/s) 
-#   0    J1215+1654          0     -              -            
-#   0    J1215+1654          25    -              -            
-#   0    J1215+1654          26    -              -            
-#   0    J1215+1654          27    -              -            
-#   0    J1215+1654          1     -              -            
-#   0    J1215+1654          2     -              -            
-#   0    J1215+1654          3     -              -            
-#   0    J1215+1654          4     -              -            
-#   0    J1215+1654          5     -              -            
-#   0    J1215+1654          6     -              -            
-#   0    J1215+1654          7     -              -            
-#   0    J1215+1654          8     -              -            
-#   0    J1215+1654          9     -              -            
-#   0    J1215+1654          10    -              -            
-#   0    J1215+1654          11    -              -            
-#   0    J1215+1654          12    -              -            
-#   0    J1215+1654          13    -              -            
-#   0    J1215+1654          14    -              -            
-#   0    J1215+1654          15    -              -            
-#   0    J1215+1654          16    -              -            
-#   0    J1215+1654          17    100950         0            
-#   0    J1215+1654          18    100950         0            
-#   0    J1215+1654          19    102794.1       0            
-#   0    J1215+1654          20    102794.1       0            
-#   0    J1215+1654          21    112794.1       0            
-#   0    J1215+1654          22    112794.1       0            
-#   0    J1215+1654          23    114669.1       0            
-#   0    J1215+1654          24    114669.1       0            
-#   1    M100                0     -              -            
-#   1    M100                25    -              -            
-#   1    M100                26    -              -            
-#   1    M100                27    -              -            
-#   1    M100                9     -              -            
-#   1    M100                10    -              -            
-#   1    M100                11    -              -            
-#   1    M100                12    -              -            
-#   1    M100                13    -              -            
-#   1    M100                14    -              -            
-#   1    M100                15    -              -            
-#   1    M100                16    -              -            
-#   1    M100                17    100950         0            
-#   1    M100                18    100950         0            
-#   1    M100                19    102794.1       0            
-#   1    M100                20    102794.1       0            
-#   1    M100                21    112794.1       0            
-#   1    M100                22    112794.1       0            
-#   1    M100                23    114669.1       0            
-#   1    M100                24    114669.1       0    
-#         
+#   ID   Name                SpwId RestFreq(MHz)  SysVel(km/s)
+#   0    J1215+1654          0     -              -
+#   0    J1215+1654          25    -              -
+#   0    J1215+1654          26    -              -
+#   0    J1215+1654          27    -              -
+#   0    J1215+1654          1     -              -
+#   0    J1215+1654          2     -              -
+#   0    J1215+1654          3     -              -
+#   0    J1215+1654          4     -              -
+#   0    J1215+1654          5     -              -
+#   0    J1215+1654          6     -              -
+#   0    J1215+1654          7     -              -
+#   0    J1215+1654          8     -              -
+#   0    J1215+1654          9     -              -
+#   0    J1215+1654          10    -              -
+#   0    J1215+1654          11    -              -
+#   0    J1215+1654          12    -              -
+#   0    J1215+1654          13    -              -
+#   0    J1215+1654          14    -              -
+#   0    J1215+1654          15    -              -
+#   0    J1215+1654          16    -              -
+#   0    J1215+1654          17    100950         0
+#   0    J1215+1654          18    100950         0
+#   0    J1215+1654          19    102794.1       0
+#   0    J1215+1654          20    102794.1       0
+#   0    J1215+1654          21    112794.1       0
+#   0    J1215+1654          22    112794.1       0
+#   0    J1215+1654          23    114669.1       0
+#   0    J1215+1654          24    114669.1       0
+#   1    M100                0     -              -
+#   1    M100                25    -              -
+#   1    M100                26    -              -
+#   1    M100                27    -              -
+#   1    M100                9     -              -
+#   1    M100                10    -              -
+#   1    M100                11    -              -
+#   1    M100                12    -              -
+#   1    M100                13    -              -
+#   1    M100                14    -              -
+#   1    M100                15    -              -
+#   1    M100                16    -              -
+#   1    M100                17    100950         0
+#   1    M100                18    100950         0
+#   1    M100                19    102794.1       0
+#   1    M100                20    102794.1       0
+#   1    M100                21    112794.1       0
+#   1    M100                22    112794.1       0
+#   1    M100                23    114669.1       0
+#   1    M100                24    114669.1       0
+#
 # Antennas: 3:
-#   ID   Name  Station   Diam.    Long.         Lat.                Offset from array center (m)                ITRF Geocentric coordinates (m)        
+#   ID   Name  Station   Diam.    Long.         Lat.                Offset from array center (m)                ITRF Geocentric coordinates (m)
 #                                                                      East         North     Elevation               x               y               z
 #   0    DA61  A075      12.0 m   -067.45.17.9  -22.53.21.4         -4.5609     -499.7012       23.0322  2225072.419944 -5440148.858968 -2481499.171703
 #   1    PM03  T701      12.0 m   -067.45.18.8  -22.53.22.2        -29.1265     -522.7875       22.2052  2225045.995589 -5440149.141967 -2481520.118569
@@ -914,7 +919,7 @@ if HAS_TP_IMAGE and imcontsub is not None:
     )
     _remove_products(['M100.residualbaseline.image'])
 elif HAS_TP_IMAGE and imcontsub is None:
-    SUMMARY['task_gaps']['imcontsub'] = 'imcontsub is deferred to 1.1 (#2699)'
+    SUMMARY['deferred']['imcontsub'] = 'imcontsub is deferred to 1.1 (#2699)'
 
 # %% [markdown]
 # This task has two outputs - the baselined data is returned in the same input file (*image name - M100_TP_CO_cube.spw3.image.bl*), while the subtracted component is returned in ''M100.residual baseline.image"". We have no further need for the subtracted component, and it can be discarded.

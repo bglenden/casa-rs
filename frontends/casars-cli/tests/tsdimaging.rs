@@ -89,6 +89,32 @@ fn public_task_publishes_both_images_and_selects_the_requested_antenna() {
 }
 
 #[test]
+fn automatic_image_size_matches_casa_on_the_same_pointings() {
+    let root = tempfile::tempdir().unwrap();
+    let input = fixture(root.path());
+    let output = root.path().join("auto");
+    let mut values = parameters(&input, &output);
+    values["imsize"] = json!([]);
+    let (success, reply) = invoke(root.path(), values);
+    assert!(success, "{reply}");
+
+    // CASA 6.7.6.14, map.ms, parameters above, recorded with
+    // tools/singledish/tsdimaging_oracle.py::record_image.
+    let oracle: Value = serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!(
+            "../../../libs/imaging/casa-imaging/tests/data/tsdimaging_auto_casa.json.gz"
+        )[..],
+    ))
+    .unwrap();
+    assert_eq!(oracle["casa_version"], "6.7.6.14");
+    for suffix in ["image", "weight"] {
+        let image = casa_images::PagedImage::<f32>::open(output.with_extension(suffix)).unwrap();
+        assert_eq!(json!(image.shape()), oracle[suffix]["shape"]);
+        compare_pixels(&image, &oracle[suffix]);
+    }
+}
+
+#[test]
 fn later_modes_refuse_before_publishing_any_products() {
     let root = tempfile::tempdir().unwrap();
     let input = fixture(root.path());
@@ -98,7 +124,6 @@ fn later_modes_refuse_before_publishing_any_products() {
         ("outframe", json!("BARY")),
         ("mode", json!("frequency")),
         ("width", json!(2)),
-        ("imsize", json!([])),
         ("infiles", json!([&input, &input])),
     ] {
         let out = root.path().join(name);
@@ -116,7 +141,7 @@ fn later_modes_refuse_before_publishing_any_products() {
 }
 
 #[test]
-fn a_valid_moving_field_refuses_explicitly_before_any_output() {
+fn a_moving_field_with_cross_hands_refuses_before_any_output() {
     let root = tempfile::tempdir().unwrap();
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../libs/casacore/casa-ms/tests/fixtures/ms_trial/ms_trial_ephemeris.ms.tgz");
@@ -136,10 +161,7 @@ fn a_valid_moving_field_refuses_explicitly_before_any_output() {
     let (success, reply) = invoke(root.path(), values);
     assert!(!success, "{reply}");
     let message = reply["message"].as_str().unwrap();
-    assert!(
-        message.contains("moving-source") && message.contains("938"),
-        "{reply}"
-    );
+    assert!(message.contains("one or two parallel hands"), "{reply}");
     assert!(!out.with_extension("image").exists());
     assert!(!out.with_extension("weight").exists());
 }

@@ -461,6 +461,7 @@ pub(super) struct SampleAccumulation<'a> {
     pub(super) values: &'a mut [SolveEdgeAccumulation],
     pub(super) attempted: &'a mut bool,
     pub(super) channelized: bool,
+    pub(super) average_row_first: bool,
     pub(super) retain_zero_model: bool,
 }
 
@@ -507,6 +508,12 @@ impl SampleAccumulation<'_> {
                     unflagged.then_some(average.weight)
                 });
             return mean_weights(weights);
+        }
+        if self.average_row_first && !self.channelized {
+            // CASA averages channels within each integration before time
+            // averaging. Adding a whole scan into one f32 sum loses small
+            // contributions on long autocorrelation baselines.
+            return self.add_scalar_row::<false>(channels.indices.iter().map(selected));
         }
         let correlations = samples.data.nrows();
         if channels.all_channels
@@ -811,6 +818,7 @@ mod tests {
                 values: &mut values,
                 attempted: &mut attempted,
                 channelized: true,
+                average_row_first: false,
                 retain_zero_model: false,
             }
             .add_uniform(

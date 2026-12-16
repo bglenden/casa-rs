@@ -3,6 +3,8 @@ mod array_shapes;
 mod dirty;
 pub(crate) use dirty::DirtyChanges;
 mod fixed_arrays;
+#[cfg(test)]
+mod pending_tests;
 mod read_cache;
 
 use std::collections::HashMap;
@@ -99,55 +101,60 @@ struct PendingScalarCells {
     by_column: HashMap<String, HashMap<usize, ScalarValue>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct PendingArrayColumn {
     rows: Vec<(usize, ArrayValue)>,
-    sorted: bool,
-}
-
-impl Default for PendingArrayColumn {
-    fn default() -> Self {
-        Self {
-            rows: Vec::new(),
-            sorted: true,
-        }
-    }
+    // None while writes are ordered. Baseline-grouped edits revisit rows
+    // out of order, so index the latest offset instead of searching every
+    // preceding edit for each cell in the next read batch.
+    latest: Option<HashMap<usize, usize>>,
 }
 
 impl PendingArrayColumn {
     fn insert(&mut self, row_index: usize, value: ArrayValue) {
-        if let Some((last_row_index, last_value)) = self.rows.last_mut()
-            && *last_row_index == row_index
-        {
-            *last_value = value;
-            return;
+        if let Some((last_row_index, last_value)) = self.rows.last_mut() {
+            if *last_row_index == row_index {
+                *last_value = value;
+                return;
+            }
+            if self.latest.is_none() && *last_row_index > row_index {
+                self.latest = Some(self.index_rows());
+            }
         }
-
-        let keeps_sorted = self
-            .rows
-            .last()
-            .is_none_or(|(last_row_index, _)| *last_row_index <= row_index);
-        self.sorted &= keeps_sorted;
+        if let Some(latest) = &mut self.latest {
+            latest.insert(row_index, self.rows.len());
+        }
         self.rows.push((row_index, value));
     }
 
-    fn get(&self, row_index: usize) -> Option<&ArrayValue> {
-        if self.sorted {
-            let found = self
-                .rows
-                .partition_point(|(candidate, _)| *candidate <= row_index);
-            if found == 0 {
-                return None;
-            }
-            let (candidate, value) = &self.rows[found - 1];
-            return (*candidate == row_index).then_some(value);
-        }
-
+    fn index_rows(&self) -> HashMap<usize, usize> {
         self.rows
             .iter()
-            .rev()
-            .find(|(candidate, _)| *candidate == row_index)
-            .map(|(_, value)| value)
+            .enumerate()
+            .map(|(offset, (row, _))| (*row, offset))
+            .collect()
+    }
+
+    fn get(&self, row_index: usize) -> Option<&ArrayValue> {
+        if let Some(latest) = &self.latest {
+            return Some(&self.rows[*latest.get(&row_index)?].1);
+        }
+        let index = self
+            .rows
+            .binary_search_by_key(&row_index, |(row, _)| *row)
+            .ok()?;
+        Some(&self.rows[index].1)
+    }
+
+    fn discard(&mut self, saved: &HashSet<usize>) {
+        let previous = self.rows.len();
+        self.rows.retain(|(row, _)| !saved.contains(row));
+        if self.latest.is_some() && self.rows.len() != previous {
+            // Compaction moves offsets. Even if the remaining order is
+            // nondecreasing, duplicates still require last-write lookup.
+            self.latest =
+                (!self.rows.windows(2).all(|w| w[0].0 < w[1].0)).then(|| self.index_rows());
+        }
     }
 
     fn reserve(&mut self, additional: usize) {
@@ -829,7 +836,7 @@ impl TableImpl {
                 }
             }
             if let Some(values) = self.pending_array_cells.by_column.get_mut(*column) {
-                values.rows.retain(|(row, _)| !rows.contains(row));
+                values.discard(&rows);
                 if values.rows.is_empty() {
                     self.pending_array_cells.by_column.remove(*column);
                 }

@@ -85,21 +85,21 @@ def _rm_prefix(prefix: str) -> None:
 
 # %%
 # In CASA
-simobserve(project='psimvla1', 
-                    skymodel='ppdisk672_GHz_50pc.fits', 
-                    inbright='3e-5Jy/pixel', 
-                    incenter='44GHz', 
-                    inwidth='128MHz' , 
-                    setpointings=True, 
-                    integration='2s',  
-                    direction='J2000 18h00m00.031s -22d59m59.6s',  
-                    mapsize= '0.78arcsec', 
-                    obsmode='int', 
-                    antennalist='vla.a.cfg', 
-                    hourangle=HA_TRANSIT, 
-                    totaltime='3600s',  
-                    thermalnoise='', 
-                    graphics='file', 
+simobserve(project='psimvla1',
+                    skymodel='ppdisk672_GHz_50pc.fits',
+                    inbright='3e-5Jy/pixel',
+                    incenter='44GHz',
+                    inwidth='128MHz' ,
+                    setpointings=True,
+                    integration='2s',
+                    direction='J2000 18h00m00.031s -22d59m59.6s',
+                    mapsize= '0.78arcsec',
+                    obsmode='int',
+                    antennalist='vla.a.cfg',
+                    hourangle=HA_TRANSIT,
+                    totaltime='3600s',
+                    thermalnoise='',
+                    graphics='file',
                     overwrite=True)
 
 # %% [markdown]
@@ -136,25 +136,25 @@ simobserve(project='psimvla1',
 
 # %%
 # In CASA
-simanalyze(project='psimvla1', 
-                    image=True, 
-                    vis='psimvla1.vla.a.ms',  
-                    imsize=[192, 192], 
-                    interactive=False, 
-                    niter=0, 
-                    weighting='briggs',  
-                    pbcor=False, 
-                    stokes='I', 
-                    analyze=True, 
-                    showuv=False, 
-                    showpsf=True, 
-                    showmodel=True, 
-                    showconvolved=True, 
-                    showclean=True, 
-                    showresidual=True, 
-                    showdifference=True, 
-                    showfidelity=True, 
-                    graphics='file', 
+simanalyze(project='psimvla1',
+                    image=True,
+                    vis='psimvla1.vla.a.ms',
+                    imsize=[192, 192],
+                    interactive=False,
+                    niter=0,
+                    weighting='briggs',
+                    pbcor=False,
+                    stokes='I',
+                    analyze=True,
+                    showuv=False,
+                    showpsf=True,
+                    showmodel=True,
+                    showconvolved=True,
+                    showclean=True,
+                    showresidual=True,
+                    showdifference=True,
+                    showfidelity=True,
+                    graphics='file',
                     overwrite=True)
 
 # %% [markdown]
@@ -245,7 +245,7 @@ simanalyze(project='psimvla3', image=True, vis='psimvla3.vla.a.noisy.ms', imsize
 
 # %%
 _rm_prefix('psim3-bigimage')
-tclean(vis='psimvla3/psimvla3.vla.a.noisy.ms', imagename='psim3-bigimage', imsize=[640, 640], cell='3.11e-3arcsec',  specmode='mfs',  gridder= 'standard', deconvolver='hogbom', weighting='briggs', pblimit=-0.1, robust=0.5, niter=1000, threshold='1e-4Jy')  
+tclean(vis='psimvla3/psimvla3.vla.a.noisy.ms', imagename='psim3-bigimage', imsize=[640, 640], cell='3.11e-3arcsec',  specmode='mfs',  gridder= 'standard', deconvolver='hogbom', weighting='briggs', pblimit=-0.1, robust=0.5, niter=1000, threshold='1e-4Jy')
 
 # %% [markdown]
 # | **Note**: In this case, because of the low signal to noise of the source, the **[deconvolve](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.imaging.deconvolve.html)** task can be used in place of the tclean task. The deconvolve task performs image-domain deconvolution similar to the minor cycles performed by the tclean task and offers similar functionality. The advantage of this task is the ability to avoid performing major cycles, thus reducing some of the computational effort needed. |
@@ -319,13 +319,7 @@ simobserve(project='psimvla4mfs',   skymodel='ppdisk-combined_spx.im',  setpoint
 # Let's first have a look at the new uv-coverage. Each channel is displayed in a different color in Figure 10:
 
 # %%
-try:
-    plotms(vis='psimvla4mfs/psimvla4mfs.vla.a.noisy.ms', xaxis='Uwave', yaxis='Vwave', coloraxis='channel', plotfile='psimvla4mfs_uvcoverage.png', overwrite=True, showgui=False)
-except Exception as exc:
-    if ENGINE == "native":
-        print(f"Known casa-rs limitation (#2771): {exc}")
-    else:
-        raise
+plotms(vis='psimvla4mfs/psimvla4mfs.vla.a.noisy.ms', xaxis='Uwave', yaxis='Vwave', coloraxis='channel', plotfile='psimvla4mfs_uvcoverage.png', overwrite=True, showgui=False)
 
 # %% [markdown]
 # | *[Guide figure: VLAsim-uvcovermfs.png](https://casaguides.nrao.edu/index.php/File%3AVLAsim-uvcovermfs.png)* |
@@ -385,7 +379,7 @@ simanalyze(project='psimvla5', image=True, vis='psimvla5.vla.a.noisy.ms',  imsiz
 
 # %%
 _rm_prefix('psim5-bigimage')
-tclean(vis='psimvla5/psimvla5.vla.a.noisy.ms', imagename='psim5-bigimage', imsize=[640, 640], cell='3.11e-3arcsec',  specmode='mfs',  gridder= 'standard', deconvolver='hogbom', weighting='briggs', pblimit=-0.1, robust=0.5, niter=10000, threshold='2e-5Jy')  
+tclean(vis='psimvla5/psimvla5.vla.a.noisy.ms', imagename='psim5-bigimage', imsize=[640, 640], cell='3.11e-3arcsec',  specmode='mfs',  gridder= 'standard', deconvolver='hogbom', weighting='briggs', pblimit=-0.1, robust=0.5, niter=10000, threshold='2e-5Jy')
 
 # %% [markdown]
 # Open the image in [CARTA](http://www.cartavis.org) and measure the noise statistics away from the source (Figure 16). This gives a value of about 5.6-6.2$\mu Jy/beam$ which is in very good agreement with the exposure calculator predictions between the two elevation settings.

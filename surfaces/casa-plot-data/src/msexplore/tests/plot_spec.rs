@@ -693,6 +693,19 @@ fn plot_presets_start_with_default_controls() {
 }
 
 #[test]
+fn elevation_preset_retains_rows_while_plotms_uses_array_coordinates() {
+    let spec = MsPlotSpec::from_preset(MsPlotPreset::ElevationVsTime);
+    let generic = raw_axes::Axes::resolve(&spec, None).unwrap();
+    assert!(generic.metadata_pair.is_none());
+    assert!(generic.coordinate_mask.is_none());
+    let plotms = plotms_row_axes::unaveraged_coordinate_mask(&spec, true)
+        .unwrap()
+        .unwrap();
+    assert!(!plotms.baseline && !plotms.channel);
+    assert!(plotms_row_axes::unaveraged_coordinate_mask(&spec, false).is_err());
+}
+
+#[test]
 fn plot_axis_layout_and_iteration_validation() {
     let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime);
     spec.y_axes.clear();

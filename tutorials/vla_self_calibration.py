@@ -73,11 +73,8 @@ RAW_MS = "17B-197.sb34290063.eb34589992.58039.86119096065.ms"
 
 def _symlink_ms(name: str) -> None:
     dst = WORK_DIR / name
-    if dst.is_symlink() or dst.exists():
-        if dst.is_symlink() or dst.is_file():
-            dst.unlink()
-        else:
-            shutil.rmtree(dst)
+    if dst.is_dir():
+        return
     for base in (DATA_ROOT, DATA_ROOT / "vla_self_calibration", DATA_ROOT.parent):
         src = base / name
         if src.is_dir():
@@ -97,17 +94,24 @@ def _remove_products(names: list[str]) -> None:
 
 def _save_plotms(plotfile: str, **kwargs: Any) -> None:
     target = Path(plotfile)
-    for existing in WORK_DIR.glob(f"{target.stem}*{target.suffix}"):
-        existing.unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
+    # Iterated exports can add a page suffix. A different figure may share
+    # this prefix, so only consider pages written by the current call.
+    pattern = f"{target.stem}_*{target.suffix}"
+    previous = {p: p.stat().st_mtime_ns for p in WORK_DIR.glob(pattern) if p.is_file()}
     try:
         plotms(plotfile=plotfile, showgui=RUN_INTERACTIVE_PLOTS, overwrite=True, **kwargs)
     except Exception as exc:
         SUMMARY["plotms_errors"][plotfile] = f"{type(exc).__name__}: {exc}"
         return
-    if not target.is_file():
-        matches = sorted(WORK_DIR.glob(f"{target.stem}_*{target.suffix}"))
+    if not target.is_file() and kwargs.get("iteraxis"):
+        matches = sorted(
+            p for p in WORK_DIR.glob(pattern) if p.is_file() and p.stat().st_mtime_ns != previous.get(p)
+        )
         if matches:
             shutil.copy2(matches[0], target)
+    if not target.is_file():
+        SUMMARY["plotms_errors"][plotfile] = "PlotMS did not write the requested figure"
 
 
 def _record_or_raise(name: str, exc: Exception) -> None:
@@ -241,10 +245,7 @@ _remove_products(
 # %%
 # in CASA
 listobs_output = listobs(vis='17B-197.sb34290063.eb34589992.58039.86119096065.ms', listfile='listobs.txt')
-SUMMARY['listobs'] = {
-    'num_fields': int(listobs_output.get('num_fields', 0)) if isinstance(listobs_output, dict) else 0,
-    'nscans': int(listobs_output.get('nscans', 0)) if isinstance(listobs_output, dict) else 0,
-}
+SUMMARY['listobs'] = listobs_output
 
 # %% [markdown]
 # A portion of the `listobs` output is shown below, as it appears in the logger window and the CASA log file or specified output file.
@@ -253,7 +254,7 @@ SUMMARY['listobs'] = {
 # ================================================================================
 #            MeasurementSet Name:  17B-197.sb34290063.eb34589992.58039.86119096065.ms      MS Version 2
 # ================================================================================
-#    Observer: Prof. Anthony H. Gonzalez     Project: uid://evla/pdb/34052589  
+#    Observer: Prof. Anthony H. Gonzalez     Project: uid://evla/pdb/34052589
 # Observation: EVLA
 # Data records: 5290272       Total elapsed time = 2853 seconds
 #    Observed from   13-Oct-2017/20:40:09.0   to   13-Oct-2017/21:27:42.0 (UTC)
@@ -270,14 +271,14 @@ SUMMARY['listobs'] = {
 #               21:21:06.0 - 21:22:27.0     8      0 J1549+5038              151632  [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]  [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3] [CALIBRATE_AMPLI#UNSPECIFIED,CALIBRATE_PHASE#UNSPECIFIED]
 #               21:22:30.0 - 21:27:03.0     9      2 3C286                   511056  [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]  [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3] [CALIBRATE_BANDPASS#UNSPECIFIED,CALIBRATE_FLUX#UNSPECIFIED]
 #               21:27:06.0 - 21:27:42.0    10      2 3C286                    67392  [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]  [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3] [CALIBRATE_BANDPASS#UNSPECIFIED,CALIBRATE_FLUX#UNSPECIFIED]
-#            (nRows = Total number of rows per scan) 
+#            (nRows = Total number of rows per scan)
 # Fields: 3
 #   ID   Code Name                RA               Decl           Epoch   SrcId      nRows
 #   0    NONE J1549+5038          15:49:17.468534 +50.38.05.78820 J2000   0        1561248
 #   1    NONE MOO_1506+5136       15:06:20.353700 +51.36.53.63460 J2000   1        3150576
 #   2    NONE 3C286               13:31:08.287984 +30.30.32.95886 J2000   2         578448
 # Spectral Windows:  (16 unique spectral windows and 1 unique polarization setups)
-#   SpwID  Name           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs          
+#   SpwID  Name           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs
 #   0      EVLA_C#A0C0#0      64   TOPO    4488.000      2000.000    128000.0   4551.0000       12  RR  RL  LR  LL
 #   1      EVLA_C#A0C0#1      64   TOPO    4616.000      2000.000    128000.0   4679.0000       12  RR  RL  LR  LL
 #   2      EVLA_C#A0C0#2      64   TOPO    4744.000      2000.000    128000.0   4807.0000       12  RR  RL  LR  LL
@@ -682,12 +683,41 @@ except Exception as exc:
 # *[Guide figure: Selfcal_compare_3s_96s.png](https://casaguides.nrao.edu/index.php/File%3ASelfcal_compare_3s_96s.png)*
 # The longest solution interval in our examples (96 seconds) has a different problem.  Specifically, we can see that the intrinsic phase is varying faster than the solution interval, so the solutions no longer do a good job of capturing the changes that we are trying to correct for. Applying such long timescale solutions may lead to some improvement in the image, but we would be leaving residual phase errors in the corrected data. This is particularly obvious if we overplot the solutions using `plotms`. The figure to the right shows one such example for a single spectral window, created with the following two commands:
 
+# %% [markdown]
+# Figure 11 compares gain phases at two solution intervals. Keep both sets of
+# PlotMS points so you can check the times and phases behind the figure. CASA
+# overlays them in a live PlotMS session. In casa-rs 1.0 we make a static
+# overlay from the two exports.
+
 # %%
 def _step_compare_plot() -> None:
-    plotms(vis='selfcal_combine_pol_solint_3.tb', antenna='ea01', scan='7', yaxis='phase', spw='3', showgui=RUN_INTERACTIVE_PLOTS)
-    plotms(vis='selfcal_combine_pol_solint_96.tb', antenna='ea01', scan='7', yaxis='phase', plotindex=1, spw='3',
-           clearplots=False, customsymbol=True, symbolsize=12, symbolcolor='ff0000', symbolshape='circle',
-           plotfile='plotms_compare_3s_96s_ea01_spw3.png', showgui=RUN_INTERACTIVE_PLOTS, overwrite=True)
+    output = Path("plotms_compare_3s_96s_ea01_spw3.png")
+    output.unlink(missing_ok=True)
+    selection = dict(antenna="ea01", scan="7", yaxis="phase", spw="3", showgui=RUN_INTERACTIVE_PLOTS)
+    points = {}
+    for seconds in (3, 96):
+        table = f"selfcal_combine_pol_solint_{seconds}.tb"
+        path = Path(f"phase_{seconds}s.txt")
+        path.unlink(missing_ok=True)
+        plotms(vis=table, plotfile=str(path), expformat="txt", overwrite=True, **selection)
+        points[seconds] = np.loadtxt(path, usecols=(0, 1), ndmin=2)
+    if ENGINE == "casa":
+        plotms(vis="selfcal_combine_pol_solint_3.tb", **selection)
+        plotms(vis="selfcal_combine_pol_solint_96.tb", plotindex=1, clearplots=False, customsymbol=True,
+               symbolsize=12, symbolcolor="ff0000", symbolshape="circle", plotfile=str(output),
+               overwrite=True, **selection)
+        return
+    start = min(layer[:, 0].min() for layer in points.values())
+    fig, ax = plt.subplots(figsize=(8, 6), layout="constrained")
+    try:
+        for seconds, color, size in ((3, "blue", 3), (96, "red", 9)):
+            time, phase = points[seconds].T
+            ax.plot(time - start, phase, "o", color=color, markersize=size, label=f"{seconds} s")
+        ax.set(title="ea01, scan 7, spectral window 3", xlabel="Seconds since first solution", ylabel="Phase (deg)")
+        ax.legend(title="Solution interval")
+        fig.savefig(output)
+    finally:
+        plt.close(fig)
 try:
     _step_compare_plot()
 except Exception as exc:

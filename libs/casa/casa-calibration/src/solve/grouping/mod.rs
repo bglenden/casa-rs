@@ -1078,6 +1078,10 @@ impl SolveAccumulator {
                     values: accumulations,
                     attempted: &mut self.attempted,
                     channelized: options.channelized,
+                    average_row_first: baseline_solve
+                        || options.input_rows.is_accor()
+                        || options.input_rows.is_fringe()
+                        || self.direct_gain.is_some() && row.antenna1 == row.antenna2,
                     retain_zero_model: options.gain_type.is_delay()
                         || options.gain_type == GainType::T
                         || samples.model.is_some()

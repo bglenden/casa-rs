@@ -29,7 +29,9 @@ pub fn normalize_value(
             matches!(concept.normalization, NormalizationRule::TcleanField),
         )?;
     }
-    let value = if matches!(concept.normalization, NormalizationRule::BooleanAsInteger) {
+    let value = if concept.id.as_str() == "image.deconvolution.threshold" {
+        casa_numeric::clean_threshold(value)
+    } else if matches!(concept.normalization, NormalizationRule::BooleanAsInteger) {
         casa_numeric::boolean_as_integer(value)
     } else if reads_numbers_as_text(&concept.normalization) {
         number_as_text(value)

@@ -78,7 +78,6 @@ DATA_ROOT = Path(
     or os.environ.get("CASA_RS_TUTORIAL_DATA_ROOT", str(WORK_DIR))
 ).resolve()
 RUN_INTERACTIVE_PLOTS = os.environ.get("CASA_RS_TUTORIAL_PLOTS", "0") == "1"
-RUN_FULL_AUTOFLAG = ENGINE == "casa" or os.environ.get("CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG") == "1"
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 os.chdir(WORK_DIR)
 
@@ -87,6 +86,7 @@ SUMMARY: dict[str, Any] = {
     "listobs": {},
     "plotms_errors": {},
     "task_gaps": {},
+    "deferred": {},
 }
 
 MS_NAME = "MG0414_d1_data.ms"
@@ -107,8 +107,10 @@ def _stage_inputs() -> None:
         shutil.copytree(found_ms, ms_dst)
 
     ionex_dst = WORK_DIR / IONEX_NAME
-    if ionex_dst.is_symlink() or ionex_dst.exists():
-        ionex_dst.unlink()
+    if ionex_dst.is_file():
+        return
+    if ionex_dst.is_symlink():
+        raise FileExistsError(f"Broken link at {ionex_dst}")
     found_ionex = None
     for base in (DATA_ROOT, DATA_ROOT / "vla_mg0414_pband_line", DATA_ROOT.parent):
         cand = base / IONEX_NAME
@@ -131,17 +133,24 @@ def _remove_products(names: list[str]) -> None:
 
 def _save_plotms(plotfile: str, **kwargs: Any) -> None:
     target = Path(plotfile)
-    for existing in WORK_DIR.glob(f"{target.stem}*{target.suffix}"):
-        existing.unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
+    # Iterated exports can add a page suffix. A different figure may share
+    # this prefix, so only consider pages written by the current call.
+    pattern = f"{target.stem}_*{target.suffix}"
+    previous = {p: p.stat().st_mtime_ns for p in WORK_DIR.glob(pattern) if p.is_file()}
     try:
         plotms(plotfile=plotfile, showgui=RUN_INTERACTIVE_PLOTS, overwrite=True, **kwargs)
     except Exception as exc:
         SUMMARY["plotms_errors"][plotfile] = f"{type(exc).__name__}: {exc}"
         return
-    if not target.is_file():
-        matches = sorted(WORK_DIR.glob(f"{target.stem}_*{target.suffix}"))
+    if not target.is_file() and kwargs.get("iteraxis"):
+        matches = sorted(
+            p for p in WORK_DIR.glob(pattern) if p.is_file() and p.stat().st_mtime_ns != previous.get(p)
+        )
         if matches:
             shutil.copy2(matches[0], target)
+    if not target.is_file():
+        SUMMARY["plotms_errors"][plotfile] = "PlotMS did not write the requested figure"
 
 
 def _existing_tables(tables: list[str]) -> list[str]:
@@ -290,10 +299,7 @@ listobs(vis='MG0414_d1_data.ms')
 
 # %%
 listobs_res = listobs(vis='MG0414_d1_data.ms', listfile='listobs.txt', overwrite=True)
-SUMMARY['listobs'] = {
-    'num_fields': int(listobs_res.get('num_fields', 0)) if isinstance(listobs_res, dict) else 0,
-    'nscans': int(listobs_res.get('nscans', 0)) if isinstance(listobs_res, dict) else 0,
-}
+SUMMARY['listobs'] = listobs_res
 
 # %% [markdown]
 # The content is included below:
@@ -301,7 +307,7 @@ SUMMARY['listobs'] = {
 # <small style="font-size:80%;">
 #
 # ```text
-#    Observer: . Frazer Owen     Project: uid://evla/pdb/1695465  
+#    Observer: . Frazer Owen     Project: uid://evla/pdb/1695465
 # Observation: EVLA
 # Data records: 1179738       Total elapsed time = 9390 seconds
 #    Observed from   14-Sep-2016/06:43:48.0   to   14-Sep-2016/09:20:18.0 (UTC)
@@ -324,14 +330,14 @@ SUMMARY['listobs'] = {
 #   0    NONE 3C48                01:37:41.299431 +33.09.35.13299 J2000   0         127008
 #   1    NONE MG0414+0534         04:14:37.800000 +05.34.41.99999 J2000   1        1052730
 # Spectral Windows:  (1 unique spectral windows and 1 unique polarization setups)
-#   SpwID  Name           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs          
+#   SpwID  Name           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs
 #   0      EVLA_P#A0C0#17    466   TOPO     386.312        15.625      7281.2    389.9453       12  XX  XY  YX  YY
 # Sources: 2
 #   ID   Name                SpwId RestFreq(MHz)  SysVel(km/s)
-#   0    3C48                0     -              -            
-#   1    MG0414+0534         0     -              -            
+#   0    3C48                0     -              -
+#   1    MG0414+0534         0     -              -
 # Antennas: 27:
-#   ID   Name  Station   Diam.    Long.         Lat.                Offset from array center (m)                ITRF Geocentric coordinates (m)        
+#   ID   Name  Station   Diam.    Long.         Lat.                Offset from array center (m)                ITRF Geocentric coordinates (m)
 #                                                                      East         North     Elevation               x               y               z
 #   0    ea01  W24       25.0 m   -107.38.49.0  +33.53.04.0      -2673.3457    -1784.6009       10.4844 -1604008.744400 -5042135.825100  3553403.710800
 #   1    ea02  W56       25.0 m   -107.44.26.7  +33.49.54.6     -11333.1991    -7637.6832       15.3636 -1613255.391400 -5042613.097800  3548545.906000
@@ -396,8 +402,8 @@ field_target = "MG0414+0534"
 #
 # | *[Guide figure: MG0414_plotants_6.7.2.png](https://casaguides.nrao.edu/index.php/File%3AMG0414_plotants_6.7.2.png)* | *[Guide figure: Ant_logplot_6.7.2.png](https://casaguides.nrao.edu/index.php/File%3AAnt_logplot_6.7.2.png)* |
 # | --- | --- |
-# | Figure 1a. Plotants plot for   
-# MG0414. | Figure 1b. Plotants plot   
+# | Figure 1a. Plotants plot for
+# MG0414. | Figure 1b. Plotants plot
 # for MG0414 in a log scale. |
 #
 # Next we look at a graphical plot of the antenna locations and save a hard copy
@@ -412,7 +418,7 @@ if plotants is not None:
     # If you would like to see another view of the antennas you may plot them on a log plot
     plotants(vis='MG0414_d1_data.ms',logpos=True,figfile='ant_logplot.png')
 else:
-    SUMMARY['task_gaps']['plotants'] = 'Deferred to Phase 1.1 (#2699)'
+    SUMMARY['deferred']['plotants'] = 'Deferred to Phase 1.1 (#2699)'
 
 # %% [markdown]
 # ### Flagging
@@ -502,11 +508,7 @@ except Exception as exc:
 # At frequencies below 5 GHz, ionospheric effects may need to be corrected. These corrections become important for frequencies < 1 GHz. CASA’s strategy is to obtain information on the total electron content (TEC) for the date of observations, which is based on data from the [global navigation satellite system (GNSS)](https://science.nrao.edu/facilities/vlba/publications/memos/sci/gps_ion/node3). A series of CASA images in the form of a 24 hour movie of the TEC, as function of longitude and latitude, is then generated and stored as *filename.IGS_TEC.im*, with a corresponding TEC error movie named *filename.IGS_RMS_TEC.im* (these movies can be viewed in CASA’s [viewer](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.visualization.viewer.html) (please note that this task is deprecated, and in the future CARTA should be used for the visualizations). In order to download the data, you need to be connected to the internet:
 
 # %%
-if tec_maps is not None:
-    tec_image, tec_rms_image, plotname = tec_maps.create(vis='MG0414_d1_data.ms', doplot=True)
-else:
-    tec_image = ''
-    SUMMARY['task_gaps']['tec_maps.create'] = 'casars does not provide casatasks.private.tec_maps (IONEX -> TEC image helper)'
+tec_image, tec_rms_image, plotname = tec_maps.create(vis='MG0414_d1_data.ms', doplot=True)
 
 # %% [markdown]
 # If, for any reason, the file cannot be retrieved from the server automatically, you can also download this specific TEC file for the tutorial [here](http://casa.nrao.edu/Data/EVLA/MG0414/igsg2580.16i).
@@ -518,13 +520,10 @@ else:
 # An ionosphere correction table is subsequently generated using CASA task [gencal](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.calibration.gencal.html), in which the projected line-of-sight TEC (which depends on the zenith angle) is sampled for all times in the observation and stored in a standard CASA caltable. Figure 3 shows a plot that is generated for this caltable and can be opened using [xv](https://gitlab.com/DavidGriffith/xv).
 
 # %%
-if tec_image:
-    try:
-        gencal(vis='MG0414_d1_data.ms', caltype='tecim', caltable='tecim.cal', infile=tec_image)
-    except Exception as exc:
-        _record_or_raise('gencal_tecim', exc)
-else:
-    SUMMARY['task_gaps']['gencal_tecim'] = 'Skipped without tec_maps.create helper'
+try:
+    gencal(vis='MG0414_d1_data.ms', caltype='tecim', caltable='tecim.cal', infile=tec_image)
+except Exception as exc:
+    _record_or_raise('gencal_tecim', exc)
 
 # %% [markdown]
 # See the CASA Cookbook 4.7.2 for a [detailed description](https://casa.nrao.edu/casa_cookbook.pdf#subsection.4.3.9) on ionosphere corrections in CASA (thanks are due to Jason Kooi, University of Iowa, for his contributions).
@@ -719,8 +718,8 @@ except Exception as exc:
 # | --- | --- | --- | --- |
 # | Figure 8a. Effects of bandpass calibration on the frequency dependent amplitudes across the observing band. The plots were made in CASA task [plotms](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casaplotms.plotms.html#casaplotms.plotms) and in the *Axes* tab choosing option * Y Data Column: corrected*. | Figure 8b. Effects of bandpass calibration on the frequency dependent phases across the observing band. The plots were made in CASA task [plotms](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casaplotms.plotms.html#casaplotms.plotms) and in the *Axes* tab choosing option * Y Data Column: corrected*. | Figure 8c. Effects of phase calibration on the time dependent amplitudes across the observing band. The various colors show the different baselines with reference antenna ea04. The plot was made in CASA task [plotms](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casaplotms.plotms.html#casaplotms.plotms) and in the *Axes* tab choosing option *Y Data Column: corrected*. | Figure 8d. Effects of phase calibration on the time dependent phases across the observing band. The various colors show the different baselines with reference antenna ea04. The plot was made in CASA task [plotms](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casaplotms.plotms.html#casaplotms.plotms) and in the *Axes* tab choosing option *Y Data Column: corrected*. |
 #
-# '''  
-#   
+# '''
+#
 #  '''
 #
 # **Then run the calibration process again starting with the *Delay calibration*:**
@@ -913,14 +912,11 @@ except Exception as exc:
 # However, now it also shows that we are not likely to gain further improvement with additional rounds of self-calibration (you can inspect this yourself by comparing the images created across the different iterations in [CARTA](https://cartavis.org/)). This indicates that we now have a calibrated data-set of MG0414+0354 that is almost ready for final imaging. Before imaging, we need to flag the target data to remove poor-quality data. First, we run an automated flagging routine using CASA task [flagdata](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.flagging.flagdata.html) with the parameter *mode='rflag'*:
 
 # %%
-if RUN_FULL_AUTOFLAG:
-    try:
-        # In CASA
-        flagdata(vis='MG0414_d1_sc3ap.ms', mode='rflag', datacolumn='data')
-    except Exception as exc:
-        _record_or_raise('flagdata_rflag_sc3ap', exc)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_sc3ap'] = 'Skipped full-MS rflag autoflag on native pending streaming Sample reduction (#2780)'
+try:
+    # In CASA
+    flagdata(vis='MG0414_d1_sc3ap.ms', mode='rflag', datacolumn='data')
+except Exception as exc:
+    _record_or_raise('flagdata_rflag_sc3ap', exc)
 
 # %% [markdown]
 # After having ran this automated flagging, we inspect the data via the CASA task [msview](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.visualization.msview.html) by displaying *time* vs *channel* for the different baselines, or you may display *time* vs *baseline* for the different channels:
@@ -929,7 +925,7 @@ else:
 if msview is not None and RUN_INTERACTIVE_PLOTS:
     msview('MG0414_d1_sc3ap.ms')
 else:
-    SUMMARY['task_gaps']['msview'] = 'Deferred GUI viewer (#2699)'
+    SUMMARY['deferred']['msview'] = 'Deferred GUI viewer (#2699)'
 
 # %% [markdown]
 # Keep in mind that when the data is properly calibrated, it is easier to recognize low-level imperfections which may have to be flagged to improve the image quality. In this case, the noisier baselines are seen with lighter colors (see Figure 12). Hovering over these baselines will report a number pair such as 8-16, 8-17, etc. in the [msview](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.visualization.msview.html). From this we can tell that baselines 8-# and 12-# (which correspond to antennas ea09 and ea14) have significantly higher noise than the other antennas, something which was not picked up by the automated flagging routine. Additionally, for a number of baselines, the data quality looks relatively poor. We flag these antennas and baselines via the CASA [flagdata](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.flagging.flagdata.html) task before imaging the data.

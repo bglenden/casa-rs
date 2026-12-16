@@ -112,7 +112,7 @@ def compare_product(native, casa, name, reader, casatools, numpy):
     power = float(numpy.sum(bv * bv))
     error = float(numpy.sum((av - bv) ** 2))
     entry["nrms"] = math.sqrt(error / power) if power else (0.0 if error == 0 else math.inf)
-    if name == "image.sumwt":
+    if name.endswith(".sumwt"):
         numeric = bool(numpy.max(numpy.abs(av - bv)) <= 5e-5 * numpy.max(numpy.abs(bv)))
     else:
         numeric = entry["nrms"] <= 1e-3

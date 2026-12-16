@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-15 · [Changelog](CHANGELOG.md)
+Last updated: 2026-12-16 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -149,22 +149,34 @@ from casars.tools import table
 
 ## Tutorials
 
-The [tutorials](tutorials/README.md) directory collects NRAO CASA Guide walkthroughs as Jupytext percent-format `.py` scripts (`# %% [markdown]` prose + `# %%` code cells) that run identically against both `casars` and CASA 6.7.6.14:
+The [tutorial index](tutorials/README.md) lists the NRAO CASA Guides,
+required inputs and supported steps. Each Python script contains the
+explanations as Jupytext Markdown cells. Some steps have known differences
+from CASA.
 
-- **Run a tutorial directly** (or convert on demand to a Jupyter notebook):
-  ```sh
-  python tutorials/sim_alma_ppdisk.py
-  jupytext --to ipynb tutorials/sim_alma_ppdisk.py
-  ```
-- **Compare against CASA 6.7.6.14**:
-  ```sh
-  python3 tools/tutorial-parity/run_tutorial_parity.py --run sim_alma_ppdisk --download
-  # Or run all implemented tutorials:
-  python3 tools/tutorial-parity/run_tutorial_parity.py --all-implemented --download
-  ```
-- **View the HTML comparison report**: the parity harness writes `target/tutorial-parity-runs/report.html` (with summary overview, CASA vs. `casa-rs` timings, correctness metrics, reasons for differences, and side-by-side plots). Open it in your browser (`open target/tutorial-parity-runs/report.html` on macOS), or add `--embed-images` for a single self-contained shareable file.
+After [installing the Python package and measures data](docs/install.md),
+try the ALMA disk simulation. It uses two inputs included in the checkout.
+From the repository root, prepare a fresh directory for each run. The
+guide overwrites products in its working directory.
 
-See [tutorials/README.md](tutorials/README.md) for the full 30-tutorial tracker and harness options, and [#2769](https://github.com/bglenden/casa-rs/issues/2769) for ongoing tranches.
+```sh
+mkdir -p target
+work="$(mktemp -d "$PWD/target/disk.XXXXXXXX")"
+cp libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits "$work/"
+cp libs/casa/casa-simulation/tests/data/readantenna/alma.out20.cfg "$work/"
+guide="$PWD/tutorials/sim_alma_ppdisk.py"
+```
+
+Run the script with `(cd "$work" && python "$guide")`. For a notebook,
+install Jupytext and use `jupytext --to ipynb --output "$work/disk.ipynb" "$guide"`
+in the same shell. Start the notebook in `$work` with the same Python
+environment so it can find the model and antenna configuration.
+
+To compare results, follow the [paired run instructions](tutorials/README.md#compare-a-guide-with-casa)
+with separate Python environments for casa-rs and CASA 6.7.6.14. The
+runner saves a summary, per-product comparisons and an HTML report in
+the working directory. See [#2769](https://github.com/bglenden/casa-rs/issues/2769)
+for the full inventory.
 
 ## Performance
 
