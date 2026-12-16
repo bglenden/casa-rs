@@ -306,6 +306,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Install a Python wheel">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#switch-versions-and-roll-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Switch versions and roll back
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -809,6 +826,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Install a Python wheel">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#switch-versions-and-roll-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Switch versions and roll back
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -892,8 +926,11 @@
 <h1 id="install">Install<a class="headerlink" href="#install" title="Permanent link">&para;</a></h1>
 <p>The <a href="https://github.com/bglenden/casa-rs/blob/main/.github/workflows/python-release.yml">release workflow</a>
 publishes Python wheels on <a href="https://github.com/bglenden/casa-rs/releases">GitHub releases</a>
-for CPython 3.10–3.12 on macOS arm64 and Linux x86_64. The Linux wheels
-require glibc 2.17 or newer. Use a native interpreter with <code>venv</code> support.</p>
+for CPython 3.10–3.12 on macOS 11 or newer on Apple silicon and on
+Linux x86_64 with glibc 2.17 or newer. Use a native interpreter with
+<code>venv</code> support. We recommend Python 3.12 for new environments. Python
+3.10 wheels support existing environments, but upstream Python
+<a href="https://peps.python.org/pep-0619/">security updates ended on 1 October 2026</a>.</p>
 <h2 id="choose-an-installation">Choose an installation<a class="headerlink" href="#choose-an-installation" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="#install-a-python-wheel">Install a Python wheel</a> to run scripts or
@@ -906,20 +943,28 @@ require glibc 2.17 or newer. Use a native interpreter with <code>venv</code> sup
 <p>Tasks that perform astronomical conversions also need a measures data tree; see
 <a href="#measures-data-and-antenna-configurations">Measures data and antenna configurations</a>.</p>
 <h2 id="install-a-python-wheel">Install a Python wheel<a class="headerlink" href="#install-a-python-wheel" title="Permanent link">&para;</a></h2>
-<p>To install <a href="https://github.com/bglenden/casa-rs/releases/tag/v1.0.0-rc2">RC2</a>,
-paste these commands into your terminal. Pip selects the matching
-wheel. You can use <code>python3.10</code> or <code>python3.11</code> in place of <code>python3.12</code>.</p>
-<div class="codehilite"><pre><span></span><code>python3.12<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>~/venvs/casars-rc
-<span class="nb">source</span><span class="w"> </span>~/venvs/casars-rc/bin/activate
+<p>These commands install the published
+<a href="https://github.com/bglenden/casa-rs/releases/tag/v1.0.0-rc2">1.0 RC2</a>
+wheel in a new environment. For the additional tasks and tools on the
+1.1 development branch, <a href="#build-from-source">build from source</a>.</p>
+<div class="codehilite"><pre><span></span><code>python3.12<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>~/venvs/casars-1.0-rc2
+<span class="nb">source</span><span class="w"> </span>~/venvs/casars-1.0-rc2/bin/activate
 python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prefer-binary<span class="w"> </span>--only-binary<span class="o">=</span>casa-rs-python<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--find-links<span class="w"> </span>https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.0.0-rc2<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="s1">'casa-rs-python==1.0.0rc2'</span>
 python<span class="w"> </span>-c<span class="w"> </span><span class="s1">'import casars; print(casars.__version__)'</span>
 </code></pre></div>
 
-<p>The separate environment lets you try RC2 alongside an existing install.
-Run <code>deactivate</code> when finished, then reactivate your usual environment.
-See the <a href="../python/">Python guide</a> for plotting extras and examples.</p>
+<h3 id="switch-versions-and-roll-back">Switch versions and roll back<a class="headerlink" href="#switch-versions-and-roll-back" title="Permanent link">&para;</a></h3>
+<p>Keep your previous environment and data. Use a separate environment
+for each version and try tasks on copies of your data. To switch back,
+run <code>deactivate</code>, reactivate your previous environment and verify the
+loaded package with <code>python -c 'import casars; print(casars.__version__, casars.__file__)'</code>.
+Switching Python environments leaves changes to on-disk data in place.</p>
+<p>Keep a copy of saved <a href="../task-parameters/#sparse-toml-format">task profiles</a>
+with the version that created them. If a command rejects a profile version,
+start from its current template and copy over the settings you need.</p>
+<p>See the <a href="../python/">Python guide</a> for plotting extras and examples.</p>
 <h2 id="use-the-rust-libraries-in-your-own-project">Use the Rust libraries in your own project<a class="headerlink" href="#use-the-rust-libraries-in-your-own-project" title="Permanent link">&para;</a></h2>
 <p>Best if you are writing your own Rust programs against the <code>casa-*</code> crates
 (for example <code>casa-tables</code>, <code>casa-ms</code>, <code>casa-images</code>, <code>casa-calibration</code>, or

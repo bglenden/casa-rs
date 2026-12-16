@@ -747,6 +747,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Tag and publish">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#bind-the-tested-assets-to-the-commit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bind the tested assets to the commit
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#publish-after-approval" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publish after approval
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -812,7 +840,7 @@
 
 <h1 id="release-process">Release process<a class="headerlink" href="#release-process" title="Permanent link">&para;</a></h1>
 <p>Truth class: normative
-Last reality check: 2026-12-13
+Last reality check: 2026-12-16
 Verification: just docs-check</p>
 <h2 id="define-the-release-scope-and-milestone">Define the release scope and milestone<a class="headerlink" href="#define-the-release-scope-and-milestone" title="Permanent link">&para;</a></h2>
 <p>Before feature freeze, record the public Python and CLI interfaces, MSv2 and
@@ -911,7 +939,9 @@ the next or promoting an accepted RC to final.</p>
    candidate.</li>
 </ol>
 <h2 id="rehearse-and-qualify-the-candidate">Rehearse and qualify the candidate<a class="headerlink" href="#rehearse-and-qualify-the-candidate" title="Permanent link">&para;</a></h2>
-<p>Use this sequence for an RC, final release, or patch. Keep the commit
+<p>Use this sequence for each RC, patch or final that requires full
+qualification. For an unchanged accepted RC, follow
+<a href="#promote-the-rc-to-final">Promote the RC to final</a>. Keep the commit
 untagged throughout rehearsal, including in the local checkout.</p>
 <p>See <a href="../install/">Install</a> for checkout builds and published wheels. Run
 <code>scripts/release.sh --help</code> for the release script's gates and options.</p>
@@ -945,7 +975,7 @@ untagged throughout rehearsal, including in the local checkout.</p>
     <code>MACOSX_DEPLOYMENT_TARGET=11.0 bash scripts/build-fftw.sh &lt;prefix&gt;</code>.</li>
 <li>With <code>MACOSX_DEPLOYMENT_TARGET=11.0</code>, <code>CMAKE_OSX_DEPLOYMENT_TARGET=11.0</code>,
     and <code>PKG_CONFIG_PATH=&lt;prefix&gt;/lib/pkgconfig</code>, build the <code>cp310</code>, <code>cp311</code>,
-    and <code>cp312</code> <code>aarch64-apple-darwin</code> release wheels with <code>maturin build</code>
+    and <code>cp312</code> <code>aarch64-apple-darwin</code> release wheels with <code>maturin build --locked</code>
     against <code>frontends/casars-python/Cargo.toml</code>.</li>
 <li>Inspect the extracted <code>_core*.so</code> (<code>otool -L</code> links only <code>/usr/lib/...</code>
     and <code>/System/Library/Frameworks/...</code>, <code>otool -l</code> shows
@@ -991,11 +1021,44 @@ workflows when qualifying a final release or patch.</p>
   <a href="https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/run_upstream_release_suites.py"><code>tools/casa-compat/run_upstream_release_suites.py</code></a>
   against the scope manifest
   <a href="https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-release-scope.json"><code>resources/casa-compat/upstream-release-scope.json</code></a>
-  (and the separate <code>tclean</code> and <code>plotms</code> harnesses). Run paired against CASA
+  and the separate <a href="https://github.com/bglenden/casa-rs/blob/main/resources/casa-compat/upstream-plot-imaging-tests/README.md">checks for <code>tclean</code>, <code>widebandpbcor</code> and <code>plotms</code></a>.
+  Reserve space for the largest staged fixture and its working copies.
+  If the resolved <code>--out</code> path contains shell metacharacters or spaces,
+  the runner uses the system temporary directory for those copies.
+  Set <code>TMPDIR</code> to a shell-safe local path with sufficient space before
+  starting Python. Logs and reports stay under <code>--out</code>. Run paired against CASA
   6.7.6.14 (<code>--implementation both</code>) where installed, or standalone with
   <code>--no-casa</code>. Record the generated <code>summary.md</code> and <code>summary.json</code> (plus any
   documented waivers or exclusions) in the release PR or milestone before
   tagging an RC or final release.</li>
+<li><strong>Run CASA Guide tutorial parity and preserve golden CASA oracle caches.</strong>
+  Verify implemented tutorials listed in
+  <a href="https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/registry.json"><code>tools/tutorial-parity/registry.json</code></a>
+  via <a href="https://github.com/bglenden/casa-rs/blob/main/tools/tutorial-parity/run_tutorial_parity.py"><code>tools/tutorial-parity/run_tutorial_parity.py</code></a>
+  and record the resulting summary in the release PR or milestone. Compare
+  each failing product to its registry note, the guide report and the
+  <a href="../CASA%20%28C%2B%2B%29%20bugs/">CASA bug log</a>. Carry forward a documented decision
+  only for the same inputs, symptom and magnitude. A previously fixed issue,
+  missing product, new error or unexplained increase needs investigation.
+  Keep the raw scores even for accepted differences. Maintain
+  durable golden CASA oracle bookkeeping outside ephemeral <code>target/</code>
+  directories (on portable external SSD mirrored to long-term NAS/archive
+  storage):</li>
+<li>Retain downloaded tutorial archives (<code>CASA_RS_TUTORIAL_DATA_ROOT</code>), pinned
+    CASA oracle outputs (<code>&lt;work-root&gt;/&lt;tutorial-id&gt;/casa/</code>, <code>casa.log</code>, and
+    <code>casa/summary.json</code>), and a machine-readable <code>oracle_manifest.json</code>
+    recording the CASA version (<code>6.7.6-14</code>), <code>tutorials/&lt;id&gt;.py</code> SHA-256, and
+    capture timestamp.</li>
+<li>Never delete preserved <code>&lt;tutorial-id&gt;/casa/</code> directories during routine
+    build or runtime artifact cleanup unless the pinned CASA version, input
+    data, or tutorial task sequence changes; reuse them so subsequent RC
+    checks need only a native run and <code>compare_products.py</code> against the
+    validated reference. Use a fresh work directory. The paired runner
+    replaces files in its work directory, so never point it at the archive.</li>
+<li>Before disconnecting from home/NAS storage (e.g., before travel), ensure
+    required <code>casatestdata</code> (<code>CASA_RS_TESTDATA_ROOT</code>), tutorial datasets, and
+    golden CASA oracle caches are mirrored onto the portable external SSD so
+    offline RC qualification does not require multi-tens-of-GB transfers.</li>
 <li><strong>Check macOS first launch.</strong> On a fresh Mac with default Gatekeeper
   settings, install a rehearsal wheel with pip, import the native Python
   extension, and run a task. Record any warnings or blocks. After publication,
@@ -1038,47 +1101,119 @@ workflows when qualifying a final release or patch.</p>
    the tag.</li>
 </ol>
 <h2 id="tag-and-publish">Tag and publish<a class="headerlink" href="#tag-and-publish" title="Permanent link">&para;</a></h2>
-<p>After approval, verify the qualified commit and check that the planned
-tag is unused. If the series branch still needs to be created, create
-it and the version tag at that exact commit and push them together.
-For an existing release branch, verify it points to the approved
-commit, then create and push the version tag.</p>
-<ul>
-<li><strong>Preferred hybrid publication route:</strong> Because the candidate commit was
-  already qualified by hosted CI (<code>scope=release</code>), hosted Linux <code>x86_64</code> +
-  <code>sdist</code> builds, and local Apple silicon <code>arm64</code> wheel builds/acceptance
-  checks, publish the GitHub release directly via <code>gh release create</code> with all
-  9 verified assets (3 CI Linux <code>manylinux2014_x86_64</code> wheels, CI <code>sdist</code>, 3
-  locally-built <code>macosx_11_0_arm64</code> wheels, <code>fftw-3.3.11.tar.gz</code>, and
-  <code>build-fftw.sh</code>) and the finished notes (<code>--prerelease</code> for RCs; <code>--generate-notes</code>
-  to append PR summaries). Cancel the redundant tag-triggered
-  <code>python-release.yml</code> run after pushing the tag so it does not queue on
-  hosted macOS runners or race with the published release. For final releases
-  when PyPI publication is enabled, upload the verified wheels and <code>sdist</code>
-  with <code>maturin upload</code>.</li>
-<li><strong>Hosted-only fallback route:</strong> When hosted macOS <code>arm64</code> capacity is
-  unconstrained or automated PyPI Trusted Publishing is used exclusively, let
-  the tag-triggered <code>python-release.yml</code> workflow rerun the release gates,
-  build the assets, and publish the release, then add the prepared notes and
-  tester brief to the generated GitHub release. RC tags always publish a GitHub
-  prerelease; PyPI publication is reserved for final tags.</li>
-</ul>
+<h3 id="bind-the-tested-assets-to-the-commit">Bind the tested assets to the commit<a class="headerlink" href="#bind-the-tested-assets-to-the-commit" title="Permanent link">&para;</a></h3>
+<p>Use the merged, untagged commit on the series branch. A PR head with a
+different commit ID cannot supply a hosted rehearsal for publication.
+Assemble exactly nine tested files in a new directory under <code>target/</code>.
+Include all six wheels, the source distribution, the FFTW source and its
+build script. Compare the two copies of the FFTW files before keeping one.
+Use Python 3.11 or newer and an authenticated GitHub CLI. Record the
+per-file SHA-256 values and the bundle digest printed by the helper.</p>
+<div class="codehilite"><pre><span></span><code>mkdir<span class="w"> </span>-p<span class="w"> </span>target
+<span class="nv">assets</span><span class="o">=</span>target/release-dist
+python3<span class="w"> </span>scripts/release_candidate.py<span class="w"> </span>assets<span class="w"> </span><span class="s2">"</span><span class="nv">$assets</span><span class="s2">"</span>
+python3<span class="w"> </span>scripts/release_candidate.py<span class="w"> </span>receipt<span class="w"> </span><span class="s2">"</span><span class="nv">$assets</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--rehearsal<span class="w"> </span><span class="s2">"</span><span class="nv">$BUILD_RUN</span><span class="s2">"</span><span class="w"> </span>--ci<span class="w"> </span><span class="s2">"</span><span class="nv">$CI_RUN</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="w"> </span>target/release-tag.txt
+</code></pre></div>
+
+<p>Set <code>BUILD_RUN</code> to the successful manual <strong>Python Release</strong> run ID and
+<code>CI_RUN</code> to the successful manual release-scope <strong>CI</strong> run ID for that SHA.
+For <a href="#promote-the-rc-to-final">promotion</a>, use <code>--rc "$RC"</code> in place of
+<code>--ci "$CI_RUN"</code>. Choose <code>--rehearsal local</code> for a hybrid build with
+locally verified macOS wheels. In that case, retain the Linux run ID,
+Mac build logs, source SHA and smoke results alongside the digest.
+The default channel is GitHub only. Use <code>--channel github+pypi</code> only
+for an approved final release intended for both channels.</p>
+<p>The receipt is the entire annotated tag message. It records the commit,
+build and qualification references, bundle digest and publication choice.
+For promotion it pins both the accepted RC tag and its commit. Moving the
+tag invalidates the receipt even if the replacement has identical files.
+It creates no tag. Review it with the owner together with the notes,
+evidence, later-branch review and exact proposed release commit.</p>
+<h3 id="publish-after-approval">Publish after approval<a class="headerlink" href="#publish-after-approval" title="Permanent link">&para;</a></h3>
+<p>Only after approval, fetch current branches and tags, check that
+<code>release/&lt;major&gt;.&lt;minor&gt;</code> points to the approved SHA and the tag is unused
+locally and remotely. Recreate the receipt and compare it with the approved
+copy before tagging. Use a plain annotated tag with exactly that message.
+For example, after setting <code>TAG</code> and <code>APPROVED_SHA</code> from the approval record,
+run the following commands.</p>
+<div class="codehilite"><pre><span></span><code>git<span class="w"> </span>tag<span class="w"> </span>--no-sign<span class="w"> </span>-a<span class="w"> </span><span class="s2">"</span><span class="nv">$TAG</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$APPROVED_SHA</span><span class="s2">"</span><span class="w"> </span>-F<span class="w"> </span>target/release-tag.txt
+git<span class="w"> </span>push<span class="w"> </span>origin<span class="w"> </span><span class="s2">"refs/tags/</span><span class="nv">$TAG</span><span class="s2">"</span>
+</code></pre></div>
+
+<p>The tag workflow checks the branch, version and receipt again. A hosted
+receipt downloads the specified rehearsal and verifies the nine files
+against the approved digest before uploading. An invalid receipt, missing
+artifact or failed check stops publication. Resolve the cause before
+retrying. Do not move an existing tag.</p>
+<p>With a local receipt, the tag workflow only validates the request.
+After it succeeds, verify the bundle again and publish it from the
+qualified machine. Set <code>NOTES</code> to the approved release notes and tester
+brief. For a final release, omit <code>--prerelease</code>.</p>
+<div class="codehilite"><pre><span></span><code><span class="nv">digest</span><span class="o">=</span><span class="k">$(</span>awk<span class="w"> </span><span class="s1">'{print $5}'</span><span class="w"> </span>target/release-tag.txt<span class="k">)</span>
+python3<span class="w"> </span>scripts/release_candidate.py<span class="w"> </span>assets<span class="w"> </span><span class="s2">"</span><span class="nv">$assets</span><span class="s2">"</span><span class="w"> </span>--digest<span class="w"> </span><span class="s2">"</span><span class="nv">$digest</span><span class="s2">"</span><span class="w"> </span><span class="o">&amp;&amp;</span>
+<span class="w">  </span>gh<span class="w"> </span>release<span class="w"> </span>create<span class="w"> </span><span class="s2">"</span><span class="nv">$TAG</span><span class="s2">"</span><span class="w"> </span>--verify-tag<span class="w"> </span>--prerelease<span class="w"> </span>--notes-file<span class="w"> </span><span class="s2">"</span><span class="nv">$NOTES</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$assets</span><span class="s2">"</span>/*
+</code></pre></div>
+
+<p>For an approved local PyPI upload, send the same six wheels and the
+Python source distribution with <code>maturin upload</code>. Never upload the FFTW
+archive to PyPI. RCs always publish as GitHub prereleases. For a hosted
+release, add the prepared notes and tester brief to the generated notes.</p>
+<p>An ordinary version tag without a receipt retains the full hosted CI,
+build and publication route, including the configured PyPI upload for a
+final tag. Do not use that route for an already qualified bundle.</p>
 <h2 id="verify-publication">Verify publication<a class="headerlink" href="#verify-publication" title="Permanent link">&para;</a></h2>
-<p>Check the tagged workflow, the public release type, notes, and
-asset versions. Run the public copy-and-paste command from the install
+<p>Check the tagged workflow, public release type, notes and asset versions.
+Download the nine public assets into a clean directory. Compare their
+bundle digest with the receipt using <code>release_candidate.py assets</code> and
+<code>--digest</code>. For an ordinary tag compare with the tagged build instead. Run the public copy-and-paste command from the install
 guide in a clean virtual environment and verify the Python package version
 and download source. If publishing to PyPI, also test a clean wheel-only
 install of the published release. Record the
 published checks in the release PR or milestone.</p>
 <h2 id="promote-the-rc-to-final">Promote the RC to final<a class="headerlink" href="#promote-the-rc-to-final" title="Permanent link">&para;</a></h2>
-<p>Start from the accepted RC on the same release branch. Review
-<a href="#review-fixes-on-later-branches">fixes on later branches</a> before promotion.
-Incorporate feedback, update the version to the final number, and repeat the untagged
-qualification and approvals before tagging. If executable behavior or
-packaging changes during RC acceptance, including through an approved
-backport, rehearse and publish the next RC before promoting.
-Close the milestone once its required issues and final
-release verification are complete.</p>
+<p>Use this path after the owner accepts a published RC and the
+<a href="#review-fixes-on-later-branches">review of later branches</a> is complete.
+Confirm the recorded scientific, interoperability, upstream, tutorial,
+performance and release CI results cover the accepted commit. Record
+the RC tag, SHA, run links, toolchains, inputs, exceptions and the
+acceptance decision. Reuse those results only if their dependencies,
+test inputs and configuration remain applicable.</p>
+<ol>
+<li>Fetch the latest tags and branch tips. Start a preparation branch
+   from the accepted RC on its existing release series. For example,
+   set <code>RC=v1.0.0-rc3</code> for an accepted third candidate of 1.0.0.
+   Run <code>python3 scripts/release_candidate.py prepare "$RC"</code>. It updates
+   workspace versions and local Cargo lock entries without tagging.
+   Review the release prose, including install commands, release notes
+   and Python package description. Commit the changes through a PR.</li>
+<li>Run the following checks on the PR and on the merged commit.</li>
+</ol>
+<p><code>bash
+   python3 scripts/release_candidate.py check "$RC"
+   cargo metadata --locked --format-version 1 &gt; /dev/null
+   just docs-check</code></p>
+<p>The helper checks ancestry and the highest numbered RC for that
+   release. Only the exact version substitutions and edits to existing
+   regular Markdown files under <code>docs/</code>, the root README and changelog,
+   the tutorials README and the Python package README are eligible.
+   A code, configuration, dependency, test, workflow, file mode or
+   packaging change disqualifies this path. Rehearse and publish another
+   RC for a behavior or packaging change. If the evidence is missing or
+   the comparison is inconclusive, use full qualification.
+3. On the exact untagged release commit run <strong>Python Release</strong> once.
+   The Python distribution metadata and Rust binding both carry the
+   version. Build fresh final packages and repeat the asset checks,
+   clean installation, measures setup, installed task smoke tests,
+   upgrade, rollback and first-launch checks. Verify the final version in
+   both <code>casars.__version__</code> and <code>casars.data.protocol_info().binding_version</code>.
+   Verify the wheel names, licenses, FFTW files and install pins.
+   Reuse the qualifying RC's workspace tests, coverage, C++ interop,
+   CASA, tutorial and performance evidence. Record any reruns.
+4. Follow <a href="#tag-and-publish">the same approval and publication steps</a>
+   with <code>--rc "$RC"</code> and the tested final artifacts. Retain the published
+   RC unchanged. Close the milestone once its required issues and public
+   verification are complete.</p>
 <h2 id="respond-to-a-broken-public-release">Respond to a broken public release<a class="headerlink" href="#respond-to-a-broken-public-release" title="Permanent link">&para;</a></h2>
 <p>Stop promotion of an affected candidate. Record the affected versions and
 workflows, advise users which version to use, and give the rollback instructions

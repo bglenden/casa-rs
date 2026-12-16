@@ -308,28 +308,28 @@
 <a href=#308 id=308 data-nosnippet>308</a>    ] {
 <a href=#309 id=309 data-nosnippet>309</a>        <span class="kw">let </span>low_nchan = low.shape()[in_axis];
 <a href=#310 id=310 data-nosnippet>310</a>        <span class="kw">let </span>high_nchan = template.shape[out_axis];
-<a href=#311 id=311 data-nosnippet>311</a>        <span class="kw">if </span>low_nchan &gt;= <span class="number">2 </span>&amp;&amp; high_nchan &gt;= <span class="number">2 </span>{
-<a href=#312 id=312 data-nosnippet>312</a>            <span class="kw">return </span>regrid_direction_and_frequency(
-<a href=#313 id=313 data-nosnippet>313</a>                low,
-<a href=#314 id=314 data-nosnippet>314</a>                template,
-<a href=#315 id=315 data-nosnippet>315</a>                RegridMethod::Linear,
-<a href=#316 id=316 data-nosnippet>316</a>                cancellation,
-<a href=#317 id=317 data-nosnippet>317</a>            );
-<a href=#318 id=318 data-nosnippet>318</a>        }
-<a href=#319 id=319 data-nosnippet>319</a>        <span class="kw">if </span>low_nchan == <span class="number">1
-<a href=#320 id=320 data-nosnippet>320</a>            </span>&amp;&amp; high_nchan == <span class="number">1
-<a href=#321 id=321 data-nosnippet>321</a>            </span>&amp;&amp; <span class="kw">let </span>(CoordinateModel::Spectral(high_spec), CoordinateModel::Spectral(low_spec)) = (
-<a href=#322 id=322 data-nosnippet>322</a>                template.coordinates.coordinate(target),
-<a href=#323 id=323 data-nosnippet>323</a>                low.coordinates().coordinate(source),
-<a href=#324 id=324 data-nosnippet>324</a>            )
-<a href=#325 id=325 data-nosnippet>325</a>            &amp;&amp; high_spec.world_frequency_ref() == low_spec.world_frequency_ref()
-<a href=#326 id=326 data-nosnippet>326</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Ok</span>(patched) = high_spec
-<a href=#327 id=327 data-nosnippet>327</a>                .clone()
-<a href=#328 id=328 data-nosnippet>328</a>                .with_replaced_rest_frequency(low_spec.rest_frequency())
-<a href=#329 id=329 data-nosnippet>329</a>        {
-<a href=#330 id=330 data-nosnippet>330</a>            template
-<a href=#331 id=331 data-nosnippet>331</a>                .coordinates
-<a href=#332 id=332 data-nosnippet>332</a>                .replace_coordinate(target, CoordinateModel::Spectral(Box::new(patched)));
+<a href=#311 id=311 data-nosnippet>311</a>        <span class="comment">// Rest frequency labels velocities, not the grid of sky frequencies.
+<a href=#312 id=312 data-nosnippet>312</a>        // Normalize it on the temporary template before testing equivalence,
+<a href=#313 id=313 data-nosnippet>313</a>        // so a metadata-only difference cannot erode an aligned mask.
+<a href=#314 id=314 data-nosnippet>314</a>        </span><span class="kw">if let </span>(CoordinateModel::Spectral(high_spec), CoordinateModel::Spectral(low_spec)) = (
+<a href=#315 id=315 data-nosnippet>315</a>            template.coordinates.coordinate(target),
+<a href=#316 id=316 data-nosnippet>316</a>            low.coordinates().coordinate(source),
+<a href=#317 id=317 data-nosnippet>317</a>        ) &amp;&amp; high_spec.world_frequency_ref() == low_spec.world_frequency_ref()
+<a href=#318 id=318 data-nosnippet>318</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Ok</span>(patched) = high_spec
+<a href=#319 id=319 data-nosnippet>319</a>                .clone()
+<a href=#320 id=320 data-nosnippet>320</a>                .with_replaced_rest_frequency(low_spec.rest_frequency())
+<a href=#321 id=321 data-nosnippet>321</a>        {
+<a href=#322 id=322 data-nosnippet>322</a>            template
+<a href=#323 id=323 data-nosnippet>323</a>                .coordinates
+<a href=#324 id=324 data-nosnippet>324</a>                .replace_coordinate(target, CoordinateModel::Spectral(Box::new(patched)));
+<a href=#325 id=325 data-nosnippet>325</a>        }
+<a href=#326 id=326 data-nosnippet>326</a>        <span class="kw">if </span>low_nchan &gt;= <span class="number">2 </span>&amp;&amp; high_nchan &gt;= <span class="number">2 </span>{
+<a href=#327 id=327 data-nosnippet>327</a>            <span class="kw">return </span>regrid_direction_and_frequency(
+<a href=#328 id=328 data-nosnippet>328</a>                low,
+<a href=#329 id=329 data-nosnippet>329</a>                template,
+<a href=#330 id=330 data-nosnippet>330</a>                RegridMethod::Linear,
+<a href=#331 id=331 data-nosnippet>331</a>                cancellation,
+<a href=#332 id=332 data-nosnippet>332</a>            );
 <a href=#333 id=333 data-nosnippet>333</a>        }
 <a href=#334 id=334 data-nosnippet>334</a>    }
 <a href=#335 id=335 data-nosnippet>335</a>    regrid_direction(low, template, RegridMethod::Linear, cancellation)

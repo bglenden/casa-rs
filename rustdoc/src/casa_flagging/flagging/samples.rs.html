@@ -300,7 +300,7 @@
 <a href=#300 id=300 data-nosnippet>300</a>        <span class="prelude-val">Some</span>(
 <a href=#301 id=301 data-nosnippet>301</a>            table
 <a href=#302 id=302 data-nosnippet>302</a>                .column_accessor(column.name())
-<a href=#303 id=303 data-nosnippet>303</a>                .and_then(|accessor| accessor.array_cells_owned(selected_rows))
+<a href=#303 id=303 data-nosnippet>303</a>                .and_then(|accessor| accessor.array_cells_owned_uncached(selected_rows))
 <a href=#304 id=304 data-nosnippet>304</a>                .map(|cells| (column.name(), cells))
 <a href=#305 id=305 data-nosnippet>305</a>                .map_err(|source| FlaggingError::MutateFlags {
 <a href=#306 id=306 data-nosnippet>306</a>                    path: path.clone(),
@@ -499,7 +499,7 @@
 <a href=#499 id=499 data-nosnippet>499</a>    <span class="kw">for </span>rows <span class="kw">in </span>selected_rows.chunks(batch_rows) {
 <a href=#500 id=500 data-nosnippet>500</a>        check_cancelled(cancellation)<span class="question-mark">?</span>;
 <a href=#501 id=501 data-nosnippet>501</a>        <span class="kw">let </span>batch = flags
-<a href=#502 id=502 data-nosnippet>502</a>            .array_cells_owned(rows)
+<a href=#502 id=502 data-nosnippet>502</a>            .array_cells_owned_uncached(rows)
 <a href=#503 id=503 data-nosnippet>503</a>            .map_err(|source| fail(<span class="macro">format!</span>(<span class="string">"read selected FLAG rows: {source}"</span>)))<span class="question-mark">?</span>;
 <a href=#504 id=504 data-nosnippet>504</a>        <span class="kw">for </span>(cell, row) <span class="kw">in </span>batch.into_iter().zip(rows) {
 <a href=#505 id=505 data-nosnippet>505</a>            <span class="kw">let </span>value = <span class="kw">match </span>cell {

@@ -9821,6 +9821,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#unquoted-fixture-paths-in-the-upstream-fixplanets-test-2759" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unquoted fixture paths in the upstream fixplanets test (#2759)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#python-callibrary-shares-omitted-mapping-lists-across-records-2774" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9919,6 +9930,50 @@
     <span class="md-ellipsis">
       
         importasdm binary SysPower.bin ignores scan-time selection when ignore_time=False (#2799)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#widebandpbcor-ignores-tabular-frequencies-of-non-regular-spectralcoordinate-cubes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        widebandpbcor ignores tabular frequencies of non-regular SpectralCoordinate cubes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#restarting-auto-multithresh-with-saved-cycle-masks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restarting auto-multithresh with saved cycle masks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#simanalyze-changes-the-input-models-brightness-unit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        simanalyze changes the input model's brightness unit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#per-channel-briggs-cube-psf-counts-samples-rejected-from-the-residual-2769" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-channel Briggs cube PSF counts samples rejected from the residual (#2769)
       
     </span>
   </a>
@@ -10715,6 +10770,22 @@ for one field at its own centre, with or without <code>mosweight</code> (PSF NRM
 3.6e-3, ten <code>.pb</code> mask pixels), where the standard gridder agrees to 1e-7;
 this mechanism does not explain it. The terminal density cell described
 under #789 has a separate cause.</p>
+<p>The M100 Band 3 combination guide also triggers this problem with
+<code>briggsbwtaper</code>, robust 0.5 (CASA 6.7.6.14, 2026-12-16). Use the first three
+5 km/s channels from 1400 km/s, 800 by 800 pixels at 0.5 arcsec, and isolate
+field 25 of the 12 m CO split and field 6 of the 7 m CO split. At each
+field's own centre the PSF errors are 1.24e-7 and 1.19e-7. At the guide's
+J2000 12h22m54.9 +15d49m15 centre the errors are 0.0185 and 0.000748.
+Natural weighting at the guide centre removes the large discrepancy.</p>
+<p>An independent calculation used the recorded native density contributions,
+the rotation between the correlator and imaging directions and the saved
+CASA <code>IMAGING_WEIGHT</code> tables. Binning with the full rotation and looking up
+at the original UVW reproduces CASA's weights to 4.7e-8 (12 m) and 1.0e-8
+(7 m) maximum absolute error. Using mosaic coordinates consistently instead
+reproduces the native weights to 1.9e-8 and 4.0e-9. The bandwidth taper
+therefore does not resolve the frame mismatch. Keep one frame and report
+the failed independent comparison. The full 70-channel dirty cube already
+differs in PSF by 0.0512 and in sum of weights by 0.00665 before CLEAN.</p>
 <p>The EVLA <code>refim_mawproject.ms</code> alternate-PSF cube in #1062 also
 exercises per-channel Briggs density. The raw PSF NRMS is 0.01356,
 whether it uses the requested image centre or a separate PSF centre.
@@ -13255,14 +13326,20 @@ leave them as they were. casa-rs never writes an input: the output's
 <code>HISTORY</code> holds what the creating task records of itself
 (<code>CreationOptions::history</code>), and the inputs' <code>HISTORY</code> is a declared loss.</p>
 <h2 id="concat-truncates-an-absolute-table-path-at-a-space"><code>concat</code> truncates an absolute table path at a space<a class="headerlink" href="#concat-truncates-an-absolute-table-path-at-a-space" title="Permanent link">&para;</a></h2>
-<p>CASA 6.7.6.14 fails before concatenating the W49A guide MeasurementSets
-when their working directory contains spaces. <code>casatasks.private.mslisthelper</code>
-splits its <code>listobs</code> <code>Table:</code> line on every space and retains only the
-first part of the absolute path. A run under <code>/Volumes/Extra Storage (not
-encrypted)/</code> therefore tries to open <code>/Volumes/Extra</code>. The paired control
-split the line after the <code>Table:</code> label once and CASA completed the same
-<code>concat</code> call. Native task paths preserve spaces through path arguments.
-<a href="../tutorial-parity/w49a/">W49A replay</a></p>
+<p>CASA 6.7.6.14 fails before concatenating the <a href="../tutorial-parity/w49a/">W49A</a>
+and <a href="../tutorial-parity/m100-data-weights/">M100 weights</a> MeasurementSets
+when their working directory contains spaces. In
+<code>casatasks/private/mslisthelper.py</code>, <code>check_mslist</code> reads subtable paths
+from the table descriptor keywords. It splits each <code>Table: &lt;path&gt;</code> value
+at every space and passes only the second token to <code>tb.open</code>. All three
+M100 calls under <code>/Volumes/Extra Storage (not encrypted)/</code> consequently
+failed trying to open <code>/Volumes/Extra</code>. Splitting the prefix off just once
+let CASA finish the W49A call.</p>
+<p>A smaller control concatenated the <code>late.ms</code> and <code>weighted.ms</code> fixtures.
+CASA wrote 22 rows under a space-free path and stopped at <code>a</code> under
+<code>a b/</code>. A space-free directory containing links to both MSes also
+worked. Native <code>concat</code> uses the full path and wrote 22 rows in all three
+cases. Spaces in a directory name do not change the MS or its subtables.</p>
 <h2 id="tclean-reads-a-uvtaper-with-no-unit-as-radians"><code>tclean</code> reads a <code>uvtaper</code> with no unit as radians<a class="headerlink" href="#tclean-reads-a-uvtaper-with-no-unit-as-radians" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Status: CASA bug; casa-rs refuses the value (#841 Phase 6b)</li>
@@ -21606,6 +21683,18 @@ tests can appear to pass when the input is missing.</p>
 directory stages the same data successfully. All ten cases pass on
 each implementation. This is a fixture setup defect in the upstream
 test. No task behavior or test assertions were changed.</p>
+<h2 id="unquoted-fixture-paths-in-the-upstream-fixplanets-test-2759">Unquoted fixture paths in the upstream fixplanets test (#2759)<a class="headerlink" href="#unquoted-fixture-paths-in-the-upstream-fixplanets-test-2759" title="Permanent link">&para;</a></h2>
+<p>In CASA 6.7.6.14, lines 112 and 333 of <code>test_task_fixplanets.py</code>
+pass the paths of the MMS and <code>titan.eml</code> to unquoted
+<code>cp</code> commands. On a Mac volume with spaces and parentheses in its name,
+the shell rejected the commands. With shared MMS subtables preserved,
+nine cases failed on CASA and eleven on casa-rs. A symbolic link to the
+volume did not help because <code>ctsys.resolve</code> returned the physical path.</p>
+<p>The shared test runner stages data and runs the tests in the system
+temporary directory when the report directory resolves to a shell-sensitive
+path. It also <a href="#fixplanets-with-independent-copies-of-mms-subtables-2759">preserves shared MMS subtables</a>
+within the scratch copy. On the same volume, all 17 original cases then
+passed on both implementations, including the two FIELD cases.</p>
 <h2 id="python-callibrary-shares-omitted-mapping-lists-across-records-2774">Python callibrary shares omitted mapping lists across records (#2774)<a class="headerlink" href="#python-callibrary-shares-omitted-mapping-lists-across-records-2774" title="Permanent link">&para;</a></h2>
 <p>With CASA 6.7.6.14, create a <code>callibrary</code>, call <code>add("a.cal")</code> and
 append <code>9</code> to <code>cld["a.cal"]["0"]["spwmap"]</code>. Calling <code>add("b.cal")</code>
@@ -21777,6 +21866,102 @@ whereas <code>casa-rs</code> applies the selected scan-time interval filter (<co
 consistently across <code>SysPower.bin</code> and all auxiliary tables (<code>727,577</code> <code>SYSPOWER</code>
 rows and <code>727,947</code> <code>rq</code> rows). <code>casa-rs</code> retains scan-time filtering per CASA's
 documented <code>ignore_time=False</code> contract and <code>SysPower.xml</code> behavior.</p>
+<h2 id="widebandpbcor-ignores-tabular-frequencies-of-non-regular-spectralcoordinate-cubes"><code>widebandpbcor</code> ignores tabular frequencies of non-regular <code>SpectralCoordinate</code> cubes<a class="headerlink" href="#widebandpbcor-ignores-tabular-frequencies-of-non-regular-spectralcoordinate-cubes" title="Permanent link">&para;</a></h2>
+<p>In upstream CASA <code>casatasks/src/private/task_widebandpbcor.py</code>
+(<code>_calcTaylorFromCube</code>, lines 353–362), when <code>ia.imageconcat</code> stitches
+non-contiguous spectral windows into <code>pb.cube</code> (e.g., G55 <code>spwlist=[0, 1, 2, 3]</code>,
+<code>chanlist=[25, 25, 25, 25]</code>, true LSRK channel frequencies
+<code>[1.3059686, 1.4339656, 1.6979592, 1.8259561]</code> GHz), casacore emits a
+non-regular tabular <code>SpectralCoordinate</code> whose <code>axiscoordinatetypes()[3]</code> still
+reports <code>"Spectral"</code> rather than <code>"Tabular"</code>. CASA enters the <code>== "Spectral"</code>
+branch instead of reading <code>tabular2.worldvalues</code>, and reconstructs uniform linear
+frequencies <code>restfreq + chan * freqincrement</code>
+(<code>[1.3059686, 1.4792978, 1.6526270, 1.8259561]</code> GHz), misplacing SPW 1 by
+<code>+45.3</code> MHz and SPW 2 by <code>-45.4</code> MHz.</p>
+<p>With <code>weightlist=[0.5, 1.0, 0.0, 1.0]</code>, <code>pbmin=0.2</code>, and <code>reffreq=1.578964</code> GHz
+on <code>vla_g55_imaging</code>, both CASA and <code>casa-rs</code> evaluate identical PB cubes
+(<code>SNR_G55_10s.ms.MTMFS.wProj.pb.cube</code> NRMS <code>0.0</code>; pixel <code>(730, 522)</code> holds
+<code>[0.34034571, 0.26100349, 0.13156343, 0.0785661]</code> in both), yet CASA's shifted
+frequencies inflate the linear Taylor fit <code>pb.tt0</code> at <code>(730, 522)</code> from
+<code>0.19718</code> (<code>&lt; 0.2</code>, masked) to <code>0.20611</code> (<code>&gt;= 0.2</code>, unmasked), creating <code>1,724</code>
+mask disagreements and <code>3.4%</code>–<code>4.1%</code> NRMS differences in
+<code>pbcor.image.tt0</code>/<code>.tt1</code>. <code>casa-rs</code> retains the fit at the true LSRK channel
+frequencies per CASA's evident intent (<code>lines 361–362</code>).</p>
+<h2 id="restarting-auto-multithresh-with-saved-cycle-masks">Restarting auto-multithresh with saved cycle masks<a class="headerlink" href="#restarting-auto-multithresh-with-saved-cycle-masks" title="Permanent link">&para;</a></h2>
+<p>The TW Hya automasking guide runs a standard Stokes I cube with
+<code>SAVE_ALL_AUTOMASKS=true</code>, then restarts the same image with an updated
+threshold. CASA 6.7.6.14's <code>imagerhelpers/imager_base.py</code>, lines 715–729,
+uses <code>copytree</code> for the new cycle's mask with the original cycle number.
+The first run left <code>.autothresh1</code> in place. The restart raises
+<code>FileExistsError</code> before it can finish. The saved masks are diagnostic
+copies, independent of the live mask supplied to the next minor cycle.</p>
+<p>The guide retains the first set of snapshots and disables diagnostic
+copies for the restart only, restoring the caller's setting on exit.
+Both engines resume from the existing mask. The paired mask grows from
+39,015 to 40,887 selected pixels, with no differences between engines.
+An error from either restart fails the comparison.</p>
+<h2 id="simanalyze-changes-the-input-models-brightness-unit">simanalyze changes the input model's brightness unit<a class="headerlink" href="#simanalyze-changes-the-input-models-brightness-unit" title="Permanent link">&para;</a></h2>
+<p>In the ACA simulation, use the restored <code>m51c.aca.i.image</code> as the
+<code>modelimage</code> for the next observation. CASA 6.7.6.14
+<code>task_simanalyze.py</code> around line 618 writes <code>Jy/pixel</code> to the supplied
+image in place. Its values still match the restored data, including
+all 148,187 valid pixels. The original image was in <code>Jy/beam</code>. A change
+of label without rescaling cannot represent a unit conversion and
+invalidates subsequent use of the restored product.</p>
+<p>The native workflow keeps the original brightness unit. The guide gives
+both engines a disposable copy as input to the later step. The original
+restored images then agree in brightness unit, pixel mask and values
+(normalized RMS error below 0.0000005). This is separate from the
+upstream TP feather exception in the same guide.</p>
+<h2 id="per-channel-briggs-cube-psf-counts-samples-rejected-from-the-residual-2769">Per-channel Briggs cube PSF counts samples rejected from the residual (#2769)<a class="headerlink" href="#per-channel-briggs-cube-psf-counts-samples-rejected-from-the-residual-2769" title="Permanent link">&para;</a></h2>
+<p>CASA 6.7.6.14, <code>synthesis/TransformMachines2/FTMachine.cc</code>,
+<code>interpolateFrequencyTogrid</code>, lines 820–910, and
+<code>BriggsCubeWeightor.cc</code>, <code>getWeightUniform</code>. The
+<a href="../tutorial-parity/vla-3c75-polarization/#cube-normalization">3C75 controls</a>
+separate this defect from the two-frame density lookup in mosaics.</p>
+<p>Use a phase-centre 1 Jy point with 16 channels, unit weights and two
+parallel hands. Flag both hands in zero-based channels 2, 6, 10 and 14
+on every other row. Form a four-plane dirty cube with <code>width=4</code>, linear
+interpolation, Briggs robustness 0.5 and per-channel weight density.
+The test uses five antennas and the simulator's physical baselines.
+Run the following command from the checkout with both packages installed
+and a fresh output directory.</p>
+<div class="codehilite"><pre><span></span><code>python<span class="w"> </span>tools/casa-compat/briggs_cube_flag_oracle.py<span class="w"> </span>--work<span class="w"> </span>target/briggs-flags
+</code></pre></div>
+
+<p>CASA's PSF pass starts with clear flags, skips data interpolation and
+uses the nearest input's flag when interpolating Briggs weights. The
+residual pass also rejects a linearly interpolated visibility if either
+contributing channel is flagged. For a clear nearer channel and a flagged
+farther one, the PSF therefore counts weight for a visibility the residual
+cannot use. Its normalization suppresses the point source.</p>
+<table>
+<thead>
+<tr>
+<th>Engine</th>
+<th style="text-align: right;">Sum of weights per plane</th>
+<th style="text-align: right;">Central dirty value (Jy/beam)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CASA</td>
+<td style="text-align: right;">138.098099</td>
+<td style="text-align: right;">0.576695</td>
+</tr>
+<tr>
+<td>casa-rs</td>
+<td style="text-align: right;">79.640366</td>
+<td style="text-align: right;">1.000001</td>
+</tr>
+</tbody>
+</table>
+<p>Multiplying the dirty image centre by its sum of weights recovers the
+same numerator within 0.000002 relative error. Both engines recover 1 Jy
+with no flags, with natural weighting, or with nearest interpolation.
+<code>casa-rs</code> applies one flag decision to the gridded data and PSF. This
+preserves point-source flux even when an interpolation neighbour is
+flagged. Preserve the independent CASA comparison and its failed metrics.</p>
 
 
 

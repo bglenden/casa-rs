@@ -513,12 +513,46 @@
 <a href=#513 id=513 data-nosnippet>513</a>            )),
 <a href=#514 id=514 data-nosnippet>514</a>        })
 <a href=#515 id=515 data-nosnippet>515</a>        .collect::&lt;<span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">_</span>&gt;, <span class="kw">_</span>&gt;&gt;()<span class="question-mark">?</span>;
-<a href=#516 id=516 data-nosnippet>516</a>    limits
+<a href=#516 id=516 data-nosnippet>516</a>    <span class="kw">let </span><span class="kw-2">mut </span>bounds: [f64; <span class="number">4</span>] = limits
 <a href=#517 id=517 data-nosnippet>517</a>        .try_into()
-<a href=#518 id=518 data-nosnippet>518</a>        .map_err(|<span class="kw">_</span>| TaskFailure::validation(<span class="string">"plotrange requires four axis bounds"</span>))
-<a href=#519 id=519 data-nosnippet>519</a>}
-<a href=#520 id=520 data-nosnippet>520</a>
-<a href=#521 id=521 data-nosnippet>521</a><span class="kw">fn </span>write_failure(error: std::io::Error) -&gt; TaskFailure {
-<a href=#522 id=522 data-nosnippet>522</a>    TaskFailure::execution(<span class="macro">format!</span>(<span class="string">"write PlotMS arrays: {error}"</span>))
-<a href=#523 id=523 data-nosnippet>523</a>}
+<a href=#518 id=518 data-nosnippet>518</a>        .map_err(|<span class="kw">_</span>| TaskFailure::validation(<span class="string">"plotrange requires four axis bounds"</span>))<span class="question-mark">?</span>;
+<a href=#519 id=519 data-nosnippet>519</a>    <span class="kw">if </span>bounds[<span class="number">0</span>] == bounds[<span class="number">1</span>] {
+<a href=#520 id=520 data-nosnippet>520</a>        bounds[<span class="number">0</span>] = <span class="number">0.0</span>;
+<a href=#521 id=521 data-nosnippet>521</a>        bounds[<span class="number">1</span>] = <span class="number">0.0</span>;
+<a href=#522 id=522 data-nosnippet>522</a>    }
+<a href=#523 id=523 data-nosnippet>523</a>    <span class="kw">if </span>bounds[<span class="number">2</span>] == bounds[<span class="number">3</span>] {
+<a href=#524 id=524 data-nosnippet>524</a>        bounds[<span class="number">2</span>] = <span class="number">0.0</span>;
+<a href=#525 id=525 data-nosnippet>525</a>        bounds[<span class="number">3</span>] = <span class="number">0.0</span>;
+<a href=#526 id=526 data-nosnippet>526</a>    }
+<a href=#527 id=527 data-nosnippet>527</a>    <span class="prelude-val">Ok</span>(bounds)
+<a href=#528 id=528 data-nosnippet>528</a>}
+<a href=#529 id=529 data-nosnippet>529</a>
+<a href=#530 id=530 data-nosnippet>530</a><span class="kw">fn </span>write_failure(error: std::io::Error) -&gt; TaskFailure {
+<a href=#531 id=531 data-nosnippet>531</a>    TaskFailure::execution(<span class="macro">format!</span>(<span class="string">"write PlotMS arrays: {error}"</span>))
+<a href=#532 id=532 data-nosnippet>532</a>}
+<a href=#533 id=533 data-nosnippet>533</a>
+<a href=#534 id=534 data-nosnippet>534</a><span class="attr">#[cfg(test)]
+<a href=#535 id=535 data-nosnippet>535</a></span><span class="kw">mod </span>tests {
+<a href=#536 id=536 data-nosnippet>536</a>    <span class="kw">use </span><span class="kw">super</span>::plot_limits;
+<a href=#537 id=537 data-nosnippet>537</a>    <span class="kw">use </span>casa_contracts::ParameterValue;
+<a href=#538 id=538 data-nosnippet>538</a>
+<a href=#539 id=539 data-nosnippet>539</a>    <span class="attr">#[test]
+<a href=#540 id=540 data-nosnippet>540</a>    </span><span class="kw">fn </span>plot_limits_autoscales_equal_axis_bounds() {
+<a href=#541 id=541 data-nosnippet>541</a>        <span class="kw">let </span>val = |xs: <span class="kw-2">&amp;</span>[f64]| {
+<a href=#542 id=542 data-nosnippet>542</a>            ParameterValue::Array(xs.iter().copied().map(ParameterValue::Float).collect())
+<a href=#543 id=543 data-nosnippet>543</a>        };
+<a href=#544 id=544 data-nosnippet>544</a>        <span class="macro">assert_eq!</span>(
+<a href=#545 id=545 data-nosnippet>545</a>            plot_limits(<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>val(<span class="kw-2">&amp;</span>[-<span class="number">1.0</span>, -<span class="number">1.0</span>, <span class="number">0.0</span>, <span class="number">1.0</span>]))).unwrap(),
+<a href=#546 id=546 data-nosnippet>546</a>            [<span class="number">0.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>, <span class="number">1.0</span>]
+<a href=#547 id=547 data-nosnippet>547</a>        );
+<a href=#548 id=548 data-nosnippet>548</a>        <span class="macro">assert_eq!</span>(
+<a href=#549 id=549 data-nosnippet>549</a>            plot_limits(<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>val(<span class="kw-2">&amp;</span>[<span class="number">1.0</span>, <span class="number">2.0</span>, -<span class="number">5.0</span>, -<span class="number">5.0</span>]))).unwrap(),
+<a href=#550 id=550 data-nosnippet>550</a>            [<span class="number">1.0</span>, <span class="number">2.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>]
+<a href=#551 id=551 data-nosnippet>551</a>        );
+<a href=#552 id=552 data-nosnippet>552</a>        <span class="macro">assert_eq!</span>(
+<a href=#553 id=553 data-nosnippet>553</a>            plot_limits(<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>val(<span class="kw-2">&amp;</span>[<span class="number">1.0</span>, <span class="number">3.0</span>, -<span class="number">2.0</span>, <span class="number">4.0</span>]))).unwrap(),
+<a href=#554 id=554 data-nosnippet>554</a>            [<span class="number">1.0</span>, <span class="number">3.0</span>, -<span class="number">2.0</span>, <span class="number">4.0</span>]
+<a href=#555 id=555 data-nosnippet>555</a>        );
+<a href=#556 id=556 data-nosnippet>556</a>    }
+<a href=#557 id=557 data-nosnippet>557</a>}
 </code></pre></div></section></main></body></html>

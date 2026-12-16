@@ -203,15 +203,23 @@
 <a href=#203 id=203 data-nosnippet>203</a>    <span class="kw">let </span><span class="kw-2">mut </span>coordinates = plan.coordinates;
 <a href=#204 id=204 data-nosnippet>204</a>    <span class="kw">let </span>catalogue = observation.catalogue();
 <a href=#205 id=205 data-nosnippet>205</a>    <span class="kw">let </span>source = catalogue.observation(catalogue.partition(plan.partitions[<span class="number">0</span>]).observation);
-<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">let </span>information = coordinates.obs_info_mut();
-<a href=#207 id=207 data-nosnippet>207</a>    information.telescope = source.telescope.clone();
-<a href=#208 id=208 data-nosnippet>208</a>    information.observer = source.observers.first().cloned().unwrap_or_default();
-<a href=#209 id=209 data-nosnippet>209</a>    information.date = date;
-<a href=#210 id=210 data-nosnippet>210</a>    <span class="prelude-val">Ok</span>(TotalPowerOutcome {
-<a href=#211 id=211 data-nosnippet>211</a>        arrays,
-<a href=#212 id=212 data-nosnippet>212</a>        coordinates,
-<a href=#213 id=213 data-nosnippet>213</a>        sampling,
-<a href=#214 id=214 data-nosnippet>214</a>        source_partition: plan.partitions[<span class="number">0</span>],
-<a href=#215 id=215 data-nosnippet>215</a>    })
-<a href=#216 id=216 data-nosnippet>216</a>}
+<a href=#206 id=206 data-nosnippet>206</a>    coordinates::set_single_channel_frame(
+<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw-2">&amp;mut </span>coordinates,
+<a href=#208 id=208 data-nosnippet>208</a>        catalogue,
+<a href=#209 id=209 data-nosnippet>209</a>        plan.partitions[<span class="number">0</span>],
+<a href=#210 id=210 data-nosnippet>210</a>        <span class="kw-2">&amp;</span>request.direction,
+<a href=#211 id=211 data-nosnippet>211</a>        date.as_ref(),
+<a href=#212 id=212 data-nosnippet>212</a>        <span class="kw-2">&amp;</span>measures,
+<a href=#213 id=213 data-nosnippet>213</a>    )<span class="question-mark">?</span>;
+<a href=#214 id=214 data-nosnippet>214</a>    <span class="kw">let </span>information = coordinates.obs_info_mut();
+<a href=#215 id=215 data-nosnippet>215</a>    information.telescope = source.telescope.clone();
+<a href=#216 id=216 data-nosnippet>216</a>    information.observer = source.observers.first().cloned().unwrap_or_default();
+<a href=#217 id=217 data-nosnippet>217</a>    information.date = date;
+<a href=#218 id=218 data-nosnippet>218</a>    <span class="prelude-val">Ok</span>(TotalPowerOutcome {
+<a href=#219 id=219 data-nosnippet>219</a>        arrays,
+<a href=#220 id=220 data-nosnippet>220</a>        coordinates,
+<a href=#221 id=221 data-nosnippet>221</a>        sampling,
+<a href=#222 id=222 data-nosnippet>222</a>        source_partition: plan.partitions[<span class="number">0</span>],
+<a href=#223 id=223 data-nosnippet>223</a>    })
+<a href=#224 id=224 data-nosnippet>224</a>}
 </code></pre></div></section></main></body></html>

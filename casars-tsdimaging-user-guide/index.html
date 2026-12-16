@@ -667,8 +667,8 @@
 <h1 id="total-power-imaging-with-tsdimaging">Total-power imaging with tsdimaging<a class="headerlink" href="#total-power-imaging-with-tsdimaging" title="Permanent link">&para;</a></h1>
 <p><code>casars.tasks.tsdimaging</code> grids total-power spectra into a CASA image and
 weight image. Its 33 parameter names, order and defaults match CASA
-6.7.6.14. The simulation core currently requires explicit image geometry
-and native spectral channels:</p>
+6.7.6.14. The task grids native spectral channels. This example sets
+the spatial geometry explicitly.</p>
 <div class="codehilite"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">casars.tasks</span><span class="w"> </span><span class="kn">import</span> <span class="n">tsdimaging</span>
 
 <span class="n">tsdimaging</span><span class="p">(</span>
@@ -694,7 +694,12 @@ windows. The task prefers corrected, then float, then observed data, with
 stored natural weights and the CASA two-hand combination. Four correlation
 products are refused. All five kernels are available: BOX, SF, GAUSS,
 GJINC and the telescope PB.</p>
-<p>Default channels come from the selected intent/window. The default brightness
+<p>Default channels come from the selected intent and spectral window.
+For an input window with one topocentric channel, the default output
+labels its center and width in LSRK at the reference epoch and direction.
+The channel samples and rest frequency are preserved. This conversion
+does not resample a multi-channel spectrum.</p>
+<p>The default brightness
 label uses the first declared unit in corrected, float, then observed data,
 reading legacy UNIT before QuantumUnits. Explicit brightness labels are <code>K</code>
 or <code>Jy/beam</code>.</p>
@@ -703,9 +708,26 @@ position into the image frame. Empty POINTING falls back to FIELD; no
 restoring beam is invented when raster sampling is unavailable. Image and
 weight grids are held whole, with bounded input batches and resource
 admission.</p>
-<p>Automatic geometry, multiple input sets, pointing interpolation, moving
-sources, spectral averaging/regridding, alternate pointing columns,
-clipminmax and selection forms outside this core are explicit refusals
+<p>Omit <code>imsize</code> or <code>phasecenter</code> to derive the missing geometry from the
+selected directions. The automatic cell size is one third of the
+estimated primary beam, using <code>1.175 * wavelength / dish_diameter</code>.
+<code>field</code> selects the observed fields and <code>intent</code> accepts wildcards such as
+<code>*ON_SOURCE*</code>. The gridder interpolates pointing directions between
+samples. A named solar-system body or <code>TRACKFIELD</code> with a field ephemeris
+requests tracking relative to the first sample.</p>
+<p>Automatic geometry scans the directions once, keeping running bounds.
+The geometry pass reserves four 4 MiB buffers. Gridding reserves eight
+4 MiB buffers and two 8 MiB pointing buffers, plus worker stacks and
+64 KiB per worker in a multi-worker team. Spline construction reserves
+the pointing window's held bytes plus 20 doubles per knot. Each projected
+row adds one optional pixel coordinate pair and one pointing sample.
+Retained raster samples grow geometrically up to 128 MiB. The image and
+weight grids together use eight bytes per output pixel across all planes.</p>
+<p>The automatic-size regression uses a 29 × 29 × 1 × 3 CASA image.
+All 2,523 mask values agree. The image and weight normalized RMS errors
+are 2.09e-7 and 1.76e-7.</p>
+<p>Multiple input sets, spectral averaging/regridding, alternate pointing
+columns, clipminmax and selection forms outside this core are explicit refusals
 naming #938. The theoretical beam follows the previously accepted
 <a href="../CASA%20%28C%2B%2B%29%20bugs/">kernel corrections</a>; CASA's model sometimes
 differs from the kernel its gridder uses.</p>

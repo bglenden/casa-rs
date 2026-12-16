@@ -242,7 +242,7 @@
 <a href=#242 id=242 data-nosnippet>242</a>            .map(|row| row.to_owned())
 <a href=#243 id=243 data-nosnippet>243</a>            .collect())
 <a href=#244 id=244 data-nosnippet>244</a>    } <span class="kw">else </span>{
-<a href=#245 id=245 data-nosnippet>245</a>        clip_time::read_flags_uncached(table, rows, path)
+<a href=#245 id=245 data-nosnippet>245</a>        clip_time::read_flags(table, rows, path)
 <a href=#246 id=246 data-nosnippet>246</a>    }
 <a href=#247 id=247 data-nosnippet>247</a>}
 <a href=#248 id=248 data-nosnippet>248</a>
@@ -271,7 +271,7 @@
 <a href=#271 id=271 data-nosnippet>271</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(saved.into_iter().map(ArrayValue::Bool).collect());
 <a href=#272 id=272 data-nosnippet>272</a>    }
 <a href=#273 id=273 data-nosnippet>273</a>
-<a href=#274 id=274 data-nosnippet>274</a>    <span class="kw">let </span>current = clip_time::read_flags_uncached(main, rows, path)<span class="question-mark">?</span>;
+<a href=#274 id=274 data-nosnippet>274</a>    <span class="kw">let </span>current = clip_time::read_flags(main, rows, path)<span class="question-mark">?</span>;
 <a href=#275 id=275 data-nosnippet>275</a>    saved
 <a href=#276 id=276 data-nosnippet>276</a>        .into_iter()
 <a href=#277 id=277 data-nosnippet>277</a>        .zip(current)

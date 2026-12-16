@@ -1335,33 +1335,43 @@
 <a href=#1335 id=1335 data-nosnippet>1335</a>    <span class="kw">let </span>free = free_memory(<span class="kw-2">&amp;</span>context.host, <span class="kw-2">&amp;</span>context.policy);
 <a href=#1336 id=1336 data-nosnippet>1336</a>    <span class="kw">let </span>workers = team.workers();
 <a href=#1337 id=1337 data-nosnippet>1337</a>    <span class="kw">let </span><span class="kw-2">mut </span>writer = CasaImageWriter::for_domains([domain_output]);
-<a href=#1338 id=1338 data-nosnippet>1338</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(alpha) = mem_alpha {
-<a href=#1339 id=1339 data-nosnippet>1339</a>        writer.set_mem_alpha(alpha)<span class="question-mark">?</span>;
-<a href=#1340 id=1340 data-nosnippet>1340</a>    }
-<a href=#1341 id=1341 data-nosnippet>1341</a>
-<a href=#1342 id=1342 data-nosnippet>1342</a>    <span class="kw">let </span><span class="kw-2">mut </span>window = ProductStoragePlan::new(<span class="number">1</span>, workers)<span class="question-mark">?</span>;
-<a href=#1343 id=1343 data-nosnippet>1343</a>    <span class="kw">let </span><span class="kw-2">mut </span>demand = planned.demand(<span class="kw-2">&amp;</span>inputs, window, <span class="kw-2">&amp;</span>writer)<span class="question-mark">?</span>;
-<a href=#1344 id=1344 data-nosnippet>1344</a>    <span class="kw">if </span>demand.peak_residency_bytes() &gt; free {
-<a href=#1345 id=1345 data-nosnippet>1345</a>        <span class="kw">for </span>count <span class="kw">in </span>(<span class="number">1</span>..workers).rev() {
-<a href=#1346 id=1346 data-nosnippet>1346</a>            window = ProductStoragePlan::new(<span class="number">1</span>, count)<span class="question-mark">?</span>;
-<a href=#1347 id=1347 data-nosnippet>1347</a>            demand = planned.demand(<span class="kw-2">&amp;</span>inputs, window, <span class="kw-2">&amp;</span>writer)<span class="question-mark">?</span>;
-<a href=#1348 id=1348 data-nosnippet>1348</a>            <span class="kw">if </span>demand.peak_residency_bytes() &lt;= free {
-<a href=#1349 id=1349 data-nosnippet>1349</a>                <span class="kw">break</span>;
-<a href=#1350 id=1350 data-nosnippet>1350</a>            }
-<a href=#1351 id=1351 data-nosnippet>1351</a>        }
-<a href=#1352 id=1352 data-nosnippet>1352</a>    }
-<a href=#1353 id=1353 data-nosnippet>1353</a>    <span class="kw">let </span>_held = admit(
-<a href=#1354 id=1354 data-nosnippet>1354</a>        <span class="kw-2">&amp;</span>context.host,
-<a href=#1355 id=1355 data-nosnippet>1355</a>        <span class="kw-2">&amp;</span>context.policy,
-<a href=#1356 id=1356 data-nosnippet>1356</a>        <span class="kw-2">&amp;</span>casa_imaging_runtime::Demand {
-<a href=#1357 id=1357 data-nosnippet>1357</a>            phase: <span class="string">"products"</span>,
-<a href=#1358 id=1358 data-nosnippet>1358</a>            memory: demand.peak_residency_bytes(),
-<a href=#1359 id=1359 data-nosnippet>1359</a>        },
-<a href=#1360 id=1360 data-nosnippet>1360</a>    )<span class="question-mark">?</span>;
-<a href=#1361 id=1361 data-nosnippet>1361</a>
-<a href=#1362 id=1362 data-nosnippet>1362</a>    produce_continuum_members(<span class="kw-2">&amp;</span>planned, <span class="kw-2">&amp;</span>inputs, window, team, <span class="kw-2">&amp;</span>writer)<span class="question-mark">?</span>;
-<a href=#1363 id=1363 data-nosnippet>1363</a>    <span class="kw">let </span><span class="kw-2">mut </span>published = Vec::new();
-<a href=#1364 id=1364 data-nosnippet>1364</a>    writer.publish(|image: <span class="kw-2">&amp;</span>Path| published.push(image.to_string_lossy().into_owned()))<span class="question-mark">?</span>;
-<a href=#1365 id=1365 data-nosnippet>1365</a>    <span class="prelude-val">Ok</span>(published)
-<a href=#1366 id=1366 data-nosnippet>1366</a>}
+<a href=#1338 id=1338 data-nosnippet>1338</a>    <span class="comment">// SIImageStore and SIImageStoreMultiTerm use the principal sum of
+<a href=#1339 id=1339 data-nosnippet>1339</a>    // weights for new members, or the residual for standalone inputs.
+<a href=#1340 id=1340 data-nosnippet>1340</a>    </span><span class="kw">let </span>reference = |name| product_path(<span class="kw-2">&amp;</span>imaging.imagename, <span class="kw-2">&amp;</span>inspected.family.names(name)[<span class="number">0</span>]);
+<a href=#1341 id=1341 data-nosnippet>1341</a>    <span class="kw">let </span>sumwt = reference(<span class="string">"sumwt"</span>);
+<a href=#1342 id=1342 data-nosnippet>1342</a>    <span class="kw">let </span>origin = <span class="kw">if </span>sumwt.is_dir() {
+<a href=#1343 id=1343 data-nosnippet>1343</a>        sumwt
+<a href=#1344 id=1344 data-nosnippet>1344</a>    } <span class="kw">else </span>{
+<a href=#1345 id=1345 data-nosnippet>1345</a>        reference(<span class="string">"residual"</span>)
+<a href=#1346 id=1346 data-nosnippet>1346</a>    };
+<a href=#1347 id=1347 data-nosnippet>1347</a>    writer.inherit_product_memory(<span class="kw-2">&amp;</span>origin)<span class="question-mark">?</span>;
+<a href=#1348 id=1348 data-nosnippet>1348</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(alpha) = mem_alpha {
+<a href=#1349 id=1349 data-nosnippet>1349</a>        writer.set_mem_alpha(alpha)<span class="question-mark">?</span>;
+<a href=#1350 id=1350 data-nosnippet>1350</a>    }
+<a href=#1351 id=1351 data-nosnippet>1351</a>
+<a href=#1352 id=1352 data-nosnippet>1352</a>    <span class="kw">let </span><span class="kw-2">mut </span>window = ProductStoragePlan::new(<span class="number">1</span>, workers)<span class="question-mark">?</span>;
+<a href=#1353 id=1353 data-nosnippet>1353</a>    <span class="kw">let </span><span class="kw-2">mut </span>demand = planned.demand(<span class="kw-2">&amp;</span>inputs, window, <span class="kw-2">&amp;</span>writer)<span class="question-mark">?</span>;
+<a href=#1354 id=1354 data-nosnippet>1354</a>    <span class="kw">if </span>demand.peak_residency_bytes() &gt; free {
+<a href=#1355 id=1355 data-nosnippet>1355</a>        <span class="kw">for </span>count <span class="kw">in </span>(<span class="number">1</span>..workers).rev() {
+<a href=#1356 id=1356 data-nosnippet>1356</a>            window = ProductStoragePlan::new(<span class="number">1</span>, count)<span class="question-mark">?</span>;
+<a href=#1357 id=1357 data-nosnippet>1357</a>            demand = planned.demand(<span class="kw-2">&amp;</span>inputs, window, <span class="kw-2">&amp;</span>writer)<span class="question-mark">?</span>;
+<a href=#1358 id=1358 data-nosnippet>1358</a>            <span class="kw">if </span>demand.peak_residency_bytes() &lt;= free {
+<a href=#1359 id=1359 data-nosnippet>1359</a>                <span class="kw">break</span>;
+<a href=#1360 id=1360 data-nosnippet>1360</a>            }
+<a href=#1361 id=1361 data-nosnippet>1361</a>        }
+<a href=#1362 id=1362 data-nosnippet>1362</a>    }
+<a href=#1363 id=1363 data-nosnippet>1363</a>    <span class="kw">let </span>_held = admit(
+<a href=#1364 id=1364 data-nosnippet>1364</a>        <span class="kw-2">&amp;</span>context.host,
+<a href=#1365 id=1365 data-nosnippet>1365</a>        <span class="kw-2">&amp;</span>context.policy,
+<a href=#1366 id=1366 data-nosnippet>1366</a>        <span class="kw-2">&amp;</span>casa_imaging_runtime::Demand {
+<a href=#1367 id=1367 data-nosnippet>1367</a>            phase: <span class="string">"products"</span>,
+<a href=#1368 id=1368 data-nosnippet>1368</a>            memory: demand.peak_residency_bytes(),
+<a href=#1369 id=1369 data-nosnippet>1369</a>        },
+<a href=#1370 id=1370 data-nosnippet>1370</a>    )<span class="question-mark">?</span>;
+<a href=#1371 id=1371 data-nosnippet>1371</a>
+<a href=#1372 id=1372 data-nosnippet>1372</a>    produce_continuum_members(<span class="kw-2">&amp;</span>planned, <span class="kw-2">&amp;</span>inputs, window, team, <span class="kw-2">&amp;</span>writer)<span class="question-mark">?</span>;
+<a href=#1373 id=1373 data-nosnippet>1373</a>    <span class="kw">let </span><span class="kw-2">mut </span>published = Vec::new();
+<a href=#1374 id=1374 data-nosnippet>1374</a>    writer.publish(|image: <span class="kw-2">&amp;</span>Path| published.push(image.to_string_lossy().into_owned()))<span class="question-mark">?</span>;
+<a href=#1375 id=1375 data-nosnippet>1375</a>    <span class="prelude-val">Ok</span>(published)
+<a href=#1376 id=1376 data-nosnippet>1376</a>}
 </code></pre></div></section></main></body></html>

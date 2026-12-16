@@ -167,7 +167,7 @@
 <a href=#167 id=167 data-nosnippet>167</a>    <span class="kw">for </span>rows <span class="kw">in </span>selected.rows.chunks(<span class="number">256</span>) {
 <a href=#168 id=168 data-nosnippet>168</a>        request.check_cancelled()<span class="question-mark">?</span>;
 <a href=#169 id=169 data-nosnippet>169</a>        <span class="kw">let </span>main = table.main_table();
-<a href=#170 id=170 data-nosnippet>170</a>        <span class="kw">let </span>flags = clip_time::read_flags_uncached(main, rows, <span class="kw-2">&amp;</span>path)<span class="question-mark">?</span>;
+<a href=#170 id=170 data-nosnippet>170</a>        <span class="kw">let </span>flags = clip_time::read_flags(main, rows, <span class="kw-2">&amp;</span>path)<span class="question-mark">?</span>;
 <a href=#171 id=171 data-nosnippet>171</a>        <span class="kw">let </span>data = clip
 <a href=#172 id=172 data-nosnippet>172</a>            .as_ref()
 <a href=#173 id=173 data-nosnippet>173</a>            .map(|<span class="kw">_</span>| {

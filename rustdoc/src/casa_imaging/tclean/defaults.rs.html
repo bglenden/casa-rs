@@ -199,28 +199,31 @@
 <a href=#199 id=199 data-nosnippet>199</a>        <span class="kw">return </span>Value::String(<span class="macro">format!</span>(<span class="string">"{number}Jy"</span>));
 <a href=#200 id=200 data-nosnippet>200</a>    }
 <a href=#201 id=201 data-nosnippet>201</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(text) = value.as_str()
-<a href=#202 id=202 data-nosnippet>202</a>        &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(canonical) = convert_quantity(text, <span class="string">"Jy"</span>)
-<a href=#203 id=203 data-nosnippet>203</a>    {
-<a href=#204 id=204 data-nosnippet>204</a>        <span class="kw">return </span>Value::String(canonical);
-<a href=#205 id=205 data-nosnippet>205</a>    }
-<a href=#206 id=206 data-nosnippet>206</a>    value.clone()
-<a href=#207 id=207 data-nosnippet>207</a>}
-<a href=#208 id=208 data-nosnippet>208</a>
-<a href=#209 id=209 data-nosnippet>209</a><span class="kw">fn </span>convert_quantity(text: <span class="kw-2">&amp;</span>str, target_unit: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;String&gt; {
-<a href=#210 id=210 data-nosnippet>210</a>    <span class="kw">let </span>trimmed = text.trim();
-<a href=#211 id=211 data-nosnippet>211</a>    <span class="kw">if </span>trimmed.is_empty() {
-<a href=#212 id=212 data-nosnippet>212</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#213 id=213 data-nosnippet>213</a>    }
-<a href=#214 id=214 data-nosnippet>214</a>    <span class="kw">let </span>quantity = Quantity::from_str(trimmed).ok()<span class="question-mark">?</span>;
-<a href=#215 id=215 data-nosnippet>215</a>    <span class="kw">let </span>target = Unit::from_str(target_unit).ok()<span class="question-mark">?</span>;
-<a href=#216 id=216 data-nosnippet>216</a>    <span class="kw">if </span>quantity.unit().name().is_empty() {
-<a href=#217 id=217 data-nosnippet>217</a>        <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="macro">format!</span>(<span class="string">"{}{target_unit}"</span>, quantity.value()));
-<a href=#218 id=218 data-nosnippet>218</a>    }
-<a href=#219 id=219 data-nosnippet>219</a>    <span class="kw">let </span>converted = quantity.get_value_in(<span class="kw-2">&amp;</span>target).ok()<span class="question-mark">?</span>;
-<a href=#220 id=220 data-nosnippet>220</a>    <span class="kw">if </span>converted.is_finite() {
-<a href=#221 id=221 data-nosnippet>221</a>        <span class="prelude-val">Some</span>(<span class="macro">format!</span>(<span class="string">"{converted}{target_unit}"</span>))
-<a href=#222 id=222 data-nosnippet>222</a>    } <span class="kw">else </span>{
-<a href=#223 id=223 data-nosnippet>223</a>        <span class="prelude-val">None
-<a href=#224 id=224 data-nosnippet>224</a>    </span>}
-<a href=#225 id=225 data-nosnippet>225</a>}
+<a href=#202 id=202 data-nosnippet>202</a>        &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(canonical) = convert_quantity(
+<a href=#203 id=203 data-nosnippet>203</a>            casa_core::quanta::casacore::flux_per_beam_numerator(text).unwrap_or(text),
+<a href=#204 id=204 data-nosnippet>204</a>            <span class="string">"Jy"</span>,
+<a href=#205 id=205 data-nosnippet>205</a>        )
+<a href=#206 id=206 data-nosnippet>206</a>    {
+<a href=#207 id=207 data-nosnippet>207</a>        <span class="kw">return </span>Value::String(canonical);
+<a href=#208 id=208 data-nosnippet>208</a>    }
+<a href=#209 id=209 data-nosnippet>209</a>    value.clone()
+<a href=#210 id=210 data-nosnippet>210</a>}
+<a href=#211 id=211 data-nosnippet>211</a>
+<a href=#212 id=212 data-nosnippet>212</a><span class="kw">fn </span>convert_quantity(text: <span class="kw-2">&amp;</span>str, target_unit: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;String&gt; {
+<a href=#213 id=213 data-nosnippet>213</a>    <span class="kw">let </span>trimmed = text.trim();
+<a href=#214 id=214 data-nosnippet>214</a>    <span class="kw">if </span>trimmed.is_empty() {
+<a href=#215 id=215 data-nosnippet>215</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#216 id=216 data-nosnippet>216</a>    }
+<a href=#217 id=217 data-nosnippet>217</a>    <span class="kw">let </span>quantity = Quantity::from_str(trimmed).ok()<span class="question-mark">?</span>;
+<a href=#218 id=218 data-nosnippet>218</a>    <span class="kw">let </span>target = Unit::from_str(target_unit).ok()<span class="question-mark">?</span>;
+<a href=#219 id=219 data-nosnippet>219</a>    <span class="kw">if </span>quantity.unit().name().is_empty() {
+<a href=#220 id=220 data-nosnippet>220</a>        <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="macro">format!</span>(<span class="string">"{}{target_unit}"</span>, quantity.value()));
+<a href=#221 id=221 data-nosnippet>221</a>    }
+<a href=#222 id=222 data-nosnippet>222</a>    <span class="kw">let </span>converted = quantity.get_value_in(<span class="kw-2">&amp;</span>target).ok()<span class="question-mark">?</span>;
+<a href=#223 id=223 data-nosnippet>223</a>    <span class="kw">if </span>converted.is_finite() {
+<a href=#224 id=224 data-nosnippet>224</a>        <span class="prelude-val">Some</span>(<span class="macro">format!</span>(<span class="string">"{converted}{target_unit}"</span>))
+<a href=#225 id=225 data-nosnippet>225</a>    } <span class="kw">else </span>{
+<a href=#226 id=226 data-nosnippet>226</a>        <span class="prelude-val">None
+<a href=#227 id=227 data-nosnippet>227</a>    </span>}
+<a href=#228 id=228 data-nosnippet>228</a>}
 </code></pre></div></section></main></body></html>
