@@ -280,13 +280,9 @@ pub(super) struct AveragedAgentInput<'a> {
 pub(super) fn parse_channel_selections(
     value: &str,
 ) -> Result<BTreeMap<i32, ChannelSelection>, MsError> {
-    let mut selections = BTreeMap::new();
-    for selector in parse_spw_selector(value)? {
-        if let Some(channels) = selector.channels {
-            selections.insert(selector.spw_id, channels);
-        }
-    }
-    Ok(selections)
+    Ok(casa_ms::SpwSelector::channel_restrictions(
+        parse_spw_selector(value)?,
+    ))
 }
 
 pub(super) fn data_description_spw_map(

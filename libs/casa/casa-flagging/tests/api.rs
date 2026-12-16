@@ -243,6 +243,30 @@ fn manual_whole_row_flags_an_already_flagged_selection_without_counting_samples_
 }
 
 #[test]
+fn repeated_spw_clauses_flag_the_union_once_in_either_order() {
+    for selection in ["0:4,0:1~2,0:2", "0:1~2,0:2,0:4"] {
+        let temp = tempdir().unwrap();
+        let mut ms = MeasurementSet::open(create_msexplore_fixture_ms(temp.path())).unwrap();
+        let report = flagdata(
+            &mut ms,
+            &FlagDataRequest {
+                mode: FlagDataMode::Manual,
+                action: FlagDataAction::Flag,
+                spw: Some(selection.into()),
+                flagbackup: false,
+                ..FlagDataRequest::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.changed_samples, ms.row_count() * NUM_CORR * 3);
+        for channel in [1, 2, 4] {
+            assert_flag(&ms, 0, 0, channel);
+        }
+        assert_not_flag(&ms, 0, 0, 3);
+    }
+}
+
+#[test]
 fn manual_flagging_respects_spw_channel_selection_and_unflag_action() {
     let temp = tempdir().expect("tempdir");
     let ms_path = create_msexplore_fixture_ms(temp.path());
