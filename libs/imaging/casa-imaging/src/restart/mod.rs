@@ -158,7 +158,10 @@ fn supports_outlier_restart(request: &ImagingRequest) -> bool {
 
 pub(crate) fn supports_saved_automask(request: &ImagingRequest) -> bool {
     matches!(request.gridder, Gridder::Standard { facets } if facets.get() == 1)
-        && request.specmode == crate::SpecMode::Mfs
+        && matches!(
+            request.specmode,
+            crate::SpecMode::Mfs | crate::SpecMode::Cube
+        )
         && request.deconvolver == Deconvolver::Hogbom
         && request.stokes == [crate::PolarizationCoordinate::StokesI]
         && request.outlierfile.is_none()
@@ -700,7 +703,8 @@ mod tests {
         let prefix = directory.path().join("result");
         fs::create_dir(directory.path().join("result.mask")).unwrap();
         for overrides in [
-            serde_json::json!({"usemask": "auto-multithresh", "specmode": "cube"}),
+            serde_json::json!({"usemask": "auto-multithresh", "specmode": "cube", "deconvolver": "clark"}),
+            serde_json::json!({"usemask": "auto-multithresh", "specmode": "cube", "calcpsf": false}),
             serde_json::json!({"mask": "box[[1pix,1pix],[4pix,4pix]]"}),
         ] {
             let mut cleaning = overrides.clone();
