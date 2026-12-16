@@ -13756,3 +13756,42 @@ both engines a disposable copy as input to the later step. The original
 restored images then agree in brightness unit, pixel mask and values
 (normalized RMS error below 0.0000005). This is separate from the
 upstream TP feather exception in the same guide.
+
+## Per-channel Briggs cube PSF counts samples rejected from the residual (#2769)
+
+CASA 6.7.6.14, `synthesis/TransformMachines2/FTMachine.cc`,
+`interpolateFrequencyTogrid`, lines 820–910, and
+`BriggsCubeWeightor.cc`, `getWeightUniform`. The
+[3C75 controls](tutorial-parity/vla-3c75-polarization.md#cube-normalization)
+separate this defect from the two-frame density lookup in mosaics.
+
+Use a phase-centre 1 Jy point with 16 channels, unit weights and two
+parallel hands. Flag both hands in zero-based channels 2, 6, 10 and 14
+on every other row. Form a four-plane dirty cube with `width=4`, linear
+interpolation, Briggs robustness 0.5 and per-channel weight density.
+The test uses five antennas and the simulator's physical baselines.
+Run the following command from the checkout with both packages installed
+and a fresh output directory.
+
+```sh
+python tools/casa-compat/briggs_cube_flag_oracle.py --work target/briggs-flags
+```
+
+CASA's PSF pass starts with clear flags, skips data interpolation and
+uses the nearest input's flag when interpolating Briggs weights. The
+residual pass also rejects a linearly interpolated visibility if either
+contributing channel is flagged. For a clear nearer channel and a flagged
+farther one, the PSF therefore counts weight for a visibility the residual
+cannot use. Its normalization suppresses the point source.
+
+| Engine | Sum of weights per plane | Central dirty value (Jy/beam) |
+| --- | ---: | ---: |
+| CASA | 138.098099 | 0.576695 |
+| casa-rs | 79.640366 | 1.000001 |
+
+Multiplying the dirty image centre by its sum of weights recovers the
+same numerator within 0.000002 relative error. Both engines recover 1 Jy
+with no flags, with natural weighting, or with nearest interpolation.
+`casa-rs` applies one flag decision to the gridded data and PSF. This
+preserves point-source flux even when an interpolation neighbour is
+flagged. Preserve the independent CASA comparison and its failed metrics.
