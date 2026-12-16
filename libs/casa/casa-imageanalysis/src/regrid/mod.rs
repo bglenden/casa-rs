@@ -56,6 +56,8 @@ use casa_images::{ImageError, ImageInterface, ImagePixel};
 
 mod spectral;
 
+#[cfg(test)]
+mod alignment_tests;
 pub(crate) mod progress;
 mod task;
 
@@ -170,7 +172,22 @@ fn same_axis_grid(
                 p as f64
             })
             .collect();
-        worlds(&pixel).is_some_and(|(x, y)| x.iter().zip(&y).all(|(p, q)| close(*p, *q)))
+        let Some((x, y)) = worlds(&pixel) else {
+            return false;
+        };
+        // A relative comparison of right ascensions breaks down near zero
+        // and across the longitude wrap. Use the same pixel displacement
+        // limit as saved imaging masks, including on very fine grids.
+        if let CoordinateModel::Direction(input) = a {
+            return x == y
+                || input.to_pixel(&y).is_ok_and(|position| {
+                    position
+                        .iter()
+                        .zip(&pixel)
+                        .all(|(p, q)| (p - q).abs() <= 1e-7)
+                });
+        }
+        x.iter().zip(&y).all(|(p, q)| close(*p, *q))
     };
     if cancellation.is_none() {
         return Ok((0..pixels).all(equal));
