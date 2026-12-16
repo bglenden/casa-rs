@@ -353,7 +353,8 @@ pub(crate) fn solve_group(
 /// no antenna keeps `min_baselines_per_antenna` baselines with data
 /// (`SolvableVisCal::verifyConstraints`), or the solve has not converged
 /// after [`MAX_ITERATIONS`]. CASA also fails a solve whose chi-square is
-/// exactly zero; here an exact fit is a solution (`docs/CASA (C++) bugs.md`).
+/// exactly zero. Keep exact fits to nonzero data (`docs/CASA (C++) bugs.md`),
+/// but a zero signal on every usable baseline cannot determine the gains.
 ///
 /// CASA's B solve starts each channel from its predecessor's parameters.
 /// Constraint failures leave unity for the affected antennas.
@@ -391,7 +392,22 @@ pub(crate) fn solve_graphs(
             }
         })
         .collect::<Vec<_>>();
-    if solved_antennas.iter().all(BTreeSet::is_empty) {
+    // An all-zero integration admits the zero-gain fit, whose Hessian and
+    // residual both vanish. It supplies no calibration, even with positive
+    // weights. Check sample power, not the sum of complex visibilities,
+    // which can cancel for perfectly informative data.
+    if !active
+        .iter()
+        .zip(&solved_antennas)
+        .any(|(graph, antennas)| {
+            graph.stats.iter().any(|(&(a, b), stats)| {
+                a < b
+                    && stats.weighted_sample_power > 0.0
+                    && antennas.contains(&a)
+                    && antennas.contains(&b)
+            })
+        })
+    {
         return None;
     }
     let bandpass_guess = if let SolveStart::BandpassGuess {

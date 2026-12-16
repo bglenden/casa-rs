@@ -151,6 +151,28 @@ pub(super) struct WeightedTime {
 }
 
 impl WeightedTime {
+    pub(super) fn starting_at(time: f64) -> Self {
+        Self {
+            origin: time,
+            ..Self::default()
+        }
+    }
+
+    // AveragingTvi2::finalizeBaseline divides the weighted time offset by
+    // the row count when all median weights vanish. A zero offset then
+    // leaves the first TIME, even if TIME_CENTROID was different.
+    pub(super) fn baseline_time(self) -> f64 {
+        self.mean().unwrap_or(self.origin)
+    }
+
+    pub(super) fn observe_baseline(&mut self, centroid: Self, weight: f64) {
+        if centroid.weight > 0.0 {
+            self.observe_mean(centroid, weight);
+        } else {
+            self.observe(centroid.origin, weight);
+        }
+    }
+
     pub(super) fn observe(&mut self, time: f64, weight: f64) {
         self.add(time, 0.0, weight);
     }
@@ -186,6 +208,29 @@ impl WeightedTime {
 }
 
 impl SolveAccumulator {
+    pub(super) fn observe_baseline_time(
+        &mut self,
+        baseline: AveragedBaseline,
+        row: &SolveSampleRow,
+        row_weight: f64,
+        legacy_spline: bool,
+    ) {
+        // A channelized baseline can carry solve weight even though its
+        // median channel weight is zero for every integration.
+        let centroid = self
+            .baseline_centroids
+            .entry(baseline.time_bucket_key(legacy_spline))
+            .or_insert_with(|| WeightedTime::starting_at(row.time_seconds));
+        if row_weight > 0.0 {
+            let time = if legacy_spline {
+                row.time_seconds
+            } else {
+                row.time_centroid_seconds
+            };
+            centroid.observe(time, row_weight);
+        }
+    }
+
     pub(super) fn apply_bucket_identity(
         &mut self,
         row: &super::SelectedSolveRow,
@@ -448,6 +493,13 @@ fn enforced_time_boundaries(
             last_boundary = Some(origin);
         }
         prior_key = Some((scan, field));
+    }
+    // MSSmartInterval::comp enforces explicit cuts only with multiple
+    // bounds. A lone origin still anchors finite bins, but for 'inf'
+    // integrations on either side have the same bin. Another DD can
+    // start earlier than the first physical row of the selected scan.
+    if boundaries.len() == 1 && solve_interval == GainSolveInterval::Infinite {
+        return Vec::new();
     }
     boundaries.sort_unstable_by(f64::total_cmp);
     boundaries.dedup();

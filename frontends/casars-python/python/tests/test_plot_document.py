@@ -164,3 +164,37 @@ def test_failed_artist_keeps_its_borrowed_array_mapping_alive(tmp_path, monkeypa
         borrowed.clear()
         for number in set(plt.get_fignums()) - before:
             plt.close(number)
+
+
+def test_batched_markers_preserve_pixels_style_and_redraw(monkeypatch):
+    from casars import _plot_document
+
+    # Strided coordinates, overlap, an incomplete final batch, and a late
+    # marker change as used by PlotMS after the document has been rendered.
+    coords = np.asarray([(1, 1), (1, 2), (1, 1), (2, 2), (3, 3)], dtype="<f8")
+    layer = {
+        "title": "vis", "id": "0-visibility-0-0", "kind": "scatter", "line_width": 1,
+        "style": {"marker": "o"}, "opacity": 0.7,
+        "data": {"kind": "points", "x": view(0, [5], strides=[16]), "y": view(8, [5], strides=[16])},
+    }
+    images = []
+    for batch in (10, 2):
+        monkeypatch.setattr(_plot_document, "_MARKER_BATCH", batch)
+        figure, axis = plt.subplots()
+        try:
+            axis.set(xlim=(0, 4), ylim=(0, 4))
+            _plot_document._draw_layer(figure, axis, layer, coords, native_bounds=True)
+            line, = axis.lines
+            assert line.get_gid() == layer["id"] and line.get_label() == "vis"
+            np.testing.assert_array_equal(line.get_data(), coords.T)
+            # PlotMS uses dataLim to leave room for the outer markers.
+            np.testing.assert_array_equal(axis.dataLim.get_points(), [[1, 1], [3, 3]])
+            line.set_marker(",")
+            line.set_markeredgewidth(0)
+            for _ in range(2):
+                figure.canvas.draw()
+                images.append(np.asarray(figure.canvas.buffer_rgba()).copy())
+        finally:
+            plt.close(figure)
+    for pixels in images[1:]:
+        np.testing.assert_array_equal(pixels, images[0])

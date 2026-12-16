@@ -134,6 +134,42 @@ fn row(
 }
 
 #[test]
+fn one_time_origin_only_splits_early_integrations_for_finite_intervals() {
+    // In the upstream ACCOR intent selection, DD 1 starts 2.016 s before
+    // the first physical row of scan 2 (DD 0). CASA keeps both integrations
+    // of DD 1 together for 'inf' but splits them even for '3600s'.
+    let rows = [
+        row(0, 1, 2, 0, 235.056),
+        row(1, 1, 2, 1, 233.040),
+        row(2, 1, 2, 1, 235.056),
+        row(3, 2, 3, 0, 378.144),
+    ];
+    let buckets = |count, interval| {
+        bucketed_rows(
+            &rows[..count],
+            interval,
+            GainSolveCombine::default(),
+            false,
+            false,
+            false,
+        )
+        .into_iter()
+        .filter(|(row, ..)| row.data_desc_id == 1)
+        .map(|(.., bucket)| bucket)
+        .collect::<Vec<_>>()
+    };
+    let first = SolveBucketKey::Infinite(0);
+    assert_eq!(buckets(3, GainSolveInterval::Infinite), [first, first]);
+    let finite = buckets(3, GainSolveInterval::Seconds(3600.0));
+    assert_ne!(finite[0], finite[1]);
+    // With several time origins MSIter2 enforces the first boundary too.
+    assert_eq!(
+        buckets(4, GainSolveInterval::Infinite),
+        [first, SolveBucketKey::Infinite(1)]
+    );
+}
+
+#[test]
 fn infinite_solve_splits_at_the_next_selected_scan_start() {
     // In the 3C391 guide MS, two scans share this integration time. CASA
     // makes a second scan-2 solution from the final integration alone.
@@ -547,4 +583,42 @@ fn combined_scan_solve_restarts_after_scan_gap_once_interval_expires() {
         .map(|(.., b)| *b)
         .collect();
     assert_eq!(obs1_inf.len(), 1);
+}
+
+#[test]
+fn channelized_centroid_keeps_first_time_for_zero_median_baselines() {
+    // The first baseline has two live samples, but never a positive median
+    // row weight. The second has three samples and a positive median.
+    for direct in [false, true] {
+        let mut options = scalar_point_solve(SolveInputRows::GainTool);
+        options.channelized = true;
+        let mut group = accumulator(2);
+        let data = ndarray::Array2::from_elem((2, 3), Complex32::new(1.0, 0.0));
+        let weights = ndarray::Array2::from_elem((2, 3), 1.0_f32);
+        for (antenna, time, live) in [(1, 10.0, 1), (1, 12.0, 1), (2, 18.0, 3)] {
+            let mut row = scalar_row(antenna);
+            row.time_seconds = time;
+            row.time_centroid_seconds = time + 0.5;
+            let flags = ndarray::Array2::from_shape_fn((2, 3), |(_, chan)| chan >= live);
+            let samples = SolveSamples {
+                data: data.view(),
+                flags: flags.view(),
+                weights: weights.view(),
+                model: None,
+                point_model: None,
+            };
+            group
+                .observe_samples(&row, &samples, &[5, 8], &[0, 1, 2], &options)
+                .unwrap();
+        }
+        group
+            .finalize(
+                GainSolveMode::AmplitudePhase,
+                false,
+                direct,
+                Default::default(),
+            )
+            .unwrap();
+        assert_eq!(group.solution_time, (2.0 * 10.0 + 3.0 * 18.5) / 5.0);
+    }
 }

@@ -92,6 +92,28 @@ CORRECTED_DATA normalized RMS errors are 0.00000114, 0.000323 and 0.000130.
 WEIGHT differs by 0.00203. These results are independent of the earlier
 run that skipped automatic flagging.
 
+### Residual flags and plots on a common scan
+
+Scan 8, spectral window 0, contains 62,829 rows and 16,084,224 flag
+values. The two pre-`applycal` backups differ at 412 of those values.
+Starting from identical `statwt_1` flags, CASA and casa-rs agreed after
+each of the two `tfcrop`, two `rflag` and one `extend` calls on the same
+residuals. CASA reproduced its own backup exactly. Replacing only its
+two saved Taylor model images with the native ones and predicting again
+in CASA reproduced the native backup exactly, including all 412 changes.
+The two models give a normalized RMS difference of 0.000279 in predicted
+visibilities. Predicting the same native model in each engine gives
+0.000000159. This isolates model sensitivity on this scan. It does not
+establish the cause of every difference in the full observation.
+
+With the time-averaging fix, the installed native wheel rendered both
+missing plots on this selection. Comparing the text exports for each
+model separately gave 529,551 RR and 523,269 RL records. All point
+identifiers and UV distances matched. Both exports had nonfinite ratios
+at the same 44,675 RR and 38,393 RL positions. Across the four paired
+exports the largest normalized RMS difference in finite amplitudes was
+below 0.00000046. These checks supplement the original 29 of 31 figures.
+
 ## Cube normalization
 
 The full eight-channel cube differs by 0.01529 in sum of weights, 0.01714

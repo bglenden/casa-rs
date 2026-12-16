@@ -8,6 +8,7 @@ import inspect
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import casatasks as casa
 from casatools import calibrater, table
@@ -29,15 +30,19 @@ def opened(path, write=False):
 
 def columns(path):
     with opened(path) as t:
-        result = {}
-        for name in t.colnames():
-            present = tuple(t.iscelldefined(name, row) for row in range(t.nrows()))
-            if all(present):
-                result[name] = t.getcol(name)
-            else:
-                result[name] = tuple(t.getcell(name, row) if defined else None
-                                     for row, defined in enumerate(present))
-        return result
+        return table_columns(t)
+
+
+def table_columns(t):
+    result = {}
+    for name in t.colnames():
+        present = tuple(t.iscelldefined(name, row) for row in range(t.nrows()))
+        if all(present):
+            result[name] = t.getcol(name)
+        else:
+            result[name] = tuple(t.getcell(name, row) if defined else None
+                                 for row, defined in enumerate(present))
+    return result
 
 
 def fixture(vis, gain):
@@ -189,6 +194,71 @@ def compare(root, native, vis, source, name, options, *, in_place=False, fringe_
         assert products[1]['FPARAM'][1,0,0] == 8.
 
 
+def locked_destination(root, vis, gains):
+    """Do not replace another writer's table until the writer unlocks it."""
+    locked = root/'locked-destination.cal'
+    copy_ms(gains, locked)
+    original = columns(locked)
+    handle = table()
+    assert handle.open(str(locked), nomodify=False, lockoptions={'option': 'user'})
+    try:
+        assert handle.lock(write=True, nattempts=1)
+        try:
+            casa.smoothcal(str(vis), str(gains), str(locked))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('CASA smoothcal replaced an open destination')
+
+        assert handle.haslock(write=True)
+        compare_mapping(table_columns(handle), original, False)
+    finally:
+        handle.unlock()
+        handle.close()
+
+    # POSIX record locks belong to a process. Test contention in a separate
+    # caller and synchronize on its entry in the casacore request list.
+    probe = """
+import sys
+from casars import tasks
+assert tasks.smoothcal(*sys.argv[1:]) is None
+"""
+    command = [sys.executable, '-c', probe, str(vis), str(gains), str(locked)]
+    identity = locked.stat()
+    # Closing a descriptor for table.lock releases this process's locks, so
+    # keep the request reader open until the writer has explicitly unlocked.
+    with (locked/'table.lock').open('rb', buffering=0) as requests:
+        assert handle.open(str(locked), nomodify=False, lockoptions={'option': 'user'})
+        worker = None
+        try:
+            assert handle.lock(write=True, nattempts=1)
+            worker = subprocess.Popen(command)
+            deadline = time.monotonic() + 30
+            while True:
+                assert worker.poll() is None, 'smoothcal exited while the writer held its lock'
+                requests.seek(0)
+                # This isolated table has exactly one waiter. The header
+                # contains a big-endian count followed by (pid, host) pairs.
+                if requests.read(8) == (1).to_bytes(4, 'big') + worker.pid.to_bytes(4, 'big'):
+                    break
+                assert time.monotonic() < deadline, 'smoothcal did not queue behind the writer'
+                time.sleep(0.05)
+            assert locked.stat().st_ino == identity.st_ino
+            assert handle.haslock(write=True)
+            compare_mapping(table_columns(handle), original, False)
+        finally:
+            handle.unlock()
+            handle.close()
+            if worker is not None:
+                try:
+                    assert worker.wait(timeout=30) == 0
+                except subprocess.TimeoutExpired:
+                    worker.kill()
+                    worker.wait()
+                    raise
+    compare_mapping(columns(locked), columns(root/'casa-defaults.cal'), False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', required=True, type=Path)
@@ -279,43 +349,7 @@ def main():
     with opened(spw/'SPECTRAL_WINDOW') as t:
         np.testing.assert_array_equal(t.getcol('FLAG_ROW'), [True, False])
 
-    locked = root/'locked-destination.cal'
-    copy_ms(gains, locked)
-    original = columns(locked)
-    handle = table()
-    assert handle.open(str(locked), nomodify=False, lockoptions={'option': 'user'})
-    try:
-        handle.lock(write=True, nattempts=1)
-        try:
-            casa.smoothcal(str(vis), str(gains), str(locked))
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError('CASA smoothcal replaced an open destination')
-
-        # POSIX record locks belong to the process. The Python task now runs
-        # in-process, so a separate caller must contend for the CASA lock.
-        native_probe = """
-import sys
-from casars import tasks
-
-try:
-    tasks.smoothcal(*sys.argv[1:])
-except RuntimeError as error:
-    if 'another process holds a read or write lock' not in str(error):
-        raise
-else:
-    raise AssertionError('casa-rs smoothcal replaced an actively write-locked destination')
-"""
-        subprocess.run(
-            [sys.executable, '-c', native_probe, str(vis), str(gains), str(locked)],
-            check=True,
-            timeout=30,
-        )
-    finally:
-        handle.unlock()
-        handle.close()
-    compare_mapping(columns(locked), original, False)
+    locked_destination(root, vis, gains)
     linked, originals = link_control_files(root, gains)
     compare(root, native, vis, linked, 'file-linked-input', {})
     assert_detached_tables(linked, root/'native-file-linked-input.cal', originals)

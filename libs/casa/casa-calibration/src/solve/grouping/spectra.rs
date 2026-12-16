@@ -45,7 +45,7 @@ impl SolveAccumulator {
                             self.baseline_centroids
                                 .get(&key.baseline.time_bucket_key(true))
                         })
-                        .and_then(|centroid| centroid.mean())
+                        .map(|centroid| centroid.baseline_time())
                         .unwrap_or(self.min_time),
                     values,
                 })

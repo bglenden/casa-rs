@@ -29,11 +29,11 @@ use super::{
     GainType, RefAntSelector, get_f64, get_i32,
 };
 use crate::execute::{EvaluatedApplyRow, PreappliedRows};
+pub(crate) use crate::median::median_with_even_mean;
 use crate::session::{resolve_calibration_selection, resolve_casa_calibration_selection};
 use crate::solve::kernel::{RobustSample, SolveGraph};
 pub(crate) use inputs::{PriorCalibrationMode, SolveInputBatch, load_preapplied_rows};
 use inputs::{input_cell, read_input_batch};
-pub(crate) use samples::median_with_even_mean;
 use samples::{
     SolveAccumulationKey, SolveEdgeAccumulation, SolveRowInputs, SolveRowLayout, SolveRowLayouts,
     two_dimensional,
@@ -1104,16 +1104,8 @@ impl SolveAccumulator {
             // parallel-hand solve weights, keeping the interval for refant=0.
             self.attempted = true;
         }
-        if row_weight > 0.0 {
-            let time = if legacy_spline {
-                row.time_seconds
-            } else {
-                row.time_centroid_seconds
-            };
-            self.baseline_centroids
-                .entry(baseline.time_bucket_key(legacy_spline))
-                .or_default()
-                .observe(time, row_weight);
+        if row_weight > 0.0 || options.channelized || delay {
+            self.observe_baseline_time(baseline, row, row_weight, legacy_spline);
         }
         Ok(())
     }
@@ -1240,7 +1232,7 @@ impl SolveAccumulator {
             let Some(centroid) = self.baseline_centroids.get(&baseline) else {
                 continue;
             };
-            solution_time.observe_mean(*centroid, weight);
+            solution_time.observe_baseline(*centroid, weight);
         }
         self.solution_time = solution_time
             .mean()
@@ -1272,7 +1264,7 @@ impl SolveAccumulator {
                 let Some(time) = self
                     .baseline_centroids
                     .get(baseline)
-                    .and_then(|time| time.mean())
+                    .map(|time| time.baseline_time())
                 else {
                     continue;
                 };

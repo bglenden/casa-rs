@@ -17,7 +17,17 @@ All notable high-level changes to `casa-rs` are summarized in this file.
   supported MSv2 inputs.
 - Corrected PlotMS autoscaling for equal axis limits and enabled time-averaged
   visibility ratios against UV distance. Fixed finite-interval gain grouping
-  across missing scans.
+  across missing scans. When one scan and field are selected,
+  `solint='inf'` keeps early integrations in the same solution as the
+  rest of their spectral window, even when windows start at different times.
+  Gain solves reject intervals with no measurable signal and retain
+  exact fits to nonzero data. Delay and bandpass solution times include
+  partially flagged baselines with a zero median channel weight.
+  `smoothcal` follows CASA's lower-median rule for series longer than
+  100 rows, including sparsely populated smoothing windows.
+- PlotMS keeps observations and arrays separate in time-averaged
+  channel plots by spectral window. Large spectra use file-backed
+  coordinates and draw every point in batches.
 - Preserved mixed table edits and published row counts on append.
   Repeated spectral-window selections retain all channel ranges.
   Omitted calibration mappings stay independent across calls.

@@ -94,6 +94,11 @@ image-domain feathering through Kelvin FITS export on the public data.
 The [3C75 replay](vla-3c75-polarization.md) compares the calibration tables
 and calibrated target visibilities from the published starting dataset.
 
+## VLA 3C129 P-band continuum
+
+The [3C129 comparison](vla-3c129-pband.md) separates correlation flagging,
+gain and delay solves, visibility weights and wide-field imaging.
+
 ## Source pages
 
 - CASA Guides: <https://casaguides.nrao.edu/index.php/Main_Page>
