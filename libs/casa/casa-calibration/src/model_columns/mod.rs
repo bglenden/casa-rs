@@ -398,14 +398,7 @@ pub fn initialize_hanning_scratch_holding(
             .using_write_lock(Some(lock))
             .add_tiled_column_clone(observed, CORRECTED.name(), "TiledCORRECTED_DATA")?;
         if !has_model {
-            let staging = tempfile::tempdir_in(lock.path()).map_err(invalid)?;
-            let model = stream_hanning_model(ms, rows, observed, &staging.path().join("MODEL"))?;
-            add_scratch_schema(ms, MODEL, observed)?;
-            lock.record_write();
-            ms.main_table_mut()
-                .prepare_patch()?
-                .using_write_lock(Some(lock))
-                .add_streamed_tiled_shape_column(MODEL.name(), model)?;
+            install_initial_model(ms, rows, observed, lock)?;
         }
         return Ok(());
     }
@@ -437,7 +430,24 @@ pub fn initialize_hanning_scratch_holding(
     reset_holding(ms, selection, &columns, observed, mode, false, lock)
 }
 
-fn stream_hanning_model(
+fn install_initial_model(
+    ms: &mut MeasurementSet,
+    rows: &[usize],
+    observed: &str,
+    lock: &mut TableWriteLock,
+) -> MsResult<()> {
+    let staging = tempfile::tempdir_in(lock.path()).map_err(invalid)?;
+    let model = stream_initial_model(ms, rows, observed, &staging.path().join("MODEL"))?;
+    add_scratch_schema(ms, MODEL, observed)?;
+    lock.record_write();
+    ms.main_table_mut()
+        .prepare_patch()?
+        .using_write_lock(Some(lock))
+        .add_streamed_tiled_shape_column(MODEL.name(), model)?;
+    Ok(())
+}
+
+fn stream_initial_model(
     ms: &MeasurementSet,
     rows: &[usize],
     observed: &str,
@@ -541,6 +551,25 @@ fn reset_holding(
     clear_virtual: bool,
     lock: &mut TableWriteLock,
 ) -> MsResult<()> {
+    // Saving batches into a new, partly undefined column rewrites every
+    // previously filled tile at each batch. A full model needs just the
+    // observed shapes and polarization IDs, so stream each tile once.
+    if mode == ScratchWriteMode::Create
+        && columns == [MODEL]
+        && !clear_virtual
+        && !selected.selected_rows.is_empty()
+        && selected.channel_selections.is_empty()
+        && selected.row_indices().eq(0..ms.row_count())
+        && !has_column(ms, MODEL)
+        && ms.main_table().can_add_tiled_shape_column(MODEL.name())?
+    {
+        check_main_lock(ms, lock)?;
+        ms.main_table().validate_write_snapshot(lock)?;
+        let rows = selected.row_indices().collect::<Vec<_>>();
+        drop(selected);
+        casa_ms::prepare_write_holding(ms, MODEL, true, lock)?;
+        return install_initial_model(ms, &rows, observed, lock);
+    }
     let (plan, destinations) = scratch_write_plan(
         ms,
         selected.row_indices().collect(),
