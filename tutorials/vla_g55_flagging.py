@@ -51,7 +51,6 @@ DATA_ROOT = Path(
 ).resolve()
 RUN_INTERACTIVE_PLOTS = os.environ.get("CASA_RS_TUTORIAL_PLOTS", "0") == "1"
 RUN_FLAGCMD_APPLY = os.environ.get("CASA_RS_TUTORIAL_RUN_FLAGCMD", "0") == "1"
-RUN_FULL_AUTOFLAG = ENGINE == "casa" or os.environ.get("CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG") == "1"
 DISPLAY_ARG = "both" if RUN_INTERACTIVE_PLOTS else ""
 REPORT_DISPLAY_ARG = "report" if RUN_INTERACTIVE_PLOTS else ""
 WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -677,28 +676,18 @@ _save_plotms('amp_v_freq_before_tfcrop.png', vis='SNR_G55_10s-hanning.ms', scan=
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='0',
-             datacolumn='data', action='calculate',
-             display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_tfcrop_spw0_calc'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='0',
+         datacolumn='data', action='calculate',
+         display=DISPLAY_ARG, flagbackup=False)
 
 # %% [markdown]
 # The first two scans (14,15) are fully flagged (hence displayed as completely blue). Click on Next Scan until you reach scan 17 where it will be easier to see the flagging the algorithm performs. The top row shows current flags already applied to the data. The bottom row illustrates the flagging that can be applied with TFCrop, represented by the additional blue areas. Iterate through several scans and baselines. Once you're done, click on the Quit button on the bottom right corner. Let's now apply these flags by changing the action parameter.
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='0',
-             datacolumn='data', action='apply',
-             display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_tfcrop_spw0_apply'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='0',
+         datacolumn='data', action='apply',
+         display='', flagbackup=False)
 
 # %% [markdown]
 # The logger will report the percentage of flagged data in the table selection. We can now apply the TFCrop algorithm to the remaining spectral windows.
@@ -707,14 +696,9 @@ else:
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='1~3',
-             datacolumn='data', action='apply',
-             display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_tfcrop_spw1_3_apply'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='1~3',
+         datacolumn='data', action='apply',
+         display=DISPLAY_ARG, flagbackup=False)
 
 # %% [markdown]
 # Iterate through several scans and baselines and, once you're ready to apply the flags, click on Stop Display. After TFCrop has gone through and flagged some of the worst RFI, we can inspect the log report and take note of how much has been flagged.
@@ -895,13 +879,8 @@ _save_plotms('amp_v_freq.beforeRFlag.png', vis='SNR_G55_10s-hanning.ms', scan='1
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag', spw='0', datacolumn='corrected',
-             action='calculate', display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_spw0_calc'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag', spw='0', datacolumn='corrected',
+         action='calculate', display=DISPLAY_ARG, flagbackup=False)
 
 # %% [markdown]
 # | *[Guide figure: rflag_default_values.png](https://casaguides.nrao.edu/index.php/File%3Arflag_default_values.png)* | *[Guide figure: rflag_freq2.5_time3.5.png](https://casaguides.nrao.edu/index.php/File%3Arflag_freq2.5_time3.5.png)* |
@@ -924,39 +903,24 @@ else:
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag', spw='0', datacolumn='corrected',
-             freqdevscale=2.5, timedevscale=3.5, action='apply', display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_spw0_apply'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag', spw='0', datacolumn='corrected',
+         freqdevscale=2.5, timedevscale=3.5, action='apply', display=DISPLAY_ARG, flagbackup=False)
 
 # %% [markdown]
 # Although RFlag has done a pretty good job of finding the bad data, some still remains. One way to excise the remaining bad data is to use the parameter *mode='extend' *feature of flagdata, which can extend flags along a chosen axis and removes islands of small data patches in the midst of flagged data. We first extend the flags across polarization so if any one polarization is flagged, all data for that time / channel will be flagged:
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='0', extendpols=True,
-             action='apply', display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw0_pols'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='0', extendpols=True,
+         action='apply', display='', flagbackup=False)
 
 # %% [markdown]
 # Now we extend the flags in time and frequency using the parameters *growtime* and *growfreq*.  For this data, the rflag algorithm seems most likely to miss RFI that should be flagged along more of the time axis. We will try with parameter *growtime=50.0*, which will flag all data for a given channel if more than 50% of that channel's time is already flagged, and parameter *growfreq=90.0*, which will flag the entire spectrum for an integration if more than 90% of the channels in that integration are already flagged.
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='0', growtime=50.0, growfreq=90.0,
-             action='apply', display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw0_grow'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='0', growtime=50.0, growfreq=90.0,
+         action='apply', display='', flagbackup=False)
 
 # %% [markdown]
 # ** spw 1, 2, and 3 **
@@ -965,63 +929,33 @@ else:
 
 # %%
 # In CASA, run RFlag on spectral windows 1 & 3
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag',  spw='1,3', datacolumn='corrected',
-             freqdevscale=4.0, timedevscale=4.0, action='apply', display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_spw1_3_apply'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag',  spw='1,3', datacolumn='corrected',
+         freqdevscale=4.0, timedevscale=4.0, action='apply', display=DISPLAY_ARG, flagbackup=False)
 
 # %%
 # In CASA, extend flags in polarization for spectral windows 1 & 3
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='1,3', extendpols=True, action='apply',
-             display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw1_3_pols'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='1,3', extendpols=True, action='apply',
+         display='', flagbackup=False)
 
 # %%
 # In CASA, extend flags in time and frequency for spectral windows 1 & 3
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='1,3', growtime=50.0, growfreq=90.0,
-             action='apply', display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw1_3_grow'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='1,3', growtime=50.0, growfreq=90.0,
+         action='apply', display='', flagbackup=False)
 
 # %%
 # In CASA, run RFlag on spectral window 2 with more RFI, hence smaller frequency and time deviation scale values
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag',  spw='2', datacolumn='corrected',
-             freqdevscale=2.5, timedevscale=2.5, action='apply', display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_spw2_apply'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag',  spw='2', datacolumn='corrected',
+         freqdevscale=2.5, timedevscale=2.5, action='apply', display=DISPLAY_ARG, flagbackup=False)
 
 # %%
 # In CASA, extend flags in polarization for spectral window 2
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='2', extendpols=True, action='apply',
-              display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw2_pols'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='2', extendpols=True, action='apply',
+          display='', flagbackup=False)
 
 # %%
 # In CASA, extend flags in time and frequency for spectral window 2
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='2', growtime=50.0, growfreq=90.0,
-             action='apply', display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw2_grow'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='2', growtime=50.0, growfreq=90.0,
+         action='apply', display='', flagbackup=False)
 
 # %% [markdown]
 # Let's create an after RFlag plot to see the improvements (Figure 20). Compare the resulting plot to the before TFCrop plot (Figure 17).

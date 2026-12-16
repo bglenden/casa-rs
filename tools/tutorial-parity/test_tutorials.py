@@ -107,6 +107,64 @@ class RegistryAndTutorialStructureTests(unittest.TestCase):
         self.assertEqual(check_all(require_jupytext=False), 0)
 
 
+def test_registered_m100_combination_supplies_the_total_power_input() -> None:
+    combine = next(t for t in load_registry() if t["id"] == "alma_m100_band3_combine")
+    inputs = [Path(name) for d in combine["datasets"] for name in d["requires"]]
+    tp = next(item for item in inputs if item.name == "M100_TP_CO_cube.spw3.image.bl")
+    assert tp.parent.name in (REPO_ROOT / combine["script"]).read_text(encoding="utf-8")
+
+
+def test_archive_cannot_write_outside_tutorial_data(tmp_path: Path) -> None:
+    import tarfile
+
+    from run_tutorial_parity import stage_datasets
+
+    data = tmp_path / "data"
+    data.mkdir()
+    with tarfile.open(data / "example.tar", "w") as archive:
+        archive.addfile(tarfile.TarInfo("../not-an-input"))
+    entry = {"datasets": [{"kind": "tar", "filename": "example.tar"}]}
+    with pytest.raises(tarfile.FilterError):
+        stage_datasets(entry, data, allow_download=False)
+    assert not (tmp_path / "not-an-input").exists()
+
+
+def test_casa_directory_ignores_non_child_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import run_tutorial_parity as runner
+
+    index = b'<a href="../"><a href="https://other.invalid/"><a href="..%2Fbad"><a href="table.dat">'
+    monkeypatch.setattr(runner, "urlopen", lambda url, timeout: io.BytesIO(index))
+    files = []
+    monkeypatch.setattr(runner, "_download_file", lambda url, dest: files.append((url, dest)))
+    runner._download_casadir("https://example.invalid/image/", tmp_path)
+    assert files == [("https://example.invalid/image/table.dat", tmp_path / "table.dat")]
+
+
+def test_rerun_does_not_reuse_passing_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import run_tutorial_parity as runner
+
+    entry = {"id": "example", "phase": "1.0", "script": "unused", "datasets": []}
+    work = tmp_path / "work"
+    run = work / "example"
+    run.mkdir(parents=True)
+    (run / "comparison.json").write_text('{"passed": true}', encoding="utf-8")
+
+    def fake_engine(script, engine, interpreter, work_dir, data_dir, log_path, **kwargs):
+        log_path.write_text(f"$ python script.py (engine={engine}, rc=0, elapsed=1.0s)\\n")
+        return 0, 1.0
+
+    monkeypatch.setattr(runner, "_run_engine", fake_engine)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 2, "", "error"))
+    args = dict(work_root=work, casa_python=Path("casa"), native_python=Path("native"),
+                measures_path=tmp_path, allow_download=False, timeout=120)
+    result = runner.run_tutorial(entry, data_root=tmp_path / "data", **args)
+    assert not result["passed"]
+    assert not collect_results_from_work_root(work, [entry])[0]["passed"]
+    with pytest.raises(ValueError, match="separate"):
+        runner.run_tutorial(entry, data_root=work, **args)
+
+
 class PlotCompareTests(unittest.TestCase):
     def test_different_sizes_non_blank_renders_composite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

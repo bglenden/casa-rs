@@ -319,13 +319,7 @@ simobserve(project='psimvla4mfs',   skymodel='ppdisk-combined_spx.im',  setpoint
 # Let's first have a look at the new uv-coverage. Each channel is displayed in a different color in Figure 10:
 
 # %%
-try:
-    plotms(vis='psimvla4mfs/psimvla4mfs.vla.a.noisy.ms', xaxis='Uwave', yaxis='Vwave', coloraxis='channel', plotfile='psimvla4mfs_uvcoverage.png', overwrite=True, showgui=False)
-except Exception as exc:
-    if ENGINE == "native":
-        print(f"Known casa-rs limitation (#2771): {exc}")
-    else:
-        raise
+plotms(vis='psimvla4mfs/psimvla4mfs.vla.a.noisy.ms', xaxis='Uwave', yaxis='Vwave', coloraxis='channel', plotfile='psimvla4mfs_uvcoverage.png', overwrite=True, showgui=False)
 
 # %% [markdown]
 # | *[Guide figure: VLAsim-uvcovermfs.png](https://casaguides.nrao.edu/index.php/File%3AVLAsim-uvcovermfs.png)* |

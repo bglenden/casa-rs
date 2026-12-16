@@ -78,7 +78,6 @@ DATA_ROOT = Path(
     or os.environ.get("CASA_RS_TUTORIAL_DATA_ROOT", str(WORK_DIR))
 ).resolve()
 RUN_INTERACTIVE_PLOTS = os.environ.get("CASA_RS_TUTORIAL_PLOTS", "0") == "1"
-RUN_FULL_AUTOFLAG = ENGINE == "casa" or os.environ.get("CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG") == "1"
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 os.chdir(WORK_DIR)
 
@@ -107,8 +106,10 @@ def _stage_inputs() -> None:
         shutil.copytree(found_ms, ms_dst)
 
     ionex_dst = WORK_DIR / IONEX_NAME
-    if ionex_dst.is_symlink() or ionex_dst.exists():
-        ionex_dst.unlink()
+    if ionex_dst.is_file():
+        return
+    if ionex_dst.is_symlink():
+        raise FileExistsError(f"Broken link at {ionex_dst}")
     found_ionex = None
     for base in (DATA_ROOT, DATA_ROOT / "vla_mg0414_pband_line", DATA_ROOT.parent):
         cand = base / IONEX_NAME
@@ -502,11 +503,7 @@ except Exception as exc:
 # At frequencies below 5 GHz, ionospheric effects may need to be corrected. These corrections become important for frequencies < 1 GHz. CASA’s strategy is to obtain information on the total electron content (TEC) for the date of observations, which is based on data from the [global navigation satellite system (GNSS)](https://science.nrao.edu/facilities/vlba/publications/memos/sci/gps_ion/node3). A series of CASA images in the form of a 24 hour movie of the TEC, as function of longitude and latitude, is then generated and stored as *filename.IGS_TEC.im*, with a corresponding TEC error movie named *filename.IGS_RMS_TEC.im* (these movies can be viewed in CASA’s [viewer](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.visualization.viewer.html) (please note that this task is deprecated, and in the future CARTA should be used for the visualizations). In order to download the data, you need to be connected to the internet:
 
 # %%
-if tec_maps is not None:
-    tec_image, tec_rms_image, plotname = tec_maps.create(vis='MG0414_d1_data.ms', doplot=True)
-else:
-    tec_image = ''
-    SUMMARY['task_gaps']['tec_maps.create'] = 'casars does not provide casatasks.private.tec_maps (IONEX -> TEC image helper)'
+tec_image, tec_rms_image, plotname = tec_maps.create(vis='MG0414_d1_data.ms', doplot=True)
 
 # %% [markdown]
 # If, for any reason, the file cannot be retrieved from the server automatically, you can also download this specific TEC file for the tutorial [here](http://casa.nrao.edu/Data/EVLA/MG0414/igsg2580.16i).
@@ -518,13 +515,10 @@ else:
 # An ionosphere correction table is subsequently generated using CASA task [gencal](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.calibration.gencal.html), in which the projected line-of-sight TEC (which depends on the zenith angle) is sampled for all times in the observation and stored in a standard CASA caltable. Figure 3 shows a plot that is generated for this caltable and can be opened using [xv](https://gitlab.com/DavidGriffith/xv).
 
 # %%
-if tec_image:
-    try:
-        gencal(vis='MG0414_d1_data.ms', caltype='tecim', caltable='tecim.cal', infile=tec_image)
-    except Exception as exc:
-        _record_or_raise('gencal_tecim', exc)
-else:
-    SUMMARY['task_gaps']['gencal_tecim'] = 'Skipped without tec_maps.create helper'
+try:
+    gencal(vis='MG0414_d1_data.ms', caltype='tecim', caltable='tecim.cal', infile=tec_image)
+except Exception as exc:
+    _record_or_raise('gencal_tecim', exc)
 
 # %% [markdown]
 # See the CASA Cookbook 4.7.2 for a [detailed description](https://casa.nrao.edu/casa_cookbook.pdf#subsection.4.3.9) on ionosphere corrections in CASA (thanks are due to Jason Kooi, University of Iowa, for his contributions).
@@ -913,14 +907,11 @@ except Exception as exc:
 # However, now it also shows that we are not likely to gain further improvement with additional rounds of self-calibration (you can inspect this yourself by comparing the images created across the different iterations in [CARTA](https://cartavis.org/)). This indicates that we now have a calibrated data-set of MG0414+0354 that is almost ready for final imaging. Before imaging, we need to flag the target data to remove poor-quality data. First, we run an automated flagging routine using CASA task [flagdata](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.flagging.flagdata.html) with the parameter *mode='rflag'*:
 
 # %%
-if RUN_FULL_AUTOFLAG:
-    try:
-        # In CASA
-        flagdata(vis='MG0414_d1_sc3ap.ms', mode='rflag', datacolumn='data')
-    except Exception as exc:
-        _record_or_raise('flagdata_rflag_sc3ap', exc)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_sc3ap'] = 'Skipped full-MS rflag autoflag on native pending streaming Sample reduction (#2780)'
+try:
+    # In CASA
+    flagdata(vis='MG0414_d1_sc3ap.ms', mode='rflag', datacolumn='data')
+except Exception as exc:
+    _record_or_raise('flagdata_rflag_sc3ap', exc)
 
 # %% [markdown]
 # After having ran this automated flagging, we inspect the data via the CASA task [msview](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.visualization.msview.html) by displaying *time* vs *channel* for the different baselines, or you may display *time* vs *baseline* for the different channels:

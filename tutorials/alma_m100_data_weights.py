@@ -42,7 +42,6 @@ DATA_ROOT = Path(
     or os.environ.get("CASA_RS_TUTORIAL_DATA_ROOT", str(WORK_DIR))
 ).resolve()
 RUN_INTERACTIVE_PLOTS = os.environ.get("CASA_RS_TUTORIAL_PLOTS", "0") == "1"
-RUN_LARGE_PLOTMS_AVG = ENGINE == "casa" or os.environ.get("CASA_RS_TUTORIAL_RUN_LARGE_PLOTMS_AVG") == "1"
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 os.chdir(WORK_DIR)
 
@@ -597,31 +596,27 @@ if Path('M100_Intcombo_0.193.ms').is_dir():
 # %%
 # In CASA
 # --- Plot amplitude vs. channel for 12 m and 7 m calibrated datasets ---
-if RUN_LARGE_PLOTMS_AVG:
-    _save_plotms(
-        '12m_amp_ch.png',
-        vis='M100_Band3_12m_CalibratedData.ms',
-        yaxis='amp',
-        xaxis='channel',
-        avgtime='1e8',
-        avgscan=True,
-        iteraxis='spw',
-        exprange='all',
-    )
+_save_plotms(
+    '12m_amp_ch.png',
+    vis='M100_Band3_12m_CalibratedData.ms',
+    yaxis='amp',
+    xaxis='channel',
+    avgtime='1e8',
+    avgscan=True,
+    iteraxis='spw',
+    exprange='all',
+)
 
-    _save_plotms(
-        '7m_amp_ch.png',
-        vis='M100_Band3_7m_CalibratedData.ms',
-        yaxis='amp',
-        xaxis='channel',
-        avgtime='1e8',
-        avgscan=True,
-        iteraxis='spw',
-        exprange='all',
-    )
-else:
-    SUMMARY['plotms_errors']['12m_amp_ch.png'] = 'Skipped on 16 GB M100 MS due to plotms avgtime OOM (#2784)'
-    SUMMARY['plotms_errors']['7m_amp_ch.png'] = 'Skipped on 11 GB M100 MS due to plotms avgtime OOM (#2784)'
+_save_plotms(
+    '7m_amp_ch.png',
+    vis='M100_Band3_7m_CalibratedData.ms',
+    yaxis='amp',
+    xaxis='channel',
+    avgtime='1e8',
+    avgscan=True,
+    iteraxis='spw',
+    exprange='all',
+)
 
 # %% [markdown]
 # Here we plot each spw of both data sets, and find that there are lines in 12m spw 0, and 7m spws 3,5. For this example we will adjust the weights of these spws.

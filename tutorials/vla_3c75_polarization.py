@@ -93,7 +93,6 @@ DATA_ROOT = Path(
 ).resolve()
 RUN_INTERACTIVE_PLOTS = os.environ.get("CASA_RS_TUTORIAL_PLOTS", "0") == "1"
 RUN_PIPELINE_PREPROCESS = os.environ.get("CASA_RS_TUTORIAL_RUN_PIPELINE", "0") == "1"
-RUN_FULL_AUTOFLAG = ENGINE == "casa" or os.environ.get("CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG") == "1"
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 os.chdir(WORK_DIR)
 
@@ -140,13 +139,8 @@ def _stage_inputs() -> None:
         ("3C75_final_large.mask", "guide_3C75_final_large.mask"),
     ):
         dst = WORK_DIR / dst_name
-        if dst.exists() or dst.is_symlink():
-            if dst.is_symlink():
-                dst.unlink()
-            elif dst.is_dir():
-                shutil.rmtree(dst)
-            else:
-                dst.unlink()
+        if dst.exists():
+            continue
         src = _find_input(src_name)
         if src is None:
             raise FileNotFoundError(f"Required helper {src_name} not found under {DATA_ROOT}")
@@ -667,31 +661,28 @@ _save_plotms('plotms_cal_RLLR_amp_freq.png', vis='TDRW0001_calibrated.ms',xaxis=
 # Since we are dealing with point sources, we do not have to worry about overflagging of shorter baselines, so we can run [flagdata](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.flagging.flagdata.html) with *mode='rflag' *over the calibrator fields and cross-hand correlations to remove any residual RFI. For completeness, we also use *mode='tfcrop' *to reduce the amount of residual RFI in the parallel hands. This is not strictly needed at this point, since the polarization calibration is based on the cross-hand correlations.
 
 # %%
-if RUN_FULL_AUTOFLAG:
-    try:
-        # In CASA
+try:
+    # In CASA
 
-        # for the parallel hands
-        flagdata(vis='TDRW0001_calibrated.ms',
-                 mode='tfcrop',
-                 field=calibrator_fields,
-                 correlation='',
-                 freqfit='line',
-                 extendflags=False,
-                 flagbackup=False)
+    # for the parallel hands
+    flagdata(vis='TDRW0001_calibrated.ms',
+             mode='tfcrop',
+             field=calibrator_fields,
+             correlation='',
+             freqfit='line',
+             extendflags=False,
+             flagbackup=False)
 
-        # for the cross-hands
-        flagdata(vis='TDRW0001_calibrated.ms',
-                 mode='rflag',
-                 datacolumn='data',
-                 field=calibrator_fields,
-                 correlation='RL,LR',
-                 extendflags=True,
-                 flagbackup=False)
-    except Exception as exc:
-        _record_or_raise('flagdata_rfi_calibrators', exc)
-else:
-    SUMMARY['task_gaps']['flagdata_rfi_calibrators'] = 'Skipped full-MS tfcrop/rflag autoflag on native pending streaming Sample reduction (#2780)'
+    # for the cross-hands
+    flagdata(vis='TDRW0001_calibrated.ms',
+             mode='rflag',
+             datacolumn='data',
+             field=calibrator_fields,
+             correlation='RL,LR',
+             extendflags=True,
+             flagbackup=False)
+except Exception as exc:
+    _record_or_raise('flagdata_rfi_calibrators', exc)
 
 # %% [markdown]
 # As you can see in Figure 4B, this additional flagging step took care of most of the obvious residual RFI. We are now ready to move on to calibrate the visibilities for linear polarization.
@@ -1520,22 +1511,19 @@ _save_plotms('plotms_3c75-uvdist_resid_RL.png', vis='3C75.ms',xaxis='uvdist',yax
 # Since we are seeing a significant amount of weak residual interference, we will take a few steps to reduce these.
 
 # %%
-if RUN_FULL_AUTOFLAG:
-    try:
-        # In CASA
+try:
+    # In CASA
 
-        # tfcrop
-        flagdata(vis='3C75.ms',mode='tfcrop',correlation='ABS_RR,ABS_LL',freqfit='line',extendflags=False,flagbackup=False,datacolumn='residual_data',flagdimension='freq',ntime='scan')
-        flagdata(vis='3C75.ms',mode='tfcrop',correlation='ABS_RL,ABS_LR',freqfit='line',extendflags=False,flagbackup=False,datacolumn='residual_data',flagdimension='freq',ntime='scan')
-        # rflag
-        flagdata(vis='3C75.ms',mode='rflag',correlation='RR,LL',extendflags=False,flagbackup=False,datacolumn='residual_data',ntime='scan')
-        flagdata(vis='3C75.ms',mode='rflag',correlation='RL,LR',extendflags=False,flagbackup=False,datacolumn='residual_data',ntime='scan')
-        # extend flags
-        flagdata(vis='3C75.ms',mode='extend',flagbackup=False)
-    except Exception as exc:
-        _record_or_raise('flagdata_residual_rfi', exc)
-else:
-    SUMMARY['task_gaps']['flagdata_residual_rfi'] = 'Skipped full-MS tfcrop/rflag autoflag on native pending streaming Sample reduction (#2780)'
+    # tfcrop
+    flagdata(vis='3C75.ms',mode='tfcrop',correlation='ABS_RR,ABS_LL',freqfit='line',extendflags=False,flagbackup=False,datacolumn='residual_data',flagdimension='freq',ntime='scan')
+    flagdata(vis='3C75.ms',mode='tfcrop',correlation='ABS_RL,ABS_LR',freqfit='line',extendflags=False,flagbackup=False,datacolumn='residual_data',flagdimension='freq',ntime='scan')
+    # rflag
+    flagdata(vis='3C75.ms',mode='rflag',correlation='RR,LL',extendflags=False,flagbackup=False,datacolumn='residual_data',ntime='scan')
+    flagdata(vis='3C75.ms',mode='rflag',correlation='RL,LR',extendflags=False,flagbackup=False,datacolumn='residual_data',ntime='scan')
+    # extend flags
+    flagdata(vis='3C75.ms',mode='extend',flagbackup=False)
+except Exception as exc:
+    _record_or_raise('flagdata_residual_rfi', exc)
 
 # %% [markdown]
 # This should have gotten rid of the worst remaining outliers, but will leave some residual weak RFI on certain baseline lengths. Since we are not trying to win any records on high dynamic range imaging, this additional flagging should suffice for our dataset.

@@ -14,10 +14,11 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin
 from urllib.request import urlopen
 
 _THIS_DIR = Path(__file__).resolve().parent
@@ -135,11 +136,14 @@ def _download_casadir(url: str, dest: Path) -> None:
     for href in re.findall(r'href="([^"]+)"', html_text):
         if href.startswith(("?", "/")) or href in ("../", "./"):
             continue
+        name = unquote(href.removesuffix("/"))
+        if not name or name in (".", "..") or any(c in name for c in "/\\:?#"):
+            continue
         child_url = urljoin(url, href)
         if href.endswith("/"):
-            _download_casadir(child_url, dest / href.rstrip("/"))
+            _download_casadir(child_url, dest / name)
         else:
-            target = dest / href
+            target = dest / name
             if not target.exists():
                 _download_file(child_url, target)
 
@@ -160,7 +164,12 @@ def stage_datasets(entry: dict[str, Any], data_dir: Path, *, allow_download: boo
             if not dst.is_dir():
                 if not allow_download:
                     raise FileNotFoundError(f"Missing {dst}; rerun with --download")
-                _download_casadir(item["url"], dst)
+                with tempfile.TemporaryDirectory(dir=data_dir) as tmp:
+                    staged = Path(tmp) / item["name"]
+                    _download_casadir(item["url"], staged)
+                    if not (staged / "table.dat").is_file():
+                        raise RuntimeError(f"Missing CASA table in {item['url']}")
+                    staged.rename(dst)
         elif kind == "tar":
             archive = data_dir / item["filename"]
             if not archive.is_file():
@@ -175,7 +184,10 @@ def stage_datasets(entry: dict[str, Any], data_dir: Path, *, allow_download: boo
                 requires = [data_dir / r for r in item.get("requires", [])]
                 if not requires or not all(r.exists() for r in requires):
                     with tarfile.open(archive, "r:*") as tf:
-                        tf.extractall(data_dir)
+                        tf.extractall(data_dir, filter="data")
+                    for path in requires:
+                        if not path.exists():
+                            raise FileNotFoundError(f"{archive} did not supply {path}")
         else:
             raise ValueError(f"Unknown dataset kind: {kind}")
 
@@ -277,9 +289,14 @@ def run_tutorial(
     tid = entry["id"]
     script = REPO_ROOT / entry["script"]
     data_dir = data_root / tid
-    stage_datasets(entry, data_dir, allow_download=allow_download)
-
     run_dir = work_root / tid
+    if (data_dir.resolve().is_relative_to(run_dir.resolve())
+            or run_dir.resolve().is_relative_to(data_dir.resolve())):
+        raise ValueError("Choose separate tutorial data and work roots")
+    stage_datasets(entry, data_dir, allow_download=allow_download)
+    # A failed rerun must never reuse an earlier engine log or successful comparison.
+    for filename in ("casa.log", "native.log", "comparison.json", "compare.log"):
+        (run_dir / filename).unlink(missing_ok=True)
     casa_dir = run_dir / "casa"
     native_dir = run_dir / "native"
     for d in (casa_dir, native_dir):
@@ -340,7 +357,7 @@ def run_tutorial(
             env=env,
             capture_output=True,
             text=True,
-            timeout=600,
+            timeout=timeout,
         )
         (run_dir / "compare.log").write_text(
             f"rc={comp_proc.returncode}\n--- STDOUT ---\n{comp_proc.stdout}\n--- STDERR ---\n{comp_proc.stderr}\n",
@@ -348,6 +365,9 @@ def run_tutorial(
         )
         if comp_path.is_file():
             comparison = json.loads(comp_path.read_text(encoding="utf-8"))
+        if not comp_path.is_file() or (comp_proc.returncode != 0 and comparison.get("passed")):
+            comparison = {"passed": False, "error": f"comparison failed (rc={comp_proc.returncode})"}
+            comp_path.write_text(json.dumps(comparison) + "\n", encoding="utf-8")
     else:
         comparison["error"] = f"execution failed (casa_rc={casa_rc}, native_rc={native_rc})"
 

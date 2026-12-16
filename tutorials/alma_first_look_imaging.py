@@ -536,7 +536,7 @@ tclean(
 # %%
 if Path("twhya_uncalibrated.ms.tar").is_file() and not Path("twhya_uncalibrated.ms").is_dir():
     with tarfile.open("twhya_uncalibrated.ms.tar", "r:*") as tf:
-        tf.extractall(".")
+        tf.extractall(".", filter="data")
 
 if Path("twhya_uncalibrated.ms").is_dir():
     _rm_prefix("phase_cal_uncalibrated")
@@ -577,7 +577,7 @@ if Path("twhya_uncalibrated.ms").is_dir():
 # %%
 if Path("twhya_calibrated_unflagged.ms.tar").is_file() and not Path("twhya_calibrated_unflagged.ms").is_dir():
     with tarfile.open("twhya_calibrated_unflagged.ms.tar", "r:*") as tf:
-        tf.extractall(".")
+        tf.extractall(".", filter="data")
 
 if Path("twhya_calibrated_unflagged.ms").is_dir():
     _rm_prefix("phase_cal_unflagged")

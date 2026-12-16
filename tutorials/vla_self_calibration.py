@@ -73,11 +73,8 @@ RAW_MS = "17B-197.sb34290063.eb34589992.58039.86119096065.ms"
 
 def _symlink_ms(name: str) -> None:
     dst = WORK_DIR / name
-    if dst.is_symlink() or dst.exists():
-        if dst.is_symlink() or dst.is_file():
-            dst.unlink()
-        else:
-            shutil.rmtree(dst)
+    if dst.is_dir():
+        return
     for base in (DATA_ROOT, DATA_ROOT / "vla_self_calibration", DATA_ROOT.parent):
         src = base / name
         if src.is_dir():

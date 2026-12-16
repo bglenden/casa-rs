@@ -67,6 +67,7 @@ def _find_input(name: str) -> Path:
         DATA_ROOT,
         DATA_ROOT / "M100_Band3_12m_CalibratedData",
         DATA_ROOT / "M100_Band3_7m_CalibratedData",
+        DATA_ROOT / "M100_Band3_ACA_ReferenceImages_5.1",
         DATA_ROOT / "M100_Band3_TP_ReferenceImages",
         DATA_ROOT.parent / "m100_band3",
         DATA_ROOT.parent / "m100_band3" / "M100_Band3_12m_CalibratedData",
@@ -157,7 +158,7 @@ _remove_products(
 #
 # To obtain the **fully calibrated 7m data** M100_Band3_7m_CalibratedData.ms, either download the file M100_Band3_7m_CalibratedData.tgz or download the uncalibrated 7m data (M100_Band3_7m_UncalibratedData.tgz) and execute the calibration scripts (M100_Band3_7m_CalibrationScripts.tgz). How to obtain the data is described in [M100 Band3#Obtaining the Data](https://casaguides.nrao.edu/index.php/M100_Band3#Obtaining_the_Data). An overview of the 7m data and its calibration is located at [M100 Band3](https://casaguides.nrao.edu/index.php/M100_Band3).
 #
-# To obtain the **Total Power image** M100_TP_CO_cube.spw3.image.bl, either run the [M100 Band3 SingleDish](https://casaguides.nrao.edu/index.php/M100_Band3_SingleDish) guide to calibrate and image the Total Power data or download the image file from M100_Band3_ACA_ReferenceImages.tgz.  How to obtain the data is described in [M100 Band3#Obtaining the Data](https://casaguides.nrao.edu/index.php/M100_Band3#Obtaining_the_Data). An overview of the Total Power data and its calibration is located at [M100 Band3](https://casaguides.nrao.edu/index.php/M100_Band3).
+# To obtain the **Total Power image** M100_TP_CO_cube.spw3.image.bl, either run the [M100 Band3 SingleDish](https://casaguides.nrao.edu/index.php/M100_Band3_SingleDish) guide to calibrate and image the Total Power data or download the image file from [M100_Band3_ACA_ReferenceImages_5.1.tgz](https://almascience.nrao.edu/almadata/sciver/M100Band3ACA/M100_Band3_ACA_ReferenceImages_5.1.tgz).  How to obtain the data is described in [M100 Band3#Obtaining the Data](https://casaguides.nrao.edu/index.php/M100_Band3#Obtaining_the_Data). An overview of the Total Power data and its calibration is located at [M100 Band3](https://casaguides.nrao.edu/index.php/M100_Band3).
 #
 # ## Combine and Image the 7m+12m Interferometric Data
 #

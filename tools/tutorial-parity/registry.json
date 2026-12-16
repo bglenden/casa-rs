@@ -233,7 +233,7 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_12m_CalibratedData.tgz",
           "filename": "M100_Band3_12m_CalibratedData.tgz",
-          "sha256": null,
+          "sha256": "cc44820a6f1b6262b909aade2f9c13eafa4956e7de34949e8e0599a2adac35d1",
           "extract": true,
           "copy": false,
           "requires": ["M100_Band3_12m_CalibratedData/M100_Band3_12m_CalibratedData.ms"]
@@ -242,7 +242,7 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_7m_CalibratedData.tgz",
           "filename": "M100_Band3_7m_CalibratedData.tgz",
-          "sha256": null,
+          "sha256": "c1f2ff5971eaa6697e56b86ed7ca0e0f4ef9fe784855a9f617440b26e047dece",
           "extract": true,
           "copy": false,
           "requires": ["M100_Band3_7m_CalibratedData/M100_Band3_7m_CalibratedData.ms"]
@@ -306,7 +306,7 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_12m_CalibratedData.tgz",
           "filename": "M100_Band3_12m_CalibratedData.tgz",
-          "sha256": null,
+          "sha256": "cc44820a6f1b6262b909aade2f9c13eafa4956e7de34949e8e0599a2adac35d1",
           "extract": true,
           "copy": false,
           "requires": ["M100_Band3_12m_CalibratedData/M100_Band3_12m_CalibratedData.ms"]
@@ -315,10 +315,19 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_7m_CalibratedData.tgz",
           "filename": "M100_Band3_7m_CalibratedData.tgz",
-          "sha256": null,
+          "sha256": "c1f2ff5971eaa6697e56b86ed7ca0e0f4ef9fe784855a9f617440b26e047dece",
           "extract": true,
           "copy": false,
           "requires": ["M100_Band3_7m_CalibratedData/M100_Band3_7m_CalibratedData.ms"]
+        },
+        {
+          "kind": "tar",
+          "url": "https://almascience.nrao.edu/almadata/sciver/M100Band3ACA/M100_Band3_ACA_ReferenceImages_5.1.tgz",
+          "filename": "M100_Band3_ACA_ReferenceImages_5.1.tgz",
+          "sha256": "e6bdeb95c2f2847f0e917c894d887f2ebe4803662981b4db71a2a1c6c54bf2ba",
+          "extract": true,
+          "copy": false,
+          "requires": ["M100_Band3_ACA_ReferenceImages_5.1/M100_TP_CO_cube.spw3.image.bl"]
         }
       ],
       "tasks": ["listobs", "tclean", "split", "feather", "imhead", "imstat", "immoments", "exportfits", "imregrid", "immath", "imsubimage", "impbcor"],
