@@ -163,6 +163,9 @@ def stage_datasets(entry: dict[str, Any], data_dir: Path, *, allow_download: boo
                 _download_casadir(item["url"], dst)
         elif kind == "tar":
             archive = data_dir / item["filename"]
+            requires = [data_dir / r for r in item.get("requires", [])]
+            if item.get("extract", True) and requires and all(r.exists() for r in requires) and not item.get("sha256"):
+                continue
             if not archive.is_file():
                 if not allow_download:
                     raise FileNotFoundError(f"Missing {archive}; rerun with --download")
@@ -172,7 +175,6 @@ def stage_datasets(entry: dict[str, Any], data_dir: Path, *, allow_download: boo
                 if actual != item["sha256"]:
                     raise RuntimeError(f"SHA-256 mismatch for {archive}: {actual} != {item['sha256']}")
             if item.get("extract", True):
-                requires = [data_dir / r for r in item.get("requires", [])]
                 if not requires or not all(r.exists() for r in requires):
                     with tarfile.open(archive, "r:*") as tf:
                         tf.extractall(data_dir)

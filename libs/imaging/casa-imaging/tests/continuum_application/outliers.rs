@@ -370,3 +370,128 @@ fn automask_inherited_and_mixed_with_outlier() {
         }
     }
 }
+
+#[test]
+fn outlier_clean_with_savemodel_modelcolumn_writes_summed_model_data() {
+    let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
+    let root = tempfile::tempdir().expect("test root");
+    let ms = full_stokes_measurement_set(root.path());
+    let main_only_ms = root.path().join("main-only.ms");
+    let outlier_only_ms = root.path().join("outlier-only.ms");
+    copy_dir_all(&ms, &main_only_ms);
+    copy_dir_all(&ms, &outlier_only_ms);
+
+    let main = root.path().join("savemodel-main");
+    let outlier = root.path().join("savemodel-outlier");
+    let outlier_file = root.path().join("savemodel.outlier");
+    let outlier_phasecenter = "J2000 1.0005rad 0.4995rad";
+    write_outlier_file(
+        &outlier_file,
+        &outlier,
+        &format!("imsize=[64,64]\ncell=[1arcsec,1arcsec]\nphasecenter={outlier_phasecenter}"),
+    );
+
+    let req = request(
+        &ms,
+        &main,
+        json!({
+            "imsize": 64,
+            "cell": "1arcsec",
+            "deconvolver": "multiscale",
+            "scales": [0, 3],
+            "weighting": "briggs",
+            "robust": 0.0,
+            "niter": 4,
+            "cycleniter": 2,
+            "nmajor": 2,
+            "gain": 0.1,
+            "savemodel": "modelcolumn",
+            "outlierfile": outlier_file,
+        }),
+    );
+    let outcome = execute(&req).expect("multi-domain savemodel execution");
+    assert!(outcome.total_actual_minor_iterations > 0);
+    assert!(
+        outcome
+            .visibility_products
+            .as_ref()
+            .is_some_and(|products| products.sample_count() > 0),
+        "multi-domain run writes MODEL_DATA"
+    );
+
+    let main_model_img = PathBuf::from(format!("{}.model", main.display()));
+    let outlier_model_img = PathBuf::from(format!("{}.model", outlier.display()));
+    execute(&request(
+        &main_only_ms,
+        &root.path().join("predict-main"),
+        json!({
+            "imsize": 64,
+            "cell": "1arcsec",
+            "niter": 0,
+            "calcres": false,
+            "startmodel": main_model_img,
+            "savemodel": "modelcolumn",
+        }),
+    ))
+    .expect("predict main model");
+    execute(&request(
+        &outlier_only_ms,
+        &root.path().join("predict-outlier"),
+        json!({
+            "imsize": 64,
+            "cell": "1arcsec",
+            "phasecenter": outlier_phasecenter,
+            "niter": 0,
+            "calcres": false,
+            "startmodel": outlier_model_img,
+            "savemodel": "modelcolumn",
+        }),
+    ))
+    .expect("predict outlier model");
+
+    let read_model = |path: &Path| {
+        let reopened = MeasurementSet::open(path).expect("reopen MS");
+        let column = reopened
+            .data_column(VisibilityDataColumn::ModelData)
+            .expect("MODEL_DATA");
+        (0..reopened.main_table().row_count())
+            .map(|row| {
+                let ArrayValue::Complex32(arr) = column.get(row).expect("MODEL_DATA row") else {
+                    panic!("complex MODEL_DATA");
+                };
+                arr[[0, 0]]
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let combined = read_model(&ms);
+    let main_pred = read_model(&main_only_ms);
+    let outlier_pred = read_model(&outlier_only_ms);
+    let mut max_diff = 0.0_f32;
+    let mut nonzero = 0_usize;
+    for ((&got, &a), &b) in combined.iter().zip(&main_pred).zip(&outlier_pred) {
+        assert!(got.re.is_finite() && got.im.is_finite());
+        if got.norm() > 1.0e-9 {
+            nonzero += 1;
+        }
+        max_diff = max_diff.max((got - (a + b)).norm());
+    }
+    assert!(nonzero > 0, "combined MODEL_DATA must be non-zero");
+    assert!(
+        max_diff <= 1.0e-5,
+        "multi-domain MODEL_DATA should equal sum of per-domain predictions (max_diff={max_diff:e})"
+    );
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).expect("create dir");
+    for entry in std::fs::read_dir(src).expect("read dir") {
+        let entry = entry.expect("dir entry");
+        let target = dst.join(entry.file_name());
+        if entry.file_type().expect("file type").is_dir() {
+            copy_dir_all(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy file");
+        }
+    }
+}

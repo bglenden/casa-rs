@@ -580,11 +580,6 @@ impl<'a> Run<'a> {
         let domain_scales = domain_scales(problem, route)?;
         let mut domains = open_domains(&inputs, &charts, &domain_scales, &keys, admission)?;
         let weight_image = !psf_only && domains.iter().any(|domain| domain.weight_image);
-        if inputs.visibility_write.is_some() && problem.geometry().domains().len() > 1 {
-            return Err(ImagingError::Unsupported {
-                reason: "visibilities are written back for one image domain",
-            });
-        }
         let channel_local = matches!(domains[0].operator.basis(), Basis::ChannelLocal { .. });
         let planes = domains[0].operator.basis().planes();
         let pointing_ramp = domains

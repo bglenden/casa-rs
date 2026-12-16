@@ -140,8 +140,6 @@ fn contradictory_parameters_are_refused_before_any_data_is_read() {
             json!({ "deconvolver": "mtmfs", "nterms": 2, "specmode": "cubesource" }),
             "deconvolver, specmode",
         ),
-        (json!({ "savemodel": "modelcolumn" }), "savemodel, niter"),
-        (json!({ "savemodel": "virtual" }), "savemodel, niter"),
         (
             json!({ "savemodel": "virtual", "niter": 1, "gridder": "wproject", "wprojplanes": 8 }),
             "savemodel, gridder",
@@ -383,4 +381,20 @@ fn a_start_model_is_one_image_or_one_per_taylor_term() {
     );
     assert!(terms.has_start_model());
     assert!(terms.validate().is_ok());
+}
+
+#[test]
+fn dirty_run_accepts_savemodel_modes() {
+    for savemodel in ["modelcolumn", "virtual"] {
+        for calcres in [true, false] {
+            let imaging = request(json!({
+                "niter": 0,
+                "calcres": calcres,
+                "savemodel": savemodel,
+            }));
+            imaging
+                .validate()
+                .unwrap_or_else(|err| panic!("{savemodel} calcres={calcres}: {err:?}"));
+        }
+    }
 }

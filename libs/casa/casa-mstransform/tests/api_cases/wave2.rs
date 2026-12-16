@@ -1379,3 +1379,108 @@ fn fixvis_in_place_matches_distinct_output() {
         assert_eq!(got_pdir, expected_pdir);
     }
 }
+
+#[test]
+fn uvcontsub_syncs_flag_row_from_channel_flags() {
+    use crate::common::{NUM_CHAN, NUM_CORR, create_msexplore_spectrum_fixture_ms};
+    use casa_core::ScalarValue;
+    use casa_ms::{
+        MeasurementSetColumnStorage, MeasurementSetColumnWriteMode, MeasurementSetMutationBatch,
+        MeasurementSetMutationColumnBatch, MeasurementSetMutationColumnValues,
+        MeasurementSetWriteColumnPlan, MeasurementSetWritePlan, MeasurementSetWriteResources,
+        MeasurementSetWriteSession, MsError,
+    };
+    use ndarray::{ArrayD, ShapeBuilder};
+
+    let dir = tempdir().expect("tempdir");
+    let input = create_msexplore_spectrum_fixture_ms(dir.path(), true, &[]);
+    let total_rows = MeasurementSet::open(&input).unwrap().row_count();
+    assert!(total_rows >= 2, "fixture should have at least 2 rows");
+
+    // Set row 0 to all-flagged channels while leaving input FLAG_ROW=false, and row 1 unflagged.
+    {
+        let mut ms = MeasurementSet::open(&input).unwrap();
+        let flag_bytes = NUM_CORR * NUM_CHAN;
+        let plan = MeasurementSetWritePlan::selected_row_mutation(
+            vec![0, 1],
+            vec![
+                MeasurementSetWriteColumnPlan {
+                    name: "FLAG".to_owned(),
+                    bytes_per_row: flag_bytes,
+                    mode: MeasurementSetColumnWriteMode::Replace,
+                    storage_manager: MeasurementSetColumnStorage::Persisted,
+                    tile_shape: None,
+                    create_source_column: None,
+                },
+                MeasurementSetWriteColumnPlan {
+                    name: "FLAG_ROW".to_owned(),
+                    bytes_per_row: 1,
+                    mode: MeasurementSetColumnWriteMode::Replace,
+                    storage_manager: MeasurementSetColumnStorage::Persisted,
+                    tile_shape: None,
+                    create_source_column: None,
+                },
+            ],
+            MeasurementSetWriteResources::from_system_memory(1).unwrap(),
+        )
+        .unwrap();
+        let all_true = ArrayValue::Bool(ArrayD::from_elem(
+            ndarray::IxDyn(&[NUM_CORR, NUM_CHAN]).f(),
+            true,
+        ));
+        let all_false = ArrayValue::Bool(ArrayD::from_elem(
+            ndarray::IxDyn(&[NUM_CORR, NUM_CHAN]).f(),
+            false,
+        ));
+        MeasurementSetWriteSession::mutate_selected_rows(
+            &mut ms,
+            plan,
+            None,
+            |r| MsError::InvalidInput(r.to_string()),
+            |session, ms| {
+                if !session.next_mutation_rows().unwrap().is_empty() {
+                    session
+                        .write_mutation_batch(
+                            ms,
+                            MeasurementSetMutationBatch {
+                                row_indices: vec![0, 1],
+                                columns: vec![
+                                    MeasurementSetMutationColumnBatch {
+                                        name: "FLAG".to_owned(),
+                                        values: MeasurementSetMutationColumnValues::Arrays(vec![
+                                            all_true.clone(),
+                                            all_false.clone(),
+                                        ]),
+                                    },
+                                    MeasurementSetMutationColumnBatch {
+                                        name: "FLAG_ROW".to_owned(),
+                                        values: MeasurementSetMutationColumnValues::Scalars(vec![
+                                            ScalarValue::Bool(false),
+                                            ScalarValue::Bool(true),
+                                        ]),
+                                    },
+                                ],
+                            },
+                        )
+                        .unwrap();
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    let output = dir.path().join("uvcontsub_flag_row.ms");
+    uvcontsub(&UvContSubOptions {
+        input_ms: input,
+        output_ms: output.clone(),
+        fit_order: 0,
+        ..UvContSubOptions::default()
+    })
+    .expect("uvcontsub should sync FLAG_ROW");
+
+    let out_ms = MeasurementSet::open(&output).unwrap();
+    let flag_col = out_ms.main_table().column_accessor("FLAG_ROW").unwrap();
+    assert_eq!(flag_col.scalar_cell(0).unwrap(), &ScalarValue::Bool(true));
+    assert_eq!(flag_col.scalar_cell(1).unwrap(), &ScalarValue::Bool(false));
+}

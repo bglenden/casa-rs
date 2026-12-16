@@ -135,7 +135,13 @@ impl WriteBack {
                 InstrumentResponse::Scalar | InstrumentResponse::PrimaryBeam
             )
             && equation.w_projection().is_none()
-            && equation.aw_projection().is_none();
+            && equation.aw_projection().is_none()
+            && problem.geometry().domains().iter().all(|domain| {
+                !matches!(
+                    domain.gridder_override(),
+                    casa_imaging_model::DomainGridderOverride::WProjection(_)
+                )
+            });
         Self {
             model,
             corrected,

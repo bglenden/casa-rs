@@ -47,6 +47,15 @@ from compare_tranche5 import (  # noqa: E402
     compare_vla_mg0414_pband_line,
     compare_vla_self_calibration,
 )
+from compare_r11 import (  # noqa: E402
+    compare_alma_3c286_band6_polarization,
+    compare_alma_antennae_band7_imaging,
+    compare_alma_first_look_line_imaging,
+    compare_alma_iras16293_band9_imaging,
+    compare_vla_g55_imaging,
+    compare_vla_irc10216_spectral_line,
+    compare_vla_sgra_source_subtraction,
+)
 from plot_compare import compare_png_pairs  # noqa: E402
 
 REPO_ROOT = _THIS_DIR.parents[1]
@@ -682,6 +691,13 @@ COMPARATORS = {
     "sim_alma_simalma": compare_sim_alma_simalma,
     "sim_aca": compare_sim_aca,
     "sim_vla_ppdisk": compare_sim_vla_ppdisk,
+    "alma_first_look_line_imaging": compare_alma_first_look_line_imaging,
+    "alma_3c286_band6_polarization": compare_alma_3c286_band6_polarization,
+    "alma_antennae_band7_imaging": compare_alma_antennae_band7_imaging,
+    "alma_iras16293_band9_imaging": compare_alma_iras16293_band9_imaging,
+    "vla_g55_imaging": compare_vla_g55_imaging,
+    "vla_irc10216_spectral_line": compare_vla_irc10216_spectral_line,
+    "vla_sgra_source_subtraction": compare_vla_sgra_source_subtraction,
 }
 
 
