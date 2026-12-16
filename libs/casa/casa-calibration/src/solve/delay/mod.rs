@@ -323,7 +323,11 @@ fn group_delays(
         );
     }
     let Some((&(dd, _, _), spectra)) = buffers.first_key_value() else {
-        return Ok(BTreeMap::new());
+        return Ok(if cross_hand {
+            BTreeMap::new()
+        } else {
+            BTreeMap::from([(reference, [Some(0.); 2])])
+        });
     };
     let transform = match transforms.entry(dd) {
         std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -504,4 +508,70 @@ impl DelayTransform {
 
 fn delay_error(error: impl ToString) -> GainSolveError {
     GainSolveError::Delay(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::solve::{
+        GainSolveCombine, GainSolveInterval, GainSolveMode, GainSolveModelSource, GainSolveRequest,
+        GainType, RefAntSelector,
+    };
+    use casa_ms::selection::MsSelection;
+
+    fn delay_request(gain_type: GainType) -> GainSolveRequest {
+        GainSolveRequest {
+            selection: MsSelection::new(),
+            output_table: PathBuf::from("out.kcal"),
+            gain_type,
+            solve_mode: GainSolveMode::Phase,
+            solve_interval: GainSolveInterval::Infinite,
+            combine: GainSolveCombine::default(),
+            refant: RefAntSelector::AntennaId(0),
+            prior_calibration_tables: Vec::new(),
+            parang: false,
+            model_source: GainSolveModelSource::PointSource,
+            normalize_average_amplitude: false,
+            preaverage_seconds: 0.0,
+            correlation_dependent_flags: false,
+            normalization_type: Default::default(),
+            robustness: Default::default(),
+            min_snr: 0.0,
+            min_baselines_per_antenna: 0,
+            smodel: [1.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    #[test]
+    fn group_delays_emits_flagged_refant_only_when_empty_for_parallel_k() {
+        let group = SolveAccumulator::new(0, 0, 0);
+        let windows = BTreeMap::new();
+        let mut transforms = BTreeMap::new();
+
+        let k_solutions = group_delays(
+            &group,
+            &delay_request(GainType::K),
+            2,
+            &windows,
+            &mut transforms,
+            false,
+            SolveControl::default(),
+        )
+        .expect("empty K group delays");
+        assert_eq!(k_solutions, BTreeMap::from([(2, [Some(0.0); 2])]));
+
+        let kcross_solutions = group_delays(
+            &group,
+            &delay_request(GainType::KCross),
+            2,
+            &windows,
+            &mut transforms,
+            false,
+            SolveControl::default(),
+        )
+        .expect("empty KCross group delays");
+        assert!(kcross_solutions.is_empty());
+    }
 }

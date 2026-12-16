@@ -279,7 +279,8 @@ pub(crate) fn evaluate_solve_priors(
         | PriorSolveBoundary::PositionAngle { parang_terms } => parang_terms,
         _ => usize::from(plan.parang),
     };
-    let polarized = deferred_data || has_polarization_matrix(&plan);
+    let linear_parang = plan.parang && super::has_linear_full_pol(ms);
+    let polarized = deferred_data || has_polarization_matrix(&plan) || linear_parang;
     let baseline = plan
         .calibration_tables
         .iter()

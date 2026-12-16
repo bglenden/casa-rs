@@ -552,6 +552,21 @@ pub(crate) fn regrid_mosaic_pointing(
     regrid_with(false, input, template, RegridMethod::Linear, true, None)
 }
 
+/// Regrid `input`'s direction and spectral axes linearly onto `template`, matching
+/// `Feather::setSDImage`.
+pub(crate) fn regrid_direction_and_frequency<T, I>(
+    input: &I,
+    template: &RegridTemplate,
+    method: RegridMethod,
+    cancellation: Option<&Cancellation>,
+) -> Result<Regridded<T>, ImageError>
+where
+    T: ImagePixel + Into<f64> + From<f32> + Copy,
+    I: ImageInterface<T>,
+{
+    regrid_with(true, input, template, method, false, cancellation)
+}
+
 /// Regrid `input`'s direction axes onto `template` by `method`, and its
 /// spectral axis linearly where the template's differs, as
 /// `SIImageStore::regridToModelImage` regrids a tclean start model.

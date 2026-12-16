@@ -37480,11 +37480,7 @@
               "group": "Imaging"
             }
           },
-          "reviewed_homonym": {"review_id": "#54", "reason": "This task uses the catalogue field normalization for its default and selector text."},
-          "unimplemented": {
-            "issue": 938,
-            "equivalent": []
-          }
+          "reviewed_homonym": {"review_id": "#54", "reason": "This task uses the catalogue field normalization for its default and selector text."}
         },
         {
           "name": "spw",

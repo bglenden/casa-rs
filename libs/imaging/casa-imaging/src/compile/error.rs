@@ -425,9 +425,6 @@ pub enum PrepareError {
     /// A source-frame cube needs the source's rest frequency.
     #[error("source-frame cube imaging requires REST_FREQUENCY metadata")]
     RestFrequencyMissing,
-    /// The selected SOURCE rows give different rest frequencies.
-    #[error("selected SOURCE rows disagree on REST_FREQUENCY metadata")]
-    RestFrequencyConflict,
     /// The selected observations disagree on telescope or observer.
     #[error(
         "image observation metadata requires consistent telescope and observer labels for \

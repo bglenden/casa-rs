@@ -20,6 +20,7 @@ use super::super::axes::{
     legacy_subimage_coordinates_with_stokes, replace_stokes_in_record,
     subimage_coordinates_with_stokes,
 };
+use super::super::imsubimage::coords::subset_beam_set;
 use super::check;
 use super::selection::{
     ImmathSelection, RawImage, evaluate_immath_mask, open_raw_image, read_pixels, tile_slice,
@@ -896,7 +897,24 @@ fn gather_pol_inputs(
         };
 
     let ref_coords = first.coordinates().clone();
-    let ref_image_info = first.image_info()?;
+    let mut ref_image_info = first.image_info()?;
+    if ref_image_info.beam_set.is_multi() {
+        let mut beam_start = sel.start.clone();
+        beam_start[stokes_axis] = [q_loc, u_loc, v_needed_loc]
+            .into_iter()
+            .flatten()
+            .find_map(|(img_idx, stokes_idx)| (img_idx == 0).then_some(stokes_idx))
+            .unwrap_or(0);
+        let mut beam_shape = sel.shape.clone();
+        beam_shape[stokes_axis] = 1;
+        ref_image_info.beam_set = subset_beam_set(
+            &ref_image_info.beam_set,
+            first.coordinates(),
+            first.ndim(),
+            &beam_start,
+            &beam_shape,
+        )?;
+    }
     let ref_misc_info = first.misc_info();
     let mut sub_start = sel.start.clone();
     sub_start[stokes_axis] = 0;

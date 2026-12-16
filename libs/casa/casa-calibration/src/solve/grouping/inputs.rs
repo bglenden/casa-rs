@@ -12,7 +12,7 @@ use super::{GainSolveError, main_cell, ms_read_error};
 use crate::apply::ApplyCalibrationTableSpec;
 use crate::execute::{
     PreappliedRows, PriorSolveBoundary, evaluate_apply_rows, evaluate_solve_priors,
-    has_polarization_matrix,
+    has_linear_full_pol, has_polarization_matrix,
 };
 use crate::plan::{ApplyPlanRequest, plan_apply};
 
@@ -67,7 +67,8 @@ pub(crate) fn load_preapplied_rows(
         | PriorCalibrationMode::Delay { rotate_model, .. } => rotate_model,
         _ => false,
     };
-    if prior_calibration_tables.is_empty() && (!parang || legacy_rotate) {
+    let linear_parang = parang && has_linear_full_pol(ms);
+    if prior_calibration_tables.is_empty() && (!parang || (legacy_rotate && !linear_parang)) {
         return Ok(None);
     }
     let mut plan = plan_apply(
@@ -82,7 +83,7 @@ pub(crate) fn load_preapplied_rows(
     .map_err(|source| GainSolveError::PriorCalibrationPlan {
         source: Box::new(source),
     })?;
-    if legacy_rotate && !has_polarization_matrix(&plan) {
+    if legacy_rotate && !has_polarization_matrix(&plan) && !linear_parang {
         plan.parang = false;
     }
     let preapplied = match mode {
