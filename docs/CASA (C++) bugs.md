@@ -834,6 +834,24 @@ for one field at its own centre, with or without `mosweight` (PSF NRMS
 this mechanism does not explain it. The terminal density cell described
 under #789 has a separate cause.
 
+The M100 Band 3 combination guide also triggers this problem with
+`briggsbwtaper`, robust 0.5 (CASA 6.7.6.14, 2026-12-16). Use the first three
+5 km/s channels from 1400 km/s, 800 by 800 pixels at 0.5 arcsec, and isolate
+field 25 of the 12 m CO split and field 6 of the 7 m CO split. At each
+field's own centre the PSF errors are 1.24e-7 and 1.19e-7. At the guide's
+J2000 12h22m54.9 +15d49m15 centre the errors are 0.0185 and 0.000748.
+Natural weighting at the guide centre removes the large discrepancy.
+
+An independent calculation used the recorded native density contributions,
+the rotation between the correlator and imaging directions and the saved
+CASA `IMAGING_WEIGHT` tables. Binning with the full rotation and looking up
+at the original UVW reproduces CASA's weights to 4.7e-8 (12 m) and 1.0e-8
+(7 m) maximum absolute error. Using mosaic coordinates consistently instead
+reproduces the native weights to 1.9e-8 and 4.0e-9. The bandwidth taper
+therefore does not resolve the frame mismatch. Keep one frame and report
+the failed independent comparison. The full 70-channel dirty cube already
+differs in PSF by 0.0512 and in sum of weights by 0.00665 before CLEAN.
+
 The EVLA `refim_mawproject.ms` alternate-PSF cube in #1062 also
 exercises per-channel Briggs density. The raw PSF NRMS is 0.01356,
 whether it uses the requested image centre or a separate PSF centre.

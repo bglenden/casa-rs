@@ -121,6 +121,20 @@ single-dish beam also held fixed, the error fell to 0.000000752. Using
 the same single-dish input as well reduced it to 0.000000316.
 The independent images remain the release comparison.
 
+The paired Band 6 run after the coordinate correction had identical
+single-dish masks, with errors of 0.0000662 in the image and 0.000121 in
+the weight image. The independent 100,000-iteration interferometer image
+still differed by 0.353, and the final Kelvin image by 0.0271.
+
+## M100 imaging
+
+The 70-channel combination reached feathering on both engines. The dirty
+PSF already differed by 0.0512 and the sum of weights by 0.00665. The
+[CASA behavior notes](<../CASA (C++) bugs.md>) describe the per-array
+controls that reproduced CASA's use of two coordinate frames in the cube
+density weights. This is an independent comparison failure. The controls
+do not establish that every later difference is due to weighting.
+
 ## M100 visibility matching
 
 For data weights the input windows have different numbers of channels.
