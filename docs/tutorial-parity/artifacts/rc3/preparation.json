@@ -1,0 +1,1116 @@
+{
+  "record": "1.0.0-rc3 preparation",
+  "as_of_utc": "2026-12-16",
+  "qualified": false,
+  "tag_created": false,
+  "release_candidate_commit": "d3f1627af72cf546688fcb19809d85a49d4ec0c9",
+  "release_branch_base": "0476fbacf5bc5f0a8909eee9234b85a888605aa0",
+  "release_tree": "8c6c59b3f06a9d124cda5566c41f8e5db4479a1d",
+  "shared_commit": "d9c02a9563b7fe60a871ec062287b813a0146c24",
+  "shared_tree": "66dc2320b6931cbefc90f8cacab8c7d3b838a5b8",
+  "source_tutorial_commit": "9af60742180a3874d984f915ccecee9d9354815b",
+  "release_pr": 2803,
+  "shared_pr": 2804,
+  "scope_note": "Staging record from multiple revisions. Input checksums and script hashes identify the proposed checkout. They do not attest that every input or script was executed at this commit. Original comparison summaries and validation of the new build are still required.",
+  "casa_version": "6.7.6.14",
+  "guide_counts": {
+    "pass": 7,
+    "failed": 8,
+    "pending": 4,
+    "unsupported": 1
+  },
+  "harness": [
+    {
+      "path": "tools/tutorial-parity/compare_helpers.py",
+      "blob": "b3b0e473744d54425fa288d1f1ff8245895aebe4",
+      "bytes": 22920,
+      "sha256": "ac2310f3e7684b390305fce476c79a3d5b5f6a4086f4e1dc626d04d0a7b5f86f"
+    },
+    {
+      "path": "tools/tutorial-parity/compare_products.py",
+      "blob": "97f044941ada4f7a281cd00e6778024885558954",
+      "bytes": 29320,
+      "sha256": "f2e7a874f4042d4e2942b90fafd80cf97c921337ea2811a395bc2232e0dcfdcb"
+    },
+    {
+      "path": "tools/tutorial-parity/compare_tranche3.py",
+      "blob": "dda5d3a450c089a320be397de685f7172473d43d",
+      "bytes": 13120,
+      "sha256": "b6778a19588db4c4ee411034013c08de8d4c85ce8f9eecfc20b97956faf06dee"
+    },
+    {
+      "path": "tools/tutorial-parity/compare_tranche4.py",
+      "blob": "ecc26d0202a895d27e9116281946eda5fb594884",
+      "bytes": 9434,
+      "sha256": "1a96b5f9eb32c294476d240cd35cffdda10c433be590f53a5c122b71ffda45ce"
+    },
+    {
+      "path": "tools/tutorial-parity/compare_tranche5.py",
+      "blob": "73e8a3e91f90941c22edd190ed5bdbb0c285121e",
+      "bytes": 13257,
+      "sha256": "70d5750dc19ab3ca536872e2b9f6df6d04c1a063f7bf59e0249e55aec4b94b38"
+    },
+    {
+      "path": "tools/tutorial-parity/fetch_casaguide.py",
+      "blob": "97b4115482135b61582b3ae9f0110e1cbeffe6fa",
+      "bytes": 13510,
+      "sha256": "acc6da5bfeb65c4dd0e809e4366573299f6ea1e863425fa4e4fab3c4a4ec46b0"
+    },
+    {
+      "path": "tools/tutorial-parity/html_report.py",
+      "blob": "4b0d5df97f83512560be067bbe3411c58ed124e6",
+      "bytes": 49891,
+      "sha256": "9e7417f808d661f23d13c88d9c29efb5ee50803095daa7491cff5faa85b69668"
+    },
+    {
+      "path": "tools/tutorial-parity/plot_compare.py",
+      "blob": "d17cc715218c540244b569f306e24684d4b2b81d",
+      "bytes": 7095,
+      "sha256": "0cac508508e2a431d05147f5a786e58c1cdc1a7cfadd45af3a9d1791e416b11b"
+    },
+    {
+      "path": "tools/tutorial-parity/registry.json",
+      "blob": "b44c687a021a4fd1dc6da5cbd1957b2a904e9d8c",
+      "bytes": 28919,
+      "sha256": "600032ce7f657f0d3ccffbfbc2248d6b60cfcbafed9882c3d4ffdb1997e29f50"
+    },
+    {
+      "path": "tools/tutorial-parity/run_tutorial_parity.py",
+      "blob": "86dd988e543c520c45c374b56c18baaf3a11c8bb",
+      "bytes": 22809,
+      "sha256": "24996eada616d9126d2bedee724fae58cff2aa0965a098b88bea856713e57b94"
+    },
+    {
+      "path": "tools/tutorial-parity/test_ms_comparison.py",
+      "blob": "df6ada28b95b73c18935a908cd04ecb59076b9cb",
+      "bytes": 3349,
+      "sha256": "d5d45fd9c9c2d15f334538c8f65811a2f7e156b42c87c0b2185480521406955a"
+    },
+    {
+      "path": "tools/tutorial-parity/test_tutorials.py",
+      "blob": "2029a1d6d15bc4f0f531958c0158c4544dabc007",
+      "bytes": 34352,
+      "sha256": "62050e4b5bd14280b68cd5f529b8c56cd2f8015b69e099ac71726c6e1887c0b7"
+    }
+  ],
+  "workflows": [
+    {
+      "run": 49766315937,
+      "workflow": "Python Release",
+      "commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+      "branch": "codex/1.0-rc3-tutorials",
+      "trigger": "workflow_dispatch",
+      "attempt": 1,
+      "url": "https://github.com/bglenden/casa-rs/actions/runs/49766315937",
+      "result": "success",
+      "jobs": [
+        {
+          "id": 153313569726,
+          "name": "Resolve release version",
+          "result": "success"
+        },
+        {
+          "id": 153313726895,
+          "name": "Build release assets (linux-x86_64)",
+          "result": "success"
+        },
+        {
+          "id": 153313726918,
+          "name": "Build release assets (macos-arm64)",
+          "result": "success"
+        },
+        {
+          "id": 153313727133,
+          "name": "Build sdist",
+          "result": "success"
+        },
+        {
+          "id": 153313729559,
+          "name": "release_checks",
+          "result": "skipped"
+        },
+        {
+          "id": 153341253859,
+          "name": "Publish release artifacts",
+          "result": "skipped"
+        }
+      ],
+      "artifacts": [
+        {
+          "id": 16986725404,
+          "name": "release-assets-linux-x86_64",
+          "digest": "sha256:c237bfe3186c22d5a477ac5069c6f5ad6fa07639955c60ec636ed636412813ef"
+        },
+        {
+          "id": 16986552193,
+          "name": "release-assets-macos-arm64",
+          "digest": "sha256:58ca82fe080644e0652a0d89d9c3fda117e9d9811fc42d0bdd1ac92ffcb02aa9"
+        },
+        {
+          "id": 16985251093,
+          "name": "python-sdist",
+          "digest": "sha256:a773ce53c29dcfcdcc483a9ce6933e36fe82d3b70778cc84351bdd5e9f146092"
+        }
+      ]
+    },
+    {
+      "run": 49777566765,
+      "workflow": "CI",
+      "commit": "7e1515e2d868b70196844fba4e814114068330ca",
+      "branch": "codex/1.0-rc3-tutorials",
+      "trigger": "workflow_dispatch",
+      "attempt": 1,
+      "url": "https://github.com/bglenden/casa-rs/actions/runs/49777566765",
+      "result": "failure",
+      "jobs": [
+        {
+          "id": 153352087221,
+          "name": "coverage",
+          "result": "failure"
+        },
+        {
+          "id": 153352087889,
+          "name": "ci_scope",
+          "result": "success"
+        },
+        {
+          "id": 153352087908,
+          "name": "smoke",
+          "result": "success"
+        },
+        {
+          "id": 153352756749,
+          "name": "python_package",
+          "result": "failure"
+        },
+        {
+          "id": 153352756807,
+          "name": "rust_checks",
+          "result": "failure"
+        },
+        {
+          "id": 153352756843,
+          "name": "perf_tools",
+          "result": "success"
+        },
+        {
+          "id": 153352756875,
+          "name": "docs",
+          "result": "success"
+        },
+        {
+          "id": 153378028094,
+          "name": "lint_test",
+          "result": "failure"
+        }
+      ],
+      "artifacts": []
+    },
+    {
+      "run": 49802759638,
+      "workflow": "Python Release",
+      "commit": "1fa8d775502bbdb235d8780333832f716d6ce7f4",
+      "branch": "codex/1.0-rc3-tutorials",
+      "trigger": "workflow_dispatch",
+      "attempt": 1,
+      "url": "https://github.com/bglenden/casa-rs/actions/runs/49802759638",
+      "result": "success",
+      "jobs": [
+        {
+          "id": 153438940180,
+          "name": "Resolve release version",
+          "result": "success"
+        },
+        {
+          "id": 153439075577,
+          "name": "Build sdist",
+          "result": "success"
+        },
+        {
+          "id": 153439075634,
+          "name": "Build release assets (linux-x86_64)",
+          "result": "success"
+        },
+        {
+          "id": 153439075662,
+          "name": "Build release assets (macos-arm64)",
+          "result": "success"
+        },
+        {
+          "id": 153439077980,
+          "name": "release_checks",
+          "result": "skipped"
+        },
+        {
+          "id": 153469571718,
+          "name": "Publish release artifacts",
+          "result": "skipped"
+        }
+      ],
+      "artifacts": [
+        {
+          "id": 17006582860,
+          "name": "release-assets-macos-arm64",
+          "digest": "sha256:fa9390b6da66aad0cf3da953fb72bd441e952548922c79877903d063e70116a4"
+        },
+        {
+          "id": 17005516273,
+          "name": "release-assets-linux-x86_64",
+          "digest": "sha256:67ea3ff512831c4b3b5aa621afb93eb2e12f981d61402fcd1deeddd4d0af8a20"
+        },
+        {
+          "id": 17004052893,
+          "name": "python-sdist",
+          "digest": "sha256:0a0681e12cedc1ea2cfd60c1a65e395d15227bc027719afba835897c3ed1aede"
+        }
+      ]
+    },
+    {
+      "run": 49811362241,
+      "workflow": "Python Release",
+      "commit": "0c4a73b07cad33e0df307062c42de363d8c5c915",
+      "branch": "codex/1.0-rc3-tutorials",
+      "trigger": "workflow_dispatch",
+      "attempt": 1,
+      "url": "https://github.com/bglenden/casa-rs/actions/runs/49811362241",
+      "result": "failure",
+      "jobs": [
+        {
+          "id": 153468995489,
+          "name": "Resolve release version",
+          "result": "success"
+        },
+        {
+          "id": 153469159639,
+          "name": "Build release assets (macos-arm64)",
+          "result": "cancelled"
+        },
+        {
+          "id": 153469159685,
+          "name": "Build release assets (linux-x86_64)",
+          "result": "success"
+        },
+        {
+          "id": 153469159691,
+          "name": "Build sdist",
+          "result": "success"
+        },
+        {
+          "id": 153469163332,
+          "name": "release_checks",
+          "result": "skipped"
+        },
+        {
+          "id": 153487617451,
+          "name": "Publish release artifacts",
+          "result": "skipped"
+        }
+      ],
+      "artifacts": [
+        {
+          "id": 17009027218,
+          "name": "release-assets-linux-x86_64",
+          "digest": "sha256:ac5f16ae100a284da086a28ae6534a761be5e2939320cab6e482e455acc68e5a"
+        },
+        {
+          "id": 17007740573,
+          "name": "python-sdist",
+          "digest": "sha256:5df58e7e500c27617fc46692bd6e7486348995b7628364fbce18fa2cc87d55c4"
+        }
+      ]
+    }
+  ],
+  "guides": [
+    {
+      "id": "alma_first_look_image_analysis",
+      "outcome": "pass",
+      "source": "First RC3 wheel",
+      "detail": "First Look image analysis products agreed.",
+      "approved_exception": false,
+      "guide_oldid": 41803,
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Image_Analysis",
+      "inventory": {
+        "path": "tutorials/alma_first_look_image_analysis.py",
+        "blob": "aca53e968bf2917f7794b4bc4af00f628eff3ea3",
+        "bytes": 15749,
+        "sha256": "ac3eaa8a20123ef7db40f38c921dd7ad5ca4c6cf67ba782bc8946bc2668e20ed"
+      },
+      "markdown_cells": 12,
+      "upstream_markdown_cells": 12,
+      "tasks": [
+        "exportfits",
+        "imhead",
+        "immoments",
+        "imstat"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "twhya_cont.image",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_cont.image/",
+          "expected_sha256": null
+        },
+        {
+          "input": "twhya_n2hp.image",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_n2hp.image/",
+          "expected_sha256": null
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff"
+    },
+    {
+      "id": "alma_first_look_imaging",
+      "outcome": "pass",
+      "source": "First RC3 wheel",
+      "detail": "First Look imaging products agreed.",
+      "approved_exception": false,
+      "guide_oldid": 42657,
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Imaging",
+      "inventory": {
+        "path": "tutorials/alma_first_look_imaging.py",
+        "blob": "c841524bbd217f08a8955b1294f3b991ccb965e2",
+        "bytes": 48200,
+        "sha256": "91599a25196ea90bb7d3ce2d2637329f18131116f009b9d3fff86d12c3712365"
+      },
+      "markdown_cells": 17,
+      "upstream_markdown_cells": 17,
+      "tasks": [
+        "impbcor",
+        "listobs",
+        "plotms",
+        "split",
+        "tclean"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "twhya_calibrated.ms.tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_calibrated.ms.tar",
+          "expected_sha256": "f0cfeee5b9dec09ac9ed4d3e4e048d5eb28023c11cbc8295c09ddefe6b8a97b2"
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff"
+    },
+    {
+      "id": "alma_first_look_selfcal",
+      "outcome": "pass",
+      "source": "First RC3 wheel",
+      "detail": "First Look self-calibration products agreed.",
+      "approved_exception": false,
+      "guide_oldid": 41720,
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Self_Calibration",
+      "inventory": {
+        "path": "tutorials/alma_first_look_selfcal.py",
+        "blob": "86abf6448b0b831f1e6b3440cd312500972a5e1d",
+        "bytes": 30180,
+        "sha256": "aa704de565414206baf5a6e075ac78efeed8d2e8e136391b67639a878ec03f2c"
+      },
+      "markdown_cells": 24,
+      "upstream_markdown_cells": 24,
+      "tasks": [
+        "applycal",
+        "gaincal",
+        "listobs",
+        "plotms",
+        "split",
+        "tclean"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "twhya_calibrated.ms.tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_calibrated.ms.tar",
+          "expected_sha256": "f0cfeee5b9dec09ac9ed4d3e4e048d5eb28023c11cbc8295c09ddefe6b8a97b2"
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff"
+    },
+    {
+      "id": "alma_automasking_twhya",
+      "outcome": "pass",
+      "source": "First RC3 wheel",
+      "detail": "62/62 images on APFS, including mask restart. The earlier HFSX restart failed.",
+      "approved_exception": false,
+      "guide_oldid": 37429,
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=Automasking_Guide_CASA_6.5.4",
+      "inventory": {
+        "path": "tutorials/alma_automasking_twhya.py",
+        "blob": "ef5eb4271e03b8b6ca2e18fad906c0dd9627c918",
+        "bytes": 56358,
+        "sha256": "6aebedda933ecbda414cbb474321e8c34f00f3b3f7a0cd00e2d3c8150d80724c"
+      },
+      "markdown_cells": 15,
+      "upstream_markdown_cells": 15,
+      "tasks": [
+        "listobs",
+        "tclean"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "twhya_selfcal.ms.contsub.tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/ALMA_firstlooks/twhya_selfcal.ms.contsub.tar",
+          "expected_sha256": "e9574e6c86e7c9348cf15ff9037ed642e0256933ab79428802b0f8fc67bb8e1d"
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff"
+    },
+    {
+      "id": "alma_sunspot_band6_feathering",
+      "outcome": "failed",
+      "source": "Development",
+      "detail": "Identical single-dish masks. Independent long CLEAN image error 0.353 and final Kelvin error 0.0271.",
+      "approved_exception": false,
+      "guide_oldid": 41508,
+      "guide_url": "https://casaguides.nrao.edu/index.php/Sunspot_Band6_Feathering",
+      "inventory": {
+        "path": "tutorials/alma_sunspot_band6_feathering.py",
+        "blob": "c3745aa4b0b85a8136d270ddba97da97468b8f63",
+        "bytes": 21204,
+        "sha256": "85d89c180154edb305cff867ef3b2355d8897e27a0b214ae45e7f45f44aa5847"
+      },
+      "markdown_cells": 14,
+      "upstream_markdown_cells": 14,
+      "tasks": [
+        "exportfits",
+        "feather",
+        "flagdata",
+        "imhead",
+        "immath",
+        "impbcor",
+        "imregrid",
+        "imstat",
+        "imsubimage",
+        "plotms",
+        "tclean",
+        "tsdimaging"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "Sunspot_Band6_CalibratedData.tgz",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Sunspot_Band6_6.6.6/Sunspot_Band6_CalibratedData.tgz",
+          "expected_sha256": "7f472ec825a9e851d6c6070a89f9df7ed0362915c421200c27fe01d35d2c6080"
+        }
+      ]
+    },
+    {
+      "id": "alma_m100_data_weights",
+      "outcome": "pending",
+      "source": "CASA control",
+      "detail": "All three initial concat calls failed on the space in the volume path. A rerun with a space-free path was started. Check all seven MSes.",
+      "approved_exception": false,
+      "guide_oldid": 42056,
+      "guide_url": "https://casaguides.nrao.edu/index.php/DataWeightsAndCombination",
+      "inventory": {
+        "path": "tutorials/alma_m100_data_weights.py",
+        "blob": "94202dba765fb66bf6995781c2f40d61d0a6e838",
+        "bytes": 45826,
+        "sha256": "16a53089f148eb9306e12f8f3220a2c26021b551449857b18ef230ab1ad1a644"
+      },
+      "markdown_cells": 19,
+      "upstream_markdown_cells": 19,
+      "tasks": [
+        "concat",
+        "listobs",
+        "plotms",
+        "split",
+        "statwt"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "M100_Band3_12m_CalibratedData.tgz",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_12m_CalibratedData.tgz",
+          "expected_sha256": "cc44820a6f1b6262b909aade2f9c13eafa4956e7de34949e8e0599a2adac35d1"
+        },
+        {
+          "input": "M100_Band3_7m_CalibratedData.tgz",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_7m_CalibratedData.tgz",
+          "expected_sha256": "c1f2ff5971eaa6697e56b86ed7ca0e0f4ef9fe784855a9f617440b26e047dece"
+        }
+      ]
+    },
+    {
+      "id": "alma_m100_band3_combine",
+      "outcome": "failed",
+      "source": "Development",
+      "detail": "The dirty PSF differed by 0.0512 and sum of weights by 0.00665. Both engines reached feathering.",
+      "approved_exception": false,
+      "guide_oldid": 42118,
+      "guide_url": "https://casaguides.nrao.edu/index.php/M100_Band3_Combine",
+      "inventory": {
+        "path": "tutorials/alma_m100_band3_combine.py",
+        "blob": "be013d5c439da83ffd310beafb0407905b1db373",
+        "bytes": 45840,
+        "sha256": "c9b9125eed8e11a8fc20266a24412fec794219de7549a31994153c22da5d4e3e"
+      },
+      "markdown_cells": 28,
+      "upstream_markdown_cells": 28,
+      "tasks": [
+        "exportfits",
+        "feather",
+        "imhead",
+        "immath",
+        "immoments",
+        "impbcor",
+        "imregrid",
+        "imstat",
+        "imsubimage",
+        "listobs",
+        "split",
+        "tclean"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "M100_Band3_12m_CalibratedData.tgz",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_12m_CalibratedData.tgz",
+          "expected_sha256": "cc44820a6f1b6262b909aade2f9c13eafa4956e7de34949e8e0599a2adac35d1"
+        },
+        {
+          "input": "M100_Band3_7m_CalibratedData.tgz",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_7m_CalibratedData.tgz",
+          "expected_sha256": "c1f2ff5971eaa6697e56b86ed7ca0e0f4ef9fe784855a9f617440b26e047dece"
+        },
+        {
+          "input": "M100_Band3_ACA_ReferenceImages_5.1.tgz",
+          "url": "https://almascience.nrao.edu/almadata/sciver/M100Band3ACA/M100_Band3_ACA_ReferenceImages_5.1.tgz",
+          "expected_sha256": "e6bdeb95c2f2847f0e917c894d887f2ebe4803662981b4db71a2a1c6c54bf2ba"
+        }
+      ]
+    },
+    {
+      "id": "alma_m100_band3_singledish",
+      "outcome": "unsupported",
+      "source": "First RC3 wheel",
+      "detail": "The raw TP archive needs importasdm(asis, bdfflags). The script caught the refusal. No calibrated input was substituted.",
+      "approved_exception": false,
+      "guide_oldid": 42088,
+      "guide_url": "https://casaguides.nrao.edu/index.php/M100_Band3_SingleDish",
+      "inventory": {
+        "path": "tutorials/alma_m100_band3_singledish.py",
+        "blob": "0e8241f49bbc67504075185af67a35a025e5e9a2",
+        "bytes": 54230,
+        "sha256": "c064fb038e6df357bc9986db56e9fec0ff452a47cc2e57aa6ad033690af0d94c"
+      },
+      "markdown_cells": 24,
+      "upstream_markdown_cells": 24,
+      "tasks": [
+        "applycal",
+        "flagdata",
+        "gencal",
+        "immoments",
+        "importasdm",
+        "imstat",
+        "listobs",
+        "plotbandpass",
+        "plotms",
+        "sdbaseline",
+        "sdcal",
+        "split",
+        "tsdimaging"
+      ],
+      "tools": [
+        "msmetadata"
+      ],
+      "inputs": [
+        {
+          "input": "M100_Band3_TP_UncalibratedData.tgz",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Single_Dish_6.6.6/M100_Band3_TP_UncalibratedData.tgz",
+          "expected_sha256": "65155c3eee58014cde5ceb4432bc3785a7d5bdc294f1291f0c8820a40a6e32b2"
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff"
+    },
+    {
+      "id": "vla_3c391_continuum_mosaic",
+      "outcome": "failed",
+      "source": "Development",
+      "detail": "Flags matched. Initial multiscale restored image error 0.00107, PB-corrected 0.00209 and residual 0.02474. Self-calibrated images passed.",
+      "approved_exception": false,
+      "guide_oldid": 42338,
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Continuum_Tutorial_3C391-CASA6.7.2",
+      "inventory": {
+        "path": "tutorials/vla_3c391_continuum_mosaic.py",
+        "blob": "cb3ed1aa4780e36bccca1f5b5ac0d6abb8ae3396",
+        "bytes": 140433,
+        "sha256": "2e4ee1fc8ffb89ad0e8cccf079bafe1e391bd07e14ff1b5c6e845a43469c1a8e"
+      },
+      "markdown_cells": 47,
+      "upstream_markdown_cells": 47,
+      "tasks": [
+        "applycal",
+        "bandpass",
+        "delmod",
+        "flagdata",
+        "fluxscale",
+        "gaincal",
+        "gencal",
+        "impbcor",
+        "imstat",
+        "listobs",
+        "plotms",
+        "setjy",
+        "split",
+        "statwt",
+        "tclean"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "3c391_ctm_mosaic_10s_spw0.ms.tgz",
+          "url": "https://casa.nrao.edu/Data/EVLA/3C391/3c391_ctm_mosaic_10s_spw0.ms.tgz",
+          "expected_sha256": "9152b1ce8603a3b0ffd50ce3d3c57f53a82e6fde89fd6a4b5fa4f8c7d8481910"
+        },
+        {
+          "input": "3C391_tutorial_script.tgz",
+          "url": "https://casa.nrao.edu/Data/EVLA/3C391/3C391_tutorial_script.tgz",
+          "expected_sha256": "92c9c66163b4f869f3063ad02f0de305e9ca8b9b4a24426c86692cc6de188338"
+        }
+      ]
+    },
+    {
+      "id": "vla_self_calibration",
+      "outcome": "failed",
+      "source": "Development",
+      "detail": "Both MSes and eight calibration tables passed. Four alpha or alpha.error images have one or three mask differences.",
+      "approved_exception": false,
+      "guide_oldid": 42559,
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Self-calibration_Tutorial",
+      "inventory": {
+        "path": "tutorials/vla_self_calibration.py",
+        "blob": "bd561b49a8cf8e41ca886a726b85c8d5c4fc432f",
+        "bytes": 88040,
+        "sha256": "36e07519341b1ce4fa2057de3473188a3eda741b6946779ee9d59ffafd805677"
+      },
+      "markdown_cells": 28,
+      "upstream_markdown_cells": 27,
+      "tasks": [
+        "applycal",
+        "gaincal",
+        "listobs",
+        "plotms",
+        "split",
+        "tclean"
+      ],
+      "tools": [
+        "table"
+      ],
+      "inputs": [
+        {
+          "input": "17B-197.sb34290063.eb34589992.58039.86119096065.tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/17B-197/17B-197.sb34290063.eb34589992.58039.86119096065.tar",
+          "expected_sha256": "7af83a915fb7f4d02e842e4095c334deeb1ce08dedd6a5ffa8c408e3b1fb45f2"
+        }
+      ]
+    },
+    {
+      "id": "vla_3c75_polarization",
+      "outcome": "pending",
+      "source": "First RC3 wheel",
+      "detail": "Check the restarted native run against the separate CASA output, including both MSes, calibration and images.",
+      "approved_exception": false,
+      "guide_oldid": 42490,
+      "guide_url": "https://casaguides.nrao.edu/index.php/Polarization_Calibration_based_on_CASA_pipeline_standard_reduction:_The_radio_galaxy_3C75",
+      "inventory": {
+        "path": "tutorials/vla_3c75_polarization.py",
+        "blob": "733d0b538d2d017ef02c62c6c90babf296c48599",
+        "bytes": 156663,
+        "sha256": "a9314d4e63b0fb124b8d7ccda3b5e4d52a9e09d48200183c2b48ec129c93c0f2"
+      },
+      "markdown_cells": 45,
+      "upstream_markdown_cells": 45,
+      "tasks": [
+        "applycal",
+        "bandpass",
+        "delmod",
+        "flagdata",
+        "flagmanager",
+        "gaincal",
+        "immath",
+        "imsubimage",
+        "listobs",
+        "plotms",
+        "polcal",
+        "setjy",
+        "split",
+        "statwt",
+        "tclean"
+      ],
+      "tools": [
+        "image"
+      ],
+      "inputs": [
+        {
+          "input": "TDRW0001_calibrated_CASA6.5.4.ms.tgz",
+          "url": "https://casa.nrao.edu/Data/VLA/Polarization/TDRW0001_calibrated_CASA6.5.4.ms.tgz",
+          "expected_sha256": "57bfd5d976a0c8feeaf7cc55ca05d5cb2aa450fe5bc87a87635472ad3d6cb740"
+        },
+        {
+          "input": "CASA6.5.4_Polarization_Guide_Files.tgz",
+          "url": "https://casa.nrao.edu/Data/VLA/Polarization/CASA6.5.4_Polarization_Guide_Files.tgz",
+          "expected_sha256": "c2590c5bca756964dbcdeaeac4719a3f9905e13def2179afd79f4e28f76676ff"
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff"
+    },
+    {
+      "id": "vla_w49a_data_combination",
+      "outcome": "failed",
+      "source": "Development",
+      "detail": "All five MSes and 13 plots passed. The largest restored image error was 0.0284.",
+      "approved_exception": false,
+      "guide_oldid": 42192,
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Data_Combination",
+      "inventory": {
+        "path": "tutorials/vla_w49a_data_combination.py",
+        "blob": "e6034fb5fcffaf2730913d9b6a08b5dce1ab6a55",
+        "bytes": 34204,
+        "sha256": "d05c3d6a97b61aafeb54876fdaf133c365298554d9135dd860d5678fca311267"
+      },
+      "markdown_cells": 11,
+      "upstream_markdown_cells": 11,
+      "tasks": [
+        "concat",
+        "imhead",
+        "imstat",
+        "listobs",
+        "plotms",
+        "statwt",
+        "tclean"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "VLA-combination-W49A.tar.gz",
+          "url": "https://casa.nrao.edu/Data/EVLA/combination/VLA-combination-W49A.tar.gz",
+          "expected_sha256": "bb0314a505b9fdf718db307fbc9f17f5a21f8b88a2b78dd09c8494864a1ea24a"
+        }
+      ]
+    },
+    {
+      "id": "vla_g55_flagging",
+      "outcome": "failed",
+      "source": "Development",
+      "detail": "2,452 of 699,494,400 flags differ after calibration. Replaying nine steps on identical calibrated inputs gave exact flags.",
+      "approved_exception": false,
+      "guide_oldid": 42307,
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_CASA_Flagging",
+      "inventory": {
+        "path": "tutorials/vla_g55_flagging.py",
+        "blob": "d3b52a6f9b47c0481fdd48ecd1225fa2f7f95ec9",
+        "bytes": 85274,
+        "sha256": "8e518be99dbad7fb95aab9e931c8f684d127515fb151179f9fc723565b2e384d"
+      },
+      "markdown_cells": 43,
+      "upstream_markdown_cells": 43,
+      "tasks": [
+        "applycal",
+        "bandpass",
+        "flagdata",
+        "flagmanager",
+        "gaincal",
+        "hanningsmooth",
+        "listobs",
+        "plotms"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "SNR_G55_10s.tar.gz",
+          "url": "https://casa.nrao.edu/Data/EVLA/SNRG55/SNR_G55_10s.tar.gz",
+          "expected_sha256": "936f641ec2aae8d932326a11e64a37cc38d28f798b9adacaa6898697e9af4ac6"
+        }
+      ],
+      "earlier_run_seconds": {
+        "casa": 1115.26,
+        "native": 1470.65
+      }
+    },
+    {
+      "id": "vla_g192_bandpass_slope",
+      "outcome": "pass",
+      "source": "Development",
+      "detail": "The 1,769,355-row MS, nine calibration tables and 22 plots passed.",
+      "approved_exception": false,
+      "guide_oldid": 42408,
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_CASA_Bandpass_Slope",
+      "inventory": {
+        "path": "tutorials/vla_g192_bandpass_slope.py",
+        "blob": "d20184f458764b9ce32cf72aef621612c54ba7a3",
+        "bytes": 57795,
+        "sha256": "07449afff208c23a580146733765058688b90d3a672e434dcb852dc4fd206853"
+      },
+      "markdown_cells": 27,
+      "upstream_markdown_cells": 27,
+      "tasks": [
+        "bandpass",
+        "fluxscale",
+        "gaincal",
+        "listobs",
+        "plotms",
+        "setjy"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "G192-BP.ms.tar.gz",
+          "url": "https://casa.nrao.edu/Data/EVLA/G192/G192-BP.ms.tar.gz",
+          "expected_sha256": "40a27f81c5cfaa7b8499447524bd5a712b0348052594ea361a9845a29d33cb61"
+        }
+      ],
+      "earlier_run_seconds": {
+        "casa": 625.24,
+        "native": 623.7
+      }
+    },
+    {
+      "id": "vla_3c129_pband_continuum",
+      "outcome": "pending",
+      "source": "First RC3 wheel",
+      "detail": "All 112 online commands match byte for byte. Full calibration, flagging and imaging results remain unconfirmed.",
+      "approved_exception": false,
+      "guide_oldid": 41952,
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Radio_galaxy_3C_129:_P-band_continuum_tutorial",
+      "inventory": {
+        "path": "tutorials/vla_3c129_pband_continuum.py",
+        "blob": "6711c9c89627145439fc78db6f4a29d9149b5ee2",
+        "bytes": 66214,
+        "sha256": "452e5769502ce6aa7e9d95d553677805ce253807ab8cbc356bbdb404a4e9b065"
+      },
+      "markdown_cells": 40,
+      "upstream_markdown_cells": 40,
+      "tasks": [
+        "applycal",
+        "bandpass",
+        "clearcal",
+        "flagdata",
+        "gaincal",
+        "gencal",
+        "hanningsmooth",
+        "importasdm",
+        "listobs",
+        "plotms",
+        "setjy",
+        "smoothcal",
+        "split",
+        "statwt",
+        "tclean"
+      ],
+      "tools": [
+        "table"
+      ],
+      "inputs": [
+        {
+          "input": "P_band_3C129.tgz",
+          "url": "https://casa.nrao.edu/Data/EVLA/Pband/P_band_3C129.tgz",
+          "expected_sha256": "552b8e2fbf91c043de447d0cc8b5ce3d1ab8e6965b14c97e82c9c9ac87236a82"
+        },
+        {
+          "input": "igsg0580.15i",
+          "url": "https://casa.nrao.edu/Data/EVLA/Pband/igsg0580.15i",
+          "expected_sha256": "48f8cf44eb5f600ba196756a1a5e413709246865367dc01c53e6853d89cd6c92"
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff"
+    },
+    {
+      "id": "vla_mg0414_pband_line",
+      "outcome": "pending",
+      "source": "Inputs",
+      "detail": "The original MS and IONEX input were staged. No result from a complete RC3 pair.",
+      "approved_exception": false,
+      "guide_oldid": 42234,
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=MG0414%2B0534_P-band_Spectral_Line_Tutorial",
+      "inventory": {
+        "path": "tutorials/vla_mg0414_pband_line.py",
+        "blob": "942aa1690b3a853835d34579fd31cefcef9d6202",
+        "bytes": 70674,
+        "sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835"
+      },
+      "markdown_cells": 42,
+      "upstream_markdown_cells": 42,
+      "tasks": [
+        "applycal",
+        "bandpass",
+        "flagdata",
+        "gaincal",
+        "gencal",
+        "listobs",
+        "plotms",
+        "setjy",
+        "split",
+        "tclean"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "MG0414_d1_data.ms.tgz",
+          "url": "https://casa.nrao.edu/Data/EVLA/MG0414/MG0414_d1_data.ms.tgz",
+          "expected_sha256": "06c1bb339c0b824d10d7948d20f67e77519d914c11e9dba3c2cb7adef2a6503b"
+        },
+        {
+          "input": "igsg2580.16i",
+          "url": "https://casa.nrao.edu/Data/EVLA/MG0414/igsg2580.16i",
+          "expected_sha256": "afc89b615b5990b7dcae49f0a4d71cc6a9157dd500a9d754a75afc30f9d0d2e4"
+        }
+      ]
+    },
+    {
+      "id": "sim_alma_ppdisk",
+      "outcome": "failed",
+      "source": "First RC3 wheel",
+      "detail": "11/15 images passed. Restored image error 0.0000882. Model, residual, difference and fidelity failed.",
+      "approved_exception": false,
+      "guide_oldid": 41893,
+      "guide_url": "https://casaguides.nrao.edu/index.php/Protoplanetary_Disk_Simulation_CASA_6.6.6",
+      "inventory": {
+        "path": "tutorials/sim_alma_ppdisk.py",
+        "blob": "d83d684968922931d12b9119c8a6075db60d3fc7",
+        "bytes": 9968,
+        "sha256": "a57ff87f1575dd989ac2577384c7fec42c57e7ee9a2d8fdade8e94928988c083"
+      },
+      "markdown_cells": 9,
+      "upstream_markdown_cells": 9,
+      "tasks": [
+        "imhead",
+        "importfits",
+        "simanalyze",
+        "simobserve"
+      ],
+      "tools": [
+        "image",
+        "quanta"
+      ],
+      "inputs": [
+        {
+          "input": "ppdisk672_GHz_50pc.fits",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/sim_inputs/ppdisk672_GHz_50pc.fits",
+          "repository_path": "libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits",
+          "expected_sha256": "e4416bfa0732251d5a7fef48e6c6f9cf8426de264626b63e7ad42fa76faef70e"
+        },
+        {
+          "input": "alma.out20.cfg",
+          "repository_path": "libs/casa/casa-simulation/tests/data/readantenna/alma.out20.cfg",
+          "expected_sha256": "65b7e6a2f33bdb0d8cac21fd2c8e3710f43adcc371479d1c2ef0f1773dccbe8f"
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+      "earlier_run_seconds": {
+        "casa": 14.88,
+        "native": 10.66
+      }
+    },
+    {
+      "id": "sim_vla_ppdisk",
+      "outcome": "pass",
+      "source": "First RC3 wheel",
+      "detail": "14/14 MSes, 134/134 images and 29/29 plots.",
+      "approved_exception": false,
+      "guide_oldid": 41904,
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=Protoplanetary_Disk_Simulation_-_VLA-CASA6.7.2",
+      "inventory": {
+        "path": "tutorials/sim_vla_ppdisk.py",
+        "blob": "7b50be6090f720a955e8c3a55794ff0397c3a070",
+        "bytes": 41106,
+        "sha256": "4161883dcf32d14a67df1ecde2e53536c5aefefcef0229507e4f1a4218eebd08"
+      },
+      "markdown_cells": 21,
+      "upstream_markdown_cells": 21,
+      "tasks": [
+        "imhead",
+        "immath",
+        "importfits",
+        "imstat",
+        "plotms",
+        "simanalyze",
+        "simobserve",
+        "tclean"
+      ],
+      "tools": [
+        "image"
+      ],
+      "inputs": [
+        {
+          "input": "ppdisk672_GHz_50pc.fits",
+          "url": "https://casa.nrao.edu/Data/EVLA/simulation/ppdisk672_GHz_50pc.fits",
+          "repository_path": "libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits",
+          "expected_sha256": "e4416bfa0732251d5a7fef48e6c6f9cf8426de264626b63e7ad42fa76faef70e"
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+      "earlier_run_seconds": {
+        "casa": 612.2,
+        "native": 248.22
+      }
+    },
+    {
+      "id": "sim_alma_simalma",
+      "outcome": "pass",
+      "source": "First RC3 wheel",
+      "detail": "5/5 MSes, 55/55 images and 14/14 plots. Two TP images failed on the earlier development build.",
+      "approved_exception": false,
+      "guide_oldid": 41638,
+      "guide_url": "https://casaguides.nrao.edu/index.php/Simalma",
+      "inventory": {
+        "path": "tutorials/sim_alma_simalma.py",
+        "blob": "fc4169cf28ccfbe9a07ce26210391cfa6784e370",
+        "bytes": 13988,
+        "sha256": "1682cf5f19bb99e782ae48ba0611dd483dee5f9383ca8b601ed974376e32c229"
+      },
+      "markdown_cells": 12,
+      "upstream_markdown_cells": 12,
+      "tasks": [
+        "simalma"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "M51ha.fits.tgz",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/SimALMA/M51ha.fits.tgz",
+          "expected_sha256": "7f7a90d092b6a3ba0eac1c26333dbef5301da2da58dfd291736dbfc43d6a05f6"
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+      "earlier_run_seconds": {
+        "casa": 215.94,
+        "native": 40.08
+      }
+    },
+    {
+      "id": "sim_aca",
+      "outcome": "failed",
+      "source": "First RC3 wheel",
+      "detail": "34/38 paired images. The CASA feather exception left four native products without a reference.",
+      "approved_exception": false,
+      "guide_oldid": 36834,
+      "guide_url": "https://casaguides.nrao.edu/index.php/ACA_Simulation",
+      "inventory": {
+        "path": "tutorials/sim_aca.py",
+        "blob": "ebdbe2dc9a02217e4e4e1521c9c4f9ff66b62324",
+        "bytes": 15445,
+        "sha256": "184a70677e2367702f034f9dca549e5dce3e390126cb860d8b6407f7cc7c8582"
+      },
+      "markdown_cells": 16,
+      "upstream_markdown_cells": 16,
+      "tasks": [
+        "simanalyze",
+        "simobserve"
+      ],
+      "tools": [],
+      "inputs": [
+        {
+          "input": "M51ha.fits.tgz",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/SimALMA/M51ha.fits.tgz",
+          "expected_sha256": "7f7a90d092b6a3ba0eac1c26333dbef5301da2da58dfd291736dbfc43d6a05f6"
+        }
+      ],
+      "earlier_wheel_commit": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+      "earlier_run_seconds": {
+        "casa": 250.6,
+        "native": 38.24
+      }
+    }
+  ]
+}
