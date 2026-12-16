@@ -4,7 +4,7 @@ Truth class: current descriptive
 Last reality check: 2026-12-16
 Verification: just docs-check
 
-The [guide](../../tutorials/vla_3c129_pband_continuum.py) uses the VLA P-band
+The [guide](https://github.com/bglenden/casa-rs/blob/41f192c3dc29d22bcc3c9de1e39331ca4738a004/tutorials/vla_3c129_pband_continuum.py) uses the VLA P-band
 data for 3C129 and calibrator 3C147. Both CASA 6.7.6.14 and the native
 1.0 RC3 rehearsal completed the numerical sequence. The full run preceded
 the gain, timestamp and smoothing corrections below. Its restored Taylor-zero images
