@@ -66,7 +66,7 @@ elif ENGINE == "native":
         tclean,
     )
 
-    tec_maps = None
+    from casars.tasks.private import tec_maps  # type: ignore[import-not-found]
     plotants = None
     msview = None
 else:

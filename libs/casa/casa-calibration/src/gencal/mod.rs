@@ -4,6 +4,7 @@
 mod antpos_evla;
 mod antpos_file;
 mod eop;
+pub mod ionex;
 pub mod jyperk;
 mod power_curve;
 mod specify_tool;

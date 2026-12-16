@@ -75,7 +75,7 @@ elif ENGINE == "native":
         tclean,
     )
 
-    tec_maps = None
+    from casars.tasks.private import tec_maps  # type: ignore[import-not-found]
     plotants = None
 else:
     raise ValueError(f"Unsupported CASA_RS_TUTORIAL_ENGINE={ENGINE!r}")

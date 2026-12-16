@@ -13635,4 +13635,31 @@ bifurcation rather than a solver or gridding defect:
 2. **Half-tap boundary quantization on outer pointings + extreme PSF instability.** On outer mosaic pointings (`~162` pixels from image center, `|Δx / n_x| ≈ 0.32`), nearest-neighbor lookup in CASA's `convSampling = 10` convolution table introduces a discrete `11.4°` phase step whenever a visibility crosses a `k + 0.05` half-tap boundary (isolated to `DA41&DA59`, field 3, channel 65 where `u_g × 10 = 120.499996`, `3.3e-8` relative from `120.5`), generating `O(1e-5)`–`5e-5` dirty PSF/residual differences. Perturbing CASA's own dirty residual by `+1e-5` relative Gaussian noise inside CASA `deconvolve` causes CASA itself to bifurcate by `73.7%` restored-image NRMS (`iterDone` `4000 -> 10000`, `modelFlux` `8000 -> 14666` Jy), while `+1e-6` stays locked at `8.76e-7` NRMS.
 3. **Rationale.** Per the core scientific-parity contract and CASA's own warning on this dataset (`Could be a PSF with bad sidelobes; Suggest using CS or Hogbom instead`), `casa-rs` preserves the verified Clark CLEAN solver (`casacore`/`ClarkCleanLatModel`) and full-precision `HetArrayConvFunc` reprojection rather than matching `O(1e-8)` half-tap boundary tie-breaks on an ill-conditioned chaotic CLEAN trajectory.
 
+## `importasdm` binary `SysPower.bin` ignores scan-time selection when `ignore_time=False` (#2799)
+
+In upstream CASA `casatools/src/tools/sdm/sdm_cmpt.cc` (`sdm::fillSysPower`,
+`lines 5015–5035`), binary `SysPower.bin` slices are filtered by selected scan
+intervals using `rowsInAScanbyTimeIntervalFunctor<SysPowerRow>` into
+`sysPowers` (`line 5021`), but `line 5033` passes the unfiltered slice
+`sysPowerRows` instead of `sysPowers`:
+
+```cpp
+const vector<SysPowerRow *>& sysPowers = selector(sysPowerRows, ignoreTime);
+...
+if (sysPowers.size() > 0)
+    fillSysPower_aux(*this, sysPowerRows, msFillers_m);
+```
+
+By contrast, CASA's `SysPower.xml` branch (`lines 5046–5053`) and all other
+auxiliary table fillers (`Feed`, `FlagCmd`, `Pointing`, `Source`, `SysCal`,
+`CalDevice`, `Weather`) pass their filtered `selectedScanRow_v` selection. On
+the VLA P-band 3C129 SDM `imag-test-copy.57080.956837025464` with
+`ignore_time=False` (`#171`), CASA leaks 5 out-of-scan `SysPower.bin` rows into
+`SYSPOWER` (`727,582` rows, causing `gencal(caltype='rq')` to emit `728,001` rows),
+whereas `casa-rs` applies the selected scan-time interval filter (`Interval::selected`)
+consistently across `SysPower.bin` and all auxiliary tables (`727,577` `SYSPOWER`
+rows and `727,947` `rq` rows). `casa-rs` retains scan-time filtering per CASA's
+documented `ignore_time=False` contract and `SysPower.xml` behavior.
+
+
 

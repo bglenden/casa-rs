@@ -702,6 +702,16 @@ impl RowCalibration<'_, '_> {
 
         if is_sky {
             self.flush()?;
+            let skip_incompatible_cross_corr = (row.antenna1 != row.antenna2
+                || row.feed1 != row.feed2)
+                && matches!(
+                    ant1.as_ref(),
+                    CalibrationGrid::Complex(grid)
+                        if grid.receptor_count < self.output.correlation_types.len()
+                );
+            if skip_incompatible_cross_corr {
+                return Ok(());
+            }
             sky::apply_grid(
                 &ant1,
                 &loaded_table.path,

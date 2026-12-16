@@ -25,23 +25,10 @@ impl ApplyChain {
         plan: &ApplyPlan,
         forward_model: bool,
     ) -> Result<Self, ApplyExecutionError> {
-        let mut has_sky = false;
-        for table in plan
+        let has_sky = plan
             .calibration_tables
             .iter()
-            .filter(|table| crate::sd_solver::is_sky_subtype(&table.summary.table_subtype))
-        {
-            has_sky = true;
-            if plan.selected_rows.iter().any(|row| {
-                table.applies_to(row) && (row.antenna1 != row.antenna2 || row.feed1 != row.feed2)
-            }) {
-                return Err(ApplyExecutionError::UnsupportedCalibrationTable {
-                    path: table.spec.path.display().to_string(),
-                    reason: "single-dish sky calibration requires same-feed autocorrelations"
-                        .into(),
-                });
-            }
-        }
+            .any(|table| crate::sd_solver::is_sky_subtype(&table.summary.table_subtype));
         let engine = geometry_engine_for_plan(ms, plan)?;
         let tables = plan
             .calibration_tables

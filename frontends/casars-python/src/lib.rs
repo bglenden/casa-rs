@@ -23,6 +23,7 @@ mod object_contract;
 mod parameters;
 mod plot;
 mod tasks;
+mod tec_maps;
 mod tools;
 
 use std::path::PathBuf;
@@ -176,5 +177,15 @@ fn _core(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     module.add_function(wrap_pyfunction!(tasks::prepare_task_table_write, module)?)?;
     module.add_function(wrap_pyfunction!(plot::build_measurement_set_plot, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        tec_maps::_tec_maps_observation_window,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        tec_maps::_tec_maps_create_from_ionex,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(tec_maps::_tec_maps_parse_ionex, module)?)?;
+    module.add_function(wrap_pyfunction!(tec_maps::_tec_maps_write_image, module)?)?;
     Ok(())
 }
