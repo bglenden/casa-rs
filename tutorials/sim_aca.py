@@ -25,6 +25,7 @@
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 ENGINE = os.environ.get("CASA_RS_TUTORIAL_ENGINE", "native").lower()
@@ -318,7 +319,7 @@ try:
         overwrite=True,
     )
 except TypeError as exc:
-    if ENGINE == "casa":
+    if ENGINE == "casa" and str(exc) == "'module' object is not callable":
         casa_simanalyze_feather_bug = True
         print(f"Known upstream CASA 6 simanalyze feather bug: {exc}")
     else:
@@ -339,20 +340,25 @@ analyze = True
 showpsf = False
 showresidual = False
 showconvolved = True
-simanalyze(
-    project=project,
-    image=True,
-    vis=vis,
-    imsize=imsize,
-    cell=cell,
-    modelimage=modelimage,
-    analyze=analyze,
-    showpsf=showpsf,
-    showresidual=showresidual,
-    showconvolved=showconvolved,
-    graphics="file",
-    overwrite=True,
-)
+# CASA 6.7.6.14 retags the input as Jy/pixel in place. Pass a private
+# copy to both engines so the original restored image stays in Jy/beam.
+with tempfile.TemporaryDirectory(dir=WORK_DIR) as scratch:
+    start_model = Path(scratch) / modelimage
+    shutil.copytree(Path(project) / modelimage, start_model)
+    simanalyze(
+        project=project,
+        image=True,
+        vis=vis,
+        imsize=imsize,
+        cell=cell,
+        modelimage=str(start_model),
+        analyze=analyze,
+        showpsf=showpsf,
+        showresidual=showresidual,
+        showconvolved=showconvolved,
+        graphics="file",
+        overwrite=True,
+    )
 
 summary_path = os.environ.get("CASA_RS_TUTORIAL_SUMMARY_JSON")
 if summary_path:
