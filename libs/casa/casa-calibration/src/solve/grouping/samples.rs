@@ -461,7 +461,6 @@ pub(super) struct SampleAccumulation<'a> {
     pub(super) values: &'a mut [SolveEdgeAccumulation],
     pub(super) attempted: &'a mut bool,
     pub(super) channelized: bool,
-    pub(super) keep_zero_data: bool,
     pub(super) retain_zero_model: bool,
 }
 
@@ -503,19 +502,11 @@ impl SampleAccumulation<'_> {
                 .zip(channels.indices.chunks(width))
                 .filter_map(|(value, bin)| {
                     let (average, unflagged) =
-                        average_channels::<false, true>(self.attempted, bin.iter().map(selected));
+                        average_channels::<false>(self.attempted, bin.iter().map(selected));
                     value.merge(average);
                     unflagged.then_some(average.weight)
                 });
             return mean_weights(weights);
-        }
-        if self.keep_zero_data {
-            let selected = channels.indices.iter().map(selected);
-            return if self.channelized {
-                self.add_ordered::<true, false, true>(selected)
-            } else {
-                self.add_scalar_row::<false, true>(selected)
-            };
         }
         let correlations = samples.data.nrows();
         if channels.all_channels
@@ -570,9 +561,9 @@ impl SampleAccumulation<'_> {
 
     fn add<const POINT: bool>(&mut self, samples: impl Iterator<Item = Sample>) -> f64 {
         if self.channelized {
-            self.add_ordered::<true, POINT, false>(samples)
+            self.add_ordered::<true, POINT>(samples)
         } else {
-            self.add_ordered::<false, POINT, false>(samples)
+            self.add_ordered::<false, POINT>(samples)
         }
     }
 
@@ -585,7 +576,7 @@ impl SampleAccumulation<'_> {
         let mut count = 0;
         let mut rejected = 0;
         for (channel, sample) in samples.enumerate() {
-            let actual_weight = self.values[channel].add_sample::<true, false>(
+            let actual_weight = self.values[channel].add_sample::<true>(
                 self.attempted,
                 sample,
                 self.retain_zero_model,
@@ -604,12 +595,12 @@ impl SampleAccumulation<'_> {
         }
     }
 
-    fn add_ordered<const CHANNELIZED: bool, const POINT: bool, const KEEP_ZERO_DATA: bool>(
+    fn add_ordered<const CHANNELIZED: bool, const POINT: bool>(
         &mut self,
         samples: impl Iterator<Item = Sample>,
     ) -> f64 {
         if !CHANNELIZED && self.retain_zero_model {
-            return self.add_scalar_row::<POINT, KEEP_ZERO_DATA>(samples);
+            return self.add_scalar_row::<POINT>(samples);
         }
         let mut weights = Vec::new();
         if CHANNELIZED {
@@ -618,7 +609,7 @@ impl SampleAccumulation<'_> {
         let mut summed_weight = 0.0_f64;
         for (channel, sample) in samples.enumerate() {
             let output = if CHANNELIZED { channel } else { 0 };
-            let weight = self.values[output].add_sample::<POINT, KEEP_ZERO_DATA>(
+            let weight = self.values[output].add_sample::<POINT>(
                 self.attempted,
                 sample,
                 self.retain_zero_model,
@@ -636,17 +627,14 @@ impl SampleAccumulation<'_> {
         }
     }
 
-    fn add_scalar_row<const POINT: bool, const KEEP_ZERO_DATA: bool>(
-        &mut self,
-        samples: impl Iterator<Item = Sample>,
-    ) -> f64 {
-        let (average, _) = average_channels::<POINT, KEEP_ZERO_DATA>(self.attempted, samples);
+    fn add_scalar_row<const POINT: bool>(&mut self, samples: impl Iterator<Item = Sample>) -> f64 {
+        let (average, _) = average_channels::<POINT>(self.attempted, samples);
         self.values[0].merge(average);
         f64::from(average.weight)
     }
 }
 
-fn average_channels<const POINT: bool, const KEEP_ZERO_DATA: bool>(
+fn average_channels<const POINT: bool>(
     attempted: &mut bool,
     samples: impl Iterator<Item = Sample>,
 ) -> (SolveEdgeAccumulation, bool) {
@@ -658,7 +646,7 @@ fn average_channels<const POINT: bool, const KEEP_ZERO_DATA: bool>(
             channel_count += 1;
             model_channels += usize::from(sample.model.norm_sqr() > 0.0);
         }
-        average.add_sample::<POINT, KEEP_ZERO_DATA>(attempted, sample, true);
+        average.add_sample::<POINT>(attempted, sample, true);
     }
     if channel_count > 0 {
         // ChannelAverageTVI averages the normalized model with flags
@@ -754,7 +742,7 @@ impl SolveEdgeAccumulation {
 
     /// Accumulate w |M|² (D/M) = w D conj(M), with power w |D|².
     /// Cancelling the model division avoids two scalar divides per sample.
-    fn add_sample<const POINT: bool, const KEEP_ZERO_DATA: bool>(
+    fn add_sample<const POINT: bool>(
         &mut self,
         attempted: &mut bool,
         sample: Sample,
@@ -770,9 +758,6 @@ impl SolveEdgeAccumulation {
         }
         *attempted = true;
         let power = sample.data.norm_sqr();
-        if !KEEP_ZERO_DATA && !zero_model && power <= f32::EPSILON * f32::EPSILON * model_norm_sqr {
-            return 0.0;
-        }
         // CASA keeps data and nominal weight for zero model cells. After
         // averaging, their model contribution is zero instead of unity.
         let weight = if zero_model {
@@ -826,7 +811,6 @@ mod tests {
                 values: &mut values,
                 attempted: &mut attempted,
                 channelized: true,
-                keep_zero_data: false,
                 retain_zero_model: false,
             }
             .add_uniform(

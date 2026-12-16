@@ -822,3 +822,152 @@ fn flag_row_outlier_is_excluded_from_bandpass_with_a_prior_table() {
     );
     common::assert_corrected_rows_are_unit_model_except(&ms_path, &[0]);
 }
+
+#[test]
+fn linear_feed_parang_propagates_prior_flags_in_viscal_order() {
+    use casa_core::{ArrayValue, Complex32, ScalarValue, Value};
+    use casa_tables::{Table, TableOptions};
+    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+
+    let dir = TempDir::new().expect("tempdir");
+    let ms_path = common::create_gain_solve_fixture_ms(dir.path(), SyntheticGainFixtureKind::G);
+    let time_seconds = 59000.5 * 86400.0;
+
+    // Convert ANTENNA positions, POLARIZATION, and MAIN visibilities to realistic ITRF + 4-pol linear feeds.
+    {
+        let antenna_path = ms_path.join("ANTENNA");
+        let mut antenna = Table::open(TableOptions::new(&antenna_path)).expect("open ANTENNA");
+        for ant in 0..antenna.row_count() {
+            antenna
+                .cell_accessor_mut(ant, "POSITION")
+                .and_then(|mut cell| {
+                    cell.set(Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(
+                            vec![3],
+                            vec![-1_601_185.4 + 100.0 * (ant as f64), -5_041_977.5, 3_554_875.9],
+                        )
+                        .unwrap(),
+                    )))
+                })
+                .expect("set ANTENNA POSITION");
+        }
+        antenna
+            .save(TableOptions::new(&antenna_path))
+            .expect("save ANTENNA");
+
+        let pol_path = ms_path.join("POLARIZATION");
+        let mut pol = Table::open(TableOptions::new(&pol_path)).expect("open POLARIZATION");
+        pol.cell_accessor_mut(0, "NUM_CORR")
+            .and_then(|mut cell| cell.set(Value::Scalar(ScalarValue::Int32(4))))
+            .expect("set NUM_CORR");
+        pol.cell_accessor_mut(0, "CORR_TYPE")
+            .and_then(|mut cell| {
+                cell.set(Value::Array(ArrayValue::Int32(
+                    ArrayD::from_shape_vec(vec![4], vec![9, 10, 11, 12]).unwrap(),
+                )))
+            })
+            .expect("set CORR_TYPE");
+        pol.cell_accessor_mut(0, "CORR_PRODUCT")
+            .and_then(|mut cell| {
+                cell.set(Value::Array(ArrayValue::Int32(
+                    ArrayD::from_shape_vec(IxDyn(&[2, 4]).f(), vec![0, 0, 0, 1, 1, 0, 1, 1])
+                        .unwrap(),
+                )))
+            })
+            .expect("set CORR_PRODUCT");
+        pol.save(TableOptions::new(&pol_path))
+            .expect("save POLARIZATION");
+
+        let mut main = Table::open(TableOptions::new(&ms_path)).expect("open MAIN");
+        let stokes_i = Complex32::new(1.0, 0.0);
+        let zero = Complex32::new(0.0, 0.0);
+        let data = ArrayD::from_shape_vec(
+            IxDyn(&[4, 2]).f(),
+            vec![stokes_i, zero, zero, stokes_i, stokes_i, zero, zero, stokes_i],
+        )
+        .unwrap();
+        let flags = ArrayD::from_shape_vec(IxDyn(&[4, 2]).f(), vec![false; 8]).unwrap();
+        let unit4 = ArrayD::from_shape_vec(vec![4], vec![1.0_f32; 4]).unwrap();
+        for row in 0..main.row_count() {
+            main.cell_accessor_mut(row, "TIME")
+                .and_then(|mut cell| cell.set(Value::Scalar(ScalarValue::Float64(time_seconds))))
+                .expect("set TIME");
+            main.cell_accessor_mut(row, "TIME_CENTROID")
+                .and_then(|mut cell| cell.set(Value::Scalar(ScalarValue::Float64(time_seconds))))
+                .expect("set TIME_CENTROID");
+            main.cell_accessor_mut(row, "DATA")
+                .and_then(|mut cell| cell.set(Value::Array(ArrayValue::Complex32(data.clone()))))
+                .expect("set DATA");
+            main.cell_accessor_mut(row, "FLAG")
+                .and_then(|mut cell| cell.set(Value::Array(ArrayValue::Bool(flags.clone()))))
+                .expect("set FLAG");
+            main.cell_accessor_mut(row, "WEIGHT")
+                .and_then(|mut cell| cell.set(Value::Array(ArrayValue::Float32(unit4.clone()))))
+                .expect("set WEIGHT");
+            main.cell_accessor_mut(row, "SIGMA")
+                .and_then(|mut cell| cell.set(Value::Array(ArrayValue::Float32(unit4.clone()))))
+                .expect("set SIGMA");
+        }
+        main.save(TableOptions::new(&ms_path)).expect("save MAIN");
+    }
+
+    // Prior K table flags only correlation 1 on antenna 2; antenna 0 & 1 remain unflagged.
+    let prior_k = common::synthetic_tables::create_apply_delay_caltable(
+        &dir.path().join("prior.kcal"),
+        &["GAIN_CAL"],
+        &[
+            common::synthetic_tables::SyntheticDelaySolutionRow {
+                time_seconds,
+                field_id: 0,
+                spectral_window_id: 0,
+                antenna_id: 0,
+                delays_ns: vec![0.0, 0.0],
+                flags: vec![false, false],
+            },
+            common::synthetic_tables::SyntheticDelaySolutionRow {
+                time_seconds,
+                field_id: 0,
+                spectral_window_id: 0,
+                antenna_id: 1,
+                delays_ns: vec![0.0, 0.0],
+                flags: vec![false, false],
+            },
+            common::synthetic_tables::SyntheticDelaySolutionRow {
+                time_seconds,
+                field_id: 0,
+                spectral_window_id: 0,
+                antenna_id: 2,
+                delays_ns: vec![0.0, 0.0],
+                flags: vec![false, true],
+            },
+        ],
+    );
+
+    let solve_with_parang = |parang: bool, name: &str| {
+        let out = dir.path().join(name);
+        let mut request = gain_request(
+            out.clone(),
+            GainType::G,
+            GainSolveMode::AmplitudePhase,
+            GainSolveInterval::Infinite,
+        );
+        request.prior_calibration_tables = vec![ApplyCalibrationTableSpec::new(&prior_k)];
+        request.parang = parang;
+        run_gain_solve(&ms_path, &request).expect("solve G");
+        read_cal_rows(&out)
+    };
+
+    let without_parang = solve_with_parang(false, "no_parang.gcal");
+    let ant2_no_parang = without_parang
+        .iter()
+        .find(|row| row.antenna == 2)
+        .expect("ant 2 row");
+    assert_eq!(ant2_no_parang.flags, vec![false, true]);
+
+    let with_parang = solve_with_parang(true, "with_parang.gcal");
+    let ant2_parang = with_parang
+        .iter()
+        .find(|row| row.antenna == 2)
+        .expect("ant 2 row");
+    assert_eq!(ant2_parang.flags, vec![true, true]);
+}

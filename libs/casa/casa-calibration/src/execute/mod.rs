@@ -152,7 +152,7 @@ pub(crate) use grids::GainGrid;
 pub(crate) use grids::LoadedCalibrationTable;
 pub(crate) use grids::OpacityGrid;
 use grids::*;
-pub(crate) use parallactic::ParallacticAngleState;
+pub(crate) use parallactic::{ParallacticAngleState, has_linear_full_pol};
 pub(crate) use parallactic::load_parallactic_angle_state;
 pub(crate) use parallactic::single_receptor_angle;
 use parallactic::*;

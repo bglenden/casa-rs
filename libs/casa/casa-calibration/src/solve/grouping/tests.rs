@@ -335,3 +335,110 @@ fn overlap_inputs_respects_worker_limit_and_row_threshold() {
     assert!(!overlap_inputs(256, Some(2)));
     assert!(!overlap_inputs(512, Some(1)));
 }
+
+#[test]
+fn delay_solve_keeps_spw_with_cross_hand_data() {
+    let mut group = accumulator(0);
+    let options = SolveGroupOptions {
+        input_rows: SolveInputRows::GainTool,
+        gain_type: GainType::K,
+        model_source: GainSolveModelSource::PointSource,
+        point_stokes: [1.0, 0.0, 0.0, 0.0],
+        rotate_model: false,
+        solve_interval: GainSolveInterval::Infinite,
+        combine: GainSolveCombine::default(),
+        preaverage_max_span: None,
+        correlation_dependent_flags: true,
+        robust_seed: false,
+        legacy_g_receptors: false,
+        channelized: true,
+        polynomial_bandpass: false,
+    };
+    let sample_row = SolveSampleRow {
+        field_id: 0,
+        data_desc_id: 0,
+        antenna1: 0,
+        antenna2: 1,
+        time_seconds: 100.0,
+        time_centroid_seconds: 100.0,
+        interval_seconds: 1.0,
+        scan_number: 1,
+    };
+    let data = ndarray::Array2::from_elem((4, 2), Complex32::new(1.0, 0.0));
+    let mut flags = ndarray::Array2::from_elem((4, 2), true);
+    flags[[1, 0]] = false;
+    flags[[1, 1]] = false;
+    let weights = ndarray::Array2::from_elem((4, 2), 1.0_f32);
+    let samples = SolveSamples {
+        data: data.view(),
+        flags: flags.view(),
+        weights: weights.view(),
+        model: None,
+        point_model: None,
+    };
+
+    group
+        .observe_samples(&sample_row, &samples, &[9, 10, 11, 12], &[0, 1], &options)
+        .expect("observe cross-hand-only delay row");
+
+    assert!(group.attempted);
+    assert!(
+        group
+            .delay_spectra()
+            .filter(|spectrum| spectrum.parallel_hand)
+            .all(|spectrum| spectrum.channels().all(|(_, weight)| weight <= 0.0))
+    );
+}
+
+#[test]
+fn solve_accumulation_retains_unflagged_zero_visibilities() {
+    let mut group = accumulator(2);
+    let options = SolveGroupOptions {
+        input_rows: SolveInputRows::GainTool,
+        gain_type: GainType::G,
+        model_source: GainSolveModelSource::PointSource,
+        point_stokes: [1.0, 0.0, 0.0, 0.0],
+        rotate_model: false,
+        solve_interval: GainSolveInterval::Infinite,
+        combine: GainSolveCombine::default(),
+        preaverage_max_span: None,
+        correlation_dependent_flags: true,
+        robust_seed: false,
+        legacy_g_receptors: false,
+        channelized: false,
+        polynomial_bandpass: false,
+    };
+    let sample_row = SolveSampleRow {
+        field_id: 0,
+        data_desc_id: 0,
+        antenna1: 0,
+        antenna2: 1,
+        time_seconds: 100.0,
+        time_centroid_seconds: 100.0,
+        interval_seconds: 1.0,
+        scan_number: 1,
+    };
+    let flags = ndarray::Array2::from_elem((2, 2), false);
+    let weights = ndarray::Array2::from_elem((2, 2), 1.0_f32);
+    for amp in [0.0_f32, 1.0_f32] {
+        let data = ndarray::Array2::from_elem((2, 2), Complex32::new(amp, 0.0));
+        let samples = SolveSamples {
+            data: data.view(),
+            flags: flags.view(),
+            weights: weights.view(),
+            model: None,
+            point_model: None,
+        };
+        group
+            .observe_samples(&sample_row, &samples, &[5, 8], &[0, 1], &options)
+            .expect("observe sample");
+    }
+
+    assert!(group.attempted);
+    group.finalize_for_solve(GainSolveMode::AmplitudePhase, false);
+    let graph = &group.channel_graphs[0][0];
+    // Per receptor (2 channels * 2 rows): total weight = 4 (vs 2 if zero sample were dropped),
+    // weighted sum = 0 + 2 * 1 = 2, so effective visibility amplitude = 0.5.
+    assert!((graph.weights[&(0, 1)] - 4.0).abs() < 1.0e-6);
+    assert!((graph.edges[&(0, 1)].re - 2.0).abs() < 1.0e-6);
+}
