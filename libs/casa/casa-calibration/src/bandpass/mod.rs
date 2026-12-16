@@ -836,6 +836,7 @@ fn solve_bandpass_group(
                 min_baselines_per_antenna: cuts.map_or(0, |cuts| cuts.min_baselines_per_antenna),
                 group_seed: None,
                 correlation_dependent_flags,
+                independent_input_flags,
                 defer_reference: band_type == BandpassType::B,
                 robustness: None,
                 control,

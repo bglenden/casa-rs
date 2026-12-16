@@ -315,7 +315,7 @@ pub(super) fn bucketed_rows(
     let boundaries = if legacy_intervals || solve_interval == GainSolveInterval::Integration {
         Vec::new()
     } else {
-        enforced_time_boundaries(rows, combine)
+        enforced_time_boundaries(rows, solve_interval, combine)
     };
     let mut keyed = rows
         .iter()
@@ -381,9 +381,14 @@ pub(super) fn bucketed_rows(
                         }
                         SolveBucketKey::Seconds(*number)
                     } else if region == 0 {
-                        // MSIter2 uses a fixed grid whose origin is 10 ms
-                        // before the first timestamp.
-                        SolveBucketKey::Seconds(time_bin(row.time_seconds, *start, seconds))
+                        // MSIter2 uses a fixed grid from the active enforced
+                        // boundary (or 10 ms before the first row if none).
+                        let origin = if next_boundary > 0 {
+                            boundaries[next_boundary - 1]
+                        } else {
+                            *start
+                        };
+                        SolveBucketKey::Seconds(time_bin(row.time_seconds, origin, seconds))
                     } else {
                         let origin = boundaries[next_boundary - 1];
                         SolveBucketKey::SecondsAfterBoundary {
@@ -398,30 +403,49 @@ pub(super) fn bucketed_rows(
         .collect()
 }
 
-/// The forced scan and field cuts in MSIter2. The first selected row of
-/// each scan/field group supplies TIME, even if that row is later excluded
-/// from the solve. These cuts can split one base group when the scans or
-/// fields have overlapping times.
-fn enforced_time_boundaries(rows: &[SelectedSolveRow], combine: GainSolveCombine) -> Vec<f64> {
-    if combine.scans && combine.fields {
-        return Vec::new();
-    }
+/// The forced scan and field cuts in MSIter2
+/// (`MSIter2::discernEnforcedTimeBounds`). The first selected row of each
+/// scan/field group supplies TIME, even if that row is later excluded from the
+/// solve. When scans or fields are combined, scan discontinuities still start
+/// a new boundary once the previous boundary's interval (`solint`) has expired.
+fn enforced_time_boundaries(
+    rows: &[SelectedSolveRow],
+    solve_interval: GainSolveInterval,
+    combine: GainSolveCombine,
+) -> Vec<f64> {
+    let scan_bounded = !combine.scans;
+    let field_bounded = !combine.fields;
+    let dt = match solve_interval {
+        GainSolveInterval::Seconds(seconds) => Some(f64::from(seconds as f32)),
+        GainSolveInterval::Infinite | GainSolveInterval::Integration => None,
+    };
     let mut first_rows = BTreeMap::<(i32, i32), &SelectedSolveRow>::new();
     for row in rows {
-        let field = if combine.fields { 0 } else { row.field_id };
+        let field = if field_bounded { row.field_id } else { 0 };
         let first = first_rows.entry((row.scan_number, field)).or_insert(row);
         if row.row_index < first.row_index {
             *first = row;
         }
     }
     let mut boundaries = Vec::new();
-    let mut prior_key = None;
+    let mut prior_key: Option<(i32, i32)> = None;
+    let mut last_boundary: Option<f64> = None;
     for ((scan, field), row) in first_rows {
-        if prior_key.is_some_and(|(prior_scan, prior_field)| {
-            (!combine.scans && scan != prior_scan) || field != prior_field
-        }) && row.time_seconds.is_finite()
-        {
-            boundaries.push(time_bin_origin(row.time_seconds));
+        let new_boundary = match prior_key {
+            None => true,
+            Some((prior_scan, prior_field)) => {
+                (scan_bounded && scan != prior_scan)
+                    || (field_bounded && field != prior_field)
+                    || (i64::from(scan) - i64::from(prior_scan) > 1
+                        && dt.is_some_and(|dt| {
+                            last_boundary.is_some_and(|prev| row.time_seconds - prev > dt)
+                        }))
+            }
+        };
+        if new_boundary && row.time_seconds.is_finite() {
+            let origin = time_bin_origin(row.time_seconds);
+            boundaries.push(origin);
+            last_boundary = Some(origin);
         }
         prior_key = Some((scan, field));
     }

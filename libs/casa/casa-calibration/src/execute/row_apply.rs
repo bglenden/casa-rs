@@ -542,6 +542,16 @@ pub(super) fn apply_row_all_channels(
                 &mut output,
                 compute_profile.as_deref_mut(),
             )?;
+            let skip_incompatible_cross_corr = (row.antenna1 != row.antenna2
+                || row.feed1 != row.feed2)
+                && matches!(
+                    ant1.as_ref(),
+                    CalibrationGrid::Complex(grid)
+                        if grid.receptor_count < correlation_types.len()
+                );
+            if skip_incompatible_cross_corr {
+                continue;
+            }
             sky::apply_grid(&ant1, &loaded_table.path, &mut output, forward_model)?;
             if calibrate_weights && let Some(exposures) = &loaded_table.sky_exposures {
                 let factor = exposures.weight_factor(row, cal_spw_id, loaded_table.interp);

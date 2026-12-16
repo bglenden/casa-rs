@@ -18,7 +18,7 @@ use casa_flagging::{
 use casa_ms::selection::MsSelection;
 use casa_ms::{MeasurementSet, SubtableId};
 use casa_tables::{ColumnSchema, Table, TableInfo, TableOptions, TableSchema};
-use ndarray::{ArrayD, IxDyn};
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use std::process::Command;
 use tempfile::tempdir;
 
@@ -81,6 +81,32 @@ fn typed_default_clip_leaves_stored_i_clear() {
     assert_flag(&ms, 0, 0, 0);
     assert_not_flag(&ms, 2, 0, 0);
     assert!(!flag_row(&ms, 2));
+}
+
+#[test]
+fn streaming_autoflag_does_not_cache_completed_visibility_batches() {
+    let temp = tempdir().expect("tempdir");
+    let path = create_msexplore_fixture_ms(temp.path());
+    seed_constant_data_with_outliers(&path, &[]);
+    for mode in [FlagDataMode::Tfcrop, FlagDataMode::Rflag] {
+        let mut ms = MeasurementSet::open(&path).expect("fresh lazy MS");
+        let report = flagdata(
+            &mut ms,
+            &FlagDataRequest {
+                mode,
+                casa_row_selection: true,
+                flagbackup: false,
+                ..FlagDataRequest::default()
+            },
+        )
+        .expect("flag constant data");
+        assert_eq!(report.changed_samples, 0);
+        let bytes = ms
+            .main_table()
+            .retained_cell_cache_bytes()
+            .expect("lazy MS");
+        assert_eq!(bytes, 0, "{mode:?} retained data from a completed batch");
+    }
 }
 
 #[test]
@@ -188,6 +214,56 @@ fn flagmanager_can_save_an_empty_calibration_table_without_flag_row() {
     .expect("read empty flag version");
     assert_eq!(version.row_count(), 0);
     assert_eq!(version.schema(), Some(&schema));
+}
+
+#[test]
+fn manual_whole_row_flags_an_already_flagged_selection_without_counting_samples_twice() {
+    let temp = tempdir().expect("tempdir");
+    let path = create_msexplore_fixture_ms(temp.path());
+    let mut ms = MeasurementSet::open(&path).expect("open MS");
+    let request = FlagDataRequest {
+        mode: FlagDataMode::Manual,
+        action: FlagDataAction::Flag,
+        flagbackup: false,
+        ..FlagDataRequest::default()
+    };
+    flagdata(&mut ms, &request).expect("flag samples");
+    // TFCrop and RFlag can leave a fully flagged row with FLAG_ROW unset.
+    ms.main_table_mut()
+        .cell_accessor_mut(0, "FLAG_ROW")
+        .expect("FLAG_ROW cell")
+        .set(Value::Scalar(ScalarValue::Bool(false)))
+        .expect("clear row flag");
+    assert!(!flag_row(&ms, 0));
+    let report = flagdata(&mut ms, &request).expect("repeat manual selection");
+    assert_eq!(report.changed_samples, 0);
+    assert_eq!(report.changed_rows, 1);
+    assert!(flag_row(&ms, 0));
+    assert_eq!(flagdata(&mut ms, &request).unwrap().changed_rows, 0);
+}
+
+#[test]
+fn repeated_spw_clauses_flag_the_union_once_in_either_order() {
+    for selection in ["0:4,0:1~2,0:2", "0:1~2,0:2,0:4"] {
+        let temp = tempdir().unwrap();
+        let mut ms = MeasurementSet::open(create_msexplore_fixture_ms(temp.path())).unwrap();
+        let report = flagdata(
+            &mut ms,
+            &FlagDataRequest {
+                mode: FlagDataMode::Manual,
+                action: FlagDataAction::Flag,
+                spw: Some(selection.into()),
+                flagbackup: false,
+                ..FlagDataRequest::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.changed_samples, ms.row_count() * NUM_CORR * 3);
+        for channel in [1, 2, 4] {
+            assert_flag(&ms, 0, 0, channel);
+        }
+        assert_not_flag(&ms, 0, 0, 3);
+    }
 }
 
 #[test]
@@ -1129,4 +1205,169 @@ fn rflag_and_tfcrop_missing_column_and_bogus_correlation_extension() {
         let extended = MeasurementSet::open(&ms_path).expect("reopen extended MS");
         assert_flag(&extended, 0, 1, 0);
     }
+}
+
+#[test]
+fn multi_batch_streaming_tfcrop_rflag_and_manual_preserve_outliers_and_totals() {
+    let temp = tempdir().expect("tempdir");
+    let make_cells = |amp: f32, spike_chan: Option<usize>| {
+        let mut data = vec![Complex32::new(amp, 0.0); NUM_CORR * NUM_CHAN];
+        if let Some(chan) = spike_chan {
+            data[chan * NUM_CORR] = Complex32::new(1000.0, 0.0);
+        }
+        Value::Array(ArrayValue::Complex32(
+            ArrayD::from_shape_vec(IxDyn(&[NUM_CORR, NUM_CHAN]).f(), data).unwrap(),
+        ))
+    };
+    let empty_flags = Value::Array(ArrayValue::Bool(ArrayD::from_elem(
+        IxDyn(&[NUM_CORR, NUM_CHAN]).f(),
+        false,
+    )));
+    let unit_vec =
+        |val: f32| Value::Array(ArrayValue::Float32(ArrayD::from_elem(vec![NUM_CORR], val)));
+    let base_dir = temp.path().join("base");
+    std::fs::create_dir_all(&base_dir).expect("base dir");
+    let base_path = create_msexplore_fixture_ms(&base_dir);
+    {
+        let mut ms = MeasurementSet::open(&base_path).expect("open base MS");
+        for row in 0..4 {
+            let (ant1, ant2) = if row < 2100 { (0, 1) } else { (1, 2) };
+            let amp = 10.0 + 0.05 * ((row % 7) as f32);
+            let t = common::TIME_BASE_SECONDS + row as f64;
+            let mut writer = ms
+                .main_table_mut()
+                .row_accessor_mut()
+                .prepare(&[
+                    "ANTENNA1",
+                    "ANTENNA2",
+                    "SCAN_NUMBER",
+                    "TIME",
+                    "TIME_CENTROID",
+                    "DATA",
+                    "SIGMA",
+                    "WEIGHT",
+                    "FLAG",
+                ])
+                .unwrap();
+            writer.seek(row).unwrap();
+            for (slot, val) in [
+                Value::Scalar(ScalarValue::Int32(ant1)),
+                Value::Scalar(ScalarValue::Int32(ant2)),
+                Value::Scalar(ScalarValue::Int32(1)),
+                Value::Scalar(ScalarValue::Float64(t)),
+                Value::Scalar(ScalarValue::Float64(t)),
+                make_cells(amp, None),
+                unit_vec(1.0),
+                unit_vec(1.0),
+                empty_flags.clone(),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                writer.set_value_at(slot, val).unwrap();
+            }
+        }
+        for row in 4..4200 {
+            let (ant1, ant2) = if row < 2100 { (0, 1) } else { (1, 2) };
+            let amp = 10.0 + 0.05 * ((row % 7) as f32);
+            let spike = (row == 50 || row == 4150).then_some(4);
+            let t = common::TIME_BASE_SECONDS + (row % 2100) as f64;
+            common::add_main_row(
+                &mut ms,
+                &[
+                    ("ANTENNA1", Value::Scalar(ScalarValue::Int32(ant1))),
+                    ("ANTENNA2", Value::Scalar(ScalarValue::Int32(ant2))),
+                    ("SCAN_NUMBER", Value::Scalar(ScalarValue::Int32(1))),
+                    ("TIME", Value::Scalar(ScalarValue::Float64(t))),
+                    ("TIME_CENTROID", Value::Scalar(ScalarValue::Float64(t))),
+                    ("DATA", make_cells(amp, spike)),
+                    ("SIGMA", unit_vec(1.0)),
+                    ("WEIGHT", unit_vec(1.0)),
+                    ("FLAG", empty_flags.clone()),
+                ],
+            );
+        }
+        ms.save().expect("save 4200-row base MS");
+    }
+    let clone_ms = |name: &str| {
+        let dest = temp.path().join(format!("{name}.ms"));
+        let status = Command::new("cp")
+            .args(["-R", base_path.to_str().unwrap(), dest.to_str().unwrap()])
+            .status()
+            .expect("copy MS");
+        assert!(status.success());
+        dest
+    };
+
+    // 1. Manual flagging across > 4096 rows (channel/correlation slice -> set_selected_flags).
+    let manual_path = clone_ms("manual");
+    let manual = flagdata_path(
+        &manual_path,
+        &FlagDataRequest {
+            mode: FlagDataMode::Manual,
+            casa_row_selection: true,
+            spw: Some("0:2~3".to_owned()),
+            flagbackup: false,
+            ..FlagDataRequest::default()
+        },
+    )
+    .expect("manual multi-batch");
+    assert_eq!(manual.changed_rows, 4200);
+    assert_eq!(manual.changed_samples, 4200 * NUM_CORR * 2);
+    let ms_manual = MeasurementSet::open(&manual_path).expect("reopen manual MS");
+    assert_flag(&ms_manual, 0, 0, 2);
+    assert_flag(&ms_manual, 4199, 3, 3);
+    assert_not_flag(&ms_manual, 4199, 0, 4);
+
+    // 2. TFCrop streaming across baseline batches (> 2048 rows).
+    let tfcrop_path = clone_ms("tfcrop");
+    let tfcrop_report = flagdata_path(
+        &tfcrop_path,
+        &FlagDataRequest {
+            mode: FlagDataMode::Tfcrop,
+            casa_row_selection: true,
+            flagbackup: false,
+            ..FlagDataRequest::default()
+        },
+    )
+    .expect("tfcrop multi-batch");
+    assert!(tfcrop_report.changed_samples >= 2);
+    assert_eq!(tfcrop_report.total_samples, 4200 * NUM_CORR * NUM_CHAN);
+    let ms_tfcrop = MeasurementSet::open(&tfcrop_path).expect("reopen tfcrop MS");
+    assert_flag(&ms_tfcrop, 50, 0, 4);
+    assert_flag(&ms_tfcrop, 4150, 0, 4);
+    assert_not_flag(&ms_tfcrop, 50, 0, 5);
+
+    // 3. RFlag calculate + multi-batch apply within a single AutoflagChunk (> 2048 rows).
+    let rflag_path = clone_ms("rflag");
+    let rflag_req = FlagDataRequest {
+        mode: FlagDataMode::Rflag,
+        casa_row_selection: true,
+        rflag_window: Some(5),
+        timedevscale: 4.0,
+        freqdevscale: 4.0,
+        flagbackup: false,
+        ..FlagDataRequest::default()
+    };
+    let calc = flagdata_ms_program(
+        MeasurementSet::open(&rflag_path).expect("open rflag calc MS"),
+        std::slice::from_ref(&rflag_req),
+        false,
+        true,
+        None,
+    )
+    .expect("rflag calculate multi-batch");
+    assert!(
+        calc[0]
+            .as_ref()
+            .and_then(|r| r.rflag_report.as_ref())
+            .is_some()
+    );
+
+    let applied = flagdata_path(&rflag_path, &rflag_req).expect("rflag apply multi-batch");
+    assert!(applied.changed_samples >= 2);
+    let ms_rflag = MeasurementSet::open(&rflag_path).expect("reopen rflag MS");
+    assert_flag(&ms_rflag, 50, 0, 4);
+    assert_flag(&ms_rflag, 4150, 0, 4);
+    assert_not_flag(&ms_rflag, 50, 0, 5);
 }

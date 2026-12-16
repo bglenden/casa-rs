@@ -1,0 +1,684 @@
+{
+  "schema_version": 1,
+  "issue": "https://github.com/bglenden/casa-rs/issues/2769",
+  "tutorials": [
+    {
+      "id": "alma_first_look_image_analysis",
+      "script": "tutorials/alma_first_look_image_analysis.py",
+      "domain": "alma",
+      "phase": "1.0",
+      "tranche": 1,
+      "status": "implemented",
+      "guide_title": "First Look at Image Analysis CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Image_Analysis",
+      "guide_oldid": 41803,
+      "datasets": [
+        {
+          "kind": "casadir",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_cont.image/",
+          "name": "twhya_cont.image"
+        },
+        {
+          "kind": "casadir",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_n2hp.image/",
+          "name": "twhya_n2hp.image"
+        }
+      ],
+      "tasks": ["imhead", "imstat", "immoments", "exportfits"],
+      "known_dispositions": []
+    },
+    {
+      "id": "alma_first_look_imaging",
+      "script": "tutorials/alma_first_look_imaging.py",
+      "domain": "alma",
+      "phase": "1.0",
+      "tranche": 1,
+      "status": "implemented",
+      "guide_title": "First Look at Imaging CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Imaging",
+      "guide_oldid": 42657,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_calibrated.ms.tar",
+          "filename": "twhya_calibrated.ms.tar",
+          "sha256": "f0cfeee5b9dec09ac9ed4d3e4e048d5eb28023c11cbc8295c09ddefe6b8a97b2",
+          "extract": true,
+          "requires": ["twhya_calibrated.ms"]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "tclean", "split", "impbcor"],
+      "known_dispositions": []
+    },
+    {
+      "id": "alma_first_look_selfcal",
+      "script": "tutorials/alma_first_look_selfcal.py",
+      "domain": "alma",
+      "phase": "1.0",
+      "tranche": 2,
+      "status": "implemented",
+      "guide_title": "First Look at Self Calibration CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Self_Calibration",
+      "guide_oldid": 41720,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_calibrated.ms.tar",
+          "filename": "twhya_calibrated.ms.tar",
+          "sha256": "f0cfeee5b9dec09ac9ed4d3e4e048d5eb28023c11cbc8295c09ddefe6b8a97b2",
+          "extract": true,
+          "requires": ["twhya_calibrated.ms"]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "tclean", "gaincal", "applycal", "split"],
+      "known_dispositions": []
+    },
+    {
+      "id": "alma_automasking_twhya",
+      "script": "tutorials/alma_automasking_twhya.py",
+      "domain": "alma",
+      "phase": "1.0",
+      "tranche": 2,
+      "status": "implemented",
+      "guide_title": "Automasking Guide CASA 6.5.4",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=Automasking_Guide_CASA_6.5.4",
+      "guide_oldid": 37429,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/ALMA_firstlooks/twhya_selfcal.ms.contsub.tar",
+          "filename": "twhya_selfcal.ms.contsub.tar",
+          "sha256": "e9574e6c86e7c9348cf15ff9037ed642e0256933ab79428802b0f8fc67bb8e1d",
+          "extract": true,
+          "requires": ["twhya_selfcal.ms.contsub"]
+        }
+      ],
+      "tasks": ["listobs", "tclean"],
+      "known_dispositions": ["Restart reuses the final mask without overwriting the first run’s saved cycle masks."]
+    },
+    {
+      "id": "alma_sunspot_band6_feathering",
+      "script": "tutorials/alma_sunspot_band6_feathering.py",
+      "domain": "alma",
+      "phase": "1.0",
+      "tranche": 3,
+      "status": "implemented",
+      "guide_title": "Sunspot Band 6 Feathering",
+      "guide_url": "https://casaguides.nrao.edu/index.php/Sunspot_Band6_Feathering",
+      "guide_oldid": 41508,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Sunspot_Band6_6.6.6/Sunspot_Band6_CalibratedData.tgz",
+          "filename": "Sunspot_Band6_CalibratedData.tgz",
+          "sha256": "7f472ec825a9e851d6c6070a89f9df7ed0362915c421200c27fe01d35d2c6080",
+          "extract": true,
+          "requires": [
+            "Sunspot_Band6_CalibratedData/uid___A002_Xae00c5_X2a8d.ms.split.cal",
+            "Sunspot_Band6_CalibratedData/uid___A002_Xae00c5_X2e6b.ms.split.cal"
+          ]
+        }
+      ],
+      "tasks": ["flagdata", "tclean", "tsdimaging", "imhead", "imregrid", "immath", "imsubimage", "feather", "impbcor", "exportfits", "imstat", "plotms"],
+      "known_dispositions": ["The 100,000-iteration mosaic CLEAN is sensitive to small changes in dirty images (#2777). Check the restored and feathered images separately."]
+    },
+    {
+      "id": "alma_m100_data_weights",
+      "script": "tutorials/alma_m100_data_weights.py",
+      "domain": "alma",
+      "phase": "1.0",
+      "tranche": 4,
+      "status": "implemented",
+      "guide_title": "Data Weights And Combination",
+      "guide_url": "https://casaguides.nrao.edu/index.php/DataWeightsAndCombination",
+      "guide_oldid": 42056,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_12m_CalibratedData.tgz",
+          "filename": "M100_Band3_12m_CalibratedData.tgz",
+          "sha256": "cc44820a6f1b6262b909aade2f9c13eafa4956e7de34949e8e0599a2adac35d1",
+          "extract": true,
+          "copy": false,
+          "requires": ["M100_Band3_12m_CalibratedData/M100_Band3_12m_CalibratedData.ms"]
+        },
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_7m_CalibratedData.tgz",
+          "filename": "M100_Band3_7m_CalibratedData.tgz",
+          "sha256": "c1f2ff5971eaa6697e56b86ed7ca0e0f4ef9fe784855a9f617440b26e047dece",
+          "extract": true,
+          "copy": false,
+          "requires": ["M100_Band3_7m_CalibratedData/M100_Band3_7m_CalibratedData.ms"]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "split", "concat", "statwt"],
+      "known_dispositions": ["Compare combined rows by time, field, data description and antenna pair. Physical order can differ (#168)."]
+    },
+    {
+      "id": "alma_m100_band3_combine",
+      "script": "tutorials/alma_m100_band3_combine.py",
+      "domain": "alma",
+      "phase": "1.0",
+      "tranche": 4,
+      "status": "implemented",
+      "guide_title": "M100 Band 3 Combine",
+      "guide_url": "https://casaguides.nrao.edu/index.php/M100_Band3_Combine",
+      "guide_oldid": 42118,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_12m_CalibratedData.tgz",
+          "filename": "M100_Band3_12m_CalibratedData.tgz",
+          "sha256": "cc44820a6f1b6262b909aade2f9c13eafa4956e7de34949e8e0599a2adac35d1",
+          "extract": true,
+          "copy": false,
+          "requires": ["M100_Band3_12m_CalibratedData/M100_Band3_12m_CalibratedData.ms"]
+        },
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_7m_CalibratedData.tgz",
+          "filename": "M100_Band3_7m_CalibratedData.tgz",
+          "sha256": "c1f2ff5971eaa6697e56b86ed7ca0e0f4ef9fe784855a9f617440b26e047dece",
+          "extract": true,
+          "copy": false,
+          "requires": ["M100_Band3_7m_CalibratedData/M100_Band3_7m_CalibratedData.ms"]
+        },
+        {
+          "kind": "tar",
+          "url": "https://almascience.nrao.edu/almadata/sciver/M100Band3ACA/M100_Band3_ACA_ReferenceImages_5.1.tgz",
+          "filename": "M100_Band3_ACA_ReferenceImages_5.1.tgz",
+          "sha256": "e6bdeb95c2f2847f0e917c894d887f2ebe4803662981b4db71a2a1c6c54bf2ba",
+          "extract": true,
+          "copy": false,
+          "requires": ["M100_Band3_ACA_ReferenceImages_5.1/M100_TP_CO_cube.spw3.image.bl"]
+        }
+      ],
+      "tasks": ["listobs", "tclean", "split", "feather", "imhead", "imstat", "immoments", "exportfits", "imregrid", "immath", "imsubimage", "impbcor"],
+      "known_dispositions": ["Use the ACA reference archive for the TP cube. The optional sdintimaging section is outside 1.0 (#2750)."]
+    },
+    {
+      "id": "alma_m100_band3_singledish",
+      "script": "tutorials/alma_m100_band3_singledish.py",
+      "domain": "alma",
+      "phase": "1.0",
+      "tranche": 4,
+      "status": "implemented",
+      "guide_title": "M100 Band 3 SingleDish",
+      "guide_url": "https://casaguides.nrao.edu/index.php/M100_Band3_SingleDish",
+      "guide_oldid": 42088,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Single_Dish_6.6.6/M100_Band3_TP_UncalibratedData.tgz",
+          "filename": "M100_Band3_TP_UncalibratedData.tgz",
+          "sha256": "65155c3eee58014cde5ceb4432bc3785a7d5bdc294f1291f0c8820a40a6e32b2",
+          "extract": true,
+          "copy": false,
+          "requires": ["M100_Band3_TP_UncalibratedData/uid___A002_X85c183_X36f"]
+        }
+      ],
+      "tasks": ["importasdm", "listobs", "gencal", "plotbandpass", "flagdata", "sdcal", "plotms", "split", "applycal", "sdbaseline", "tsdimaging", "immoments", "imstat", "msmetadata"],
+      "known_dispositions": ["The raw TP import requires ASDM options outside the 1.0 profile. The optional imcontsub section belongs to 1.1 (#2699)."]
+    },
+    {
+      "id": "alma_first_look_line_imaging",
+      "script": "tutorials/alma_first_look_line_imaging.py",
+      "domain": "alma",
+      "phase": "1.1",
+      "tranche": null,
+      "status": "pending",
+      "guide_title": "First Look at Line Imaging",
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Line_Imaging",
+      "guide_oldid": null,
+      "datasets": [],
+      "tasks": ["plotms", "uvcontsub", "tclean"],
+      "known_dispositions": ["Requires uvcontsub (#2699)"]
+    },
+    {
+      "id": "alma_antennae_band7_imaging",
+      "script": "tutorials/alma_antennae_band7_imaging.py",
+      "domain": "alma",
+      "phase": "1.1",
+      "tranche": null,
+      "status": "pending",
+      "guide_title": "Antennae Band 7 Imaging",
+      "guide_url": "https://casaguides.nrao.edu/index.php/AntennaeBand7_Imaging",
+      "guide_oldid": null,
+      "datasets": [],
+      "tasks": ["plotms", "tclean", "uvcontsub", "imstat", "immoments", "exportfits", "gaincal", "applycal"],
+      "known_dispositions": ["Requires uvcontsub (#2699)"]
+    },
+    {
+      "id": "alma_iras16293_band9_imaging",
+      "script": "tutorials/alma_iras16293_band9_imaging.py",
+      "domain": "alma",
+      "phase": "1.1",
+      "tranche": null,
+      "status": "pending",
+      "guide_title": "IRAS16293 Band 9 Imaging",
+      "guide_url": "https://casaguides.nrao.edu/index.php/IRAS16293_Band9_-_Imaging",
+      "guide_oldid": 41617,
+      "datasets": [],
+      "tasks": ["listobs", "plotms", "tclean", "split", "uvcontsub", "imtrans", "immoments", "exportfits", "immath", "gaincal", "applycal", "flagdata", "flagmanager"],
+      "known_dispositions": ["Requires uvcontsub (#162, #2699)"]
+    },
+    {
+      "id": "alma_3c286_band6_polarization",
+      "script": "tutorials/alma_3c286_band6_polarization.py",
+      "domain": "alma",
+      "phase": "1.1",
+      "tranche": null,
+      "status": "pending",
+      "guide_title": "3C286 Band 6 Polarization Imaging",
+      "guide_url": "https://casaguides.nrao.edu/index.php/3C286_Band6Pol_Imaging",
+      "guide_oldid": null,
+      "datasets": [],
+      "tasks": ["plotms", "tclean", "imhead", "imstat", "exportfits", "immath", "imfit", "gaincal", "applycal"],
+      "known_dispositions": ["Requires imfit (#2699)"]
+    },
+    {
+      "id": "alma_renormalization",
+      "script": "tutorials/alma_renormalization.py",
+      "domain": "alma",
+      "phase": "1.1",
+      "tranche": null,
+      "status": "pending",
+      "guide_title": "ALMA Renormalization Correction",
+      "guide_url": "https://casaguides.nrao.edu/index.php/ALMA_Renormalization_Correction",
+      "guide_oldid": null,
+      "datasets": [],
+      "tasks": ["applycal"],
+      "known_dispositions": ["Tracked in #166"]
+    },
+    {
+      "id": "vla_3c391_continuum_mosaic",
+      "script": "tutorials/vla_3c391_continuum_mosaic.py",
+      "domain": "vla",
+      "phase": "1.0",
+      "tranche": 1,
+      "status": "implemented",
+      "guide_title": "VLA Continuum Tutorial 3C391-CASA6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Continuum_Tutorial_3C391-CASA6.7.2",
+      "guide_oldid": 42338,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/3C391/3c391_ctm_mosaic_10s_spw0.ms.tgz",
+          "filename": "3c391_ctm_mosaic_10s_spw0.ms.tgz",
+          "sha256": "9152b1ce8603a3b0ffd50ce3d3c57f53a82e6fde89fd6a4b5fa4f8c7d8481910",
+          "extract": true,
+          "requires": ["3c391_ctm_mosaic_10s_spw0.ms"]
+        },
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/3C391/3C391_tutorial_script.tgz",
+          "filename": "3C391_tutorial_script.tgz",
+          "sha256": "92c9c66163b4f869f3063ad02f0de305e9ca8b9b4a24426c86692cc6de188338",
+          "extract": true,
+          "requires": ["tclean-1.mask"]
+        }
+      ],
+      "tasks": ["listobs", "flagdata", "gencal", "setjy", "gaincal", "bandpass", "fluxscale", "applycal", "split", "statwt", "tclean", "impbcor", "imstat", "delmod", "plotms"],
+      "known_dispositions": []
+    },
+    {
+      "id": "vla_self_calibration",
+      "script": "tutorials/vla_self_calibration.py",
+      "domain": "vla",
+      "phase": "1.0",
+      "tranche": 5,
+      "status": "implemented",
+      "guide_title": "VLA Self-calibration Tutorial-CASA6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Self-calibration_Tutorial",
+      "guide_oldid": 42559,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/17B-197/17B-197.sb34290063.eb34589992.58039.86119096065.tar",
+          "filename": "17B-197.sb34290063.eb34589992.58039.86119096065.tar",
+          "sha256": "7af83a915fb7f4d02e842e4095c334deeb1ce08dedd6a5ffa8c408e3b1fb45f2",
+          "extract": true,
+          "copy": false,
+          "requires": ["17B-197.sb34290063.eb34589992.58039.86119096065.ms"]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "tclean", "split", "gaincal", "applycal", "table"],
+      "known_dispositions": []
+    },
+    {
+      "id": "vla_3c75_polarization",
+      "script": "tutorials/vla_3c75_polarization.py",
+      "domain": "vla",
+      "phase": "1.0",
+      "tranche": 5,
+      "status": "implemented",
+      "guide_title": "VLA Polarization Calibration: 3C75",
+      "guide_url": "https://casaguides.nrao.edu/index.php/Polarization_Calibration_based_on_CASA_pipeline_standard_reduction:_The_radio_galaxy_3C75",
+      "guide_oldid": 42490,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/VLA/Polarization/TDRW0001_calibrated_CASA6.5.4.ms.tgz",
+          "filename": "TDRW0001_calibrated_CASA6.5.4.ms.tgz",
+          "sha256": "57bfd5d976a0c8feeaf7cc55ca05d5cb2aa450fe5bc87a87635472ad3d6cb740",
+          "extract": true,
+          "copy": false,
+          "requires": ["TDRW0001_calibrated.ms"]
+        },
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/VLA/Polarization/CASA6.5.4_Polarization_Guide_Files.tgz",
+          "filename": "CASA6.5.4_Polarization_Guide_Files.tgz",
+          "sha256": "c2590c5bca756964dbcdeaeac4719a3f9905e13def2179afd79f4e28f76676ff",
+          "extract": true,
+          "copy": false,
+          "requires": ["neededFiles/3C48.dat", "neededFiles/3C75_final_large.mask"]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "tclean", "split", "immath", "imsubimage", "gaincal", "polcal", "applycal", "setjy", "flagdata", "delmod", "statwt", "bandpass", "flagmanager", "image"],
+      "known_dispositions": ["Optional widebandpbcor and rmfit sections are outside 1.0 (#2699)."]
+    },
+    {
+      "id": "vla_w49a_data_combination",
+      "script": "tutorials/vla_w49a_data_combination.py",
+      "domain": "vla",
+      "phase": "1.0",
+      "tranche": 3,
+      "status": "implemented",
+      "guide_title": "VLA Data Combination - W49A",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Data_Combination",
+      "guide_oldid": 42192,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/combination/VLA-combination-W49A.tar.gz",
+          "filename": "VLA-combination-W49A.tar.gz",
+          "sha256": "bb0314a505b9fdf718db307fbc9f17f5a21f8b88a2b78dd09c8494864a1ea24a",
+          "extract": true,
+          "requires": ["A-W49A.ms", "B-W49A.ms", "C-W49A.ms", "D-W49A.ms"]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "tclean", "concat", "statwt", "imhead", "imstat"],
+      "known_dispositions": ["Check compact-array Briggs weight accumulation (#2778) and independent CLEAN sensitivity (#2770) separately."]
+    },
+    {
+      "id": "vla_g55_flagging",
+      "script": "tutorials/vla_g55_flagging.py",
+      "domain": "vla",
+      "phase": "1.0",
+      "tranche": 3,
+      "status": "implemented",
+      "guide_title": "VLA CASA Flagging",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_CASA_Flagging",
+      "guide_oldid": 42307,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/SNRG55/SNR_G55_10s.tar.gz",
+          "filename": "SNR_G55_10s.tar.gz",
+          "sha256": "936f641ec2aae8d932326a11e64a37cc38d28f798b9adacaa6898697e9af4ac6",
+          "extract": true,
+          "requires": ["SNR_G55_10s.ms"]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "gaincal", "applycal", "bandpass", "flagdata", "flagmanager", "hanningsmooth"],
+      "known_dispositions": []
+    },
+    {
+      "id": "vla_g192_bandpass_slope",
+      "script": "tutorials/vla_g192_bandpass_slope.py",
+      "domain": "vla",
+      "phase": "1.0",
+      "tranche": 3,
+      "status": "implemented",
+      "guide_title": "VLA CASA Bandpass Slope",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_CASA_Bandpass_Slope",
+      "guide_oldid": 42408,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/G192/G192-BP.ms.tar.gz",
+          "filename": "G192-BP.ms.tar.gz",
+          "sha256": "40a27f81c5cfaa7b8499447524bd5a712b0348052594ea361a9845a29d33cb61",
+          "extract": true,
+          "requires": ["G192-BP.ms"]
+        }
+      ],
+      "tasks": ["listobs", "plotms", "gaincal", "bandpass", "fluxscale", "setjy"],
+      "known_dispositions": []
+    },
+    {
+      "id": "vla_3c129_pband_continuum",
+      "script": "tutorials/vla_3c129_pband_continuum.py",
+      "domain": "vla",
+      "phase": "1.0",
+      "tranche": 5,
+      "status": "implemented",
+      "guide_title": "VLA Radio galaxy 3C 129: P-band continuum tutorial-CASA6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Radio_galaxy_3C_129:_P-band_continuum_tutorial",
+      "guide_oldid": 41952,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/Pband/P_band_3C129.tgz",
+          "filename": "P_band_3C129.tgz",
+          "sha256": "552b8e2fbf91c043de447d0cc8b5ce3d1ab8e6965b14c97e82c9c9ac87236a82",
+          "extract": true,
+          "copy": false,
+          "requires": ["imag-test-copy.57080.956837025464"]
+        },
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/Pband/igsg0580.15i",
+          "filename": "igsg0580.15i",
+          "sha256": "48f8cf44eb5f600ba196756a1a5e413709246865367dc01c53e6853d89cd6c92",
+          "extract": false,
+          "copy": false
+        }
+      ],
+      "tasks": ["importasdm", "listobs", "plotms", "tclean", "split", "gaincal", "applycal", "bandpass", "setjy", "gencal", "flagdata", "hanningsmooth", "clearcal", "smoothcal", "statwt", "table"],
+      "known_dispositions": ["The optional plotants section is outside 1.0 (#2699)."]
+    },
+    {
+      "id": "vla_mg0414_pband_line",
+      "script": "tutorials/vla_mg0414_pband_line.py",
+      "domain": "vla",
+      "phase": "1.0",
+      "tranche": 5,
+      "status": "implemented",
+      "guide_title": "MG0414+0534 P-band Spectral Line Tutorial - CASA 6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=MG0414%2B0534_P-band_Spectral_Line_Tutorial",
+      "guide_oldid": 42234,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/MG0414/MG0414_d1_data.ms.tgz",
+          "filename": "MG0414_d1_data.ms.tgz",
+          "sha256": "06c1bb339c0b824d10d7948d20f67e77519d914c11e9dba3c2cb7adef2a6503b",
+          "extract": true,
+          "copy": false,
+          "requires": ["MG0414_d1_data.ms"]
+        },
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/MG0414/igsg2580.16i",
+          "filename": "igsg2580.16i",
+          "sha256": "afc89b615b5990b7dcae49f0a4d71cc6a9157dd500a9d754a75afc30f9d0d2e4",
+          "extract": false,
+          "copy": false
+        }
+      ],
+      "tasks": ["listobs", "plotms", "tclean", "split", "gaincal", "applycal", "bandpass", "setjy", "gencal", "flagdata"],
+      "known_dispositions": ["The optional plotants and GUI sections are outside 1.0 (#2699)."]
+    },
+    {
+      "id": "vla_irc10216_spectral_line",
+      "script": "tutorials/vla_irc10216_spectral_line.py",
+      "domain": "vla",
+      "phase": "1.1",
+      "tranche": null,
+      "status": "pending",
+      "guide_title": "VLA high frequency Spectral Line tutorial - IRC+10216",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=VLA_high_frequency_Spectral_Line_tutorial_-_IRC%2B10216",
+      "guide_oldid": null,
+      "datasets": [],
+      "tasks": ["listobs", "plotms", "gencal", "applycal", "split", "flagdata", "setjy", "gaincal", "bandpass", "fluxscale", "mstransform", "uvcontsub", "tclean", "imstat", "immoments", "impv", "statwt"],
+      "known_dispositions": ["Requires uvcontsub (#2699)"]
+    },
+    {
+      "id": "vla_leda44055_hi21cm_line",
+      "script": "tutorials/vla_leda44055_hi21cm_line.py",
+      "domain": "vla",
+      "phase": "1.1",
+      "tranche": null,
+      "status": "pending",
+      "guide_title": "HI 21cm (1.4 GHz) spectral line data reduction: LEDA 44055",
+      "guide_url": "https://casaguides.nrao.edu/index.php/HI_21cm_(1.4_GHz)_spectral_line_data_reduction:_LEDA_44055-CASA6.7.2",
+      "guide_oldid": null,
+      "datasets": [],
+      "tasks": ["listobs", "plotms", "tclean", "split", "imcontsub", "gaincal", "applycal", "bandpass", "fluxscale", "setjy", "gencal", "flagdata"],
+      "known_dispositions": ["Requires imcontsub (#173, #2699)"]
+    },
+    {
+      "id": "vla_g55_imaging",
+      "script": "tutorials/vla_g55_imaging.py",
+      "domain": "vla",
+      "phase": "1.1",
+      "tranche": null,
+      "status": "pending",
+      "guide_title": "VLA CASA Imaging-CASA6.5.4",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=VLA_CASA_Imaging-CASA6.5.4",
+      "guide_oldid": null,
+      "datasets": [],
+      "tasks": ["tclean", "impbcor", "widebandpbcor", "imhead", "immath", "image"],
+      "known_dispositions": ["Requires widebandpbcor (#2699)"]
+    },
+    {
+      "id": "vla_sgra_source_subtraction",
+      "script": "tutorials/vla_sgra_source_subtraction.py",
+      "domain": "vla",
+      "phase": "1.1",
+      "tranche": null,
+      "status": "pending",
+      "guide_title": "VLA Source Subtraction Topical Guide",
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Source_Subtraction_Topical_Guide",
+      "guide_oldid": null,
+      "datasets": [],
+      "tasks": ["listobs", "plotms", "tclean", "imhead", "imfit", "ft", "componentlist"],
+      "known_dispositions": ["Requires imfit (#178, #2699)"]
+    },
+    {
+      "id": "sim_alma_ppdisk",
+      "script": "tutorials/sim_alma_ppdisk.py",
+      "domain": "simulation",
+      "phase": "1.0",
+      "tranche": 1,
+      "status": "implemented",
+      "guide_title": "Protoplanetary Disk Simulation CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php/Protoplanetary_Disk_Simulation_CASA_6.6.6",
+      "guide_oldid": 41893,
+      "datasets": [
+        {
+          "kind": "repo_file",
+          "repo_path": "libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/sim_inputs/ppdisk672_GHz_50pc.fits",
+          "filename": "ppdisk672_GHz_50pc.fits",
+          "sha256": "e4416bfa0732251d5a7fef48e6c6f9cf8426de264626b63e7ad42fa76faef70e"
+        },
+        {
+          "kind": "repo_file",
+          "repo_path": "libs/casa/casa-simulation/tests/data/readantenna/alma.out20.cfg",
+          "filename": "alma.out20.cfg",
+          "sha256": "65b7e6a2f33bdb0d8cac21fd2c8e3710f43adcc371479d1c2ef0f1773dccbe8f"
+        }
+      ],
+      "tasks": ["imhead", "importfits", "simobserve", "simanalyze", "image", "quanta"],
+      "known_dispositions": []
+    },
+    {
+      "id": "sim_vla_ppdisk",
+      "script": "tutorials/sim_vla_ppdisk.py",
+      "domain": "simulation",
+      "phase": "1.0",
+      "tranche": 2,
+      "status": "implemented",
+      "guide_title": "Protoplanetary Disk Simulation - VLA-CASA6.7.2",
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=Protoplanetary_Disk_Simulation_-_VLA-CASA6.7.2",
+      "guide_oldid": 41904,
+      "datasets": [
+        {
+          "kind": "repo_file",
+          "repo_path": "libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits",
+          "url": "https://casa.nrao.edu/Data/EVLA/simulation/ppdisk672_GHz_50pc.fits",
+          "filename": "ppdisk672_GHz_50pc.fits",
+          "sha256": "e4416bfa0732251d5a7fef48e6c6f9cf8426de264626b63e7ad42fa76faef70e"
+        }
+      ],
+      "tasks": ["importfits", "immath", "simobserve", "simanalyze", "plotms", "tclean", "imhead", "imstat", "image"],
+      "known_dispositions": []
+    },
+    {
+      "id": "sim_alma_simalma",
+      "script": "tutorials/sim_alma_simalma.py",
+      "domain": "simulation",
+      "phase": "1.0",
+      "tranche": 2,
+      "status": "implemented",
+      "guide_title": "Simalma CASA 6.6.6",
+      "guide_url": "https://casaguides.nrao.edu/index.php/Simalma",
+      "guide_oldid": 41638,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/SimALMA/M51ha.fits.tgz",
+          "filename": "M51ha.fits.tgz",
+          "sha256": "7f7a90d092b6a3ba0eac1c26333dbef5301da2da58dfd291736dbfc43d6a05f6",
+          "extract": true,
+          "requires": ["M51ha.fits"]
+        }
+      ],
+      "tasks": ["simalma"],
+      "known_dispositions": ["CASA can overwrite TP analysis products with the ACA sky model (#2773). The independent control does not change the raw score."]
+    },
+    {
+      "id": "sim_aca",
+      "script": "tutorials/sim_aca.py",
+      "domain": "simulation",
+      "phase": "1.0",
+      "tranche": 2,
+      "status": "implemented",
+      "guide_title": "ACA Simulation CASA 6.5.4",
+      "guide_url": "https://casaguides.nrao.edu/index.php/ACA_Simulation",
+      "guide_oldid": 36834,
+      "datasets": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/SimALMA/M51ha.fits.tgz",
+          "filename": "M51ha.fits.tgz",
+          "sha256": "7f7a90d092b6a3ba0eac1c26333dbef5301da2da58dfd291736dbfc43d6a05f6",
+          "extract": true,
+          "requires": ["M51ha.fits"]
+        }
+      ],
+      "tasks": ["simobserve", "simanalyze"],
+      "known_dispositions": ["CASA 6.7.6.14 can stop at the upstream TP feather call. Check which products each run produced."]
+    },
+    {
+      "id": "sim_corruptions_tool",
+      "script": "tutorials/sim_corruptions_tool.py",
+      "domain": "simulation",
+      "phase": "1.0",
+      "tranche": null,
+      "status": "reference_only",
+      "guide_title": "Corrupting Simulated Data (Simulator Tool)",
+      "guide_url": "https://casaguides.nrao.edu/index.php/Corrupting_Simulated_Data_(Simulator_Tool)",
+      "guide_oldid": 23241,
+      "datasets": [],
+      "tasks": ["simulator", "measures", "quanta"],
+      "known_dispositions": [
+        "Reference guide with conceptual prose and pseudocode (sm.setnoise( ... options ... )) rather than a runnable tutorial script/dataset."
+      ]
+    }
+  ]
+}

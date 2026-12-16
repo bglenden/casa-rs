@@ -45,4 +45,4 @@ fi
 
 PYTHONDONTWRITEBYTECODE=1 MPLBACKEND=Agg \
   "$python_bin" -m pytest -q -p no:cacheprovider suites/perf/imager tools/simulation tools/atmosphere \
-  scripts/tutorial_parity "$@"
+  tools/tutorial-parity scripts/tutorial_parity "$@"

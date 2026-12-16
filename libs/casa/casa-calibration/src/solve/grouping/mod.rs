@@ -1078,8 +1078,7 @@ impl SolveAccumulator {
                     values: accumulations,
                     attempted: &mut self.attempted,
                     channelized: options.channelized,
-                    // Fringe uses the phase and weight even below the gain solver's amplitude cutoff.
-                    keep_zero_data: baseline_solve
+                    average_row_first: baseline_solve
                         || options.input_rows.is_accor()
                         || options.input_rows.is_fringe()
                         || self.direct_gain.is_some() && row.antenna1 == row.antenna2,
@@ -1099,6 +1098,11 @@ impl SolveAccumulator {
             if !delay {
                 row_weight += accumulated_weight;
             }
+        }
+        if delay && row_weight > 0.0 {
+            // SolveDataBuffer::Ok checks all correlations before enforcing
+            // parallel-hand solve weights, keeping the interval for refant=0.
+            self.attempted = true;
         }
         if row_weight > 0.0 {
             let time = if legacy_spline {

@@ -259,6 +259,16 @@ pub(super) fn load_correlation_types_by_ddid(
     Ok(out)
 }
 
-pub(super) fn pol_id_of_ddid(ddid_row: usize) -> i32 {
+pub(crate) fn pol_id_of_ddid(ddid_row: usize) -> i32 {
     ddid_row as i32
+}
+
+pub(crate) fn has_linear_full_pol(ms: &MeasurementSet) -> bool {
+    load_correlation_types_by_ddid(ms)
+        .map(|by_ddid| {
+            by_ddid
+                .values()
+                .any(|codes| codes.len() == 4 && codes.iter().all(|code| matches!(code, 9..=12)))
+        })
+        .unwrap_or(false)
 }

@@ -907,8 +907,8 @@ fn primary_beam_model(
 /// `BriggsCubeWeightor::initImgWeightCol` keeps its `allSwingPad` of 4
 /// with `multiField`, since each field's density is its own, and
 /// `fillImgWeightCol` adds half of it at each end (`refpix[3] += swingpad
-/// / 2`). It estimates no swing then (`estimateSwingChanPad`) unless
-/// several MeasurementSets are weighed apart, which one store excludes.
+/// / 2`). Under `multiField` its four guard planes keep frequency
+/// mosaics on the joint pass even for several MeasurementSets.
 const PER_FIELD_CUBE_DENSITY_PADDING: usize = 2;
 
 /// CASA's padded per-channel density grid of a cube with per-channel
@@ -956,6 +956,12 @@ fn cube_density_padding(
     specification::refuse_source_frame_cube_density(request)?;
     if !specification::cube_density_padded(request) {
         return Ok(None);
+    }
+    // BriggsCubeWeightor::initImgWeightCol sets allSwingPad=4 for
+    // multiField. This never triggers its >4 split for ordinary frequency
+    // mosaics. Each (MS, field) already has a distinct density key.
+    if per_field && matches!(request.gridder, Gridder::Mosaic { .. }) {
+        return Ok(Some(PER_FIELD_CUBE_DENSITY_PADDING));
     }
     stores::one_store(surveyed.stores, "a cube's per-channel density weighting")?;
     if per_field {
@@ -1131,7 +1137,7 @@ impl AwPlan {
     /// (#735: a cell's conjugate beam and its lookup depend on the whole
     /// frequency list). Reuse needs a directory generated for this request,
     /// complete and holding nothing else. Generation fills in the absent
-    /// cells of such a directory, and clears and regenerates any other.
+    /// cells of a matching or empty directory and refuses any other.
     /// Regeneration clears the cache first. The loader then checks each
     /// cell's sky increment against the image.
     ///
@@ -1176,19 +1182,14 @@ impl AwPlan {
         let shared = NativeCacheLock::shared(root)?;
         let state = AwCatalog::native_cache_state(root, input)?;
         let fill = match policy {
-            NativeAwCachePolicy::ReuseOnly if state.reusable() => return Ok((shared, None)),
-            NativeAwCachePolicy::ReuseOnly => {
-                return Err(PrepareError::AwCacheNotReusable { state });
+            NativeAwCachePolicy::ReuseOnly | NativeAwCachePolicy::GenerateMissing
+                if state.reusable() =>
+            {
+                return Ok((shared, None));
             }
-            NativeAwCachePolicy::GenerateMissing if state.reusable() => return Ok((shared, None)),
             NativeAwCachePolicy::GenerateMissing if state.fillable() => true,
-            NativeAwCachePolicy::GenerateMissing => {
-                tracing::warn!(
-                    "native AW cache {} does not belong to this request ({state}); \
-                     regenerating it",
-                    root.display()
-                );
-                false
+            NativeAwCachePolicy::ReuseOnly | NativeAwCachePolicy::GenerateMissing => {
+                return Err(PrepareError::AwCacheNotReusable { state });
             }
             NativeAwCachePolicy::Regenerate => false,
         };

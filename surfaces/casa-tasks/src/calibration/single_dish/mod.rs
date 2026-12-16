@@ -8,6 +8,8 @@ pub(crate) mod gain;
 mod gain_options;
 pub(crate) mod line_fit;
 mod smooth;
+#[cfg(test)]
+mod tests;
 
 use std::path::{Path, PathBuf};
 

@@ -42,7 +42,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0-rc2"
+version = "1.0.0-rc3"
 edition = "2024"
 license = "LGPL-3.0-or-later"
 rust-version = "1.99"
@@ -51,34 +51,34 @@ homepage = "https://bglenden.github.io/casa-rs/"
 repository = "https://github.com/bglenden/casa-rs"
 
 [workspace.dependencies]
-casa-calibration = { path = "libs/casa/casa-calibration", version = "1.0.0-rc2" }
-casa-singledish = { path = "libs/casa/casa-singledish", version = "1.0.0-rc2" }
-casa-simulation = { path = "libs/casa/casa-simulation", version = "1.0.0-rc2" }
-casa-atmosphere = { path = "libs/casa/casa-atmosphere", version = "1.0.0-rc2" }
-casa-flagging = { path = "libs/casa/casa-flagging", version = "1.0.0-rc2" }
-casa-ms = { path = "libs/casacore/casa-ms", version = "1.0.0-rc2" }
-casa-mstransform = { path = "libs/casa/casa-mstransform", version = "1.0.0-rc2" }
-casa-vla = { path = "libs/casa/casa-vla", version = "1.0.0-rc2" }
-casa-aipsio = { path = "libs/casacore/casa-aipsio", version = "1.0.0-rc2" }
-casa-components = { path = "libs/casa/casa-components", version = "1.0.0-rc2" }
-casa-coordinates = { path = "libs/casacore/casa-coordinates", version = "1.0.0-rc2" }
-casa-core = { path = "libs/casacore/casa-core", version = "1.0.0-rc2" }
-casa-fft = { path = "libs/casacore/casa-fft", version = "1.0.0-rc2" }
-casa-imageanalysis = { path = "libs/casa/casa-imageanalysis", version = "1.0.0-rc2" }
-casa-images = { path = "libs/casacore/casa-images", version = "1.0.0-rc2" }
-casa-imaging = { path = "libs/imaging/casa-imaging", version = "1.0.0-rc2" }
-casa-imaging-deconvolution = { path = "libs/imaging/casa-imaging-deconvolution", version = "1.0.0-rc2" }
-casa-imaging-metal = { path = "libs/imaging/casa-imaging-metal", version = "1.0.0-rc2" }
-casa-imaging-model = { path = "libs/imaging/casa-imaging-model", version = "1.0.0-rc2" }
-casa-imaging-operator = { path = "libs/imaging/casa-imaging-operator", version = "1.0.0-rc2" }
-casa-imaging-products = { path = "libs/imaging/casa-imaging-products", version = "1.0.0-rc2" }
-casa-imaging-runtime = { path = "libs/imaging/casa-imaging-runtime", version = "1.0.0-rc2" }
-casa-imaging-singledish = { path = "libs/imaging/casa-imaging-singledish", version = "1.0.0-rc2" }
-casa-lattices = { path = "libs/casacore/casa-lattices", version = "1.0.0-rc2" }
-casa-measures = { path = "libs/casacore/casa-measures", version = "1.0.0-rc2" }
-casa-numerics = { path = "libs/casacore/casa-numerics", version = "1.0.0-rc2" }
-casa-observation = { path = "libs/casacore/casa-observation", version = "1.0.0-rc2" }
-casa-tables = { path = "libs/casacore/casa-tables", version = "1.0.0-rc2" }
+casa-calibration = { path = "libs/casa/casa-calibration", version = "1.0.0-rc3" }
+casa-singledish = { path = "libs/casa/casa-singledish", version = "1.0.0-rc3" }
+casa-simulation = { path = "libs/casa/casa-simulation", version = "1.0.0-rc3" }
+casa-atmosphere = { path = "libs/casa/casa-atmosphere", version = "1.0.0-rc3" }
+casa-flagging = { path = "libs/casa/casa-flagging", version = "1.0.0-rc3" }
+casa-ms = { path = "libs/casacore/casa-ms", version = "1.0.0-rc3" }
+casa-mstransform = { path = "libs/casa/casa-mstransform", version = "1.0.0-rc3" }
+casa-vla = { path = "libs/casa/casa-vla", version = "1.0.0-rc3" }
+casa-aipsio = { path = "libs/casacore/casa-aipsio", version = "1.0.0-rc3" }
+casa-components = { path = "libs/casa/casa-components", version = "1.0.0-rc3" }
+casa-coordinates = { path = "libs/casacore/casa-coordinates", version = "1.0.0-rc3" }
+casa-core = { path = "libs/casacore/casa-core", version = "1.0.0-rc3" }
+casa-fft = { path = "libs/casacore/casa-fft", version = "1.0.0-rc3" }
+casa-imageanalysis = { path = "libs/casa/casa-imageanalysis", version = "1.0.0-rc3" }
+casa-images = { path = "libs/casacore/casa-images", version = "1.0.0-rc3" }
+casa-imaging = { path = "libs/imaging/casa-imaging", version = "1.0.0-rc3" }
+casa-imaging-deconvolution = { path = "libs/imaging/casa-imaging-deconvolution", version = "1.0.0-rc3" }
+casa-imaging-metal = { path = "libs/imaging/casa-imaging-metal", version = "1.0.0-rc3" }
+casa-imaging-model = { path = "libs/imaging/casa-imaging-model", version = "1.0.0-rc3" }
+casa-imaging-operator = { path = "libs/imaging/casa-imaging-operator", version = "1.0.0-rc3" }
+casa-imaging-products = { path = "libs/imaging/casa-imaging-products", version = "1.0.0-rc3" }
+casa-imaging-runtime = { path = "libs/imaging/casa-imaging-runtime", version = "1.0.0-rc3" }
+casa-imaging-singledish = { path = "libs/imaging/casa-imaging-singledish", version = "1.0.0-rc3" }
+casa-lattices = { path = "libs/casacore/casa-lattices", version = "1.0.0-rc3" }
+casa-measures = { path = "libs/casacore/casa-measures", version = "1.0.0-rc3" }
+casa-numerics = { path = "libs/casacore/casa-numerics", version = "1.0.0-rc3" }
+casa-observation = { path = "libs/casacore/casa-observation", version = "1.0.0-rc3" }
+casa-tables = { path = "libs/casacore/casa-tables", version = "1.0.0-rc3" }
 nalgebra = "0.33"
 ndarray = "0.17"
 num-complex = "0.4"

@@ -567,15 +567,12 @@ fn primary_beam_frequency_supported(model: AnalyticPrimaryBeamModel, frequency_h
 }
 
 /// The EVLA common beam CASA applies at `frequency_hz`
-/// ([`EvlaPowerPattern::at`]) in the bands imaging supports: L, S, C and X
-/// ([`EvlaBand::of`], with CASA's precedence where they overlap). Other
-/// frequencies fail closed instead of borrowing another band's beam.
+/// ([`EvlaPowerPattern::at`]) across the bands in `PBMath1DEVLA::feed`:
+/// P, L, S, C, X, U, K, A, and Q ([`EvlaBand::of`], with CASA's precedence
+/// where they overlap). Frequencies outside all EVLA bands fail closed instead
+/// of borrowing another band's beam.
 fn evla_common_pattern(frequency_hz: f64) -> Option<EvlaPowerPattern> {
-    matches!(
-        EvlaBand::of(frequency_hz),
-        Some(EvlaBand::L | EvlaBand::S | EvlaBand::C | EvlaBand::X)
-    )
-    .then(|| EvlaPowerPattern::at(frequency_hz))
+    EvlaBand::of(frequency_hz).map(|_| EvlaPowerPattern::at(frequency_hz))
 }
 
 #[cfg(test)]

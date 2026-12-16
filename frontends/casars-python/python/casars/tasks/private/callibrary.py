@@ -3,6 +3,10 @@
 
 import ast
 
+# Preserve CASA's [] signature. Only an explicit mapping belongs in the
+# live record. Omitted mappings get the lists created by cldefinstance.
+_DEFAULT_MAP: list[int] = []
+
 
 _SELECTIONS = ('field', 'intent', 'spw', 'obs')
 _INTERPOLATION = ('tinterp', 'finterp', 'reach')
@@ -80,7 +84,7 @@ class callibrary:
         return len(self.cld)
 
     def addold(self, field='', spw='', intent='', gaintable='', gainfield='',
-               interp='', spwmap=[], calwt=False):
+               interp='', spwmap=_DEFAULT_MAP, calwt=False):
         """Translate task-style apply arguments to calibration-library entries."""
         if len(gaintable) < 1:
             raise Exception('Please specify at least a gaintable.')
@@ -102,7 +106,7 @@ class callibrary:
             )
 
     def add(self, caltable, field='', intent='', spw='', obs='', tinterp='',
-            finterp='', reach='', calwt=True, obsmap=[], fldmap=[], spwmap=[], antmap=[]):
+            finterp='', reach='', calwt=True, obsmap=_DEFAULT_MAP, fldmap=_DEFAULT_MAP, spwmap=_DEFAULT_MAP, antmap=_DEFAULT_MAP):
         """Add a slice to a table, or add separate slices to a list of tables."""
         fields = dict(zip(_SELECTIONS + _INTERPOLATION,
                           (field, intent, spw, obs, tinterp, finterp, reach), strict=True))
@@ -135,12 +139,14 @@ class callibrary:
             )
 
     def parsetorec(self, caltable, field='', intent='', spw='', obs='', tinterp='linear',
-                   finterp='', reach='', calwt=True, obsmap=[], fldmap=[], spwmap=[], antmap=[]):
+                   finterp='', reach='', calwt=True, obsmap=_DEFAULT_MAP, fldmap=_DEFAULT_MAP, spwmap=_DEFAULT_MAP, antmap=_DEFAULT_MAP):
         """Add a normalized slice record, preserving its supplied values."""
         entry = self.cldefinstance()
         entry.update(field=field, intent=intent, spw=spw, obs=obs, tinterp=tinterp,
-                     finterp=finterp, reach=reach, obsmap=obsmap, fldmap=fldmap,
-                     spwmap=spwmap, antmap=antmap)
+                     finterp=finterp, reach=reach)
+        for key, value in zip(_MAPPINGS, (obsmap, fldmap, spwmap, antmap), strict=True):
+            if value is not _DEFAULT_MAP:
+                entry[key] = value
         self.addrec({caltable: entry}, calwt)
 
     def addrec(self, crec, calwt):
@@ -226,7 +232,7 @@ class callibrary:
 
 
 def applycaltocallib(filename, append=False, field='', spw='', intent='', gaintable='',
-                     gainfield='', interp='', spwmap=[], calwt=True):
+                     gainfield='', interp='', spwmap=_DEFAULT_MAP, calwt=True):
     """Write task-style apply arguments as a calibration-library file."""
     if len(filename) < 1:
         raise Exception('Please specify a filename')

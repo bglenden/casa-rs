@@ -175,6 +175,24 @@ impl AveragedScatterOutput<'_> {
                 })
                 .collect();
             Some(MsScatterPlotMsAverageIds::ScanFieldAndAntenna(ids))
+        } else if *direct_time_projection
+            && *spans_scan_or_field
+            && !*vector_span_models
+            && matches!(spec.x_axis, MsAxis::Channel | MsAxis::Frequency)
+            && let Some(groups) = *time_bins
+        {
+            // PlotMS labels the whole output buffer with its first scan,
+            // even for baselines absent from the first integration.
+            let ids = groups
+                .buffers()
+                .iter()
+                .flat_map(|buffer| {
+                    let slot = groups.first_row_slot(buffer.start);
+                    let ids = (selected_scan_numbers[slot], selected_field_ids[slot]);
+                    std::iter::repeat_n(ids, buffer.len())
+                })
+                .collect();
+            Some(MsScatterPlotMsAverageIds::ScanAndField(ids))
         } else if *vector_span_models && let Some(groups) = *time_bins {
             let ids = groups
                 .model_metadata_slots()

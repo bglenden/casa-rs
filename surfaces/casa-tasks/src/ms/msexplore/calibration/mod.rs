@@ -325,8 +325,8 @@ fn default_axes(subtype: &str) -> [Axis; 2] {
     match subtype {
         "B Jones" => [Channel, Amplitude],
         "BPOLY" => [Frequency, Amplitude],
-        "K Jones" => [Antenna1, Amplitude],
         subtype if subtype.starts_with("KAntPos") => [Antenna1, Amplitude],
+        subtype if subtype.starts_with('K') => [Antenna1, Amplitude],
         subtype if subtype.contains("TSYS") => [Channel, Amplitude],
         "TOpac" => [Time, Opacity],
         "F Jones" => [Time, Tec],
@@ -428,4 +428,41 @@ fn write_export(
         file.persist_noclobber(destination)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Axis, default_axes, samples::axis_supports_subtype};
+
+    #[test]
+    fn delay_axis_supports_all_k_delay_subtypes_and_fringe() {
+        for subtype in [
+            "K Jones",
+            "Kcross Jones",
+            "KMBD Jones",
+            "K WVR",
+            "Fringe Jones",
+        ] {
+            assert!(
+                axis_supports_subtype(Axis::Delay, subtype, true),
+                "{subtype} should support delay with FPARAM"
+            );
+        }
+        assert!(!axis_supports_subtype(Axis::Delay, "KAntPos Jones", true));
+        assert!(!axis_supports_subtype(Axis::Delay, "G Jones", true));
+        assert!(!axis_supports_subtype(Axis::Delay, "Kcross Jones", false));
+        assert!(axis_supports_subtype(
+            Axis::AntennaPosition,
+            "KAntPos Jones",
+            true
+        ));
+        assert_eq!(
+            default_axes("Kcross Jones"),
+            [Axis::Antenna1, Axis::Amplitude]
+        );
+        assert_eq!(
+            default_axes("KMBD Jones"),
+            [Axis::Antenna1, Axis::Amplitude]
+        );
+    }
 }

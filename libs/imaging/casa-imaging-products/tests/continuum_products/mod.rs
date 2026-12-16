@@ -1051,7 +1051,7 @@ fn primary_beam_plan_rejects_a_cube_crossing_the_evla_x_band_boundary() {
         ReconstructionBasis::ChannelLocal { channels: 2 },
         ReconstructionAlgorithm::Dirty,
         2,
-        [11.880e9, 128.0e6],
+        [49.900e9, 128.0e6],
         vec![ImageDomainSpec::new(
             ImageDomainRole::Main,
             ImageShape::new(SHAPE[0], SHAPE[1]),
@@ -1071,7 +1071,7 @@ fn primary_beam_plan_rejects_a_cube_crossing_the_evla_x_band_boundary() {
                 model: AnalyticPrimaryBeamModel::CasaEvlaCommon,
                 output_channel: 1,
                 frequency_hz,
-            } if frequency_hz == 12.008e9
+            } if frequency_hz == 50.028e9
         )
     };
     assert!(unsupported(

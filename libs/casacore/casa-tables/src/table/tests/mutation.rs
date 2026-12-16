@@ -1282,3 +1282,82 @@ fn insert_row_validates_against_schema() {
     )]);
     assert!(table.insert_row(0, bad_row).is_err());
 }
+
+#[test]
+fn mixed_overrides_replace_existing_values() {
+    for manager in [
+        DataManagerKind::IncrementalStMan,
+        DataManagerKind::StandardStMan,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = TableSchema::new(vec![
+            ColumnSchema::scalar("KEEP", PrimitiveType::Int32),
+            ColumnSchema::scalar("STREAM", PrimitiveType::Int32),
+            ColumnSchema::scalar("CHANGE", PrimitiveType::Int32),
+        ])
+        .unwrap();
+        let mut table = Table::with_schema(schema);
+        for n in 0..3 {
+            table
+                .add_row(RecordValue::new(vec![
+                    RecordField::new("STREAM", Value::Scalar(ScalarValue::Int32(-2))),
+                    RecordField::new("KEEP", Value::Scalar(ScalarValue::Int32(n))),
+                    RecordField::new("CHANGE", Value::Scalar(ScalarValue::Int32(-1))),
+                ]))
+                .unwrap();
+        }
+        let mut overrides = ColumnOverrides::for_row_count(3);
+        overrides.insert_values(
+            "CHANGE",
+            (10..13)
+                .map(|n| Some(Value::Scalar(ScalarValue::Int32(n))))
+                .collect(),
+        );
+        let mut stream = StreamingScalarColumnWriter::create(
+            dir.path().join("stream.tmp"),
+            3,
+            StreamedScalarType::Int32,
+        )
+        .unwrap();
+        for n in 20..23 {
+            stream.push(Some(ScalarValue::Int32(n))).unwrap();
+        }
+        overrides.insert_streamed_scalar("STREAM", stream.finish().unwrap());
+        table
+            .prepare_write()
+            .save_with_column_overrides(
+                TableOptions::new(dir.path()).with_data_manager(manager),
+                &HashMap::new(),
+                &overrides,
+            )
+            .unwrap();
+        let reopened = Table::open(TableOptions::new(dir.path())).unwrap();
+        for n in 0..3 {
+            assert_eq!(
+                reopened
+                    .column_accessor("STREAM")
+                    .unwrap()
+                    .scalar_cell(n)
+                    .unwrap(),
+                &ScalarValue::Int32(20 + n as i32)
+            );
+            assert_eq!(
+                reopened
+                    .column_accessor("KEEP")
+                    .unwrap()
+                    .scalar_cell(n)
+                    .unwrap(),
+                &ScalarValue::Int32(n as i32)
+            );
+            assert_eq!(
+                reopened
+                    .column_accessor("CHANGE")
+                    .unwrap()
+                    .scalar_cell(n)
+                    .unwrap(),
+                &ScalarValue::Int32(10 + n as i32),
+                "{manager:?}"
+            );
+        }
+    }
+}

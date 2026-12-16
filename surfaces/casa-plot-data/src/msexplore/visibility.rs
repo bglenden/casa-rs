@@ -2,31 +2,77 @@
 
 use super::*;
 
+pub(super) enum FlagPlane<'a> {
+    Borrowed(ndarray::ArrayView2<'a, bool>),
+    Mapped(std::cell::Ref<'a, ndarray::ArrayD<bool>>),
+}
+
+impl FlagPlane<'_> {
+    pub(super) fn view(&self) -> ndarray::ArrayView2<'_, bool> {
+        match self {
+            Self::Borrowed(view) => *view,
+            Self::Mapped(array) => array
+                .view()
+                .into_dimensionality::<Ix2>()
+                .expect("validated FLAG cell dimensionality"),
+        }
+    }
+}
+
 pub(super) fn visibility_flags<'a>(
-    column: &'a SelectedArrayColumn<'_>,
+    column: &'a SelectedArrayColumn<'a>,
     row: usize,
     [correlations, channels]: [usize; 2],
-) -> Result<ndarray::ArrayView2<'a, bool>, String> {
-    let flags = match column.get(row)? {
-        ArrayValue::Bool(values) => values.view().into_dimensionality::<Ix2>().map_err(|_| {
-            "msexplore expects FLAG cells with shape [num_corr, num_chan]".to_string()
-        })?,
-        other => {
-            return Err(format!(
-                "msexplore requires BOOL flag cells, found {:?}",
-                other.primitive_type()
-            ));
-        }
+) -> Result<FlagPlane<'a>, String> {
+    let cell = column.get(row)?;
+    let (plane, actual_shape) = match cell {
+        super::selected_columns::CellRef::Borrowed(value) => match value {
+            ArrayValue::Bool(values) => {
+                let shape = [
+                    *values.shape().first().unwrap_or(&0),
+                    *values.shape().get(1).unwrap_or(&0),
+                ];
+                let view = values.view().into_dimensionality::<Ix2>().map_err(|_| {
+                    "msexplore expects FLAG cells with shape [num_corr, num_chan]".to_string()
+                })?;
+                (FlagPlane::Borrowed(view), shape)
+            }
+            other => {
+                return Err(format!(
+                    "msexplore requires BOOL flag cells, found {:?}",
+                    other.primitive_type()
+                ));
+            }
+        },
+        super::selected_columns::CellRef::Cached(value) => match &*value {
+            ArrayValue::Bool(values) => {
+                if values.ndim() != 2 {
+                    return Err(
+                        "msexplore expects FLAG cells with shape [num_corr, num_chan]".to_string(),
+                    );
+                }
+                let shape = [values.shape()[0], values.shape()[1]];
+                let mapped = std::cell::Ref::map(value, |v| match v {
+                    ArrayValue::Bool(arr) => arr,
+                    _ => unreachable!("matched Bool ArrayValue"),
+                });
+                (FlagPlane::Mapped(mapped), shape)
+            }
+            other => {
+                return Err(format!(
+                    "msexplore requires BOOL flag cells, found {:?}",
+                    other.primitive_type()
+                ));
+            }
+        },
     };
-    if flags.shape() != [correlations, channels] {
+    if actual_shape != [correlations, channels] {
         return Err(format!(
             "visibility flag shape {:?} does not match data shape [{}, {}]",
-            flags.shape(),
-            correlations,
-            channels,
+            actual_shape, correlations, channels,
         ));
     }
-    Ok(flags)
+    Ok(plane)
 }
 
 pub(super) fn float_axis_values(
@@ -266,6 +312,7 @@ pub(super) fn compute_axis_value(
     }
     match axis {
         MsAxis::Time => Ok(Some(row.time)),
+        MsAxis::Field => Ok(Some(f64::from(field_id_value))),
         MsAxis::Interval => Ok(row.interval),
         axis if axis.uses_uvw() => Ok(uvw_coordinate(axis, row.uvw, channel_bin, spectral_context)),
         MsAxis::Channel => Ok(Some(channel_bin.display_channel() as f64)),

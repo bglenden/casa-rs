@@ -12,8 +12,8 @@
 //! nothing); it holds no target, so `TARGET` repeats the direction, as MSv2
 //! writers without a separate target write it.
 
+use super::column_blocks::{Failure, RowBlock};
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use casa_core::measures::direction::DirectionRef;
@@ -93,87 +93,6 @@ impl GeneratedPointing {
             Some(error) => Err(error),
             None => Ok(()),
         }
-    }
-}
-
-#[derive(Default)]
-struct Failure {
-    failed: AtomicBool,
-    error: Mutex<Option<ObservationError>>,
-}
-
-impl Failure {
-    fn is_failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
-    }
-
-    fn record(&self, error: ObservationError) {
-        let mut guard = self.error.lock().expect("pointing failure mutex");
-        if guard.is_none() {
-            *guard = Some(error);
-            self.failed.store(true, Ordering::Release);
-        }
-    }
-
-    fn take(&self) -> Option<ObservationError> {
-        self.error.lock().expect("pointing failure mutex").take()
-    }
-}
-
-enum Slot<T> {
-    Ready(Option<T>),
-    Taken,
-}
-
-struct RowBlock<T> {
-    segment: usize,
-    first: usize,
-    slots: Vec<Slot<T>>,
-}
-
-impl<T> RowBlock<T> {
-    fn new() -> Self {
-        Self {
-            segment: 0,
-            first: 0,
-            slots: Vec::new(),
-        }
-    }
-
-    fn clear(&mut self) {
-        self.slots = Vec::new();
-    }
-
-    fn take(
-        &mut self,
-        segment: usize,
-        row: usize,
-        load: impl FnOnce() -> Result<Vec<Option<T>>, ObservationError>,
-    ) -> Result<Option<T>, ObservationError> {
-        if self.segment == segment && row >= self.first && row - self.first < self.slots.len() {
-            let index = row - self.first;
-            if let Slot::Ready(value) = std::mem::replace(&mut self.slots[index], Slot::Taken) {
-                if index + 1 == self.slots.len() {
-                    self.clear();
-                }
-                return Ok(value);
-            }
-        }
-        let loaded = load()?;
-        let len = loaded.len();
-        let mut iter = loaded.into_iter().map(Slot::Ready);
-        let first = match iter.next() {
-            Some(Slot::Ready(value)) => value,
-            _ => None,
-        };
-        if len <= 1 {
-            self.clear();
-            return Ok(first);
-        }
-        self.segment = segment;
-        self.first = row;
-        self.slots = std::iter::once(Slot::Taken).chain(iter).collect();
-        Ok(first)
     }
 }
 
@@ -440,15 +359,7 @@ fn copy_empty_optional_schema(
         .measurement_set()
         .subtable(SubtableId::Pointing)
         .expect("planned POINTING schema");
-    let schema = source.schema().expect("planned schema");
-    let mut table = Table::with_schema(schema.clone());
-    *table.keywords_mut() = source.keywords().clone();
-    table.set_info(source.info().clone());
-    for column in schema.columns() {
-        if let Some(keywords) = source.column_keywords(column.name()) {
-            table.set_column_keywords(column.name(), keywords.clone());
-        }
-    }
+    let table = super::msv2_ancillary::empty_like(source)?;
     *subtable_mut(ms, SubtableId::Pointing).map_err(storage)? = table;
     Ok(GeneratedPointing::empty())
 }

@@ -1334,6 +1334,16 @@ fn publish_deconvolve_products(
     let free = free_memory(&context.host, &context.policy);
     let workers = team.workers();
     let mut writer = CasaImageWriter::for_domains([domain_output]);
+    // SIImageStore and SIImageStoreMultiTerm use the principal sum of
+    // weights for new members, or the residual for standalone inputs.
+    let reference = |name| product_path(&imaging.imagename, &inspected.family.names(name)[0]);
+    let sumwt = reference("sumwt");
+    let origin = if sumwt.is_dir() {
+        sumwt
+    } else {
+        reference("residual")
+    };
+    writer.inherit_product_memory(&origin)?;
     if let Some(alpha) = mem_alpha {
         writer.set_mem_alpha(alpha)?;
     }

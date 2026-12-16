@@ -84,3 +84,11 @@ and `resources/casa-compat/upstream-image-tool-tests` come from the CASA
 Their original copyright notices and GNU Library General Public License
 version 2 or later terms are retained. The test source is included with its
 [license](resources/casa-compat/upstream-image-tests/6.7.6.14/LICENSE).
+
+## CASA Guides
+
+The Jupytext tutorial scripts under `tutorials/` preserve explanatory prose and
+scientific workflows adapted from the NRAO CASA Guides wiki
+(<https://casaguides.nrao.edu/>), Copyright (c) Associated Universities, Inc. /
+National Radio Astronomy Observatory (NRAO). Each tutorial script links to its
+source CASA Guide page and pinned MediaWiki revision (`oldid`).

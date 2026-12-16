@@ -180,9 +180,8 @@ mod workers;
 fn unsupported_primary_beam_frequency_rejects_in_preparation() {
     let _execution_guard = EXECUTION_LOCK.lock().expect("execution lock");
     let root = tempfile::tempdir().expect("test root");
-    // This existing fixture labels 44 GHz as EVLA; the selected common EVLA
-    // model represents only L/S/C, unlike the separate legacy-VLA Q model.
-    let measurement_set = vla_aw_measurement_set(root.path());
+    // Label an EVLA fixture at 55 GHz, outside every PBMath1DEVLA band.
+    let measurement_set = out_of_band_evla_measurement_set(root.path());
     let image_name = root.path().join("unsupported-beam");
     let imaging = request(
         &measurement_set,
@@ -220,16 +219,20 @@ fn unsupported_primary_beam_frequency_rejects_in_preparation() {
         panic!("expected explicit coverage error, found {error:?}");
     };
     // The default continuum axis is LSRK: validate the transformed output
-    // frequency, not the source's exactly 44-GHz TOPO channel.
-    assert_ne!(*frequency_hz, 44.0e9);
-    assert!((*frequency_hz - 44.0e9).abs() < 2.0e6);
+    // frequency, not the source's exactly 55-GHz TOPO channel.
+    assert_ne!(*frequency_hz, 55.0e9);
+    assert!((*frequency_hz - 55.0e9).abs() < 2.0e6);
     // Only preparation ran: nothing but the input is in the output
     // directory.
     let entries = std::fs::read_dir(root.path())
         .expect("output directory")
         .map(|entry| entry.expect("entry").file_name())
         .collect::<Vec<_>>();
-    assert_eq!(entries, ["vla-aw-input.ms"], "no pass or product may run");
+    assert_eq!(
+        entries,
+        ["out-of-band-evla-input.ms"],
+        "no pass or product may run"
+    );
 }
 
 #[test]

@@ -470,3 +470,98 @@ fn msv4_observation_uvrange_on_non_uv_plot_avgantenna_avgtime_and_msselect_refus
         .expect_err("msselect on MSv4 must refuse");
     assert!(err.contains("msselect"), "unexpected error: {err}");
 }
+
+#[test]
+fn antenna2_color_tracks_second_endpoint_in_both_formats() {
+    let (_temp, v2, v4) = unpack_and_convert_fixture();
+    let ms = MeasurementSet::open(&v2).unwrap();
+    let obs = open(&v4, &OpenOptions::default()).unwrap();
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime);
+    plot.color_by = MsColorAxis::parse("ant2").unwrap();
+    let selected = |path: &Path| {
+        let mut spec = spec_for(path, plot.clone());
+        spec.selection.selectdata = true;
+        spec.selection.scan = Some("3".to_string());
+        spec
+    };
+    let second = casa_ms::columns::main_ids::antenna2(ms.main_table());
+    let mut expected = std::collections::BTreeMap::new();
+    for (index, payload) in [
+        build_msexplore_payload(&ms, &selected(&v2)).unwrap(),
+        build_observation_msexplore_payload(obs.as_ref(), &selected(&v4), true, None, false)
+            .unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let MsPlotPayload::Scatter(scatter) = payload else {
+            panic!("expected scatter");
+        };
+        assert!(scatter.series.len() > 1);
+        let groups = scatter.series.len();
+        assert!(scatter.series.iter().any(|s| s.color_group == "antenna2-9"));
+        for series in scatter.series {
+            let antenna = series.color_group.strip_prefix("antenna2-").unwrap();
+            assert_eq!(series.label, format!("Antenna {antenna}"));
+            assert!(!series.points.is_empty());
+            if index == 0 {
+                assert_eq!(series.points.len(), series.provenance.len());
+                for point in series.provenance {
+                    assert_eq!(second.get(point.row).unwrap().to_string(), antenna);
+                }
+                expected.insert(series.color_group, series.points.len());
+            } else {
+                assert_eq!(expected[&series.color_group], series.points.len());
+            }
+        }
+        assert_eq!(groups, expected.len());
+    }
+}
+
+#[test]
+fn channel_color_tracks_channel_bins_in_both_formats() {
+    let (_temp, v2, v4) = unpack_and_convert_fixture();
+    let ms = MeasurementSet::open(&v2).unwrap();
+    let obs = open(&v4, &OpenOptions::default()).unwrap();
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime);
+    plot.color_by = MsColorAxis::parse("chan").unwrap();
+    let selected = |path: &Path| {
+        let mut spec = spec_for(path, plot.clone());
+        spec.selection.selectdata = true;
+        spec.selection.scan = Some("3".to_string());
+        spec
+    };
+    let mut expected = std::collections::BTreeMap::new();
+    for (index, payload) in [
+        build_msexplore_payload(&ms, &selected(&v2)).unwrap(),
+        build_observation_msexplore_payload(obs.as_ref(), &selected(&v4), true, None, false)
+            .unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let MsPlotPayload::Scatter(scatter) = payload else {
+            panic!("expected scatter");
+        };
+        assert!(scatter.series.len() > 1);
+        let groups = scatter.series.len();
+        assert!(scatter.series.iter().any(|s| s.color_group == "channel-0"));
+        for series in scatter.series {
+            let channel = series.color_group.strip_prefix("channel-").unwrap();
+            let ch_num: usize = channel.parse().unwrap();
+            assert_eq!(series.label, format!("Channel {channel}"));
+            assert!(!series.points.is_empty());
+            if index == 0 {
+                assert_eq!(series.points.len(), series.provenance.len());
+                for point in series.provenance {
+                    assert_eq!(point.chan_start, ch_num);
+                    assert_eq!(point.chan_end, ch_num + 1);
+                }
+                expected.insert(series.color_group, series.points.len());
+            } else {
+                assert_eq!(expected[&series.color_group], series.points.len());
+            }
+        }
+        assert_eq!(groups, expected.len());
+    }
+}

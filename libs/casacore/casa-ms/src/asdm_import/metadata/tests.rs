@@ -151,3 +151,90 @@ fn legacy_packed_polarization_joins_the_full_product_window_in_the_emitted_catal
         .collect::<Vec<_>>();
     assert_eq!(widths, [2., -2.]);
 }
+
+#[test]
+fn syspower_binary_keeps_selected_scans_and_excludes_out_of_scan_rows() {
+    use super::binary;
+    use crate::asdm_import::{ImportOptions, OutputFormat};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let boundary = "--MIME_boundary";
+    let mut payload = Vec::new();
+    payload.extend_from_slice(
+        format!(
+            "{boundary}\nContent-Type: text/xml\n<?xml version=\"1.0\"?>\
+             <SysPowerTable><Attributes>\
+             <antennaId/><spectralWindowId/><feedId/><timeInterval/><numReceptor/>\
+             <switchedPowerDifference/><switchedPowerSum/><requantizerGain/>\
+             </Attributes><BulkStoreRef byteOrder=\"Little_Endian\"/></SysPowerTable>\n\
+             {boundary}\nContent-ID: <content.bin>\n\n"
+        )
+        .as_bytes(),
+    );
+    let push_str = |buf: &mut Vec<u8>, text: &str| {
+        buf.extend_from_slice(&(text.len() as i32).to_le_bytes());
+        buf.extend_from_slice(text.as_bytes());
+    };
+    for kind in ["SysPowerTable", "ASDM"] {
+        push_str(&mut payload, "uid://test");
+        push_str(&mut payload, "0");
+        push_str(&mut payload, kind);
+        push_str(&mut payload, "3");
+        push_str(&mut payload, "");
+    }
+    payload.extend_from_slice(&(3_i32).to_le_bytes());
+    let mut push_syspower_row = |mid: i64, diff: f32, sum: f32, gain: f32| {
+        push_str(&mut payload, "Antenna_1");
+        push_str(&mut payload, "SpectralWindow_2");
+        payload.extend_from_slice(&0_i32.to_le_bytes()); // feedId
+        payload.extend_from_slice(&mid.to_le_bytes()); // timeInterval mid
+        payload.extend_from_slice(&100_i64.to_le_bytes()); // timeInterval duration
+        payload.extend_from_slice(&1_i32.to_le_bytes()); // numReceptor
+        for val in [diff, sum, gain] {
+            payload.push(1);
+            payload.extend_from_slice(&1_i32.to_le_bytes());
+            payload.extend_from_slice(&(val.to_bits() as i32).to_le_bytes());
+        }
+    };
+    push_syspower_row(150, 1.0, 2.0, 3.0); // intersects scan [100, 300)
+    push_syspower_row(500, 9.0, 9.0, 9.0); // outside scan [100, 300) -> excluded
+    push_syspower_row(250, 4.0, 5.0, 6.0); // intersects scan [100, 300)
+    payload.extend_from_slice(format!("\n{boundary}--\n").as_bytes());
+    fs::write(tmp.path().join("SysPower.bin"), payload).unwrap();
+
+    let joins = Joins {
+        antennas: BTreeMap::from([(1, 0)]),
+        windows: BTreeMap::from([(2, 0)]),
+        ..Default::default()
+    };
+    let counts = BTreeMap::from([("SysPower".to_owned(), 3_usize)]);
+    let mut out = ArchiveMetadata {
+        limit: usize::MAX,
+        ..Default::default()
+    };
+    let opts = ImportOptions {
+        input: tmp.path().to_path_buf(),
+        output: tmp.path().join("out.ms"),
+        format: OutputFormat::Msv2,
+        scans: String::new(),
+        process_flags: false,
+        apply_flags: false,
+        process_pointing: false,
+        process_caldevice: false,
+        process_syspower: true,
+        flag_backup: false,
+        flag_time_buffer_s: 0.0,
+        memory_bytes: usize::MAX,
+    };
+    binary::read(tmp.path(), &[(100, 300)], &counts, &joins, &mut out, &opts).unwrap();
+    let rows = &out.tables["SYSPOWER"];
+    assert_eq!(rows.len(), 2);
+    let times = rows
+        .iter()
+        .map(|row| match row.get("TIME") {
+            Some(Value::Scalar(ScalarValue::Float64(t))) => *t,
+            other => panic!("unexpected TIME cell: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(times, vec![150e-9, 250e-9]);
+}

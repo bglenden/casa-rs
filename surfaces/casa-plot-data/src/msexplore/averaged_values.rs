@@ -20,23 +20,18 @@ pub(super) fn finalize_averaged_axis_value(
     }
     match axis {
         MsAxis::Time => {
-            let samples = accumulator
+            let stats = accumulator
                 .numeric_axis_samples
                 .iter()
                 .find(|(candidate, _)| *candidate == axis)
-                .map(|(_, samples)| samples)?;
+                .map(|(_, stats)| *stats)?;
             if avgtime_enabled {
-                if samples.len() == 1 {
-                    return Some(
-                        samples[0]
-                            - average_float_samples(&accumulator.time_interval_samples)? / 2.0,
-                    );
+                if stats.count == 1 {
+                    return Some(stats.min - accumulator.time_interval.mean()? / 2.0);
                 }
-                let min_time = samples.iter().copied().min_by(f64::total_cmp)?;
-                let max_time = samples.iter().copied().max_by(f64::total_cmp)?;
-                return Some(min_time + (max_time - min_time) / 2.0);
+                return Some(stats.min + (stats.max - stats.min) / 2.0);
             }
-            average_float_samples(samples)
+            stats.mean()
         }
         MsAxis::Flag => accumulator
             .has_flag_samples
@@ -52,6 +47,6 @@ pub(super) fn finalize_averaged_axis_value(
             .numeric_axis_samples
             .iter()
             .find(|(candidate, _)| *candidate == axis)
-            .and_then(|(_, samples)| average_float_samples(samples)),
+            .and_then(|(_, stats)| stats.mean()),
     }
 }

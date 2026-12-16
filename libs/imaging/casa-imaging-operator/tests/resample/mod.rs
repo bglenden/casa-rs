@@ -1166,13 +1166,23 @@ fn cube_density_samples_interpolate_native_weights_linearly() {
         .map(|index| (block.placements[index].plane, block.weights_of(index)[0]))
         .collect::<Vec<_>>();
     assert_eq!(weights, [(0, 6.0), (1, 10.0)]);
+
+    // In the TW Hya guide a single flagged hand used to bias both
+    // interpolated density samples, even though their data were excluded.
+    let partial = NativeRow {
+        flags: &[false, true, false, false],
+        ..row
+    };
+    let mut flagged = SampleBuffer::new(1);
+    resampler
+        .place_density(&operator, &partial, &shape, &mut flagged)
+        .expect("partly flagged density");
+    assert!(flagged.is_empty());
 }
 
-/// The cube density counts each unflagged parallel hand (`GridFT::put`
-/// grids per correlation); the standard density, `VisImagingWeight`'s,
-/// counts a sample once and drops it when any correlation is flagged.
+/// A partial flag removes the channel before either density is filled.
 #[test]
-fn the_cube_density_counts_each_unflagged_parallel_hand() {
+fn cube_and_standard_density_reject_partly_flagged_channels() {
     let cube = SpectralResampler::channel_local(axis(1.0, 0.05, 1), SpectralKernel::Linear);
     let direct = SpectralResampler::direct(Basis::Constant).expect("resampler");
     let frequencies = [1.0e9];
@@ -1217,7 +1227,8 @@ fn the_cube_density_counts_each_unflagged_parallel_hand() {
             .collect::<Vec<_>>()
     };
     assert_eq!(density(&[false, false], DensityCellRule::Cube), [8.0]);
-    assert_eq!(density(&[true, false], DensityCellRule::Cube), [4.0]);
+    assert!(density(&[true, false], DensityCellRule::Cube).is_empty());
+    assert!(density(&[false, true], DensityCellRule::Cube).is_empty());
     assert!(density(&[true, true], DensityCellRule::Cube).is_empty());
     assert_eq!(density(&[false, false], DensityCellRule::Standard), [4.0]);
     assert!(density(&[true, false], DensityCellRule::Standard).is_empty());

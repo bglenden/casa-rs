@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-11 · [Changelog](CHANGELOG.md)
+Last updated: 2026-12-16 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -61,6 +61,31 @@ might be of interest if:
 3. **Core casacore and CASA capabilities in Rust with interoperable files.**
    Provide idiomatic Rust APIs and verify exchange with casacore C++ and
    XRADIO. See [scientific acceptance and interoperability tests](TESTING.md).
+
+### Try a CASA Guide
+
+The [1.0 tutorial index](tutorials/README.md) links 20 Python scripts with
+notebook cells, from the first ALMA image to VLA calibration and imaging.
+See the [comparison notes](docs/tutorial-parity/rc3.md) for unsupported
+steps and differences from CASA.
+
+After [installing the Python package and measures data](docs/install.md),
+try the ALMA disk simulation. It uses two inputs included in the checkout.
+From the repository root, prepare a fresh directory for each run. The
+guide overwrites products in its working directory.
+
+```sh
+mkdir -p target
+work="$(mktemp -d "$PWD/target/disk.XXXXXXXX")"
+cp libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits "$work/"
+cp libs/casa/casa-simulation/tests/data/readantenna/alma.out20.cfg "$work/"
+guide="$PWD/tutorials/sim_alma_ppdisk.py"
+```
+
+Run the script with `(cd "$work" && python "$guide")`. For a notebook,
+install Jupytext and use `jupytext --to ipynb --output "$work/disk.ipynb" "$guide"`
+in the same shell. Start the notebook in `$work` with the same Python
+environment so it can find the model and antenna configuration.
 
 ### Deliberate limits
 

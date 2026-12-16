@@ -89,6 +89,16 @@ pub fn supports_ordinary_time_axes(spec: &MsPlotSpec) -> bool {
             })
 }
 
+// The same averaged visibility buffer feeds a baseline-only ordinate
+// and a per-channel, per-correlation ordinate (PlotMS gallery P16).
+pub(super) fn mixed_time_uvw(spec: &MsPlotSpec) -> bool {
+    uses_ordinary_time_averaging(spec)
+        && !spec.averaging.scalar
+        && spec.x_axis.uses_uvw_metres()
+        && spec.y_axes.iter().copied().any(MsAxis::uses_uvw_metres)
+        && spec.y_axes.iter().copied().any(MsAxis::is_visibility_math)
+}
+
 pub(super) fn uses_direct_vector_time_projection(
     spec: &MsPlotSpec,
     x_column: Option<MsDataColumn>,
@@ -98,13 +108,18 @@ pub(super) fn uses_direct_vector_time_projection(
         && spec.data_column == MsDataColumn::Model
         && x_column.is_none_or(|column| column == MsDataColumn::Model)
         && supports_ordinary_time_axes(spec);
-    let stored_visibility = (spec.x_axis.is_visibility_math() || spec.x_axis == MsAxis::Time)
+    // Spanning scans or fields still preserves observation and array boundaries.
+    // Use the shared time plan for spectral plots as well as time series.
+    let time_or_spectrum = spec.x_axis == MsAxis::Time
+        || ((spec.averaging.avgscan || spec.averaging.avgfield)
+            && matches!(spec.x_axis, MsAxis::Channel | MsAxis::Frequency));
+    let stored_visibility = (spec.x_axis.is_visibility_math() || time_or_spectrum)
         && spec.y_axis().is_visibility_math()
         && matches!(
             spec.data_column,
             MsDataColumn::Data | MsDataColumn::Corrected
         )
-        && (spec.x_axis == MsAxis::Time
+        && (time_or_spectrum
             || x_column.is_none_or(|column| {
                 matches!(column, MsDataColumn::Data | MsDataColumn::Corrected)
             }))
@@ -117,13 +132,18 @@ pub(super) fn uses_direct_vector_time_projection(
         && (spec.data_column == MsDataColumn::Float
             || (spec.data_column == MsDataColumn::Data && prefer_float_data))
         && supports_ordinary_time_axes(spec);
-    uses_time_averaging(spec, spec.y_axes.len() > 2)
+    let span = stored_visibility && time_or_spectrum;
+    uses_time_averaging(spec, spec.y_axes.len() > 2 || span)
         && !spec.averaging.scalar
-        && (model_only || stored_visibility || shared_or_channel || effective_float)
+        && (model_only
+            || stored_visibility
+            || shared_or_channel
+            || effective_float
+            || mixed_time_uvw(spec))
 }
 
 pub(super) fn uses_weighted_time_uvw(spec: &MsPlotSpec) -> bool {
-    if uses_binned_time_model_wavelength(spec) {
+    if uses_binned_uv_amplitude(spec) || mixed_time_uvw(spec) {
         return true;
     }
     if uses_ordinary_time_averaging(spec)
@@ -142,7 +162,7 @@ pub(super) fn uses_weighted_time_uvw(spec: &MsPlotSpec) -> bool {
 }
 
 pub(super) fn uses_averaged_geometry_coordinates(spec: &MsPlotSpec) -> bool {
-    (uses_binned_time_model_wavelength(spec)
+    (uses_binned_uv_amplitude(spec)
         || uses_unbinned_vector_time_averaging(spec)
         || (uses_ordinary_time_averaging(spec)
             && !spec.averaging.scalar
@@ -152,14 +172,14 @@ pub(super) fn uses_averaged_geometry_coordinates(spec: &MsPlotSpec) -> bool {
             .any(MsAxis::is_interval_or_wavelength)
 }
 
-/// The VLA self-calibration guide bins model amplitudes before plotting UV wavelength.
-pub(super) fn uses_binned_time_model_wavelength(spec: &MsPlotSpec) -> bool {
+/// Bin complex visibilities before computing amplitude and UV distance in wavelengths.
+pub(super) fn uses_binned_uv_amplitude(spec: &MsPlotSpec) -> bool {
     uses_ordinary_time_averaging(spec)
         && spec.averaging.avgchannel.is_some_and(|width| width > 1)
         && !spec.averaging.scalar
         && spec.x_axis == MsAxis::UvWave
         && spec.y_axes == [MsAxis::Amplitude]
-        && spec.data_column == MsDataColumn::Model
+        && matches!(spec.data_column, MsDataColumn::Model | MsDataColumn::Data)
 }
 
 pub(super) fn uses_spectral_reporting_time_grid(spec: &MsPlotSpec) -> bool {

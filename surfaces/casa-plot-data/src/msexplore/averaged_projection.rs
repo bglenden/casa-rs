@@ -180,6 +180,7 @@ impl AveragedProjection<'_> {
         group: Option<usize>,
         channel_ordinal: usize,
         accumulator: &AveragedPointAccumulator,
+        y_axis: MsAxis,
     ) -> Result<Option<PointGeometry>, String> {
         let Self {
             inputs:
@@ -206,14 +207,16 @@ impl AveragedProjection<'_> {
             buffer_integrations,
             ..
         } = self;
-        if !*collapsed_uv && !accumulator.has_usable_weight() {
+        // Each ordinate has its own dimension mask in the PlotMS cache.
+        let collapse = *collapsed_uv && y_axis.uses_uvw();
+        if !collapse && !accumulator.has_usable_weight() {
             return Ok(None);
         }
         let Some(mut representative) = accumulator.representative.clone() else {
             return Ok(None);
         };
         let mut display_channel = accumulator.display_channel;
-        if *collapsed_uv {
+        if collapse {
             let group = group.expect("collapsed UV uses time groups");
             if time_bounds
                 .get(&group)
@@ -313,7 +316,7 @@ impl AveragedProjection<'_> {
             display_channel,
             shifted_time,
             planned_time,
-        }) = self.point_geometry(group, channel_ordinal, &accumulator)?
+        }) = self.point_geometry(group, channel_ordinal, &accumulator, y_projection_axis)?
         else {
             return Ok(None);
         };

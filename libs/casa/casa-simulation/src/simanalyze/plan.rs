@@ -188,19 +188,11 @@ pub(super) fn prepare(
         .map(|name| {
             name.to_string_lossy()
                 .trim_end_matches(visibility_suffix)
+                .trim_end_matches(".noisy")
                 .to_owned()
         })
-        .unwrap_or_else(|| stem.clone());
-    models.sort_by_key(|path| {
-        (
-            !path
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .contains(&search),
-            path.clone(),
-        )
-    });
+        .unwrap_or_else(|| stem.trim_end_matches(".noisy").to_owned());
+    sort_skymodel_candidates(&mut models, &search, !inputs.synthesis.is_empty());
     let model = if !p.text("skymodel").is_empty() {
         p.locate(&directory, p.text("skymodel"))
     } else {
@@ -224,6 +216,17 @@ pub(super) fn prepare(
         inputs,
         concat_weights,
     })
+}
+
+fn sort_skymodel_candidates(models: &mut [PathBuf], search: &str, prefer_interferometric: bool) {
+    models.sort_by_key(|path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        (
+            !name.contains(search),
+            prefer_interferometric && name.contains(".tp."),
+            path.clone(),
+        )
+    });
 }
 
 fn imaging(
@@ -372,7 +375,8 @@ fn planned_sizes(
 
 #[cfg(test)]
 mod tests {
-    use super::{analysis_memory, planned_sizes, positive_cells};
+    use super::{analysis_memory, planned_sizes, positive_cells, sort_skymodel_candidates};
+    use std::path::PathBuf;
 
     #[test]
     fn analysis_counting_law_scales_with_both_image_grids_and_refuses_overflow() {
@@ -406,5 +410,23 @@ mod tests {
             .is_err()
         );
         assert!(planned_sizes(&[0, 0], &[64, 64], [2e-6; 2], [1e-300; 2], 0., resources).is_err());
+    }
+
+    #[test]
+    fn skymodel_selection_strips_noisy_suffix_and_avoids_tp_for_concat() {
+        let mut models = vec![
+            PathBuf::from("m51/m51.aca.tp.skymodel"),
+            PathBuf::from("m51/m51.alma.cycle12.3.skymodel"),
+            PathBuf::from("m51/m51.aca.cycle12.skymodel"),
+        ];
+        sort_skymodel_candidates(&mut models, "m51.alma.cycle12.3", true);
+        assert_eq!(models[0], PathBuf::from("m51/m51.alma.cycle12.3.skymodel"));
+
+        sort_skymodel_candidates(&mut models, "m51.aca.cycle12", true);
+        assert_eq!(models[0], PathBuf::from("m51/m51.aca.cycle12.skymodel"));
+
+        sort_skymodel_candidates(&mut models, "m51.concat", true);
+        assert_ne!(models[0], PathBuf::from("m51/m51.aca.tp.skymodel"));
+        assert_eq!(models[0], PathBuf::from("m51/m51.aca.cycle12.skymodel"));
     }
 }

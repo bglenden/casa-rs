@@ -124,6 +124,7 @@ fn channel_solves_apply_casas_baseline_and_snr_cuts() {
             min_baselines_per_antenna: 3,
             group_seed: None,
             correlation_dependent_flags: false,
+            independent_input_flags: false,
             defer_reference: false,
             robustness: None,
             control: Default::default(),

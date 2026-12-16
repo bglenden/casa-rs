@@ -300,7 +300,7 @@ pub(super) fn load_samples(
         Some(
             table
                 .column_accessor(column.name())
-                .and_then(|accessor| accessor.array_cells_owned(selected_rows))
+                .and_then(|accessor| accessor.array_cells_owned_uncached(selected_rows))
                 .map(|cells| (column.name(), cells))
                 .map_err(|source| FlaggingError::MutateFlags {
                     path: path.clone(),
@@ -477,7 +477,7 @@ pub(super) struct SampleLoadOptions<'a> {
     pub(super) cancellation: Option<&'a Cancellation>,
 }
 
-fn load_sample_flags(
+pub(super) fn load_sample_flags(
     table: &Table,
     selected_rows: &[usize],
     path: &str,
@@ -499,7 +499,7 @@ fn load_sample_flags(
     for rows in selected_rows.chunks(batch_rows) {
         check_cancelled(cancellation)?;
         let batch = flags
-            .array_cells_owned(rows)
+            .array_cells_owned_uncached(rows)
             .map_err(|source| fail(format!("read selected FLAG rows: {source}")))?;
         for (cell, row) in batch.into_iter().zip(rows) {
             let value = match cell {

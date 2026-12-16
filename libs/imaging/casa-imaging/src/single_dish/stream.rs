@@ -16,7 +16,9 @@ use ndarray::Array3;
 use std::sync::Arc;
 
 const BATCH_BYTES: usize = 4 << 20;
-const SAMPLING_BYTES: usize = 8 << 20;
+// Only the beam estimator retains samples across batches. Admit the vector's
+// next capacity before growing it, capped at 128 MiB (5,592,405 Pointings).
+const MAX_SAMPLING_BYTES: usize = 128 << 20;
 
 pub(super) fn grid(
     observation: &dyn Observation,
@@ -38,14 +40,15 @@ pub(super) fn grid(
         .workers(&context.host)
         .min(request.channels.len());
     // Two traversal buffers, real values, flags, weights and row/pixel maps,
-    // one bounded POINTING window, its projected copy, and retained sampling.
+    // one bounded POINTING window and its input buffers. Pointing splines,
+    // projected rows and retained sampling have separate reservations.
     let mut memory = admit(
         &context.host,
         &context.policy,
         &Demand {
             phase: "total-power streaming and worker team",
             memory: (8 * BATCH_BYTES
-                + 3 * SAMPLING_BYTES
+                + 2 * (8 << 20)
                 + if workers > 1 {
                     workers * (WORKER_STACK_BYTES + 65536)
                 } else {
@@ -56,7 +59,13 @@ pub(super) fn grid(
     .map_err(failure)?;
     let team = WorkerTeam::new(workers).map_err(failure)?;
     let mut sampling = Vec::new();
+    let mut first_moving_pixel: Option<[f64; 2]> = None;
     let mut date = None;
+    let fields_sel = if request.fields.is_empty() {
+        FieldSelection::All
+    } else {
+        FieldSelection::Only(request.fields.clone())
+    };
     for &partition in partitions {
         let current = observation.catalogue().partition(partition);
         let group = ["corrected", "float", "base"]
@@ -79,7 +88,7 @@ pub(super) fn grid(
             weights: WeightRequest::Stored,
             channels: request.channels.clone(),
             times: TimeSelection::All,
-            fields: FieldSelection::All,
+            fields: fields_sel.clone(),
             correlations: CorrelationRequest::ALL,
             grouping: Grouping::None,
             batch_bytes: BATCH_BYTES,
@@ -96,18 +105,37 @@ pub(super) fn grid(
             if date.is_none() {
                 date = Some(batch.time.get(0));
             }
-            let (pixels, pointings) = pointing::pixels(
+            let projection = pointing::pixels(
                 observation,
                 &batch,
                 &request.direction,
                 measures,
                 &request.antennas,
+                &request.fields,
+                request.moving_source,
+                &mut first_moving_pixel,
+                context,
             )?;
+            let (pixels, pointings) = projection.value;
             let needed = sampling.len() + pointings.len();
-            if needed > SAMPLING_BYTES / size_of::<Pointing>() {
-                return Err(failure("raster sampling exceeds its admitted memory"));
+            if needed > sampling.capacity() {
+                let limit = MAX_SAMPLING_BYTES / size_of::<Pointing>();
+                if needed > limit {
+                    return Err(failure("raster sampling exceeds its admitted memory"));
+                }
+                let capacity = needed.next_power_of_two().min(limit);
+                let extra = admit(
+                    &context.host,
+                    &context.policy,
+                    &Demand {
+                        phase: "total-power raster sampling growth",
+                        memory: ((capacity - sampling.capacity()) * size_of::<Pointing>()) as u64,
+                    },
+                )
+                .map_err(failure)?;
+                memory.join(extra);
+                sampling.reserve_exact(capacity - sampling.len());
             }
-            sampling.reserve_exact(needed.saturating_sub(sampling.len()));
             sampling.extend(pointings);
             let values = batch
                 .group

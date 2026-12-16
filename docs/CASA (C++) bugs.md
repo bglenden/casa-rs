@@ -834,6 +834,24 @@ for one field at its own centre, with or without `mosweight` (PSF NRMS
 this mechanism does not explain it. The terminal density cell described
 under #789 has a separate cause.
 
+The M100 Band 3 combination guide also triggers this problem with
+`briggsbwtaper`, robust 0.5 (CASA 6.7.6.14, 2026-12-16). Use the first three
+5 km/s channels from 1400 km/s, 800 by 800 pixels at 0.5 arcsec, and isolate
+field 25 of the 12 m CO split and field 6 of the 7 m CO split. At each
+field's own centre the PSF errors are 1.24e-7 and 1.19e-7. At the guide's
+J2000 12h22m54.9 +15d49m15 centre the errors are 0.0185 and 0.000748.
+Natural weighting at the guide centre removes the large discrepancy.
+
+An independent calculation used the recorded native density contributions,
+the rotation between the correlator and imaging directions and the saved
+CASA `IMAGING_WEIGHT` tables. Binning with the full rotation and looking up
+at the original UVW reproduces CASA's weights to 4.7e-8 (12 m) and 1.0e-8
+(7 m) maximum absolute error. Using mosaic coordinates consistently instead
+reproduces the native weights to 1.9e-8 and 4.0e-9. The bandwidth taper
+therefore does not resolve the frame mismatch. Keep one frame and report
+the failed independent comparison. The full 70-channel dirty cube already
+differs in PSF by 0.0512 and in sum of weights by 0.00665 before CLEAN.
+
 The EVLA `refim_mawproject.ms` alternate-PSF cube in #1062 also
 exercises per-channel Briggs density. The raw PSF NRMS is 0.01356,
 whether it uses the requested image centre or a separate PSF centre.
@@ -3563,14 +3581,21 @@ leave them as they were. casa-rs never writes an input: the output's
 
 ## `concat` truncates an absolute table path at a space
 
-CASA 6.7.6.14 fails before concatenating the W49A guide MeasurementSets
-when their working directory contains spaces. `casatasks.private.mslisthelper`
-splits its `listobs` `Table:` line on every space and retains only the
-first part of the absolute path. A run under `/Volumes/Extra Storage (not
-encrypted)/` therefore tries to open `/Volumes/Extra`. The paired control
-split the line after the `Table:` label once and CASA completed the same
-`concat` call. Native task paths preserve spaces through path arguments.
-[W49A replay](tutorial-parity/w49a.md)
+CASA 6.7.6.14 fails before concatenating the [W49A](tutorial-parity/w49a.md)
+and [M100 weights](tutorial-parity/m100-data-weights.md) MeasurementSets
+when their working directory contains spaces. In
+`casatasks/private/mslisthelper.py`, `check_mslist` reads subtable paths
+from the table descriptor keywords. It splits each `Table: <path>` value
+at every space and passes only the second token to `tb.open`. All three
+M100 calls under `/Volumes/Extra Storage (not encrypted)/` consequently
+failed trying to open `/Volumes/Extra`. Splitting the prefix off just once
+let CASA finish the W49A call.
+
+A smaller control concatenated the `late.ms` and `weighted.ms` fixtures.
+CASA wrote 22 rows under a space-free path and stopped at `a` under
+`a b/`. A space-free directory containing links to both MSes also
+worked. Native `concat` uses the full path and wrote 22 rows in all three
+cases. Spaces in a directory name do not change the MS or its subtables.
 
 ## `tclean` reads a `uvtaper` with no unit as radians
 
@@ -12517,3 +12542,237 @@ the 432 rows whose intervals overlap scan 1, comparing the source
 nanosecond times before converting them to MeasurementSet seconds.
 The selected rows' eight columns agree with CASA's full table.
 [CASA 6.7.6.14 converter](https://open-bitbucket.nrao.edu/projects/CASA/repos/casa6/browse/casatools/src/tools/sdm/sdm_cmpt.cc?at=9c42dc103aeed74a4a1af2d42f8ef00dfee4abd2#5021)
+
+## `simanalyze` crashes calling `feather` when combining TP + INT datasets (#2769)
+
+On CASA 6.7.6.14, calling `simanalyze(project="m51c", vis="m51c.aca.i.ms,m51c.aca.tp.sd.ms", ...)` in the ACA Simulation tutorial (`tutorials/sim_aca.py`) fails during the TP + interferometric combination step with:
+
+```text
+TypeError: 'module' object is not callable
+  File ".../casatasks/private/task_simanalyze.py", line 666, in simanalyze
+    feather(imagename+".feather.image",imagename+".image",featherimage)
+```
+
+This matches the upstream CASA 6 known-issue warning documented on the CASA Guides page (`ACA_Simulation`, `oldid=36834`). `casa-rs` executes the full `simanalyze` TP + ACA feathering and 12 m combination workflow without error.
+
+## simanalyze nondeterministic glob skymodel selection during simalma (#2773)
+
+In upstream CASA `casatasks/src/private/task_simanalyze.py` (`lines 217,
+244–257`), automatic skymodel discovery strips only `".ms"` from the MS file
+name (`skymodel_searchstring = tmpstring.replace(".ms", "")`) without stripping
+`".noisy"`, and initializes `skymodel_index = 0` over unsorted
+`glob.glob(fileroot + "/" + project + "*.skymodel")` results. On multi-array
+`simalma` runs with thermal noise (`pwv > 0`, e.g., the M51 `sim_alma_simalma`
+tutorial), both `m51.aca.cycle12.noisy.ms`, `m51.alma.cycle12.3.noisy.ms`, and
+`m51.concat.ms` fail to match any `*.skymodel` filename and fall back to
+`skymodels[0]` in OS `readdir` order. When filesystem directory iteration
+places `m51.aca.tp.skymodel` first, CASA's interferometric `simanalyze` step
+overwrites `m51.aca.tp.skymodel.flat.regrid` and
+`m51.aca.tp.skymodel.flat.regrid.conv` (already produced during the TP analysis
+step) with the interferometric cell size (`-4.848e-7` rad ≈ `0.1"` instead of
+the TP cell `-9.512e-6` rad ≈ `1.96"`). Comparing CASA's overwritten
+`m51.aca.tp.skymodel.flat.regrid` against `casa-rs`'s interferometric
+`m51.aca.cycle12.skymodel.flat.regrid` measured NRMS = `1.87 × 10⁻¹¹`.
+
+`casa-rs` (`casa-simulation::simanalyze::plan`) strips `".noisy"` after the
+visibility suffix when matching MS names to skymodels and sorts non-TP
+skymodels ahead of `*.tp.skymodel` when imaging interferometric MS inputs
+(including `*.concat.ms`), keeping deterministic array skymodel pairing and
+preserving the TP `.regrid{.conv}` analysis products.
+
+## Briggs density grid single-precision summation drift on oversampled arrays (#2778)
+
+In upstream CASA `casatools/src/code/msvis/MSVis/VisImagingWeight.cc` (`lines
+364, 447`), `VisImagingWeight` allocates and accumulates the Briggs UV weight
+density grid `a_gwt_p` in single-precision `Matrix<Float>` (`f32`). On strongly
+oversampled compact interferometric arrays — such as the W49A 0.05″ replay
+(`imsize=1280`, `weighting='briggs'`, `robust=0`; see
+[W49A precision analysis](tutorial-parity/w49a.md#precision-of-the-briggs-density)),
+where D-configuration oversamples the synthesized beam by ~150× and millions of
+visibilities fall into the central few UV cells — sequential `f32` accumulation
+loses low-order bits and drifts monotonically as compactness increases (`A`:
+`2.17e-5`, `B`: `3.49e-4`, `C`: `1.85e-3`, `D`: `6.60e-3` relative `sumwt`
+difference between single- and double-precision accumulation, matching the
+measured CASA vs `casa-rs` `sumwt` errors of `2.18e-5`, `3.48e-4`, `1.85e-3`,
+and `6.60e-3`).
+
+`casa-rs` (`casa-imaging-operator::weighting::DensityGrid`) accumulates the
+Briggs density grid in double precision (`f64`) so density sums and derived
+Briggs weights are exact and deterministic across parallel chunk orderings
+rather than reproducing sequential non-associative `f32` summation drift.
+
+## Mosaic Clark CLEAN chaotic bifurcation on pathological Sunspot Band 6 sidelobes (#2777)
+
+On the 149-pointing Sunspot Band 6 mosaic (`uid___A002_Xae00c5_X2a8d.ms.split.cal`,
+`imsize=[512, 512]`, `cell="0.4arcsec"`, `gridder="mosaic"`,
+`deconvolver="clark"`, `weighting="briggs"`, `robust=1.0`, `mosweight=True`,
+`pbmask=0.73`), `casa-rs` and CASA 6.7.6.14 match tightly on all dirty setup
+products (`.pb` NRMS `7.38e-8`, `.psf` `1.52e-5`, `.sumwt` `1.16e-7`), yet
+end-to-end 100,000-iteration Clark CLEAN diverges by `0.358` NRMS on `.image`
+because CASA triggers stop code 4 (`Peak residual increased by 10% from
+minimum`) across minor cycles 2–10 while `casa-rs` cleans monotonically.
+
+Paired controls establish two causes combining into a standard nonlinear tie-break
+bifurcation rather than a solver or gridding defect:
+
+1. **Exact solver parity on identical inputs.** Running `deconvolve(deconvolver="clark", niter=10000, gain=0.1, threshold="1.0Jy")` from identical CASA 4-channel dirty `.psf`, `.residual`, and `.mask` produces exact parity across all 4,000 iterations (both hitting stop code 4 and emitting `Slowing down in the minor cycle loop`): `.model` NRMS `7.98e-8`, `.residual` NRMS `1.90e-7`, `.image` NRMS `1.64e-7`, and `0` support pixel differences.
+2. **Half-tap boundary quantization on outer pointings + extreme PSF instability.** On outer mosaic pointings (`~162` pixels from image center, `|Δx / n_x| ≈ 0.32`), nearest-neighbor lookup in CASA's `convSampling = 10` convolution table introduces a discrete `11.4°` phase step whenever a visibility crosses a `k + 0.05` half-tap boundary (isolated to `DA41&DA59`, field 3, channel 65 where `u_g × 10 = 120.499996`, `3.3e-8` relative from `120.5`), generating `O(1e-5)`–`5e-5` dirty PSF/residual differences. Perturbing CASA's own dirty residual by `+1e-5` relative Gaussian noise inside CASA `deconvolve` causes CASA itself to bifurcate by `73.7%` restored-image NRMS (`iterDone` `4000 -> 10000`, `modelFlux` `8000 -> 14666` Jy), while `+1e-6` stays locked at `8.76e-7` NRMS.
+3. **Rationale.** Per the core scientific-parity contract and CASA's own warning on this dataset (`Could be a PSF with bad sidelobes; Suggest using CS or Hogbom instead`), `casa-rs` preserves the verified Clark CLEAN solver (`casacore`/`ClarkCleanLatModel`) and full-precision `HetArrayConvFunc` reprojection rather than matching `O(1e-8)` half-tap boundary tie-breaks on an ill-conditioned chaotic CLEAN trajectory.
+
+## `importasdm` binary `SysPower.bin` ignores scan-time selection when `ignore_time=False` (#2799)
+
+In upstream CASA `casatools/src/tools/sdm/sdm_cmpt.cc` (`sdm::fillSysPower`,
+`lines 5015–5035`), binary `SysPower.bin` slices are filtered by selected scan
+intervals using `rowsInAScanbyTimeIntervalFunctor<SysPowerRow>` into
+`sysPowers` (`line 5021`), but `line 5033` passes the unfiltered slice
+`sysPowerRows` instead of `sysPowers`:
+
+```cpp
+const vector<SysPowerRow *>& sysPowers = selector(sysPowerRows, ignoreTime);
+...
+if (sysPowers.size() > 0)
+    fillSysPower_aux(*this, sysPowerRows, msFillers_m);
+```
+
+By contrast, CASA's `SysPower.xml` branch (`lines 5046–5053`) and all other
+auxiliary table fillers (`Feed`, `FlagCmd`, `Pointing`, `Source`, `SysCal`,
+`CalDevice`, `Weather`) pass their filtered `selectedScanRow_v` selection. On
+the VLA P-band 3C129 SDM `imag-test-copy.57080.956837025464` with
+`ignore_time=False` (`#171`), CASA leaks 5 out-of-scan `SysPower.bin` rows into
+`SYSPOWER` (`727,582` rows, causing `gencal(caltype='rq')` to emit `728,001` rows),
+whereas `casa-rs` applies the selected scan-time interval filter (`Interval::selected`)
+consistently across `SysPower.bin` and all auxiliary tables (`727,577` `SYSPOWER`
+rows and `727,947` `rq` rows). `casa-rs` retains scan-time filtering per CASA's
+documented `ignore_time=False` contract and `SysPower.xml` behavior.
+
+## W49A concat keeps only the first SYSPOWER and CALDEVICE tables (#177)
+
+Run the four `statwt(datacolumn="data")` calls and `concat` from the
+[W49A guide replay](tutorial-parity/w49a.md) with CASA 6.7.6.14. The task
+orders the inputs by observing time (B, A, D, C), copies B, then calls
+`ms.concatenate` for each donor. The C++ `MSConcat` path merges WEATHER
+and SYSCAL. It has no corresponding merge for SYSPOWER or CALDEVICE.
+
+| Table | B | A | D | C | CASA output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SYSPOWER | 290600 | 290600 | 290656 | 290653 | 290600 |
+| CALDEVICE | 27 | 27 | 27 | 27 | 27 |
+| WEATHER | 180 | 180 | 179 | 180 | 719 |
+| FLAG_CMD | 1074 | 1244 | 866 | 897 | 1074 |
+| ASDM_RECEIVER | 16 | 16 | 16 | 16 | 16 |
+
+The CASA output contains visibility rows from all four observations.
+Dropping the donor measurements leaves incomplete calibration provenance.
+For these tables the native comparison uses each original input as the
+reference, with antenna and spectral-window IDs translated to output rows.
+The output retains the original negative wildcard ID for weather records.
+An ID with no valid mapping must prevent publication.
+
+Raw ASDM tables require separate handling. Each W49A input contains
+16 ASDM_RECEIVER rows. CASA retains only B's 16. The MSv2 writer keeps
+all four tables intact because equal ASDM tags can identify different
+entities in separate observations. The [W49A replay](tutorial-parity/w49a.md#raw-asdm-tables)
+describes how to locate each copy. A unified tag and reference mapping
+is tracked in [#2765](https://github.com/bglenden/casa-rs/issues/2765).
+
+## Restarting auto-multithresh with saved cycle masks
+
+The TW Hya automasking guide runs a standard Stokes I cube with
+`SAVE_ALL_AUTOMASKS=true`, then restarts the same image with an updated
+threshold. CASA 6.7.6.14's `imagerhelpers/imager_base.py`, lines 715–729,
+uses `copytree` for the new cycle's mask with the original cycle number.
+The first run left `.autothresh1` in place. The restart raises
+`FileExistsError` before it can finish. The saved masks are diagnostic
+copies, independent of the live mask supplied to the next minor cycle.
+
+The guide retains the first set of snapshots and disables diagnostic
+copies for the restart only, restoring the caller's setting on exit.
+Both engines resume from the existing mask. The paired mask grows from
+39,015 to 40,887 selected pixels, with no differences between engines.
+An error from either restart fails the comparison.
+
+## simanalyze changes the input model's brightness unit
+
+In the ACA simulation, use the restored `m51c.aca.i.image` as the
+`modelimage` for the next observation. CASA 6.7.6.14
+`task_simanalyze.py` around line 618 writes `Jy/pixel` to the supplied
+image in place. Its values still match the restored data, including
+all 148,187 valid pixels. The original image was in `Jy/beam`. A change
+of label without rescaling cannot represent a unit conversion and
+invalidates subsequent use of the restored product.
+
+The native workflow keeps the original brightness unit. The guide gives
+both engines a disposable copy as input to the later step. The original
+restored images then agree in brightness unit, pixel mask and values
+(normalized RMS error below 0.0000005). This is separate from the
+upstream TP feather exception in the same guide.
+
+## Python callibrary shares omitted mapping lists across records (#2774)
+
+With CASA 6.7.6.14, create a `callibrary`, call `add("a.cal")` and
+append `9` to `cld["a.cal"]["0"]["spwmap"]`. Calling `add("b.cal")`
+on a **new** library now gives the second record an unexpected `[9]`.
+The same two-call experiment with `parsetorec` reproduces the leak.
+The scalar-table path stores the function's default list directly in
+the live record. Editing one calibration can therefore alter the
+spectral-window mapping of an unrelated calibration.
+
+casa-rs keeps the displayed `[]` defaults and gives each record fresh
+omitted obsmap, fldmap, spwmap and antmap lists. Explicitly supplied
+lists remain live. The isolation and aliasing cases are covered by
+`test_task_defaults.py` and the paired `callibrary_helper_oracle.py`
+checks signature and file interoperability.
+
+## Unquoted fixture paths in the upstream fixplanets test (#2759)
+
+In CASA 6.7.6.14, lines 112 and 333 of `test_task_fixplanets.py`
+pass the paths of the MMS and `titan.eml` to unquoted
+`cp` commands. On a Mac volume with spaces and parentheses in its name,
+the shell rejected the commands. With shared MMS subtables preserved,
+nine cases failed on CASA and eleven on casa-rs. A symbolic link to the
+volume did not help because `ctsys.resolve` returned the physical path.
+
+The shared test runner stages data and runs the tests in the system
+temporary directory when the report directory resolves to a shell-sensitive
+path. It also preserves shared MMS subtables
+within the scratch copy. On the same volume, all 17 original cases then
+passed on both implementations, including the two FIELD cases.
+
+## Per-channel Briggs cube PSF counts samples rejected from the residual (#2769)
+
+CASA 6.7.6.14, `synthesis/TransformMachines2/FTMachine.cc`,
+`interpolateFrequencyTogrid`, lines 820–910, and
+`BriggsCubeWeightor.cc`, `getWeightUniform`. The
+[3C75 controls](tutorial-parity/vla-3c75-polarization.md#cube-normalization)
+separate this defect from the two-frame density lookup in mosaics.
+
+Use a phase-centre 1 Jy point with 16 channels, unit weights and two
+parallel hands. Flag both hands in zero-based channels 2, 6, 10 and 14
+on every other row. Form a four-plane dirty cube with `width=4`, linear
+interpolation, Briggs robustness 0.5 and per-channel weight density.
+The test uses five antennas and the simulator's physical baselines.
+Run the following command from the checkout with both packages installed
+and a fresh output directory.
+
+```sh
+python tools/casa-compat/briggs_cube_flag_oracle.py --work target/briggs-flags
+```
+
+CASA's PSF pass starts with clear flags, skips data interpolation and
+uses the nearest input's flag when interpolating Briggs weights. The
+residual pass also rejects a linearly interpolated visibility if either
+contributing channel is flagged. For a clear nearer channel and a flagged
+farther one, the PSF therefore counts weight for a visibility the residual
+cannot use. Its normalization suppresses the point source.
+
+| Engine | Sum of weights per plane | Central dirty value (Jy/beam) |
+| --- | ---: | ---: |
+| CASA | 138.098099 | 0.576695 |
+| casa-rs | 79.640366 | 1.000001 |
+
+Multiplying the dirty image centre by its sum of weights recovers the
+same numerator within 0.000002 relative error. Both engines recover 1 Jy
+with no flags, with natural weighting, or with nearest interpolation.
+`casa-rs` applies one flag decision to the gridded data and PSF. This
+preserves point-source flux even when an interpolation neighbour is
+flagged. Preserve the independent CASA comparison and its failed metrics.

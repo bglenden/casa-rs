@@ -39,9 +39,8 @@ fn composed_figures_follow_casas_file_screen_both_and_none_policies() {
         }
     }
 
-    // CASA retains '.noisy' when searching model names. With no exact
-    // match it falls back to the first sorted candidate (ACA), as recorded
-    // independently by the full noisy M51 graphics oracle.
+    // A noisy observation belongs to the same array as its clean model.
+    // CASA's directory-order fallback can otherwise select ACA (#2773).
     let project = scratch.path().join("combo");
     let noisy = project.join("combo.alma.test.noisy.ms");
     std::fs::rename(project.join("combo.alma.test.ms"), &noisy).unwrap();
@@ -60,6 +59,6 @@ fn composed_figures_follow_casas_file_screen_both_and_none_policies() {
     assert!(
         plots[0].document.panels[0]
             .title
-            .ends_with("combo.aca.test.skymodel.flat.regrid")
+            .ends_with("combo.alma.test.skymodel.flat.regrid")
     );
 }

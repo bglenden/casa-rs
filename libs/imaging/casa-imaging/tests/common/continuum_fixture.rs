@@ -26,12 +26,13 @@ pub(super) fn flagged_polarized_measurement_set(root: &Path) -> PathBuf {
     )
 }
 
-pub(super) fn vla_aw_measurement_set(root: &Path) -> PathBuf {
+pub(super) fn out_of_band_evla_measurement_set(root: &Path) -> PathBuf {
     measurement_set_fixture(
         root,
-        "vla-aw-input.ms",
+        "out-of-band-evla-input.ms",
         MeasurementSetFixtureOptions::new(true, false, 1, 1, 2, 1, false)
-            .with_vla_observation_metadata(),
+            .with_vla_observation_metadata()
+            .with_first_frequency_hz(55.0e9),
     )
 }
 
@@ -233,6 +234,7 @@ pub(super) struct MeasurementSetFixtureOptions {
     dish_diameter_m: f64,
     field_count: usize,
     native_evla_cf: bool,
+    first_frequency_hz: Option<f64>,
 }
 
 impl MeasurementSetFixtureOptions {
@@ -259,6 +261,7 @@ impl MeasurementSetFixtureOptions {
             dish_diameter_m: 25.0,
             field_count: 1,
             native_evla_cf: false,
+            first_frequency_hz: None,
         }
     }
 
@@ -286,6 +289,11 @@ impl MeasurementSetFixtureOptions {
 
     const fn with_two_fields(mut self) -> Self {
         self.field_count = 2;
+        self
+    }
+
+    const fn with_first_frequency_hz(mut self, first_frequency_hz: f64) -> Self {
+        self.first_frequency_hz = Some(first_frequency_hz);
         self
     }
 }
@@ -464,11 +472,14 @@ pub(super) fn populate_fixture(
         .expect("add POLARIZATION row");
 
     for spw in 0..spectral_window_count {
-        let first_frequency_hz = if options.native_evla_cf {
-            3.0e9
-        } else {
-            44.0e9
-        } + spw as f64 * 100.0e6;
+        let base_frequency_hz = options
+            .first_frequency_hz
+            .unwrap_or(if options.native_evla_cf {
+                3.0e9
+            } else {
+                44.0e9
+            });
+        let first_frequency_hz = base_frequency_hz + spw as f64 * 100.0e6;
         let frequency = Value::Array(ArrayValue::Float64(
             ArrayD::from_shape_vec(
                 vec![channel_count],

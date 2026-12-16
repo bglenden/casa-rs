@@ -425,9 +425,6 @@ pub enum PrepareError {
     /// A source-frame cube needs the source's rest frequency.
     #[error("source-frame cube imaging requires REST_FREQUENCY metadata")]
     RestFrequencyMissing,
-    /// The selected SOURCE rows give different rest frequencies.
-    #[error("selected SOURCE rows disagree on REST_FREQUENCY metadata")]
-    RestFrequencyConflict,
     /// The selected observations disagree on telescope or observer.
     #[error(
         "image observation metadata requires consistent telescope and observer labels for \
@@ -548,12 +545,12 @@ pub enum PrepareError {
         /// The requested megabytes.
         megabytes: usize,
     },
-    /// A reuse-only native AW cache cannot serve the request as it is: it
+    /// A native AW cache cannot serve the selected policy: it
     /// was generated for another request, lacks cells the request names, or
     /// holds cells it does not name (#735).
     #[error(
-        "native AW cache reuse refused: {state}; generate-missing or regenerate brings it to \
-         the request"
+        "native AW cache reuse refused: {state}. Use generate-missing for an incomplete matching cache, \
+         a separate native_cf_cache for another request, or regenerate to explicitly replace the cache."
     )]
     AwCacheNotReusable {
         /// How the directory stands against the request.

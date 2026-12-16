@@ -12,20 +12,17 @@ use casa_measures::table_measures::*;
 use casa_tables::{ColumnSchema, DataManagerKind, Table, TableOptions, TableSchema};
 use casa_test_support::table_measures_interop::*;
 
-fn tmp_path(name: &str) -> String {
-    format!("/private/tmp/claude-501/table_meas_{name}")
-}
-
-fn cleanup(path: &str) {
-    let _ = std::fs::remove_dir_all(path);
+fn tmp_path(name: &str) -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name).to_str().unwrap().to_owned();
+    (dir, path)
 }
 
 // ─── CR: C++ writes, Rust reads ─────────────────────────────────────────────
 
 #[test]
 fn cr_epoch_fixed() {
-    let path = tmp_path("cr_epoch_fixed");
-    cleanup(&path);
+    let (_dir, path) = tmp_path("cr_epoch_fixed");
     TableMeasuresOracle::create_epoch_fixed(&path).unwrap();
 
     let table = Table::open(TableOptions::new(&path)).unwrap();
@@ -40,14 +37,11 @@ fn cr_epoch_fixed() {
 
     let e2 = col.get_epoch(2).unwrap();
     assert!((e2.value().as_mjd() - 51546.5).abs() < 1e-9);
-
-    cleanup(&path);
 }
 
 #[test]
 fn cr_epoch_var_int() {
-    let path = tmp_path("cr_epoch_var_int");
-    cleanup(&path);
+    let (_dir, path) = tmp_path("cr_epoch_var_int");
     TableMeasuresOracle::create_epoch_variable_integer(&path).unwrap();
 
     let table = Table::open(TableOptions::new(&path)).unwrap();
@@ -62,14 +56,11 @@ fn cr_epoch_var_int() {
 
     let e2 = col.get_epoch(2).unwrap();
     assert_eq!(e2.refer(), EpochRef::TT); // C++ TDT = Rust TT
-
-    cleanup(&path);
 }
 
 #[test]
 fn cr_epoch_var_str() {
-    let path = tmp_path("cr_epoch_var_str");
-    cleanup(&path);
+    let (_dir, path) = tmp_path("cr_epoch_var_str");
     TableMeasuresOracle::create_epoch_variable_string(&path).unwrap();
 
     let table = Table::open(TableOptions::new(&path)).unwrap();
@@ -84,14 +75,11 @@ fn cr_epoch_var_str() {
     // C++ writes "TDT" string, Rust should parse it as TT
     let e2 = col.get_epoch(2).unwrap();
     assert_eq!(e2.refer(), EpochRef::TT);
-
-    cleanup(&path);
 }
 
 #[test]
 fn cr_direction_fixed() {
-    let path = tmp_path("cr_direction_fixed");
-    cleanup(&path);
+    let (_dir, path) = tmp_path("cr_direction_fixed");
     TableMeasuresOracle::create_direction_fixed(&path).unwrap();
 
     let table = Table::open(TableOptions::new(&path)).unwrap();
@@ -107,16 +95,13 @@ fn cr_direction_fixed() {
     let (lon, lat) = d2.as_angles();
     assert!((lon - 0.0).abs() < 1e-9);
     assert!((lat - 1.5).abs() < 1e-9);
-
-    cleanup(&path);
 }
 
 // ─── RC: Rust writes, C++ reads ─────────────────────────────────────────────
 
 #[test]
 fn rc_epoch_fixed() {
-    let path = tmp_path("rc_epoch_fixed");
-    cleanup(&path);
+    let (_dir, path) = tmp_path("rc_epoch_fixed");
 
     let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
         "TIME",
@@ -143,13 +128,11 @@ fn rc_epoch_fixed() {
         .unwrap();
 
     TableMeasuresOracle::verify_epochs(&path, "TIME", &mjds, &["UTC", "UTC", "UTC"]).unwrap();
-    cleanup(&path);
 }
 
 #[test]
 fn rc_epoch_var_int() {
-    let path = tmp_path("rc_epoch_var_int");
-    cleanup(&path);
+    let (_dir, path) = tmp_path("rc_epoch_var_int");
 
     let schema = TableSchema::new(vec![
         ColumnSchema::array_fixed("TIME", PrimitiveType::Float64, vec![1]),
@@ -194,14 +177,11 @@ fn rc_epoch_var_int() {
     assert_eq!(refs[1], "TAI");
     // C++ may show TDT or TT depending on version
     assert!(refs[2] == "TDT" || refs[2] == "TT", "got: {}", refs[2]);
-
-    cleanup(&path);
 }
 
 #[test]
 fn rc_direction_fixed() {
-    let path = tmp_path("rc_direction_fixed");
-    cleanup(&path);
+    let (_dir, path) = tmp_path("rc_direction_fixed");
 
     let schema = TableSchema::new(vec![ColumnSchema::array_fixed(
         "DIR",
@@ -235,16 +215,13 @@ fn rc_direction_fixed() {
         &["J2000", "J2000", "J2000"],
     )
     .unwrap();
-
-    cleanup(&path);
 }
 
 // ─── CC: C++ writes + reads (baseline) ──────────────────────────────────────
 
 #[test]
 fn cc_epoch_roundtrip() {
-    let path = tmp_path("cc_epoch_roundtrip");
-    cleanup(&path);
+    let (_dir, path) = tmp_path("cc_epoch_roundtrip");
 
     TableMeasuresOracle::create_epoch_fixed(&path).unwrap();
     let (mjds, refs) = TableMeasuresOracle::read_epochs(&path, "TIME", 3).unwrap();
@@ -255,6 +232,4 @@ fn cc_epoch_roundtrip() {
     assert_eq!(refs[0], "UTC");
     assert_eq!(refs[1], "UTC");
     assert_eq!(refs[2], "UTC");
-
-    cleanup(&path);
 }

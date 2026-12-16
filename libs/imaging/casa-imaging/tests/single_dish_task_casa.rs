@@ -95,6 +95,8 @@ fn grids_actual_casa_total_power_measurement_sets() {
             rest_frequency_hz: None,
             windows: Vec::new(),
             antennas: Vec::new(),
+            fields: Vec::new(),
+            moving_source: None,
         };
         let result = image_observation(
             observation.as_ref(),
@@ -244,6 +246,8 @@ fn converted_msv4_keeps_total_power_pixels_weights_and_pointings() {
         rest_frequency_hz: None,
         windows: Vec::new(),
         antennas: Vec::new(),
+        fields: Vec::new(),
+        moving_source: None,
     };
     let context = RunContext {
         host: HostResources {
@@ -307,6 +311,8 @@ fn preparation_failure_preserves_both_previous_products() {
         rest_frequency_hz: None,
         windows: Vec::new(),
         antennas: Vec::new(),
+        fields: Vec::new(),
+        moving_source: None,
     };
     let mut products = TotalPowerProducts {
         outfile: root.path().join("image"),
@@ -392,6 +398,8 @@ fn pointing_frames_coverage_fallback_and_explicit_later_refusals() {
             rest_frequency_hz: None,
             windows: Vec::new(),
             antennas: Vec::new(),
+            fields: Vec::new(),
+            moving_source: None,
         };
         let result = image_observation(
             observation.as_ref(),
@@ -417,15 +425,7 @@ fn pointing_frames_coverage_fallback_and_explicit_later_refusals() {
                 summary: None,
             },
         );
-        if name == "between_pointings" {
-            assert!(matches!(
-                result,
-                Err(casa_imaging::single_dish::TotalPowerError::Unsupported {
-                    behavior: "POINTING time interpolation",
-                    ..
-                })
-            ));
-        } else if name == "flagged_state" {
+        if name == "flagged_state" {
             assert!(case.get("error").is_some());
             assert!(result.is_err());
         } else {

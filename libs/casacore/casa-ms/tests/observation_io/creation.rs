@@ -49,6 +49,9 @@ mod undefined_frequency;
 #[path = "creation_reversal.rs"]
 mod reversal;
 
+#[path = "creation_ancillary.rs"]
+mod ancillary;
+
 #[path = "creation_pointing.rs"]
 mod pointing;
 

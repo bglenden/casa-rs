@@ -54,7 +54,29 @@ pub struct CasaImageWriter {
     alternate_coordinates: Option<Vec<(ImageDomainRole, CoordinateSystem)>>,
     main_psf_coordinates: Option<Arc<CoordinateSystem>>,
     mem_alpha: Option<f32>,
+    product_memory: ProductMemory,
     staged: Arc<Mutex<Vec<StagedImage>>>,
+}
+
+#[derive(Clone, Copy)]
+enum ProductMemory {
+    Omit,
+    Inherited(Option<[f32; 2]>),
+}
+
+fn saved_memory(path: &Path) -> Result<Option<[f32; 2]>, ProductsError> {
+    let header =
+        PagedImage::<f32>::read_header(path, 64 * 1024).map_err(|source| ProductsError::Image {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let value = |key| match header.misc_info.get(key) {
+        Some(Value::Scalar(ScalarValue::Float32(v))) => Some(*v),
+        _ => None,
+    };
+    Ok(value("memreq")
+        .zip(value("memavail"))
+        .map(|(required, available)| [required, available]))
 }
 
 /// Where one compiled image domain's members are written, and their
@@ -164,6 +186,7 @@ impl CasaImageWriter {
             alternate_coordinates: None,
             main_psf_coordinates: None,
             mem_alpha: None,
+            product_memory: ProductMemory::Omit,
             staged: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -198,7 +221,26 @@ impl CasaImageWriter {
             alternate_coordinates: Some(coordinates),
             main_psf_coordinates: self.main_psf_coordinates.clone(),
             mem_alpha: self.mem_alpha,
+            product_memory: self.product_memory,
             staged: Arc::clone(&self.staged),
+        }
+    }
+
+    /// In standalone deconvolution, preserve the gridding memory metadata of
+    /// replaced images. New members inherit the reference image's pair in GiB.
+    ///
+    /// # Errors
+    /// Returns an image error if the reference header cannot be read.
+    pub fn inherit_product_memory(&mut self, reference: &Path) -> Result<(), ProductsError> {
+        self.product_memory = ProductMemory::Inherited(saved_memory(reference)?);
+        Ok(())
+    }
+
+    fn member_memory(&self, target: &Path) -> Result<Option<[f32; 2]>, ProductsError> {
+        match self.product_memory {
+            ProductMemory::Inherited(_) if target.is_dir() => saved_memory(target),
+            ProductMemory::Inherited(pair) => Ok(pair),
+            ProductMemory::Omit => Ok(None),
         }
     }
 
@@ -646,6 +688,7 @@ impl CasaImageWriter {
             path: target.to_path_buf(),
             source,
         };
+        let memory = self.member_memory(target)?;
         let mut tile = layout.shape();
         tile[layout.spectral_axis()] = 1;
         let mut image = PagedImage::<f32>::create_with_tile_shape_and_cache(
@@ -673,8 +716,8 @@ impl CasaImageWriter {
                 object_name: output.object_name.clone(),
             })
             .map_err(image_error)?;
-        // `SynthesisImager::createIMStore`'s, but its `memreq` and `memavail`,
-        // which describe CASA's run: one process, one chunk.
+        // Standalone deconvolution retains gridding metadata. No memory
+        // estimates are synthesized for a fresh imaging run.
         let mut miscinfo = vec![
             RecordField::new(
                 "casars_imager_role",
@@ -688,6 +731,14 @@ impl CasaImageWriter {
             RecordField::new("mpiprocs", Value::Scalar(ScalarValue::Int32(1))),
             RecordField::new("chnchnks", Value::Scalar(ScalarValue::Int32(1))),
         ];
+        if let Some([required, available]) = memory {
+            for (name, value) in [("memreq", required), ("memavail", available)] {
+                miscinfo.push(RecordField::new(
+                    name,
+                    Value::Scalar(ScalarValue::Float32(value)),
+                ));
+            }
+        }
         if matches!(member.role(), ProductRole::Model(_))
             && let Some(alpha) = self.mem_alpha
         {

@@ -552,8 +552,11 @@ fn columns_colors_and_export_formats_have_stable_aliases() {
             MsColorAxis::SpectralWindow,
             &["spw", "spectral_window", "spectral-window"][..],
         ),
+        (MsColorAxis::Antenna1, &["ant1", "antenna1"][..]),
+        (MsColorAxis::Antenna2, &["ant2", "antenna2"][..]),
         (MsColorAxis::Baseline, &["baseline"][..]),
         (MsColorAxis::Correlation, &["correlation", "corr"][..]),
+        (MsColorAxis::Channel, &["channel", "chan"][..]),
     ];
     for (axis, aliases) in color_axes {
         assert_eq!(axis.to_string(), axis.as_str());
@@ -687,6 +690,19 @@ fn plot_presets_start_with_default_controls() {
         assert_eq!(spec.style, MsPlotStyleSpec::default());
         assert!(spec.flag_edit.is_none());
     }
+}
+
+#[test]
+fn elevation_preset_retains_rows_while_plotms_uses_array_coordinates() {
+    let spec = MsPlotSpec::from_preset(MsPlotPreset::ElevationVsTime);
+    let generic = raw_axes::Axes::resolve(&spec, None).unwrap();
+    assert!(generic.metadata_pair.is_none());
+    assert!(generic.coordinate_mask.is_none());
+    let plotms = plotms_row_axes::unaveraged_coordinate_mask(&spec, true)
+        .unwrap()
+        .unwrap();
+    assert!(!plotms.baseline && !plotms.channel);
+    assert!(plotms_row_axes::unaveraged_coordinate_mask(&spec, false).is_err());
 }
 
 #[test]
@@ -964,4 +980,72 @@ fn plot_pages_validate_layout_and_export_consistency() {
             .unwrap_err()
             .contains("share the same x/y axis configuration")
     );
+}
+
+#[test]
+fn uv_distance_weight_collapses_channels_but_retains_the_flag_selection() {
+    let mut spec = MsPlotSpec::from_preset(MsPlotPreset::WeightVsTime);
+    spec.x_axis = MsAxis::UvDistance;
+    let range = |start, stop, step| ChannelRange {
+        spw_id: 0,
+        start,
+        stop,
+        step,
+    };
+    let selection = [range(1, 4, 2), range(6, 7, 1)];
+    let bins = plot_selected_channel_bins(8, &spec, &selection).unwrap();
+    assert_eq!(bins.len(), 1);
+    assert_eq!(bins[0].channels().collect::<Vec<_>>(), [1, 3, 6, 7]);
+    assert_eq!(bins[0].row_coordinate(6).start, 6);
+    let bins = plot_selected_channel_bins(8, &spec, &selection[..1]).unwrap();
+    assert_eq!(bins[0].row_coordinate(3).start, 3);
+    spec.x_axis = MsAxis::UvWave;
+    assert_eq!(
+        plot_selected_channel_bins(8, &spec, &selection)
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn antenna_colors_require_individual_baselines() {
+    for axis in [MsColorAxis::Antenna1, MsColorAxis::Antenna2] {
+        let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsTime);
+        spec.color_by = axis;
+        spec.averaging.avgbaseline = true;
+        assert!(spec.validate().unwrap_err().contains("cannot color by"));
+    }
+}
+
+#[test]
+fn binned_uv_amplitudes_use_weighted_geometry_for_observed_and_model_data() {
+    let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsUvDistance);
+    spec.x_axis = MsAxis::UvWave;
+    spec.averaging.avgtime = Some(1e8);
+    spec.averaging.avgchannel = Some(1000);
+    spec.color_by = MsColorAxis::Baseline;
+    for column in [MsDataColumn::Data, MsDataColumn::Model] {
+        spec.data_column = column;
+        assert!(plotms_columns::uses_weighted_time_uvw(&spec));
+        assert!(plotms_columns::uses_averaged_geometry_coordinates(&spec));
+    }
+    spec.averaging.scalar = true;
+    assert!(!plotms_columns::uses_binned_uv_amplitude(&spec));
+}
+
+#[test]
+fn scan_spanning_spectra_use_observation_scoped_time_groups() {
+    let mut spec = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsUvDistance);
+    spec.averaging.avgtime = Some(1e8);
+    spec.averaging.avgscan = true;
+    for axis in [MsAxis::Channel, MsAxis::Frequency] {
+        spec.x_axis = axis;
+        for column in [MsDataColumn::Data, MsDataColumn::Corrected] {
+            spec.data_column = column;
+            assert!(plotms_columns::uses_direct_vector_time_projection(
+                &spec, None, false
+            ));
+        }
+    }
 }

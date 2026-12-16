@@ -1,6 +1,6 @@
-# Concatenating simulated MeasurementSets
+# Concatenating MeasurementSets
 
-`casars.tasks.concat` and the `concat` binary combine simulated interferometric
+`casars.tasks.concat` and the `concat` binary combine compatible interferometric
 MeasurementSets through the existing observation creation plan. The task has
 CASA 6.7.6's nine parameters, in its order and with its defaults, and returns
 `None` in Python.
@@ -28,13 +28,23 @@ chronologically first input. Input MeasurementSets are read-only. The output
 records the native task and its parameters in HISTORY; it does not copy input
 HISTORY or a stale SORTED_TABLE cache.
 
-Matching uses the simulation defaults, 1 Hz and 1 mas. Equivalent quantity
+Matching uses the default tolerances, 1 Hz and 1 mas. Equivalent quantity
 strings or scalar quantity records are accepted. Non-default tolerances,
 `respectname=True`, `timesort=True`, nonempty `forcesingleephemfield`, and
 zero weight factors are refused with issue #939. The task also refuses
 unrepresentable scientific columns/subtables before publication. General
-ephemeris, reversed-channel, antenna-order conjugation, FLOAT_DATA and
-ancillary calibration/weather concatenation remain outside this subset.
+ephemeris, reversed-channel and FLOAT_DATA concatenation remain outside
+this subset.
+
+For compatible MSv2 inputs, the shared writer remaps antenna and
+spectral-window IDs in supported ancillary tables, including `SYSPOWER`
+and `CALDEVICE`, and carries `WEATHER` and `FLAG_CMD` records. The first
+input keeps the conventional raw ASDM table names. Use the
+[`CASA_RS_ASDM_PROVENANCE` record](tutorial-parity/w49a.md#raw-asdm-tables)
+to find each donor's separate tables and output observation IDs. Raw
+ASDM tags are local to the observation that supplied them. Supply all
+original inputs together. Recombining an output that already has
+separated tables is unsupported.
 
 The creation plan admits input metadata, catalogue merging, bounded batches,
 original uncertainty/flag columns and output writers before allocation. A

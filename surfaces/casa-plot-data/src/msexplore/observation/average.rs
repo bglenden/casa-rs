@@ -129,7 +129,7 @@ pub(super) fn accumulate_averaged_sample(
 
     for &corr_slot in effective_corrs {
         let corr_label = batch.correlations[corr_slot].label();
-        let ids = SampleIds {
+        let mut ids = SampleIds {
             catalogue: ctx.catalogue,
             partition,
             field_id: info.field_id,
@@ -137,8 +137,8 @@ pub(super) fn accumulate_averaged_sample(
             baseline: info.baseline,
             time_mjd_s: info.time_mjd_s,
             corr: ctx.correlation_required.then_some((corr_label, corr_slot)),
+            channel: None,
         };
-        let series_group = series_group_for(ctx.plot.color_by, &ids);
         let panels = panels_for_sample(ctx.plot.iteration.iteraxis, &ids, &mut ctx.time_slots);
         let baseline_keys: [([u32; 2], bool); 2] = if ctx.plot.averaging.avgbaseline {
             [([0, 0], false), ([u32::MAX, u32::MAX], false)]
@@ -160,6 +160,8 @@ pub(super) fn accumulate_averaged_sample(
         };
 
         for bin in bins {
+            ids.channel = Some(bin.display_channel());
+            let series_group = series_group_for(ctx.plot.color_by, &ids);
             for &(bl_key, conjugate) in &baseline_keys {
                 if bl_key == [u32::MAX, u32::MAX] {
                     continue;

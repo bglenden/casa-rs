@@ -11,6 +11,24 @@ use super::super::{
     calibration, plotms_columns, plotms_figure::VisibilityAxisColumns, plotms_phasecenter,
 };
 use super::{CliOptions, count, number};
+
+pub(super) fn usize_number(text: &str) -> Result<usize, String> {
+    let trimmed = text.trim();
+    if let Ok(value) = trimmed.parse::<usize>() {
+        return Ok(value);
+    }
+    let value = trimmed
+        .parse::<f64>()
+        .map_err(|_| format!("invalid numeric value {text:?}"))?;
+    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 {
+        return Err(format!("invalid numeric value {text:?}"));
+    }
+    if value >= usize::MAX as f64 {
+        Ok(usize::MAX)
+    } else {
+        Ok(value as usize)
+    }
+}
 use casa_ms::{MeasurementSet, MeasurementSetSummaryOutputFormat, MsSelection};
 use casa_plot_data::msexplore::plotms_pointing::PointingAxes;
 use casa_plot_data::msexplore::{
@@ -427,24 +445,23 @@ impl CliOptions {
         } else {
             self.avgtime.is_some()
         };
-        let visibility_column = |column: MsDataColumn| {
-            column.is_derived()
-                || matches!(
-                    column,
-                    MsDataColumn::Data | MsDataColumn::Corrected | MsDataColumn::Model
-                )
-        };
-        let supported_abscissa = self.x_axis.is_some_and(|axis| {
-            if axis == MsAxis::Time || ((channel_average || self.scalar) && axis == MsAxis::Channel)
-            {
+        let supported_abscissa = match self.x_axis {
+            Some(MsAxis::Time) => y.is_derived(),
+            Some(MsAxis::Channel) => (channel_average || self.scalar) && y.is_derived(),
+            Some(MsAxis::UvDistance) => {
                 y.is_derived()
-            } else {
-                axis.is_visibility_math()
-                    && visibility_column(x)
-                    && visibility_column(y)
+                    && !self.scalar
+                    && !channel_average
+                    && !(self.avgantenna || self.avgspw || self.avgfield || self.avgscan)
+                    && self.freqframe.is_none()
+            }
+            Some(axis) if axis.is_visibility_math() => {
+                x != MsDataColumn::Float
+                    && y != MsDataColumn::Float
                     && (x.is_derived() || y.is_derived())
             }
-        });
+            _ => false,
+        };
         supported_abscissa
             && self.y_axis.is_some_and(MsAxis::is_visibility_math)
             && self.y_axis2.is_none()
@@ -875,6 +892,7 @@ pub(super) fn options_from_plotms(
         .map_err(TaskFailure::validation)?;
     let correlation = text("correlation")?.or(text("polarization")?);
     let transform = task.flag("transform")?;
+    let avgtime = avgtime.filter(|&interval| !document_axes || interval != 0.0);
     let options = CliOptions {
         ms_path: task.path("vis")?,
         summary_format: MeasurementSetSummaryOutputFormat::Text,
@@ -909,12 +927,14 @@ pub(super) fn options_from_plotms(
         weight_axis_columns,
         color_by,
         avgchannel: average_text("avgchannel")?
-            .map(|value| number::<usize>(&value))
+            .map(|value| usize_number(&value))
             .transpose()
-            .map_err(TaskFailure::validation)?
+            .map_err(|message| TaskFailure::validation(message).at("avgchannel"))?
             .filter(|&width| !document_axes || width != 0),
-        avgtime: avgtime.filter(|&interval| !document_axes || interval != 0.0),
-        avgscan: average("avgscan")?,
+        avgtime,
+        // PlotMS MSCache only adds scan to timespan for time averaging.
+        // A channel-only average has no time bins to extend across scans.
+        avgscan: average("avgscan")? && avgtime.is_some(),
         avgfield: average("avgfield")?,
         avgbaseline: average("avgbaseline")?,
         avgantenna: average("avgantenna")?,

@@ -40,6 +40,59 @@ fn add_scratch_model(ms: &mut MeasurementSet) {
 }
 
 #[test]
+fn whole_scratch_model_survives_reopen_and_leaves_other_columns_intact() {
+    use casa_calibration::attachment::OpenedMs;
+    use casa_ms::schema::main_table::VisibilityDataColumn;
+
+    let temp = TempDir::new().unwrap();
+    let path = common::create_apply_fixture_ms(temp.path(), true);
+    let mut ms = MeasurementSet::open(&path).unwrap();
+    populate_model(&mut ms);
+    let original = |ms: &MeasurementSet| {
+        ["DATA", "CORRECTED_DATA", "FLAG"].map(|name| {
+            ms.main_table()
+                .column_accessor(name)
+                .unwrap()
+                .array_cells_owned_uncached(&[0, 1])
+                .unwrap()
+        })
+    };
+    let before = original(&ms);
+    drop(ms);
+
+    let opened = OpenedMs::open(&path)
+        .unwrap()
+        .initialize(VisibilityDataColumn::ModelData)
+        .unwrap();
+    assert!(opened.lock.matches_table_path(&path));
+    assert_eq!(
+        opened
+            .measurement_set
+            .main_table()
+            .retained_cell_cache_bytes(),
+        Some(0)
+    );
+    opened.lock.release().unwrap();
+    drop(opened.measurement_set);
+
+    let reopened = MeasurementSet::open(&path).unwrap();
+    assert!(virtual_model(&reopened, 0).unwrap().is_none());
+    assert_eq!(original(&reopened), before);
+    let main = reopened.main_table();
+    assert!(main.data_manager_info().iter().any(|manager| {
+        manager.dm_type == "TiledShapeStMan" && manager.columns == ["MODEL_DATA"]
+    }));
+    let column = main.column_accessor("MODEL_DATA").unwrap();
+    for row in 0..2 {
+        let ArrayValue::Complex32(model) = column.array_cell(row).unwrap() else {
+            panic!("expected a complex model for row {row}");
+        };
+        assert_eq!(model.shape(), &[2, 2]);
+        assert!(model.iter().all(|&value| value == Complex32::new(1.0, 0.0)));
+    }
+}
+
+#[test]
 fn selected_scratch_initialization_handles_virtual_models_by_calset() {
     for (old, calset, keeps_virtual) in [(true, 0, true), (true, 1, false), (false, 1, false)] {
         let temp = TempDir::new().unwrap();

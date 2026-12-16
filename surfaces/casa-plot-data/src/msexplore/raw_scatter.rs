@@ -13,78 +13,20 @@ pub(super) fn build_generic_visibility_scatter(
     point_budget: &mut PointBudget,
     calibration: Option<&PlotMsInput<'_>>,
 ) -> Result<MsPlotPayload, String> {
-    let needs_row_axes = plotms_row_axes::requested(spec);
     let pointing = calibration.and_then(|input| input.pointing);
     let raw_symbols = calibration.and_then(|input| input.raw_symbols);
     let show_flagged = raw_symbols.is_some_and(|symbols| symbols.flagged);
     let uv_weight = spec.y_axes.len() == 1 && spec.x_axis.is_uv_weight_pair(spec.y_axis());
-    if needs_row_axes && calibration.is_none() {
-        return Err("MeasurementSet row identifier axes require the public plotms task".into());
-    }
-    let array_horizontal = calibration.is_some_and(|input| input.rows.is_none())
-        && spec.y_axes.len() == 1
-        && plotms_row_axes::array_horizontal_pair(spec.x_axis, spec.y_axis());
-    let correlation_metadata_panels = (array_horizontal
-        || (spec.x_axis.uses_uvw() && matches!(spec.y_axes.as_slice(), [axis] if axis.uses_uvw())))
-        && spec.iteration.iteraxis == Some(MsIterationAxis::Correlation);
-    let antenna_horizontal = spec
-        .y_axes
-        .iter()
-        .copied()
-        .any(MsAxis::is_antenna_horizontal);
-    if antenna_horizontal
-        && (calibration.is_none_or(|input| input.rows.is_some())
-            || spec.x_axis != MsAxis::Channel
-            || spec.y_axes.len() != 1
-            || uses_extended_averaging(spec)
-            || spec.averaging.avgchannel.is_some_and(|width| width > 1)
-            || spec.iteration.iteraxis.is_some())
-    {
-        return Err("This PlotMS antenna horizontal axis combination is pending (#1032)".into());
-    }
-    let ephemeris_ordinate = spec.y_axes.iter().copied().any(MsAxis::is_ephemeris);
-    if ephemeris_ordinate
-        && (calibration.is_none_or(|input| input.rows.is_some())
-            || !matches!(spec.x_axis, MsAxis::Channel | MsAxis::Time)
-            || !spec.y_axes.iter().copied().all(MsAxis::is_ephemeris)
-            || uses_extended_averaging(spec)
-            || spec.averaging.avgchannel.is_some_and(|width| width > 1)
-            || spec.iteration.iteraxis.is_some())
-    {
-        return Err("This PlotMS ephemeris axis combination is pending (#1032)".into());
-    }
-    let coordinate_mask = plotms_row_axes::unaveraged_coordinate_mask(
-        spec,
-        calibration.is_some_and(|input| input.rows.is_none()),
-    )?;
-    let metadata_pair = if pointing.is_some() {
-        Some(plotms_ordinates::PointDimensions {
-            channel: spec.x_axis.uses_channel_bins()
-                || spec.y_axes.iter().any(|axis| axis.uses_channel_bins()),
-            baseline: true,
-        })
-    } else if array_horizontal || ephemeris_ordinate {
-        Some(plotms_ordinates::PointDimensions {
-            channel: spec.x_axis == MsAxis::Channel,
-            baseline: false,
-        })
-    } else if needs_row_axes {
-        plotms_row_axes::metadata_pair(spec)
-    } else {
-        coordinate_mask
-    };
-    let metadata_pair = metadata_pair.map(|mut dimensions| {
-        dimensions.baseline |= matches!(
-            spec.iteration.iteraxis,
-            Some(MsIterationAxis::Antenna | MsIterationAxis::Baseline)
-        );
-        dimensions
-    });
-    if metadata_pair.is_some() && calibration.is_some_and(|input| input.rows.is_some()) {
-        return Err(
-            "PlotMS metadata-only row identifiers with a callibrary are pending (#1032)".into(),
-        );
-    }
+    let axes = raw_axes::Axes::resolve(spec, calibration)?;
+    let raw_axes::Axes {
+        needs_row_axes,
+        array_horizontal,
+        correlation_metadata_panels,
+        antenna_horizontal,
+        ephemeris_ordinate,
+        coordinate_mask,
+        metadata_pair,
+    } = axes;
     let timing_enabled = VisibilityScatterTiming::enabled();
     let scatter_started = Instant::now();
     let mut checkpoint_started = Instant::now();
@@ -124,8 +66,8 @@ pub(super) fn build_generic_visibility_scatter(
     let channel_derived = calibration.is_some_and(|input| {
         input.rows.is_none() && plotms_columns::uses_channel_derived(spec, input.x_data_column)
     });
-    let needs_visibility_grid = spec.x_axis.is_visibility_math()
-        || spec.y_axes.iter().copied().any(MsAxis::is_visibility_math);
+    let plot_axes = || std::iter::once(spec.x_axis).chain(spec.y_axes.iter().copied());
+    let needs_visibility_grid = plot_axes().any(MsAxis::is_visibility_math);
     let channel_only_visibility = needs_visibility_grid
         && calibration.is_some_and(|input| input.rows.is_none())
         && spec.averaging.avgchannel.is_some_and(|width| width > 1)
@@ -137,8 +79,15 @@ pub(super) fn build_generic_visibility_scatter(
             && spec.iteration.iteraxis.is_some();
     let calibrated_ordinate_list = calibration
         .is_some_and(|input| input.rows.is_some() && input.secondary_y_data_column.is_some());
-    let order_ordinate_list = iterated_ordinate_list || calibrated_ordinate_list;
-    let use_iterator_order = needs_row_axes
+    // PlotMSIndexer advances correlation fastest inside each channel.
+    // A single corrected ordinate must use the same order as a list (#215).
+    let calibrated_channels = spec.x_axis == MsAxis::Channel
+        && spec.data_column == MsDataColumn::Corrected
+        && spec.averaging.avgchannel.is_none_or(|width| width <= 1)
+        && calibration.is_some_and(|input| input.rows.is_some());
+    let order_visibility_series =
+        iterated_ordinate_list || calibrated_ordinate_list || calibrated_channels;
+    let ordered_axes = needs_row_axes
         || array_horizontal
         || antenna_horizontal
         || ephemeris_ordinate
@@ -150,10 +99,12 @@ pub(super) fn build_generic_visibility_scatter(
         || row_iteration.is_some()
         || channel_derived
         || channel_only_visibility
-        || order_ordinate_list
+        || order_visibility_series;
+    let use_iterator_order = ordered_axes
         || calibration.is_some()
             && (ordered_feed_selection
                 || use_ordinate_masks
+                || uv_weight
                 || spec.x_axis.is_interval_or_wavelength()
                 || spec.y_axes.contains(&MsAxis::UvDistance)
                 || spec
@@ -184,38 +135,26 @@ pub(super) fn build_generic_visibility_scatter(
     }
 
     let needs_spectral_coordinates = (phase_shift.is_some() && spec.transforms.freqframe.is_some())
-        || spec.x_axis.uses_spectral_coordinates()
-        || spec
-            .y_axes
-            .iter()
-            .copied()
-            .any(MsAxis::uses_spectral_coordinates);
+        || plot_axes().any(MsAxis::uses_spectral_coordinates);
     let needs_flag_grid = needs_visibility_grid
         || uv_weight
         || metadata_pair.is_some()
-        || matches!(spec.x_axis, MsAxis::Flag)
-        || spec.y_axes.iter().copied().any(|axis| {
+        || spec.x_axis == MsAxis::Flag
+        || spec.y_axes.iter().any(|axis| {
             matches!(
                 axis,
                 MsAxis::Flag | MsAxis::WeightSpectrum | MsAxis::SigmaSpectrum
             )
         });
-    let uses_weight = |axis| {
+    let needs_weight_values = plot_axes().any(|axis| {
         matches!(
             axis,
             MsAxis::Weight | MsAxis::WeightSpectrum | MsAxis::WeightedAmplitude
         )
-    };
-    let needs_weight_values =
-        uses_weight(spec.x_axis) || spec.y_axes.iter().copied().any(uses_weight);
-    let needs_sigma_values = matches!(spec.x_axis, MsAxis::Sigma | MsAxis::SigmaSpectrum)
-        || spec
-            .y_axes
-            .iter()
-            .copied()
-            .any(|axis| matches!(axis, MsAxis::Sigma | MsAxis::SigmaSpectrum));
-    let needs_uvw_values =
-        spec.x_axis.uses_uvw() || spec.y_axes.iter().copied().any(MsAxis::uses_uvw);
+    });
+    let needs_sigma_values =
+        plot_axes().any(|axis| matches!(axis, MsAxis::Sigma | MsAxis::SigmaSpectrum));
+    let needs_uvw_values = plot_axes().any(MsAxis::uses_uvw);
     let requested_freqframe = parse_frequency_frame(spec.transforms.freqframe.as_deref())?;
     let field = ms.field().map_err(|error| error.to_string())?;
     let spectral_window = ms.spectral_window().map_err(|error| error.to_string())?;
@@ -224,6 +163,7 @@ pub(super) fn build_generic_visibility_scatter(
     }
     let polarization = ms.polarization().map_err(|error| error.to_string())?;
     let data_description = ms.data_description().map_err(|error| error.to_string())?;
+    let mut descriptions = scatter_metadata::Descriptions::default();
     if timing_enabled {
         VisibilityScatterTiming::checkpoint("open_metadata_subtables", &mut checkpoint_started);
     }
@@ -323,54 +263,20 @@ pub(super) fn build_generic_visibility_scatter(
     if timing_enabled {
         VisibilityScatterTiming::checkpoint("load_aux_columns", &mut checkpoint_started);
     }
-    let derived_engine = if ephemeris_ordinate {
-        Some(MsCalEngine::for_ephemeris_scalars(ms).map_err(|error| error.to_string())?)
-    } else if antenna_horizontal
-        || spec.x_axis.uses_derived_geometry()
-        || spec
-            .y_axes
-            .iter()
-            .copied()
-            .any(MsAxis::uses_derived_geometry)
-        || (needs_spectral_coordinates && requested_freqframe.is_some())
-    {
-        Some(MsCalEngine::for_calibration(ms).map_err(|error| error.to_string())?)
-    } else {
-        None
-    };
-    if ephemeris_ordinate
-        && !derived_engine.as_ref().is_some_and(|engine| {
-            (0..field.row_count()).any(|field_id| engine.field_moves(field_id))
-        })
-    {
-        return Err("ephemeris data is not available for this MeasurementSet".into());
-    }
-    let buffer_geometry_axis = if array_horizontal {
-        Some(spec.y_axis())
-    } else if coordinate_mask.is_some() && spec.x_axis == MsAxis::Elevation {
-        Some(spec.x_axis)
-    } else if plotms_row_axes::uses_mixed_row_geometry(spec) {
-        Some(MsAxis::Elevation)
-    } else {
-        None
-    };
-    let mean_antenna_position = buffer_geometry_axis
-        .filter(|axis| axis.uses_derived_geometry())
-        .map(|_| plotms_row_axes::mean_antenna_position(ms))
-        .transpose()?;
-    let antenna_axes = antenna_horizontal
-        .then(|| plotms_row_axes::AntennaAxes::read(ms, spec.y_axis()))
-        .transpose()?;
-    let geometry_dedup_required = !use_ordinate_masks
-        && buffer_geometry_axis.is_none()
-        && (spec.x_axis.uses_derived_geometry()
-            || spec
-                .y_axes
-                .iter()
-                .copied()
-                .any(MsAxis::uses_derived_geometry));
-    let mut geometry_samples_seen =
-        std::collections::BTreeSet::<(String, String, String, u64, i32)>::new();
+    let raw_axes::Geometry {
+        derived_engine,
+        buffer_geometry_axis,
+        mean_antenna_position,
+        antenna_axes,
+        geometry_dedup_required,
+    } = axes.geometry(
+        ms,
+        spec,
+        field.row_count(),
+        needs_spectral_coordinates && requested_freqframe.is_some(),
+        use_ordinate_masks,
+    )?;
+    let mut geometry_samples_seen = std::collections::BTreeSet::new();
     let chan_freq = if needs_spectral_coordinates {
         Some(ChanFreqColumn::new(spectral_window.table()))
     } else {
@@ -382,8 +288,7 @@ pub(super) fn build_generic_visibility_scatter(
 
     let iteraxis = spec.iteration.iteraxis;
     let mut selected_channel_bins = HashMap::new();
-    let mut panel_order = Vec::<String>::new();
-    let mut panels = std::collections::BTreeMap::<String, ScatterPanelAccumulator>::new();
+    let mut panels = RawPanels::default();
     let mut contributing_rows = 0usize;
     let mut contributing_points = 0usize;
     let include_row_flagged_points =
@@ -514,7 +419,12 @@ pub(super) fn build_generic_visibility_scatter(
         .flatten()
         .chain((0..ordinary_rows).map(|row_slot| (row_slot, None)));
     let mut phase_reference_time = 0.0;
+    let project_row_weight = use_iterator_order && spec.row_weight_by_distance();
+    let mut buffer_start = 0;
     for (visit_index, (row_slot, antenna_visit)) in visits.enumerate() {
+        if buffer_starts.get(row_slot) == Some(&true) {
+            buffer_start = row_slot;
+        }
         // The visibility iterator uses the first selected epoch of a chunk
         // for a polynomial FIELD direction throughout that chunk.
         if phase_reference_rows.get(row_slot) == row_numbers.get(row_slot) {
@@ -538,19 +448,8 @@ pub(super) fn build_generic_visibility_scatter(
             continue;
         }
         let ddid = ddid as usize;
-        let spw_id = data_description
-            .spectral_window_id(ddid)
-            .map_err(|error| error.to_string())?;
-        let pol_id = data_description
-            .polarization_id(ddid)
-            .map_err(|error| error.to_string())?;
-        let corr_types = if pol_id >= 0 && (pol_id as usize) < polarization.row_count() {
-            polarization
-                .corr_type(pol_id as usize)
-                .map_err(|error| error.to_string())?
-        } else {
-            Vec::new()
-        };
+        let spw_id = descriptions.window(&data_description, ddid)?;
+        let corr_types = descriptions.correlations(&data_description, &polarization, ddid)?;
 
         let row_grid_started = timing_enabled.then(Instant::now);
         visibility_columns.read_row(row_slot, project_plotms_columns, &mut visibility_grids)?;
@@ -584,19 +483,15 @@ pub(super) fn build_generic_visibility_scatter(
         } else {
             selected_uvw.get(row_slot).copied().unwrap_or([0.0; 3])
         };
-        let flags = selected_flags
-            .as_ref()
-            .map(|column| visibility_flags(column, row_slot, [corr_count, chan_count]))
-            .transpose()?;
         let row_arrays_started = timing_enabled.then(Instant::now);
         let weight_values = selected_weights
             .as_ref()
-            .map(|column| float_axis_values(column.get(row_slot)?, corr_count, "WEIGHT"))
+            .map(|column| float_axis_values(&*column.get(row_slot)?, corr_count, "WEIGHT"))
             .transpose()?
             .unwrap_or_else(|| vec![0.0; corr_count]);
         let sigma_values = selected_sigmas
             .as_ref()
-            .map(|column| float_axis_values(column.get(row_slot)?, corr_count, "SIGMA"))
+            .map(|column| float_axis_values(&*column.get(row_slot)?, corr_count, "SIGMA"))
             .transpose()?
             .unwrap_or_else(|| vec![0.0; corr_count]);
         let weight_spectrum_cell = match &selected_weight_spectrum {
@@ -605,7 +500,7 @@ pub(super) fn build_generic_visibility_scatter(
             None => None,
         };
         let weight_spectrum_grid = weight_spectrum_cell
-            .map(|cell| float_grid_from_array(cell, "WEIGHT_SPECTRUM"))
+            .map(|cell| float_grid_from_array(&cell, "WEIGHT_SPECTRUM"))
             .transpose()?
             .or_else(|| {
                 (needs_weight_spectrum || needs_calibrated_weights)
@@ -617,7 +512,7 @@ pub(super) fn build_generic_visibility_scatter(
             None => None,
         };
         let sigma_spectrum_grid = sigma_spectrum_cell
-            .map(|cell| float_grid_from_array(cell, "SIGMA_SPECTRUM"))
+            .map(|cell| float_grid_from_array(&cell, "SIGMA_SPECTRUM"))
             .transpose()?
             .or_else(|| {
                 (needs_sigma_spectrum || needs_observed_weights)
@@ -671,7 +566,7 @@ pub(super) fn build_generic_visibility_scatter(
         }
 
         let selected_correlations =
-            select_correlation_slots(corr_count, &corr_types, requested_corr_codes.as_deref());
+            select_correlation_slots(corr_count, corr_types, requested_corr_codes.as_deref());
         if selected_correlations.is_empty() {
             continue;
         }
@@ -730,6 +625,11 @@ pub(super) fn build_generic_visibility_scatter(
         }
 
         let scan_number_value = selected_scan_numbers[row_slot];
+        let flag_plane = selected_flags
+            .as_ref()
+            .map(|column| visibility_flags(column, row_slot, [corr_count, chan_count]))
+            .transpose()?;
+        let flags = flag_plane.as_ref().map(|plane| plane.view());
         let antenna1_value = selected_antenna1[row_slot];
         let row_time_value = selected_times[row_slot];
         if let Some(coordinates) = &pointing_coordinates {
@@ -790,7 +690,7 @@ pub(super) fn build_generic_visibility_scatter(
 
         let mut row_contributed = false;
         let mut row_panels = std::collections::BTreeSet::<String>::new();
-        let group_for = |slot: usize, correlation: Option<&str>| {
+        let group_for = |slot: usize, correlation: Option<&str>, channel: Option<usize>| {
             visibility_group(
                 spec.color_by,
                 field_id_value,
@@ -801,6 +701,7 @@ pub(super) fn build_generic_visibility_scatter(
                 selected_antenna1[slot],
                 selected_antenna2[slot],
                 correlation,
+                channel,
             )
         };
         let correlation_visits = if antenna_horizontal {
@@ -829,7 +730,7 @@ pub(super) fn build_generic_visibility_scatter(
             let row_sigma = statistics
                 .as_ref()
                 .map_or(sigma_values[*corr_index], |statistics| statistics.sigma);
-            let (group_key, group_label) = group_for(row_slot, Some(corr_label));
+            let (group_key, group_label) = group_for(row_slot, Some(corr_label), None);
             let (panel_key, panel_label, iteration_rank) = iteration_group(
                 iteraxis,
                 field_id_value,
@@ -842,17 +743,8 @@ pub(super) fn build_generic_visibility_scatter(
                     corr_types.get(*corr_index).copied().unwrap_or_default(),
                 )),
             );
-            if !panels.contains_key(&panel_key) {
-                panel_order.push(panel_key.clone());
-                panels.insert(
-                    panel_key.clone(),
-                    ScatterPanelAccumulator {
-                        label: panel_label.clone(),
-                        iteration_rank,
-                        ..Default::default()
-                    },
-                );
-            }
+            let panel = panels.panel(&panel_key, panel_label, iteration_rank);
+            let initial_points = panel.contributing_points;
             let series_identity = spec
                 .y_axes
                 .iter()
@@ -993,9 +885,6 @@ pub(super) fn build_generic_visibility_scatter(
                 let Some(x_value) = axis_value(0, spec.x_axis)? else {
                     continue;
                 };
-                let panel = panels
-                    .get_mut(&panel_key)
-                    .expect("panel inserted before mutation");
                 for (y_index, y_axis, series_key, series_label, color_group) in &series_identity {
                     let (point_row_slot, point_correlation, point_bin) = if !y_axis
                         .is_visibility_math()
@@ -1040,6 +929,9 @@ pub(super) fn build_generic_visibility_scatter(
                     } else {
                         (row_slot, *corr_index, bin)
                     };
+                    let projected = project_row_weight
+                        .then(|| point_bin.row_coordinate(row_slot - buffer_start));
+                    let point_bin = projected.as_ref().unwrap_or(point_bin);
                     let Some(y_value) = axis_value(*y_index + 1, *y_axis)? else {
                         continue;
                     };
@@ -1048,6 +940,7 @@ pub(super) fn build_generic_visibility_scatter(
                         && matches!(
                             spec.color_by,
                             MsColorAxis::Antenna1
+                                | MsColorAxis::Antenna2
                                 | MsColorAxis::Baseline
                                 | MsColorAxis::Correlation
                         ))
@@ -1056,13 +949,26 @@ pub(super) fn build_generic_visibility_scatter(
                             .iter()
                             .find(|(slot, _)| *slot == point_correlation)
                             .map(|(_, label)| label.as_str());
-                        let (key, label) = group_for(point_row_slot, correlation);
+                        let (key, label) = group_for(
+                            point_row_slot,
+                            correlation,
+                            Some(point_bin.display_channel()),
+                        );
+                        visibility_columns.series_identity(spec, *y_index, &key, &label)
+                    });
+                    let channel_series = (spec.color_by == MsColorAxis::Channel).then(|| {
+                        let (key, label) = group_for(
+                            point_row_slot,
+                            Some(corr_label),
+                            Some(point_bin.display_channel()),
+                        );
                         visibility_columns.series_identity(spec, *y_index, &key, &label)
                     });
                     let display_series = flagged_series
                         .as_ref()
                         .filter(|_| displayed_flagged)
-                        .or(projected_series.as_ref());
+                        .or(projected_series.as_ref())
+                        .or(channel_series.as_ref());
                     let (series_key, series_label, color_group) = display_series.map_or(
                         (series_key, series_label, color_group),
                         |(key, label, color)| (key, label, color),
@@ -1071,14 +977,16 @@ pub(super) fn build_generic_visibility_scatter(
                         && !geometry_samples_seen.insert((
                             panel_key.clone(),
                             series_key.clone(),
-                            y_axis.as_str().to_string(),
+                            y_axis.as_str(),
                             row_time_value.to_bits(),
                             field_id_value,
                         ))
                     {
                         continue;
                     }
-                    let series =
+                    let series = if let Some(series) = panel.series.get_mut(series_key) {
+                        series
+                    } else {
                         panel
                             .series
                             .entry(series_key.clone())
@@ -1092,7 +1000,8 @@ pub(super) fn build_generic_visibility_scatter(
                                 plotms_metadata: Vec::new(),
                                 plotms_reporting_frequencies_hz: Vec::new(),
                                 plotms_averaged_ids: None,
-                            });
+                            })
+                    };
                     let push_started = timing_enabled.then(Instant::now);
                     let x = pointing_values.get(*y_index).and_then(|pair| pair[0]);
                     series.points.push((x.unwrap_or(x_value), y_value));
@@ -1134,20 +1043,18 @@ pub(super) fn build_generic_visibility_scatter(
                     panel.contributing_points += 1;
                     contributing_points += 1;
                     row_contributed = true;
-                    row_panels.insert(panel_key.clone());
                 }
                 if let Some(started) = axis_started {
                     scatter_timing.axis_compute += started.elapsed();
                 }
             }
+            if panel.contributing_points > initial_points {
+                row_panels.insert(panel_key);
+            }
         }
 
         if antenna_visit.is_none_or(|visit| visit.first_for_row) {
-            for panel_key in row_panels {
-                if let Some(panel) = panels.get_mut(&panel_key) {
-                    panel.contributing_rows += 1;
-                }
-            }
+            panels.count_row(row_panels);
             if row_contributed {
                 contributing_rows += 1;
             }
@@ -1168,104 +1075,13 @@ pub(super) fn build_generic_visibility_scatter(
         ));
     }
 
-    let title = spec
-        .style
-        .title
-        .clone()
-        .or_else(|| spec.preset.map(|preset| preset.display_name().to_string()))
-        .unwrap_or_else(|| {
-            let relation = if metadata_pair.is_some() || antenna_horizontal {
-                "vs."
-            } else {
-                "vs"
-            };
-            format!(
-                "{} {relation} {}",
-                spec.y_axis().display_name(),
-                spec.x_axis.display_name()
-            )
-        });
-    let x_label = spec
-        .style
-        .xlabel
-        .clone()
-        .or_else(|| pointing.and_then(plotms_pointing::PointingAxes::x_label))
-        .unwrap_or_else(|| axis_label(spec.x_axis));
-    let y_label = spec
-        .style
-        .ylabel
-        .clone()
-        .or_else(|| pointing.and_then(|axes| axes.label(0, 1)))
-        .unwrap_or_else(|| axis_label(spec.y_axis()));
-    let secondary_y_label = spec.secondary_y_axis().map(axis_label);
-    let bounds_for_column = |axis, column: MsDataColumn| {
-        if project_plotms_columns && column.has_unbounded_phase() {
-            // Projected scalar columns can extend beyond the principal phase range.
-            None
-        } else {
-            fixed_bounds(axis)
-        }
-    };
-    let x_column = calibration
-        .and_then(|input| input.x_data_column)
-        .unwrap_or(spec.data_column);
-    let fixed_x_bounds = bounds_for_column(spec.x_axis, x_column);
-    let fixed_y_bounds = bounds_for_column(spec.y_axis(), spec.data_column);
-    let secondary_fixed_y_bounds = spec.secondary_y_axis().and_then(|axis| {
-        bounds_for_column(
-            axis,
-            visibility_columns.column(1).unwrap_or(spec.data_column),
-        )
-    });
-    if paged_iteration {
-        panel_order.sort_by_key(|key| panels[key].iteration_rank);
-    }
-    let mut panels = panel_order
-        .into_iter()
-        .filter_map(|panel_key| {
-            let panel = panels.remove(&panel_key)?;
-            let mut series = panel.series.into_values().collect::<Vec<_>>();
-            if calibration.is_none() && row_iteration.is_none() {
-                for entry in &mut series {
-                    entry
-                        .points
-                        .sort_by(|left, right| left.0.total_cmp(&right.0));
-                }
-            } else {
-                series.sort_by_key(|entry| entry.y_index);
-                if needs_row_axes
-                    || array_horizontal
-                    || antenna_horizontal
-                    || ephemeris_ordinate
-                    || coordinate_mask.is_some()
-                    || pointing.is_some()
-                    || raw_symbols.is_some()
-                    || phase_shift.is_some()
-                    || paged_iteration
-                    || row_iteration.is_some()
-                    || channel_derived
-                    || channel_only_visibility
-                    || order_ordinate_list
-                    || ordered_feed_selection
-                    || spec.y_axes.len() > 2
-                {
-                    series.iter_mut().for_each(plotms_ordinates::order_series);
-                }
-            }
-            Some(MsScatterPanelPayload {
-                key: panel_key,
-                summary: format!(
-                    "{}. Rows={} Points={} Data column={}",
-                    panel.label,
-                    panel.contributing_rows,
-                    panel.contributing_points,
-                    spec.data_column
-                ),
-                label: panel.label,
-                series,
-            })
-        })
-        .collect::<Vec<_>>();
+    let order_series = ordered_axes || ordered_feed_selection || spec.y_axes.len() > 2;
+    let mut panels = panels.pack(
+        spec.data_column,
+        paged_iteration,
+        calibration.is_none() && row_iteration.is_none(),
+        order_series,
+    );
     if let Some(axis) = row_iteration {
         let series = panels.pop().map_or_else(Vec::new, |panel| panel.series);
         panels = plotms_iteration::partition(
@@ -1294,79 +1110,22 @@ pub(super) fn build_generic_visibility_scatter(
             scatter_started,
         );
     }
-    if let Some(iteraxis) = iteraxis {
-        let (gridrows, gridcols) = if paged_iteration {
-            (spec.layout.gridrows, spec.layout.gridcols)
-        } else {
-            resolve_iterated_grid(panels.len(), spec.layout.gridrows, spec.layout.gridcols)?
-        };
-        let share_x_bounds =
-            share_axis_bounds(spec.iteration.xselfscale, spec.iteration.xsharedaxis);
-        let share_y_bounds =
-            share_axis_bounds(spec.iteration.yselfscale, spec.iteration.ysharedaxis);
-        return Ok(MsPlotPayload::ScatterGrid(MsScatterGridPayload {
-            title,
-            x_axis: spec.x_axis,
-            y_axis: spec.y_axis(),
-            x_label,
-            y_label,
-            fixed_x_bounds,
-            fixed_y_bounds,
-            showlegend: spec.style.showlegend,
-            legend_position: spec.style.legendposition,
-            showmajorgrid: spec.style.showmajorgrid,
-            showminorgrid: spec.style.showminorgrid,
-            symbol_size_px: spec.style.symbol_size,
-            iteraxis,
-            gridrows,
-            gridcols,
-            share_x_bounds,
-            share_y_bounds,
-            header_lines: Vec::new(),
-            summary: format!(
-                "{}. Panels={} Rows={} Points={} Data column={}.{}",
-                spec.preset
-                    .map(MsPlotPreset::display_name)
-                    .unwrap_or("MeasurementSet iterated plot"),
-                panels.len(),
-                contributing_rows,
-                contributing_points,
-                spec.data_column,
-                row_sampling_summary
-            ),
-            panels,
-        }));
+    RawScatterOutput {
+        spec,
+        metadata_axes: metadata_pair.is_some() || antenna_horizontal,
+        pointing,
+        project_plotms_columns,
+        x_column: calibration
+            .and_then(|input| input.x_data_column)
+            .unwrap_or(spec.data_column),
+        secondary_column: spec
+            .secondary_y_axis()
+            .and_then(|_| visibility_columns.column(1))
+            .unwrap_or(spec.data_column),
+        paged_iteration,
+        contributing_rows,
+        contributing_points,
+        row_sampling_summary,
     }
-    let panel = panels
-        .pop()
-        .ok_or_else(|| "msexplore scatter payload lost its only panel".to_string())?;
-    Ok(MsPlotPayload::Scatter(MsScatterPlotPayload {
-        title,
-        x_axis: spec.x_axis,
-        y_axis: spec.y_axis(),
-        secondary_y_axis: spec.secondary_y_axis(),
-        x_label,
-        y_label,
-        secondary_y_label,
-        fixed_x_bounds,
-        fixed_y_bounds,
-        secondary_fixed_y_bounds,
-        showlegend: spec.style.showlegend,
-        legend_position: spec.style.legendposition,
-        showmajorgrid: spec.style.showmajorgrid,
-        showminorgrid: spec.style.showminorgrid,
-        symbol_size_px: spec.style.symbol_size,
-        header_lines: Vec::new(),
-        summary: format!(
-            "{}. Rows={} Points={} Data column={}.{}",
-            spec.preset
-                .map(MsPlotPreset::display_name)
-                .unwrap_or("MeasurementSet plot"),
-            contributing_rows,
-            contributing_points,
-            spec.data_column,
-            row_sampling_summary
-        ),
-        series: panel.series,
-    }))
+    .finish(panels)
 }

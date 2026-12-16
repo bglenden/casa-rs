@@ -10,6 +10,78 @@ from casars.tools import table
 from test_msexplore_formats import trial_store
 
 
+def test_elevation_against_time_uses_array_position_per_buffer(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    output = tmp_path / "elevation.txt"
+    args = dict(vis=str(source), xaxis="time", yaxis="elevation", coloraxis="field",
+                showgui=False, plotfile=str(output), overwrite=True)
+    assert tasks.plotms(**args) is None
+    points = [line.split() for line in output.read_text().splitlines() if line and not line.startswith("#")]
+    # CASA PlotMS 2.9.1, ms_trial.ms, one array elevation per ten baselines.
+    expected = [33.11852, 33.11882, 33.11909, 33.11933, 33.11955, 33.11974,
+                33.11990, 33.12003, 33.12014, 33.12022, 33.12027, 33.12029]
+    assert len(points) == len(expected)
+    for index, point in enumerate(points):
+        assert point[0] == point[9] == f"{4895231290.733 + 10 * index:.3f}"
+        assert float(point[1]) == pytest.approx(expected[index], rel=0, abs=1e-5)
+    assert tasks.plotms(**(args | {"plotfile": str(output.with_suffix(".png"))})) is None
+    assert output.with_suffix(".png").read_bytes().startswith(b"\x89PNG")
+
+
+def test_uv_distance_uses_time_averaged_visibilities_before_model_division(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    ms = table()
+    assert ms.open(str(source), nomodify=False)
+    try:
+        times = ms.getcol("TIME")
+        i = np.rint((times - times.min()) / 10)
+        baseline = (ms.getcol("ANTENNA1") == 0) & (ms.getcol("ANTENNA2") == 1)
+        weights = ms.getcol("WEIGHT")[0, baseline]
+        shape = ms.getcol("DATA").shape
+        assert ms.addcols({"MODEL_DATA": ms.getcoldesc("DATA")})
+        for column, values in (("DATA", 2 + 1j * i), ("MODEL_DATA", 1 + i)):
+            assert ms.putcol(column, np.broadcast_to(values, shape).astype(np.complex64))
+        assert ms.putcol("FLAG", np.zeros(shape, dtype=bool))
+        assert ms.putcol("FLAG_ROW", np.zeros_like(times, dtype=bool))
+        assert ms.putcol("UVW", np.stack((2 * i + 5, 12 - i, np.zeros_like(i))))
+    finally:
+        ms.close()
+    output = tmp_path / "ratio.txt"
+    args = dict(vis=str(source), xaxis="uvdist", yaxis="amp", ydatacolumn="data/model_vector",
+                avgtime="30", antenna="0&1", spw="0:1", correlation="XX", showgui=False, overwrite=True)
+    assert tasks.plotms(**args, plotfile=str(output)) is None
+    points = [line.split() for line in output.read_text().splitlines() if line and not line.startswith("#")]
+    # CASA averages each group of three integrations in UVW, DATA
+    # and MODEL_DATA vectors independently before projecting either axis.
+    weights = weights.reshape(-1, 3)
+    centres = (i[baseline].reshape(-1, 3) * weights).sum(axis=1) / weights.sum(axis=1)
+    expected = np.column_stack((
+        np.hypot(2 * centres + 5, 12 - centres), np.abs(2 + 1j * centres) / (1 + centres),
+    ))
+    np.testing.assert_allclose(np.array([point[:2] for point in points], float), expected, rtol=5e-6)
+    image = output.with_suffix(".png")
+    assert tasks.plotms(**args, plotfile=str(image)) is None
+    assert image.read_bytes().startswith(b"\x89PNG")
+
+
+def test_field_against_time_uses_one_point_per_buffer(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    output = tmp_path / "field.txt"
+    args = dict(vis=str(source), xaxis="time", yaxis="field", coloraxis="scan",
+                showgui=False, plotfile=str(output), overwrite=True)
+    assert tasks.plotms(**args) is None
+    # CASA PlotMS 2.9.1 collapses all 10 baselines at each time.
+    points = [line.split() for line in output.read_text().splitlines() if line and not line.startswith("#")]
+    assert len(points) == 12
+    for index, point in enumerate(points):
+        assert point[0] == point[9] == f"{4895231290.733 + 10 * index:.3f}"
+        assert point[1:5] == ["0", "0", "1", "0"]
+    assert tasks.plotms(**(args | {"plotfile": str(output.with_suffix(".png"))})) is None
+    assert output.with_suffix(".png").read_bytes().startswith(b"\x89PNG")
+    with pytest.raises(tasks.TaskExecutionError, match="#1032"):
+        tasks.plotms(**args, averagedata=True, avgtime="30")
+
+
 def pointing_source(tmp_path):
     path = trial_store(tmp_path, "ms_trial.ms")
     reader = table()

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Total-power imaging through the observation boundary and the shared SD gridder.
 mod coordinates;
+mod geometry;
 mod parameters;
 mod plan;
 mod pointing;
@@ -13,10 +14,20 @@ pub use products::{
 
 use crate::RunContext;
 use casa_coordinates::{CoordinateSystem, DirectionCoordinate};
+use casa_core::measures::direction::DirectionRef;
 use casa_imaging_runtime::{Admitted, Demand, admit, charge_process_caches};
 use casa_imaging_singledish::{GridFunction, Pointing, TotalPowerImage};
 use casa_observation::Observation;
 use std::ops::Range;
+
+/// Moving-source tracking mode requested via `phasecenter`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MovingSource {
+    /// Track the selected field's attached ephemeris (`phasecenter="TRACKFIELD"`).
+    TrackField,
+    /// Track a named solar-system body (`SUN`, `MOON`, `MERCURY`..`PLUTO`).
+    Body(DirectionRef),
+}
 
 /// Explicit geometry and native-channel gridding requested by `tsdimaging`.
 pub struct TotalPowerRequest {
@@ -26,7 +37,7 @@ pub struct TotalPowerRequest {
     pub size: [usize; 2],
     /// Native input channels, without spectral regridding.
     pub channels: Range<usize>,
-    /// Exact observing intent; an empty string selects all intents.
+    /// Intent selector pattern; an empty string selects all intents.
     pub intent: String,
     /// CASA's gridding function and resolved pixel parameters.
     pub kernel: GridFunction,
@@ -34,8 +45,12 @@ pub struct TotalPowerRequest {
     pub rest_frequency_hz: Option<f64>,
     /// Selected spectral windows; empty selects all compatible windows.
     pub windows: Vec<casa_observation::WindowId>,
+    /// Selected fields; empty selects all fields.
+    pub fields: Vec<casa_observation::FieldId>,
     /// Selected autocorrelation antennas; empty selects all antennas.
     pub antennas: Vec<casa_observation::AntennaId>,
+    /// Optional moving-source tracking relative to first sample direction.
+    pub moving_source: Option<MovingSource>,
 }
 
 /// The admitted scientific arrays and their coordinates, before publication.
@@ -104,7 +119,7 @@ pub fn image_from_parameters(
         },
     )
     .map_err(failure)?;
-    let (request, products) = parameters.request(observation.catalogue())?;
+    let (request, products) = parameters.request(observation, context)?;
     image_observation(observation, &request, &products, context)
 }
 
@@ -188,6 +203,14 @@ pub fn grid_observation(
     let mut coordinates = plan.coordinates;
     let catalogue = observation.catalogue();
     let source = catalogue.observation(catalogue.partition(plan.partitions[0]).observation);
+    coordinates::set_single_channel_frame(
+        &mut coordinates,
+        catalogue,
+        plan.partitions[0],
+        &request.direction,
+        date.as_ref(),
+        &measures,
+    )?;
     let information = coordinates.obs_info_mut();
     information.telescope = source.telescope.clone();
     information.observer = source.observers.first().cloned().unwrap_or_default();

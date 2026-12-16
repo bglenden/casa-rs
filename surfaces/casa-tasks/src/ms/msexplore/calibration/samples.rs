@@ -277,6 +277,22 @@ struct Component {
     scale: f64,
 }
 
+pub(super) fn axis_supports_subtype(axis: Axis, kind: &str, real: bool) -> bool {
+    let fringe = kind == "Fringe Jones";
+    match axis {
+        Axis::Phase | Axis::GainPhase => !real || fringe,
+        Axis::Imaginary | Axis::GainImaginary => !real,
+        Axis::Delay => real && (fringe || (kind.starts_with('K') && !kind.starts_with("KAntPos"))),
+        Axis::Rate | Axis::DispersiveDelay => fringe,
+        Axis::SystemTemperature => real && (kind.contains("TSYS") || kind.contains("EVLASWPOW")),
+        Axis::Opacity => real && kind.contains("Opac"),
+        Axis::SwitchedPower => real && kind.contains("EVLASWPOW"),
+        Axis::Tec => real && kind == "F Jones",
+        Axis::AntennaPosition => real && kind.starts_with("KAntPos"),
+        _ => true,
+    }
+}
+
 impl Component {
     fn new(axis: Axis, table: &CalibrationTable) -> Result<Self, String> {
         let kind = table.subtype.as_str();
@@ -304,20 +320,7 @@ impl Component {
         } else {
             (1, 0)
         };
-        let valid = match axis {
-            Axis::Phase | Axis::GainPhase => !real || fringe,
-            Axis::Imaginary | Axis::GainImaginary => !real,
-            Axis::Delay => real && (fringe || kind.starts_with("K Jones")),
-            Axis::Rate | Axis::DispersiveDelay => fringe,
-            Axis::SystemTemperature => {
-                real && (kind.contains("TSYS") || kind.contains("EVLASWPOW"))
-            }
-            Axis::Opacity => real && kind.contains("Opac"),
-            Axis::SwitchedPower => real && kind.contains("EVLASWPOW"),
-            Axis::Tec => real && kind == "F Jones",
-            Axis::AntennaPosition => real && kind.starts_with("KAntPos"),
-            _ => true,
-        };
+        let valid = axis_supports_subtype(axis, kind, real);
         if !valid {
             return Err(format!(
                 "{} has no meaning for {}",

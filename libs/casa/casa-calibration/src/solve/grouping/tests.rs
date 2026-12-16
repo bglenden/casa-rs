@@ -335,3 +335,216 @@ fn overlap_inputs_respects_worker_limit_and_row_threshold() {
     assert!(!overlap_inputs(256, Some(2)));
     assert!(!overlap_inputs(512, Some(1)));
 }
+
+#[test]
+fn delay_solve_keeps_spw_with_cross_hand_data() {
+    let mut group = accumulator(0);
+    let options = SolveGroupOptions {
+        input_rows: SolveInputRows::GainTool,
+        gain_type: GainType::K,
+        model_source: GainSolveModelSource::PointSource,
+        point_stokes: [1.0, 0.0, 0.0, 0.0],
+        rotate_model: false,
+        solve_interval: GainSolveInterval::Infinite,
+        combine: GainSolveCombine::default(),
+        preaverage_max_span: None,
+        correlation_dependent_flags: true,
+        robust_seed: false,
+        legacy_g_receptors: false,
+        channelized: true,
+        polynomial_bandpass: false,
+    };
+    let sample_row = SolveSampleRow {
+        field_id: 0,
+        data_desc_id: 0,
+        antenna1: 0,
+        antenna2: 1,
+        time_seconds: 100.0,
+        time_centroid_seconds: 100.0,
+        interval_seconds: 1.0,
+        scan_number: 1,
+    };
+    let data = ndarray::Array2::from_elem((4, 2), Complex32::new(1.0, 0.0));
+    let mut flags = ndarray::Array2::from_elem((4, 2), true);
+    flags[[1, 0]] = false;
+    flags[[1, 1]] = false;
+    let weights = ndarray::Array2::from_elem((4, 2), 1.0_f32);
+    let samples = SolveSamples {
+        data: data.view(),
+        flags: flags.view(),
+        weights: weights.view(),
+        model: None,
+        point_model: None,
+    };
+
+    group
+        .observe_samples(&sample_row, &samples, &[9, 10, 11, 12], &[0, 1], &options)
+        .expect("observe cross-hand-only delay row");
+
+    assert!(group.attempted);
+    assert!(
+        group
+            .delay_spectra()
+            .filter(|spectrum| spectrum.parallel_hand)
+            .all(|spectrum| spectrum.channels().all(|(_, weight)| weight <= 0.0))
+    );
+}
+
+fn scalar_point_solve(input_rows: SolveInputRows) -> SolveGroupOptions {
+    SolveGroupOptions {
+        input_rows,
+        gain_type: GainType::G,
+        model_source: GainSolveModelSource::PointSource,
+        point_stokes: [1.0, 0.0, 0.0, 0.0],
+        rotate_model: false,
+        solve_interval: GainSolveInterval::Infinite,
+        combine: GainSolveCombine::default(),
+        preaverage_max_span: None,
+        correlation_dependent_flags: true,
+        robust_seed: false,
+        legacy_g_receptors: false,
+        channelized: false,
+        polynomial_bandpass: false,
+    }
+}
+
+fn scalar_row(antenna2: i32) -> SolveSampleRow {
+    SolveSampleRow {
+        field_id: 0,
+        data_desc_id: 0,
+        antenna1: 0,
+        antenna2,
+        time_seconds: 100.0,
+        time_centroid_seconds: 100.0,
+        interval_seconds: 1.0,
+        scan_number: 1,
+    }
+}
+
+#[test]
+fn accor_averages_frequency_before_time() {
+    let options = scalar_point_solve(SolveInputRows::Autocorrelations);
+    let mut group = accumulator(2);
+    let flags = ndarray::Array2::from_elem((2, 2), false);
+    let weights = ndarray::Array2::from_elem((2, 2), 1.0_f32);
+    // Two unit samples survive as one row sum at this scale. Added
+    // individually to the previous row, both round down in binary32.
+    let large = 16_777_216.0_f32;
+    for (time, values) in [(100.0, [large, 0.0]), (101.0, [1.0, 1.0])] {
+        let row = SolveSampleRow {
+            time_seconds: time,
+            time_centroid_seconds: time,
+            ..scalar_row(0)
+        };
+        let data = ndarray::Array2::from_shape_fn((2, 2), |(_, i)| Complex32::new(values[i], 0.0));
+        let samples = SolveSamples {
+            data: data.view(),
+            flags: flags.view(),
+            weights: weights.view(),
+            model: None,
+            point_model: None,
+        };
+        group
+            .observe_samples(&row, &samples, &[5, 8], &[0, 1], &options)
+            .unwrap();
+    }
+    for sums in &group.receptor_accumulations {
+        let sum = &sums.values().next().unwrap()[0];
+        assert_eq!(sum.sample_count, 4);
+        assert_eq!(sum.weight, 4.0);
+        assert_eq!(sum.weighted_sum.re, large + 2.0);
+    }
+}
+
+#[test]
+fn solve_accumulation_retains_unflagged_zero_visibilities() {
+    let mut group = accumulator(2);
+    let options = scalar_point_solve(SolveInputRows::GainTool);
+    let sample_row = scalar_row(1);
+    let flags = ndarray::Array2::from_elem((2, 2), false);
+    let weights = ndarray::Array2::from_elem((2, 2), 1.0_f32);
+    for amp in [0.0_f32, 1.0_f32] {
+        let data = ndarray::Array2::from_elem((2, 2), Complex32::new(amp, 0.0));
+        let samples = SolveSamples {
+            data: data.view(),
+            flags: flags.view(),
+            weights: weights.view(),
+            model: None,
+            point_model: None,
+        };
+        group
+            .observe_samples(&sample_row, &samples, &[5, 8], &[0, 1], &options)
+            .expect("observe sample");
+    }
+
+    assert!(group.attempted);
+    group.finalize_for_solve(GainSolveMode::AmplitudePhase, false);
+    let graph = &group.channel_graphs[0][0];
+    // Per receptor (2 channels * 2 rows): total weight = 4 (vs 2 if zero sample were dropped),
+    // weighted sum = 0 + 2 * 1 = 2, so effective visibility amplitude = 0.5.
+    assert!((graph.weights[&(0, 1)] - 4.0).abs() < 1.0e-6);
+    assert!((graph.edges[&(0, 1)].re - 2.0).abs() < 1.0e-6);
+}
+
+#[test]
+fn combined_scan_solve_restarts_after_scan_gap_once_interval_expires() {
+    let mut rows = Vec::new();
+    let obs0_t0 = 4_813_268_976.77;
+    let obs1_t0 = 4_813_858_463.66;
+    for (idx, (obs, scan, time)) in [
+        (0, 9, obs0_t0),
+        (0, 17, obs0_t0 + 1_514.59),
+        (0, 25, obs0_t0 + 3_050.54),
+        (1, 26, obs1_t0),
+        (1, 34, obs1_t0 + 1_531.92),
+        (1, 42, obs1_t0 + 3_085.78),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut r = row(idx, 7, scan, 0, time);
+        r.observation_id = obs;
+        rows.push(r);
+    }
+    let combine = GainSolveCombine {
+        scans: true,
+        ..GainSolveCombine::default()
+    };
+    let finite = bucketed_rows(
+        &rows,
+        GainSolveInterval::Seconds(3600.0),
+        combine,
+        false,
+        false,
+        false,
+    );
+    let obs0_buckets: BTreeSet<_> = finite
+        .iter()
+        .filter(|(r, ..)| r.observation_id == 0)
+        .map(|(.., b)| *b)
+        .collect();
+    assert_eq!(obs0_buckets.len(), 1);
+    let obs1_scans_and_buckets: Vec<_> = finite
+        .iter()
+        .filter(|(r, ..)| r.observation_id == 1)
+        .map(|(r, _, b)| (r.scan_number, *b))
+        .collect();
+    assert_eq!(obs1_scans_and_buckets.len(), 3);
+    assert_ne!(obs1_scans_and_buckets[0].1, obs1_scans_and_buckets[1].1);
+    assert_eq!(obs1_scans_and_buckets[1].1, obs1_scans_and_buckets[2].1);
+
+    let infinite = bucketed_rows(
+        &rows,
+        GainSolveInterval::Infinite,
+        combine,
+        false,
+        false,
+        false,
+    );
+    let obs1_inf: BTreeSet<_> = infinite
+        .iter()
+        .filter(|(r, ..)| r.observation_id == 1)
+        .map(|(.., b)| *b)
+        .collect();
+    assert_eq!(obs1_inf.len(), 1);
+}

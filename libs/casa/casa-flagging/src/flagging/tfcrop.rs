@@ -66,6 +66,19 @@ pub(super) fn apply_tfcrop_flags(
     if let Some(widths) = widths {
         check_channel_bins(ms, widths, &display_ms_path(ms))?;
     }
+    if view.is_none() && !calibration && public_ms && time_average.flatten().is_none() {
+        return stream_tfcrop_batches(
+            ms,
+            selected_rows,
+            channel_selections,
+            request,
+            columns.as_mut(),
+            correlations.as_ref(),
+            options,
+            widths,
+            averaged_time,
+        );
+    }
     let loaded = load_automatic_samples(
         ms,
         selected_rows,
@@ -93,56 +106,23 @@ pub(super) fn apply_tfcrop_flags(
         }
     }
     let loaded_ms = started.elapsed().as_millis();
-    let mut modified = vec![false; samples.len()];
-    let mut freq_flags = vec![false; samples.len()];
-    let mut time_flags = vec![false; samples.len()];
-    let groups: Vec<_> = if request.casa_row_selection || calibration_projection.is_some() {
-        let ordered = if let Some(view) = view.as_deref() {
-            view.groups(&samples)
-        } else {
-            ordered_autoflag_groups(ms, selected_rows, &samples, request)?
-        };
-        ordered
-            .into_iter()
-            .map(|(([_, _, _, _, description], _), group)| (Some(description), group))
-            .collect()
-    } else {
-        group_samples(&samples)
-            .into_values()
-            .map(|group| (None, group))
-            .collect()
-    };
-    if let Some(options) = &options {
-        let fit_groups = time_selected_autoflag_groups(&groups, &loaded.axes);
-        fit_tfcrop_groups(
-            &fit_groups,
-            options,
-            request,
-            correlations.as_ref(),
-            calibration_projection.as_ref(),
-            &loaded.model_roundoff,
-            &mut TfcropFitMasks {
-                modified: &mut modified,
-                freq_flags: &mut freq_flags,
-                time_flags: &mut time_flags,
-            },
-        )?;
-    }
-    if request.extendflags && view.is_none() {
-        let fit_flags = loaded
-            .axes
-            .flags_by_bin
-            .as_ref()
-            .unwrap_or(&loaded.flags_by_row);
-        extend_tfcrop_groups(
-            &groups,
-            &samples,
-            fit_flags,
-            request.casa_row_selection && channel_selections.is_some() && widths.is_none(),
-            correlations.as_ref().filter(|_| corr_admitted),
-            &mut modified,
-        );
-    }
+    let (modified, freq_flags, time_flags, groups) = evaluate_tfcrop_groups(
+        &loaded.flags_by_row,
+        &loaded.axes,
+        &loaded.model_roundoff,
+        ms,
+        selected_rows,
+        None,
+        &samples,
+        request,
+        options.as_ref(),
+        correlations.as_ref(),
+        calibration_projection.as_ref(),
+        channel_selections,
+        widths,
+        corr_admitted,
+        view.as_deref(),
+    )?;
     let union_candidates = count_mask(&modified);
     let planned_ms = started.elapsed().as_millis();
     trace_flagdata(|| {
@@ -167,15 +147,25 @@ pub(super) fn apply_tfcrop_flags(
     let mut changes = if let Some(view) = view {
         view.stage(&samples, &modified, request.action.value())
     } else {
-        apply_tfcrop_mask(
+        let mut out = apply_tfcrop_mask(
             &samples,
             &modified,
             loaded.flags_by_row,
             &loaded.axes,
             ms,
-            !request.casa_row_selection,
+            !request.casa_row_selection || !request.action.value(),
             request.action.value(),
-        )?
+        )?;
+        if !request.action.value() {
+            clear_flag_row_for_unflag(
+                ms,
+                selected_rows,
+                &display_ms_path(ms),
+                &mut out,
+                request.cancellation.as_ref(),
+            )?;
+        }
+        out
     };
     changes.selected_rows = loaded.axes.time_selected_rows(averaged_time);
     let applied_ms = started.elapsed().as_millis();
@@ -190,6 +180,178 @@ pub(super) fn apply_tfcrop_flags(
         })
     });
     Ok(changes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_tfcrop_batches(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    request: &FlagDataRequest,
+    mut columns: Option<&mut ClipColumns>,
+    correlations: Option<&TfcropCorrelations>,
+    options: Option<TfcropOptions>,
+    widths: Option<&[u32]>,
+    averaged_time: Option<&TimeSelection>,
+) -> Result<ChangeSet, FlaggingError> {
+    let path = display_ms_path(ms);
+    let timed = clip_time::ordered_baseline_chunks(
+        ms,
+        selected_rows,
+        request.time_chunk,
+        request.combinescans,
+        &path,
+        request.cancellation.as_ref(),
+    )?;
+    let mut changes = ChangeSet::default();
+    let corr_admitted = correlations.is_none_or(TfcropCorrelations::has_setup);
+    for batch in pack_baseline_batches(&timed, AUTOFLAG_BATCH_ROWS) {
+        request.check_cancelled()?;
+        let batch_rows: Vec<usize> = batch.iter().map(|row| row.row).collect();
+        let loaded = load_automatic_samples(
+            ms,
+            &batch_rows,
+            channel_selections,
+            request,
+            AutomaticSampleSource {
+                columns: columns.as_deref_mut(),
+                fit: options.is_some(),
+                seconds: None,
+                widths,
+                input: AveragedAgentInput {
+                    time: averaged_time,
+                    uv: None,
+                    view: None,
+                },
+            },
+        )?;
+        let (modified, _, _, _) = evaluate_tfcrop_groups(
+            &loaded.flags_by_row,
+            &loaded.axes,
+            &loaded.model_roundoff,
+            ms,
+            &batch_rows,
+            Some(batch),
+            &loaded.samples,
+            request,
+            options.as_ref(),
+            correlations,
+            None,
+            channel_selections,
+            widths,
+            corr_admitted,
+            None,
+        )?;
+        let mut part = apply_tfcrop_mask(
+            &loaded.samples,
+            &modified,
+            loaded.flags_by_row,
+            &loaded.axes,
+            ms,
+            !request.action.value(),
+            request.action.value(),
+        )?;
+        if !request.action.value() {
+            clear_flag_row_for_unflag(
+                ms,
+                &batch_rows,
+                &path,
+                &mut part,
+                request.cancellation.as_ref(),
+            )?;
+        }
+        part.selected_rows = loaded.axes.time_selected_rows(averaged_time);
+        merge_autoflag_changes(&mut changes, part);
+    }
+    Ok(changes)
+}
+
+type TfcropGroupEvaluation = (
+    Vec<bool>,
+    Vec<bool>,
+    Vec<bool>,
+    Vec<(Option<i32>, Vec<Sample>)>,
+);
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_tfcrop_groups(
+    flags_by_row: &BTreeMap<usize, ArrayD<bool>>,
+    axes: &AveragedSampleAxes,
+    model_roundoff: &[f32],
+    ms: &MeasurementSet,
+    selected_rows: &[usize],
+    preordered_batch: Option<&[clip_time::ClipTimedRow]>,
+    samples: &[Sample],
+    request: &FlagDataRequest,
+    options: Option<&TfcropOptions>,
+    correlations: Option<&TfcropCorrelations>,
+    calibration_projection: Option<&calibration::CalibrationProjection>,
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    widths: Option<&[u32]>,
+    corr_admitted: bool,
+    view: Option<&SharedFlagView>,
+) -> Result<TfcropGroupEvaluation, FlaggingError> {
+    let mut modified = vec![false; samples.len()];
+    let mut freq_flags = vec![false; samples.len()];
+    let mut time_flags = vec![false; samples.len()];
+    let groups: Vec<_> = if let Some(batch) = preordered_batch {
+        grouped_autoflag_batch(batch, samples)
+            .into_iter()
+            .map(|(([_, _, _, _, description], _), group)| (Some(description), group))
+            .collect()
+    } else if request.casa_row_selection || calibration_projection.is_some() {
+        let ordered = if let Some(view) = view {
+            view.groups(samples)
+        } else {
+            ordered_autoflag_groups(ms, selected_rows, samples, request)?
+        };
+        ordered
+            .into_iter()
+            .map(|(([_, _, _, _, description], _), group)| (Some(description), group))
+            .collect()
+    } else {
+        group_samples(samples)
+            .into_values()
+            .map(|group| (None, group))
+            .collect()
+    };
+    if !request.action.value() {
+        for (idx, sample) in samples.iter().enumerate() {
+            let fully_flagged = flags_by_row
+                .get(&sample.row)
+                .is_some_and(|flags| flags.iter().all(|&f| f));
+            if !fully_flagged {
+                modified[idx] = true;
+            }
+        }
+    } else if let Some(options) = options {
+        let fit_groups = time_selected_autoflag_groups(&groups, axes);
+        fit_tfcrop_groups(
+            &fit_groups,
+            options,
+            request,
+            correlations,
+            calibration_projection,
+            model_roundoff,
+            &mut TfcropFitMasks {
+                modified: &mut modified,
+                freq_flags: &mut freq_flags,
+                time_flags: &mut time_flags,
+            },
+        )?;
+    }
+    if request.extendflags && view.is_none() && request.action.value() {
+        let fit_flags = axes.flags_by_bin.as_ref().unwrap_or(flags_by_row);
+        extend_tfcrop_groups(
+            &groups,
+            samples,
+            fit_flags,
+            request.casa_row_selection && channel_selections.is_some() && widths.is_none(),
+            correlations.filter(|_| corr_admitted),
+            &mut modified,
+        );
+    }
+    Ok((modified, freq_flags, time_flags, groups))
 }
 
 pub(super) struct TfcropFitMasks<'a> {

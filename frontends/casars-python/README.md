@@ -24,4 +24,5 @@ install the `plot` extra for Matplotlib rendering.
 
 - [Install a Python wheel](https://bglenden.github.io/casa-rs/install/)
 - [CASA task and tool compatibility](https://bglenden.github.io/casa-rs/reference/casa-compatibility/)
+- [1.0 tutorial scripts, data and limitations](https://github.com/bglenden/casa-rs/tree/v1.0.0-rc3/tutorials)
 - [Python API](https://bglenden.github.io/casa-rs/python/api/)

@@ -36,6 +36,8 @@ fn grid_weight_and_streaming_are_admitted_and_retained() {
         rest_frequency_hz: None,
         windows: Vec::new(),
         antennas: Vec::new(),
+        fields: Vec::new(),
+        moving_source: None,
     };
     let context = RunContext {
         host: HOST,
@@ -108,25 +110,28 @@ fn task_opening_masks_beam_and_publication_are_admitted() {
             memory: AMPLE,
         })
     };
-    drop(casa_imaging::single_dish::image_from_parameters(&resolved, &context).unwrap());
-    FIXED.store(held_by_process(), Ordering::Relaxed);
-    PEAK.store(0, Ordering::Relaxed);
-    EXCESS.store(i64::MIN, Ordering::Relaxed);
-    RESERVED_PEAK.store(0, Ordering::Relaxed);
-    STARTED.get_or_init(Instant::now);
-    BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
-    MEASURING.store(true, Ordering::Relaxed);
-    let result = casa_imaging::single_dish::image_from_parameters(&resolved, &context);
-    MEASURING.store(false, Ordering::Relaxed);
-    let output = result.unwrap();
-    let excess = EXCESS.load(Ordering::Relaxed);
-    println!(
-        "whole task heap={} reserved={} excess={excess}",
-        PEAK.load(Ordering::Relaxed),
-        RESERVED_PEAK.load(Ordering::Relaxed)
-    );
-    assert!(excess <= 0, "task allocation escaped admission: {excess}");
-    assert!(output.image.is_dir() && output.weight.is_dir());
+    for size in [json!([128, 128]), json!([])] {
+        resolved.insert("imsize".into(), size);
+        drop(casa_imaging::single_dish::image_from_parameters(&resolved, &context).unwrap());
+        FIXED.store(held_by_process(), Ordering::Relaxed);
+        PEAK.store(0, Ordering::Relaxed);
+        EXCESS.store(i64::MIN, Ordering::Relaxed);
+        RESERVED_PEAK.store(0, Ordering::Relaxed);
+        STARTED.get_or_init(Instant::now);
+        BASELINE.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+        MEASURING.store(true, Ordering::Relaxed);
+        let result = casa_imaging::single_dish::image_from_parameters(&resolved, &context);
+        MEASURING.store(false, Ordering::Relaxed);
+        let output = result.unwrap();
+        let excess = EXCESS.load(Ordering::Relaxed);
+        println!(
+            "whole task heap={} reserved={} excess={excess}",
+            PEAK.load(Ordering::Relaxed),
+            RESERVED_PEAK.load(Ordering::Relaxed)
+        );
+        assert!(excess <= 0, "task allocation escaped admission: {excess}");
+        assert!(output.image.is_dir() && output.weight.is_dir());
+    }
 }
 
 #[test]
@@ -160,6 +165,8 @@ fn large_raster_publication_charges_sampling_before_beam() {
         rest_frequency_hz: None,
         windows: Vec::new(),
         antennas: Vec::new(),
+        fields: Vec::new(),
+        moving_source: None,
     };
     let context = RunContext {
         host: HOST,

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Resolve the explicit-geometry, native-channel subset of CASA's task.
-use super::{TotalPowerError, TotalPowerProducts, TotalPowerRequest, failure};
-use casa_coordinates::{DirectionCoordinate, Projection, ProjectionType};
-use casa_core::{
-    measures::direction::DirectionRef,
-    quanta::{Quantity, Unit},
+use super::{
+    TotalPowerError, TotalPowerProducts, TotalPowerRequest, coordinates, failure, geometry,
 };
+use crate::RunContext;
+use casa_coordinates::Coordinate;
+use casa_core::quanta::{Quantity, Unit};
 use casa_imaging_singledish::{GridFunction, KernelParameters};
-use casa_observation::{AntennaId, Catalogue, WindowId};
+use casa_observation::{AntennaId, Catalogue, FieldId, Observation, WindowId};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
@@ -83,60 +83,20 @@ impl TotalPowerParameters<'_> {
     /// the simulation core, named with its owning issue.
     pub fn request(
         &self,
-        catalogue: &Catalogue,
+        observation: &dyn Observation,
+        context: &RunContext,
     ) -> Result<(TotalPowerRequest, TotalPowerProducts), TotalPowerError> {
+        let catalogue = observation.catalogue();
         if self.text("outfile")?.is_empty() {
             return Err(failure("outfile must name an output stem"));
         }
         let sizes = self.list("imsize")?;
         let cells = self.list("cell")?;
-        let phase = self.text("phasecenter")?;
-        if sizes.is_empty() || cells.is_empty() || cells.iter().any(|v| v == "") || phase.is_empty()
-        {
-            return Err(TotalPowerError::Unsupported {
-                behavior: "automatic total-power image geometry",
-                issue: 938,
-            });
-        }
-        let axis_size = |axis: usize| -> Result<usize, TotalPowerError> {
-            sizes
-                .get(axis)
-                .unwrap_or(&sizes[0])
-                .as_u64()
-                .and_then(|v| usize::try_from(v).ok())
-                .filter(|v| *v > 0)
-                .ok_or_else(|| failure("imsize requires one or two positive integer dimensions"))
-        };
-        let axis_cell = |axis: usize| -> Result<f64, TotalPowerError> {
-            let text = cells
-                .get(axis)
-                .unwrap_or(&cells[0])
-                .as_str()
-                .ok_or_else(|| failure("cell must contain angular quantities"))?;
-            let cell = quantity(text, "rad")?.abs();
-            if !cell.is_finite() || cell == 0. {
-                return Err(failure("cell must be finite and nonzero"));
-            }
-            Ok(cell)
-        };
-        let size = [axis_size(0)?, axis_size(1)?];
-        let cell = [axis_cell(0)?, axis_cell(1)?];
-        let parts: Vec<_> = phase.split_whitespace().collect();
-        let [frame, longitude, latitude] = parts.as_slice() else {
-            return Err(failure(
-                "phasecenter requires a frame, longitude and latitude",
-            ));
-        };
-        let frame = frame.parse::<DirectionRef>().map_err(failure)?;
-        let direction = DirectionCoordinate::new(
-            frame,
-            Projection::new(ProjectionType::SIN),
-            [quantity(longitude, "rad")?, quantity(latitude, "rad")?],
-            [-cell[0], cell[1]],
-            [(size[0] / 2) as f64, (size[1] / 2) as f64],
-        );
         let windows = self.windows(catalogue)?;
-        let selected = super::plan::selected_partitions(catalogue, self.text("intent")?, &windows)?;
+        let fields = self.fields(catalogue)?;
+        let antennas = self.antennas(catalogue)?;
+        let selected =
+            super::plan::selected_partitions(catalogue, self.text("intent")?, &windows, &fields)?;
         let entry = catalogue.partition(selected[0]);
         let start = if self.0["start"] == "" {
             0
@@ -175,6 +135,27 @@ impl TotalPowerParameters<'_> {
         } else {
             Some(number_or_quantity(rest, "Hz")?)
         };
+        let ref_freq_hz = coordinates::rest_frequency(
+            catalogue,
+            selected[0],
+            rest_frequency_hz,
+            !windows.is_empty(),
+        )?;
+        let phasecenter = self.text("phasecenter")?;
+        let (direction, size, moving_source) = geometry::resolve_direction_and_size(
+            observation,
+            &selected,
+            &fields,
+            &antennas,
+            geometry::GeometrySpec {
+                size_arg: &sizes,
+                cell_arg: &cells,
+                phasecenter,
+                frequency_hz: ref_freq_hz,
+            },
+            context,
+        )?;
+        let cell_width_rad = direction.increment()[0].abs();
         let pixel_parameter = |name: &str| {
             let value = &self.0[name];
             if let Some(text) = value.as_str() {
@@ -185,7 +166,7 @@ impl TotalPowerParameters<'_> {
                         Err(failure("kernel parameters must be finite"))
                     };
                 }
-                quantity(text, "rad").map(|v| v / cell[0])
+                quantity(text, "rad").map(|v| v / cell_width_rad)
             } else {
                 number_or_quantity(value, "rad")
             }
@@ -217,7 +198,9 @@ impl TotalPowerParameters<'_> {
                 kernel,
                 rest_frequency_hz,
                 windows,
-                antennas: self.antennas(catalogue)?,
+                fields,
+                antennas,
+                moving_source,
             },
             TotalPowerProducts {
                 outfile: self.text("outfile")?.into(),
@@ -286,6 +269,47 @@ impl TotalPowerParameters<'_> {
             })
             .collect()
     }
+    fn fields(&self, catalogue: &Catalogue) -> Result<Vec<FieldId>, TotalPowerError> {
+        let text = self.text("field")?;
+        if matches!(text, "" | "none" | "*") {
+            return Ok(Vec::new());
+        }
+        let mut selected = Vec::new();
+        for term in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some((lo_s, hi_s)) = term.split_once('~') {
+                let lo = lo_s
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| failure(format!("invalid field range {term:?}")))?;
+                let hi = hi_s
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| failure(format!("invalid field range {term:?}")))?;
+                if lo > hi || hi >= catalogue.fields.len() {
+                    return Err(failure(format!("field range {term:?} out of bounds")));
+                }
+                selected.extend((lo..=hi).map(|id| FieldId(id as u32)));
+            } else if let Ok(id) = term.parse::<usize>() {
+                if id >= catalogue.fields.len() {
+                    return Err(failure(format!("field id {id} is out of range")));
+                }
+                selected.push(FieldId(id as u32));
+            } else {
+                let before = selected.len();
+                for (id, field) in catalogue.fields.iter().enumerate() {
+                    if field_name_matches(&field.name, term) {
+                        selected.push(FieldId(id as u32));
+                    }
+                }
+                if selected.len() == before {
+                    return Err(failure(format!(
+                        "Field selector {term:?} did not match any fields"
+                    )));
+                }
+            }
+        }
+        Ok(selected)
+    }
     fn antennas(&self, catalogue: &Catalogue) -> Result<Vec<AntennaId>, TotalPowerError> {
         let text = self.text("antenna")?;
         if text.is_empty() {
@@ -331,6 +355,35 @@ fn default_brightness_unit(entry: &casa_observation::PartitionEntry) -> String {
     }
 }
 
+fn field_name_matches(name: &str, pattern: &str) -> bool {
+    if !pattern.contains(['*', '?']) {
+        return name == pattern;
+    }
+    let (text, pat) = (name.as_bytes(), pattern.as_bytes());
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let (mut star, mut match_ti) = (None, 0usize);
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < pat.len() && pat[pi] == b'*' {
+            star = Some(pi);
+            match_ti = ti;
+            pi += 1;
+        } else if let Some(star_pi) = star {
+            pi = star_pi + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
 fn integer(value: &Value) -> Result<i64, TotalPowerError> {
     value
         .as_i64()
@@ -355,4 +408,69 @@ fn number_or_quantity(value: &Value, unit: &str) -> Result<f64, TotalPowerError>
         return Err(failure("numeric value must be finite"));
     }
     Ok(number)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casa_core::measures::direction::{DirectionRef, MDirection};
+    use casa_observation::FieldEntry;
+
+    fn dummy_catalogue(fields: &[&str]) -> Catalogue {
+        let entries = fields
+            .iter()
+            .map(|name| FieldEntry {
+                name: (*name).into(),
+                phase_centre: MDirection::from_angles(0.0, 0.0, DirectionRef::J2000),
+                reference_epoch: None,
+                source_name: None,
+                source: None,
+                code: None,
+                delay_centre: None,
+                reference_centre: None,
+                flagged: None,
+                ephemeris: None,
+            })
+            .collect();
+        Catalogue {
+            fields: entries,
+            ..Catalogue::default()
+        }
+    }
+
+    #[test]
+    fn field_name_matches_globs_and_exact_ids() {
+        assert!(field_name_matches("Sun_01", "Sun*"));
+        assert!(field_name_matches("Sun_01", "Sun_??"));
+        assert!(!field_name_matches("Sun_01", "Sun_?"));
+        assert!(field_name_matches("M100", "M100"));
+        assert!(!field_name_matches("M100", "M10"));
+
+        let cat = dummy_catalogue(&["Sun", "3C279", "J1230+1223"]);
+        let mut map = default_parameters();
+
+        map.insert("field".into(), Value::String("0,1~2".into()));
+        assert_eq!(
+            TotalPowerParameters(&map).fields(&cat).unwrap(),
+            vec![FieldId(0), FieldId(1), FieldId(2)]
+        );
+
+        map.insert("field".into(), Value::String("J1230*".into()));
+        assert_eq!(
+            TotalPowerParameters(&map).fields(&cat).unwrap(),
+            vec![FieldId(2)]
+        );
+
+        map.insert("field".into(), Value::String("Sun".into()));
+        assert_eq!(
+            TotalPowerParameters(&map).fields(&cat).unwrap(),
+            vec![FieldId(0)]
+        );
+
+        map.insert("field".into(), Value::String("99".into()));
+        assert!(TotalPowerParameters(&map).fields(&cat).is_err());
+
+        map.insert("field".into(), Value::String("Missing*".into()));
+        assert!(TotalPowerParameters(&map).fields(&cat).is_err());
+    }
 }
