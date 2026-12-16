@@ -99,7 +99,8 @@ decision on each remaining difference.
 | [VLA 3C391](vla-3c391.md) | All flags matched in both MeasurementSets. The first multiscale CLEAN failed the restored, PB-corrected and residual comparisons at 0.00107, 0.00209 and 0.02474. The self-calibrated images passed. |
 | VLA G55 | The flags agree after time and frequency cropping. A later calibration-sensitive difference affects 2,452 of 699,494,400 flags. See the controls below. |
 | VLA self-calibration | Both MeasurementSets, eight calibration tables and the SNR comparison passed. Four spectral-index or error images fail exact mask comparison. |
-| VLA 3C75, 3C129 and MG0414 | Check the individual engine and product records for each guide. Optional 1.1 sections, including wideband PB correction, rotation-measure fitting, antenna plots and interactive viewers, do not contribute passes. |
+| [VLA 3C75](vla-3c75-polarization.md#full-guide-replay) | All seven calibration tables passed. The guide reported two missing plots and later flag and image differences. Paired point-source and scan controls isolate a CASA per-channel Briggs normalization error in the dirty cube. Later differences remain separate. |
+| VLA 3C129 and MG0414 | Check the individual engine and product records for each guide. Optional 1.1 sections, including wideband PB correction, rotation-measure fitting, antenna plots and interactive viewers, do not contribute passes. |
 
 See the [CASA behavior notes](<../CASA (C++) bugs.md>) for the restart,
 model metadata and sky-model selection controls. The development runs
