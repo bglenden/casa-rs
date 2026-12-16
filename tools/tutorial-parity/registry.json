@@ -218,7 +218,7 @@
           "requires": ["M100_Band3_TP_UncalibratedData/uid___A002_X85c183_X36f"]
         }
       ],
-      "tasks": ["importasdm", "listobs", "gencal", "plotbandpass", "flagdata", "sdcal", "plotms", "split", "applycal", "sdbaseline", "tsdimaging", "immoments", "imstat"],
+      "tasks": ["importasdm", "listobs", "gencal", "plotbandpass", "flagdata", "sdcal", "plotms", "split", "applycal", "sdbaseline", "tsdimaging", "immoments", "imstat", "msmetadata"],
       "known_dispositions": ["The raw TP import requires ASDM options outside the 1.0 profile. The optional imcontsub section belongs to 1.1 (#2699)."]
     },
     {
@@ -319,7 +319,7 @@
           "requires": ["tclean-1.mask"]
         }
       ],
-      "tasks": ["listobs", "flagdata", "gencal", "setjy", "gaincal", "bandpass", "fluxscale", "applycal", "split", "statwt", "tclean", "impbcor", "imstat", "delmod"],
+      "tasks": ["listobs", "flagdata", "gencal", "setjy", "gaincal", "bandpass", "fluxscale", "applycal", "split", "statwt", "tclean", "impbcor", "imstat", "delmod", "plotms"],
       "known_dispositions": []
     },
     {
@@ -343,7 +343,7 @@
           "requires": ["17B-197.sb34290063.eb34589992.58039.86119096065.ms"]
         }
       ],
-      "tasks": ["listobs", "plotms", "tclean", "split", "gaincal", "applycal"],
+      "tasks": ["listobs", "plotms", "tclean", "split", "gaincal", "applycal", "table"],
       "known_dispositions": []
     },
     {
@@ -376,7 +376,7 @@
           "requires": ["neededFiles/3C48.dat", "neededFiles/3C75_final_large.mask"]
         }
       ],
-      "tasks": ["listobs", "plotms", "tclean", "split", "immath", "imsubimage", "gaincal", "polcal", "applycal", "setjy", "flagdata", "delmod", "statwt"],
+      "tasks": ["listobs", "plotms", "tclean", "split", "immath", "imsubimage", "gaincal", "polcal", "applycal", "setjy", "flagdata", "delmod", "statwt", "bandpass", "flagmanager", "image"],
       "known_dispositions": ["Optional widebandpbcor and rmfit sections are outside 1.0 (#2699)."]
     },
     {
@@ -477,7 +477,7 @@
           "copy": false
         }
       ],
-      "tasks": ["importasdm", "listobs", "plotms", "tclean", "split", "gaincal", "applycal", "bandpass", "setjy", "gencal", "flagdata", "hanningsmooth", "clearcal", "smoothcal", "statwt"],
+      "tasks": ["importasdm", "listobs", "plotms", "tclean", "split", "gaincal", "applycal", "bandpass", "setjy", "gencal", "flagdata", "hanningsmooth", "clearcal", "smoothcal", "statwt", "table"],
       "known_dispositions": ["The optional plotants section is outside 1.0 (#2699)."]
     },
     {
