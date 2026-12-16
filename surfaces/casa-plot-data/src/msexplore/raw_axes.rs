@@ -63,10 +63,15 @@ impl Axes {
         {
             return Err("This PlotMS ephemeris axis combination is pending (#1032)".into());
         }
-        let coordinate_mask = plotms_row_axes::unaveraged_coordinate_mask(
-            spec,
-            calibration.is_some_and(|input| input.rows.is_none()),
-        )?;
+        // The generic elevation preset uses each row's antenna. Only PlotMS
+        // collapses time/elevation to one mean-array position per buffer.
+        let coordinate_mask = match calibration {
+            None if spec.x_axis == MsAxis::Time && spec.y_axes == [MsAxis::Elevation] => None,
+            input => plotms_row_axes::unaveraged_coordinate_mask(
+                spec,
+                input.is_some_and(|input| input.rows.is_none()),
+            )?,
+        };
         let metadata_pair = if calibration.is_some_and(|input| input.pointing.is_some()) {
             Some(plotms_ordinates::PointDimensions {
                 channel: spec.x_axis.uses_channel_bins()
