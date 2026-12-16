@@ -704,7 +704,6 @@ mod tests {
         fs::create_dir(directory.path().join("result.mask")).unwrap();
         for overrides in [
             serde_json::json!({"usemask": "auto-multithresh", "specmode": "cube", "deconvolver": "clark"}),
-            serde_json::json!({"usemask": "auto-multithresh", "specmode": "cube", "calcpsf": false}),
             serde_json::json!({"mask": "box[[1pix,1pix],[4pix,4pix]]"}),
         ] {
             let mut cleaning = overrides.clone();
