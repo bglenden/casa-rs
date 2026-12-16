@@ -25,6 +25,9 @@ All notable high-level changes to `casa-rs` are summarized in this file.
   partially flagged baselines with a zero median channel weight.
   `smoothcal` follows CASA's lower-median rule for series longer than
   100 rows, including sparsely populated smoothing windows.
+- PlotMS keeps observations and arrays separate in time-averaged
+  channel plots by spectral window. Large spectra use file-backed
+  coordinates and draw every point in batches.
 - Preserved mixed table edits and published row counts on append.
   Repeated spectral-window selections retain all channel ranges.
   Omitted calibration mappings stay independent across calls.

@@ -32,6 +32,7 @@ pub(super) struct VisibilityAxisColumns<'a> {
 }
 
 pub(super) struct AxisPresentation<'a> {
+    pub(super) spectra: &'a [PlotLayerData],
     pub(super) columns: Option<VisibilityAxisColumns<'a>>,
     pub(super) spec: &'a MsPlotSpec,
     pub(super) clock_reference: Option<i64>,
@@ -48,6 +49,7 @@ pub(super) fn prepare(
     presentation: AxisPresentation<'_>,
 ) -> Result<Vec<PlotFigure>, TaskFailure> {
     let AxisPresentation {
+        spectra,
         columns,
         spec,
         clock_reference,
@@ -89,6 +91,7 @@ pub(super) fn prepare(
     }
     document.show_legend = task.flag("showlegend")?;
     let style = PanelStyle {
+        spectra,
         frequency: [
             x == MsAxis::Frequency,
             y == MsAxis::Frequency,
@@ -107,7 +110,12 @@ pub(super) fn prepare(
                 .text("coloraxis")?
                 .is_some_and(|value| !value.is_empty() && !value.eq_ignore_ascii_case("none")),
     };
-    let mut writer = PlotPayloadWriter::open(arrays).map_err(write_failure)?;
+    let mut writer = if spectra.is_empty() {
+        PlotPayloadWriter::open(arrays)
+    } else {
+        PlotPayloadWriter::append(arrays)
+    }
+    .map_err(write_failure)?;
     let figures = if let Some(grid) = grid {
         for (index, (panel, source)) in document.panels.iter_mut().zip(&grid.panels).enumerate() {
             style.prepare(
@@ -575,7 +583,8 @@ fn label_visibility_columns(
     Ok(())
 }
 
-struct PanelStyle {
+struct PanelStyle<'a> {
+    spectra: &'a [PlotLayerData],
     frequency: [bool; 3],
     limits: [f64; 4],
     x_axis: MsAxis,
@@ -585,7 +594,7 @@ struct PanelStyle {
     colorize: bool,
 }
 
-impl PanelStyle {
+impl PanelStyle<'_> {
     fn frequency_axis(&self, id: &str) -> bool {
         match id {
             "x" => self.frequency[0],
@@ -671,9 +680,19 @@ impl PanelStyle {
                     )
                     .map_err(write_failure)
             };
-            let x = values(&mut layer.x_values, x_scale)?;
-            let y = values(&mut layer.y_values, y_scale)?;
-            layer.data = Some(PlotLayerData::Points { x, y });
+            layer.data = Some(if let Some(data) = self.spectra.get(panel) {
+                let PlotLayerData::Points { x, .. } = data else {
+                    return Err(TaskFailure::execution("expected spectral coordinates"));
+                };
+                layer.x_values.clear();
+                layer.y_values.clear();
+                layer.source_sample_count = x.shape[0];
+                data.clone()
+            } else {
+                let x = values(&mut layer.x_values, x_scale)?;
+                let y = values(&mut layer.y_values, y_scale)?;
+                PlotLayerData::Points { x, y }
+            });
             layer.payload_strategy = PlotPayloadStrategy::BinaryArrays;
             layer.style = Some(PlotLayerStyle {
                 color,

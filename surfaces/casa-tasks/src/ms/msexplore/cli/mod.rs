@@ -22,9 +22,9 @@ use casa_plot_data::msexplore::{
     MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsExportFormat, MsFlagAction,
     MsFlagEditPreview, MsFlagEditSpec, MsFlagRegion, MsFlagRowEdit, MsFlagSampleEdit,
     MsIterationAxis, MsLegendPosition, MsPageExportRange, MsPageHeaderItem, MsPlotPreset,
-    MsPlotSpec, MsPlotStyleSpec, PlotMsCalibration, PlotMsColumnSelection,
+    MsPlotSpec, MsPlotStyleSpec, PlotMsCalibration, PlotMsColumnSelection, PlotMsFigureData,
     apply_msexplore_flag_edit_for_request, build_calibrated_plotms_payload,
-    build_msexplore_payload, build_uncalibrated_plotms_payload, clone_flag_matrix,
+    build_msexplore_payload, build_uncalibrated_plotms_figure, clone_flag_matrix,
     export_msexplore_plot, preview_msexplore_flag_edit_for_request,
     resolve_selected_rows_with_msselect,
 };
@@ -493,12 +493,16 @@ fn run_visibility_plot(
         let plot = &spec.plots[0];
         let clock_labels = (show || figure_file.is_some())
             && (plot.x_axis == MsAxis::Time || plot.y_axes.contains(&MsAxis::Time));
-        let (payload, clock_reference) = match &calibrated {
+        let PlotMsFigureData {
+            layout: payload,
+            clock_reference,
+            spectra,
+        } = match &calibrated {
             Some(input) => {
                 build_calibrated_plotms_payload(&ms, &spec, input, options.secondary_y_data_column)
-                    .map(|payload| (payload, None))
+                    .map(|payload| PlotMsFigureData::inline(payload, None))
             }
-            None => build_uncalibrated_plotms_payload(
+            None => build_uncalibrated_plotms_figure(
                 &ms,
                 &spec,
                 PlotMsColumnSelection {
@@ -515,19 +519,15 @@ fn run_visibility_plot(
                 prefer_float_data,
                 load_models,
                 clock_labels,
+                array_payload.filter(|_| text_file.is_none() && atmosphere.is_none()),
             ),
         }
         .map_err(TaskFailure::execution)?;
-        let overlays = if let Some(atmosphere) = atmosphere {
-            super::plotms_atmosphere::build(
-                &ms,
-                &options.selection,
-                &payload,
-                atmosphere,
-                &spec.plots[0],
-            )?
-        } else {
-            Vec::new()
+        let overlays = match atmosphere {
+            Some(atm) => {
+                super::plotms_atmosphere::build(&ms, &options.selection, &payload, atm, plot)?
+            }
+            None => Vec::new(),
         };
         if show || figure_file.is_some() {
             let arrays = array_payload.ok_or_else(|| {
@@ -541,6 +541,7 @@ fn run_visibility_plot(
                 show,
                 &overlays,
                 super::plotms_figure::AxisPresentation {
+                    spectra: &spectra,
                     columns: options.figure_axis_columns(
                         axis_columns,
                         calibrated.is_some(),

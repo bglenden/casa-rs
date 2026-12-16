@@ -66,7 +66,8 @@ def _render_document(document, payload, figure, use_native_limits, axes, preserv
             if "id" in ordinate:
                 targets[ordinate["id"]] = target
         for layer in panel["layers"]:
-            _draw_layer(figure, targets.get(layer.get("y_axis_id"), axis), layer, payload)
+            _draw_layer(figure, targets.get(layer.get("y_axis_id"), axis), layer, payload,
+                        native_bounds=use_native_limits and bool(panel.get("axes")))
         for annotation in panel.get("annotations", ()):
             style = annotation.get("style") or {}
             kwargs = {}
@@ -132,7 +133,48 @@ def render_current(document, payload_path, preserve_title=False):
     render_document(document, payload=payload, figure=axis.figure, axes=[axis], preserve_titles=preserve_title)
 
 
-def _draw_layer(figure, axis, layer, payload):
+_MARKER_BATCH = 1_000_000
+
+
+def _batched_markers(axis, x, y, **style):
+    """Keep one styled legend entry while drawing every mapped point in order."""
+
+    from matplotlib.lines import Line2D
+
+    class BatchedMarkers(Line2D):
+        def draw(self, renderer):
+            # Line2D copies its inputs and caches the transformed path. Keep
+            # those allocations local to a single batch, including on redraw.
+            try:
+                for start in range(0, len(x), _MARKER_BATCH):
+                    self.set_data(x[start:start + _MARKER_BATCH], y[start:start + _MARKER_BATCH])
+                    super().draw(renderer)
+            finally:
+                self.set_data([], [])
+                self.recache()
+                self.stale = False
+
+        def get_data(self, orig=True):
+            # PlotMS custom mesh fills also use the original marker positions.
+            return x, y
+
+    # Ask the axes to apply its configured property cycle, without giving
+    # Matplotlib the full arrays. Plot documents already carry axis limits.
+    prototype, = axis.plot([], [], **style)
+    prototype.remove()
+    line = BatchedMarkers([], [])
+    line.update_from(prototype)
+    line.set_label(prototype.get_label())
+    line.set_gid(prototype.get_gid())
+    axis.add_line(line)
+    # PlotMS adjusts margins on shared axes before the first draw. Give
+    # Matplotlib the same finite data limits as a single, unbatched line.
+    for start in range(0, len(x), _MARKER_BATCH):
+        stop = start + _MARKER_BATCH
+        axis.update_datalim(np.column_stack((x[start:stop], y[start:stop])))
+
+
+def _draw_layer(figure, axis, layer, payload, *, native_bounds=False):
     from matplotlib.patches import Circle
 
     data = layer.get("data")
@@ -179,7 +221,13 @@ def _draw_layer(figure, axis, layer, payload):
         for start, end, lane in zip(layer["interval_x_start"], layer["interval_x_end"], layer["interval_y"], strict=True):
             axis.plot([start, end], [lane, lane], color=color, linewidth=layer["line_width"])
     elif data or layer["kind"] == "line":
-        axis.plot(
+        plot = axis.plot
+        if (native_bounds and data and data["kind"] == "points" and layer["kind"] == "scatter"
+                and not style.get("line_style") and len(x) > _MARKER_BATCH):
+            from functools import partial
+
+            plot = partial(_batched_markers, axis)
+        plot(
             x, y, label=layer["title"], color=color, gid=layer.get("id"),
             marker=style.get("marker") or "None",
             linestyle=style.get("line_style") or ("-" if layer["kind"] == "line" else "None"),

@@ -388,3 +388,92 @@ fn mixed_uvw_time_and_channel_average_keeps_one_geometric_pair_per_baseline() {
         assert!((pair.0 - expected.0).abs() < 0.001 && (pair.1 - expected.1).abs() < 0.001);
     }
 }
+
+#[test]
+fn streamed_spectra_keep_observations_and_every_selected_point() {
+    use casa_core::{ScalarValue, Value};
+    use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
+    use casa_plot_data::{PlotLayerData, msexplore::*};
+    use casa_tables::{Table, TableOptions};
+    let (temp, path) = unpack_fixture_ms("ms_trial/ms_trial.ms.tgz");
+    // Two identical spectra in each of two observations. Even an interval
+    // spanning all scans may only average the rows within each observation.
+    let mut table = Table::open(TableOptions::new(&path)).unwrap();
+    let remove = (1..table.row_count()).collect::<Vec<_>>();
+    table.remove_rows(&remove).unwrap();
+    let row = table.rows().unwrap()[0].clone();
+    for r in 1..4 {
+        table.add_row(row.clone()).unwrap();
+        table
+            .cell_accessor_mut(r, "OBSERVATION_ID")
+            .unwrap()
+            .set(Value::Scalar(ScalarValue::Int32((r / 2) as i32)))
+            .unwrap();
+    }
+    table.save(TableOptions::new(&path)).unwrap();
+    drop(table);
+    let ms = MeasurementSet::open(&path).unwrap();
+    let mut plot = MsPlotSpec::from_preset(MsPlotPreset::AmplitudeVsChannel);
+    plot.color_by = MsColorAxis::None;
+    plot.averaging.avgtime = Some(1e8);
+    plot.averaging.avgscan = true;
+    plot.iteration.iteraxis = Some(MsIterationAxis::SpectralWindow);
+    let spec = MsExploreSpec {
+        ms_path: path,
+        summary_format: MeasurementSetSummaryOutputFormat::Text,
+        selection: MsSelection {
+            spw: Some("0:1~3".into()),
+            correlation: Some("XX,YY".into()),
+            ..Default::default()
+        },
+        header_items: vec![],
+        page_title: None,
+        exprange: MsPageExportRange::All,
+        max_plot_points: usize::MAX,
+        plots: vec![plot],
+    };
+    let columns = || PlotMsColumnSelection {
+        x: None,
+        secondary_y: None,
+        additional_y: &[],
+        weights: [None; 3],
+        raw_symbols: None,
+        pointing: None,
+        phasecenter: None,
+        extended_derived: false,
+        implicit_derived_model: false,
+    };
+    let (inline, _) =
+        build_uncalibrated_plotms_payload(&ms, &spec, columns(), false, None, false).unwrap();
+    let MsPlotPayload::ScatterGrid(grid) = inline else {
+        panic!("missing spectral panels")
+    };
+    let points = &grid.panels[0].series[0].points;
+    assert_eq!(points.len(), 12);
+    let dest = temp.path().join("coordinates");
+    File::create(&dest).unwrap();
+    let figure =
+        build_uncalibrated_plotms_figure(&ms, &spec, columns(), false, None, false, Some(&dest))
+            .unwrap();
+    let [PlotLayerData::Points { x, y }] = figure.spectra.as_slice() else {
+        panic!("missing binary coordinates")
+    };
+    assert_eq!((x.offset_bytes, y.offset_bytes), (0, 8));
+    assert_eq!(x.strides_bytes, [16]);
+    assert_eq!(y.strides_bytes, [16]);
+    assert_eq!(x.shape, [12]);
+    assert_eq!(y.shape, [12]);
+    let bytes = std::fs::read(dest).unwrap();
+    let (pairs, remainder) = bytes.as_chunks::<16>();
+    assert!(remainder.is_empty());
+    let streamed = pairs
+        .iter()
+        .map(|p| {
+            (
+                f64::from_le_bytes(p[..8].try_into().unwrap()),
+                f64::from_le_bytes(p[8..].try_into().unwrap()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(streamed, *points);
+}

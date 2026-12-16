@@ -416,7 +416,7 @@ impl AveragedScatterOutput<'_> {
             paged_iteration,
             combined_vector_average,
             finalized_panels,
-            contributing_rows,
+            rows: contributing_rows.len(),
             contributing_points,
         }
         .build(spec)
@@ -648,13 +648,32 @@ fn scatter_labels(
     }
 }
 
+pub(super) fn spectral_layout(
+    spec: &MsPlotSpec,
+    input: &PlotMsInput<'_>,
+    finalized_panels: Vec<MsScatterPanelPayload>,
+    rows: usize,
+    contributing_points: usize,
+) -> Result<MsPlotPayload, String> {
+    AveragedScatterPayload {
+        labels: scatter_labels(spec, Some(input), false, false),
+        iteraxis: spec.iteration.iteraxis,
+        paged_iteration: true,
+        combined_vector_average: false,
+        finalized_panels,
+        rows,
+        contributing_points,
+    }
+    .build(spec)
+}
+
 struct AveragedScatterPayload {
     labels: ScatterLabels,
     iteraxis: Option<MsIterationAxis>,
     paged_iteration: bool,
     combined_vector_average: bool,
     finalized_panels: Vec<MsScatterPanelPayload>,
-    contributing_rows: std::collections::BTreeSet<usize>,
+    rows: usize,
     contributing_points: usize,
 }
 
@@ -666,7 +685,7 @@ impl AveragedScatterPayload {
             paged_iteration,
             combined_vector_average,
             mut finalized_panels,
-            contributing_rows,
+            rows,
             contributing_points,
         } = self;
         let ScatterLabels {
@@ -732,7 +751,7 @@ impl AveragedScatterPayload {
                         .map(MsPlotPreset::display_name)
                         .unwrap_or("MeasurementSet iterated plot"),
                     finalized_panels.len(),
-                    contributing_rows.len(),
+                    rows,
                     contributing_points,
                     spec.data_column
                 ),
@@ -765,7 +784,7 @@ impl AveragedScatterPayload {
                 spec.preset
                     .map(MsPlotPreset::display_name)
                     .unwrap_or("MeasurementSet plot"),
-                contributing_rows.len(),
+                rows,
                 contributing_points,
                 spec.data_column
             ),
