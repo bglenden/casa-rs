@@ -128,6 +128,7 @@ def _json_safe(value: Any) -> Any:
 # - Save the masks for each major cycle. To save the intermediate masks, type the following on the casa command line:
 
 # %%
+_saved_automasks = os.environ.get("SAVE_ALL_AUTOMASKS")
 os.environ["SAVE_ALL_AUTOMASKS"] = "true"
 
 # %% [markdown]
@@ -158,7 +159,7 @@ listobs_summary = listobs("twhya_selfcal.ms.contsub", listfile="twhya_selfcal.ms
 
 # %% [markdown]
 # ```text
-#    Observer: cqi     Project: uid://A002/X327408/X6f  
+#    Observer: cqi     Project: uid://A002/X327408/X6f
 # Observation: ALMA
 # Data records: 44772       Total elapsed time = 4268.11 seconds
 #    Observed from   19-Nov-2012/07:56:23.5   to   19-Nov-2012/09:07:31.6 (UTC)
@@ -171,12 +172,12 @@ listobs_summary = listobs("twhya_selfcal.ms.contsub", listfile="twhya_selfcal.ms
 #               08:32:00.5 - 08:37:48.2    24      5 TW Hya                    8409  [0]  [6.05] [OBSERVE_TARGET#ON_SOURCE]
 #               08:43:45.6 - 08:49:33.4    28      5 TW Hya                    8514  [0]  [6.05] [OBSERVE_TARGET#ON_SOURCE]
 #               09:05:15.6 - 09:07:31.6    36      5 TW Hya                    3402  [0]  [6.05] [OBSERVE_TARGET#ON_SOURCE]
-#            (nRows = Total number of rows per scan) 
+#            (nRows = Total number of rows per scan)
 # Fields: 1
 #   ID   Code Name                RA               Decl           Epoch   SrcId      nRows
 #   5    none TW Hya              11:01:51.796000 -34.42.17.36600 J2000   4          44772
 # Spectral Windows:  (1 unique spectral windows and 1 unique polarization setups)
-#   SpwID  Name                           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs  
+#   SpwID  Name                           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs
 #   0      ALMA_RB_07#BB_2#SW-01#FULL_RES    384   TOPO  372533.086       610.352    234375.0 372649.9688        2  XX  YY
 # ```
 #
@@ -269,7 +270,7 @@ threshold='87mJy',
 usemask='auto-multithresh',
 noisethreshold=4.25,
 sidelobethreshold=2.0,
-lownoisethreshold=1.5, 
+lownoisethreshold=1.5,
 minbeamfrac=0.3,
 negativethreshold=15.0,
 verbose=True,
@@ -290,27 +291,27 @@ fastnoise=False)
 # ```text
 # ----------------------------------------------------------- Run Major Cycle 1 -------------------------------------
 #  Absolute Peak residual within mask : 0.190839, over full image : 0.190839
-# [twhya_base_params] Setting up an auto-mask within PB mask limit 
+# [twhya_base_params] Setting up an auto-mask within PB mask limit
 # ---------------------------------------------------- Run Automask  ---------------------------------------------
 # Set Deconvolution Options for [twhya_base_params] : hogbom
 #  Absolute Peak residual within mask : 0.190839, over full image : 0.190839
 # Processing channels in range [0, 14]
 # Generating AutoMask
-# [C0] Using Chauvenet algorithm for the image statistics 
-# [C1] Using Chauvenet algorithm for the image statistics 
-# [C2] Using Chauvenet algorithm for the image statistics 
-# [C3] Using Chauvenet algorithm for the image statistics 
-# [C4] Using Chauvenet algorithm for the image statistics 
-# [C5] Using Chauvenet algorithm for the image statistics 
-# [C6] Using Chauvenet algorithm for the image statistics 
-# [C7] Using Chauvenet algorithm for the image statistics 
-# [C8] Using Chauvenet algorithm for the image statistics 
-# [C9] Using Chauvenet algorithm for the image statistics 
-# [C10] Using Chauvenet algorithm for the image statistics 
-# [C11] Using Chauvenet algorithm for the image statistics 
-# [C12] Using Chauvenet algorithm for the image statistics 
-# [C13] Using Chauvenet algorithm for the image statistics 
-# [C14] Using Chauvenet algorithm for the image statistics 
+# [C0] Using Chauvenet algorithm for the image statistics
+# [C1] Using Chauvenet algorithm for the image statistics
+# [C2] Using Chauvenet algorithm for the image statistics
+# [C3] Using Chauvenet algorithm for the image statistics
+# [C4] Using Chauvenet algorithm for the image statistics
+# [C5] Using Chauvenet algorithm for the image statistics
+# [C6] Using Chauvenet algorithm for the image statistics
+# [C7] Using Chauvenet algorithm for the image statistics
+# [C8] Using Chauvenet algorithm for the image statistics
+# [C9] Using Chauvenet algorithm for the image statistics
+# [C10] Using Chauvenet algorithm for the image statistics
+# [C11] Using Chauvenet algorithm for the image statistics
+# [C12] Using Chauvenet algorithm for the image statistics
+# [C13] Using Chauvenet algorithm for the image statistics
+# [C14] Using Chauvenet algorithm for the image statistics
 # SidelobeLevel = 0.21961
 # prune size=9.47266(minbeamfrac=0.3 * beampix=31.5755)
 # ```
@@ -449,7 +450,7 @@ fastnoise=False)
 # The initial mask threshold is calculated by the following method:
 #
 # <blockquote>
-# noiseThresholdValue = *noisethreshold* * rms in residual image   
+# noiseThresholdValue = *noisethreshold* * rms in residual image
 #
 # sidelobeThresholdValue = *sidelobethreshold* * sidelobeLevel * peak in residual image
 # </blockquote>
@@ -506,7 +507,7 @@ fastnoise=False)
 # ```text
 # ----------------------------------------------------------- Run Major Cycle 1 -------------------------------------
 #  Absolute Peak residual within mask : 0.190839, over full image : 0.190839
-# [twhya_lownoise_params] Setting up an auto-mask within PB mask limit 
+# [twhya_lownoise_params] Setting up an auto-mask within PB mask limit
 # ---------------------------------------------------- Run Automask  ---------------------------------------------
 # Set Deconvolution Options for [twhya_lownoise_params] : hogbom
 #  Absolute Peak residual within mask : 0.190839, over full image : 0.190839
@@ -715,7 +716,7 @@ fastnoise=False)
 #
 # The *lownoisethreshold* parameter is used to define a low signal-to-noise mask. The mask from the previous cycle is then grown into the region defined by the low signal-to-noise mask via binary dilation. To protect against masking sidelobes with the low signal-to-noise mask, the threshold for this mask is determined using the following heuristic
 # <blockquote>
-# lowNoiseThresholdValue = *lownoisethreshold* * rms in residual image   
+# lowNoiseThresholdValue = *lownoisethreshold* * rms in residual image
 #
 # max(sidelobeThresholdValue, lowNoiseThresholdValue).
 # </blockquote>
@@ -862,7 +863,10 @@ tclean(
 # *[Guide figure: twhya_manual+automask_CASA_6.5.4.png](https://casaguides.nrao.edu/index.php/File%3Atwhya_manual%2Bautomask_CASA_6.5.4.png)*
 
 # %%
-manual_automask_restart_error = ""
+# CASA starts naming its optional cycle snapshots at .autothresh1 again
+# on restart. Keep the kickoff snapshots and disable only this diagnostic
+# for the continuation. Both runs still use the same saved CLEAN mask.
+os.environ.pop("SAVE_ALL_AUTOMASKS", None)
 try:
     tclean(
         vis="twhya_selfcal.ms.contsub",
@@ -896,9 +900,9 @@ try:
         fastnoise=False,
         restart=True,  # default value, but shown here explicitly
     )
-except Exception as exc:
-    manual_automask_restart_error = str(exc)
-    print(f"Known restart=True auto-multithresh issue (#944 / CASA SAVE_ALL_AUTOMASKS): {exc}")
+finally:
+    if _saved_automasks is not None:
+        os.environ["SAVE_ALL_AUTOMASKS"] = _saved_automasks
 
 summary_path = os.environ.get("CASA_RS_TUTORIAL_SUMMARY_JSON")
 if summary_path:
@@ -907,7 +911,7 @@ if summary_path:
             _json_safe(
                 {
                     "listobs": listobs_summary,
-                    "manual_automask_restart_error": manual_automask_restart_error,
+                    "manual_automask_restarted": True,
                 }
             ),
             indent=2,

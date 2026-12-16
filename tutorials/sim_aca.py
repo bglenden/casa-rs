@@ -25,6 +25,7 @@
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 ENGINE = os.environ.get("CASA_RS_TUTORIAL_ENGINE", "native").lower()
@@ -51,7 +52,7 @@ _HA_KWARGS: dict[str, object] = (
 #
 # We can simulate ALMA observations that use the main array of 12 m antennas augmented by the ACA and Total Power antennas by generating simulated observations for each component separately, and then combining the Measurement Sets in `simanalyze`.  This technique is general and can be used to simulate observations using multiple 12 m array configurations, as well.  Total power observations can be simulated either in an independent run of `simobserve`, or along with an interferometric simulation.  Note that if you simulate total power and an interferometric observation simultaneously with `simobserve`, they must have the same set of pointing centers and the same integration and total time, which is probably not realistic. (For example it is generally recommended to observe a larger area by 1/2 primary beam in total power mode to combine with a 12 m ALMA mosaic).
 #
-# To create a script of the Python code on this page, see: [Extracting scripts from these tutorials](https://casaguides.nrao.edu/index.php/Extracting_scripts_from_these_tutorials)  
+# To create a script of the Python code on this page, see: [Extracting scripts from these tutorials](https://casaguides.nrao.edu/index.php/Extracting_scripts_from_these_tutorials)
 #
 # Note that this guide is written for interactive CASA, so the script won't run correctly with *"casa -c script.py"* or *"execfile('script.py')"* in this case. However, it will run by copy and pasting the commands into terminal.
 
@@ -318,7 +319,7 @@ try:
         overwrite=True,
     )
 except TypeError as exc:
-    if ENGINE == "casa":
+    if ENGINE == "casa" and str(exc) == "'module' object is not callable":
         casa_simanalyze_feather_bug = True
         print(f"Known upstream CASA 6 simanalyze feather bug: {exc}")
     else:
@@ -339,20 +340,25 @@ analyze = True
 showpsf = False
 showresidual = False
 showconvolved = True
-simanalyze(
-    project=project,
-    image=True,
-    vis=vis,
-    imsize=imsize,
-    cell=cell,
-    modelimage=modelimage,
-    analyze=analyze,
-    showpsf=showpsf,
-    showresidual=showresidual,
-    showconvolved=showconvolved,
-    graphics="file",
-    overwrite=True,
-)
+# CASA 6.7.6.14 retags the input as Jy/pixel in place. Pass a private
+# copy to both engines so the original restored image stays in Jy/beam.
+with tempfile.TemporaryDirectory(dir=WORK_DIR) as scratch:
+    start_model = Path(scratch) / modelimage
+    shutil.copytree(Path(project) / modelimage, start_model)
+    simanalyze(
+        project=project,
+        image=True,
+        vis=vis,
+        imsize=imsize,
+        cell=cell,
+        modelimage=str(start_model),
+        analyze=analyze,
+        showpsf=showpsf,
+        showresidual=showresidual,
+        showconvolved=showconvolved,
+        graphics="file",
+        overwrite=True,
+    )
 
 summary_path = os.environ.get("CASA_RS_TUTORIAL_SUMMARY_JSON")
 if summary_path:

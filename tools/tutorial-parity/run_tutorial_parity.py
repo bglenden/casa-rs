@@ -14,10 +14,11 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin
 from urllib.request import urlopen
 
 _THIS_DIR = Path(__file__).resolve().parent
@@ -135,11 +136,14 @@ def _download_casadir(url: str, dest: Path) -> None:
     for href in re.findall(r'href="([^"]+)"', html_text):
         if href.startswith(("?", "/")) or href in ("../", "./"):
             continue
+        name = unquote(href.removesuffix("/"))
+        if not name or name in (".", "..") or any(c in name for c in "/\\:?#"):
+            continue
         child_url = urljoin(url, href)
         if href.endswith("/"):
-            _download_casadir(child_url, dest / href.rstrip("/"))
+            _download_casadir(child_url, dest / name)
         else:
-            target = dest / href
+            target = dest / name
             if not target.exists():
                 _download_file(child_url, target)
 
@@ -160,7 +164,12 @@ def stage_datasets(entry: dict[str, Any], data_dir: Path, *, allow_download: boo
             if not dst.is_dir():
                 if not allow_download:
                     raise FileNotFoundError(f"Missing {dst}; rerun with --download")
-                _download_casadir(item["url"], dst)
+                with tempfile.TemporaryDirectory(dir=data_dir) as tmp:
+                    staged = Path(tmp) / item["name"]
+                    _download_casadir(item["url"], staged)
+                    if not (staged / "table.dat").is_file():
+                        raise RuntimeError(f"Missing CASA table in {item['url']}")
+                    staged.rename(dst)
         elif kind == "tar":
             archive = data_dir / item["filename"]
             if not archive.is_file():
@@ -175,7 +184,10 @@ def stage_datasets(entry: dict[str, Any], data_dir: Path, *, allow_download: boo
                 requires = [data_dir / r for r in item.get("requires", [])]
                 if not requires or not all(r.exists() for r in requires):
                     with tarfile.open(archive, "r:*") as tf:
-                        tf.extractall(data_dir)
+                        tf.extractall(data_dir, filter="data")
+                    for path in requires:
+                        if not path.exists():
+                            raise FileNotFoundError(f"{archive} did not supply {path}")
         else:
             raise ValueError(f"Unknown dataset kind: {kind}")
 
@@ -246,14 +258,18 @@ def _run_engine(
         env["CASA_RS_TUTORIAL_ANTENNALIST"] = str(antenna_cfg)
 
     started = time.monotonic()
-    completed = subprocess.run(
-        [str(interpreter), str(script)],
-        cwd=work_dir,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    command = [str(interpreter), str(script)]
+    try:
+        completed = subprocess.run(
+            command, cwd=work_dir, env=env, capture_output=True, text=True, errors="replace", timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # TimeoutExpired carries byte strings even when text=True. Keep the
+        # partial diagnostics and give the other interpreter its own attempt.
+        completed = subprocess.CompletedProcess(
+            command, 124, (exc.stdout or b"").decode(errors="replace"),
+            (exc.stderr or b"").decode(errors="replace") + f"\nTimed out after {timeout}s",
+        )
     elapsed = time.monotonic() - started
     log_path.write_text(
         f"$ {interpreter} {script} (engine={engine}, rc={completed.returncode}, elapsed={elapsed:.3f}s)\n"
@@ -277,9 +293,29 @@ def run_tutorial(
     tid = entry["id"]
     script = REPO_ROOT / entry["script"]
     data_dir = data_root / tid
-    stage_datasets(entry, data_dir, allow_download=allow_download)
-
     run_dir = work_root / tid
+    if (data_dir.resolve().is_relative_to(run_dir.resolve())
+            or run_dir.resolve().is_relative_to(data_dir.resolve())):
+        raise ValueError("Choose separate tutorial data and work roots")
+    # A failed rerun must never reuse an earlier engine log or successful comparison.
+    for filename in ("casa.log", "native.log", "comparison.json", "compare.log"):
+        (run_dir / filename).unlink(missing_ok=True)
+    try:
+        stage_datasets(entry, data_dir, allow_download=allow_download)
+        _execute_pair(
+            entry, script, data_dir, run_dir, casa_python, native_python, measures_path, timeout,
+        )
+    except (OSError, RuntimeError, tarfile.TarError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        failure = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
+        (run_dir / "comparison.json").write_text(json.dumps(failure) + "\n", encoding="utf-8")
+    return collect_results_from_work_root(work_root, [entry])[0]
+
+
+def _execute_pair(
+    entry: dict[str, Any], script: Path, data_dir: Path, run_dir: Path,
+    casa_python: Path, native_python: Path, measures_path: Path, timeout: int,
+) -> None:
     casa_dir = run_dir / "casa"
     native_dir = run_dir / "native"
     for d in (casa_dir, native_dir):
@@ -291,7 +327,7 @@ def run_tutorial(
     siteconfig = run_dir / "casasiteconfig.py"
     _write_casa_siteconfig(siteconfig, measures_path)
 
-    casa_rc, casa_sec = _run_engine(
+    casa_rc, _ = _run_engine(
         script,
         "casa",
         casa_python,
@@ -302,7 +338,7 @@ def run_tutorial(
         siteconfig_path=siteconfig,
         timeout=timeout,
     )
-    native_rc, native_sec = _run_engine(
+    native_rc, _ = _run_engine(
         script,
         "native",
         native_python,
@@ -326,7 +362,7 @@ def run_tutorial(
                 str(casa_python),
                 str(Path(__file__).resolve().parent / "compare_products.py"),
                 "--tutorial",
-                tid,
+                entry["id"],
                 "--casa-dir",
                 str(casa_dir),
                 "--native-dir",
@@ -340,7 +376,7 @@ def run_tutorial(
             env=env,
             capture_output=True,
             text=True,
-            timeout=600,
+            timeout=timeout,
         )
         (run_dir / "compare.log").write_text(
             f"rc={comp_proc.returncode}\n--- STDOUT ---\n{comp_proc.stdout}\n--- STDERR ---\n{comp_proc.stderr}\n",
@@ -348,28 +384,12 @@ def run_tutorial(
         )
         if comp_path.is_file():
             comparison = json.loads(comp_path.read_text(encoding="utf-8"))
+        if not comp_path.is_file() or (comp_proc.returncode != 0 and comparison.get("passed")):
+            comparison = {"passed": False, "error": f"comparison failed (rc={comp_proc.returncode})"}
+            comp_path.write_text(json.dumps(comparison) + "\n", encoding="utf-8")
     else:
         comparison["error"] = f"execution failed (casa_rc={casa_rc}, native_rc={native_rc})"
-
-    return {
-        "id": tid,
-        "script": entry["script"],
-        "phase": entry["phase"],
-        "run_dir": str(run_dir),
-        "guide_title": entry.get("guide_title", tid),
-        "guide_url": entry.get("guide_url", ""),
-        "guide_oldid": entry.get("guide_oldid"),
-        "tasks": list(entry.get("tasks", [])),
-        "casa_rc": casa_rc,
-        "native_rc": native_rc,
-        "casa_seconds": round(casa_sec, 3),
-        "native_seconds": round(native_sec, 3),
-        "passed": bool(casa_rc == 0 and native_rc == 0 and comparison.get("passed", False)),
-        "known_dispositions": entry.get("known_dispositions", []),
-        "known_disposition_products": entry.get("known_disposition_products", []),
-        "product_notes": entry.get("product_notes", {}),
-        "comparison": comparison,
-    }
+        comp_path.write_text(json.dumps(comparison) + "\n", encoding="utf-8")
 
 
 def write_summary(results: list[dict[str, Any]], report_dir: Path, *, embed_images: bool = False) -> Path:
@@ -386,7 +406,8 @@ def write_summary(results: list[dict[str, Any]], report_dir: Path, *, embed_imag
     for r in results:
         raw_status, _ = classify_result(r)
         status = "KNOWN DISPOSITION" if raw_status == "KNOWN_DISPOSITION" else raw_status
-        notes = "; ".join(r.get("known_dispositions") or []) or "-"
+        notes = r.get("comparison", {}).get("error") or "; ".join(r.get("known_dispositions") or []) or "-"
+        notes = notes.replace("|", r"\|").replace("\n", " ")
         lines.append(
             f"| `{r['id']}` | {r['phase']} | {r['casa_seconds']:.2f} | {r['native_seconds']:.2f} | {status} | {notes} |"
         )
@@ -492,10 +513,15 @@ def main() -> int:
         if args.all_implemented
         else args.run
     )
-    results: list[dict[str, Any]] = []
     for tid in selected_ids:
         if tid not in tutorials:
-            raise SystemExit(f"Unknown tutorial ID: {tid}")
+            parser.error(f"Unknown tutorial ID: {tid}")
+        if tutorials[tid]["status"] != "implemented":
+            parser.error(f"{tid} has no executable tutorial in this release")
+    report_dir = (args.report or args.work_root).expanduser().resolve()
+    report_dir.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, Any]] = []
+    for tid in selected_ids:
         print(f"==> Running paired parity for {tid}", flush=True)
         res = run_tutorial(
             tutorials[tid],
@@ -508,13 +534,18 @@ def main() -> int:
             timeout=args.timeout,
         )
         results.append(res)
+        # Keep completed results through interruptions without regenerating
+        # the entire (potentially embedded) HTML report after each guide.
+        checkpoint = report_dir / "summary.json.tmp"
+        checkpoint.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        checkpoint.replace(report_dir / "summary.json")
         print(
             f"==> {tid}: {'PASS' if res['passed'] else 'FAIL'} "
             f"(CASA {res['casa_seconds']:.2f}s, native {res['native_seconds']:.2f}s)",
             flush=True,
         )
 
-    write_summary(results, (args.report or args.work_root).expanduser().resolve(), embed_images=args.embed_images)
+    write_summary(results, report_dir, embed_images=args.embed_images)
     return 0 if all(r["passed"] for r in results) else 1
 
 

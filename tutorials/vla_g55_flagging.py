@@ -51,7 +51,6 @@ DATA_ROOT = Path(
 ).resolve()
 RUN_INTERACTIVE_PLOTS = os.environ.get("CASA_RS_TUTORIAL_PLOTS", "0") == "1"
 RUN_FLAGCMD_APPLY = os.environ.get("CASA_RS_TUTORIAL_RUN_FLAGCMD", "0") == "1"
-RUN_FULL_AUTOFLAG = ENGINE == "casa" or os.environ.get("CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG") == "1"
 DISPLAY_ARG = "both" if RUN_INTERACTIVE_PLOTS else ""
 REPORT_DISPLAY_ARG = "report" if RUN_INTERACTIVE_PLOTS else ""
 WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -61,6 +60,7 @@ SUMMARY: dict[str, object] = {
     "engine": ENGINE,
     "plotms_errors": {},
     "task_gaps": {},
+    "deferred": {},
     "flag_summaries": {},
 }
 
@@ -158,17 +158,17 @@ _remove_products([
 #                 ocorr_mode='co', savecmds=True, outfile='SNR_G55.ms.onlineflags.txt', flagbackup=False)''
 #
 #     process_flags=True: This parameter controls the creation of online flags from the Flag.xml SDM table.
-#                         It will create online flags in the FLAG_CMD sub-table within the MS (more on this later).  
+#                         It will create online flags in the FLAG_CMD sub-table within the MS (more on this later).
 #
 #              tbuff=1.5: This parameter adds a time buffer padding to the flags in both directions to deal with timing mismatches.
 #                         This is important for VLA data taken before April 2011. This value should be set to 1.5x integration time.
-#                         This particular observing session had 1 second correlator integration time.  
+#                         This particular observing session had 1 second correlator integration time.
 #
-#       applyflags=False: We will apply these flags later in the tutorial.  
+#       applyflags=False: We will apply these flags later in the tutorial.
 #
-#       ocorr_mode ='co': Only choosing to import the cross-only (co) correlations.  
+#       ocorr_mode ='co': Only choosing to import the cross-only (co) correlations.
 #
-#          savecmds=True: Save the online-flag commands to an ASCII file.  
+#          savecmds=True: Save the online-flag commands to an ASCII file.
 #
 #     outfile='SNR_G55.ms.onlineflags.txt': This will create a text file with a list of online flags that can be applied to the data.
 #                                           The online flags within the file will include the time buffer requested in the *tbuff* parameter.
@@ -179,12 +179,12 @@ _remove_products([
 #       ''split(vis='SNR_G55.ms', outputvis='SNR_G55_10s.ms', field='3~5', spw='4~5,7~8', timebin='10s',
 #              antenna='!ea06,ea17,ea20,ea26', datacolumn='data', keepflags=False)''
 #
-#       field='3~5': We only include the complex gain calibrator, flux density scale/bandpass calibrator, and the target source at this stage.  
+#       field='3~5': We only include the complex gain calibrator, flux density scale/bandpass calibrator, and the target source at this stage.
 #
 #     spw='4~5,7~8': Several spectral windows have been removed which were heavily impacted with RFI, which neither auto-flagging nor
-#                    hand flagging could remedy. We are keeping spectral windows 4,5,7,8.  
+#                    hand flagging could remedy. We are keeping spectral windows 4,5,7,8.
 #
-#     timebin='10s': Time-averaged to 10-seconds, to reduce size and processing time when running tasks.   
+#     timebin='10s': Time-averaged to 10-seconds, to reduce size and processing time when running tasks.
 #
 #     antenna='!ea06,ea17,ea20,ea26': Several antennas have been removed, which at the time of the observations, did not have an L-Band
 #                                     receiver installed (please see the [Identifying Problematic Antennas from the Operator Logs](https://casaguides.nrao.edu/index.php/#Identifying_Problematic_Antennas_from_the_Operator_Logs) section).
@@ -218,10 +218,7 @@ _remove_products([
 # %%
 # In CASA
 listobs_res = listobs(vis='SNR_G55_10s.ms', listfile='SNR_G55_10s.listobs', overwrite=True)
-SUMMARY['listobs'] = {
-    'num_fields': int(listobs_res.get('num_fields', 0)) if isinstance(listobs_res, dict) else 0,
-    'nscans': int(listobs_res.get('nscans', 0)) if isinstance(listobs_res, dict) else 0,
-}
+SUMMARY['listobs'] = listobs_res
 
 # %% [markdown]
 # *listfile: Creates a text document *SNR_G55_10s.listobs* with the summary of the data set.
@@ -232,7 +229,7 @@ SUMMARY['listobs'] = {
 # ================================================================================
 #            MeasurementSet Name:  /lustre/aoc/sciops/akapinsk/CASAguides-6.2.0/flagging/SNR_G55_10s.ms      MS Version 2
 # ================================================================================
-#    Observer: Dr. Sanjay Sanjay Bhatnagar     Project: uid://evla/pdb/1072564  
+#    Observer: Dr. Sanjay Sanjay Bhatnagar     Project: uid://evla/pdb/1072564
 # Observation: EVLA
 # Data records: 2732400      Total elapsed time = 26926 seconds
 #    Observed from   23-Aug-2010/00:56:36.0   to   23-Aug-2010/08:25:22.0 (UTC)
@@ -280,34 +277,34 @@ SUMMARY['listobs'] = {
 #               08:20:53.0 - 08:22:23.0   311      2 0542+498=3C147     9108  [0,1,2,3]  [10, 10, 10, 10] [CALIBRATE_AMPLI#UNSPECIFIED,CALIBRATE_BANDPASS]
 #               08:22:23.0 - 08:23:52.0   312      2 0542+498=3C147     9108  [0,1,2,3]  [9.89, 9.89, 9.89, 9.89] [CALIBRATE_AMPLI#UNSPECIFIED,CALIBRATE_BANDPASS]
 #               08:23:52.0 - 08:25:22.0   313      2 0542+498=3C147     9108  [0,1,2,3]  [10,10,10,10] [CALIBRATE_AMPLI#UNSPECIFIED,CALIBRATE_BANDPASS]
-#            (nRows = Total number of rows per scan) 
+#            (nRows = Total number of rows per scan)
 # Fields: 3
 #   ID   Code Name                RA               Decl           Epoch   SrcId      nRows
 #   0    D    J1925+2106          19:25:59.605371 +21.06.26.16218 J2000   0         391644
 #   1    NONE G55.7+3.4           19:21:40.000000 +21.45.00.00000 J2000   1        2277000
 #   2    N    0542+498=3C147      05:42:36.137916 +49.51.07.23356 J2000   2          63756
 # Spectral Windows:  (4 unique spectral windows and 1 unique polarization setups)
-#   SpwID  Name      #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs          
+#   SpwID  Name      #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs
 #   0      Subband:0     64   TOPO    1256.000      2000.000    128000.0   1319.0000        4  RR  RL  LR  LL
 #   1      Subband:2     64   TOPO    1384.000      2000.000    128000.0   1447.0000        4  RR  RL  LR  LL
 #   2      Subband:1     64   TOPO    1648.000      2000.000    128000.0   1711.0000        8  RR  RL  LR  LL
 #   3      Subband:0     64   TOPO    1776.000      2000.000    128000.0   1839.0000        8  RR  RL  LR  LL
 # Sources: 12
-#   ID   Name                SpwId RestFreq(MHz)  SysVel(km/s) 
-#   0    J1925+2106          0     -              -            
-#   0    J1925+2106          1     -              -            
-#   0    J1925+2106          2     -              -            
-#   0    J1925+2106          3     -              -            
-#   1    G55.7+3.4           0     -              -            
-#   1    G55.7+3.4           1     -              -            
-#   1    G55.7+3.4           2     -              -            
-#   1    G55.7+3.4           3     -              -            
-#   2    0542+498=3C147      0     -              -            
-#   2    0542+498=3C147      1     -              -            
-#   2    0542+498=3C147      2     -              -            
-#   2    0542+498=3C147      3     -              -            
+#   ID   Name                SpwId RestFreq(MHz)  SysVel(km/s)
+#   0    J1925+2106          0     -              -
+#   0    J1925+2106          1     -              -
+#   0    J1925+2106          2     -              -
+#   0    J1925+2106          3     -              -
+#   1    G55.7+3.4           0     -              -
+#   1    G55.7+3.4           1     -              -
+#   1    G55.7+3.4           2     -              -
+#   1    G55.7+3.4           3     -              -
+#   2    0542+498=3C147      0     -              -
+#   2    0542+498=3C147      1     -              -
+#   2    0542+498=3C147      2     -              -
+#   2    0542+498=3C147      3     -              -
 # Antennas: 23:
-#   ID   Name  Station   Diam.    Long.         Lat.                Offset from array center (m)                ITRF Geocentric coordinates (m)        
+#   ID   Name  Station   Diam.    Long.         Lat.                Offset from array center (m)                ITRF Geocentric coordinates (m)
 #                                                                      East         North     Elevation               x               y               z
 #   0    ea01  W09       25.0 m   -107.37.25.2  +33.53.51.0       -521.9416     -332.7766       -1.2001 -1601710.017000 -5042006.925200  3554602.355600
 #   1    ea02  E02       25.0 m   -107.37.04.4  +33.54.01.1          9.8240      -20.4293       -2.7806 -1601150.060300 -5042000.619800  3554860.729400
@@ -395,7 +392,7 @@ if RUN_INTERACTIVE_PLOTS:
 # The command above will set the [plotms](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casaplotms.plotms.html) for iteration, but if you want to set this option from within [plotms](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casaplotms.plotms.html), go onto the Plot tab (horizontal), and then Page tab (vertical). You will now find Iteration options. Set Axis to the parameter you want to iterate through. Iterate by clicking on the green arrow buttons on the toolbar within the [plotms](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casaplotms.plotms.html).
 #
 # Progressing through to scan 190 , we can see there is significant time and frequency variable RFI present in the observing session. To determine which spectral windows are affected, click on the **Mark Regions** tool at the bottom of the [plotms](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casaplotms.plotms.html) GUI (the open box with a green plus sign) and use the mouse to select a few of the highest-amplitude points in each of the spectral windows (Figure 3). Click on the **Locate** button (magnifying glass on white background). Information about the selected areas should now display in the logger window. For example:
-#   
+#
 #
 # </div>
 #
@@ -484,9 +481,9 @@ if ENGINE == 'casa' and RUN_INTERACTIVE_PLOTS and msview is not None:
 # We first check the operator log for the observing session to see if there were any issues noted during the run that need to be addressed. The logs are available from the [VLA operator log website](http://www.vla.nrao.edu/cgi-bin/oplogs.cgi). Here is the link for the [observing log](http://www.vla.nrao.edu/operators/logs/2010/8/2010-08-23_0005_AB1345.pdf) file for our observing session.
 #
 # The log has various pieces of information including the start/end times for the observing session, frequency bands used, weather, baseline information for recently moved antennas, and any outages or issues that may have been encountered. We see that antenna ea07 may need position corrections (see one of our calibration tutorials, [IRC+10216](https://casaguides.nrao.edu/index.php?title=VLA_high_frequency_Spectral_Line_tutorial_-_IRC%2B10216-CASA6.4.1), on how to fix this), and several antennas (ea06, ea17, ea20, and ea26) are missing an L-Band receiver. Antenna 07 position corrections will need to be applied during data calibration and will not be covered in this tutorial. Additionally, the antennas with missing receivers were already removed from the dataset used here (as explained in the above section Obtaining the Data), so we can continue with online flagging.
-#   
 #
-#   
+#
+#
 #
 # ## Online Flags
 #
@@ -502,7 +499,7 @@ if ENGINE == 'casa' and RUN_INTERACTIVE_PLOTS and msview is not None:
 if flagcmd is not None:
     flagcmd(vis='SNR_G55_10s.ms', inpmode='table', reason='any', action='plot', plotfile='flaggingreason_vs_time.png')
 else:
-    SUMMARY['task_gaps']['flagcmd_plot'] = 'flagcmd is not implemented in 1.0 (#2699)'
+    SUMMARY['deferred']['flagcmd_plot'] = 'flagcmd is not implemented in 1.0 (#2699)'
 
 # %% [markdown]
 # Open the *flaggingreason_vs_time.png* with your favorite image viewing program. Figure 8 shows several instances of online flagging. Most notably, ea28 and ea08 had some subreflector issues throughout the observing session. Online flags are instances of possible missing data, including:
@@ -520,7 +517,7 @@ else:
 if RUN_FLAGCMD_APPLY and flagcmd is not None:
     flagcmd(vis='SNR_G55_10s.ms', inpmode='table', reason='any', action='apply', flagbackup=False)
 elif flagcmd is None:
-    SUMMARY['task_gaps']['flagcmd_apply'] = 'flagcmd is not implemented in 1.0 (#2699)'
+    SUMMARY['deferred']['flagcmd_apply'] = 'flagcmd is not implemented in 1.0 (#2699)'
 
 # %% [markdown]
 # - inpmode='table': Will use the online-flags imported to the FLAG_CMD sub-table from the Flags.xml file. This was done during the importing of our data with [importasdm](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.data.importasdm.html). Note that the FLAG_CMD sub-table already includes a 1.5 second time buffer, as was requested during the importing of the data (parameter *tbuff=1.5*).
@@ -648,13 +645,13 @@ _save_plotms('amp_v_freq.afterHanning.png', vis='SNR_G55_10s-hanning.ms', scan='
 #
 # Task [flagdata's](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.flagging.flagdata.html) TFCrop is an algorithm that detects outliers in the 2D time-frequency plane and can operate on uncalibrated (non-bandpass corrected) data. TFCrop will iterate through segments of time and undergo several steps in order to find and excise different types of RFI:
 #
-# Step 1: Detect short-duration RFI spikes (narrow- and broad-band).   
+# Step 1: Detect short-duration RFI spikes (narrow- and broad-band).
 #
-# Step 2: Search for time-persistent RFI.   
+# Step 2: Search for time-persistent RFI.
 #
-# Step 3: Search for time-persistent, narrow-band RFI.   
+# Step 3: Search for time-persistent, narrow-band RFI.
 #
-# Step 4: Search for low-level wings of very strong RFI.   
+# Step 4: Search for low-level wings of very strong RFI.
 #
 # *[Guide figure: amp_v_freq_before_tfcrop.png](https://casaguides.nrao.edu/index.php/File%3Aamp_v_freq_before_tfcrop.png)*
 # We will apply the auto-flagging TFCrop algorithm for each spectral window. With TFCrop, it's a good idea to first inspect a small portion of data and review what and how much will be flagged. Once you are comfortable with the results, you can apply the algorithm to the remaining data. We will walk through the first spw and then include the remaining spws with the same command. First plot the corrected data for scan 190 (Figure 11) with all spectral windows so we can compare the data before and after TFCrop.
@@ -677,28 +674,18 @@ _save_plotms('amp_v_freq_before_tfcrop.png', vis='SNR_G55_10s-hanning.ms', scan=
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='0',
-             datacolumn='data', action='calculate',
-             display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_tfcrop_spw0_calc'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='0',
+         datacolumn='data', action='calculate',
+         display=DISPLAY_ARG, flagbackup=False)
 
 # %% [markdown]
 # The first two scans (14,15) are fully flagged (hence displayed as completely blue). Click on Next Scan until you reach scan 17 where it will be easier to see the flagging the algorithm performs. The top row shows current flags already applied to the data. The bottom row illustrates the flagging that can be applied with TFCrop, represented by the additional blue areas. Iterate through several scans and baselines. Once you're done, click on the Quit button on the bottom right corner. Let's now apply these flags by changing the action parameter.
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='0',
-             datacolumn='data', action='apply',
-             display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_tfcrop_spw0_apply'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='0',
+         datacolumn='data', action='apply',
+         display='', flagbackup=False)
 
 # %% [markdown]
 # The logger will report the percentage of flagged data in the table selection. We can now apply the TFCrop algorithm to the remaining spectral windows.
@@ -707,14 +694,9 @@ else:
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='1~3',
-             datacolumn='data', action='apply',
-             display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_tfcrop_spw1_3_apply'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='tfcrop', spw='1~3',
+         datacolumn='data', action='apply',
+         display=DISPLAY_ARG, flagbackup=False)
 
 # %% [markdown]
 # Iterate through several scans and baselines and, once you're ready to apply the flags, click on Stop Display. After TFCrop has gone through and flagged some of the worst RFI, we can inspect the log report and take note of how much has been flagged.
@@ -774,7 +756,7 @@ for spw in range(0, 4):
 #
 # <div style="background-color: #eeeeee; margin: 40px">
 # <div style="background-color: #eeeeee; margin: 43px">
-#   
+#
 #
 # #### Bandpass calibration (to demonstrate RFlag)
 #
@@ -832,7 +814,7 @@ _save_plotms('SNR_G55_initBP.png', vis='SNR_G55_10s-hanning.initBP', xaxis='freq
 # | *[Guide figure: CASA5.4.0-Plotms-amp-freq-ea01-02.png](https://casaguides.nrao.edu/index.php/File%3ACASA5.4.0-Plotms-amp-freq-ea01-02.png)* | *[Guide figure: CASA5.4.0-Plotms-amp-freq-ea03-04.png](https://casaguides.nrao.edu/index.php/File%3ACASA5.4.0-Plotms-amp-freq-ea03-04.png)* | *[Guide figure: CASA5.4.0-Plotms-amp-freq-ea05-07.png](https://casaguides.nrao.edu/index.php/File%3ACASA5.4.0-Plotms-amp-freq-ea05-07.png)* |
 # | --- | --- | --- |
 #
-#   
+#
 #
 # </div>
 # </div>
@@ -859,7 +841,7 @@ if RUN_INTERACTIVE_PLOTS:
 #
 # <div style="background-color: #eeeeee; margin: 40px">
 # <div style="background-color: #eeeeee; margin: 43px">
-#   
+#
 #
 # #### Applying calibration
 #
@@ -872,7 +854,7 @@ applycal(vis='SNR_G55_10s-hanning.ms', gaintable='SNR_G55_10s-hanning.initBP', c
 # %% [markdown]
 # This operation will flag data that correspond to flagged solutions, so [applycal](https://casadocs.readthedocs.io/en/v6.7.2/api/tt/casatasks.calibration.applycal.html) makes a backup version of the flags prior to operating on the data. Running this task might take a little while.
 #
-#   
+#
 #
 # </div>
 # </div>
@@ -895,13 +877,8 @@ _save_plotms('amp_v_freq.beforeRFlag.png', vis='SNR_G55_10s-hanning.ms', scan='1
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag', spw='0', datacolumn='corrected',
-             action='calculate', display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_spw0_calc'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag', spw='0', datacolumn='corrected',
+         action='calculate', display=DISPLAY_ARG, flagbackup=False)
 
 # %% [markdown]
 # | *[Guide figure: rflag_default_values.png](https://casaguides.nrao.edu/index.php/File%3Arflag_default_values.png)* | *[Guide figure: rflag_freq2.5_time3.5.png](https://casaguides.nrao.edu/index.php/File%3Arflag_freq2.5_time3.5.png)* |
@@ -924,39 +901,24 @@ else:
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag', spw='0', datacolumn='corrected',
-             freqdevscale=2.5, timedevscale=3.5, action='apply', display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_spw0_apply'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag', spw='0', datacolumn='corrected',
+         freqdevscale=2.5, timedevscale=3.5, action='apply', display=DISPLAY_ARG, flagbackup=False)
 
 # %% [markdown]
 # Although RFlag has done a pretty good job of finding the bad data, some still remains. One way to excise the remaining bad data is to use the parameter *mode='extend' *feature of flagdata, which can extend flags along a chosen axis and removes islands of small data patches in the midst of flagged data. We first extend the flags across polarization so if any one polarization is flagged, all data for that time / channel will be flagged:
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='0', extendpols=True,
-             action='apply', display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw0_pols'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='0', extendpols=True,
+         action='apply', display='', flagbackup=False)
 
 # %% [markdown]
 # Now we extend the flags in time and frequency using the parameters *growtime* and *growfreq*.  For this data, the rflag algorithm seems most likely to miss RFI that should be flagged along more of the time axis. We will try with parameter *growtime=50.0*, which will flag all data for a given channel if more than 50% of that channel's time is already flagged, and parameter *growfreq=90.0*, which will flag the entire spectrum for an integration if more than 90% of the channels in that integration are already flagged.
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='0', growtime=50.0, growfreq=90.0,
-             action='apply', display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw0_grow'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='0', growtime=50.0, growfreq=90.0,
+         action='apply', display='', flagbackup=False)
 
 # %% [markdown]
 # ** spw 1, 2, and 3 **
@@ -965,63 +927,33 @@ else:
 
 # %%
 # In CASA, run RFlag on spectral windows 1 & 3
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag',  spw='1,3', datacolumn='corrected',
-             freqdevscale=4.0, timedevscale=4.0, action='apply', display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_spw1_3_apply'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag',  spw='1,3', datacolumn='corrected',
+         freqdevscale=4.0, timedevscale=4.0, action='apply', display=DISPLAY_ARG, flagbackup=False)
 
 # %%
 # In CASA, extend flags in polarization for spectral windows 1 & 3
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='1,3', extendpols=True, action='apply',
-             display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw1_3_pols'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='1,3', extendpols=True, action='apply',
+         display='', flagbackup=False)
 
 # %%
 # In CASA, extend flags in time and frequency for spectral windows 1 & 3
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='1,3', growtime=50.0, growfreq=90.0,
-             action='apply', display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw1_3_grow'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='1,3', growtime=50.0, growfreq=90.0,
+         action='apply', display='', flagbackup=False)
 
 # %%
 # In CASA, run RFlag on spectral window 2 with more RFI, hence smaller frequency and time deviation scale values
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag',  spw='2', datacolumn='corrected',
-             freqdevscale=2.5, timedevscale=2.5, action='apply', display=DISPLAY_ARG, flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_spw2_apply'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='rflag',  spw='2', datacolumn='corrected',
+         freqdevscale=2.5, timedevscale=2.5, action='apply', display=DISPLAY_ARG, flagbackup=False)
 
 # %%
 # In CASA, extend flags in polarization for spectral window 2
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='2', extendpols=True, action='apply',
-              display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw2_pols'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='2', extendpols=True, action='apply',
+          display='', flagbackup=False)
 
 # %%
 # In CASA, extend flags in time and frequency for spectral window 2
-if RUN_FULL_AUTOFLAG:
-    flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='2', growtime=50.0, growfreq=90.0,
-             action='apply', display='', flagbackup=False)
-else:
-    SUMMARY['task_gaps']['flagdata_extend_spw2_grow'] = (
-        'Skipped on full 2.73M-row MS due to casa-flagging non-streaming OOM/swap hang (#2780)'
-    )
+flagdata(vis='SNR_G55_10s-hanning.ms', mode='extend', spw='2', growtime=50.0, growfreq=90.0,
+         action='apply', display='', flagbackup=False)
 
 # %% [markdown]
 # Let's create an after RFlag plot to see the improvements (Figure 20). Compare the resulting plot to the before TFCrop plot (Figure 17).
@@ -1036,7 +968,7 @@ _save_plotms('amp_v_freq.afterRFlag.png', vis='SNR_G55_10s-hanning.ms', scan='19
 # | *[Guide figure: amp_v_freq.beforeRFlag.png](https://casaguides.nrao.edu/index.php/File%3Aamp_v_freq.beforeRFlag.png)* | *[Guide figure: amp_v_freq.before_after_RFlag.png](https://casaguides.nrao.edu/index.php/File%3Aamp_v_freq.before_after_RFlag.png)* |
 # | --- | --- |
 #
-# **Summary of flagdata modes tfcrop and rflag**  
+# **Summary of flagdata modes tfcrop and rflag**
 #
 # Tfcrop algorithim iterates through the data in sections of time, creates a 2D time-frequency (x-y) plane with amplitude in the z axis, one for each baseline and correlation-expression to flag outliers.
 # RFlag algorithm also iterates through the data in sections of time, but compares local rms versus global statistics of the data to remove outliers. For more info on TFCrop and RFlag, please see the [RFI presentation](https://science.nrao.edu/science/meetings/2016/vla-data-reduction/EVLAWorkshop_RFI_2016_UR.pdf) given at the 5th VLA Data Reduction Workshop.
@@ -1140,17 +1072,17 @@ for spw in range(0, 4):
 #
 # As a result of the flagging we have removed over 40% of the data for G55.7+3.4 and, as expected, spectral windows 0 and 2 have the most flagged data.
 #
-# In addition, we can inspect the CASA log, which will report the percentage of flagged data for:   
+# In addition, we can inspect the CASA log, which will report the percentage of flagged data for:
 #
-# 1. per Spw/ per Channel   
+# 1. per Spw/ per Channel
 #
-# 2. Each Antenna   
+# 2. Each Antenna
 #
-# 3. Every Correlation (RR, RL, LL, LR)   
+# 3. Every Correlation (RR, RL, LL, LR)
 #
-# 4. Every Scan   
+# 4. Every Scan
 #
-# 5. Every spectral window   
+# 5. Every spectral window
 #
 # [↵ **CASAguides**](https://casaguides.nrao.edu/index.php/Main_Page)
 #
@@ -1162,27 +1094,27 @@ for spw in range(0, 4):
 # </div>
 #
 # <!--
-# --Original: Miriam Hartman   
+# --Original: Miriam Hartman
 #
-# --Modifications: Lorant Sjouwerman (4.4.0, 2015/07/07)   
+# --Modifications: Lorant Sjouwerman (4.4.0, 2015/07/07)
 #
-# --Modifications: Juergen Ott (4.5.2, 2016/04/13)   
+# --Modifications: Juergen Ott (4.5.2, 2016/04/13)
 #
-# --Topical Guide: Jose Salcido (4.5.2, 2016/04/15)   
+# --Topical Guide: Jose Salcido (4.5.2, 2016/04/15)
 #
-# --Edits: Tony Perreault (4.5.2, 2016/05/25)   
+# --Edits: Tony Perreault (4.5.2, 2016/05/25)
 #
-# --Edits: Tony Perreault (4.7.0, 2016/10/14)   
+# --Edits: Tony Perreault (4.7.0, 2016/10/14)
 #
-# --Edits: Jose Salcido (4.7.0, 2016/10/26)   
+# --Edits: Jose Salcido (4.7.0, 2016/10/26)
 #
-# --Edits: Tony Perreault (4.7.0, 2016/10/26   
+# --Edits: Tony Perreault (4.7.0, 2016/10/26
 #
-# --Edits: Anna Kapinska (5.4.0, 2018/11/30   
+# --Edits: Anna Kapinska (5.4.0, 2018/11/30
 #
-# --Edits: Angelica Vargas (5.5.0, 2019/06/24   
+# --Edits: Angelica Vargas (5.5.0, 2019/06/24
 #
-# --Edits: Aaron Lawson (5.7.0, 2020/09/28   
+# --Edits: Aaron Lawson (5.7.0, 2020/09/28
 #
 # --Edits: Efrain Rodriguez Arzaga (6.5.4, 2024/03/01
 

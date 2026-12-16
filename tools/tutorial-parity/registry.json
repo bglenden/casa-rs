@@ -42,15 +42,13 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_calibrated.ms.tar",
           "filename": "twhya_calibrated.ms.tar",
-          "sha256": null,
+          "sha256": "f0cfeee5b9dec09ac9ed4d3e4e048d5eb28023c11cbc8295c09ddefe6b8a97b2",
           "extract": true,
           "requires": ["twhya_calibrated.ms"]
         }
       ],
       "tasks": ["listobs", "plotms", "tclean", "split", "impbcor"],
-      "known_dispositions": [
-        "Interactive tclean masking and GUI plotms calls use noninteractive/file equivalents (box mask and showgui=False)."
-      ]
+      "known_dispositions": []
     },
     {
       "id": "alma_first_look_selfcal",
@@ -67,18 +65,13 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_calibrated.ms.tar",
           "filename": "twhya_calibrated.ms.tar",
-          "sha256": null,
+          "sha256": "f0cfeee5b9dec09ac9ed4d3e4e048d5eb28023c11cbc8295c09ddefe6b8a97b2",
           "extract": true,
           "requires": ["twhya_calibrated.ms"]
         }
       ],
       "tasks": ["listobs", "plotms", "tclean", "gaincal", "applycal", "split"],
-      "known_dispositions": [
-        "Interactive tclean steps use noninteractive TW Hya box mask (box[[100pix,100pix],[150pix,150pix]]) with explicit thresholds; interactive-only plotms previews without plotfile are gated on CASA_RS_TUTORIAL_PLOTS=1."
-      ],
-      "product_notes": {
-        "no_selfcal.image": "Noninteractive parity run uses the TW Hya box mask box[[100pix,100pix],[150pix,150pix]] and explicit thresholds (15mJy initial, 10mJy rounds 1-4) matching the tutorial text."
-      }
+      "known_dispositions": []
     },
     {
       "id": "alma_automasking_twhya",
@@ -95,72 +88,13 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/ALMA_firstlooks/twhya_selfcal.ms.contsub.tar",
           "filename": "twhya_selfcal.ms.contsub.tar",
-          "sha256": null,
+          "sha256": "e9574e6c86e7c9348cf15ff9037ed642e0256933ab79428802b0f8fc67bb8e1d",
           "extract": true,
           "requires": ["twhya_selfcal.ms.contsub"]
         }
       ],
       "tasks": ["listobs", "tclean"],
-      "known_dispositions": [
-        "Optional external analysisUtils (au.getBaselineStats) is skipped when not installed; interactive manual+automask kickoff uses a fixed TW Hya box mask.",
-        "Tracked cube briggsbwtaper imaging discrepancy (~1.34%-3.56% NRMS vs CASA 6.7.6.14; 0 mask mismatches) in #2772 and restart=True continuation in #944."
-      ],
-      "known_disposition_products": [
-        "twhya_dirtycube.image",
-        "twhya_dirtycube.psf",
-        "twhya_dirtycube.residual",
-        "twhya_dirtycube.sumwt",
-        "twhya_base_params.image",
-        "twhya_base_params.mask",
-        "twhya_base_params.model",
-        "twhya_base_params.psf",
-        "twhya_base_params.residual",
-        "twhya_base_params.sumwt",
-        "twhya_low_noise_params.image",
-        "twhya_low_noise_params.mask",
-        "twhya_low_noise_params.model",
-        "twhya_low_noise_params.psf",
-        "twhya_low_noise_params.residual",
-        "twhya_low_noise_params.sumwt",
-        "twhya_low_sidelobe_params.image",
-        "twhya_low_sidelobe_params.mask",
-        "twhya_low_sidelobe_params.model",
-        "twhya_low_sidelobe_params.psf",
-        "twhya_low_sidelobe_params.residual",
-        "twhya_low_sidelobe_params.sumwt",
-        "twhya_low_minbeamfrac_params.image",
-        "twhya_low_minbeamfrac_params.mask",
-        "twhya_low_minbeamfrac_params.model",
-        "twhya_low_minbeamfrac_params.psf",
-        "twhya_low_minbeamfrac_params.residual",
-        "twhya_low_minbeamfrac_params.sumwt",
-        "twhya_high_minbeamfrac_params.image",
-        "twhya_high_minbeamfrac_params.psf",
-        "twhya_high_minbeamfrac_params.residual",
-        "twhya_high_minbeamfrac_params.sumwt",
-        "twhya_low_lownoise_params.image",
-        "twhya_low_lownoise_params.mask",
-        "twhya_low_lownoise_params.model",
-        "twhya_low_lownoise_params.psf",
-        "twhya_low_lownoise_params.residual",
-        "twhya_low_lownoise_params.sumwt",
-        "twhya_low_lownoise+sidelobe_params.image",
-        "twhya_low_lownoise+sidelobe_params.mask",
-        "twhya_low_lownoise+sidelobe_params.model",
-        "twhya_low_lownoise+sidelobe_params.psf",
-        "twhya_low_lownoise+sidelobe_params.residual",
-        "twhya_low_lownoise+sidelobe_params.sumwt",
-        "twhya_manual+automask.image",
-        "twhya_manual+automask.model",
-        "twhya_manual+automask.psf",
-        "twhya_manual+automask.residual",
-        "twhya_manual+automask.sumwt"
-      ],
-      "product_notes": {
-        "twhya_dirtycube.image": "Cube briggsbwtaper PSF/image normalization ~1.3%-3.6% NRMS vs CASA 6.7.6.14 (#2772); PB (.pb, .weight) matches strictly and 0 mask mismatches on all sweeps.",
-        "twhya_base_params.image": "Automasking sweeps inherit the cube briggsbwtaper discrepancy tracked in #2772; all automask sweeps produce 0 mask mismatches.",
-        "twhya_manual+automask.image": "Combined cube briggsbwtaper (#2772) and tclean restart=True continuation (#944) differences."
-      }
+      "known_dispositions": ["Restart reuses the final mask without overwriting the first run’s saved cycle masks."]
     },
     {
       "id": "alma_sunspot_band6_feathering",
@@ -177,7 +111,7 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Sunspot_Band6_6.6.6/Sunspot_Band6_CalibratedData.tgz",
           "filename": "Sunspot_Band6_CalibratedData.tgz",
-          "sha256": null,
+          "sha256": "7f472ec825a9e851d6c6070a89f9df7ed0362915c421200c27fe01d35d2c6080",
           "extract": true,
           "requires": [
             "Sunspot_Band6_CalibratedData/uid___A002_Xae00c5_X2a8d.ms.split.cal",
@@ -186,37 +120,7 @@
         }
       ],
       "tasks": ["flagdata", "tclean", "tsdimaging", "imhead", "imregrid", "immath", "imsubimage", "feather", "impbcor", "exportfits", "imstat", "plotms"],
-      "known_dispositions": [
-        "Sunspot_Band6_CalibratedData.tgz supplies the calibrated interferometric and TP MeasurementSets, so the script runs the documented Part 2 continuum mosaic imaging (Sunspot_Band6_Imaging) and Part 3 single-dish imaging/rescaling (Sunspot_Band6_SingleDish) prerequisites before Part 4 feathering.",
-        "Part 3 tsdimaging is blocked on casa-rs (#2776: field selection, automatic geometry, intent glob matching, and moving solar source support); Part 2 mosaic Clark clean diverges vs CASA 6.7.6.14 (#2777; .pb/.psf/.sumwt/.mask/.weight match strictly), and plotms MS figure export is pending (#1032).",
-        "Standalone Part 4 verification from CASA's Part 2/3 inputs confirmed imhead/immath/imregrid/imsubimage/feather/impbcor/exportfits match CASA to <=3.27e-7 NRMS with 0 mask mismatches."
-      ],
-      "known_disposition_products": [
-        "AR12470_B6AllSpw_I.image",
-        "AR12470_B6AllSpw_I.model",
-        "AR12470_B6AllSpw_I.residual",
-        "AR12470_B6AllSpw_I.image.subim",
-        "AR12470_B6AllSpw_I.pb.subim",
-        "AR12470_B6AllSpw_I_Feather.image",
-        "AR12470_B6AllSpw_I_Feather.pbcor",
-        "AR12470_B6AllSpw_I_Feather_K.pbcor",
-        "AR12470_B6AllSpw_I_Feather_K.fits",
-        "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.image",
-        "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.im",
-        "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.regrid",
-        "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.regrid.subim",
-        "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.jyb.regrid.subim.depb",
-        "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.rescl",
-        "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.weight",
-        "field_vs_time.png"
-      ],
-      "product_notes": {
-        "AR12470_B6AllSpw_I.image": "Part 2 149-pointing solar mosaic tclean(deconvolver='clark') diverges ~35.8% NRMS vs CASA (#2777), while .pb (7.38e-8), .psf (1.52e-5), .sumwt (1.16e-7), .weight (1.59e-7), and .mask (0.0) match strictly.",
-        "uid___A002_Xae00c5_X2e6b.PM03.StkI.Spw3.rescl": "Part 3 tsdimaging blocked by #2776 (field selection, auto-phasecenter, intent glob matching, moving-source TP imaging); Part 4 feathering verified separately from CASA Part 2/3 inputs matches CASA to 3.27e-7 NRMS.",
-        "AR12470_B6AllSpw_I_Feather.image": "Skipped when Part 3 tsdimaging blocks (#2776); isolated Part 4 run matches CASA to 3.23e-7 NRMS.",
-        "AR12470_B6AllSpw_I_Feather_K.fits": "Skipped when Part 3 tsdimaging blocks (#2776); isolated Part 4 FITS export matches CASA to 3.27e-7 NRMS.",
-        "field_vs_time.png": "plotms MS figure export pending in #1032."
-      }
+      "known_dispositions": ["The 100,000-iteration mosaic CLEAN is sensitive to small changes in dirty images (#2777). Check the restored and feathered images separately."]
     },
     {
       "id": "alma_m100_data_weights",
@@ -233,7 +137,7 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_12m_CalibratedData.tgz",
           "filename": "M100_Band3_12m_CalibratedData.tgz",
-          "sha256": null,
+          "sha256": "cc44820a6f1b6262b909aade2f9c13eafa4956e7de34949e8e0599a2adac35d1",
           "extract": true,
           "copy": false,
           "requires": ["M100_Band3_12m_CalibratedData/M100_Band3_12m_CalibratedData.ms"]
@@ -242,54 +146,14 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_7m_CalibratedData.tgz",
           "filename": "M100_Band3_7m_CalibratedData.tgz",
-          "sha256": null,
+          "sha256": "c1f2ff5971eaa6697e56b86ed7ca0e0f4ef9fe784855a9f617440b26e047dece",
           "extract": true,
           "copy": false,
           "requires": ["M100_Band3_7m_CalibratedData/M100_Band3_7m_CalibratedData.ms"]
         }
       ],
       "tasks": ["listobs", "plotms", "split", "concat", "statwt"],
-      "known_dispositions": [
-        "concat rejects real ALMA MS metadata outside the simulation subset (#939, #2765-#2768), blocking M100_combine_CO.ms, M100_Intcombo_0.193.ms, and M100_Band3_statwt.ms.",
-        "plotms MeasurementSet figure export is pending (#1032), and averaging the 16 GB/11 GB 3840-ch M100 MSs with avgtime='1e8', avgscan=True OOM-kills casa-rs (#2784).",
-        "listobs, split (M100_12m_CO.ms 506.9M samples, M100_7m_CO.ms 191.0M samples), and both statwt updates (16 GB 12m MS 1.97B samples, 11 GB 7m MS 635.4M samples) all pass strictly at 0.0 NRMS and 0 flag disagreements in 44.6s (vs CASA 246.6s)."
-      ],
-      "known_disposition_products": [
-        "M100_combine_CO.ms",
-        "M100_Intcombo_0.193.ms",
-        "M100_Band3_statwt.ms",
-        "12m_7m_WT.png",
-        "12m_CO_WT.png",
-        "12m_WT.png",
-        "12m_amp_ch.png",
-        "12m_amp_ch_Spw0.png",
-        "12m_amp_ch_Spw1_2.png",
-        "12m_amp_ch_Spw2_3.png",
-        "12m_amp_ch_Spw3_4.png",
-        "12m_calwtF_WT.png",
-        "7m_CO_WT.png",
-        "7m_WT.png",
-        "7m_amp_ch.png",
-        "7m_amp_ch_Spw0.png",
-        "7m_amp_ch_Spw1_2.png",
-        "7m_amp_ch_Spw2_3.png",
-        "7m_amp_ch_Spw3_4.png",
-        "7m_amp_ch_Spw4_5.png",
-        "7m_amp_ch_Spw5_6.png",
-        "7m_calwtF_WT.png",
-        "Intcombo_0.193_WT.png",
-        "M100_combine_uvdist.png",
-        "M100_combine_vel.png",
-        "M100_statwt_WT.png",
-        "combine_CO_WT.png"
-      ],
-      "product_notes": {
-        "M100_Band3_12m_CalibratedData.ms": "Strict PASS after statwt across 273,441 rows (1,965,799,626 samples): 0 flag disagreements, DATA/WEIGHT/SIGMA 0.0 NRMS.",
-        "M100_Band3_7m_CalibratedData.ms": "Strict PASS after statwt across 177,120 rows (635,441,084 samples): 0 flag disagreements, DATA/WEIGHT/SIGMA 0.0 NRMS.",
-        "M100_combine_CO.ms": "concat rejects real ALMA MS metadata outside the simulation subset (#939, #2765-#2768).",
-        "12m_amp_ch.png": "Skipped on 16 GB / 3840-ch MS due to plotms avgtime='1e8', avgscan=True OOM (#2784).",
-        "12m_CO_WT.png": "plotms MeasurementSet figure export is pending (#1032)."
-      }
+      "known_dispositions": ["Compare combined rows by time, field, data description and antenna pair. Physical order can differ (#168)."]
     },
     {
       "id": "alma_m100_band3_combine",
@@ -306,7 +170,7 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_12m_CalibratedData.tgz",
           "filename": "M100_Band3_12m_CalibratedData.tgz",
-          "sha256": null,
+          "sha256": "cc44820a6f1b6262b909aade2f9c13eafa4956e7de34949e8e0599a2adac35d1",
           "extract": true,
           "copy": false,
           "requires": ["M100_Band3_12m_CalibratedData/M100_Band3_12m_CalibratedData.ms"]
@@ -315,65 +179,23 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/M100_Band3_Combine_6.6.6/M100_Band3_7m_CalibratedData.tgz",
           "filename": "M100_Band3_7m_CalibratedData.tgz",
-          "sha256": null,
+          "sha256": "c1f2ff5971eaa6697e56b86ed7ca0e0f4ef9fe784855a9f617440b26e047dece",
           "extract": true,
           "copy": false,
           "requires": ["M100_Band3_7m_CalibratedData/M100_Band3_7m_CalibratedData.ms"]
+        },
+        {
+          "kind": "tar",
+          "url": "https://almascience.nrao.edu/almadata/sciver/M100Band3ACA/M100_Band3_ACA_ReferenceImages_5.1.tgz",
+          "filename": "M100_Band3_ACA_ReferenceImages_5.1.tgz",
+          "sha256": "e6bdeb95c2f2847f0e917c894d887f2ebe4803662981b4db71a2a1c6c54bf2ba",
+          "extract": true,
+          "copy": false,
+          "requires": ["M100_Band3_ACA_ReferenceImages_5.1/M100_TP_CO_cube.spw3.image.bl"]
         }
       ],
       "tasks": ["listobs", "tclean", "split", "feather", "imhead", "imstat", "immoments", "exportfits", "imregrid", "immath", "imsubimage", "impbcor"],
-      "known_dispositions": [
-        "Feathering path in 1.0; sdintimaging path deferred to 1.1 (#2750).",
-        "tclean(specmode='cube') fails with RestFrequencyConflict when M100_7m_CO.ms/SOURCE has differing REST_FREQUENCY values across SPWs even when explicit restfreq= is supplied (#2785).",
-        "Standalone post-tclean verification from CASA's M100_combine_CO_cube.{image,pb} + M100_TP_CO_cube.spw3.image.bl confirmed immoments, imsubimage, impbcor, imregrid, immath, and all 5 exportfits files pass at 0.0–2.12e-10 NRMS (0 mask diffs), while feather rejects the 2.2 kHz CO restfreq difference (#2786)."
-      ],
-      "known_disposition_products": [
-        "M100_Feather_CO.image",
-        "M100_Feather_CO.image.mom0",
-        "M100_Feather_CO.image.mom0.pbcor",
-        "M100_Feather_CO.image.mom1",
-        "M100_Feather_CO.image.pbcor",
-        "M100_TP_CO_cube.regrid",
-        "M100_TP_CO_cube.regrid.subim",
-        "M100_TP_CO_cube.regrid.subim.depb",
-        "M100_TP_CO_cube.regrid.subim.mom0",
-        "M100_TP_CO_cube.regrid.subim.mom1",
-        "M100_combine_CO_cube.image",
-        "M100_combine_CO_cube.image.mom0",
-        "M100_combine_CO_cube.image.mom0.pbcor",
-        "M100_combine_CO_cube.image.mom1",
-        "M100_combine_CO_cube.image.pbcor",
-        "M100_combine_CO_cube.image.subim",
-        "M100_combine_CO_cube.mask",
-        "M100_combine_CO_cube.model",
-        "M100_combine_CO_cube.pb",
-        "M100_combine_CO_cube.pb.1ch",
-        "M100_combine_CO_cube.pb.1ch.subim",
-        "M100_combine_CO_cube.pb.subim",
-        "M100_combine_CO_cube.psf",
-        "M100_combine_CO_cube.residual",
-        "M100_combine_CO_cube.sumwt",
-        "M100_combine_CO_cube.weight",
-        "M100_combine_CO_cube_dirty.image",
-        "M100_combine_CO_cube_dirty.model",
-        "M100_combine_CO_cube_dirty.pb",
-        "M100_combine_CO_cube_dirty.psf",
-        "M100_combine_CO_cube_dirty.residual",
-        "M100_combine_CO_cube_dirty.sumwt",
-        "M100_combine_CO_cube_dirty.weight",
-        "M100_combine_CO_cube.image.fits",
-        "M100_combine_CO_cube.pb.fits",
-        "M100_combine_CO_cube.image.mom0.fits",
-        "M100_combine_CO_cube.image.mom0.pbcor.fits",
-        "M100_combine_CO_cube.image.mom1.fits",
-        "combine_restfreq"
-      ],
-      "product_notes": {
-        "M100_12m_CO.ms": "Strict PASS (69,020 rows, 506.9M samples): 0 flag disagreements, DATA/WEIGHT/SIGMA 0.0 NRMS.",
-        "M100_7m_CO.ms": "Strict PASS (24,975 rows, 191.0M samples): 0 flag disagreements, DATA/WEIGHT/SIGMA 0.0 NRMS.",
-        "M100_combine_CO_cube.image": "Blocked end-to-end by tclean RestFrequencyConflict on multi-SPW 7m SOURCE metadata despite explicit restfreq= (#2785); standalone post-tclean moments/pbcor/regrid/immath/exportfits pass at 0.0–2.12e-10 NRMS.",
-        "M100_Feather_CO.image": "Blocked end-to-end by #2785, and standalone feather from CASA inputs fails on 2.2 kHz CO restfreq difference (#2786)."
-      }
+      "known_dispositions": ["Use the ACA reference archive for the TP cube. The optional sdintimaging section is outside 1.0 (#2750)."]
     },
     {
       "id": "alma_m100_band3_singledish",
@@ -397,60 +219,7 @@
         }
       ],
       "tasks": ["importasdm", "listobs", "gencal", "plotbandpass", "flagdata", "sdcal", "plotms", "split", "applycal", "sdbaseline", "tsdimaging", "immoments", "imstat"],
-      "known_dispositions": [
-        "imcontsub is deferred to 1.1 (#2699); optional Cycle 2 bdflags2MS fallback and scriptForSDAmpCal calibration are gated on env vars.",
-        "casa-rs importasdm refuses asis, bdfflags=True, and flagbackup=True pending #644, blocking the end-to-end uncalibrated ASDM->MS start of the tutorial.",
-        "Standalone SD probes from CASA-imported MS/intermediates showed: gencal(caltype='tsys') (0.0 NRMS, 0 flag diffs), plotbandpass (3/3 antenna PNGs), sdbaseline(poly, order=1) DATA (8.24e-13 NRMS, 0 flag diffs across 186.3M samples), and immoments (6.04e-10 NRMS, 0 mask diffs) all pass strictly; sdcal(calmode='ps,tsys,apply') fails on real ALMA TP MSs containing cross-correlation rows (#2783) and tsdimaging refuses field/outframe/mode (#2776)."
-      ],
-      "known_disposition_products": [
-        "uid___A002_X85c183_X36f.ms",
-        "uid___A002_X85c183_X36f.ms.bl",
-        "uid___A002_X85c183_X60b.ms.bl",
-        "uid___A002_X8602fa_X2ab.ms.bl",
-        "uid___A002_X8602fa_X577.ms.bl",
-        "uid___A002_X864236_X2d4.ms.bl",
-        "uid___A002_X864236_X693.ms.bl",
-        "uid___A002_X86fcfa_X664.ms.bl",
-        "uid___A002_X86fcfa_X96c.ms.bl",
-        "uid___A002_X86fcfa_Xd9.ms.bl",
-        "uid___A002_X85c183_X36f.ms.tsys",
-        "uid___A002_X85c183_X36f.ms.nlc",
-        "uid___A002_X85c183_X36f.ms.jy",
-        "uid___A002_X85c183_X60b.ms.nlc",
-        "uid___A002_X85c183_X60b.ms.jy",
-        "uid___A002_X8602fa_X2ab.ms.nlc",
-        "uid___A002_X8602fa_X2ab.ms.jy",
-        "uid___A002_X8602fa_X577.ms.nlc",
-        "uid___A002_X8602fa_X577.ms.jy",
-        "uid___A002_X864236_X2d4.ms.nlc",
-        "uid___A002_X864236_X2d4.ms.jy",
-        "uid___A002_X864236_X693.ms.nlc",
-        "uid___A002_X864236_X693.ms.jy",
-        "uid___A002_X86fcfa_X664.ms.nlc",
-        "uid___A002_X86fcfa_X664.ms.jy",
-        "uid___A002_X86fcfa_X96c.ms.nlc",
-        "uid___A002_X86fcfa_X96c.ms.jy",
-        "uid___A002_X86fcfa_Xd9.ms.nlc",
-        "uid___A002_X86fcfa_Xd9.ms.jy",
-        "M100_TP_CO_cube.spw3.image.image",
-        "M100_TP_CO_cube.spw3.image.bl",
-        "M100_TP_CO_cube.spw3.image.integ",
-        "uid___A002_X85c183_X36f.ms.tsys.plots.overlayTime/uid___A002_X85c183_X36f.ms.tsys.DA61.spw09.png",
-        "uid___A002_X85c183_X36f.ms.tsys.plots.overlayTime/uid___A002_X85c183_X36f.ms.tsys.PM03.spw09.png",
-        "uid___A002_X85c183_X36f.ms.tsys.plots.overlayTime/uid___A002_X85c183_X36f.ms.tsys.PM04.spw09.png",
-        "vis.png",
-        "vis_Scan6,7,9,10,12,13,15.png",
-        "vis_bl.png",
-        "vis_bl_Scan6,7,9,10,12,13,15.png"
-      ],
-      "product_notes": {
-        "uid___A002_X85c183_X36f.ms": "importasdm refuses asis, bdfflags=True, and flagbackup=True on native casa-rs (#644); downstream sdcal also fails on ALMA TP MS containing cross-correlation rows (#2783).",
-        "uid___A002_X85c183_X36f.ms.tsys": "Blocked end-to-end by importasdm (#644); standalone gencal(caltype='tsys') from CASA-imported MS passes with 0.0 NRMS and 0 flag disagreements across 15,360 samples.",
-        "uid___A002_X85c183_X36f.ms.bl": "Blocked end-to-end by importasdm (#644) and sdcal (#2783); standalone sdbaseline(poly, order=1) from CASA's .cal.split matches DATA to 8.24e-13 NRMS (0 flag diffs across 186.3M samples).",
-        "M100_TP_CO_cube.spw3.image.image": "Blocked end-to-end by #644/#2783 and standalone tsdimaging refuses field/outframe/mode (#2776).",
-        "M100_TP_CO_cube.spw3.image.bl": "CASA imcontsub output; imcontsub is deferred to 1.1 (#2699).",
-        "M100_TP_CO_cube.spw3.image.integ": "Blocked end-to-end by #2699/#2776; standalone immoments on CASA's .bl cube passes to 6.04e-10 NRMS (0 mask diffs)."
-      }
+      "known_dispositions": ["The raw TP import requires ASDM options outside the 1.0 profile. The optional imcontsub section belongs to 1.1 (#2699)."]
     },
     {
       "id": "alma_first_look_line_imaging",
@@ -551,20 +320,7 @@
         }
       ],
       "tasks": ["listobs", "flagdata", "gencal", "setjy", "gaincal", "bandpass", "fluxscale", "applycal", "split", "statwt", "tclean", "impbcor", "imstat", "delmod"],
-      "known_dispositions": [
-        "plotants and clearstat are omitted in 1.0.",
-        "Long 20,000-iteration multiscale clean has a known minor-cycle near-tie divergence tracked in #2595 (restored NRMS ~1.1e-3)."
-      ],
-      "known_disposition_products": [
-        "3c391_ctm_spw0_multiscale.image",
-        "3c391_ctm_spw0_multiscale.pbcorimage",
-        "3c391_ctm_spw0_multiscale.residual"
-      ],
-      "product_notes": {
-        "3c391_ctm_spw0_multiscale.image": "Known #2595 minor-cycle near-tie divergence at iteration ~1,577 in the 20,000-iteration multiscale clean; 0 mask mismatches and final self-calibrated selfcal1.image agrees within 1e-3.",
-        "3c391_ctm_spw0_multiscale.pbcorimage": "Propagated from the #2595 20,000-iteration pre-selfcal multiscale near-tie (PB matches to 3.36e-7 NRMS).",
-        "3c391_ctm_spw0_multiscale.residual": "Residual reflects the #2595 minor-cycle tie-break at step ~1,577; 0 mask mismatches."
-      }
+      "known_dispositions": []
     },
     {
       "id": "vla_self_calibration",
@@ -588,25 +344,7 @@
         }
       ],
       "tasks": ["listobs", "plotms", "tclean", "split", "gaincal", "applycal"],
-      "known_dispositions": [
-        "Runs Round 1 through obj.selfcal1_clean.3arcmin and split(obj_selfcal.ms); non-sequential decision-tree code examples (Possible Next Steps: Option 1/2/3 and Amplitude Self-calibration) are gated on CASA_RS_TUTORIAL_NEXT_STEPS=1 per guide prose.",
-        "Overlay plotms call plotindex=1, clearplots=False (plotms_compare_3s_96s_ea01_spw3.png) is pending multi-layer plotms support (#1032); 23/24 PNGs pass strictly.",
-        "MTMFS alpha/alpha.error images agree to 7.94e-6–1.01e-5 NRMS with 1–3 pixels (of 810,000) straddling the MTMFS threshold mask boundary; all 2 MSs, all 8 caltables, listobs, snr_stats, all 6 obj.dirty.9600pix images, and all 28 image/model/psf/residual/pb/sumwt/mask images pass strictly."
-      ],
-      "known_disposition_products": [
-        "obj.prelim_clean.3arcmin.alpha",
-        "obj.prelim_clean.3arcmin.alpha.error",
-        "obj.selfcal1_clean.3arcmin.alpha",
-        "obj.selfcal1_clean.3arcmin.alpha.error",
-        "plotms_compare_3s_96s_ea01_spw3.png"
-      ],
-      "product_notes": {
-        "obj.prelim_clean.3arcmin.alpha": "Values match strictly (7.94e-6 NRMS); 1/810,000 pixels sits on the MTMFS intensity-threshold mask boundary.",
-        "obj.prelim_clean.3arcmin.alpha.error": "Values match strictly (8.58e-6 NRMS); 1/810,000 pixels sits on the MTMFS intensity-threshold mask boundary.",
-        "obj.selfcal1_clean.3arcmin.alpha": "Values match strictly (9.82e-6 NRMS); 3/810,000 pixels sit on the MTMFS intensity-threshold mask boundary.",
-        "obj.selfcal1_clean.3arcmin.alpha.error": "Values match strictly (1.01e-5 NRMS); 3/810,000 pixels sit on the MTMFS intensity-threshold mask boundary.",
-        "plotms_compare_3s_96s_ea01_spw3.png": "casa-rs plotms multi-layer overlay (plotindex=1, clearplots=False) is pending #1032; 23/24 PNGs pass strictly."
-      }
+      "known_dispositions": []
     },
     {
       "id": "vla_3c75_polarization",
@@ -623,109 +361,23 @@
           "kind": "tar",
           "url": "https://casa.nrao.edu/Data/VLA/Polarization/TDRW0001_calibrated_CASA6.5.4.ms.tgz",
           "filename": "TDRW0001_calibrated_CASA6.5.4.ms.tgz",
-          "sha256": null,
+          "sha256": "57bfd5d976a0c8feeaf7cc55ca05d5cb2aa450fe5bc87a87635472ad3d6cb740",
           "extract": true,
           "copy": false,
-          "requires": ["TDRW0001_calibrated_CASA6.5.4.ms"]
+          "requires": ["TDRW0001_calibrated.ms"]
         },
         {
           "kind": "tar",
           "url": "https://casa.nrao.edu/Data/VLA/Polarization/CASA6.5.4_Polarization_Guide_Files.tgz",
           "filename": "CASA6.5.4_Polarization_Guide_Files.tgz",
-          "sha256": null,
+          "sha256": "c2590c5bca756964dbcdeaeac4719a3f9905e13def2179afd79f4e28f76676ff",
           "extract": true,
           "copy": false,
           "requires": ["neededFiles/3C48.dat", "neededFiles/3C75_final_large.mask"]
         }
       ],
       "tasks": ["listobs", "plotms", "tclean", "split", "immath", "imsubimage", "gaincal", "polcal", "applycal", "setjy", "flagdata", "delmod", "statwt"],
-      "known_dispositions": [
-        "Starts from NRAO's pre-calibrated TDRW0001_calibrated_CASA6.5.4.ms.tgz and helper archive CASA6.5.4_Polarization_Guide_Files.tgz (CASA6.7.2_Polarization_Guide_Files.tgz returns 404 on NRAO's server); optional downstream widebandpbcor and rmfit are Phase-1.1 tasks (#2699) and tracked under #170.",
-        "Full-MS auto-flagging passes (tfcrop/rflag on TDRW0001_calibrated.ms calibrators and residual_data tfcrop/rflag/extend on 3C75.ms) are skipped on casa-rs pending streaming Sample reduction (#2780), causing 4.29M/45.57M flag disagreements and small downstream offsets in self-cal/final images; an isolated calibration probe from CASA's flagged MS verified Kcross_mbd (1.29e-7), Kcross_sbd (6.67e-8), Df (4.65e-6), DfQU (2.77e-6), and Xf (7.40e-6) all match strictly with 0 flag disagreements.",
-        "plotms refuses yaxis='delay' on Kcross Jones caltables (#2787) and averaging derived residual columns (#1032); immath(mode='poli'|'pola') retains 4-Stokes perplanebeams on 1-Stokes outputs, failing casacore ImageInfo::checkBeamSet (#2788)."
-      ],
-      "known_disposition_products": [
-        "3C75_chan8.image",
-        "3C75_chan8.model",
-        "3C75_chan8.psf",
-        "3C75_chan8.residual",
-        "3C75_chan8.sumwt",
-        "3C75_final.Q.image",
-        "3C75_final.U.image",
-        "3C75_final.pola",
-        "3C75_final.poli",
-        "3C75_final_large.image.tt0",
-        "3C75_final_large.image.tt1",
-        "3C75_final_large.model.tt0",
-        "3C75_final_large.model.tt1",
-        "3C75_final_large.psf.tt0",
-        "3C75_final_large.psf.tt1",
-        "3C75_final_large.psf.tt2",
-        "3C75_final_large.residual.tt0",
-        "3C75_final_large.residual.tt1",
-        "3C75_final_large.sumwt.tt0",
-        "3C75_final_large.sumwt.tt1",
-        "3C75_final_large.sumwt.tt2",
-        "3C75_initial.image.tt1",
-        "3C75_initial.model.tt0",
-        "3C75_initial.model.tt1",
-        "3C75_initial.residual.tt0",
-        "3C75_initial.residual.tt1",
-        "3C75_initial_I.alpha",
-        "3C75_initial_I.alpha.error",
-        "3C75_initial_I.image.tt0",
-        "3C75_initial_I.image.tt1",
-        "3C75_initial_I.model.tt0",
-        "3C75_initial_I.model.tt1",
-        "3C75_initial_I.psf.tt0",
-        "3C75_initial_I.psf.tt1",
-        "3C75_initial_I.psf.tt2",
-        "3C75_initial_I.residual.tt0",
-        "3C75_initial_I.residual.tt1",
-        "3C75_initial_I.sumwt.tt0",
-        "3C75_initial_I.sumwt.tt1",
-        "3C75_initial_I.sumwt.tt2",
-        "3C75_selfcal_1.alpha",
-        "3C75_selfcal_1.alpha.error",
-        "3C75_selfcal_1.image.tt0",
-        "3C75_selfcal_1.image.tt1",
-        "3C75_selfcal_1.model.tt0",
-        "3C75_selfcal_1.model.tt1",
-        "3C75_selfcal_1.psf.tt0",
-        "3C75_selfcal_1.psf.tt1",
-        "3C75_selfcal_1.psf.tt2",
-        "3C75_selfcal_1.residual.tt0",
-        "3C75_selfcal_1.residual.tt1",
-        "3C75_selfcal_1.sumwt.tt0",
-        "3C75_selfcal_1.sumwt.tt1",
-        "3C75_selfcal_1.sumwt.tt2",
-        "TDRW0001_calibrated.ms",
-        "3C75.ms",
-        "TDRW0001_calibrated.Kcross_sbd",
-        "TDRW0001_calibrated.Df",
-        "TDRW0001_calibrated.DfQU",
-        "TDRW0001_calibrated.Xf",
-        "3C75.ScG0",
-        "3C75.ScB0",
-        "plotms_3c75-uvdist_resid_RL.png",
-        "plotms_3c75-uvdist_resid_RR.png",
-        "plotms_kcross_sbd_delay.png"
-      ],
-      "product_notes": {
-        "TDRW0001_calibrated.ms": "DATA (0.0), MODEL_DATA (2.37e-12), CORRECTED_DATA (8.34e-4), WEIGHT/SIGMA (0.0) NRMS match; 4.29M flag disagreements because calibrator tfcrop/rflag auto-flagging is skipped on native pending #2780.",
-        "3C75.ms": "45.57M flag disagreements because residual_data tfcrop/rflag/extend is skipped on native pending #2780; propagates small residual/weight differences (DATA 1.38e-3, WEIGHT 7.45e-2 NRMS).",
-        "TDRW0001_calibrated.Kcross_mbd": "Strict PASS (0 flag diffs, 3.16e-4 NRMS end-to-end; 1.29e-7 NRMS in isolated post-flagging probe).",
-        "TDRW0001_calibrated.Kcross_sbd": "End-to-end 9.60e-3 NRMS due to skipped #2780 calibrator flags; isolated post-flagging probe passes strictly at 6.67e-8 NRMS and 0 flag diffs.",
-        "TDRW0001_calibrated.Df": "End-to-end 1.03e-2 NRMS due to skipped #2780 calibrator flags; isolated post-flagging probe passes strictly at 4.65e-6 NRMS and 0 flag diffs.",
-        "TDRW0001_calibrated.DfQU": "End-to-end 1.12e-2 NRMS due to skipped #2780 calibrator flags; isolated post-flagging probe passes strictly at 2.77e-6 NRMS and 0 flag diffs.",
-        "TDRW0001_calibrated.Xf": "End-to-end 9.65e-3 NRMS due to skipped #2780 calibrator flags; isolated post-flagging probe passes strictly at 7.40e-6 NRMS and 0 flag diffs.",
-        "3C75_initial.image.tt0": "Strict PASS (3.67e-4 NRMS, 0 mask disagreements).",
-        "3C75_final.poli": "immath(mode='poli') retains nStokes=4 perplanebeams on a 1-Stokes image, failing casacore ImageInfo::checkBeamSet (#2788).",
-        "3C75_final.pola": "immath(mode='pola') retains nStokes=4 perplanebeams on a 1-Stokes image, failing casacore ImageInfo::checkBeamSet (#2788).",
-        "plotms_kcross_sbd_delay.png": "casa-rs plotms refuses yaxis='delay' on Kcross Jones caltables (#2787).",
-        "plotms_3c75-uvdist_resid_RR.png": "casa-rs plotms averaging derived residual column pending #1032; 28/31 tutorial PNGs pass strictly.",
-        "plotms_3c75-uvdist_resid_RL.png": "casa-rs plotms averaging derived residual column pending #1032; 28/31 tutorial PNGs pass strictly."
-      }
+      "known_dispositions": ["Optional widebandpbcor and rmfit sections are outside 1.0 (#2699)."]
     },
     {
       "id": "vla_w49a_data_combination",
@@ -742,38 +394,13 @@
           "kind": "tar",
           "url": "https://casa.nrao.edu/Data/EVLA/combination/VLA-combination-W49A.tar.gz",
           "filename": "VLA-combination-W49A.tar.gz",
-          "sha256": null,
+          "sha256": "bb0314a505b9fdf718db307fbc9f17f5a21f8b88a2b78dd09c8494864a1ea24a",
           "extract": true,
           "requires": ["A-W49A.ms", "B-W49A.ms", "C-W49A.ms", "D-W49A.ms"]
         }
       ],
       "tasks": ["listobs", "plotms", "tclean", "concat", "statwt", "imhead", "imstat"],
-      "known_dispositions": [
-        "Uses headless plotfile PNG exports for all plotms uv-coverage and weight figures.",
-        "concat of real VLA MSs is blocked outside the simulation subset (#939, #2765-#2766); casa-rs falls back to passing [A/B/C/D-W49A.ms] directly to combined tclean as noted in the guide.",
-        "Briggs robust=0 oversampling on Conly/Donly tracked in #2778; unmasked 10k-iter Hogbom clean tie-breaks on W49A_combinedABCD tracked in #2595 (peak/flux agree within <0.08%)."
-      ],
-      "known_disposition_products": [
-        "ABCD-W49A.ms",
-        "ABCDW49Auvcover.png",
-        "Conly.image",
-        "Conly.psf",
-        "Conly.sumwt",
-        "Donly.image",
-        "Donly.psf",
-        "Donly.residual",
-        "Donly.sumwt",
-        "W49A_combinedABCD.image",
-        "W49A_combinedABCD.model",
-        "W49A_combinedABCD.residual"
-      ],
-      "product_notes": {
-        "ABCD-W49A.ms": "concat rejects real VLA MS metadata outside the simulation subset (#939, #2765-#2766); statwt outputs A/B/C/D-W49A.ms match CASA to 0.0 NRMS.",
-        "ABCDW49Auvcover.png": "Downstream plot of ABCD-W49A.ms skipped when concat fails (#939); all 12 single-array plotms PNGs pass.",
-        "Conly.sumwt": "Oversampled Briggs robust=0 sumwt/beam sensitivity difference (#2778; Conly.image numeric NRMS 9.16e-4).",
-        "Donly.image": "150x oversampled D-config cell=0.05arcsec Briggs weight/PSF/flux difference ~0.49% NRMS (#2778).",
-        "W49A_combinedABCD.image": "Unmasked 10,000-iteration Hogbom minor-cycle tie-breaks near 2.37 mJy across 1.6M pixels (#2595); peak (31.58 vs 31.60 mJy/bm) and integrated flux (31.159 vs 31.153 Jy) match to <0.08%, and .pb/.psf/.sumwt match to <=5.6e-5 NRMS."
-      }
+      "known_dispositions": ["Check compact-array Briggs weight accumulation (#2778) and independent CLEAN sensitivity (#2770) separately."]
     },
     {
       "id": "vla_g55_flagging",
@@ -790,37 +417,13 @@
           "kind": "tar",
           "url": "https://casa.nrao.edu/Data/EVLA/SNRG55/SNR_G55_10s.tar.gz",
           "filename": "SNR_G55_10s.tar.gz",
-          "sha256": null,
+          "sha256": "936f641ec2aae8d932326a11e64a37cc38d28f798b9adacaa6898697e9af4ac6",
           "extract": true,
           "requires": ["SNR_G55_10s.ms"]
         }
       ],
       "tasks": ["listobs", "plotms", "gaincal", "applycal", "bandpass", "flagdata", "flagmanager", "hanningsmooth"],
-      "known_dispositions": [
-        "flagcmd and plotants are tracked for 1.1 (#2699) and msview GUI is gated on CASA_RS_TUTORIAL_PLOTS=1; paired parity defaults CASA_RS_TUTORIAL_RUN_FLAGCMD=0 so both engines compare all downstream flagdata/hanningsmooth/rflag steps from an identical initial MS.",
-        "Full-MS autoflagging calls (flagdata mode='tfcrop'|'rflag'|'extend' on 2.73M-row SNR_G55_10s-hanning.ms) are gated on CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG=1 because casa-rs materializes the full selection into 80-byte Sample structs (~28-84 GB RAM -> swap hang, #2780). Standalone scan='190', spw='0' probe verified tfcrop+extend match CASA with 0 flag disagreements and 0.0 DATA NRMS.",
-        "gaincal(calmode='p', refant='ea24', minblperant=3) on the identical CASA-flagged MS diverges in initPh at 15/58,558 cells plus a global refant phase offset when primary refant='ea24' is flagged (#2781; snr_nrms=3.60e-5, and standalone same-MS initBP passes to 2.56e-4 NRMS with 0 flag disagreements).",
-        "plotms Elevation_vs_Time.png MS figure export is pending in casa-rs (#1032); 9/11 plotms PNGs export cleanly."
-      ],
-      "known_disposition_products": [
-        "SNR_G55_10s-hanning.ms",
-        "SNR_G55_10s-hanning.initPh",
-        "SNR_G55_10s-hanning.initBP",
-        "flag_summary_after_tfcrop",
-        "flag_summary_final",
-        "Elevation_vs_Time.png",
-        "flaggingreason_vs_time.png"
-      ],
-      "product_notes": {
-        "SNR_G55_10s.ms": "Strict PASS across 2,732,400 rows (619,307,006 unflagged samples): 0 flag disagreements, DATA/WEIGHT/SIGMA 0.0 NRMS.",
-        "SNR_G55_10s-hanning.ms": "DATA, WEIGHT, and SIGMA match CASA to 0.0 NRMS across 395.1M common samples; 204.5M flag differences and 1.76% CORRECTED_DATA diff result from gating full-MS tfcrop/rflag/extend (#2780). Standalone scan='190', spw='0' tfcrop+extend probe passed with 0 flag diffs and 0.0 NRMS.",
-        "SNR_G55_10s-hanning.initPh": "Differs from CASA due to skipped upstream tfcrop (#2780) and gaincal refant/minblperant behavior when ea24 is flagged (#2781: same-MS probe showed 15/58,558 flag diffs and 0.828 global refant phase offset with 3.60e-5 snr_nrms).",
-        "SNR_G55_10s-hanning.initBP": "Differs in full run because upstream tfcrop was skipped (#2780); standalone same-MS probe from CASA's flagged MS passed with 0 flag disagreements and 2.56e-4 NRMS.",
-        "flag_summary_after_tfcrop": "Differs because full-MS flagdata(mode='tfcrop') is gated on CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG (#2780).",
-        "flag_summary_final": "Differs because full-MS flagdata(mode='tfcrop'|'rflag'|'extend') is gated on CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG (#2780).",
-        "Elevation_vs_Time.png": "plotms MeasurementSet elevation vs. time figure export is pending #1032; 9/11 plotms PNGs (spectrum, uvdist, initBP) pass strictly.",
-        "flaggingreason_vs_time.png": "Generated by CASA's flagcmd(action='plot'); flagcmd is deferred to 1.1 (#2699)."
-      }
+      "known_dispositions": []
     },
     {
       "id": "vla_g192_bandpass_slope",
@@ -837,20 +440,13 @@
           "kind": "tar",
           "url": "https://casa.nrao.edu/Data/EVLA/G192/G192-BP.ms.tar.gz",
           "filename": "G192-BP.ms.tar.gz",
-          "sha256": null,
+          "sha256": "40a27f81c5cfaa7b8499447524bd5a712b0348052594ea361a9845a29d33cb61",
           "extract": true,
           "requires": ["G192-BP.ms"]
         }
       ],
       "tasks": ["listobs", "plotms", "gaincal", "bandpass", "fluxscale", "setjy"],
-      "known_dispositions": [
-        "Interactive plotants (#2699) and interactive emacs are omitted in headless mode; all plotms and matplotlib bandpass.png figures are rendered headlessly for comparison.",
-        "plotms coloraxis='ant2' (G192-BP_3C147_model.png) is not yet supported in casa-rs (#2779)."
-      ],
-      "known_disposition_products": ["G192-BP_3C147_model.png"],
-      "product_notes": {
-        "G192-BP_3C147_model.png": "plotms coloraxis='ant2' is not yet supported in casa-rs (#2779); MS MODEL_DATA (6.86e-7 NRMS), all 9 caltables (<=4.59e-6 NRMS), fluxscale, and 21/22 PNGs pass strictly."
-      }
+      "known_dispositions": []
     },
     {
       "id": "vla_3c129_pband_continuum",
@@ -876,82 +472,13 @@
           "kind": "tar",
           "url": "https://casa.nrao.edu/Data/EVLA/Pband/igsg0580.15i",
           "filename": "igsg0580.15i",
-          "sha256": null,
+          "sha256": "48f8cf44eb5f600ba196756a1a5e413709246865367dc01c53e6853d89cd6c92",
           "extract": false,
           "copy": false
         }
       ],
       "tasks": ["importasdm", "listobs", "plotms", "tclean", "split", "gaincal", "applycal", "bandpass", "setjy", "gencal", "flagdata", "hanningsmooth", "clearcal", "smoothcal", "statwt"],
-      "known_dispositions": [
-        "plotants is deferred to 1.1 (#2699); casa-rs lacks casatasks.private.tec_maps (#2797; standalone gencal(caltype='tecim') on CASA's IGS_TEC.im matches at 4.96e-8 NRMS, #171).",
-        "importasdm savecmds/outfile/flagbackup=True use native eager fallback applyflags=True, flagbackup=False (#644); native importasdm drops 5 SYSPOWER rows (#2799) and emits lexicographical (ANTENNA1, ANTENNA2) row order while matching key-sorted DATA (0.0 NRMS), WEIGHT (0.0 NRMS), and flags (0 diffs across 2.55B samples).",
-        "Full-MS tfcrop/rflag/extend calls are skipped on native pending streaming Sample reduction (#2780), and K/B/G calibration diverges on heavily RFI-flagged SPWs 7-9, 11, 13-15 (#2800) while clean SPWs and isolated smoothcal pass.",
-        "tclean fails at EVLA P-band (319.97 MHz) because CasaEvlaCommon restricts AnalyticPrimaryBeamModel to L/S/C/X bands (#2798)."
-      ],
-      "known_disposition_products": [
-        "3C129_pband.ms",
-        "3C129_pband_target.ms",
-        "3C129_pband.tecim",
-        "3C129_pband.rq",
-        "3C129_pband.G0",
-        "3C129_pband.K0",
-        "3C129_pband.B0",
-        "3C129_pband.K1",
-        "3C129_pband.B1",
-        "3C129_pband.G1",
-        "3C129_pband.Gs1",
-        "3C129_pband_target.ScG0",
-        "3C129_pband_target.ScB0",
-        "3C129_pband.ms.IGS_TEC_at_site.png",
-        "3C129_pband_plotants.png",
-        "3C129_initial_clean.alpha",
-        "3C129_initial_clean.alpha.error",
-        "3C129_initial_clean.image.tt0",
-        "3C129_initial_clean.image.tt1",
-        "3C129_initial_clean.mask",
-        "3C129_initial_clean.model.tt0",
-        "3C129_initial_clean.model.tt1",
-        "3C129_initial_clean.pb.tt0",
-        "3C129_initial_clean.psf.tt0",
-        "3C129_initial_clean.psf.tt1",
-        "3C129_initial_clean.psf.tt2",
-        "3C129_initial_clean.residual.tt0",
-        "3C129_initial_clean.residual.tt1",
-        "3C129_initial_clean.sumwt.tt0",
-        "3C129_initial_clean.sumwt.tt1",
-        "3C129_initial_clean.sumwt.tt2",
-        "3C129_clean_sc0.alpha",
-        "3C129_clean_sc0.alpha.error",
-        "3C129_clean_sc0.image.tt0",
-        "3C129_clean_sc0.image.tt1",
-        "3C129_clean_sc0.mask",
-        "3C129_clean_sc0.model.tt0",
-        "3C129_clean_sc0.model.tt1",
-        "3C129_clean_sc0.pb.tt0",
-        "3C129_clean_sc0.psf.tt0",
-        "3C129_clean_sc0.psf.tt1",
-        "3C129_clean_sc0.psf.tt2",
-        "3C129_clean_sc0.residual.tt0",
-        "3C129_clean_sc0.residual.tt1",
-        "3C129_clean_sc0.sumwt.tt0",
-        "3C129_clean_sc0.sumwt.tt1",
-        "3C129_clean_sc0.sumwt.tt2"
-      ],
-      "product_notes": {
-        "3C129.ms": "Strict key-sorted PASS across all 19 SPWs (5,077,674 rows, 2,545,497,600 samples, 0 flag diffs, DATA 0.0, WEIGHT 0.0, SIGMA 7.24e-8 NRMS); importasdm emits lexicographical (ANTENNA1, ANTENNA2) row order vs CASA autocorr-first (#644) and drops 5 SYSPOWER rows (#2799).",
-        "3C129_pband.ms": "hanningsmooth DATA (0.0 NRMS) and setjy Scaife-Heald 2012 MODEL_DATA (1.09e-19 NRMS; 8.92e-20 NRMS on spw=3 field=0) match CASA; 259.9M flag diffs and CORRECTED_DATA differ due to skipped #2780 autoflag, #644 importflags.txt, #2797 tec_maps, and #2800.",
-        "3C129_pband_target.ms": "Missing MODEL_DATA on native because tclean failed on EVLA P-band CasaEvlaCommon (#2798); upstream CORRECTED_DATA/flags differ due to #2780, #2797, #2799, and #2800.",
-        "3C129_pband.antpos": "Strict PASS (27 rows, 0 flag diffs, 0.0 CPARAM/SNR NRMS).",
-        "3C129_pband.tecim": "casars lacks casatasks.private.tec_maps helper (#2797); standalone gencal(caltype='tecim') probe from CASA's IGS_TEC.im passes strictly (19,089 rows, 0 flag diffs, 4.96e-8 CPARAM NRMS, #171).",
-        "3C129_pband.rq": "importasdm drops 5 SYSPOWER rows (727,577 vs 727,582), leaving 727,947 vs 728,001 rq rows (#2799); isolated gencal(caltype='rq') on CASA's 3C129_pband.ms matches at 728,001 rows, 0 flag diffs, 0.0 NRMS.",
-        "3C129_pband.K1": "Isolated same-MS probe matches clean SPWs 0, 5, 6, 7, 10, 12 to 6.4e-8..1.7e-4 NRMS, but omits SPW 11 (351 vs 378 rows) and diverges on RFI-flagged SPWs 8, 9, 15 (#2800).",
-        "3C129_pband.B1": "Isolated same-MS probe (using CASA K1) matches SPWs 0, 3, 4, 5, 6, 10, 12, 13 to 1.7e-6..6.8e-4 NRMS, but diverges on RFI-heavy SPWs 8, 9, 14, 15 (1,104 flag diffs, 3.84e-2 NRMS, #2800).",
-        "3C129_pband.G1": "Isolated same-MS probe (using CASA K1/B1) matches 10/13 SPWs to 3.1e-7..4.2e-4 NRMS (0 flag diffs), while SPW 9 drops 47 timestamps (2,727 vs 3,996 rows) and SPWs 7, 13 differ (#2800).",
-        "3C129_pband.Gs1": "Isolated smoothcal probe on CASA's G1 passes strictly (51,300 rows, 0 flag diffs, 7.11e-4 NRMS).",
-        "3C129_initial_clean.image.tt0": "Native tclean rejects EVLA P-band frequencies (319.97 MHz) in CasaEvlaCommon (#2798); applies to all 32 3C129_initial_clean.* and 3C129_clean_sc0.* image products.",
-        "3C129_pband.ms.IGS_TEC_at_site.png": "Generated only by CASA's casatasks.private.tec_maps (#2797); all 21/21 plotms PNGs pass strictly.",
-        "3C129_pband_plotants.png": "plotants is deferred to Phase 1.1 (#2699); all 21/21 plotms PNGs pass strictly."
-      }
+      "known_dispositions": ["The optional plotants section is outside 1.0 (#2699)."]
     },
     {
       "id": "vla_mg0414_pband_line",
@@ -968,7 +495,7 @@
           "kind": "tar",
           "url": "https://casa.nrao.edu/Data/EVLA/MG0414/MG0414_d1_data.ms.tgz",
           "filename": "MG0414_d1_data.ms.tgz",
-          "sha256": null,
+          "sha256": "06c1bb339c0b824d10d7948d20f67e77519d914c11e9dba3c2cb7adef2a6503b",
           "extract": true,
           "copy": false,
           "requires": ["MG0414_d1_data.ms"]
@@ -977,95 +504,13 @@
           "kind": "tar",
           "url": "https://casa.nrao.edu/Data/EVLA/MG0414/igsg2580.16i",
           "filename": "igsg2580.16i",
-          "sha256": null,
+          "sha256": "afc89b615b5990b7dcae49f0a4d71cc6a9157dd500a9d754a75afc30f9d0d2e4",
           "extract": false,
           "copy": false
         }
       ],
       "tasks": ["listobs", "plotms", "tclean", "split", "gaincal", "applycal", "bandpass", "setjy", "gencal", "flagdata"],
-      "known_dispositions": [
-        "plotants and msview are deferred to 1.1 (#2699); casa-rs lacks casatasks.private.tec_maps (#2797; standalone gencal(caltype='tecim') on CASA's IGS_TEC.im matches CASA at 5.12e-8 NRMS, #172).",
-        "Missing tecim.cal cascades into end-to-end delays.cal/bpphase.gcal/intphase.gcal/scanphase.gcal phase/delay differences; isolated probes supplying CASA's tecim.cal match CASA strictly across all 7 primary caltables (1.56e-6..1.66e-4 NRMS, 0 flag diffs) and sc1.gcal (9.17e-7 NRMS) / sc3ap.gcal (8.09e-4 NRMS).",
-        "tclean fails at EVLA P-band (389.92 MHz / 386.28 MHz) because CasaEvlaCommon restricts AnalyticPrimaryBeamModel to L/S/C/X bands (#2798), leaving all 36 continuum/cube images absent and downstream split MSs without MODEL_DATA.",
-        "Full-MS flagdata(mode='rflag') on MG0414_d1_sc3ap.ms is skipped pending #2780; plotms avgchannel='1e8' is rejected on 4 time-averaged plots (#2801; 8/8 non-1e8 plotms PNGs pass strictly).",
-        "Self-calibration cells replace the upstream CASA Guide copy-paste typo field='3C48' with field='MG0414+0534' on the target-only split MS."
-      ],
-      "known_disposition_products": [
-        "MG0414_d1_data.ms",
-        "MG0414_d1_calibrated.ms",
-        "MG0414_d1_sc1.ms",
-        "MG0414_d1_sc2.ms",
-        "MG0414_d1_sc3ap.ms",
-        "tecim.cal",
-        "delays.cal",
-        "bpphase.gcal",
-        "intphase.gcal",
-        "scanphase.gcal",
-        "sc1.gcal",
-        "sc2.gcal",
-        "sc3ap.gcal",
-        "MG0414_d1_data.ms.IGS_TEC_at_site.png",
-        "plotms_3C48_corr_amp_time_post_ea17.png",
-        "plotms_3C48_corr_phase_time.png",
-        "plotms_3C48_preapply_amp_time.png",
-        "plotms_3C48_preapply_scanphase.png",
-        "MG0414_d1_cont_R03.image",
-        "MG0414_d1_cont_R03.mask",
-        "MG0414_d1_cont_R03.model",
-        "MG0414_d1_cont_R03.pb",
-        "MG0414_d1_cont_R03.psf",
-        "MG0414_d1_cont_R03.residual",
-        "MG0414_d1_cont_R03.sumwt",
-        "MG0414_d1_cont_sc1.R03.image",
-        "MG0414_d1_cont_sc1.R03.mask",
-        "MG0414_d1_cont_sc1.R03.model",
-        "MG0414_d1_cont_sc1.R03.pb",
-        "MG0414_d1_cont_sc1.R03.psf",
-        "MG0414_d1_cont_sc1.R03.residual",
-        "MG0414_d1_cont_sc1.R03.sumwt",
-        "MG0414_d1_cont_sc2_R03.image",
-        "MG0414_d1_cont_sc2_R03.mask",
-        "MG0414_d1_cont_sc2_R03.model",
-        "MG0414_d1_cont_sc2_R03.pb",
-        "MG0414_d1_cont_sc2_R03.psf",
-        "MG0414_d1_cont_sc2_R03.residual",
-        "MG0414_d1_cont_sc2_R03.sumwt",
-        "MG0414_d1_cont_sc3ap_R03.image",
-        "MG0414_d1_cont_sc3ap_R03.mask",
-        "MG0414_d1_cont_sc3ap_R03.model",
-        "MG0414_d1_cont_sc3ap_R03.pb",
-        "MG0414_d1_cont_sc3ap_R03.psf",
-        "MG0414_d1_cont_sc3ap_R03.residual",
-        "MG0414_d1_cont_sc3ap_R03.sumwt",
-        "MG0414_d1_line_sc3ap_vel_R03.image",
-        "MG0414_d1_line_sc3ap_vel_R03.image.pbcor",
-        "MG0414_d1_line_sc3ap_vel_R03.mask",
-        "MG0414_d1_line_sc3ap_vel_R03.model",
-        "MG0414_d1_line_sc3ap_vel_R03.pb",
-        "MG0414_d1_line_sc3ap_vel_R03.psf",
-        "MG0414_d1_line_sc3ap_vel_R03.residual",
-        "MG0414_d1_line_sc3ap_vel_R03.sumwt"
-      ],
-      "product_notes": {
-        "MG0414_d1_data.ms": "DATA (0.0), setjy Perley-Butler 2017 MODEL_DATA (1.17e-11), WEIGHT (0.0), SIGMA (0.0) NRMS and flags (0 diffs across 1.78B samples) pass strictly; CORRECTED_DATA (0.120 NRMS) differs because tecim.cal was absent (#2797).",
-        "MG0414_d1_calibrated.ms": "Strict row-count match (905,179 rows); lacks MODEL_DATA column on native because tclean fails on EVLA P-band CasaEvlaCommon (#2798); same for MG0414_d1_sc1.ms (905,179 rows) and MG0414_d1_sc2.ms (904,274 rows).",
-        "MG0414_d1_sc3ap.ms": "31.69M flag disagreements (plus downstream 6.27% DATA / 3.57% WEIGHT diff) from skipped full-MS flagdata(mode='rflag') (#2780) and missing tecim/tclean (#2797, #2798).",
-        "antpos.cal": "Strict PASS (27 rows, 0 flag diffs, 0.0 NRMS, including semester-16B online tropospheric delay correction).",
-        "tecim.cal": "casars lacks casatasks.private.tec_maps helper (#2797); standalone gencal(caltype='tecim') probe from CASA's IGS_TEC.im passes strictly (84,267 rows, 0 flag diffs, 5.12e-8 CPARAM NRMS, #172).",
-        "rq.cal": "Strict PASS (264,924 rows, 0 flag diffs, 0.0 NRMS).",
-        "delays.cal": "End-to-end 7.39e-2 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 9.24e-5 NRMS and 0 flag diffs.",
-        "bpphase.gcal": "End-to-end 0.461 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 1.56e-6 NRMS and 0 flag diffs.",
-        "bandpass.cal": "Strict PASS (81 rows, 0 flag diffs, 7.19e-4 CPARAM NRMS end-to-end; 1.66e-4 NRMS in isolated probe).",
-        "intphase.gcal": "End-to-end 0.461 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 2.90e-5 NRMS and 0 flag diffs.",
-        "scanphase.gcal": "End-to-end 0.456 NRMS due to missing tecim.cal (#2797); isolated probe with CASA tecim.cal passes strictly at 2.70e-5 NRMS and 0 flag diffs.",
-        "amp.gcal": "Strict PASS (81 rows, 0 flag diffs, 2.07e-5 CPARAM NRMS end-to-end and isolated).",
-        "sc1.gcal": "Isolated probe on CASA's post-tclean MG0414_d1_calibrated.ms passes strictly (3,537 rows, 0 flag diffs, 9.17e-7 NRMS).",
-        "sc2.gcal": "Isolated probe on CASA's MG0414_d1_sc1.ms gives 7,047 rows, 0 flag diffs, 1.64e-3 CPARAM NRMS.",
-        "sc3ap.gcal": "Isolated probe on CASA's MG0414_d1_sc2.ms passes strictly (7,047 rows, 0 flag diffs, 8.09e-4 NRMS).",
-        "MG0414_d1_line_sc3ap_vel_R03.image": "Native tclean rejects EVLA P-band (389.92 / 386.28 MHz) in CasaEvlaCommon (#2798); applies to all 36 MG0414_d1_cont_* and MG0414_d1_line_sc3ap_vel_R03.* images.",
-        "MG0414_d1_data.ms.IGS_TEC_at_site.png": "Generated only by CASA's casatasks.private.tec_maps (#2797).",
-        "plotms_3C48_preapply_scanphase.png": "plotms rejects avgchannel='1e8' scientific notation string (#2801); applies to all 4 time-averaged plotms PNGs (all 8 other plotms PNGs pass strictly)."
-      }
+      "known_dispositions": ["The optional plotants and GUI sections are outside 1.0 (#2699)."]
     },
     {
       "id": "vla_irc10216_spectral_line",
@@ -1143,14 +588,7 @@
         }
       ],
       "tasks": ["imhead", "importfits", "simobserve", "simanalyze", "image", "quanta"],
-      "known_dispositions": [
-        "Uses importfits before simanalyze because literal FITS modelimage fails in both CASA 6.7.6.14 and casa-rs.",
-        "Native parity run uses hourangle='35s' to align with CASA storing TAI under the UTC label (docs/CASA (C++) bugs.md)."
-      ],
-      "product_notes": {
-        "fidelity": "CASA's simanalyze truncates its fidelity noise floor to 6 decimal places via %f (docs/CASA (C++) bugs.md); compared against the full-precision medabsdevmed/sqrt(2) ratio from CASA's own conv and diff images.",
-        "measurement_set": "Native run sets hourangle='35s' to align with CASA storing TAI timestamps under the UTC label (docs/CASA (C++) bugs.md)."
-      }
+      "known_dispositions": []
     },
     {
       "id": "sim_vla_ppdisk",
@@ -1172,14 +610,7 @@
         }
       ],
       "tasks": ["importfits", "immath", "simobserve", "simanalyze", "plotms", "tclean", "imhead", "imstat", "image"],
-      "known_dispositions": [
-        "Uses graphics='file' for headless execution; psimvla3..psimvla7 add stochastic thermalnoise='tsys-manual' so noisy visibilities/images are compared statistically rather than pixel-for-pixel.",
-        "plotms coloraxis='channel' uv-coverage plot (psimvla4mfs_uvcoverage.png) is skipped in casa-rs until #2771 is implemented."
-      ],
-      "known_disposition_products": ["psimvla4mfs_uvcoverage.png"],
-      "product_notes": {
-        "psimvla4mfs_uvcoverage.png": "plotms coloraxis='channel' is not yet supported in casa-rs (#2771); deterministic MS/images match strictly (134/134 images, 14/14 MS)."
-      }
+      "known_dispositions": []
     },
     {
       "id": "sim_alma_simalma",
@@ -1196,24 +627,13 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/SimALMA/M51ha.fits.tgz",
           "filename": "M51ha.fits.tgz",
-          "sha256": null,
+          "sha256": "7f7a90d092b6a3ba0eac1c26333dbef5301da2da58dfd291736dbfc43d6a05f6",
           "extract": true,
           "requires": ["M51ha.fits"]
         }
       ],
       "tasks": ["simalma"],
-      "known_dispositions": [
-        "Uses graphics='file' for headless execution; pwv=0.6 adds stochastic thermal noise so noisy visibilities/images are compared statistically while skymodel/psf/pb/sumwt are checked deterministically.",
-        "simalma TP skymodel regrid cell scale difference tracked in #2773."
-      ],
-      "known_disposition_products": [
-        "m51/m51.aca.tp.skymodel.flat.regrid",
-        "m51/m51.aca.tp.skymodel.flat.regrid.conv"
-      ],
-      "product_notes": {
-        "m51/m51.aca.tp.skymodel.flat.regrid": "casa-rs simalma uses the TP pixel scale instead of the interferometric cell size when regridding aca.tp.skymodel.flat (#2773).",
-        "m51/m51.aca.tp.skymodel.flat.regrid.conv": "Downstream convolution of m51.aca.tp.skymodel.flat.regrid (#2773)."
-      }
+      "known_dispositions": ["CASA can overwrite TP analysis products with the ACA sky model (#2773). The independent control does not change the raw score."]
     },
     {
       "id": "sim_aca",
@@ -1230,20 +650,13 @@
           "kind": "tar",
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/SimALMA/M51ha.fits.tgz",
           "filename": "M51ha.fits.tgz",
-          "sha256": null,
+          "sha256": "7f7a90d092b6a3ba0eac1c26333dbef5301da2da58dfd291736dbfc43d6a05f6",
           "extract": true,
           "requires": ["M51ha.fits"]
         }
       ],
       "tasks": ["simobserve", "simanalyze"],
-      "known_dispositions": [
-        "Uses staged M51ha.fits and graphics='file' for headless execution; default thermalnoise='tsys-atm' in simobserve produces independent RNG realizations compared statistically.",
-        "Upstream CASA 6.7.6.14 crashes in task_simanalyze.py:666 calling feather (TypeError: 'module' object is not callable; docs/CASA (C++) bugs.md), while casa-rs completes feathering."
-      ],
-      "known_disposition_products": ["m51c/m51c.aca.i.image"],
-      "product_notes": {
-        "m51c/m51c.aca.i.image": "Upstream CASA 6.7.6.14 crashes in task_simanalyze.py:666 calling feather (docs/CASA (C++) bugs.md), leaving CASA's unit as Jy/pixel while pixels agree to 4.42e-7 NRMS and casa-rs produces valid m51c.aca.i.feather* products."
-      }
+      "known_dispositions": ["CASA 6.7.6.14 can stop at the upstream TP feather call. Check which products each run produced."]
     },
     {
       "id": "sim_corruptions_tool",

@@ -125,8 +125,8 @@ _remove_products([
 #
 # ```text
 # This tutorial uses the default calibrator model distributed with this version.
-# A different CASA version or CASA update may provide a different model than used 
-# here, in particular in Ka-band (a.k.a. A-band, i.e., in the 26.5-40 GHz range), 
+# A different CASA version or CASA update may provide a different model than used
+# here, in particular in Ka-band (a.k.a. A-band, i.e., in the 26.5-40 GHz range),
 # so be aware when using CASA installed on the NRAO machines that are current.
 # The plots and results will be different than in this guide in those cases.
 # ```
@@ -195,7 +195,7 @@ _remove_products([
 # C) Compare the newly self-calibrated and initial bandpass-corrected non-standard bandpass
 #    calibrator fluxes (as function of frequency) with the self-calibrated and initial
 #    bandpass-corrected standard flux density calibrator. Fitting these fluxes will yield
-#    the spectral characteristics, including the spectral index, of the bandpass calibrator. 
+#    the spectral characteristics, including the spectral index, of the bandpass calibrator.
 #
 # D) With this flux density and spectral index model, determine a new, second-step delay
 #    and bandpass calibration using the non-standard bandpass calibrator source.
@@ -239,7 +239,7 @@ _remove_products([
 # # in a terminal, outside of CASA, prepare the measurement set:
 # cd <download/working directory>       (this tutorial uses up to 10GB in these directories)
 # wget http://casa.nrao.edu/Data/EVLA/G192/G192-BP.ms.tar.gz
-# tar -xzf G192-BP.ms.tar.gz 
+# tar -xzf G192-BP.ms.tar.gz
 # ```
 #
 # Then move to the working directory (if not the same as the location of
@@ -253,7 +253,7 @@ _remove_products([
 # ```text
 # # OPTIONAL !
 # # in a terminal, outside of CASA, rename (shorten) the MS to a symbolic link (Linux / Unix):
-# ln -s   <path-to-data>/G192-BP.ms   my-vis.ms  
+# ln -s   <path-to-data>/G192-BP.ms   my-vis.ms
 # ```
 #
 # To start CASA, type:
@@ -323,10 +323,7 @@ id_ms = visbase + '.ms'   # Comment: (this should match and find the measurement
 # %%
 # In CASA, dump the MS listing into a file in the working directory:
 listobs_res = listobs(vis=id_ms, listfile=visbase + '_list.txt', overwrite=True)
-SUMMARY['listobs'] = {
-    'num_fields': int(listobs_res.get('num_fields', 0)) if isinstance(listobs_res, dict) else 0,
-    'nscans': int(listobs_res.get('nscans', 0)) if isinstance(listobs_res, dict) else 0,
-}
+SUMMARY['listobs'] = listobs_res
 
 # %% [markdown]
 # In this version of CASA, some commands such as listobs, gaincal, and bandpass will return a Python dictionary to the terminal. If you want to suppress this action, you can either:
@@ -353,7 +350,7 @@ SUMMARY['listobs'] = {
 # ================================================================================
 #            MeasurementSet Name:  <path-to-data>/<visbase>.ms      MS Version 2
 # ================================================================================
-#    Observer: Dr. Observer     Project: uid://evla/pdb/7303457  
+#    Observer: Dr. Observer     Project: uid://evla/pdb/7303457
 # Observation: EVLA
 # Data records: 1769355       Total elapsed time = 4563 seconds
 #    Observed from   03-Jan-2013/06:31:48.0   to   03-Jan-2013/07:47:51.0 (UTC)
@@ -362,13 +359,13 @@ SUMMARY['listobs'] = {
 #   Date        Timerange (UTC)          Scan  FldId FieldName             nRows     SpwIds   Average Interval(s)    ScanIntent
 #   03-Jan-2013/06:31:48.0 - 06:36:42.0     6      0 3C147                   704865  [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63]  [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 5.94, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6] [CALIBRATE_FLUX#UNSPECIFIED,OBSERVE_TARGET#UNSPECIFIED]
 #               07:40:27.0 - 07:47:51.0    64      1 3c84-J0319+413         1064490  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63]  [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6] [CALIBRATE_BANDPASS#UNSPECIFIED,OBSERVE_TARGET#UNSPECIFIED]
-#            (nRows = Total number of rows per scan) 
+#            (nRows = Total number of rows per scan)
 # Fields: 2
 #   ID   Code Name                RA               Decl           Epoch   SrcId      nRows
 #   0    E    3C147               05:42:36.137916 +49.51.07.23356 J2000   0         704865
 #   1    F    3c84-J0319+413      03:19:48.160102 +41.30.42.10305 J2000   1        1064490
 # Spectral Windows:  (64 unique spectral windows and 1 unique polarization setups)
-#   SpwID  Name            #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs  
+#   SpwID  Name            #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs
 #   0      EVLA_KA#A1C1#2     128   TOPO   34476.000      1000.000    128000.0  34539.5000       10  RR  LL
 #   1      EVLA_KA#A1C1#3     128   TOPO   34604.000      1000.000    128000.0  34667.5000       10  RR  LL
 #   2      EVLA_KA#A1C1#4     128   TOPO   34732.000      1000.000    128000.0  34795.5000       10  RR  LL
@@ -400,24 +397,24 @@ SUMMARY['listobs'] = {
 #   63     EVLA_KA#B2D2#65    128   TOPO   30896.000      1000.000    128000.0  30959.5000       14  RR  LL
 #
 # Sources: 128
-#   ID   Name                SpwId RestFreq(MHz)  SysVel(km/s) 
-#   0    3C147               0     -              -            
-#   0    3C147               1     -              -            
-#   0    3C147               2     -              -            
+#   ID   Name                SpwId RestFreq(MHz)  SysVel(km/s)
+#   0    3C147               0     -              -
+#   0    3C147               1     -              -
+#   0    3C147               2     -              -
 # <snip>
-#   0    3C147               61    -              -            
-#   0    3C147               62    -              -            
-#   0    3C147               63    -              -            
-#   1    3c84-J0319+413      0     -              -            
-#   1    3c84-J0319+413      1     -              -            
-#   1    3c84-J0319+413      2     -              -            
+#   0    3C147               61    -              -
+#   0    3C147               62    -              -
+#   0    3C147               63    -              -
+#   1    3c84-J0319+413      0     -              -
+#   1    3c84-J0319+413      1     -              -
+#   1    3c84-J0319+413      2     -              -
 # <snip>
-#   1    3c84-J0319+413      61    -              -            
-#   1    3c84-J0319+413      62    -              -            
-#   1    3c84-J0319+413      63    -              -            
+#   1    3c84-J0319+413      61    -              -
+#   1    3c84-J0319+413      62    -              -
+#   1    3c84-J0319+413      63    -              -
 # <snip>
 # Antennas: 22:
-#   ID   Name  Station   Diam.    Long.         Lat.                Offset from array center (m)                ITRF Geocentric coordinates (m)        
+#   ID   Name  Station   Diam.    Long.         Lat.                Offset from array center (m)                ITRF Geocentric coordinates (m)
 #                                                                      East         North     Elevation               x               y               z
 #   1    ea02  N56       25.0 m   -107.37.47.9  +34.00.38.4      -1105.2071    12254.3069      -34.2426 -1600128.383400 -5035104.146500  3565024.672100
 #   2    ea03  N16       25.0 m   -107.37.10.9  +33.54.48.0       -155.8511     1426.6436       -9.3827 -1601061.956000 -5041175.880700  3556058.037600
@@ -610,8 +607,8 @@ _save_plotms(visbase + '_cal.ign_p1.png', vis='cal.ign', xaxis='time', yaxis='ph
 # %% [markdown]
 # ```text
 # Note that recently the name of the output file gets appended with the selection of the iteraxis
-# (e.g., G192-BP_cal.ign_p1_Antennaea02@N56,ea03@N16,ea05@W08,ea06@N32,ea07@E40,ea09@E24,ea10@E32,ea11@W56,ea12@E08.png 
-# and there unfortunately seems to be no possibility to switch that off; to get the file name as 
+# (e.g., G192-BP_cal.ign_p1_Antennaea02@N56,ea03@N16,ea05@W08,ea06@N32,ea07@E40,ea09@E24,ea10@E32,ea11@W56,ea12@E08.png
+# and there unfortunately seems to be no possibility to switch that off; to get the file name as
 # specified in the plotfile-parameter one would edit the file name using the operating system tools.
 # ```
 
@@ -972,7 +969,7 @@ _save_plotms('G192-BP_cal.bp.redo_phase_high.png', vis='cal.bp.redo', xaxis='fre
 # # move to a designated working area, create it if non-existing, then:
 #
 # wget http://casa.nrao.edu/Data/EVLA/G192/G192-BP.ms.tar.gz
-# tar -xzf G192-BP.ms.tar.gz 
+# tar -xzf G192-BP.ms.tar.gz
 # casa -r 6.7.2-42-py3.12.el8
 #
 # # inside CASA, on command line
@@ -1039,7 +1036,7 @@ _save_plotms('G192-BP_cal.bp.redo_phase_high.png', vis='cal.bp.redo', xaxis='fre
 #   plotms(vis=id_ms,field=id_bp,antenna='ea05&ea02',xaxis='freq',yaxis='amp',ydatacolumn='model')
 #
 # # *** Step D) ***
-# gaincal(vis=id_ms,caltable='cal.ign.redo',field=id_bp,spw='*:60~68',gaintype='G',refant=id_ref,calmode='p',solint='int',minsnr=3) 
+# gaincal(vis=id_ms,caltable='cal.ign.redo',field=id_bp,spw='*:60~68',gaintype='G',refant=id_ref,calmode='p',solint='int',minsnr=3)
 # gaincal(vis=id_ms,caltable='cal.dly.redo',gaintable=['cal.ign.redo'],field=id_bp,spw='*:5~122',gaintype='K',refant=id_ref,solint='inf',minsnr=3)
 # bandpass(vis=id_ms,caltable='cal.bp.redo',gaintable=['cal.ign.redo','cal.dly.redo'],field=id_bp,refant=id_ref,solnorm=False,bandtype='B',solint='inf')
 #   plotms(vis='cal.bp.redo',xaxis='freq',yaxis='amp',spw='0~31',iteraxis='antenna',coloraxis='spw',plotrange=[-1,-1,0,15])

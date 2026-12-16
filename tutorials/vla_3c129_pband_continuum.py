@@ -86,7 +86,6 @@ DATA_ROOT = Path(
     or os.environ.get("CASA_RS_TUTORIAL_DATA_ROOT", str(WORK_DIR))
 ).resolve()
 RUN_INTERACTIVE_PLOTS = os.environ.get("CASA_RS_TUTORIAL_PLOTS", "0") == "1"
-RUN_FULL_AUTOFLAG = ENGINE == "casa" or os.environ.get("CASA_RS_TUTORIAL_RUN_FULL_AUTOFLAG") == "1"
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 os.chdir(WORK_DIR)
 
@@ -95,6 +94,7 @@ SUMMARY: dict[str, Any] = {
     "listobs": {},
     "plotms_errors": {},
     "task_gaps": {},
+    "deferred": {},
 }
 
 ASDM_NAME = "imag-test-copy.57080.956837025464"
@@ -104,11 +104,11 @@ IONEX_NAME = "igsg0580.15i"
 def _stage_inputs() -> None:
     for name, is_dir in ((ASDM_NAME, True), (IONEX_NAME, False)):
         dst = WORK_DIR / name
-        if dst.is_symlink() or dst.exists():
-            if dst.is_symlink() or dst.is_file():
-                dst.unlink()
-            else:
-                shutil.rmtree(dst)
+        # Direct notebook execution may use the original ASDM and IONEX file.
+        if (is_dir and dst.is_dir()) or (not is_dir and dst.is_file()):
+            continue
+        if dst.exists() or dst.is_symlink():
+            raise FileExistsError(f"Unexpected input at {dst}")
         found = None
         for base in (DATA_ROOT, DATA_ROOT / "vla_3c129_pband_continuum", DATA_ROOT.parent):
             cand = base / name
@@ -307,11 +307,8 @@ except Exception as exc:
 # %%
 try:
     listobs_logger = listobs(vis=rawmsdata, verbose=False)
-    lobs_summary = listobs_file if isinstance(listobs_file, dict) and ('num_fields' in listobs_file or 'nscans' in listobs_file) else listobs_logger
-    SUMMARY['listobs'] = {
-        'num_fields': int(lobs_summary.get('num_fields', 0)) if isinstance(lobs_summary, dict) else 0,
-        'nscans': int(lobs_summary.get('nscans', 0)) if isinstance(lobs_summary, dict) else 0,
-    }
+    lobs_summary = listobs_file if isinstance(listobs_file, dict) and 'nfields' in listobs_file else listobs_logger
+    SUMMARY['listobs'] = lobs_summary
 except Exception as exc:
     _record_or_raise('listobs_logger', exc)
 
@@ -358,7 +355,7 @@ except Exception as exc:
 #    ID= 16-19: 'ea18'='W36', 'ea19'='MAS', 'ea20'='N04', 'ea21'='E32',
 #    ID= 20-23: 'ea22'='N24', 'ea23'='E16', 'ea24'='W32', 'ea25'='W20',
 #    ID= 24-26: 'ea26'='E12', 'ea27'='N08', 'ea28'='N28'
-#  
+#
 # ```
 #
 # You can inspect the output text file *3C129.listobs* in your favorite text editor (e.g., *gedit*). When taking some time to familiarize yourself with the output format, you will see that:
@@ -384,7 +381,7 @@ if plotants is not None:
     except Exception as exc:
         _record_or_raise('plotants', exc)
 else:
-    SUMMARY['task_gaps']['plotants'] = 'Deferred to Phase 1.1 (#2699)'
+    SUMMARY['deferred']['plotants'] = 'Deferred to Phase 1.1 (#2699)'
 
 # %% [markdown]
 # ## Initial processing steps - Hanning smoothing, Antenna Position, Requantizer Gain, Ionospheric Correction
@@ -416,7 +413,7 @@ except Exception as exc:
 
 # %%
 # In CASA
-_save_plotms('3C129_pband_3C147_prebp.png', vis=rawmsdata,xaxis='freq',yaxis='amp',antenna='ea01',correlation='XX,YY', field=bpcal, 
+_save_plotms('3C129_pband_3C147_prebp.png', vis=rawmsdata,xaxis='freq',yaxis='amp',antenna='ea01',correlation='XX,YY', field=bpcal,
            plotrange=[0.2,0.5,0.0,100.0], coloraxis='spw',xlabel='Frequency',ylabel='Amplitude',iteraxis='baseline')
 
 # %% [markdown]
@@ -493,14 +490,11 @@ except Exception as exc:
 # Low frequency observations are affected by the ionosphere. A delay in the signal path is introduced between the two polarizations of light that varies both as a function of time and line of sight (direction dependent). The delay is proportional to the Total Electron Content (TEC) along the line of sight (∝TEC), and is inversely proportional to the square of the frequency (∝1/ν^2). GPS measurements at two different frequencies provide us with an estimate of the TEC per square meter. This correction has been implemented in CASA which we shall apply as a calibration table with the [gencal](https://casadocs.readthedocs.io/en/v6.2.0/api/tt/casatasks.calibration.gencal.html#casatasks.calibration.gencal) task. The task requires a TEC map that we will generate with CASA recipes and can be viewed with [CARTA](https://cartavis.org/). For more information, see the section on [ionospheric corrections](https://casadocs.readthedocs.io/en/v6.2.0/notebooks/synthesis_calibration.html#Ionospheric-corrections) in the CASA docs. For some versions of CASA, the first plot to the right (Figure 3) may not be generated if you have already run [plotants](https://casadocs.readthedocs.io/en/v6.2.0/api/tt/casatasks.visualization.plotants.html#casatasks.visualization.plotants): to generate this plot, you will need to restart CASA. If the IONEX data file was not downloaded, you might be missing the curl package in the environment you are running CASA in. In such a case you can provide the required file manually by downloading: ftp://cddis.gsfc.nasa.gov/gnss/products/ionex/2015/058/igsg0580.15i.Z (for the tutorial it is also also available in an unzipped version [here](http://casa.nrao.edu/Data/EVLA/Pband/igsg0580.15i)), unzipping it, and placing it in the directory from which you started CASA. The current implementation in CASA is in the development stage, however since the CASA 5.0 release both the Faraday rotation correction and dispersive delay corrections for the ionosphere are enabled. In previous releases only Faraday rotation corrections are enabled. In this example we will generate the calibration table and apply it throughout calibration.
 
 # %%
-if tec_maps is not None:
-    tec_image, tec_rms_image, plotname = tec_maps.create(vis=msdata, doplot=True)
-    try:
-        gencal(vis=msdata, caltable='3C129_pband.tecim', caltype='tecim', infile=tec_image)
-    except Exception as exc:
-        _record_or_raise('gencal_tecim', exc)
-else:
-    SUMMARY['task_gaps']['tec_maps.create'] = 'casars does not provide casatasks.private.tec_maps (IONEX -> TEC image helper)'
+tec_image, tec_rms_image, plotname = tec_maps.create(vis=msdata, doplot=True)
+try:
+    gencal(vis=msdata, caltable='3C129_pband.tecim', caltype='tecim', infile=tec_image)
+except Exception as exc:
+    _record_or_raise('gencal_tecim', exc)
 
 # %% [markdown]
 # *[Guide figure: 3C129 pband.ms.IGS TEC.im.png](https://casaguides.nrao.edu/index.php/File%3A3C129%20pband.ms.IGS%20TEC.im.png)*
@@ -560,20 +554,17 @@ except Exception as exc:
 # We will run [flagdata](https://casadocs.readthedocs.io/en/v6.2.0/api/tt/casatasks.flagging.flagdata.html#casatasks.flagging.flagdata) in the *tfcrop* mode, which will (per scan, per baseline, per spectral window, per polarization) look for visibility amplitude outliers. It uses a 5-piece polynomial in an attempt to remove any intrinsic bandpass (amplitude) structure (we did not calibrate for bandpass yet). We run the task twice to allow for slightly deeper flagging and separate treatment of the parallel and cross-hand correlations. For the first run, we tell CASA to make a backup of our visibility flag status up to here, giving us an option to restore them if we choose over-aggressive flagging parameters and consequently over-flag our data. The flag backup file name is reported in the log window, and can be found in the *3C129_pband.ms.flagversions* directory.
 
 # %%
-if RUN_FULL_AUTOFLAG:
-    try:
-        # In CASA
-        flagdata(vis=msdata, field='*', mode='tfcrop', datacolumn='data', timecutoff=4., freqcutoff=3., maxnpieces=5,
-          action='apply', flagbackup=True, combinescans=True, ntime='3600s', correlation='ABS_XY,ABS_YX')
-        #
-        flagdata(vis=msdata, field='*', mode='tfcrop', datacolumn='data', timecutoff=3., freqcutoff=3., maxnpieces=2,
-          action='apply', flagbackup=False, combinescans=True, ntime='3600s', correlation='ABS_XX,ABS_YY')
-        #
-        flagdata(vis=msdata, mode='extend')
-    except Exception as exc:
-        _record_or_raise('flagdata_tfcrop_extend', exc)
-else:
-    SUMMARY['task_gaps']['flagdata_tfcrop_extend'] = 'Skipped full-MS tfcrop/extend autoflag on native pending streaming Sample reduction (#2780)'
+try:
+    # In CASA
+    flagdata(vis=msdata, field='*', mode='tfcrop', datacolumn='data', timecutoff=4., freqcutoff=3., maxnpieces=5,
+      action='apply', flagbackup=True, combinescans=True, ntime='3600s', correlation='ABS_XY,ABS_YX')
+    #
+    flagdata(vis=msdata, field='*', mode='tfcrop', datacolumn='data', timecutoff=3., freqcutoff=3., maxnpieces=2,
+      action='apply', flagbackup=False, combinescans=True, ntime='3600s', correlation='ABS_XX,ABS_YY')
+    #
+    flagdata(vis=msdata, mode='extend')
+except Exception as exc:
+    _record_or_raise('flagdata_tfcrop_extend', exc)
 
 # %% [markdown]
 # As a note of caution: When executing [flagdata](https://casadocs.readthedocs.io/en/v6.2.0/api/tt/casatasks.flagging.flagdata.html#casatasks.flagging.flagdata) with *mode='extend'*, all flags that were ever applied to the dataset will get extended. Repeat execution of this command will incrementally flag more and more around already flagged data.
@@ -627,21 +618,18 @@ except Exception as exc:
 
 # %%
 # In CASA
-if RUN_FULL_AUTOFLAG:
-    try:
-        flagdata(vis=msdata, field=bpcal, mode='rflag', datacolumn='corrected', timedevscale=4., freqdevscale=3.,
-          action='apply',  flagbackup=True, combinescans=True, ntime='3600s')
-        #
-        summary_3 = flagdata(vis=msdata, mode='summary')
-        #
-        axis = 'scan'
-        for value, stats in summary_3[ axis ].items():
-          old_stats = summary_2[ axis ][ value ]
-          print('%s %s: %5.1f percent flagged additionally' % ( axis, value, 100. * ( stats[ 'flagged' ] - old_stats[ 'flagged' ] ) / stats[ 'total' ] ))
-    except Exception as exc:
-        _record_or_raise('flagdata_rflag_bpcal', exc)
-else:
-    SUMMARY['task_gaps']['flagdata_rflag_bpcal'] = 'Skipped full-MS rflag autoflag on native pending streaming Sample reduction (#2780)'
+try:
+    flagdata(vis=msdata, field=bpcal, mode='rflag', datacolumn='corrected', timedevscale=4., freqdevscale=3.,
+      action='apply',  flagbackup=True, combinescans=True, ntime='3600s')
+    #
+    summary_3 = flagdata(vis=msdata, mode='summary')
+    #
+    axis = 'scan'
+    for value, stats in summary_3[ axis ].items():
+      old_stats = summary_2[ axis ][ value ]
+      print('%s %s: %5.1f percent flagged additionally' % ( axis, value, 100. * ( stats[ 'flagged' ] - old_stats[ 'flagged' ] ) / stats[ 'total' ] ))
+except Exception as exc:
+    _record_or_raise('flagdata_rflag_bpcal', exc)
 
 #
 _save_plotms('3C147_postbandpass_rflag.png', vis=msdata,xaxis='freq',yaxis='amp',antenna='ea01',correlation='XX,YY',
@@ -801,14 +789,11 @@ except Exception as exc:
 # It is also helpful to perform additional flagging for any residual RFI left behind in our target after all our calibration steps have been completed before we begin the imaging of our data.
 
 # %%
-if RUN_FULL_AUTOFLAG:
-    try:
-        flagdata(vis='3C129_pband_target.ms', mode='rflag')
-        flagdata(vis='3C129_pband_target.ms', mode='extend')
-    except Exception as exc:
-        _record_or_raise('flagdata_target', exc)
-else:
-    SUMMARY['task_gaps']['flagdata_target'] = 'Skipped full-MS rflag/extend autoflag on native pending streaming Sample reduction (#2780)'
+try:
+    flagdata(vis='3C129_pband_target.ms', mode='rflag')
+    flagdata(vis='3C129_pband_target.ms', mode='extend')
+except Exception as exc:
+    _record_or_raise('flagdata_target', exc)
 
 # %% [markdown]
 # ## Statwt
@@ -859,7 +844,7 @@ except Exception as exc:
 # %%
 try:
     # In CASA
-    gaincal(vis='3C129_pband_target.ms', caltable='3C129_pband_target.ScG0', field=target, solint='inf', refant='ea09', 
+    gaincal(vis='3C129_pband_target.ms', caltable='3C129_pband_target.ScG0', field=target, solint='inf', refant='ea09',
                spw='3~8', minsnr=3.0, gaintype='G', parang=True, calmode='p')
 
     bandpass(vis='3C129_pband_target.ms', caltable='3C129_pband_target.ScB0', field=target, solint='inf', refant='ea09', minsnr=3.0, spw='3~8',

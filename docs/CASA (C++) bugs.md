@@ -13661,5 +13661,34 @@ consistently across `SysPower.bin` and all auxiliary tables (`727,577` `SYSPOWER
 rows and `727,947` `rq` rows). `casa-rs` retains scan-time filtering per CASA's
 documented `ignore_time=False` contract and `SysPower.xml` behavior.
 
+## Restarting auto-multithresh with saved cycle masks
 
+The TW Hya automasking guide runs a standard Stokes I cube with
+`SAVE_ALL_AUTOMASKS=true`, then restarts the same image with an updated
+threshold. CASA 6.7.6.14's `imagerhelpers/imager_base.py`, lines 715–729,
+uses `copytree` for the new cycle's mask with the original cycle number.
+The first run left `.autothresh1` in place. The restart raises
+`FileExistsError` before it can finish. The saved masks are diagnostic
+copies, independent of the live mask supplied to the next minor cycle.
 
+The guide retains the first set of snapshots and disables diagnostic
+copies for the restart only, restoring the caller's setting on exit.
+Both engines resume from the existing mask. The paired mask grows from
+39,015 to 40,887 selected pixels, with no differences between engines.
+An error from either restart fails the comparison.
+
+## simanalyze changes the input model's brightness unit
+
+In the ACA simulation, use the restored `m51c.aca.i.image` as the
+`modelimage` for the next observation. CASA 6.7.6.14
+`task_simanalyze.py` around line 618 writes `Jy/pixel` to the supplied
+image in place. Its values still match the restored data, including
+all 148,187 valid pixels. The original image was in `Jy/beam`. A change
+of label without rescaling cannot represent a unit conversion and
+invalidates subsequent use of the restored product.
+
+The native workflow keeps the original brightness unit. The guide gives
+both engines a disposable copy as input to the later step. The original
+restored images then agree in brightness unit, pixel mask and values
+(normalized RMS error below 0.0000005). This is separate from the
+upstream TP feather exception in the same guide.

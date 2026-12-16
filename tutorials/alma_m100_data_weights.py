@@ -42,7 +42,6 @@ DATA_ROOT = Path(
     or os.environ.get("CASA_RS_TUTORIAL_DATA_ROOT", str(WORK_DIR))
 ).resolve()
 RUN_INTERACTIVE_PLOTS = os.environ.get("CASA_RS_TUTORIAL_PLOTS", "0") == "1"
-RUN_LARGE_PLOTMS_AVG = ENGINE == "casa" or os.environ.get("CASA_RS_TUTORIAL_RUN_LARGE_PLOTMS_AVG") == "1"
 WORK_DIR.mkdir(parents=True, exist_ok=True)
 os.chdir(WORK_DIR)
 
@@ -323,7 +322,7 @@ if Path('M100_combine_CO.ms').is_dir():
 #
 # ### Option 1: Re-calibrate your data in CASA 4.2.2 or later
 #
-# : ⇒ Option 1 is easiest to implement for Case 2B (Data observed in Cycle 2 manually calibrated in 4.2.2 or 4.3.1 with *calwt=False* for amplitude/flux gain table). 
+# : ⇒ Option 1 is easiest to implement for Case 2B (Data observed in Cycle 2 manually calibrated in 4.2.2 or 4.3.1 with *calwt=False* for amplitude/flux gain table).
 #
 # - All data imported in 4.2.2 (or later) will automatically adjust the weights by 2Δν_{ch}Δt_{ij}. The Tsys application should also already be correct in your scripts. To correct for antenna size and weight by the gains you must change *calwt=True* for the amplitude table in `applycal`.
 #
@@ -336,7 +335,7 @@ if Path('M100_combine_CO.ms').is_dir():
 # :**Caveat 2:** Most (all except early Cycle 0) ALMA manual calibration scripts have within them the CASA version used to create the script. For example, if your manual calibration script includes the following, using any other version than 4.2.2 will give an error (even though using, for example, 4.3.1 would be fine in this case):
 
 # %%
-# In calibration script 
+# In calibration script
 # Illustrative version check from older ALMA calibration scripts:
 # if re.search('^4.2.2', casadef.casa_version) is None:
 #     sys.exit('ERROR: PLEASE USE THE SAME VERSION OF CASA THAT YOU USED FOR GENERATING THE SCRIPT: 4.2.2')
@@ -348,7 +347,7 @@ if Path('M100_combine_CO.ms').is_dir():
 #
 # ### Option 2: Make an approximate overall relative correction to your calibrated science target data:
 #
-# : ⇒ Option 2 is easy to implement for Cases 1 and 2B, but is not as accurate as Options 1 or 3. However, it is typically adequate for most purposes, and is MUCH better than doing nothing. 
+# : ⇒ Option 2 is easy to implement for Cases 1 and 2B, but is not as accurate as Options 1 or 3. However, it is typically adequate for most purposes, and is MUCH better than doing nothing.
 #
 # - All ALMA data reduced in CASA should already have 1/Tsys^{2} weighting which accounts for many of the factors that make data from some baselines more sensitive than others within an individual dataset. If we assume that antennas with abnormally low gains (typically due to poor pointing, hardware failures) have already been flagged and all antennas meet the surface accuracy specifications, then the amplitude gains will be fairly constant from antenna to antenna, with the value dominated by the antenna size. Other parameters that can often be different between datasets include the Δν_{ch}, and t_{ij}.
 # - Thus, a reasonably good approximation for the relative weight scaling for data_a compared to data_b is:
@@ -362,7 +361,7 @@ if Path('M100_combine_CO.ms').is_dir():
 #
 # ### Option 3: Run the task `statwt` on your calibrated science target data
 #
-# : ⇒ Option 3 is pretty easy to implement for both Cases 1 and 2B, and will account for (likely small) Gain variations from antenna to antenna within the individual datasets, whereas Option 2 does not. However, see Caveat 1, for very complex line emission it may be difficult to get a good result. 
+# : ⇒ Option 3 is pretty easy to implement for both Cases 1 and 2B, and will account for (likely small) Gain variations from antenna to antenna within the individual datasets, whereas Option 2 does not. However, see Caveat 1, for very complex line emission it may be difficult to get a good result.
 #
 # - This task attempts to assess the sensitivity per visibility and adjust the weights accordingly. It is very commonly used for VLA data (including the VLA pipeline).
 #
@@ -461,10 +460,7 @@ _lobs12 = listobs(
     listfile='M100_Band3_12m_CalibratedData.listobs.txt',
     overwrite=True,
 )
-SUMMARY['listobs']['M100_Band3_12m_CalibratedData.ms'] = {
-    'num_fields': int(_lobs12.get('num_fields', 0)) if isinstance(_lobs12, dict) else 0,
-    'nscans': int(_lobs12.get('nscans', 0)) if isinstance(_lobs12, dict) else 0,
-}
+SUMMARY['listobs']['M100_Band3_12m_CalibratedData.ms'] = _lobs12
 
 # %% [markdown]
 # ```text
@@ -490,10 +486,7 @@ _lobs7 = listobs(
     listfile='M100_Band3_7m_CalibratedData.listobs.txt',
     overwrite=True,
 )
-SUMMARY['listobs']['M100_Band3_7m_CalibratedData.ms'] = {
-    'num_fields': int(_lobs7.get('num_fields', 0)) if isinstance(_lobs7, dict) else 0,
-    'nscans': int(_lobs7.get('nscans', 0)) if isinstance(_lobs7, dict) else 0,
-}
+SUMMARY['listobs']['M100_Band3_7m_CalibratedData.ms'] = _lobs7
 
 # %% [markdown]
 # ```text
@@ -542,15 +535,12 @@ if Path('M100_Intcombo_0.193.ms').is_dir():
         listfile='M100_Intcombo_0.193.listobs.txt',
         overwrite=True,
     )
-    SUMMARY['listobs']['M100_Intcombo_0.193.ms'] = {
-        'num_fields': int(_lobs_ic.get('num_fields', 0)) if isinstance(_lobs_ic, dict) else 0,
-        'nscans': int(_lobs_ic.get('nscans', 0)) if isinstance(_lobs_ic, dict) else 0,
-    }
+    SUMMARY['listobs']['M100_Intcombo_0.193.ms'] = _lobs_ic
 
 # %% [markdown]
 # ```text
 # Spectral Windows:  (10 unique spectral windows and 1 unique polarization setups)
-#   SpwID  Name                           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs  
+#   SpwID  Name                           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs
 #   0                                       3840   TOPO  113726.419       488.281   1875000.0 114663.6750        1  XX  YY
 #   1                                       3840   TOPO  111851.419       488.281   1875000.0 112788.6750        2  XX  YY
 #   2                                       3840   TOPO  103663.431      -488.281   1875000.0 102726.1750        3  XX  YY
@@ -597,31 +587,27 @@ if Path('M100_Intcombo_0.193.ms').is_dir():
 # %%
 # In CASA
 # --- Plot amplitude vs. channel for 12 m and 7 m calibrated datasets ---
-if RUN_LARGE_PLOTMS_AVG:
-    _save_plotms(
-        '12m_amp_ch.png',
-        vis='M100_Band3_12m_CalibratedData.ms',
-        yaxis='amp',
-        xaxis='channel',
-        avgtime='1e8',
-        avgscan=True,
-        iteraxis='spw',
-        exprange='all',
-    )
+_save_plotms(
+    '12m_amp_ch.png',
+    vis='M100_Band3_12m_CalibratedData.ms',
+    yaxis='amp',
+    xaxis='channel',
+    avgtime='1e8',
+    avgscan=True,
+    iteraxis='spw',
+    exprange='all',
+)
 
-    _save_plotms(
-        '7m_amp_ch.png',
-        vis='M100_Band3_7m_CalibratedData.ms',
-        yaxis='amp',
-        xaxis='channel',
-        avgtime='1e8',
-        avgscan=True,
-        iteraxis='spw',
-        exprange='all',
-    )
-else:
-    SUMMARY['plotms_errors']['12m_amp_ch.png'] = 'Skipped on 16 GB M100 MS due to plotms avgtime OOM (#2784)'
-    SUMMARY['plotms_errors']['7m_amp_ch.png'] = 'Skipped on 11 GB M100 MS due to plotms avgtime OOM (#2784)'
+_save_plotms(
+    '7m_amp_ch.png',
+    vis='M100_Band3_7m_CalibratedData.ms',
+    yaxis='amp',
+    xaxis='channel',
+    avgtime='1e8',
+    avgscan=True,
+    iteraxis='spw',
+    exprange='all',
+)
 
 # %% [markdown]
 # Here we plot each spw of both data sets, and find that there are lines in 12m spw 0, and 7m spws 3,5. For this example we will adjust the weights of these spws.
@@ -699,10 +685,7 @@ if Path('M100_Band3_statwt.ms').is_dir():
         listfile='M100_Band3_statwt.listobs.txt',
         overwrite=True,
     )
-    SUMMARY['listobs']['M100_Band3_statwt.ms'] = {
-        'num_fields': int(_lobs_sw.get('num_fields', 0)) if isinstance(_lobs_sw, dict) else 0,
-        'nscans': int(_lobs_sw.get('nscans', 0)) if isinstance(_lobs_sw, dict) else 0,
-    }
+    SUMMARY['listobs']['M100_Band3_statwt.ms'] = _lobs_sw
 
 # %% [markdown]
 # Finally, `plotms` to verify that the weights have the corrected values that we expect.

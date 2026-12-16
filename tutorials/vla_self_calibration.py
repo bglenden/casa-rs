@@ -73,11 +73,8 @@ RAW_MS = "17B-197.sb34290063.eb34589992.58039.86119096065.ms"
 
 def _symlink_ms(name: str) -> None:
     dst = WORK_DIR / name
-    if dst.is_symlink() or dst.exists():
-        if dst.is_symlink() or dst.is_file():
-            dst.unlink()
-        else:
-            shutil.rmtree(dst)
+    if dst.is_dir():
+        return
     for base in (DATA_ROOT, DATA_ROOT / "vla_self_calibration", DATA_ROOT.parent):
         src = base / name
         if src.is_dir():
@@ -241,10 +238,7 @@ _remove_products(
 # %%
 # in CASA
 listobs_output = listobs(vis='17B-197.sb34290063.eb34589992.58039.86119096065.ms', listfile='listobs.txt')
-SUMMARY['listobs'] = {
-    'num_fields': int(listobs_output.get('num_fields', 0)) if isinstance(listobs_output, dict) else 0,
-    'nscans': int(listobs_output.get('nscans', 0)) if isinstance(listobs_output, dict) else 0,
-}
+SUMMARY['listobs'] = listobs_output
 
 # %% [markdown]
 # A portion of the `listobs` output is shown below, as it appears in the logger window and the CASA log file or specified output file.
@@ -253,7 +247,7 @@ SUMMARY['listobs'] = {
 # ================================================================================
 #            MeasurementSet Name:  17B-197.sb34290063.eb34589992.58039.86119096065.ms      MS Version 2
 # ================================================================================
-#    Observer: Prof. Anthony H. Gonzalez     Project: uid://evla/pdb/34052589  
+#    Observer: Prof. Anthony H. Gonzalez     Project: uid://evla/pdb/34052589
 # Observation: EVLA
 # Data records: 5290272       Total elapsed time = 2853 seconds
 #    Observed from   13-Oct-2017/20:40:09.0   to   13-Oct-2017/21:27:42.0 (UTC)
@@ -270,14 +264,14 @@ SUMMARY['listobs'] = {
 #               21:21:06.0 - 21:22:27.0     8      0 J1549+5038              151632  [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]  [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3] [CALIBRATE_AMPLI#UNSPECIFIED,CALIBRATE_PHASE#UNSPECIFIED]
 #               21:22:30.0 - 21:27:03.0     9      2 3C286                   511056  [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]  [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3] [CALIBRATE_BANDPASS#UNSPECIFIED,CALIBRATE_FLUX#UNSPECIFIED]
 #               21:27:06.0 - 21:27:42.0    10      2 3C286                    67392  [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]  [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3] [CALIBRATE_BANDPASS#UNSPECIFIED,CALIBRATE_FLUX#UNSPECIFIED]
-#            (nRows = Total number of rows per scan) 
+#            (nRows = Total number of rows per scan)
 # Fields: 3
 #   ID   Code Name                RA               Decl           Epoch   SrcId      nRows
 #   0    NONE J1549+5038          15:49:17.468534 +50.38.05.78820 J2000   0        1561248
 #   1    NONE MOO_1506+5136       15:06:20.353700 +51.36.53.63460 J2000   1        3150576
 #   2    NONE 3C286               13:31:08.287984 +30.30.32.95886 J2000   2         578448
 # Spectral Windows:  (16 unique spectral windows and 1 unique polarization setups)
-#   SpwID  Name           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs          
+#   SpwID  Name           #Chans   Frame   Ch0(MHz)  ChanWid(kHz)  TotBW(kHz) CtrFreq(MHz) BBC Num  Corrs
 #   0      EVLA_C#A0C0#0      64   TOPO    4488.000      2000.000    128000.0   4551.0000       12  RR  RL  LR  LL
 #   1      EVLA_C#A0C0#1      64   TOPO    4616.000      2000.000    128000.0   4679.0000       12  RR  RL  LR  LL
 #   2      EVLA_C#A0C0#2      64   TOPO    4744.000      2000.000    128000.0   4807.0000       12  RR  RL  LR  LL

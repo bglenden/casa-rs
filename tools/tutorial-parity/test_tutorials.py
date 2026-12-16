@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import subprocess
 import sys
@@ -19,11 +20,45 @@ TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 
-from compare_helpers import is_casa_image_dir  # noqa: E402
+from compare_helpers import compare_listobs_summary, is_casa_image_dir, task_errors  # noqa: E402
 from fetch_casaguide import wikitext_to_jupytext  # noqa: E402
 from html_report import classify_result, collect_results_from_work_root, write_html_report  # noqa: E402
 from plot_compare import compare_png_pairs, inspect_png  # noqa: E402
 from run_tutorial_parity import check_all, load_registry, write_summary  # noqa: E402
+
+
+def test_caught_execution_errors_are_not_deferred_steps(tmp_path: Path) -> None:
+    casa, native = tmp_path / "casa", tmp_path / "native"
+    for root in (casa, native):
+        root.mkdir()
+        summary = {"deferred": {"plotants": "outside 1.0"}, "task_gaps": {"concat": "bad table"}}
+        (root / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    errors = task_errors(casa, native)
+    assert errors == {"casa/task_gaps/concat": "bad table", "native/task_gaps/concat": "bad table"}
+    assert classify_result({"passed": True, "comparison": {"task_errors": errors}})[0] == "FAIL"
+    (native / "summary.json").write_text(json.dumps({"plotms_errors": {"test.png": "bad axis"}}))
+    assert task_errors(casa, native)["native/plotms_errors/test.png"] == "bad axis"
+
+
+def test_listobs_requires_real_counts_for_each_dataset(tmp_path: Path) -> None:
+    casa, native = tmp_path / "casa", tmp_path / "native"
+    casa.mkdir()
+    native.mkdir()
+
+    def compare(left, right):
+        for root, record in ((casa, left), (native, right)):
+            (root / "summary.json").write_text(json.dumps({"listobs": record}), encoding="utf-8")
+        return compare_listobs_summary(casa, native)["passed"]
+
+    for missing in ({}, {"num_fields": 0, "nscans": 0}, {"nfields": 2, "numrecords": 3}):
+        assert not compare(missing, missing)
+    obs = {"nfields": 2, "numrecords": 3, "scan_5": {}}
+    assert compare(obs, obs)
+    both = {"one.ms": obs, "two.ms": obs}
+    assert compare(both, both)
+    assert not compare(both, {"one.ms": obs})
+    for delta in ({"nfields": 3}, {"numrecords": 2}, {"scan_7": {}}):
+        assert not compare(both, both | {"two.ms": obs | delta})
 
 
 class WikitextConverterTests(unittest.TestCase):
@@ -105,6 +140,128 @@ class RegistryAndTutorialStructureTests(unittest.TestCase):
 
     def test_implemented_tutorials_pass_structural_checks(self) -> None:
         self.assertEqual(check_all(require_jupytext=False), 0)
+
+
+def test_registered_m100_combination_supplies_the_total_power_input() -> None:
+    combine = next(t for t in load_registry() if t["id"] == "alma_m100_band3_combine")
+    inputs = [Path(name) for d in combine["datasets"] for name in d["requires"]]
+    tp = next(item for item in inputs if item.name == "M100_TP_CO_cube.spw3.image.bl")
+    assert tp.parent.name in (REPO_ROOT / combine["script"]).read_text(encoding="utf-8")
+
+
+def test_archive_cannot_write_outside_tutorial_data(tmp_path: Path) -> None:
+    import tarfile
+
+    from run_tutorial_parity import stage_datasets
+
+    data = tmp_path / "data"
+    data.mkdir()
+    with tarfile.open(data / "example.tar", "w") as archive:
+        archive.addfile(tarfile.TarInfo("../not-an-input"))
+    entry = {"datasets": [{"kind": "tar", "filename": "example.tar"}]}
+    with pytest.raises(tarfile.FilterError):
+        stage_datasets(entry, data, allow_download=False)
+    assert not (tmp_path / "not-an-input").exists()
+
+
+def test_casa_directory_ignores_non_child_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import run_tutorial_parity as runner
+
+    index = b'<a href="../"><a href="https://other.invalid/"><a href="..%2Fbad"><a href="table.dat">'
+    monkeypatch.setattr(runner, "urlopen", lambda url, timeout: io.BytesIO(index))
+    files = []
+    monkeypatch.setattr(runner, "_download_file", lambda url, dest: files.append((url, dest)))
+    runner._download_casadir("https://example.invalid/image/", tmp_path)
+    assert files == [("https://example.invalid/image/table.dat", tmp_path / "table.dat")]
+
+
+def test_rerun_does_not_reuse_passing_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import run_tutorial_parity as runner
+
+    entry = {"id": "example", "phase": "1.0", "script": "unused", "datasets": []}
+    work = tmp_path / "work"
+    run = work / "example"
+    run.mkdir(parents=True)
+    (run / "comparison.json").write_text('{"passed": true}', encoding="utf-8")
+
+    def fake_engine(script, engine, interpreter, work_dir, data_dir, log_path, **kwargs):
+        log_path.write_text(f"$ python script.py (engine={engine}, rc=0, elapsed=1.0s)\\n")
+        return 0, 1.0
+
+    monkeypatch.setattr(runner, "_run_engine", fake_engine)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 2, "", "error"))
+    args = dict(work_root=work, casa_python=Path("casa"), native_python=Path("native"),
+                measures_path=tmp_path, allow_download=False, timeout=120)
+    result = runner.run_tutorial(entry, data_root=tmp_path / "data", **args)
+    assert not result["passed"]
+    assert not collect_results_from_work_root(work, [entry])[0]["passed"]
+    with pytest.raises(ValueError, match="separate"):
+        runner.run_tutorial(entry, data_root=work, **args)
+
+
+def test_interrupted_guide_preserves_partial_log_and_runs_next_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import run_tutorial_parity as runner
+
+    entry = {"id": "example", "phase": "1.0", "script": "unused", "datasets": []}
+
+    def run(command, **kwargs):
+        if command[0] == "casa":
+            raise subprocess.TimeoutExpired(command, 2, output=b"last image", stderr=b"in progress")
+        return subprocess.CompletedProcess(command, 0, "native completed", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = runner.run_tutorial(
+        entry, data_root=tmp_path / "data", work_root=tmp_path / "work", casa_python=Path("casa"),
+        native_python=Path("native"), measures_path=tmp_path, allow_download=False, timeout=2,
+    )
+    assert not result["passed"] and (result["casa_rc"], result["native_rc"]) == (124, 0)
+    log = (tmp_path / "work/example/casa.log").read_text()
+    assert "last image" in log and "in progress" in log and "Timed out after 2s" in log
+
+
+def test_batch_records_missing_data_and_replaces_old_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import run_tutorial_parity as runner
+
+    entries = [
+        {"id": tid, "phase": "1.0", "status": "implemented", "script": "example.py",
+         "datasets": [{"kind": "tar", "filename": "missing.tar"}]}
+        for tid in ("first", "second")
+    ]
+    work = tmp_path / "work"
+    (work / "first").mkdir(parents=True)
+    (work / "first/comparison.json").write_text('{"passed":true}')
+    for engine in ("casa", "native"):
+        (work / f"first/{engine}.log").write_text(f"(engine={engine}, rc=0, elapsed=1.0s)\n")
+    monkeypatch.setattr(runner, "load_registry", lambda: entries)
+    monkeypatch.setattr(sys, "argv", ["run", "--all-implemented", "--work-root", str(work),
+                                      "--data-root", str(tmp_path / "data")])
+    assert runner.main() == 1
+    results = json.loads((work / "summary.json").read_text())
+    assert len(results) == 2 and results == collect_results_from_work_root(work, entries)
+    assert all(not r["passed"] and "missing.tar" in r["comparison"]["error"] for r in results)
+
+
+def test_named_tutorial_sumwt_uses_peak_tolerance(monkeypatch: pytest.MonkeyPatch) -> None:
+    import numpy as np
+    from compare_products import _load_module
+
+    tc = _load_module("tclean_compare", REPO_ROOT / "tools/casa-compat/tclean_compare.py")
+    monkeypatch.setattr(tc, "metadata", lambda *args: dict.fromkeys((
+        "unit", "stokes", "units", "codes", "projection", "referencevalue", "referencepixel",
+        "increment", "restfreq", "projection_parameters",
+    ), 0))
+
+    class Reader:
+        def read(self, path):
+            return np.array([1.00006 if path == "native" else 1.0]), np.array([True]), None
+
+    def passes(name):
+        return tc.compare_product("native", "casa", name, Reader(), None, np)["passed"]
+
+    assert passes("Donly.image") and not passes("Donly.sumwt")
 
 
 class PlotCompareTests(unittest.TestCase):
