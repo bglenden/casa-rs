@@ -14,15 +14,15 @@ revision of the [NRAO CASA Guide](https://casaguides.nrao.edu/index.php/Main_Pag
 
 Use a checkout of this repository and a Python environment with
 [`casa-rs-python` and the measures data](../docs/install.md). For plots,
-install the `plot` extra. Set `CASA_RS_MEASURESPATH` to the measures
-directory containing `alma/simmos`. From the root of the checkout, run
+install the `plot` extra. The checkout includes the antenna configuration
+and FITS model. From the root of the checkout, run
 
 ```sh
 repo="$PWD"
 mkdir -p "$repo/target"
 work="$(mktemp -d "$repo/target/ppdisk.XXXXXXXX")"
 cp "$repo/libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits" "$work/"
-export CASA_RS_TUTORIAL_ANTENNALIST="$CASA_RS_MEASURESPATH/alma/simmos/alma.out20.cfg"
+export CASA_RS_TUTORIAL_ANTENNALIST="$repo/libs/casa/casa-simulation/tests/data/readantenna/alma.out20.cfg"
 (cd "$work" && python "$repo/tutorials/sim_alma_ppdisk.py")
 ```
 

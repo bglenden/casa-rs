@@ -337,7 +337,7 @@
           "kind": "tar",
           "url": "https://casa.nrao.edu/Data/EVLA/17B-197/17B-197.sb34290063.eb34589992.58039.86119096065.tar",
           "filename": "17B-197.sb34290063.eb34589992.58039.86119096065.tar",
-          "sha256": null,
+          "sha256": "7af83a915fb7f4d02e842e4095c334deeb1ce08dedd6a5ffa8c408e3b1fb45f2",
           "extract": true,
           "copy": false,
           "requires": ["17B-197.sb34290063.eb34589992.58039.86119096065.ms"]
@@ -585,6 +585,12 @@
           "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/sim_inputs/ppdisk672_GHz_50pc.fits",
           "filename": "ppdisk672_GHz_50pc.fits",
           "sha256": "e4416bfa0732251d5a7fef48e6c6f9cf8426de264626b63e7ad42fa76faef70e"
+        },
+        {
+          "kind": "repo_file",
+          "repo_path": "libs/casa/casa-simulation/tests/data/readantenna/alma.out20.cfg",
+          "filename": "alma.out20.cfg",
+          "sha256": "65b7e6a2f33bdb0d8cac21fd2c8e3710f43adcc371479d1c2ef0f1773dccbe8f"
         }
       ],
       "tasks": ["imhead", "importfits", "simobserve", "simanalyze", "image", "quanta"],
