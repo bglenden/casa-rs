@@ -110,7 +110,8 @@ gh workflow run ci.yml --ref <pr-branch> -f scope=affected -f base_sha=<merge-ba
 Use static, affected, full or release scope as required by the missing
 evidence. Verify selected jobs and their results on the revision before
 merging. A hosted branch for a fork PR requires authorization. Nightly CI
-covers `main`, and tagged release CI gates publication.
+covers `main`. Publication requires release CI or the evidence from a
+qualified [RC promotion](docs/release-process.md#promote-the-rc-to-final).
 
 ## Evidence source and turnaround
 
@@ -581,7 +582,7 @@ scientific failure.
 
 ## Coverage
 
-- Version-tag CI enforces 75% line coverage (`scripts/run-coverage.sh --ci-like`).
+- Release CI enforces 75% line coverage (`scripts/run-coverage.sh --ci-like`).
 - The gate combines Rust tests with the existing Python integration suite
   to count Rust lines exercised through the native extension. Hosted release
   coverage adds `--casa-pairs` for selected MeasurementSet, table, and image
@@ -608,7 +609,10 @@ separately. Script validation alone establishes no scientific agreement.
 ## Releases and waivers
 
 Use the [release process](docs/release-process.md) for the untagged candidate's
-required gates. Performance evidence is informational unless
+required gates. An accepted RC can supply unchanged results for final
+promotion after `scripts/release_candidate.py check` and evidence review.
+Run `python3 -B scripts/test-release-candidate.py` to test the eligibility,
+workflow and artifact checks offline. Performance evidence is informational unless
 `CASA_RS_ENFORCE_PERF=1` is set. The owner may waive named review or check
 gates. Record a waiver as a waiver and preserve behavioral and interop
 acceptance.

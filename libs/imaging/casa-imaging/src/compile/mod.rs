@@ -1137,7 +1137,7 @@ impl AwPlan {
     /// (#735: a cell's conjugate beam and its lookup depend on the whole
     /// frequency list). Reuse needs a directory generated for this request,
     /// complete and holding nothing else. Generation fills in the absent
-    /// cells of such a directory, and clears and regenerates any other.
+    /// cells of a matching or empty directory and refuses any other.
     /// Regeneration clears the cache first. The loader then checks each
     /// cell's sky increment against the image.
     ///
@@ -1182,19 +1182,14 @@ impl AwPlan {
         let shared = NativeCacheLock::shared(root)?;
         let state = AwCatalog::native_cache_state(root, input)?;
         let fill = match policy {
-            NativeAwCachePolicy::ReuseOnly if state.reusable() => return Ok((shared, None)),
-            NativeAwCachePolicy::ReuseOnly => {
-                return Err(PrepareError::AwCacheNotReusable { state });
+            NativeAwCachePolicy::ReuseOnly | NativeAwCachePolicy::GenerateMissing
+                if state.reusable() =>
+            {
+                return Ok((shared, None));
             }
-            NativeAwCachePolicy::GenerateMissing if state.reusable() => return Ok((shared, None)),
             NativeAwCachePolicy::GenerateMissing if state.fillable() => true,
-            NativeAwCachePolicy::GenerateMissing => {
-                tracing::warn!(
-                    "native AW cache {} does not belong to this request ({state}); \
-                     regenerating it",
-                    root.display()
-                );
-                false
+            NativeAwCachePolicy::ReuseOnly | NativeAwCachePolicy::GenerateMissing => {
+                return Err(PrepareError::AwCacheNotReusable { state });
             }
             NativeAwCachePolicy::Regenerate => false,
         };

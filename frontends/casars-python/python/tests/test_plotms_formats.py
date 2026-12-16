@@ -28,6 +28,42 @@ def test_elevation_against_time_uses_array_position_per_buffer(tmp_path):
     assert output.with_suffix(".png").read_bytes().startswith(b"\x89PNG")
 
 
+def test_uv_distance_uses_time_averaged_visibilities_before_model_division(tmp_path):
+    source = trial_store(tmp_path, "ms_trial.ms")
+    ms = table()
+    assert ms.open(str(source), nomodify=False)
+    try:
+        times = ms.getcol("TIME")
+        i = np.rint((times - times.min()) / 10)
+        baseline = (ms.getcol("ANTENNA1") == 0) & (ms.getcol("ANTENNA2") == 1)
+        weights = ms.getcol("WEIGHT")[0, baseline]
+        shape = ms.getcol("DATA").shape
+        assert ms.addcols({"MODEL_DATA": ms.getcoldesc("DATA")})
+        for column, values in (("DATA", 2 + 1j * i), ("MODEL_DATA", 1 + i)):
+            assert ms.putcol(column, np.broadcast_to(values, shape).astype(np.complex64))
+        assert ms.putcol("FLAG", np.zeros(shape, dtype=bool))
+        assert ms.putcol("FLAG_ROW", np.zeros_like(times, dtype=bool))
+        assert ms.putcol("UVW", np.stack((2 * i + 5, 12 - i, np.zeros_like(i))))
+    finally:
+        ms.close()
+    output = tmp_path / "ratio.txt"
+    args = dict(vis=str(source), xaxis="uvdist", yaxis="amp", ydatacolumn="data/model_vector",
+                avgtime="30", antenna="0&1", spw="0:1", correlation="XX", showgui=False, overwrite=True)
+    assert tasks.plotms(**args, plotfile=str(output)) is None
+    points = [line.split() for line in output.read_text().splitlines() if line and not line.startswith("#")]
+    # CASA averages each group of three integrations in UVW, DATA
+    # and MODEL_DATA vectors independently before projecting either axis.
+    weights = weights.reshape(-1, 3)
+    centres = (i[baseline].reshape(-1, 3) * weights).sum(axis=1) / weights.sum(axis=1)
+    expected = np.column_stack((
+        np.hypot(2 * centres + 5, 12 - centres), np.abs(2 + 1j * centres) / (1 + centres),
+    ))
+    np.testing.assert_allclose(np.array([point[:2] for point in points], float), expected, rtol=5e-6)
+    image = output.with_suffix(".png")
+    assert tasks.plotms(**args, plotfile=str(image)) is None
+    assert image.read_bytes().startswith(b"\x89PNG")
+
+
 def test_field_against_time_uses_one_point_per_buffer(tmp_path):
     source = trial_store(tmp_path, "ms_trial.ms")
     output = tmp_path / "field.txt"

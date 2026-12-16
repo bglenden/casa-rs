@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Laws of [`AwPlan::deploy`] (#735): a native cache generated for a wider
 //! SPW selection names the subset's cells and holds different ones, so
-//! `generate-missing` regenerates it and `reuse-only` refuses it.
+//! only an explicit `regenerate` may replace it (#450).
 
 use casa_imaging_model::{
     EvlaDishSurface, NativeAwFrequencyGroup, NativeAwGrid, NativeAwRequestInput, NativeAwTerms,
@@ -115,26 +115,34 @@ fn wide_cache() -> tempfile::TempDir {
 }
 
 #[test]
-fn generate_missing_regenerates_a_cache_of_another_selection() {
+fn only_explicit_regeneration_replaces_a_cache_of_another_selection() {
     let root = wide_cache();
-    plan(root.path(), NativeAwCachePolicy::GenerateMissing)
+    for policy in [
+        NativeAwCachePolicy::GenerateMissing,
+        NativeAwCachePolicy::ReuseOnly,
+    ] {
+        let Err(PrepareError::AwCacheNotReusable { state }) =
+            plan(root.path(), policy).deploy(AMPLE)
+        else {
+            panic!("{policy:?} accepted a cache of another selection");
+        };
+        assert_eq!(state.manifest, NativeManifest::Differs);
+        assert_eq!(state.present, state.expected);
+        assert!(state.foreign > 0);
+        assert!(
+            AwCatalog::native_cache_state(root.path(), &wide())
+                .unwrap()
+                .reusable()
+        );
+    }
+    plan(root.path(), NativeAwCachePolicy::Regenerate)
         .deploy(AMPLE)
-        .expect("deploy");
-    let state = AwCatalog::native_cache_state(root.path(), &subset()).expect("state");
-    assert!(state.reusable(), "{state}");
-}
-
-#[test]
-fn reuse_only_refuses_a_cache_of_another_selection() {
-    let root = wide_cache();
-    let Err(PrepareError::AwCacheNotReusable { state }) =
-        plan(root.path(), NativeAwCachePolicy::ReuseOnly).deploy(AMPLE)
-    else {
-        panic!("reuse-only accepted a cache of another selection");
-    };
-    assert_eq!(state.manifest, NativeManifest::Differs);
-    assert_eq!(state.present, state.expected);
-    assert!(state.foreign > 0);
+        .expect("explicit replacement");
+    assert!(
+        AwCatalog::native_cache_state(root.path(), &subset())
+            .unwrap()
+            .reusable()
+    );
 }
 
 #[test]
@@ -167,27 +175,27 @@ fn a_cache_in_use_is_not_regenerated_under_its_run() {
     let running = plan_for(root.path(), NativeAwCachePolicy::GenerateMissing, wide())
         .deploy(AMPLE)
         .expect("the first run deploys");
-    for policy in [
-        NativeAwCachePolicy::GenerateMissing,
-        NativeAwCachePolicy::Regenerate,
-    ] {
-        let Err(PrepareError::AwCatalog(error)) = plan(root.path(), policy).deploy(AMPLE) else {
-            panic!("{policy:?} replaced a cache in use");
-        };
-        assert!(error.to_string().contains("another run"), "{error}");
-        assert!(
-            AwCatalog::native_cache_state(root.path(), &wide())
-                .expect("state")
-                .reusable(),
-            "{policy:?} touched the cache in use"
-        );
-    }
+    assert!(matches!(
+        plan(root.path(), NativeAwCachePolicy::GenerateMissing).deploy(AMPLE),
+        Err(PrepareError::AwCacheNotReusable { .. })
+    ));
+    let Err(PrepareError::AwCatalog(error)) =
+        plan(root.path(), NativeAwCachePolicy::Regenerate).deploy(AMPLE)
+    else {
+        panic!("replaced a cache in use");
+    };
+    assert!(error.to_string().contains("another run"), "{error}");
+    assert!(
+        AwCatalog::native_cache_state(root.path(), &wide())
+            .unwrap()
+            .reusable()
+    );
     // Another reader of the same request shares it.
     let sharing = plan_for(root.path(), NativeAwCachePolicy::ReuseOnly, wide())
         .deploy(AMPLE)
         .expect("a second reader shares the cache");
     drop((running, sharing));
-    plan(root.path(), NativeAwCachePolicy::GenerateMissing)
+    plan(root.path(), NativeAwCachePolicy::Regenerate)
         .deploy(AMPLE)
         .expect("regenerated once the runs end");
     assert!(

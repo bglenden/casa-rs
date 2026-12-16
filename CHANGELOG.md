@@ -15,6 +15,16 @@ All notable high-level changes to `casa-rs` are summarized in this file.
 - Bounded memory for large flagging and plotting batches. Kept donor
   metadata and separate raw ASDM tables with provenance when combining
   supported MSv2 inputs.
+- Corrected PlotMS autoscaling for equal axis limits and enabled time-averaged
+  visibility ratios against UV distance. Fixed finite-interval gain grouping
+  across missing scans.
+- Preserved mixed table edits and published row counts on append.
+  Repeated spectral-window selections retain all channel ranges.
+  Omitted calibration mappings stay independent across calls.
+- Preserved gridding memory metadata on standalone deconvolution products.
+  For a native AW cache from a different request, choose another cache
+  directory or request `native_cf_policy="regenerate"` explicitly.
+  `generate-missing` now leaves the mismatched cache intact.
 
 ### Trying RC3
 

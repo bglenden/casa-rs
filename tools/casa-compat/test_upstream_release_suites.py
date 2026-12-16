@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 COMPAT_TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = COMPAT_TOOLS_DIR.parents[1]
@@ -15,6 +15,124 @@ if str(COMPAT_TOOLS_DIR) not in sys.path:
 
 import run_upstream_release_suites as release_runner  # noqa: E402
 import upstream_casa_suite  # noqa: E402
+
+
+def test_stage_mms_preserves_shared_subtables_inside_the_copy(tmp_path: Path) -> None:
+    # The suite directory can itself contain a link into casatestdata.
+    source = tmp_path / "observations"
+    master = source / "SUBMSS/b.ms/FIELD"
+    master.mkdir(parents=True)
+    (master / "table.dat").write_text("J2000")
+    (master / "table.lock").write_bytes(b"lock")
+    (source / "FIELD").symlink_to("SUBMSS/b.ms/FIELD")
+    (source / "SUBMSS/a.ms").mkdir()
+    (source / "SUBMSS/a.ms/FIELD").symlink_to("../b.ms/FIELD")
+    independent = source / "SUBMSS/c.ms/FIELD"
+    independent.mkdir(parents=True)
+    (independent / "table.dat").write_text("J2000")
+    group = tmp_path / "unittest/task"
+    group.mkdir(parents=True)
+    (group / "input.mms").symlink_to(source)
+
+    staged = tmp_path / "stage/input.mms"
+    upstream_casa_suite.copy_fixture(group, staged.parent)
+    copied = staged / "SUBMSS/b.ms/FIELD"
+    assert not staged.is_symlink()
+    assert not copied.is_symlink()
+    assert not copied.samefile(master)
+    assert (copied / "table.lock").read_bytes() == b"lock"
+    for alias in (staged / "FIELD", staged / "SUBMSS/a.ms/FIELD"):
+        assert alias.samefile(copied)
+        assert not alias.readlink().is_absolute()
+    (staged / "FIELD/table.dat").write_text("SATURN")
+    assert (copied / "table.dat").read_text() == "SATURN"
+    assert (staged / "SUBMSS/c.ms/FIELD/table.dat").read_text() == "J2000"
+    assert (master / "table.dat").read_text() == "J2000"
+
+
+def test_stage_mms_detects_aliases_even_when_mount_hides_links(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "input.mms"
+    master = source / "SUBMSS/first.ms/FIELD"
+    master.mkdir(parents=True)
+    (master / "table.dat").write_text("J2000")
+    (source / "FIELD").symlink_to(master)
+    # Model a network mount that presents the link as a normal directory.
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    staged = tmp_path / "stage.mms"
+    upstream_casa_suite.copy_fixture(source, staged)
+    assert (staged / "FIELD").samefile(staged / "SUBMSS/first.ms/FIELD")
+    assert not (staged / "FIELD").samefile(master)
+
+
+def test_shell_sensitive_report_path_keeps_fixture_commands_safe(tmp_path, monkeypatch):
+    # Some upstream tests pass paths from ctsys.resolve directly to os.system.
+    output = tmp_path / "external (disk)" / "reports"
+    output.mkdir(parents=True)
+    data = tmp_path / "data"
+    (data / "unittest/flagdata").mkdir(parents=True)
+    (data / "unittest/flagdata/example.txt").write_text("sample")
+    suite = next(s.path for s in release_runner.discover_suites() if s.name == "flagdata")
+    scratch = []
+
+    def capture(command, *, cwd, env, stdout, **kwargs):
+        fixtures = Path(env["CASARS_UPSTREAM_TEST_DATA"]).resolve()
+        assert not fixtures.is_relative_to(output)
+        assert cwd.parent == fixtures.parent
+        assert (fixtures / "unittest/flagdata/example.txt").read_text() == "sample"
+        assert Path(stdout.name).parent == output
+        assert Path(command[command.index("--junitxml") + 1]).parent == output
+        scratch.append(fixtures.parent)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(upstream_casa_suite.subprocess, "run", capture)
+    assert upstream_casa_suite.run_suite(suite, data, "casa", output, None, None, []) == 0
+    assert len(scratch) == 1 and not scratch[0].exists()
+
+
+def test_missing_stale_empty_and_all_skipped_results_fail(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "quanta-casa-rs.xml"
+    args = ["--implementation", "casa-rs", "--suite", "quanta", "--out", str(tmp_path)]
+    monkeypatch.delenv("CASA_RS_TESTDATA_ROOT", raising=False)
+    path.write_text('<testsuite tests="1"/>')
+
+    def run(*args, **kwargs):
+        if result:
+            path.write_text(result)
+        return 0
+
+    monkeypatch.setattr(upstream_casa_suite, "run_suite", run)
+    for result in (
+        "", "<partial", '<testsuite tests="0"/>', '<testsuite tests="1"/>',
+        '<testsuite tests="1" skipped="1"><testcase name="a"><skipped/></testcase></testsuite>',
+        '<testsuite tests="2"><testcase name="a"/><testcase name="a"/></testsuite>',
+        '<testsuite tests="1"><testcase name="x"><failure/></testcase></testsuite>',
+    ):
+        assert release_runner.main(args) == 1
+    result = '<testsuite tests="1"><testcase name="a"/></testsuite>'
+    assert release_runner.main(args) == 0
+
+
+def test_paired_runs_reconcile_ids_and_skips(tmp_path, monkeypatch) -> None:
+    args = ["--implementation", "both", "--suite", "quanta", "--out", str(tmp_path)]
+    monkeypatch.delenv("CASA_RS_TESTDATA_ROOT", raising=False)
+
+    def run(suite, data, mode, output, *args, **kwargs):
+        names = ("a", "b") if mode == "casa" else native
+        (output / f"quanta-{mode}.xml").write_text(
+            f'<testsuite tests="2" skipped="1"><testcase name="{names[0]}"/>'
+            f'<testcase name="{names[1]}"><skipped/></testcase></testsuite>'
+        )
+        return 0
+
+    monkeypatch.setattr(upstream_casa_suite, "run_suite", run)
+    for native, discrepancy in (
+        (("other", "b"), "Missing from casa-rs ::a"),
+        (("b", "a"), "Different skip status for ::a"),
+    ):
+        assert release_runner.main(args) == 1
+        assert discrepancy in (tmp_path / "summary.md").read_text()
+    native = ("a", "b")
+    assert release_runner.main(args) == 0
 
 
 def test_discovery_covers_all_implemented_tasks_and_upstream_tools() -> None:
@@ -70,11 +188,16 @@ def test_scope_and_fixture_maps_reference_known_suites() -> None:
 def test_junit_xml_parse_and_summary_markdown(tmp_path: Path) -> None:
     xml_path = tmp_path / "quanta-casa-rs.xml"
     xml_path.write_text(
-        '<testsuites><testsuite tests="12" failures="0" errors="0" skipped="1" time="0.42"/></testsuites>',
+        '<testsuites><testsuite tests="2" failures="0" errors="0" skipped="1" time="0.42">'
+        '<testcase classname="Unit" name="a"/><testcase classname="Unit" name="b">'
+        '<skipped/></testcase></testsuite></testsuites>',
         encoding="utf-8",
     )
     stats = release_runner.parse_junit_xml(xml_path)
-    assert stats == {"tests": 12, "failures": 0, "errors": 0, "skipped": 1, "time": 0.42}
+    assert stats == {
+        "tests": 2, "failures": 0, "errors": 0, "skipped": 1, "time": 0.42,
+        "cases": {"Unit::a": "passed", "Unit::b": "skipped"}, "case_problems": [],
+    }
 
     md = release_runner.render_summary_markdown(
         {

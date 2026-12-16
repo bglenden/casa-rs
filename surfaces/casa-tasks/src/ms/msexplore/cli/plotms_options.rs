@@ -445,24 +445,23 @@ impl CliOptions {
         } else {
             self.avgtime.is_some()
         };
-        let visibility_column = |column: MsDataColumn| {
-            column.is_derived()
-                || matches!(
-                    column,
-                    MsDataColumn::Data | MsDataColumn::Corrected | MsDataColumn::Model
-                )
-        };
-        let supported_abscissa = self.x_axis.is_some_and(|axis| {
-            if axis == MsAxis::Time || ((channel_average || self.scalar) && axis == MsAxis::Channel)
-            {
+        let supported_abscissa = match self.x_axis {
+            Some(MsAxis::Time) => y.is_derived(),
+            Some(MsAxis::Channel) => (channel_average || self.scalar) && y.is_derived(),
+            Some(MsAxis::UvDistance) => {
                 y.is_derived()
-            } else {
-                axis.is_visibility_math()
-                    && visibility_column(x)
-                    && visibility_column(y)
+                    && !self.scalar
+                    && !channel_average
+                    && !(self.avgantenna || self.avgspw || self.avgfield || self.avgscan)
+                    && self.freqframe.is_none()
+            }
+            Some(axis) if axis.is_visibility_math() => {
+                x != MsDataColumn::Float
+                    && y != MsDataColumn::Float
                     && (x.is_derived() || y.is_derived())
             }
-        });
+            _ => false,
+        };
         supported_abscissa
             && self.y_axis.is_some_and(MsAxis::is_visibility_math)
             && self.y_axis2.is_none()
