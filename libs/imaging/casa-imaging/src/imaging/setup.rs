@@ -242,15 +242,11 @@ impl RefreshDemand {
                 .saturating_add(layout.record_support_bytes().saturating_mul(supports))
         };
         let records = payload(cycles);
-        // The fit must cover a new mask every cycle. For an uncapped
-        // automask, keep the one-cycle feasibility check so an early stop
-        // can still succeed on one worker. Actual records are admitted
-        // individually as each cycle completes.
-        let preflight_records = if dynamic && limit.is_none() {
-            payload(1)
-        } else {
-            records
-        };
+        // Keep the full record bound for worker selection. Without an
+        // explicit major-cycle limit, the threshold can end CLEAN before
+        // even the first minor cycle. Check one cycle up front for either
+        // mask kind and admit each retained record as it is produced.
+        let preflight_records = if limit.is_none() { payload(1) } else { records };
         Self {
             masks: 2 * layout.mask_bytes(masks) + layout.psf_cache_bytes(),
             results: layout.result_bytes(setup, masks, iterations),

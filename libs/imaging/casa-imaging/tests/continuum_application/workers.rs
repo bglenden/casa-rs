@@ -105,6 +105,34 @@ fn cycled_mfs(measurement_set: &Path, image_name: &Path, nmajor: i64) -> Imaging
     )
 }
 
+/// The MG0414 guide allows ten million iterations but stops at its flux
+/// threshold. A static mask does not make all possible cycles mandatory.
+#[test]
+fn an_uncapped_cube_can_stop_before_spending_its_iteration_budget() {
+    let _guard = EXECUTION_LOCK.lock().expect("execution lock");
+    let root = tempfile::tempdir().expect("test root");
+    let ms = thirty_two_channel_multi_row_measurement_set(root.path());
+    let cube = |name, limit| {
+        cleaned_cube(
+            &ms,
+            &root.path().join(name),
+            limit,
+            json!({ "niter": 10_000_000, "threshold": "1000Jy", "cycleniter": null }),
+        )
+    };
+    let outcome = run(&cube("uncapped", -1), 4, 64 << 20).expect("initial threshold fits");
+    assert_eq!(outcome.workers, 1);
+    assert_eq!(outcome.stop, Some(CleanStop::Threshold));
+    assert!(outcome.minor_cycles.is_empty());
+
+    // An explicit cycle limit still requests the full record allowance.
+    let capped = cube("explicit", 10_000_000);
+    assert!(matches!(
+        run(&capped, 4, 64 << 20),
+        Err(ApplicationDispatchError::Admission(error)) if error.phase == "products"
+    ));
+}
+
 /// #763 review (Astra, finding 1): a dirty cube whose gridding fits four
 /// workers but whose products do not fit four lanes publishes, on the
 /// most lanes that fit, rather than being refused after its gridding.
