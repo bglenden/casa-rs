@@ -112,3 +112,22 @@ The [shared repair in #2811](https://github.com/bglenden/casa-rs/pull/2811) was 
 The call reached the flux threshold after 18,754 iterations and five major cycles in 190.5 seconds. Peak process RSS was 3,920,625,664 bytes. The published axes and angles agreed with CASA’s single-precision beam metadata on the same PSFs for all 466 channels, including the 17 blank channels. On the same input **all eight products passed**. The restored image error was 0.00009653 and the source spectrum error was 0.00000220.
 
 Against the original CASA guide with its own calibration and flags, five products passed, including the restored image (0.0004033) and its PB-corrected counterpart. Both spectra had the absorption minimum in channel 277. The model, residual and sum of weights still failed as recorded above. See [the measurements](mg0414-beams.json) under `main_2811` for the actual written products. The timing comparisons used separate runs and cache conditions.
+
+## Unmodified last call on the revised release candidate (`a523333b1`)
+
+After [PR #2813](https://github.com/bglenden/casa-rs/pull/2813) backported the FFTW and imaging fixes to [release/1.0](https://github.com/bglenden/casa-rs/commit/a523333b1a18790fb328c4e8336483704dca94e3), the unmodified last `tclean` call from `tutorials/vla_mg0414_pband_line.py` (`niter=10000000`, no `nmajor`, `threshold='0.05Jy'`, `savemodel='none'`) was re-run using the hosted `1.0.0rc3` `cp312` macOS wheel (`ea834220...056c22f7`) on an APFS clone of the calibrated native final MeasurementSet with `CASA_RS_MEASURESPATH=/Users/brianglendenning/.casa/data`.
+
+The call finished cleanly (`exit_code=0`), stopping at the flux threshold (`stopcode=2`) after 18,754 iterations and five major cycles in 796.7606 seconds (`796.8897` seconds wrapper wall time; child `ru_maxrss` 3,881,385,984 bytes; sampled peak RSS 3,581,493,248 bytes). Compared against CASA `synthesisutils().fitPsfBeam` on a temporary copy of the written PSF, all 466 channels (449 nonblank planes plus all 17 blank fallback planes `[51..59, 148..155]`) agreed across `.psf`, `.image`, and `.image.pbcor` (`466/466` single-precision `float32` exact matches; double-precision max differences `1.78e-15` arcsec major, `0.0` minor, and `2.84e-14` deg PA).
+
+| Product | Separate guide inputs (`mgcube22-casa`) | Same native MS (`mgcube22-matched23`) |
+| --- | ---: | ---: |
+| Image | 0.00040326 (pass) | 0.00009653 (pass) |
+| Image PB-corrected | 0.00040335 (pass) | 0.00009657 (pass) |
+| Mask | 0.0 (pass) | 0.0 (pass) |
+| Primary beam | 0.0 (pass) | 0.0 (pass) |
+| PSF | 0.00004532 (pass) | 0.00001730 (pass) |
+| Model | 0.00312889 (fail) | 0.00034782 (pass) |
+| Residual | 0.00303347 (fail) | 0.00063455 (pass) |
+| Sum of weights | 0.00014661 (fail) | 0.00000213 (pass) |
+
+On the common native MeasurementSet **all eight products passed**, with source pixel `(131, 130)` spectrum normalized RMS `0.00000220` and absorption minimum in channel `277` in both runs. Against the independent CASA guide run (`mgcube22-casa`), **five products passed** (`image`, `image.pbcor`, `mask`, `pb`, `psf`), source pixel `(131, 130)` spectrum normalized RMS was `0.00002483` with absorption minimum in channel `277` in both runs, and `model`/`residual`/`sumwt` retained the previously isolated upstream calibration/flag differences. See `rc3_a523333b1` in [mg0414-beams.json](mg0414-beams.json).

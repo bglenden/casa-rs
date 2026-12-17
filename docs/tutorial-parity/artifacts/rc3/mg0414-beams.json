@@ -1302,5 +1302,443 @@
       "major_cycles": 5,
       "stop": "threshold"
     }
+  },
+  "rc3_a523333b1": {
+    "source": "a523333b1a18790fb328c4e8336483704dca94e3",
+    "wheel": "casa_rs_python-1.0.0rc3-cp312-cp312-macosx_11_0_arm64.whl",
+    "wheel_sha256": "ea834220aba4368dc80ee01f6af0228ce096fc29ec9e0ae457b9284c056c22f7",
+    "build": "Hosted cp312 RC3 wheel installed cleanly into $R/hosted24/env-3.12 on macOS 27.2.1 arm64 with CASA_RS_MEASURESPATH=/Users/brianglendenning/.casa/data. Ran unmodified last cube call from tutorials/vla_mg0414_pband_line.py (niter=10000000, no nmajor, savemodel=none, threshold=0.05Jy) on APFS-cloned calibrated native MeasurementSet.",
+    "nmajor": null,
+    "niter": 10000000,
+    "iterations": 18754,
+    "major_cycles": 5,
+    "stop": "threshold",
+    "stopcode": 2,
+    "cyclethreshold": 0.01646415889263153,
+    "seconds": 796.7606,
+    "wall_seconds": 796.8897,
+    "ru_maxrss_bytes": 3881385984,
+    "ps_peak_bytes": 3581493248,
+    "peak_bytes": 3881385984,
+    "beams": {
+      "nonblank_planes": 449,
+      "blank_indices": [
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        148,
+        149,
+        150,
+        151,
+        152,
+        153,
+        154,
+        155
+      ],
+      "exact_float_matches_psf": 54,
+      "exact_float_matches_image": 54,
+      "exact_float_matches_image_pbcor": 54,
+      "native_residual_restoringbeam": {},
+      "matched_casa_residual_restoringbeam": {},
+      "matched_casa_psf_restoringbeam": 466,
+      "max_major_diff_arcsec": 1.7763568394002505e-15,
+      "max_minor_diff_arcsec": 0.0,
+      "max_pa_diff_deg": 2.842170943040401e-14,
+      "max_internal_meta_diff_img_vs_psf": 0.0,
+      "max_internal_meta_diff_img_vs_pbcor": 0.0,
+      "channel_108_arcsec_deg": {
+        "native_image": [
+          13.33091640472412,
+          4.438798427581787,
+          -46.226776123046854
+        ],
+        "casa_fitPsfBeam_on_native_psf": [
+          13.330916404724121,
+          4.438798427581787,
+          -46.226776123046875
+        ],
+        "matched_casa_image": [
+          13.330914497375488,
+          4.4387993812561035,
+          -46.22674560546875
+        ]
+      },
+      "blank_channel_51_arcsec_deg": {
+        "native_image": [
+          13.420546531677246,
+          4.444209575653076,
+          -46.328002929687486
+        ],
+        "casa_fitPsfBeam_on_native_psf": [
+          13.420546531677246,
+          4.444209575653076,
+          -46.3280029296875
+        ],
+        "matched_casa_image": [
+          13.42054271697998,
+          4.44420862197876,
+          -46.3280029296875
+        ]
+      },
+      "exact_float32_matches_psf": 466,
+      "exact_float32_matches_image": 466,
+      "exact_float32_matches_image_pbcor": 466
+    },
+    "same_input": {
+      "products": {
+        "image": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 9.653484985008436e-05,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "image.pbcor": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 9.657364584405375e-05,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "mask": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.0,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "model": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.0003478205422432312,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "pb": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.0,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "psf": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 1.7304182786205973e-05,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "residual": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.0006345478608403576,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "sumwt": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 2.125362283458521e-06,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        }
+      },
+      "channels": {
+        "image": {
+          "nonzero_planes": 449,
+          "above_limit": 0,
+          "max_nrms": 0.0009450916199543117,
+          "worst_index": 205,
+          "max_abs": 0.0007075965404510498,
+          "zero_ref_with_error": [],
+          "pixel": [
+            131,
+            130
+          ],
+          "casa_peak": 3.104663133621216,
+          "native_peak": 3.104663372039795,
+          "nchan": 466,
+          "spectrum_nrms": 2.199635367979963e-06,
+          "spectrum_peak_error": 6.508827209472656e-05,
+          "feature_channel": 277,
+          "native_feature_channel": 277
+        },
+        "image.pbcor": {
+          "nonzero_planes": 449,
+          "above_limit": 0,
+          "max_nrms": 0.0009454924630226905,
+          "worst_index": 205,
+          "max_abs": 0.0007076114416122437,
+          "zero_ref_with_error": [],
+          "pixel": [
+            131,
+            130
+          ],
+          "casa_peak": 3.1046650409698486,
+          "native_peak": 3.1046652793884277,
+          "nchan": 466,
+          "spectrum_nrms": 2.199634002842246e-06,
+          "spectrum_peak_error": 6.508827209472656e-05,
+          "feature_channel": 277,
+          "native_feature_channel": 277
+        },
+        "model": {
+          "nonzero_planes": 449,
+          "above_limit": 3,
+          "max_nrms": 0.00575789726368439,
+          "worst_index": 305,
+          "max_abs": 0.008867621421813965,
+          "zero_ref_with_error": []
+        },
+        "psf": {
+          "nonzero_planes": 449,
+          "above_limit": 0,
+          "max_nrms": 0.00010881545232494335,
+          "worst_index": 185,
+          "max_abs": 5.370005965232849e-06,
+          "zero_ref_with_error": []
+        },
+        "residual": {
+          "nonzero_planes": 449,
+          "above_limit": 23,
+          "max_nrms": 0.006417002007900302,
+          "worst_index": 205,
+          "max_abs": 0.0015550144016742706,
+          "zero_ref_with_error": []
+        },
+        "pb": {
+          "nonzero_planes": 466,
+          "above_limit": 0,
+          "max_nrms": 0.0,
+          "worst_index": 0,
+          "max_abs": 0.0,
+          "zero_ref_with_error": []
+        },
+        "mask": {
+          "nonzero_planes": 466,
+          "above_limit": 0,
+          "max_nrms": 0.0,
+          "worst_index": 0,
+          "max_abs": 0.0,
+          "zero_ref_with_error": []
+        },
+        "sumwt": {
+          "nonzero_planes": 449,
+          "above_limit": 0,
+          "max_nrms": 7.3454088087272496e-06,
+          "worst_index": 205,
+          "max_abs": 638976.0,
+          "zero_ref_with_error": [],
+          "maximum_scale_error": 7.258401995799991e-06
+        }
+      },
+      "passing_products": [
+        "image",
+        "image.pbcor",
+        "mask",
+        "model",
+        "pb",
+        "psf",
+        "residual",
+        "sumwt"
+      ],
+      "all_passed": true
+    },
+    "separate_guide_inputs": {
+      "products": {
+        "image": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.0004032624326068598,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "image.pbcor": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.0004033505263543609,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "mask": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.0,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "model": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.0031288885196945402,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": false
+        },
+        "pb": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.0,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "psf": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 4.532263654932861e-05,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": true
+        },
+        "residual": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.003033466725630987,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": false
+        },
+        "sumwt": {
+          "shape_equal": true,
+          "mask_mismatch": 0,
+          "finite": true,
+          "nrms": 0.00014661080961308575,
+          "unit_ok": true,
+          "coord_ok": true,
+          "passed": false
+        }
+      },
+      "channels": {
+        "image": {
+          "nonzero_planes": 449,
+          "above_limit": 15,
+          "max_nrms": 0.001973164761370319,
+          "worst_index": 162,
+          "max_abs": 0.004366636276245117,
+          "zero_ref_with_error": [],
+          "pixel": [
+            131,
+            130
+          ],
+          "casa_peak": 3.1045777797698975,
+          "native_peak": 3.104663372039795,
+          "nchan": 466,
+          "spectrum_nrms": 2.4829055226509356e-05,
+          "spectrum_peak_error": 0.00035643577575683594,
+          "feature_channel": 277,
+          "native_feature_channel": 277
+        },
+        "image.pbcor": {
+          "nonzero_planes": 449,
+          "above_limit": 15,
+          "max_nrms": 0.0019735350600451505,
+          "worst_index": 162,
+          "max_abs": 0.004366636276245117,
+          "zero_ref_with_error": [],
+          "pixel": [
+            131,
+            130
+          ],
+          "casa_peak": 3.1045796871185303,
+          "native_peak": 3.1046652793884277,
+          "nchan": 466,
+          "spectrum_nrms": 2.4829039816864313e-05,
+          "spectrum_peak_error": 0.00035643577575683594,
+          "feature_channel": 277,
+          "native_feature_channel": 277
+        },
+        "model": {
+          "nonzero_planes": 449,
+          "above_limit": 214,
+          "max_nrms": 0.015235312729090919,
+          "worst_index": 74,
+          "max_abs": 0.019087929278612137,
+          "zero_ref_with_error": []
+        },
+        "psf": {
+          "nonzero_planes": 449,
+          "above_limit": 0,
+          "max_nrms": 0.0003924966009067882,
+          "worst_index": 287,
+          "max_abs": 0.00015829503536224365,
+          "zero_ref_with_error": []
+        },
+        "residual": {
+          "nonzero_planes": 449,
+          "above_limit": 235,
+          "max_nrms": 0.01596006899728769,
+          "worst_index": 162,
+          "max_abs": 0.005154572427272797,
+          "zero_ref_with_error": []
+        },
+        "pb": {
+          "nonzero_planes": 466,
+          "above_limit": 0,
+          "max_nrms": 0.0,
+          "worst_index": 0,
+          "max_abs": 0.0,
+          "zero_ref_with_error": []
+        },
+        "mask": {
+          "nonzero_planes": 466,
+          "above_limit": 0,
+          "max_nrms": 0.0,
+          "worst_index": 0,
+          "max_abs": 0.0,
+          "zero_ref_with_error": []
+        },
+        "sumwt": {
+          "nonzero_planes": 449,
+          "above_limit": 4,
+          "max_nrms": 0.0014391022219058804,
+          "worst_index": 287,
+          "max_abs": 124223488.0,
+          "zero_ref_with_error": [],
+          "maximum_scale_error": 0.0014110892782898089
+        }
+      },
+      "passing_products": [
+        "image",
+        "image.pbcor",
+        "mask",
+        "pb",
+        "psf"
+      ],
+      "all_passed": false
+    },
+    "identical_float_beams_on_native_psf": 466
   }
 }
