@@ -686,6 +686,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Full guide replay">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#residual-flags-and-plots-on-a-common-scan" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Residual flags and plots on a common scan
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -829,6 +846,25 @@ row flags differ. On common unflagged samples, DATA, MODEL_DATA and
 CORRECTED_DATA normalized RMS errors are 0.00000114, 0.000323 and 0.000130.
 WEIGHT differs by 0.00203. These results are independent of the earlier
 run that skipped automatic flagging.</p>
+<h3 id="residual-flags-and-plots-on-a-common-scan">Residual flags and plots on a common scan<a class="headerlink" href="#residual-flags-and-plots-on-a-common-scan" title="Permanent link">&para;</a></h3>
+<p>Scan 8, spectral window 0, contains 62,829 rows and 16,084,224 flag
+values. The two pre-<code>applycal</code> backups differ at 412 of those values.
+Starting from identical <code>statwt_1</code> flags, CASA and casa-rs agreed after
+each of the two <code>tfcrop</code>, two <code>rflag</code> and one <code>extend</code> calls on the same
+residuals. CASA reproduced its own backup exactly. Replacing only its
+two saved Taylor model images with the native ones and predicting again
+in CASA reproduced the native backup exactly, including all 412 changes.
+The two models give a normalized RMS difference of 0.000279 in predicted
+visibilities. Predicting the same native model in each engine gives
+0.000000159. This isolates model sensitivity on this scan. It does not
+establish the cause of every difference in the full observation.</p>
+<p>With the time-averaging fix, the installed native wheel rendered both
+missing plots on this selection. Comparing the text exports for each
+model separately gave 529,551 RR and 523,269 RL records. All point
+identifiers and UV distances matched. Both exports had nonfinite ratios
+at the same 44,675 RR and 38,393 RL positions. Across the four paired
+exports the largest normalized RMS difference in finite amplitudes was
+below 0.00000046. These checks supplement the original 29 of 31 figures.</p>
 <h2 id="cube-normalization">Cube normalization<a class="headerlink" href="#cube-normalization" title="Permanent link">&para;</a></h2>
 <p>The full eight-channel cube differs by 0.01529 in sum of weights, 0.01714
 in PSF and 0.03542 in restored image. To isolate the cause, run only scan 8

@@ -509,7 +509,7 @@
 <a href=#509 id=509 data-nosnippet>509</a>}
 <a href=#510 id=510 data-nosnippet>510</a>
 <a href=#511 id=511 data-nosnippet>511</a><span class="attr">#[derive(Clone, Debug)]
-<a href=#512 id=512 data-nosnippet>512</a></span><span class="kw">struct </span>TimeProjection {
+<a href=#512 id=512 data-nosnippet>512</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>TimeProjection {
 <a href=#513 id=513 data-nosnippet>513</a>    projection: <span class="prelude-ty">Option</span>&lt;VisibilityColumnProjection&gt;,
 <a href=#514 id=514 data-nosnippet>514</a>    weighted_sums: [Complex32; <span class="number">2</span>],
 <a href=#515 id=515 data-nosnippet>515</a>    total_weights: [f32; <span class="number">2</span>],
@@ -523,7 +523,7 @@
 <a href=#523 id=523 data-nosnippet>523</a>}
 <a href=#524 id=524 data-nosnippet>524</a>
 <a href=#525 id=525 data-nosnippet>525</a><span class="kw">impl </span>TimeProjection {
-<a href=#526 id=526 data-nosnippet>526</a>    <span class="kw">fn </span>channel_sample(
+<a href=#526 id=526 data-nosnippet>526</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>channel_sample(
 <a href=#527 id=527 data-nosnippet>527</a>        grid: <span class="kw-2">&amp;</span>ComplexGrid,
 <a href=#528 id=528 data-nosnippet>528</a>        spectra: [<span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>FloatGrid&gt;; <span class="number">2</span>],
 <a href=#529 id=529 data-nosnippet>529</a>        corr: usize,
@@ -552,7 +552,7 @@
 <a href=#552 id=552 data-nosnippet>552</a>        }
 <a href=#553 id=553 data-nosnippet>553</a>    }
 <a href=#554 id=554 data-nosnippet>554</a>
-<a href=#555 id=555 data-nosnippet>555</a>    <span class="kw">fn </span>accumulate(<span class="kw-2">&amp;mut </span><span class="self">self</span>, sample: <span class="self">Self</span>) {
+<a href=#555 id=555 data-nosnippet>555</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>accumulate(<span class="kw-2">&amp;mut </span><span class="self">self</span>, sample: <span class="self">Self</span>) {
 <a href=#556 id=556 data-nosnippet>556</a>        <span class="kw">for </span>(operand, value) <span class="kw">in </span>sample.weighted_sums.into_iter().enumerate() {
 <a href=#557 id=557 data-nosnippet>557</a>            <span class="self">self</span>.weighted_sums[operand] += value;
 <a href=#558 id=558 data-nosnippet>558</a>            <span class="self">self</span>.total_weights[operand] += sample.total_weights[operand];
@@ -566,7 +566,7 @@
 <a href=#566 id=566 data-nosnippet>566</a>        </span><span class="kw">if </span>weight &gt; <span class="number">0.0 </span>{ sum / weight } <span class="kw">else </span>{ sum }
 <a href=#567 id=567 data-nosnippet>567</a>    }
 <a href=#568 id=568 data-nosnippet>568</a>
-<a href=#569 id=569 data-nosnippet>569</a>    <span class="kw">fn </span>project(<span class="kw-2">&amp;</span><span class="self">self</span>, axis: MsAxis) -&gt; <span class="prelude-ty">Option</span>&lt;f64&gt; {
+<a href=#569 id=569 data-nosnippet>569</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>project(<span class="kw-2">&amp;</span><span class="self">self</span>, axis: MsAxis) -&gt; <span class="prelude-ty">Option</span>&lt;f64&gt; {
 <a href=#570 id=570 data-nosnippet>570</a>        <span class="self">self</span>.project_after_shift(axis, <span class="prelude-val">None</span>)
 <a href=#571 id=571 data-nosnippet>571</a>    }
 <a href=#572 id=572 data-nosnippet>572</a>

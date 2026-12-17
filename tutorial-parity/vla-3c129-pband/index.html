@@ -1,0 +1,988 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>3C129 P-band continuum - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#3c129-p-band-continuum" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              3C129 P-band continuum
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#first-flag-difference" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        First flag difference
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#calibration-on-common-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calibration on common data
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#median-smoothing-on-common-gains" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Median smoothing on common gains
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#a-large-weight-difference-on-the-calibrator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A large weight difference on the calibrator
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#separating-weights-from-imaging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Separating weights from imaging
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="3c129-p-band-continuum">3C129 P-band continuum<a class="headerlink" href="#3c129-p-band-continuum" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-16
+Verification: just docs-check</p>
+<p>The <a href="https://github.com/bglenden/casa-rs/blob/41f192c3dc29d22bcc3c9de1e39331ca4738a004/tutorials/vla_3c129_pband_continuum.py">guide</a> uses the VLA P-band
+data for 3C129 and calibrator 3C147. Both CASA 6.7.6.14 and the native
+1.0 RC3 rehearsal completed the numerical sequence. The full run preceded
+the gain, timestamp and smoothing corrections below. Its restored Taylor-zero images
+differed by <strong>0.07025</strong> before self-calibration and <strong>0.08130</strong> afterwards
+in normalized RMS relative to CASA. Both image masks matched. These are
+open product differences for <a href="https://github.com/bglenden/casa-rs/issues/171">#171</a>.
+The controls below do not establish full guide parity.</p>
+<h2 id="first-flag-difference">First flag difference<a class="headerlink" href="#first-flag-difference" title="Permanent link">&para;</a></h2>
+<p>All 3,420,748,800 imported sample flags agree. DATA matches exactly
+on the 2,545,497,600 common unflagged samples. The
+Hanning-smoothed data have 4,275,936 rows and 2,189,279,232 flags.
+Matching by row keys, the two engines agree before TFCrop. They differ
+on 71,284,446 flags at the backup before the separate extension step.</p>
+<p>Replay all 707 integrations of baselines 18–22, 1–3, 7–25, 4–5 and
+8–8 in window 11. Start with the first flag backup. Run the guide's
+cross-hand TFCrop pass, then its parallel-hand pass and finally <code>extend</code>.
+This reproduces each engine's saved flags on the selected rows.</p>
+<table>
+<thead>
+<tr>
+<th>Differing flags</th>
+<th style="text-align: right;">Cross-hand pass</th>
+<th style="text-align: right;">Parallel-hand pass</th>
+<th style="text-align: right;">Separate extension</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Independent guide calls</td>
+<td style="text-align: right;">99,260</td>
+<td style="text-align: right;">264,516</td>
+<td style="text-align: right;">265,968</td>
+</tr>
+<tr>
+<td>Restore CASA's unselected planes after each TFCrop pass</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Disable automatic extension on both engines</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>This reproduces <a href="../../CASA%20%28C%2B%2B%29%20bugs/#tfcrop-post-extension-can-flag-channels-outside-an-explicit-selection">CASA's extension outside an explicit selection</a>.
+The native path respects the correlation selection. The guide retains
+both automatic and explicit extension.</p>
+<h2 id="calibration-on-common-data">Calibration on common data<a class="headerlink" href="#calibration-on-common-data" title="Permanent link">&para;</a></h2>
+<p>Use the 337,932 rows of scan 3 in windows 2, 5, 9, 11, 14 and 15.
+Use the CASA flags saved before the first <code>applycal</code> for G0 and before
+the second for K1, B1 and G1. Restore the input weights from SIGMA,
+supply the same model and prior tables to each solve and compare by
+window, time (0.0001 s tolerance) and antenna. Compare complex gains
+or real delays on the common unflagged cells.</p>
+<table>
+<thead>
+<tr>
+<th>Solve</th>
+<th style="text-align: right;">Rows per engine</th>
+<th style="text-align: right;">Flag differences</th>
+<th style="text-align: right;">Largest per-window normalized RMS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>G0 phase</td>
+<td style="text-align: right;">24,111</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0.00000172</td>
+</tr>
+<tr>
+<td>K1 delay</td>
+<td style="text-align: right;">135</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0.00000607</td>
+</tr>
+<tr>
+<td>B1 bandpass</td>
+<td style="text-align: right;">108</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0.00000801</td>
+</tr>
+<tr>
+<td>G1 complex gain</td>
+<td style="text-align: right;">16,011</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0.00000564</td>
+</tr>
+</tbody>
+</table>
+<p>Two native defects were visible even with those common inputs.</p>
+<ul>
+<li>At 23:02:27 UTC in window 14, all 22,292 usable cross-baseline
+  samples in each parallel hand are zero. CASA omits the interval.
+  The previous native G1 table had 27 extra antenna rows, including
+  50 unflagged zero gains. Rejecting the unidentifiable solve gives
+  3,996 rows in both tables. See the <a href="../../CASA%20%28C%2B%2B%29%20bugs/#viscalsolver2-fails-a-solve-whose-chi-square-is-exactly-zero">exact-fit distinction</a>.</li>
+<li>The K1 timestamps differed by 0.978803 s in window 9 and 0.004647 s
+  in window 5. B1 differed by 0.004648 s in window 5. Some averaged
+  baselines have a zero median channel weight for every input row and
+  a positive sum of usable spectral weights. CASA's <code>AveragingTvi2</code>
+  then retains the first TIME as the centroid. <code>SolveDataBuffer</code>
+  includes that centroid with its spectral weight. The native path
+  formerly dropped these baselines from the timestamp calculation.</li>
+</ul>
+<h2 id="median-smoothing-on-common-gains">Median smoothing on common gains<a class="headerlink" href="#median-smoothing-on-common-gains" title="Permanent link">&para;</a></h2>
+<p>On identical G1 input in window 15, <code>smoothcal(smoothtype='median',
+smoothtime=3600)</code> initially differed from CASA by up to 0.003122
+normalized RMS. CASA's <code>CTGlobals.cc</code> calls <code>median(p(mask), false)</code>.
+In casacore's <code>MaskArrMath.h</code> the threshold for averaging the two
+middle values is <strong>100 elements in the full series</strong>, before applying
+time and flag masks. In longer series <code>MaskArrMath.tcc</code> takes the lower
+middle value. With two valid samples of 1 and 2 in a 149-row series,
+the result is 1. The previous native implementation returned 1.5.</p>
+<p>After matching this convention, nine controlled combinations of series
+length, valid sample count and window width agree. Repeating the
+smoothing with both engines on each of five G1 inputs from the flag
+and prior substitutions gives identical flags and zero normalized RMS
+on the common unflagged gains. This isolates smoothing from differences
+already present in its inputs.</p>
+<h2 id="a-large-weight-difference-on-the-calibrator">A large weight difference on the calibrator<a class="headerlink" href="#a-large-weight-difference-on-the-calibrator" title="Permanent link">&para;</a></h2>
+<p>For antenna 25's XX autocorrelation at MS time 4931794827 s, window 15,
+both reductions leave 76 channels usable. The calibrated weight is
+7,576.25 in CASA and 951,327.13 in the native run. This is on 3C147,
+outside the windows selected for imaging 3C129. It dominates the
+relative weight error on the full smoothed measurement set.</p>
+<ol>
+<li>Give both engines the same short selection from scan 3. Run the
+   guide's last <code>applycal</code> using each set of prior and solved tables.
+   Both engines produce the small weight with CASA's K1, B1 and Gs1
+   and the large weight with the native solutions. In all four
+   combinations of priors and solutions, the flags agree exactly,
+   the weight error is below 0.000000067 and the corrected visibility
+   error is below 0.00000077.</li>
+<li>Hold the raw data, model, priors and solver fixed in CASA. Solve
+   K1, B1 and G1, smooth G1, then apply the new solutions. Changing
+   only the input flags from the second <code>applycal</code> backup moves the
+   weight from 7,576.49 to 951,018.31. Using the native requantizer
+   table as well gives the same large weight. This reproduces the
+   amplification in CASA without changing its calibration arithmetic.</li>
+</ol>
+<h2 id="separating-weights-from-imaging">Separating weights from imaging<a class="headerlink" href="#separating-weights-from-imaging" title="Permanent link">&para;</a></h2>
+<p>On the first 30 target integrations in windows 3 and 6, start from the
+pre-<code>statwt</code> flags and the same DATA column without a corrected column.
+<code>statwt(datacolumn='data', timebin=30)</code> agrees exactly on all 90,720
+weights and sigmas, row flags and channel flags. Truncating the second
+time bin changes the estimate, so preserve complete bins for this test.</p>
+<p>Use 9,072 target rows from four integrations (zero-based 19, 124, 274,
+450), windows 3–8 and channels 61–66. Use the saved flags before
+self-calibration, DATA and inverse squared SIGMA. Keep the 5 arcsec
+cell, 128 W planes, two Taylor terms and Briggs robustness 0. Use a
+1024 by 1024 dirty image with no model write or restoration. The
+smaller field and channel subset limit this test to the imaging operator.</p>
+<table>
+<thead>
+<tr>
+<th>Native input compared with CASA</th>
+<th style="text-align: right;">PSF tt0</th>
+<th style="text-align: right;">Dirty residual tt0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Identical CASA inputs</td>
+<td style="text-align: right;">0.000000541</td>
+<td style="text-align: right;">0.000000619</td>
+</tr>
+<tr>
+<td>Substitute native flags alone</td>
+<td style="text-align: right;">0.05258</td>
+<td style="text-align: right;">0.23249</td>
+</tr>
+<tr>
+<td>Substitute native weights alone</td>
+<td style="text-align: right;">0.02560</td>
+<td style="text-align: right;">0.05690</td>
+</tr>
+<tr>
+<td>Substitute native flags and weights</td>
+<td style="text-align: right;">0.08470</td>
+<td style="text-align: right;">0.34896</td>
+</tr>
+<tr>
+<td>All independently processed inputs</td>
+<td style="text-align: right;">0.08470</td>
+<td style="text-align: right;">0.17077</td>
+</tr>
+</tbody>
+</table>
+<p>All three sums of weights match exactly on identical inputs. The flags
+and weights suffice to reproduce the sampled PSF difference. Corrected
+visibilities also matter for the residual. These substitutions interact,
+so the individual errors cannot be added or used to predict the long
+CLEAN result.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

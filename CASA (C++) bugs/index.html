@@ -7939,6 +7939,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#smoothcal-can-replace-another-processs-write-locked-table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Smoothcal can replace another process's write-locked table
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#clearcal-releases-a-callers-explicit-table-lock" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -12484,14 +12495,19 @@ function: its averages go through <code>SkyStatus</code>, whose override is corr
 <p>Each Levenberg-Marquardt iteration recomputes chi-square and, if it is
 exactly <code>0.0</code>, prints "CHI2 IS SPURIOUSLY ZERO!" and returns <code>False</code>, so
 <code>Calibrater::genericGatherAndSolve</code> records no solution for the interval
-(and writes no table when no interval solves). Chi-square is exactly zero
-only when the current gains reproduce every unflagged sample to the last
-bit, which in practice means noise-free synthetic data whose first guess is
-already the answer. That is an exact fit, not a failure; CASA's oracle runs
-on the casa-rs gain fixtures had to add noise to get a table at all. casa-rs's <code>solve_graphs</code> keeps an exact fit as a solution. A
-chi-square that is small but not zero follows CASA's convergence rule
-unchanged, so noise-free data that converge only linearly can still reach
-CASA's 50-iteration limit and fail as CASA's would.</p>
+(and writes no table when no interval solves). A nonzero signal can yield exactly zero
+chi-square when the initial gains already fit noise-free synthetic data.
+The CASA runs on the casa-rs gain fixtures needed added noise to produce a
+table. Native <code>solve_graphs</code> keeps such an exact fit. A small positive
+chi-square follows CASA's convergence rule, including the 50-iteration limit.</p>
+<p>There is a distinct zero-signal case where CASA correctly withholds the
+solution. At 2015-02-27 23:02:27 UTC in the <a href="../tutorial-parity/vla-3c129-pband/">3C129 replay</a>,
+SPW 14 has positive weights but all usable parallel-hand visibilities
+are zero. CASA 6.7.6.14 prints the same diagnostic and returns no G1
+solution. No relative gain can be estimated from these data. The native
+solver now rejects an interval with zero sample power across the usable
+baselines and receptors. Zeros still contribute to averages alongside
+nonzero samples. A vanishing complex sum alone does not imply zero power.</p>
 <h2 id="calc_pointings2s-alma-tiling-reads-an-undefined-pbcoeff"><code>calc_pointings2</code>'s ALMA tiling reads an undefined <code>pbcoeff</code><a class="headerlink" href="#calc_pointings2s-alma-tiling-reads-an-undefined-pbcoeff" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Status: CASA bug; casa-rs does not follow it (#841 Phase 5a)</li>
@@ -13798,6 +13814,12 @@ XX. Native TFCrop grows flags into the requested physical planes. An input
 flag on YY still contributes to extension in selected XX. A derived Stokes
 fit writes its contributing planes as requested.
 <a href="https://github.com/bglenden/casa-rs/blob/main/tools/casa-compat/flagdata_tfcrop_correlations_oracle.py">TFCrop correlation oracle</a></p>
+<p>In the <a href="../tutorial-parity/vla-3c129-pband/">3C129 P-band replay</a>, two TFCrop
+passes select cross-hands and then parallel hands. On five baselines in
+SPW 11, the fits agree when automatic extension is disabled. With extension
+enabled CASA changes unselected planes. Restoring just those planes after
+each pass makes all 1,809,920 flags agree, including after the guide's
+separate <code>extend</code> step.</p>
 <h2 id="an-invalid-flagdata-interval-can-yield-inconsistent-time-averaged-flags">An invalid flagdata interval can yield inconsistent time-averaged flags<a class="headerlink" href="#an-invalid-flagdata-interval-can-yield-inconsistent-time-averaged-flags" title="Permanent link">&para;</a></h2>
 <p>In CASA 6.7.6.14, run <code>flagdata(mode="clip", timeavg=True, timebin="40s",
 clipminmax=[1.2, 2.2], ntime="-1s")</code> on fresh copies of the same 120-row
@@ -19569,6 +19591,22 @@ locks prevents a concurrent writer from changing the selected data or its
 metadata between those passes. See
 <a href="../adr/0008-casacore-storage-and-bounded-measurementset-writes/">ADR-0008</a>
 and <a href="https://github.com/bglenden/casa-rs/issues/694">#694</a>.</p>
+<h2 id="smoothcal-can-replace-another-processs-write-locked-table">Smoothcal can replace another process's write-locked table<a class="headerlink" href="#smoothcal-can-replace-another-processs-write-locked-table" title="Permanent link">&para;</a></h2>
+<p>With CASA 6.7.6.14 on Linux, use the gain fixture in
+<a href="https://github.com/bglenden/casa-rs/blob/41f192c3dc29d22bcc3c9de1e39331ca4738a004/tools/casa-compat/calibration_smoothcal_oracle.py"><code>calibration_smoothcal_oracle.py</code></a>.
+Copy the gain table to a separate output. Open that output for update
+with <code>lockoptions={'option': 'user'}</code> and take a write lock. In this
+process, <code>smoothcal(vis, gains, output)</code> rejects the open destination.
+In a second CASA process it returns successfully and replaces the
+output directory (its inode changes) before the writer unlocks.</p>
+<p><code>Calibrater::smooth</code> calls <code>SolvableVisCal::storeNCT</code>. In
+<code>NewCalTable::writeToDisk</code> the sorted table is copied with
+<code>deepCopy(outTableName, Table::New)</code>. A writer can then finish its
+edits on the old table without updating the named output. The native
+task queues behind the writer. The test observes the request in
+<code>table.lock</code>, verifies the original directory and columns while the
+lock is held, then releases it and compares all columns with CASA's
+uncontended result.</p>
 <h2 id="clearcal-releases-a-callers-explicit-table-lock">Clearcal releases a caller's explicit table lock<a class="headerlink" href="#clearcal-releases-a-callers-explicit-table-lock" title="Permanent link">&para;</a></h2>
 <p>In CASA 6.7.6.14, open a writable MeasurementSet with
 <code>table.open(vis, nomodify=False, lockoptions={'option': 'user'})</code> and take an

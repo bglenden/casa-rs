@@ -15,7 +15,7 @@ optionally writes a Sault-tapered mosaic via <a href="struct.LinearMosaicTool.ht
     center: MDirection,
     output_image: <a class="struct" href="https://doc.rust-lang.org/1.100.1/std/path/struct.PathBuf.html" title="struct std::path::PathBuf">PathBuf</a>,
     output_weight: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.1/std/path/struct.PathBuf.html" title="struct std::path::PathBuf">PathBuf</a>&gt;,
-) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>, <a class="enum" href="../../casa_images/error/enum.ImageError.html" title="enum casa_images::error::ImageError">ImageError</a>&gt;</h4></section></summary><div class="docblock"><p>Define a new output mosaic direction grid (<code>lm.defineoutputimage</code>).</p>
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>, ImageError&gt;</h4></section></summary><div class="docblock"><p>Define a new output mosaic direction grid (<code>lm.defineoutputimage</code>).</p>
 <p>As in CASA, the output image and weight image are created on disk only
 when <a href="struct.LinearMosaicTool.html#method.make_mosaic" title="method casa_imageanalysis::linear_mosaic::LinearMosaicTool::make_mosaic"><code>Self::make_mosaic</code></a> runs, inheriting non-direction axes from the
 first pointing image.</p>
@@ -28,7 +28,7 @@ cell sizes, or an empty output image path.</p>
     output_weight: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.1/std/path/struct.PathBuf.html" title="struct std::path::PathBuf">PathBuf</a>&gt;,
     image_weight_type: <a class="enum" href="enum.ImageWeightType.html" title="enum casa_imageanalysis::linear_mosaic::ImageWeightType">ImageWeightType</a>,
     weight_type: <a class="enum" href="enum.WeightType.html" title="enum casa_imageanalysis::linear_mosaic::WeightType">WeightType</a>,
-) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>, <a class="enum" href="../../casa_images/error/enum.ImageError.html" title="enum casa_images::error::ImageError">ImageError</a>&gt;</h4></section></summary><div class="docblock"><p>Attach to an existing mosaic image and weight image on disk (<code>lm.setoutputimage</code>).</p>
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>, ImageError&gt;</h4></section></summary><div class="docblock"><p>Attach to an existing mosaic image and weight image on disk (<code>lm.setoutputimage</code>).</p>
 <h5 id="errors-1"><a class="doc-anchor" href="#errors-1">§</a>Errors</h5>
 <p>Returns an error if either path is empty, identical, or does not exist.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.make_mosaic" class="method"><a class="src rightside" href="../../src/casa_imageanalysis/linear_mosaic/tool.rs.html#181-283">Source</a><h4 class="code-header">pub fn <a href="#method.make_mosaic" class="fn">make_mosaic</a>(
@@ -37,7 +37,7 @@ cell sizes, or an empty output image path.</p>
     weight_images: &amp;[<a class="struct" href="https://doc.rust-lang.org/1.100.1/std/path/struct.PathBuf.html" title="struct std::path::PathBuf">PathBuf</a>],
     image_weight_type: <a class="enum" href="enum.ImageWeightType.html" title="enum casa_imageanalysis::linear_mosaic::ImageWeightType">ImageWeightType</a>,
     weight_type: <a class="enum" href="enum.WeightType.html" title="enum casa_imageanalysis::linear_mosaic::WeightType">WeightType</a>,
-) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>, <a class="enum" href="../../casa_images/error/enum.ImageError.html" title="enum casa_images::error::ImageError">ImageError</a>&gt;</h4></section></summary><div class="docblock"><p>Combine <code>images</code> and <code>weight_images</code> onto the configured output mosaic (<code>lm.makemosaic</code>).</p>
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>, ImageError&gt;</h4></section></summary><div class="docblock"><p>Combine <code>images</code> and <code>weight_images</code> onto the configured output mosaic (<code>lm.makemosaic</code>).</p>
 <h5 id="errors-2"><a class="doc-anchor" href="#errors-2">§</a>Errors</h5>
 <p>Returns an error if no output image has been configured, if <code>images</code> is
 empty or mismatches <code>weight_images</code> length, or if any image/regrid/write fails.</p>
@@ -45,7 +45,7 @@ empty or mismatches <code>weight_images</code> length, or if any image/regrid/wr
     &amp;self,
     output_image: &amp;<a class="struct" href="https://doc.rust-lang.org/1.100.1/std/path/struct.Path.html" title="struct std::path::Path">Path</a>,
     frac_peak: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.f64.html">f64</a>,
-) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>, <a class="enum" href="../../casa_images/error/enum.ImageError.html" title="enum casa_images::error::ImageError">ImageError</a>&gt;</h4></section></summary><div class="docblock"><p>Write a Sault-weighted mosaic image (<code>lm.saultweightimage</code>).</p>
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.unit.html">()</a>, ImageError&gt;</h4></section></summary><div class="docblock"><p>Write a Sault-weighted mosaic image (<code>lm.saultweightimage</code>).</p>
 <h5 id="errors-3"><a class="doc-anchor" href="#errors-3">§</a>Errors</h5>
 <p>Returns an error if no existing mosaic output has been written/attached
 or if reading/writing the Sault image fails.</p>
