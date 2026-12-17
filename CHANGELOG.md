@@ -35,6 +35,9 @@ All notable high-level changes to `casa-rs` are summarized in this file.
   For a native AW cache from a different request, choose another cache
   directory or request `native_cf_policy="regenerate"` explicitly.
   `generate-missing` now leaves the mismatched cache intact.
+- Fixed restoring-beam Levenberg–Marquardt step validation and circular fallback
+  handling, allowed uncapped CLEAN cubes to pass preflight when stopping early,
+  and updated Linux FFTW plan-memory accounting within the 32 MiB plan cache.
 
 ### Trying RC3
 
