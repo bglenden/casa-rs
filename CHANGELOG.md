@@ -2,7 +2,7 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
-## Unreleased changes for 1.1
+## [1.1.0-rc1] — since `v1.0.0-rc2`
 
 Compared with 1.0 RC2, the Python package exposes 42 additional CASA tasks,
 13 additional top-level tool classes and the `casars.tools.msuvbinner`
@@ -12,6 +12,8 @@ modes and restrictions. This release targets headless use.
 - **Imaging.** Use `sdintimaging` to combine single-dish and interferometric
   data. The [synthesis example](frontends/casars-python/examples/synthesis_cycle.py)
   shows how to run a continuum CLEAN cycle with the individual imaging tools.
+  Restoring-beam fits retry singular orientations and match CASA on iteration
+  exhaustion, and uncapped CLEAN cubes use actual cycle admissions (#2811).
 - **Calibration.** When one scan and field are selected,
   `solint='inf'` keeps early integrations in the same solution as the
   rest of their spectral window, even when windows start at different times.
@@ -40,6 +42,11 @@ modes and restrictions. This release targets headless use.
   each grid. The [512-channel comparison](suites/perf/imager/evidence/issue827-l1.md)
   reports timings and the accepted differences in CLEAN models, residuals
   and convergence. All 512 restored planes met the image tolerance.
+- **CASA Guide tutorials & parity fixes.** Added 27 executable Jupytext CASA
+  Guide scripts under [`tutorials/`](tutorials/README.md), a paired CASA
+  6.7.6.14 comparison runner with HTML summary reports, and shared imaging,
+  flagging, calibration, feathering, and PlotMS parity fixes (#2804, #2805,
+  #2806, #2807).
 
 ## [1.0.0-rc2] — since `v1.0.0-rc1`
 

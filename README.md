@@ -40,7 +40,7 @@ might be of interest if:
 ## CASA coverage
 
 The [complete CASA task and tool tables](docs/casa-coverage.md) describe
-the 1.1 development branch. Check the status of individual methods and
+the 1.1 release candidate. Check the status of individual methods and
 parameters before porting a script. An available entry point can still
 have unreviewed modes. For a published wheel, use the documentation for
 its [release](https://github.com/bglenden/casa-rs/releases).
