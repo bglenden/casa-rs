@@ -12,7 +12,7 @@
 
 use casa_numerics::{
     EllipticalGaussian, EllipticalGaussianError, common_enclosing_gaussian, deconvolving_gaussian,
-    solve_symmetric_ldlt_casacore,
+    solve_symmetric_ldlt_casacore, solve_symmetric_ldlt_casacore_with_precision,
 };
 use ndarray::Array2;
 
@@ -269,7 +269,9 @@ fn restoring_beam(beam: EllipticalGaussian) -> RestoringBeam {
 /// The plane is indexed `[x * height + y]` like every normal-state primitive.
 /// `cutoff` is the CASA `psfcutoff` fraction of the peak that bounds the main
 /// lobe; failed fits retry at progressively lower cutoffs exactly like the
-/// reference workflow. Pixel sizes are radians per pixel on each axis.
+/// reference workflow. When a dense lobe exhausts the LM iterations even at
+/// the final cutoff, CASA stores a circular beam 2.5 pixels across and logs
+/// a warning. Pixel sizes are radians per pixel on each axis.
 ///
 /// # Errors
 ///
@@ -278,7 +280,7 @@ fn restoring_beam(beam: EllipticalGaussian) -> RestoringBeam {
 /// [`PsfBeamFitError::PeakOutsideInnerQuarter`] for one peaking away from the
 /// plane's centre, [`PsfBeamFitError::CollinearMainLobe`] when the selected
 /// samples cannot constrain an ellipse, or [`PsfBeamFitError::NotFitted`]
-/// when no attempt converges.
+/// when the samples or the fit are unusable.
 pub fn fit_restoring_beam(
     psf: &[f32],
     shape: [usize; 2],
@@ -316,7 +318,9 @@ pub(crate) fn fit_main_lobe(
     };
     let mut saw_collinear = false;
     let mut attempted_fit = false;
-    for _attempt in 1..=MAX_FIT_ATTEMPTS {
+    let mut attempts = 0;
+    while active_cutoff > 0.009 && attempts < MAX_FIT_ATTEMPTS {
+        attempts += 1;
         let failure =
             match extract_fit_samples(psf, shape, peak_index, peak, cell_size_rad, active_cutoff) {
                 None => FitAttemptFailure::NoMainLobe {
@@ -336,8 +340,21 @@ pub(crate) fn fit_main_lobe(
                 }
                 Some(FitSamples::Points(samples)) => {
                     attempted_fit = true;
-                    if let Some(beam) = fit_gaussian_beam_casa(&samples, cell_size_rad) {
-                        return Ok(beam);
+                    match fit_gaussian_beam_casa(&samples, cell_size_rad) {
+                        Ok(beam) => return Ok(beam),
+                        // FitGaussianPSF writes its circular fallback only after
+                        // a solve, never in place of a missing or collinear lobe.
+                        Err(GaussianFailure::IterationLimit)
+                            if samples.len() >= SPARSE_FIT_LIMIT
+                                && active_cutoff / 1.5 <= 0.009 =>
+                        {
+                            tracing::warn!(
+                                "PSF fit did not converge; using CASA's 2.5-pixel circular beam"
+                            );
+                            let width = 2.5 * cell_size_rad[0].abs();
+                            return RestoringBeam::new(width, width, 0.0);
+                        }
+                        Err(_) => {}
                     }
                     FitAttemptFailure::NotConverged {
                         cutoff: active_cutoff,
@@ -351,7 +368,7 @@ pub(crate) fn fit_main_lobe(
         return Err(PsfBeamFitError::CollinearMainLobe);
     }
     Err(PsfBeamFitError::NotFitted {
-        attempts: MAX_FIT_ATTEMPTS,
+        attempts,
         cutoff,
         last,
     })
@@ -869,127 +886,134 @@ struct CasaParams {
     position_angle_rad: f64,
 }
 
-fn fit_gaussian_beam_casa(samples: &[FitSample], cell_size_rad: [f64; 2]) -> Option<RestoringBeam> {
-    // StokesImageUtil::FitGaussianPSF starts with a 2.5-pixel-wide
-    // Gaussian at axial ratio 0.5 and a position angle of one radian.
-    let mut accepted_params = CasaParams {
-        width_fwhm_rad: 2.5 * cell_size_rad[0].abs().max(cell_size_rad[1].abs()),
-        axial_ratio: 0.5,
-        position_angle_rad: 1.0,
-    };
-    let (mut accepted_normal, mut accepted_known) =
-        casa_normal_equations(samples, accepted_params)?;
-    accepted_known.iter_mut().for_each(|value| *value = -*value);
-    let sparse = samples.len() < SPARSE_FIT_LIMIT;
-    if sparse && !has_three_radial_directions(samples) {
-        return None;
+struct GaussianEquations {
+    // The LDLT solve uses only the upper triangle.
+    normal: [[f64; 3]; 3],
+    known: [f64; 3],
+    cost: f64,
+}
+
+#[derive(Debug)]
+enum GaussianFailure {
+    Singular,
+    IterationLimit,
+}
+
+fn fit_gaussian_beam_casa(
+    samples: &[FitSample],
+    cell_size_rad: [f64; 2],
+) -> Result<RestoringBeam, GaussianFailure> {
+    if samples.len() < SPARSE_FIT_LIMIT && !has_three_radial_directions(samples) {
+        return Err(GaussianFailure::Singular);
     }
-    let mut accepted_cost = casa_gaussian_cost(samples, accepted_params)?;
+    // StokesImageUtil::FitGaussianPSF (CAS-13515) retries a singular solve
+    // with another position angle before lowering the lobe cutoff.
+    for attempt in 0..10 {
+        let initial = CasaParams {
+            width_fwhm_rad: 2.5 * cell_size_rad[0].abs().max(cell_size_rad[1].abs()),
+            axial_ratio: 0.5,
+            position_angle_rad: 1.0 + f64::from(attempt) * std::f64::consts::PI / 10.0,
+        };
+        match fit_gaussian_at_angle(samples, initial) {
+            Err(GaussianFailure::Singular) => continue,
+            outcome => return outcome,
+        }
+    }
+    Err(GaussianFailure::Singular)
+}
+
+fn fit_gaussian_at_angle(
+    samples: &[FitSample],
+    mut params: CasaParams,
+) -> Result<RestoringBeam, GaussianFailure> {
+    let mut accepted = casa_normal_equations(samples, params).ok_or(GaussianFailure::Singular)?;
     let mut lambda = 1.0e-3;
     let mut step_factor = 2.0;
-    let mut candidate_params = accepted_params;
-    let mut candidate_delta = [0.0; 3];
-    let mut first_iteration = true;
     let mut converged = false;
-
     for _ in 0..1_000 {
-        if !first_iteration {
-            let Some(candidate_cost) = casa_gaussian_cost(samples, candidate_params) else {
-                // The step left the representable parameter region; keep the
-                // best accepted candidate, like casacore's best-effort return.
-                break;
-            };
-            let expected_reduction = candidate_delta
-                .iter()
-                .enumerate()
-                .map(|(axis, delta)| {
-                    delta * (lambda * delta * accepted_normal[axis][axis] + accepted_known[axis])
-                })
-                .sum::<f64>()
-                * 0.5;
-            let actual_reduction = (accepted_cost - candidate_cost) * 0.5;
-            if expected_reduction > 0.0 && actual_reduction > 0.0 {
-                accepted_params = candidate_params;
-                accepted_cost = candidate_cost;
-                let Some((normal, known)) = casa_normal_equations(samples, accepted_params) else {
-                    break;
-                };
-                accepted_normal = normal;
-                accepted_known = known;
-                accepted_known.iter_mut().for_each(|value| *value = -*value);
-                lambda *= 0.3;
-                step_factor = 2.0;
-                if accepted_known.iter().all(|value| value.abs() <= 1.0e-8) {
-                    converged = true;
-                    break;
-                }
-            } else {
-                lambda *= step_factor;
-                step_factor *= 2.0;
-                if step_factor > 1.0e10 {
-                    break;
-                }
-            }
+        if accepted.known.iter().all(|value| value.abs() <= 1.0e-8) {
+            converged = true;
+            break;
         }
-
-        let mut damped_normal = accepted_normal;
+        let mut damped_normal = accepted.normal;
         for (axis, row) in damped_normal.iter_mut().enumerate() {
             row[axis] *= 1.0 + lambda;
         }
-        let Some(solved_delta) = solve_symmetric_ldlt_casacore(damped_normal, accepted_known)
-        else {
-            break;
-        };
-        candidate_delta = solved_delta;
-        candidate_params = CasaParams {
-            width_fwhm_rad: accepted_params.width_fwhm_rad + candidate_delta[0],
-            axial_ratio: accepted_params.axial_ratio + candidate_delta[1],
-            position_angle_rad: accepted_params.position_angle_rad + candidate_delta[2],
-        };
-        first_iteration = false;
-
-        let delta_norm = candidate_delta.iter().map(|v| v * v).sum::<f64>().sqrt();
+        // NonLinearFit disables the collinearity cutoff for the damped
+        // loop. Check the undamped final ellipse for degeneracy below.
+        let delta =
+            solve_symmetric_ldlt_casacore_with_precision(damped_normal, accepted.known, 0.0)
+                .ok_or(GaussianFailure::Singular)?;
+        let candidate = params.stepped(delta);
+        let trial = casa_normal_equations(samples, candidate).ok_or(GaussianFailure::Singular)?;
+        let delta_norm = delta.iter().map(|v| v * v).sum::<f64>().sqrt();
         let parameter_norm = [
-            accepted_params.width_fwhm_rad,
-            accepted_params.axial_ratio,
-            accepted_params.position_angle_rad,
+            params.width_fwhm_rad,
+            params.axial_ratio,
+            params.position_angle_rad,
         ]
         .iter()
-        .map(|value| value * value)
+        .map(|v| v * v)
         .sum::<f64>()
         .sqrt();
         if delta_norm <= 1.0e-8 * (parameter_norm + 1.0e-8) {
             converged = true;
+            params = candidate;
+            accepted = trial;
             break;
         }
-    }
-    // NonLinearFitLM::fitIt performs one final undamped Gauss-Newton solve
-    // from the last candidate before returning the solution.
-    let final_params = match casa_normal_equations(samples, candidate_params) {
-        Some((final_normal, mut final_known)) => {
-            final_known.iter_mut().for_each(|value| *value = -*value);
-            match solve_symmetric_ldlt_casacore(final_normal, final_known) {
-                Some(final_delta) => CasaParams {
-                    width_fwhm_rad: candidate_params.width_fwhm_rad + final_delta[0],
-                    axial_ratio: candidate_params.axial_ratio + final_delta[1],
-                    position_angle_rad: candidate_params.position_angle_rad + final_delta[2],
-                },
-                None => candidate_params,
+        // LSQFit::solveItLoop tests the step against the normal equations
+        // at the trial point. Reusing the previous gradient can accept a
+        // step towards an unbounded axial ratio even as the cost falls.
+        let expected_reduction = delta
+            .iter()
+            .enumerate()
+            .map(|(i, d)| d * (lambda * d * trial.normal[i][i] + trial.known[i]))
+            .sum::<f64>();
+        if expected_reduction > 0.0 && trial.cost < accepted.cost {
+            params = candidate;
+            accepted = trial;
+            lambda *= 0.3;
+            step_factor = 2.0;
+        } else {
+            lambda *= step_factor;
+            step_factor *= 2.0;
+            if step_factor > 1.0e10 {
+                return Err(GaussianFailure::Singular);
             }
         }
-        None => candidate_params,
+    }
+    // A circular optimum may be indistinguishable at Float precision.
+    let sample_roundoff = samples.len() as f64 * (2.0 * f64::from(f32::EPSILON)).powi(2);
+    if !converged && accepted.cost > sample_roundoff {
+        return Err(GaussianFailure::IterationLimit);
+    }
+    // NonLinearFitLM::fitIt makes a final undamped Gauss-Newton step.
+    // A circular beam has no preferred position angle. Only in that case
+    // can we retain a singular fit with resolved widths (at Float precision).
+    let final_params = match solve_symmetric_ldlt_casacore(accepted.normal, accepted.known) {
+        Some(delta) => params.stepped(delta),
+        None if (params.axial_ratio.abs() - 1.0).abs() <= f64::from(f32::EPSILON) => params,
+        None => return Err(GaussianFailure::Singular),
     };
-    if sparse {
-        let final_cost = casa_gaussian_cost(samples, final_params)?;
-        let roundoff = 64.0 * f64::EPSILON * accepted_cost.max(1.0);
-        // A circular optimum can leave the angle singular even when the
-        // samples agree within their original Float precision.
-        let sample_roundoff = samples.len() as f64 * (2.0 * f64::from(f32::EPSILON)).powi(2);
-        if (!converged && final_cost > sample_roundoff) || final_cost > accepted_cost + roundoff {
-            return None;
+    let final_cost = casa_normal_equations(samples, final_params)
+        .ok_or(GaussianFailure::Singular)?
+        .cost;
+    let roundoff = 64.0 * f64::EPSILON * accepted.cost.max(1.0);
+    if final_cost > accepted.cost + roundoff {
+        return Err(GaussianFailure::Singular);
+    }
+    casa_params_to_beam(final_params).ok_or(GaussianFailure::Singular)
+}
+
+impl CasaParams {
+    fn stepped(self, delta: [f64; 3]) -> Self {
+        Self {
+            width_fwhm_rad: self.width_fwhm_rad + delta[0],
+            axial_ratio: self.axial_ratio + delta[1],
+            position_angle_rad: self.position_angle_rad + delta[2],
         }
     }
-    casa_params_to_beam(final_params)
 }
 
 // A centered Gaussian has three quadratic coefficients. Two radial
@@ -1010,30 +1034,27 @@ fn has_three_radial_directions(samples: &[FitSample]) -> bool {
     directions.any(|direction| different(first, direction) && different(second, direction))
 }
 
-fn casa_normal_equations(
-    samples: &[FitSample],
-    params: CasaParams,
-) -> Option<([[f64; 3]; 3], [f64; 3])> {
+fn casa_normal_equations(samples: &[FitSample], params: CasaParams) -> Option<GaussianEquations> {
     let mut normal = [[0.0f64; 3]; 3];
-    let mut gradient = [0.0f64; 3];
+    let mut known = [0.0f64; 3];
+    let mut cost = 0.0;
     for sample in samples {
         let (model, jacobian) =
             casa_gaussian_value_and_jacobian(params, sample.x_rad, sample.y_rad)?;
-        let residual = model - sample.value;
+        let residual = sample.value - model;
+        cost += residual * residual;
         for row in 0..3 {
-            gradient[row] += jacobian[row] * residual;
+            known[row] += jacobian[row] * residual;
             for col in row..3 {
                 normal[row][col] += jacobian[row] * jacobian[col];
             }
         }
     }
-    #[allow(clippy::needless_range_loop)]
-    for row in 0..3 {
-        for col in 0..row {
-            normal[row][col] = normal[col][row];
-        }
-    }
-    Some((normal, gradient))
+    cost.is_finite().then_some(GaussianEquations {
+        normal,
+        known,
+        cost,
+    })
 }
 
 fn casa_gaussian_value_and_jacobian(
@@ -1076,28 +1097,6 @@ fn casa_gaussian_value_and_jacobian(
         .then_some((model, jacobian))
 }
 
-fn casa_gaussian_cost(samples: &[FitSample], params: CasaParams) -> Option<f64> {
-    if !(params.width_fwhm_rad.is_finite()
-        && params.width_fwhm_rad.abs() > MIN_SIGMA_RAD
-        && params.axial_ratio.is_finite()
-        && params.position_angle_rad.is_finite())
-    {
-        return None;
-    }
-    let mut cost = 0.0_f64;
-    let mut evaluated = true;
-    for sample in samples {
-        match casa_gaussian_value_and_jacobian(params, sample.x_rad, sample.y_rad) {
-            Some((model, _)) => {
-                let residual = model - sample.value;
-                cost += residual * residual;
-            }
-            None => evaluated = false,
-        }
-    }
-    (evaluated && cost.is_finite()).then_some(cost)
-}
-
 fn casa_params_to_beam(params: CasaParams) -> Option<RestoringBeam> {
     if !(params.width_fwhm_rad.is_finite()
         && params.axial_ratio.is_finite()
@@ -1118,24 +1117,21 @@ fn casa_params_to_beam(params: CasaParams) -> Option<RestoringBeam> {
             params.position_angle_rad,
         )
     };
-    let mut major = major;
-    let mut minor = minor;
-    let mut pa = casa_wrap_beam_position_angle(pa);
-    if minor > major {
-        std::mem::swap(&mut major, &mut minor);
-        pa = casa_wrap_beam_position_angle(pa + std::f64::consts::FRAC_PI_2);
-    }
     // StokesImageUtil::FitGaussianPSF solves in Double, then assigns the
     // fitted arcsec/arcsec/degree values to Vector<Float> before constructing
     // GaussianBeam. Preserve that rounding so metadata matches CASA's actual
     // published beam.
     let radians_to_degrees = 180.0 / std::f64::consts::PI;
     let radians_to_arcseconds = 3_600.0 * radians_to_degrees;
-    Some(RestoringBeam {
-        major_fwhm_rad: f64::from((major * radians_to_arcseconds) as f32) / radians_to_arcseconds,
-        minor_fwhm_rad: f64::from((minor * radians_to_arcseconds) as f32) / radians_to_arcseconds,
-        position_angle_rad: f64::from((pa * radians_to_degrees) as f32) / radians_to_degrees,
-    })
+    // CASA rounds the unwrapped angle to Float degrees, then applies fmod
+    // before folding into [-90, 90]. A raw fit can span many full turns.
+    let degrees = (pa * radians_to_degrees) as f32 % 360.0;
+    RestoringBeam::new(
+        f64::from((major * radians_to_arcseconds) as f32) / radians_to_arcseconds,
+        f64::from((minor * radians_to_arcseconds) as f32) / radians_to_arcseconds,
+        f64::from(degrees) / radians_to_degrees,
+    )
+    .ok()
 }
 
 fn casa_wrap_beam_position_angle(mut angle: f64) -> f64 {
@@ -1291,7 +1287,7 @@ mod tests {
                 value: if x == 0.0 && y == 0.0 { 1.0 } else { 0.95 },
             })
             .collect::<Vec<_>>();
-        assert!(fit_gaussian_beam_casa(&samples, cell).is_none());
+        assert!(fit_gaussian_beam_casa(&samples, cell).is_err());
         // Equal heights in these three directions require a singular
         // quadratic form, which cannot define a converged finite ellipse.
         samples.extend([-1.0, 1.0].map(|sign| FitSample {
@@ -1299,7 +1295,7 @@ mod tests {
             y_rad: sign * cell[1],
             value: 0.95,
         }));
-        assert!(fit_gaussian_beam_casa(&samples, cell).is_none());
+        assert!(fit_gaussian_beam_casa(&samples, cell).is_err());
     }
 
     #[test]

@@ -260,8 +260,11 @@ impl PlannedContinuumGeneration {
         let windows = shapes.channels.div_ceil(storage_plan.maximum_channels());
         let window_workers = workers.min(maximum_windows);
         let fft_threads = storage_plan.fft_threads(windows);
-        let restoration_plan_bytes = if restores && fft_threads > 1 {
-            casa_fft::plan_pair_bytes(fft_threads) as u64
+        let restoration_plan_bytes = if restores {
+            let per_lane = shapes.model_planes.iter().fold(0_u64, |peak, &shape| {
+                peak.max(casa_fft::uncached_plan_bytes(shape, fft_threads) as u64)
+            });
+            checked_mul(per_lane, window_workers as u64, "restoration FFT plans")?
         } else {
             0
         };
