@@ -63,7 +63,7 @@
   },
   "bundle_sha256": "477abb66746fe6d834ab7c52c3446cf90af723ae0ab4e569f1e6e3ad3b716e87",
   "ci": {
-    "conclusion": null,
+    "conclusion": "failure",
     "created_at": "2026-12-16T22:28:51Z",
     "event": "workflow_dispatch",
     "head_branch": "release/1.0",
@@ -88,12 +88,12 @@
         "status": "completed"
       },
       {
-        "completed_at": null,
-        "conclusion": null,
+        "completed_at": "2026-12-17T00:32:58Z",
+        "conclusion": "success",
         "id": 153859651425,
         "name": "coverage",
         "started_at": "2026-12-16T22:28:54Z",
-        "status": "in_progress"
+        "status": "completed"
       },
       {
         "completed_at": "2026-12-16T22:30:38Z",
@@ -138,8 +138,8 @@
     ],
     "path": ".github/workflows/ci.yml",
     "run_attempt": 1,
-    "status": "in_progress",
-    "updated_at": "2026-12-16T23:13:22Z"
+    "status": "completed",
+    "updated_at": "2026-12-17T00:32:59Z"
   },
   "cpp_interop": {
     "casacore": "3.7.1",

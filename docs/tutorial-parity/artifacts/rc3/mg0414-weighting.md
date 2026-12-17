@@ -75,3 +75,40 @@ CASA’s RFLAG on a private copy of the native DATA with the pre-RFLAG flags res
 The final line cube did not start on the 24 GiB Mac. Its `tclean` settings include `niter=10000000` and no major-cycle limit. The resource check estimated 483,484,505,035 bytes for product creation with 11,738,321,329 bytes available. This is a memory estimate for a worst-case history of cycles, not the observed memory use. The CASA log shows a threshold stop at 18,760 iterations in five major cycles. The unmodified run retains the task error and the eight missing cube products.
 
 A 32 by 32 cube on the small Linux installation fixture also fails the estimate with the 10-million-iteration ceiling on both the installed RC3 and a main development build. Setting `nmajor=32` in that diagnostic lets it stop at the high test threshold after zero minor iterations. See the [full controls](mg0414-controls.json) for the exact parameters. A successful capped control cannot satisfy the unmodified guide test.
+
+## Why the line cube needs a repair
+
+A separate diagnostic with `nmajor=32` used the guide’s final native MeasurementSet. It stopped at 0.05 Jy after five major cycles, far below the cap. Its 18,754 iterations compare with 18,760 for the original CASA run. The installed native task took 871 seconds. It used the same 10-million-iteration ceiling as the guide. This run exposed a separate native restoring-beam error.
+
+The [saved PSFs and fit controls](mg0414-beams.json) distinguish gridding from restoration. The PSFs agreed to 0.0000453 normalized RMS, but 65 fitted planes had incorrect widths. On channel 108 the native beam was 7,550,998.5 arcseconds across. On the **same native PSF**, CASA 6.7.6.14 fitted 13.3309164 arcseconds. A private copy was used because CASA’s `synthesisutils.fitPsfBeam` writes the result into the PSF. The affected beam also supplied the maximum-area fallback for the 17 blank planes.
+
+The native solver tested each trial step against the previous normal equations. In `LSQFit::solveItLoop`, casacore uses the trial gradient and diagonal. The old solver could accept a step towards an unbounded axis ratio, encounter a singular system, and still publish that candidate. In a C++ control on the same lobe samples the fit converged in 34 iterations. A second synthetic case required the position-angle retry in `StokesImageUtil::FitGaussianPSF` (CAS-13515).
+
+The corrected standalone calculation matched CASA’s published single-precision widths and angles for **both** sets of 449 nonblank PSFs. Applying the maximum-area fallback also matched all 17 blank planes in each set. A check of 189 other saved planes from six guides found identical widths. Rounding the angle before folding it into the display range, as CASA does, changed some angles by at most 0.00000382 degrees.
+
+When fitting the two separately gridded PSFs, channel 263 had a 0.19% width difference. Two resampled points were 0.35000083 in CASA and 0.34999937 and 0.34999940 in the native PSF. The same 0.35 cutoff selected 277 and 275 points respectively.
+
+Independent image reconstruction using a first version of the corrected fit brought the cube error from 2.98 to 0.000449 normalized RMS. The spectrum at pixel (131, 130) differed by 0.0000248 normalized RMS and placed the absorption minimum at channel 277 in both runs. These are diagnostic results. The stored model and residual still failed the guide comparison at 0.00313 and 0.00303. The original run remains a failure until a corrected installed package can run the unmodified call.
+
+## Matched input for the line cube
+
+CASA 6.7.6.14 ran the original last `tclean` call on an independent APFS clone of the native final MeasurementSet. The source file sizes, modification times and inodes were checked before and after, excluding lock files. The CASA call took 988.4 seconds. Both engines stopped at the flux threshold after **18,754 iterations in five major cycles**. Only the native diagnostic had an explicit cap of 32 major cycles. It never reached that cap.
+
+| Product | Separate guide inputs | Same native MeasurementSet |
+| --- | ---: | ---: |
+| PSF | 0.00004532 | 0.00001730 |
+| Sum of weights | 0.00014661 | 0.00000213 |
+| Model | 0.00312889 | 0.00034782 |
+| Residual | 0.00303347 | 0.00063455 |
+| Reconstructed image | 0.00044908 | 0.00021994 |
+| Reconstructed PB-corrected image | 0.00044923 | 0.00022010 |
+
+These are whole-cube normalized RMS values. On common input the maximum relative difference in nonzero sums of weights was 0.00000735. The masks and primary beams matched exactly. The last two rows use the saved model, residual and an independent Gaussian restoration calculation with corrected native beams. The raw installed-package image scores of 2.98 remain in [the record](mg0414-beams.json). On identical input, the model, residual and weight differences all fell below the guide limits, which isolates the additional differences to the earlier inputs. Per-plane discrepancies remain visible in the record.
+
+## Unmodified last call on the repaired main branch
+
+The [shared repair in #2811](https://github.com/bglenden/casa-rs/pull/2811) was checked using a local Apple silicon wheel built from the [PR source](https://github.com/bglenden/casa-rs/commit/d162c1bbd66a088b37fea40c3d7d67dcd3fd66f8). The verification reused the saved native MeasurementSet. It reran the exact final call from the guide, including `niter=10000000` and no `nmajor` parameter. This tests the repaired code separately from the blocked RC3 package.
+
+The call reached the flux threshold after 18,754 iterations and five major cycles in 190.5 seconds. Peak process RSS was 3,920,625,664 bytes. The published axes and angles agreed with CASA’s single-precision beam metadata on the same PSFs for all 466 channels, including the 17 blank channels. On the same input **all eight products passed**. The restored image error was 0.00009653 and the source spectrum error was 0.00000220.
+
+Against the original CASA guide with its own calibration and flags, five products passed, including the restored image (0.0004033) and its PB-corrected counterpart. Both spectra had the absorption minimum in channel 277. The model, residual and sum of weights still failed as recorded above. See [the measurements](mg0414-beams.json) under `main_2811` for the actual written products. The timing comparisons used separate runs and cache conditions.

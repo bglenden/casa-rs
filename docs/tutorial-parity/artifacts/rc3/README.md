@@ -12,7 +12,7 @@ The planned tag is `v1.0.0-rc3`. **This commit is blocked.** [Release CI](https:
 - The three Python versions on each platform below installed the new wheels and ran `tclean` from clean environments. Both sets of 65 Python 3.12 cases passed. The selected round-trip columns matched exactly and the rollback checks passed.
 - All 14 CPU and Metal rows met the numerical, mask and beam checks. Maximum normalized RMS was 0.00000391. The same two raw inventory checks failed on the CASA `.gridwt` directory.
 - `just release-cpp-interop` passed with casacore 3.7.1 in 258 seconds on the same Git tree. There were 552 passes, no failures and ten ignored entries. The record identifies each ignored case.
-- The [Rust test job](https://github.com/bglenden/casa-rs/actions/runs/49921092502/job/153860375567) had 6,878 passes, one failure and 48 skips. Planning a measured 8191 by 8191 real double-precision FFT on Linux retained 2,265,120 bytes. That exceeds the 2,097,152-byte per-pair charge. An isolated local run passed. The hosted observation still disproves the bound. The aggregate lint and test job reported the same failure. The docs, Python package, smoke and performance tooling jobs passed.
+- The [Rust test job](https://github.com/bglenden/casa-rs/actions/runs/49921092502/job/153860375567) had 6,878 passes, one failure and 48 skips. Planning a measured 8191 by 8191 real double-precision FFT on Linux retained 2,265,120 bytes. That exceeds the 2,097,152-byte per-pair charge. An isolated local run passed. The hosted observation still disproves the bound. The aggregate lint and test job reported the same failure. The coverage, docs, Python package, smoke and performance tooling jobs all passed.
 - The [review of subsequent fixes](https://github.com/bglenden/casa-rs/pull/2803) was refreshed through main `70f409b48` and `prep/1.1.0-rc1` at `ee482d463`. The latter changes the 1.1 version and release documents. The FFTW allowance in [#2704](https://github.com/bglenden/casa-rs/pull/2704) applies to this Linux failure. Both branches also need the static-mask resource check investigated in [MG0414](mg0414-weighting.md).
 
 ## Installed packages from the preceding build
@@ -62,3 +62,15 @@ The [PlotMS comparison](focused-tests.json) ran the complete unmodified test fil
 ## Record history
 
 [Original preparation snapshot](preparation.md) · [Initial source inventory](preparation.json) · [Release procedure](https://github.com/bglenden/casa-rs/blob/ca93e5877c4928818ca85c9e72132c1ca0f1dec6/docs/release-process.md)
+
+## Shared imaging repair after qualification
+
+[PR #2811](https://github.com/bglenden/casa-rs/pull/2811) merged to [main](https://github.com/bglenden/casa-rs/commit/c5c959a1d1bde21bb79582e3e546916fca23fe1e) with the tested tree `cab12ada33aa7ae63f5b07d62beb418e0be64155`. The [uncapped cube control](mg0414-weighting.md#unmodified-last-call-on-the-repaired-main-branch) passed on the corrected main sources. All eight products passed on identical input. With separate calibration, five passed and three retained the measured discrepancies. This repair is absent from the blocked release commit.
+
+The main checks passed architecture, documentation, lint and all 297 CLI imaging cases. In the eight imaging crates 1,457 tests passed, including nine worker tests run separately, and 22 were ignored. The 14 CPU and GPU T1.5 comparisons passed numerical, mask and beam checks. The same two global-density inventory checks still report the missing CASA `.gridwt` directory. The maximum normalized RMS was 0.00000402.
+
+## Preserved CASA references
+
+The [archive manifests](oracle-archives.json) identify the CASA version, guide, inputs and SHA-256 digests for five completed references on the NAS. Those references cover TW Hya automasking, M100 data weights, 3C75 polarization, 3C129 continuum and the MG0414 line guide. Readback verified the two latest archive files at 106,501,790,757 bytes for 3C129 and 75,462,060,950 bytes for MG0414. The separate ACA simulation snapshot is marked incomplete because CASA stopped during feathering. It cannot supply a complete reference.
+
+The 3C75 and 3C129 snapshots identify the exact earlier scripts used to run CASA. The candidate changed plot file handling on 3C75 and added native flag export handling for 3C129. Their archived script hashes are not the candidate hashes. Check the manifest against the executed script before reuse. Keep the historical plot results separate.

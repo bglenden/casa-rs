@@ -4,7 +4,7 @@
     "path": "tools/tutorial-parity/registry.json",
     "sha256": "7c6c17ee311f97edee6668c1654f03ae59dff68f184bd64664558bab75881f29"
   },
-  "observations_sha256": "62abfc80ce955bc8f7cb2c974001e8608de6881d0f5a0218d4579087bafbab94",
+  "observations_sha256": "1cb8473ed6016190e29c68be0e06cc2d53e00e87e275ee8c168cb6df8101557c",
   "observations_file": "guides.json",
   "scoring_changes": 0,
   "totals": {
