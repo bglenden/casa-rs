@@ -1,6 +1,6 @@
 # RC3 tutorial measurements
 
-[Detailed comparisons, source revisions, input names and digests](guides.json) · [Independent controls](guide-controls.json)
+[Detailed side-by-side report & plot gallery](comparison.md) · [Detailed comparisons, source revisions, input names and digests](guides.json) · [Independent controls](guide-controls.json)
 
 The table shows the latest observation of each of the 20 executable 1.0 guides. Earlier observations appear in the JSON, including interrupted runs. Product counts give passes over checks. A dash means no result in that column. The verdict also depends on tasks, tables, masks, plots, statistics and other checks. The CASA reference is 6.7.6.14.
 
