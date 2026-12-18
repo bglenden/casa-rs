@@ -74,7 +74,8 @@ All 508, 515 and 472 distinguishing pixels agreed with CASA for both alpha
 products. The fields overlap and cover 582 distinct coordinates. The
 maximum alpha or error NRMS was below 2.25 × 10⁻⁷.
 
-The [measurements](guides.json) preserve 15 unaffected guides from
+The [comparison](comparison.md), [guide index](guides.md) and
+[measurements](guides.json) preserve 15 unaffected guides from
 [1.0 RC3](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3).
 All 15 candidate script hashes match the RC3 inventory. The original build
 identifiers, timings and 122 paired plots remain attached to those runs.

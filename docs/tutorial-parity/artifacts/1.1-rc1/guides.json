@@ -177,7 +177,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "ac3eaa8a20123ef7db40f38c921dd7ad5ca4c6cf67ba782bc8946bc2668e20ed"
+      "rc1_script_sha256": "ac3eaa8a20123ef7db40f38c921dd7ad5ca4c6cf67ba782bc8946bc2668e20ed",
+      "verdict": "Pass"
     },
     {
       "id": "alma_first_look_imaging",
@@ -822,7 +823,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "91599a25196ea90bb7d3ce2d2637329f18131116f009b9d3fff86d12c3712365"
+      "rc1_script_sha256": "91599a25196ea90bb7d3ce2d2637329f18131116f009b9d3fff86d12c3712365",
+      "verdict": "Pass"
     },
     {
       "id": "alma_first_look_selfcal",
@@ -1856,7 +1858,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "aa704de565414206baf5a6e075ac78efeed8d2e8e136391b67639a878ec03f2c"
+      "rc1_script_sha256": "aa704de565414206baf5a6e075ac78efeed8d2e8e136391b67639a878ec03f2c",
+      "verdict": "Pass"
     },
     {
       "id": "alma_automasking_twhya",
@@ -3554,7 +3557,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "6aebedda933ecbda414cbb474321e8c34f00f3b3f7a0cd00e2d3c8150d80724c"
+      "rc1_script_sha256": "6aebedda933ecbda414cbb474321e8c34f00f3b3f7a0cd00e2d3c8150d80724c",
+      "verdict": "Pass"
     },
     {
       "id": "alma_sunspot_band6_feathering",
@@ -3864,7 +3868,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "85d89c180154edb305cff867ef3b2355d8897e27a0b214ae45e7f45f44aa5847"
+      "rc1_script_sha256": "85d89c180154edb305cff867ef3b2355d8897e27a0b214ae45e7f45f44aa5847",
+      "verdict": "Accepted diff"
     },
     {
       "id": "alma_m100_data_weights",
@@ -4528,7 +4533,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "16a53089f148eb9306e12f8f3220a2c26021b551449857b18ef230ab1ad1a644"
+      "rc1_script_sha256": "16a53089f148eb9306e12f8f3220a2c26021b551449857b18ef230ab1ad1a644",
+      "verdict": "Pass"
     },
     {
       "id": "alma_m100_band3_combine",
@@ -5298,7 +5304,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "c9b9125eed8e11a8fc20266a24412fec794219de7549a31994153c22da5d4e3e"
+      "rc1_script_sha256": "c9b9125eed8e11a8fc20266a24412fec794219de7549a31994153c22da5d4e3e",
+      "verdict": "CASA bug"
     },
     {
       "id": "alma_m100_band3_singledish",
@@ -5335,7 +5342,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "c064fb038e6df357bc9986db56e9fec0ff452a47cc2e57aa6ad033690af0d94c"
+      "rc1_script_sha256": "c064fb038e6df357bc9986db56e9fec0ff452a47cc2e57aa6ad033690af0d94c",
+      "verdict": "Deferred"
     },
     {
       "id": "vla_3c391_continuum_mosaic",
@@ -5612,7 +5620,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "2e4ee1fc8ffb89ad0e8cccf079bafe1e391bd07e14ff1b5c6e845a43469c1a8e"
+      "rc1_script_sha256": "2e4ee1fc8ffb89ad0e8cccf079bafe1e391bd07e14ff1b5c6e845a43469c1a8e",
+      "verdict": "Accepted diff"
     },
     {
       "id": "vla_w49a_data_combination",
@@ -6786,7 +6795,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "d05c3d6a97b61aafeb54876fdaf133c365298554d9135dd860d5678fca311267"
+      "rc1_script_sha256": "d05c3d6a97b61aafeb54876fdaf133c365298554d9135dd860d5678fca311267",
+      "verdict": "CASA bug"
     },
     {
       "id": "vla_g192_bandpass_slope",
@@ -7271,7 +7281,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "07449afff208c23a580146733765058688b90d3a672e434dcb852dc4fd206853"
+      "rc1_script_sha256": "07449afff208c23a580146733765058688b90d3a672e434dcb852dc4fd206853",
+      "verdict": "Pass"
     },
     {
       "id": "sim_alma_ppdisk",
@@ -7478,7 +7489,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "a57ff87f1575dd989ac2577384c7fec42c57e7ee9a2d8fdade8e94928988c083"
+      "rc1_script_sha256": "a57ff87f1575dd989ac2577384c7fec42c57e7ee9a2d8fdade8e94928988c083",
+      "verdict": "Accepted diff"
     },
     {
       "id": "sim_vla_ppdisk",
@@ -9579,7 +9591,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "4161883dcf32d14a67df1ecde2e53536c5aefefcef0229507e4f1a4218eebd08"
+      "rc1_script_sha256": "4161883dcf32d14a67df1ecde2e53536c5aefefcef0229507e4f1a4218eebd08",
+      "verdict": "Pass"
     },
     {
       "id": "sim_alma_simalma",
@@ -10510,7 +10523,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "1682cf5f19bb99e782ae48ba0611dd483dee5f9383ca8b601ed974376e32c229"
+      "rc1_script_sha256": "1682cf5f19bb99e782ae48ba0611dd483dee5f9383ca8b601ed974376e32c229",
+      "verdict": "Pass"
     },
     {
       "id": "sim_aca",
@@ -11161,7 +11175,8 @@
       ],
       "phase": "1.0",
       "provenance": "Carried forward from 1.0 RC3",
-      "rc1_script_sha256": "184a70677e2367702f034f9dca549e5dce3e390126cb860d8b6407f7cc7c8582"
+      "rc1_script_sha256": "184a70677e2367702f034f9dca549e5dce3e390126cb860d8b6407f7cc7c8582",
+      "verdict": "CASA bug"
     }
   ]
 }
