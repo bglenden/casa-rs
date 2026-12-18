@@ -178,8 +178,19 @@ def plan(version, ref):
     if ref.startswith("refs/tags/"):
         require(ref == f"refs/tags/v{version}" and revision(ref) == revision("HEAD"),
                 "tag does not match checked-out version and commit")
-        contents = git("for-each-ref", "--format=%(contents)", ref).decode().strip()
-        if git("cat-file", "-t", ref).strip() == b"tag" and MAGIC in contents:
+        if git("cat-file", "-t", ref).strip() == b"tag":
+            contents = git("for-each-ref", "--format=%(contents)", ref).decode().strip()
+        else:
+            tag_ref = api(f"git/ref/tags/v{version}")
+            contents = ""
+            if tag_ref.get("object", {}).get("type") == "tag":
+                tag_obj = api(f"git/tags/{tag_ref['object']['sha']}")
+                while tag_obj.get("object", {}).get("type") == "tag":
+                    tag_obj = api(f"git/tags/{tag_obj['object']['sha']}")
+                require(tag_obj["object"]["type"] == "commit" and tag_obj["object"]["sha"] == revision("HEAD"),
+                        "tag object does not point to HEAD")
+                contents = tag_obj["message"].strip()
+        if MAGIC in contents:
             magic, sha, run, qualification, digest, channel = contents.split()
             require(magic == MAGIC and sha == revision("HEAD"), "stale or malformed release receipt")
             branch = "release/" + ".".join(version.split(".")[:2])
