@@ -244,6 +244,12 @@
         "9efec3e3ba90535a0c72f5b7b9a95abc245469ae5b7ff8ddba740fd0f68cb508",
         "6dd0da83351239f5da5d3efc666a381125e3ba1ee276bf306f0e166f3361b1ea"
       ],
+      "paired": {
+        "xml_sha256": "7fc5bfa9a65a8aae58c52499d1cc22e7fe1fec253b20e4371b74dec2e2fff1b6",
+        "passed": 110,
+        "skipped": 0
+      },
+      "covered": 180,
       "sdist_build": "Local CPython 3.12.12 with FFTW 3.3.11 NEON. Fresh environment passed pip check and isolated tclean."
     }
   },

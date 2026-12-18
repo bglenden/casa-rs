@@ -52,6 +52,11 @@ parameterized MSv4 model group test. Gatekeeper was enabled and showed no
 first-import or task warnings or blocks. This was a previously used Mac mini.
 A fresh Mac and macOS 11 remain unverified.
 
+The Mac also ran the ten 1.1 test modules under CASA 6.7.6.14 with the
+installed RC1 wheel and staged test data. All 110 cases passed. Together
+the two Mac runs cover all 180 distinct cases, including the 77 skipped
+in the standalone run.
+
 ## Imaging and tutorial scope
 
 The installed Mac wheel passed the numerical, mask and beam comparisons on
