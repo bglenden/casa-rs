@@ -614,7 +614,7 @@
       }
     ]
   },
-  "tag_created": false,
+  "tag_created": true,
   "tree": "076a8fec60bddda6929d00f12f062ce07389b229",
   "zip_files": {
     "mac": {
@@ -770,5 +770,56 @@
       "errors": 0,
       "time": 150.696
     }
+  },
+  "published_release": {
+    "tag": "v1.0.0-rc3",
+    "url": "https://github.com/bglenden/casa-rs/releases/tag/v1.0.0-rc3",
+    "is_prerelease": true,
+    "tag_workflow_run_id": 50331832063,
+    "tag_workflow_url": "https://github.com/bglenden/casa-rs/actions/runs/50331832063",
+    "tag_workflow_mode": "build",
+    "tag_workflow_note": "actions/checkout@v5 overwrote the local annotated tag ref with the commit SHA before scripts/release_candidate.py workflow ran, causing fallback from mode=reuse to full mode=build; PyPI upload skipped for prerelease.",
+    "public_bundle_sha256": "7cc2543587f62403911a8325a67ae3689eea37c8111aa0767d27d555b52c1381",
+    "public_assets": {
+      "build-fftw.sh": {
+        "sha256": "067289a9ff360a1b59b91cb1747baf95f4b960f5ab3323c0d4b06f49439ab9f6",
+        "bytes": 1980
+      },
+      "casa_rs_python-1.0.0rc3-cp310-cp310-macosx_11_0_arm64.whl": {
+        "sha256": "79dc63ba1682079726c3ded3e3f23b7a9fc44cba9b1bf7dbce3c81c5a9aa4bd7",
+        "bytes": 36445576
+      },
+      "casa_rs_python-1.0.0rc3-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+        "sha256": "acba6dadde29732e51dd535c20b1faf016be05b048feab87ab7521c74e39e069",
+        "bytes": 41907610
+      },
+      "casa_rs_python-1.0.0rc3-cp311-cp311-macosx_11_0_arm64.whl": {
+        "sha256": "22257edf7a6ec871650182f40c9fc5abd1056a6d3cd1b9d54e19a09c138cd2f3",
+        "bytes": 36445824
+      },
+      "casa_rs_python-1.0.0rc3-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+        "sha256": "be2351471682cda8f6b213f048386b75e9fbda26f45f8ab77a035a61acb407c7",
+        "bytes": 41904437
+      },
+      "casa_rs_python-1.0.0rc3-cp312-cp312-macosx_11_0_arm64.whl": {
+        "sha256": "28d9beaab9427489364352d74d5d9225c468c0b7dcb3af5ab6ea76890ed1e6a0",
+        "bytes": 36419498
+      },
+      "casa_rs_python-1.0.0rc3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+        "sha256": "a7d976c9c10c5291366035bb4d81cb2110f3bb6e911418493c1189d4d690693b",
+        "bytes": 41903790
+      },
+      "casa_rs_python-1.0.0rc3.tar.gz": {
+        "sha256": "8d093a389a88dad6b0e1d31b9fa5411d0c6b2126eec3ea4b60323ee384b4aa8e",
+        "bytes": 34936691
+      },
+      "fftw-3.3.11.tar.gz": {
+        "sha256": "5630c24cdeb33b131612f7eb4b1a9934234754f9f388ff8617458d0be6f239a1",
+        "bytes": 4310712
+      }
+    },
+    "public_bundle_digest_verified": true,
+    "linux_public_install_verified": true,
+    "mac_public_install_verified": true
   }
 }
