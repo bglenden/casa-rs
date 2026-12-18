@@ -82,7 +82,7 @@ identifiers, timings and 122 paired plots remain attached to those runs.
 
 ### Tutorial progress
 
-We reviewed 1 of 12 planned RC1 runs, including 1 fresh pair
+We reviewed 2 of 12 planned RC1 runs, including 2 fresh pairs
 and 0 native runs against archived CASA products.
 The [oracle inventory](oracle-archives.json) preserves reference hashes.
 

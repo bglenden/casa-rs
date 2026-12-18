@@ -4,27 +4,27 @@ Truth class: current descriptive
 Last reality check: 2026-12-18
 Verification: just docs-check
 
-**Qualification in progress.** This checkpoint covers 16 of 27 guides. The remaining runs are pending.
+**Qualification in progress.** This checkpoint covers 17 of 27 guides. The remaining runs are pending.
 
 [RC1 Qualification Record](README.md) · [Guides Table](guides.md) · [Measurements JSON](guides.json) · [Guide Controls](guide-controls.json) · [Oracle Archives](oracle-archives.json) · [Imaging](imaging.md) · [Parity Overview](../../1.1-rc1.md)
 
 ## Overview & Verdict Key
 
-This report covers **16 executable CASA Guides** on macOS 27.2.1 arm64 with CASA 6.7.6-14. The [candidate](https://github.com/bglenden/casa-rs/commit/7c333f5e85b7838c899d66bbcab7f084a4c03660) at `7c333f5e85` uses the installed `1.1.0rc1` CPython 3.12 wheel. The registry SHA-256 starts with `0e818be52ef6`.
+This report covers **17 executable CASA Guides** on macOS 27.2.1 arm64 with CASA 6.7.6-14. The [candidate](https://github.com/bglenden/casa-rs/commit/7c333f5e85b7838c899d66bbcab7f084a4c03660) at `7c333f5e85` uses the installed `1.1.0rc1` CPython 3.12 wheel. The registry SHA-256 starts with `0e818be52ef6`.
 
-1 native runs use RC1. We ran one guide at a time on the Mac mini. 0 of these comparisons reuse preserved CASA products and original CASA times. The other 1 pair fresh runs of both engines. The 15 rows marked **RC3** carry forward unaffected paths from the [1.0 RC3 evidence](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3). Their script hashes still match and their timings reflect a shared host. The original record names some builds only as `development`.
+2 native runs use RC1. We ran one guide at a time on the Mac mini. 0 of these comparisons reuse preserved CASA products and original CASA times. The other 2 pair fresh runs of both engines. The 15 rows marked **RC3** carry forward unaffected paths from the [1.0 RC3 evidence](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3). Their script hashes still match and their timings reflect a shared host. The original record names some builds only as `development`.
 
 > **Speedup (CASA/casa-rs)** divides CASA wall time by casa-rs wall time. Above `1.00x` means casa-rs finished faster. Times include work inside each script, including I/O. They exclude separate cache preparation, comparison and archiving. The total divides the sums for paired rows only. Treat the mixed timing total as descriptive.
 
 | Verdict | Count | Definition |
 | --- | --- | --- |
 | `Pass` | 9 | Every checked product meets its comparison criteria. |
-| `CASA bug` | 3 | A documented CASA error or crash affects the reference. The appendix shows the measured differences. |
+| `CASA bug` | 4 | A documented CASA error or crash affects the reference. The appendix shows the measured differences. |
 | `Accepted diff` | 3 | Controls or prior review establish that a numerical or algorithmic difference is scientifically acceptable. |
 | `Deferred` | 1 | The script reports a deliberately unsupported option and exits cleanly. |
 | `Fail` | 0 | An unresolved casa-rs bug blocks qualification. |
 
-Across 15 paired runs, CASA took **12,995.95 s** and casa-rs took **7,356.54 s**. Overall speedup was **1.77x**. The deferred script exited in 1.56 s and has no CASA timing.
+Across 16 paired runs, CASA took **13,202.54 s** and casa-rs took **7,519.26 s**. Overall speedup was **1.76x**. The deferred script exited in 1.56 s and has no CASA timing.
 
 The [installed wheel](imaging.md) passed 14/14 numerical, mask and beam checks and all three MT-MFS primary-beam controls. The [package record](final-package.json) lists all nine artifacts and verification results.
 
@@ -43,14 +43,15 @@ The [installed wheel](imaging.md) passed 14/14 numerical, mask and beam checks a
 | 7 | [`alma_m100_band3_combine`](#alma_m100_band3_combine) | 1.0 | RC3 `development` | `CASA bug` | 1,045.16 | 1,320.38 | **0.79x** | 2/2 | – | 5/33 | – | CASA uses different frames for Briggs weighting in two stages (#712 and #818). |
 | 8 | [`alma_m100_band3_singledish`](#alma_m100_band3_singledish) | 1.0 | RC3 `fa950b4590` | `Deferred` | – | 1.56 | – | – | – | – | – | The script reports unsupported ASDM `asis` and `bdfflags` options (#644). |
 | 9 | [`alma_first_look_line_imaging`](#alma_first_look_line_imaging) | 1.1 | RC1 `7c333f5e85` | `Pass` | 24.28 | 18.92 | **1.28x** | 1/1 | – | 13/13 | 2/2 | All 13 images and both spectra pass. Flags agree across 34.38 million samples. |
-| 10 | [`vla_3c391_continuum_mosaic`](#vla_3c391_continuum_mosaic) | 1.0 | RC3 `development` | `Accepted diff` | 1,043.56 | 816.00 | **1.28x** | 2/2 | – | 3/6 | – | A multiscale CLEAN near-tie affects the initial image. The self-calibrated image passes at `9.62e-4`. |
-| 11 | [`vla_w49a_data_combination`](#vla_w49a_data_combination) | 1.0 | RC3 `development` | `CASA bug` | 558.56 | 416.15 | **1.34x** | 5/5 | – | 20/30 | 13/13 | CASA accumulates compact-array Briggs weights in single precision. |
-| 12 | [`vla_g192_bandpass_slope`](#vla_g192_bandpass_slope) | 1.0 | RC3 `development` | `Pass` | 625.24 | 623.70 | **1.00x** | 1/1 | 9/9 | – | 22/22 | The MS, nine calibration tables, statistics and 22 plots pass. |
-| 13 | [`sim_alma_ppdisk`](#sim_alma_ppdisk) | 1.0 | RC3 `fa950b4590` | `Accepted diff` | 14.88 | 10.66 | **1.40x** | 1 checked* | – | 11/15 | 4/4 | A 7 ppm peak difference changes a CLEAN choice. The restored image passes at `8.82e-5`. |
-| 14 | [`sim_vla_ppdisk`](#sim_vla_ppdisk) | 1.0 | RC3 `fa950b4590` | `Pass` | 612.20 | 248.22 | **2.47x** | 14/14 | – | 134/134 | 29/29 | All 14 MSs, 134 images and 29 plots pass. |
-| 15 | [`sim_alma_simalma`](#sim_alma_simalma) | 1.0 | RC3 `fa950b4590` | `Pass` | 215.94 | 40.08 | **5.39x** | 5/5 | – | 55/55 | 14/14 | All five MSs, 55 images and 14 plots pass. |
-| 16 | [`sim_aca`](#sim_aca) | 1.0 | RC3 `fa950b4590` | `CASA bug` | 250.60 | 38.24 | **6.55x** | 6/6 | – | 34/38 | 8/8 | CASA crashed at `feather`. The independent control agrees to `1.81e-7`. |
-|  | **15 paired runs** |  |  | **0 Fail** | **12,995.95** | **7,356.54** | **1.77x** | **49/49** | **13/13** | **397/457** | **124/124** | **9 Pass, 3 CASA bug, 3 Accepted diff, 1 Deferred, 0 Fail** |
+| 10 | [`alma_iras16293_band9_imaging`](#alma_iras16293_band9_imaging) | 1.1 | RC1 `7c333f5e85` | `CASA bug` | 206.59 | 162.72 | **1.27x** | 0/2 | 3/3 | 27/50 | 8/8 | All three gain tables pass. CASA adds flags on scan 38 and uses two weighting frames for the line cube. |
+| 11 | [`vla_3c391_continuum_mosaic`](#vla_3c391_continuum_mosaic) | 1.0 | RC3 `development` | `Accepted diff` | 1,043.56 | 816.00 | **1.28x** | 2/2 | – | 3/6 | – | A multiscale CLEAN near-tie affects the initial image. The self-calibrated image passes at `9.62e-4`. |
+| 12 | [`vla_w49a_data_combination`](#vla_w49a_data_combination) | 1.0 | RC3 `development` | `CASA bug` | 558.56 | 416.15 | **1.34x** | 5/5 | – | 20/30 | 13/13 | CASA accumulates compact-array Briggs weights in single precision. |
+| 13 | [`vla_g192_bandpass_slope`](#vla_g192_bandpass_slope) | 1.0 | RC3 `development` | `Pass` | 625.24 | 623.70 | **1.00x** | 1/1 | 9/9 | – | 22/22 | The MS, nine calibration tables, statistics and 22 plots pass. |
+| 14 | [`sim_alma_ppdisk`](#sim_alma_ppdisk) | 1.0 | RC3 `fa950b4590` | `Accepted diff` | 14.88 | 10.66 | **1.40x** | 1 checked* | – | 11/15 | 4/4 | A 7 ppm peak difference changes a CLEAN choice. The restored image passes at `8.82e-5`. |
+| 15 | [`sim_vla_ppdisk`](#sim_vla_ppdisk) | 1.0 | RC3 `fa950b4590` | `Pass` | 612.20 | 248.22 | **2.47x** | 14/14 | – | 134/134 | 29/29 | All 14 MSs, 134 images and 29 plots pass. |
+| 16 | [`sim_alma_simalma`](#sim_alma_simalma) | 1.0 | RC3 `fa950b4590` | `Pass` | 215.94 | 40.08 | **5.39x** | 5/5 | – | 55/55 | 14/14 | All five MSs, 55 images and 14 plots pass. |
+| 17 | [`sim_aca`](#sim_aca) | 1.0 | RC3 `fa950b4590` | `CASA bug` | 250.60 | 38.24 | **6.55x** | 6/6 | – | 34/38 | 8/8 | CASA crashed at `feather`. The independent control agrees to `1.81e-7`. |
+|  | **16 paired runs** |  |  | **0 Fail** | **13,202.54** | **7,519.26** | **1.76x** | **49/51** | **16/16** | **424/507** | **132/132** | **9 Pass, 4 CASA bug, 3 Accepted diff, 1 Deferred, 0 Fail** |
 
 - † RC1 native time paired with archived CASA time. The [oracle manifests](oracle-archives.json) retain the CASA script hashes. The [measurements](guides.json) give both script hashes where they differ.
 - * The ALMA disk simulation records one MS separately with 147,000 rows, `DATA` NRMS `2.31e-7` and exact flags, weights and sigma. As in RC3 the MS total counts only the standard per-MS tables.
@@ -59,7 +60,7 @@ The [installed wheel](imaging.md) passed 14/14 numerical, mask and beam checks a
 
 ## Tutorial Details
 
-The 16 sections follow the table in ALMA, VLA and Simulation order. Expand the gallery for plots and the appendix for individual comparisons.
+The 17 sections follow the table in ALMA, VLA and Simulation order. Expand the gallery for plots and the appendix for individual comparisons.
 
 <a id="alma_first_look_image_analysis"></a>
 
@@ -851,9 +852,170 @@ The two continuum-subtracted datasets contain the same 44,772 rows and agree on 
 
 </details>
 
+<a id="alma_iras16293_band9_imaging"></a>
+
+### 10. `alma_iras16293_band9_imaging` — CASA bug
+
+[CASA Guide (`oldid=41617`)](https://casaguides.nrao.edu/index.php?title=IRAS16293_Band9_-_Imaging_for_CASA_6.6.6) · [Back to summary table](#summary--timing)
+
+- **Verdict** `CASA bug` | **Phase** 1.1 | **Native build** `7c333f5e85` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `206.59 s` vs casa-rs `162.72 s` (**Speedup `1.27x`**) | **Recorded runs** `1`
+- **Inputs (2)** `IRAS16293_Band9.calibrated.tavg.ms.tgz`, `IRAS16293_Band9_masks.tgz`
+- **Source** RC1 paired with fresh CASA
+
+#### Verdict & Analysis
+
+The first 24 continuum products agree. The difference starts when CASA applies the amplitude solutions in one call. Reading both flag columns back isolated all 7,830 averaged and 2,211,840 unaveraged differences to extra CASA flags on scan 38. The resulting change in sample selection propagates to the continuum images, line cube, seven FITS exports and two statistics checks. Both H13CN CLEAN masks match.
+
+#### Key Divergences & Controls
+
+- The [field-order control](../../alma-iras16293.md) isolates a cached interpolation result in CASA’s `CTTimeInterp1`. Applying the gains by field reduces the controlled discrepancy to `3.60e-7`. The independent run has 797 continuum mask differences and model NRMS `0.3977`.
+- The H13CN cube also uses Briggs weighting. CASA changes UVW frames between density accumulation and sampling. The earlier [two-frame control](../../alma-iras16293.md) reduces restored image NRMS to `1.39e-6`. This run keeps the consistent native frame and shows the independent differences, including 21 negative and 22 positive moment-mask pixels.
+- The default run excludes the optional full-window cubes selected by `CASA_RS_TUTORIAL_RUN_FULL_SPWS=1`.
+
+<details>
+<summary>Plot Gallery (8 side-by-side PNGs)</summary>
+
+**`Amp_vs_channel.spw0_Spw0`**
+
+![Amp_vs_channel.spw0_Spw0](plots/alma_iras16293_band9_imaging/Amp_vs_channel.spw0_Spw0.side_by_side.png)
+
+**`Cont_pcal1_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137`**
+
+![Cont_pcal1_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137](plots/alma_iras16293_band9_imaging/Cont_pcal1_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.side_by_side.png)
+
+**`Cont_pcal2_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137`**
+
+![Cont_pcal2_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137](plots/alma_iras16293_band9_imaging/Cont_pcal2_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.side_by_side.png)
+
+**`IRAS16293_Band9.AVG.ms_tamp_f0_allspw_FieldIRAS16293-2422-a`**
+
+![IRAS16293_Band9.AVG.ms_tamp_f0_allspw_FieldIRAS16293-2422-a](plots/alma_iras16293_band9_imaging/IRAS16293_Band9.AVG.ms_tamp_f0_allspw_FieldIRAS16293-2422-a.side_by_side.png)
+
+**`IRAS16293_Band9.AVG.ms_uvamp_allf_spw0_Spw0`**
+
+![IRAS16293_Band9.AVG.ms_uvamp_allf_spw0_Spw0](plots/alma_iras16293_band9_imaging/IRAS16293_Band9.AVG.ms_uvamp_allf_spw0_Spw0.side_by_side.png)
+
+**`IRAS16293_Band9.AVG.ms_uvamp_f0_spw1_FieldIRAS16293-2422-a`**
+
+![IRAS16293_Band9.AVG.ms_uvamp_f0_spw1_FieldIRAS16293-2422-a](plots/alma_iras16293_band9_imaging/IRAS16293_Band9.AVG.ms_uvamp_f0_spw1_FieldIRAS16293-2422-a.side_by_side.png)
+
+**`IRAS16293_Band9.H13CN_velocity_f0_FieldIRAS16293-2422-a`**
+
+![IRAS16293_Band9.H13CN_velocity_f0_FieldIRAS16293-2422-a](plots/alma_iras16293_band9_imaging/IRAS16293_Band9.H13CN_velocity_f0_FieldIRAS16293-2422-a.side_by_side.png)
+
+**`cont_apcal_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137`**
+
+![cont_apcal_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137](plots/alma_iras16293_band9_imaging/cont_apcal_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.side_by_side.png)
+
+</details>
+
+<details>
+<summary>Full Measurement Appendix (MS 0/2 · CalTables 3/3 · Images 27/50 · FITS 0/7)</summary>
+
+#### `listobs` check (pass)
+
+| Key | CASA (fields, scans, rows) | casa-rs (fields, scans, rows) |
+| --- | --- | --- |
+| `listobs` | 7, 37, 52,996 | 7, 37, 52,996 |
+
+#### MeasurementSets (0/2 passed)
+
+| MeasurementSet | Rows | Flag diffs | Row flag diffs | Common unflagged | Max absolute Δt (s) | Max absolute ΔUVW (m) | Row order equal | NRMS / relative RMS diff | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `IRAS16293_Band9.calibrated.tavg.chavg.ms` | 52,996 | 7,830 | 0 | 1,188,684 | 0 | 0 | true | `DATA`=0, `MODEL_DATA`=0.00271018, `CORRECTED_DATA`=1.66368e-05, `WEIGHT`=0, `SIGMA`=0 | **diff** |
+| `IRAS16293_Band9.calibrated.tavg.ms.contsub` | 52,996 | 2,211,840 | 0 | 340,258,560 | 0 | 0 | true | `DATA`=5.33803e-11, `CORRECTED_DATA`=2.39217e-05, `WEIGHT`=0, `SIGMA`=0 | **diff** |
+
+#### CalTables (3/3 passed)
+
+| CalTable | Rows | Flag diffs | Common unflagged | `CPARAM` NRMS | `FPARAM` NRMS | `SNR` NRMS | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `cont_pcal1` | 13,590 | 0 | 9,918 | 8.81638e-07 | – | 9.20623e-07 | pass |
+| `cont_pcal2` | 13,590 | 0 | 9,859 | 1.665e-06 | – | 9.68334e-07 | pass |
+| `cont_apcal` | 240 | 0 | 183 | 2.29568e-07 | – | 5.41773e-07 | pass |
+
+#### FITS Exports (0/7 passed)
+
+| FITS file | Shape | Mask diffs | Unit equal | NRMS | Status |
+| --- | --- | --- | --- | --- | --- |
+| `IRAS16293_Band9.calibrated.cont_ap.image.subim.pbcor.fits` | 273 × 271 × 1 × 1 | 0 | true | 0.00614622 | **diff** |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.fits` | 273 × 271 × 60 × 1 | 0 | true | 0.0563884 | **diff** |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.mom0.fits` | 273 × 271 × 1 × 1 | 0 | true | 0.032019 | **diff** |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_coord.fits` | 273 × 271 × 1 × 1 | 22 | true | 0.0350147 | **diff** |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_coord.fits` | 273 × 271 × 1 × 1 | 21 | true | 0.0182688 | **diff** |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_dispersion_coord.fits` | 273 × 271 × 1 × 1 | 22 | true | 0.106683 | **diff** |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_dispersion_coord.fits` | 273 × 271 × 1 × 1 | 21 | true | 0.14361 | **diff** |
+
+#### Statistics and task summaries
+
+| Check | Status | Differences (casa-rs vs CASA) |
+| --- | --- | --- |
+| `imstat_cont_subim` | **diff** | flux.[0].20.064058703465218 != 20.095543500542203<br>medabsdevmed.[0].0.015211085206829011 != 0.015161317016463727<br>median.[0].-0.0008794566383585334 != -0.0007690562051720917<br>min.[0].-0.09500665962696075 != -0.09373435378074646<br>q1.[0].-0.015129965730011463 != -0.015007657930254936<br>quartile.[0].0.03073231503367424 != 0.03059725370258093 |
+| `imstat_h13cn_mom0` | **diff** | max.[0].6.142933368682861 != 6.132709503173828<br>medabsdevmed.[0].0.3369438983500004 != 0.33644543401896954<br>median.[0].-0.021434221416711807 != -0.02072126977145672<br>min.[0].-4.477441787719727 != -4.51819372177124<br>q3.[0].0.31779423356056213 != 0.31678664684295654<br>quartile.[0].0.6740818321704865 != 0.6731073558330536 |
+
+#### Images (27/50 passed)
+
+| Product | Status | NRMS | Mask diffs | Shape | Unit | Coord | Finite | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `IRAS16293_Band9.H13CN_8_7.image` | **diff** | 0.100087 | 48,528 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.image.pbcor` | **diff** | 0.106237 | 48,528 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor` | **diff** | 0.0563884 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_coord` | **diff** | 0.0182688 | 21 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_dispersion_coord` | **diff** | 0.14361 | 21 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_coord` | **diff** | 0.0350147 | 22 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_dispersion_coord` | **diff** | 0.106683 | 22 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.mom0` | **diff** | 0.032019 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.mask` | pass | 0 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.mask.subim` | pass | 0 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.model` | **diff** | 0.354566 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.pb` | **diff** | 0.00460355 | 48,528 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.psf` | **diff** | 0.0373985 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.residual` | **diff** | 0.10231 | 48,528 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.sumwt` | **diff** | 0.00759898 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.H13CN_8_7.weight` | **diff** | 0.00636951 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont.image` | pass | 5.21407e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont.mask` | pass | 0 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont.model` | pass | 4.32582e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont.pb` | pass | 1.14961e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont.psf` | pass | 1.62939e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont.residual` | pass | 1.00586e-06 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont.sumwt` | pass | 0 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont.weight` | pass | 1.68958e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_ap.image` | **diff** | 0.0155146 | 797 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_ap.image.pbcor` | **diff** | 0.0323037 | 797 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_ap.image.subim.pbcor` | **diff** | 0.00614622 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_ap.mask` | pass | 0 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_ap.model` | **diff** | 0.397703 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_ap.pb` | **diff** | 0.00490302 | 797 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_ap.psf` | **diff** | 0.0362603 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_ap.residual` | **diff** | 0.0665882 | 797 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_ap.sumwt` | **diff** | 0.00781256 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_ap.weight` | **diff** | 0.00679344 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p1.image` | pass | 2.48492e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p1.mask` | pass | 0 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p1.model` | pass | 3.63017e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p1.pb` | pass | 8.287e-08 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p1.psf` | pass | 1.63641e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p1.residual` | pass | 6.67218e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p1.sumwt` | pass | 0 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p1.weight` | pass | 1.70889e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p2.image` | pass | 2.70639e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p2.mask` | pass | 0 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p2.model` | pass | 3.67409e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p2.pb` | pass | 8.76003e-08 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p2.psf` | pass | 1.66525e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p2.residual` | pass | 7.23668e-07 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p2.sumwt` | pass | 9.66657e-08 | 0 | true | true | true | true |  |
+| `IRAS16293_Band9.calibrated.cont_p2.weight` | pass | 2.17276e-07 | 0 | true | true | true | true |  |
+
+#### Digests & Provenance
+
+`casa_log_sha256=5842733aea5e…` · `native_log_sha256=0e43aa18505b…` · `original_comparison_sha256=5f8bce3c022e…` · `casa_script_sha256=4c6b34274819…` · `candidate_script_sha256=4c6b34274819…`
+
+</details>
+
 <a id="vla_3c391_continuum_mosaic"></a>
 
-### 10. `vla_3c391_continuum_mosaic` — Accepted diff
+### 11. `vla_3c391_continuum_mosaic` — Accepted diff
 
 [CASA Guide (`oldid=42338`)](https://casaguides.nrao.edu/index.php/VLA_Continuum_Tutorial_3C391-CASA6.7.2) · [3C391 mosaic writeup](../../vla-3c391.md) · [Back to summary table](#summary--timing)
 
@@ -910,7 +1072,7 @@ This run has no paired PNG exports.
 
 <a id="vla_w49a_data_combination"></a>
 
-### 11. `vla_w49a_data_combination` — CASA bug
+### 12. `vla_w49a_data_combination` — CASA bug
 
 [CASA Guide (`oldid=42192`)](https://casaguides.nrao.edu/index.php/VLA_Data_Combination) · [W49A combination writeup](../../w49a.md) · [W49A plotms writeup](../../w49a-plotms.md) · [W49A X-band primary beam figure](../../w49a/x-band-primary-beam.png) · [Back to summary table](#summary--timing)
 
@@ -1052,7 +1214,7 @@ Passes `listobs`, all 5 MSs (`0` flag diffs), `Aonly`/`Bonly` images, and all 13
 
 <a id="vla_g192_bandpass_slope"></a>
 
-### 12. `vla_g192_bandpass_slope` — Pass
+### 13. `vla_g192_bandpass_slope` — Pass
 
 [CASA Guide (`oldid=42408`)](https://casaguides.nrao.edu/index.php/VLA_CASA_Bandpass_Slope) · [Back to summary table](#summary--timing)
 
@@ -1199,7 +1361,7 @@ Passes every check: `listobs` (`1,769,355` rows), `G192-BP.ms` (`0` flag diffs, 
 
 <a id="sim_alma_ppdisk"></a>
 
-### 13. `sim_alma_ppdisk` — Accepted diff
+### 14. `sim_alma_ppdisk` — Accepted diff
 
 [CASA Guide (`oldid=41893`)](https://casaguides.nrao.edu/index.php/Protoplanetary_Disk_Simulation_CASA_6.6.6) · [ALMA protoplanetary disk simulation writeup](../../ppdisk-alma.md) · [PPDisk image comparison figure](../../ppdisk-alma/image-comparison.png) · [PPDisk numerical differences figure](../../ppdisk-alma/numerical-differences.png) · [Back to summary table](#summary--timing)
 
@@ -1277,7 +1439,7 @@ Passes the `147,000`-row MeasurementSet (`2.31e-7` data NRMS, `0` flags/weights/
 
 <a id="sim_vla_ppdisk"></a>
 
-### 14. `sim_vla_ppdisk` — Pass
+### 15. `sim_vla_ppdisk` — Pass
 
 [CASA Guide (`oldid=41904`)](https://casaguides.nrao.edu/index.php?title=Protoplanetary_Disk_Simulation_-_VLA-CASA6.7.2) · [Back to summary table](#summary--timing)
 
@@ -1578,7 +1740,7 @@ Passes every product across both VLA simulation configurations on `fa950b459`: `
 
 <a id="sim_alma_simalma"></a>
 
-### 15. `sim_alma_simalma` — Pass
+### 16. `sim_alma_simalma` — Pass
 
 [CASA Guide (`oldid=41638`)](https://casaguides.nrao.edu/index.php/Simalma) · [Back to summary table](#summary--timing)
 
@@ -1731,7 +1893,7 @@ Passes every product on `fa950b459`: `5/5` MeasurementSets, `55/55` images (incl
 
 <a id="sim_aca"></a>
 
-### 16. `sim_aca` — CASA bug
+### 17. `sim_aca` — CASA bug
 
 [CASA Guide (`oldid=36834`)](https://casaguides.nrao.edu/index.php/ACA_Simulation) · [ACA feather standalone control (JSON)](guide-controls.json) · [Back to summary table](#summary--timing)
 

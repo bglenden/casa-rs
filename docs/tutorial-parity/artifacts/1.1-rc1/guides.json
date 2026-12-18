@@ -5817,6 +5817,840 @@
       "verdict": "Pass"
     },
     {
+      "id": "alma_iras16293_band9_imaging",
+      "guide_oldid": 41617,
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=IRAS16293_Band9_-_Imaging_for_CASA_6.6.6",
+      "candidate_script_sha256": "4c6b3427481957f9b43696cc95944723cdbb806dd7f415a0f0debdd2a9baa258",
+      "rc1_script_sha256": "4c6b3427481957f9b43696cc95944723cdbb806dd7f415a0f0debdd2a9baa258",
+      "casa_script_sha256": "4c6b3427481957f9b43696cc95944723cdbb806dd7f415a0f0debdd2a9baa258",
+      "phase": "1.1",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/IRAS16293_Band9_6.6.6/IRAS16293_Band9.calibrated.tavg.ms.tgz",
+          "filename": "IRAS16293_Band9.calibrated.tavg.ms.tgz",
+          "sha256": "70e1864ae4422e987075f212d4211e1b8356f271a77e7c2eae7e880e4342ec3d",
+          "extract": true,
+          "requires": [
+            "IRAS16293_Band9.calibrated.tavg.ms"
+          ],
+          "bytes": 3246822343
+        },
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/IRAS16293_Band9_6.6.6/IRAS16293_Band9_masks.tgz",
+          "filename": "IRAS16293_Band9_masks.tgz",
+          "sha256": "0029dc8ace41d2efa5187a9f49e6853fe665551129628c9f9da24fd4ff1a1d4b",
+          "extract": true,
+          "requires": [
+            "IRAS16293_Band9_masks/IRAS16293_Band9.calibrated.cont.mask",
+            "IRAS16293_Band9_masks/IRAS16293_Band9.H13CN_8_7.mask"
+          ],
+          "bytes": 141384
+        }
+      ],
+      "state": "failed",
+      "runs": [
+        {
+          "native_build": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 206.588,
+          "native_seconds": 162.717,
+          "casa_log_sha256": "5842733aea5e8cd38d31d7d0b3e6d4f32ad74e99e0189f3e13ae7cee26b1da22",
+          "native_log_sha256": "0e43aa18505b70f2dab56a4df5c7bf3f0f308bb78e52e4441a4cb78e3447c617",
+          "compare_log_sha256": "349f85a5de132db0e1c649102ef0b7a20b4226bea9cff763b0f4258989b61ec7",
+          "original_comparison_sha256": "5f8bce3c022ea87965bb3e1a7c8399434d3b4a6e04eddb4f3c5dd012e483081e",
+          "casa_summary_sha256": "642d20200cf760f4673347877413b7d4e5892cf8ff11a94ee52868a87378e7ac",
+          "native_summary_sha256": "e6a865fbca16a73553a932266c9e90e9c33bc42e3e6dbc2be3f01acc830dc3d0",
+          "state": "failed",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "alma_iras16293_band9_imaging",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 7,
+                  "scans": 37,
+                  "rows": 52996
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 7,
+                  "scans": 37,
+                  "rows": 52996
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "IRAS16293_Band9.calibrated.tavg.chavg.ms": {
+                "rows": 52996,
+                "native_rows": 52996,
+                "samples": 2013848,
+                "checked_flagged_samples": false,
+                "row_order_equal": true,
+                "flag_disagreements": 7830,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 1188684,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 0.0027101793759412847,
+                  "CORRECTED_DATA": 1.663679903446452e-05,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.tavg.ms.contsub": {
+                "rows": 52996,
+                "native_rows": 52996,
+                "samples": 407009280,
+                "checked_flagged_samples": false,
+                "row_order_equal": true,
+                "flag_disagreements": 2211840,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 340258560,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 5.3380340445869333e-11,
+                  "CORRECTED_DATA": 2.3921744982009364e-05,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": false
+              }
+            },
+            "caltables": {
+              "cont_pcal1": {
+                "rows": 13590,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 9918,
+                "cparam_nrms": 8.816376325566189e-07,
+                "passed": true,
+                "snr_nrms": 9.206232653136132e-07
+              },
+              "cont_pcal2": {
+                "rows": 13590,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 9859,
+                "cparam_nrms": 1.6649984009231413e-06,
+                "passed": true,
+                "snr_nrms": 9.683337256651643e-07
+              },
+              "cont_apcal": {
+                "rows": 240,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 183,
+                "cparam_nrms": 2.2956812257118886e-07,
+                "passed": true,
+                "snr_nrms": 5.417730804569024e-07
+              }
+            },
+            "images": {
+              "IRAS16293_Band9.H13CN_8_7.image": {
+                "shape_equal": true,
+                "mask_mismatch": 48528,
+                "finite": true,
+                "nrms": 0.1000866620057452,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.pbcor": {
+                "shape_equal": true,
+                "mask_mismatch": 48528,
+                "finite": true,
+                "nrms": 0.10623728894743198,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.056388448539527895,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_coord": {
+                "shape_equal": true,
+                "mask_mismatch": 21,
+                "finite": true,
+                "nrms": 0.01826877099729431,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_dispersion_coord": {
+                "shape_equal": true,
+                "mask_mismatch": 21,
+                "finite": true,
+                "nrms": 0.1436095946066531,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_coord": {
+                "shape_equal": true,
+                "mask_mismatch": 22,
+                "finite": true,
+                "nrms": 0.03501471993839466,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_dispersion_coord": {
+                "shape_equal": true,
+                "mask_mismatch": 22,
+                "finite": true,
+                "nrms": 0.10668345236000318,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.mom0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.03201904820047778,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.H13CN_8_7.mask.subim": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.H13CN_8_7.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.35456564046011785,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 48528,
+                "finite": true,
+                "nrms": 0.0046035509853249576,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.03739846698866489,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 48528,
+                "finite": true,
+                "nrms": 0.10230998903269489,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.007598977868689413,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0063695070732974046,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.cont.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.214071961778878e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.3258248152453757e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.1496143451536087e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.6293864492508992e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.0058570404666455e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.689583896941538e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_ap.image": {
+                "shape_equal": true,
+                "mask_mismatch": 797,
+                "finite": true,
+                "nrms": 0.01551455939223002,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.cont_ap.image.pbcor": {
+                "shape_equal": true,
+                "mask_mismatch": 797,
+                "finite": true,
+                "nrms": 0.03230368493505786,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.cont_ap.image.subim.pbcor": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.006146218836485999,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.cont_ap.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_ap.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.39770301866419056,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.cont_ap.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 797,
+                "finite": true,
+                "nrms": 0.004903019521672118,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.cont_ap.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.03626027445518285,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.cont_ap.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 797,
+                "finite": true,
+                "nrms": 0.06658824213956745,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.cont_ap.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.007812561884216442,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.cont_ap.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.006793438799570406,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRAS16293_Band9.calibrated.cont_p1.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.48491731391076e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p1.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p1.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.630169438385825e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p1.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 8.28699669127766e-08,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p1.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.6364067250376472e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p1.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 6.672175148215181e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p1.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p1.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.7088917111944988e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p2.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.706394730041295e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p2.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p2.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.6740944749491906e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p2.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 8.760026900530933e-08,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p2.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.6652474474606446e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p2.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.236676431285696e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p2.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.666574705319303e-08,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRAS16293_Band9.calibrated.cont_p2.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.172762577117372e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              }
+            },
+            "fits": {
+              "IRAS16293_Band9.calibrated.cont_ap.image.subim.pbcor.fits": {
+                "shape": [
+                  273,
+                  271,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 0,
+                "unit_equal": true,
+                "nrms": 0.006146218836485999,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.fits": {
+                "shape": [
+                  273,
+                  271,
+                  60,
+                  1
+                ],
+                "mask_mismatch": 0,
+                "unit_equal": true,
+                "nrms": 0.056388448539527895,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.mom0.fits": {
+                "shape": [
+                  273,
+                  271,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 0,
+                "unit_equal": true,
+                "nrms": 0.03201904820047778,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_coord.fits": {
+                "shape": [
+                  273,
+                  271,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 22,
+                "unit_equal": true,
+                "nrms": 0.03501471993839466,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_coord.fits": {
+                "shape": [
+                  273,
+                  271,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 21,
+                "unit_equal": true,
+                "nrms": 0.01826877099729431,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Pos.weighted_dispersion_coord.fits": {
+                "shape": [
+                  273,
+                  271,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 22,
+                "unit_equal": true,
+                "nrms": 0.10668345236000318,
+                "passed": false
+              },
+              "IRAS16293_Band9.H13CN_8_7.image.subim.pbcor.Neg.weighted_dispersion_coord.fits": {
+                "shape": [
+                  273,
+                  271,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 21,
+                "unit_equal": true,
+                "nrms": 0.1436095946066531,
+                "passed": false
+              }
+            },
+            "pngs": {
+              "Amp_vs_channel.spw0_Spw0.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_iras16293_band9_imaging/Amp_vs_channel.spw0_Spw0.side_by_side.png"
+              },
+              "Cont_pcal1_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_iras16293_band9_imaging/Cont_pcal1_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.side_by_side.png"
+              },
+              "Cont_pcal2_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_iras16293_band9_imaging/Cont_pcal2_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.side_by_side.png"
+              },
+              "IRAS16293_Band9.AVG.ms_tamp_f0_allspw_FieldIRAS16293-2422-a.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_iras16293_band9_imaging/IRAS16293_Band9.AVG.ms_tamp_f0_allspw_FieldIRAS16293-2422-a.side_by_side.png"
+              },
+              "IRAS16293_Band9.AVG.ms_uvamp_allf_spw0_Spw0.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_iras16293_band9_imaging/IRAS16293_Band9.AVG.ms_uvamp_allf_spw0_Spw0.side_by_side.png"
+              },
+              "IRAS16293_Band9.AVG.ms_uvamp_f0_spw1_FieldIRAS16293-2422-a.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_iras16293_band9_imaging/IRAS16293_Band9.AVG.ms_uvamp_f0_spw1_FieldIRAS16293-2422-a.side_by_side.png"
+              },
+              "IRAS16293_Band9.H13CN_velocity_f0_FieldIRAS16293-2422-a.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_iras16293_band9_imaging/IRAS16293_Band9.H13CN_velocity_f0_FieldIRAS16293-2422-a.side_by_side.png"
+              },
+              "cont_apcal_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_iras16293_band9_imaging/cont_apcal_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.side_by_side.png"
+              }
+            },
+            "summary_diffs": [
+              "imstat_cont_subim.flux.[0].20.064058703465218 != 20.095543500542203",
+              "imstat_cont_subim.medabsdevmed.[0].0.015211085206829011 != 0.015161317016463727",
+              "imstat_cont_subim.median.[0].-0.0008794566383585334 != -0.0007690562051720917",
+              "imstat_cont_subim.min.[0].-0.09500665962696075 != -0.09373435378074646",
+              "imstat_cont_subim.q1.[0].-0.015129965730011463 != -0.015007657930254936",
+              "imstat_cont_subim.quartile.[0].0.03073231503367424 != 0.03059725370258093",
+              "imstat_h13cn_mom0.max.[0].6.142933368682861 != 6.132709503173828",
+              "imstat_h13cn_mom0.medabsdevmed.[0].0.3369438983500004 != 0.33644543401896954",
+              "imstat_h13cn_mom0.median.[0].-0.021434221416711807 != -0.02072126977145672",
+              "imstat_h13cn_mom0.min.[0].-4.477441787719727 != -4.51819372177124",
+              "imstat_h13cn_mom0.q3.[0].0.31779423356056213 != 0.31678664684295654",
+              "imstat_h13cn_mom0.quartile.[0].0.6740818321704865 != 0.6731073558330536"
+            ],
+            "passed": false
+          },
+          "plot_sha256": {
+            "Amp_vs_channel.spw0_Spw0.side_by_side.png": "5fe6d64ca4f218983b1a879953b3c17de8ca7e4047b22aaef2b90596b971415c",
+            "Cont_pcal1_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.side_by_side.png": "6289d07cd0b2fa93dff2ad7985dd6ed2a39bac821bc536c5efda229ad1fd633a",
+            "Cont_pcal2_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.side_by_side.png": "439092cbcb5582488c745cea93e4fa8605e6aa498a48e52b9128d30b205bbf54",
+            "IRAS16293_Band9.AVG.ms_tamp_f0_allspw_FieldIRAS16293-2422-a.side_by_side.png": "b84c079c0ee3e0e55ab0f7aa0f3ebb2044add4e5dcb68e056482e09263683a4f",
+            "IRAS16293_Band9.AVG.ms_uvamp_allf_spw0_Spw0.side_by_side.png": "4ce1c5313f08eaab41e5102281fd96cbe0885e52086f3446b1d5bb4b340865c2",
+            "IRAS16293_Band9.AVG.ms_uvamp_f0_spw1_FieldIRAS16293-2422-a.side_by_side.png": "a7763a15042e2893376ff921a546d3e6e65e62bc83a7d1a9e75a07b91cb6c657",
+            "IRAS16293_Band9.H13CN_velocity_f0_FieldIRAS16293-2422-a.side_by_side.png": "85d923637d8f152e1a7ead5c718bf9ecd91c59c7c8d3debe0f2878c2ad4fbf73",
+            "cont_apcal_AntennaDA41@A003,DA43@A075,DA47@A026,DV02@A077,DV03@A137.side_by_side.png": "2a9ab5b8bbd9131c20ac66434c17ec4d68eb8aefd57684b0df828115b404f6ce"
+          }
+        }
+      ],
+      "provenance": "RC1 paired with fresh CASA",
+      "verdict": "CASA bug"
+    },
+    {
       "id": "vla_3c391_continuum_mosaic",
       "guide_oldid": 42338,
       "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Continuum_Tutorial_3C391-CASA6.7.2",
