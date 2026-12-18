@@ -70,6 +70,8 @@ class ReleaseTests(unittest.TestCase):
     def response(self, path):
         if path == "git/ref/heads/release/1.2":
             return {"object": {"sha": rc.revision("HEAD")}}
+        if path.startswith("git/ref/tags/"):
+            return {"object": {"type": "commit", "sha": rc.revision("HEAD")}}
         if path == f"releases/tags/{TAG}":
             return {"tag_name": TAG, "prerelease": True, "draft": False}
         if path.endswith("/jobs?per_page=100"):
@@ -135,6 +137,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_ordinary_tag_and_manual_build(self):
         self.assertEqual(rc.plan(TAG[1:], f"refs/tags/{TAG}")["mode"], "build")
+        self.assertEqual(rc.plan("1.2.3-rc9", "refs/tags/v1.2.3-rc9")["mode"], "build")
         self.assertEqual(rc.plan(TAG[1:], "refs/heads/main")["mode"], "build")
         with self.assertRaises(ValueError):
             rc.plan(FINAL, f"refs/tags/{TAG}")
@@ -149,6 +152,37 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(outputs["run"], "123")
         self.assertEqual(outputs["channel"], "github+pypi")
         self.assertEqual(outputs["digest"], "1" * 64)
+
+    def test_reuse_when_checkout_overwrites_annotated_tag_ref(self):
+        with redirect_stderr(io.StringIO()):
+            body = rc.receipt(TAG[1:], "123", "456", "1" * 64, "github")
+        # Simulate actions/checkout fetching the tag commit directly into refs/tags/<tag>.
+        rc.git("tag", "-f", TAG, "HEAD")
+        self.assertEqual(rc.git("cat-file", "-t", f"refs/tags/{TAG}").strip(), b"commit")
+        outer_sha, inner_sha = "b" * 40, "a" * 40
+        target_sha = rc.revision("HEAD")
+
+        def api_with_remote_tag(path):
+            if path == f"git/ref/tags/{TAG}":
+                return {"object": {"type": "tag", "sha": outer_sha}}
+            if path == f"git/tags/{outer_sha}":
+                return {"object": {"type": "tag", "sha": inner_sha}}
+            if path == f"git/tags/{inner_sha}":
+                return {"object": {"type": "commit", "sha": target_sha}, "message": f"{body}\n"}
+            return self.response(path)
+
+        with patch.object(rc, "api", side_effect=api_with_remote_tag):
+            outputs = rc.plan(TAG[1:], f"refs/tags/{TAG}")
+        self.assertEqual(outputs["mode"], "reuse")
+        self.assertEqual(outputs["run"], "123")
+        self.assertEqual(outputs["digest"], "1" * 64)
+        self.assertEqual(outputs["channel"], "github")
+
+        target_sha = "0" * 40
+        with patch.object(rc, "api", side_effect=api_with_remote_tag), self.assertRaisesRegex(
+            ValueError, "tag object does not point to HEAD",
+        ):
+            rc.plan(TAG[1:], f"refs/tags/{TAG}")
 
     def test_moved_rc_with_identical_tree(self):
         rc.git("commit", "--allow-empty", "-q", "-m", "same tree, different commit")
