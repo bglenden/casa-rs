@@ -38,6 +38,10 @@ All notable high-level changes to `casa-rs` are summarized in this file.
 - Fixed restoring-beam Levenberg–Marquardt step validation and circular fallback
   handling, allowed uncapped CLEAN cubes to pass preflight when stopping early,
   and updated Linux FFTW plan-memory accounting within the 32 MiB plan cache.
+- Applied the `.residual.tt0` primary-beam validity mask when finding the
+  peak positive residual for MT-MFS `.alpha` and `.alpha.error` spectral-index
+  cutoffs on fresh and restarted runs, matching CASA's
+  `SIImageStoreMultiTerm::calculateAlphaBeta`.
 
 ### Trying RC3
 

@@ -391,13 +391,36 @@ fn directional_response<'a>(
 /// The spectral index, its error and its support.
 type SpectralIndexPlanes = (Vec<f32>, Vec<f32>, Vec<bool>);
 
+/// Which cells contribute to the MT-MFS residual peak threshold without
+/// allocating an extra full-plane mask buffer.
+#[derive(Clone, Copy)]
+enum ResidualPeakMask<'a> {
+    All,
+    Mask(&'a [bool]),
+    MaskedAbove {
+        mask: &'a [bool],
+        pb: &'a [f32],
+        cutoff: f32,
+    },
+}
+
+impl ResidualPeakMask<'_> {
+    fn includes(self, cell: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Mask(mask) => mask[cell],
+            Self::MaskedAbove { mask, pb, cutoff } => mask[cell] && pb[cell] > cutoff,
+        }
+    }
+}
+
 /// The spectral index, its error and its support, from the principal
 /// residuals and restored images of terms 0 and 1.
 fn spectral_index(
     validity: casa_imaging_model::ProductValidityPolicies,
     principal_residual: &[Vec<f32>],
     restored: &[Vec<f32>],
-    peak_mask: Option<&[bool]>,
+    peak_mask: ResidualPeakMask<'_>,
 ) -> Result<SpectralIndexPlanes, ProductsError> {
     let policy = validity.taylor();
     if policy.reference() != TaylorSupportReference::PrincipalResidualTaylor0PositiveMaximum
@@ -671,18 +694,36 @@ impl<'a> SolvedFamily<'a> {
                 // The residual lattice's masked maximum sets the cutoff
                 // in SIImageStoreMultiTerm::calculateAlphaBeta. The alpha
                 // support itself comes from the restored intensity.
-                let peak_mask = if planned.saved_residual_mask_read_bytes.is_some() {
+                let saved_peak_mask = if planned.saved_residual_mask_read_bytes.is_some() {
                     output.saved_residual_mask(domain_role, ProductTerm::Taylor(0), false, false)?
                 } else {
                     None
                 };
-                let (alpha, alpha_error, alpha_validity) = spectral_index(
-                    inputs.problem().products().validity(),
-                    &principal_residual,
-                    &restored,
-                    peak_mask.as_deref(),
-                )?;
-                drop(peak_mask);
+                let validity_policies = inputs.problem().products().validity();
+                let refresh_mvc_mask =
+                    inputs.taylor_primary_beam().is_some() && saved_beam.is_some();
+                let peak_mask = if planned.saved_residual_mask_read_bytes.is_some() {
+                    saved_peak_mask
+                        .as_deref()
+                        .map_or(ResidualPeakMask::All, ResidualPeakMask::Mask)
+                } else if validity_policies.uncorrected_mask()
+                    == casa_imaging_model::UncorrectedImageMaskPolicy::PrimaryBeam
+                {
+                    if refresh_mvc_mask {
+                        ResidualPeakMask::MaskedAbove {
+                            mask: &primary_beam_validity,
+                            pb: &primary_beam[0],
+                            cutoff: validity_policies.primary_beam().cutoff(),
+                        }
+                    } else {
+                        ResidualPeakMask::Mask(&primary_beam_validity)
+                    }
+                } else {
+                    ResidualPeakMask::All
+                };
+                let (alpha, alpha_error, alpha_validity) =
+                    spectral_index(validity_policies, &principal_residual, &restored, peak_mask)?;
+                drop(saved_peak_mask);
                 let alpha_pbcor =
                     if publishes(inputs, |role| role == ProductRole::PbCorrectedSpectralIndex) {
                         if primary_beam_model != Some(AnalyticPrimaryBeamModel::MosaicSensitivity) {
@@ -991,7 +1032,7 @@ fn taylor_alpha_products(
     restored_taylor0: &[f32],
     restored_taylor1: &[f32],
     peak_fraction: f32,
-    peak_mask: Option<&[bool]>,
+    peak_mask: ResidualPeakMask<'_>,
 ) -> (Vec<f32>, Vec<f32>, Vec<bool>) {
     let cells = restored_taylor0.len();
     let mut alpha = vec![0.0; cells];
@@ -1002,8 +1043,7 @@ fn taylor_alpha_products(
         .copied()
         .enumerate()
         .filter_map(|(index, value)| {
-            (value.is_finite() && value > 0.0 && peak_mask.is_none_or(|mask| mask[index]))
-                .then_some(value)
+            (value.is_finite() && value > 0.0 && peak_mask.includes(index)).then_some(value)
         })
         .reduce(f32::max)
     else {
@@ -1174,10 +1214,35 @@ mod tests {
             &[10.0, 5.0, 0.75, 0.5],
             &[2.0; 4],
             0.1,
-            Some(&[false, true, true, true]),
+            super::ResidualPeakMask::Mask(&[false, true, true, true]),
         );
         assert_eq!(validity, [true, true, true, false]);
         assert_eq!(alpha[0], 0.2);
+        assert_eq!(alpha[3], 0.0);
+    }
+
+    #[test]
+    fn mvc_masked_above_cutoff_excludes_below_cutoff_peak() {
+        let (alpha, _, validity) = super::taylor_alpha_products(
+            &[10.0, 5.0, 4.0, 0.45],
+            &[2.0; 4],
+            &[10.0, 0.42, 0.45, 0.35],
+            &[2.0; 4],
+            0.1,
+            super::ResidualPeakMask::MaskedAbove {
+                mask: &[true, false, true, true],
+                pb: &[0.1, 0.9, 0.5, 0.5],
+                cutoff: 0.2,
+            },
+        );
+        // Cell 0 is excluded by pb <= cutoff and cell 1 by mask == false, so
+        // the peak is 4.0 at cell 2 (cutoff 0.40). Both unmasked cells 1 and 2
+        // (0.42, 0.45 > 0.40, though <= 0.50 and <= 1.0) remain valid; cell 3
+        // (0.35 <= 0.40) does not.
+        assert_eq!(validity, [true, true, true, false]);
+        assert_eq!(alpha[0], 0.2);
+        assert_eq!(alpha[1], 2.0 / 0.42);
+        assert_eq!(alpha[2], 2.0 / 0.45);
         assert_eq!(alpha[3], 0.0);
     }
 
@@ -1189,7 +1254,7 @@ mod tests {
             &[8.0, 4.0, 2.0, 1.0, 0.5],
             &[2.0; 5],
             0.1,
-            None,
+            super::ResidualPeakMask::All,
         );
         assert!(validity.iter().all(|valid| !valid));
         assert!(alpha.iter().all(|value| *value == 0.0));

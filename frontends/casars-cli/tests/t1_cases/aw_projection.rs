@@ -505,13 +505,17 @@ fn aw_mtmfs_restart_uses_its_saved_psf_and_weights() {
     let (observation, mut controls) = two_term_aw_restart();
     let (_, dirty) = observation.image("continued", controls.clone());
     let [x, y] = observation.geometry().pixel(CENTRE);
+    // Toggle a valid off-peak PB pixel: masking the residual peak itself
+    // lowers SIImageStoreMultiTerm::calculateAlphaBeta's residual-peak
+    // cutoff and changes .alpha / .alpha.error relative to `fresh`.
+    let [mx, my] = [x + 20, y];
     {
         let mut beam =
             casa_images::PagedImage::<f32>::open(observation.scratch("continued.pb.tt0")).unwrap();
         let mask_name = beam.default_mask_name().expect("the saved PB has a mask");
         let pixel = ndarray::Array4::from_elem((1, 1, 1, 1), false).into_dyn();
-        assert!(dirty.get(".pb.tt0").mask().unwrap()[[x, y, 0, 0]]);
-        beam.put_mask_slice(&mask_name, &pixel, &[x, y, 0, 0])
+        assert!(dirty.get(".pb.tt0").mask().unwrap()[[mx, my, 0, 0]]);
+        beam.put_mask_slice(&mask_name, &pixel, &[mx, my, 0, 0])
             .unwrap();
         beam.save().unwrap();
     }
@@ -585,7 +589,7 @@ fn aw_mtmfs_restart_uses_its_saved_psf_and_weights() {
     }
     for suffix in [".image.tt0", ".residual.tt0"] {
         assert!(
-            !products.get(suffix).mask().unwrap()[[x, y, 0, 0]],
+            !products.get(suffix).mask().unwrap()[[mx, my, 0, 0]],
             "{suffix}: use the saved PB mask"
         );
     }
