@@ -67,7 +67,9 @@ might be of interest if:
 The [1.0 tutorial index](tutorials/README.md) links 20 Python scripts with
 notebook cells, from the first ALMA image to VLA calibration and imaging.
 See the [comparison notes](docs/tutorial-parity/rc3.md) for unsupported
-steps and differences from CASA.
+steps and differences from CASA, and the
+[RC3 tutorial comparison report](https://github.com/bglenden/casa-rs/blob/codex/1.0-rc3-evidence/docs/tutorial-parity/artifacts/rc3/comparison.md)
+for per-guide verdicts, timings, and side-by-side plots.
 
 After [installing the Python package and measures data](docs/install.md),
 try the ALMA disk simulation. It uses two inputs included in the checkout.
