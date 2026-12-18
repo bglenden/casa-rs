@@ -12,6 +12,9 @@ modes and restrictions. This release targets headless use.
 - **Imaging.** Use `sdintimaging` to combine single-dish and interferometric
   data. The [synthesis example](frontends/casars-python/examples/synthesis_cycle.py)
   shows how to run a continuum CLEAN cycle with the individual imaging tools.
+  Multi-term `.alpha` and `.alpha.error` threshold cutoffs now compute the
+  residual peak over the primary-beam-masked residual lattice when `pblimit >= 0`,
+  matching CASA's `SIImageStoreMultiTerm::calculateAlphaBeta`.
 - **Calibration.** When one scan and field are selected,
   `solint='inf'` keeps early integrations in the same solution as the
   rest of their spectral window, even when windows start at different times.
