@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-16 · [Changelog](CHANGELOG.md)
+Last updated: 2026-12-18 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -73,6 +73,34 @@ its [release](https://github.com/bglenden/casa-rs/releases).
 3. **Core casacore and CASA capabilities in Rust with interoperable files.**
    Provide idiomatic Rust APIs and verify exchange with casacore C++ and
    XRADIO. See [scientific acceptance and interoperability tests](TESTING.md).
+
+### Try a CASA Guide
+
+The [1.1 tutorial index](tutorials/README.md) links all 27 executable Python
+scripts with notebook cells (20 from 1.0 plus 7 Phase-1.1 guides), from the
+first ALMA image to VLA calibration, spectral-line imaging, and polarization.
+See the [comparison notes](docs/tutorial-parity/1.1-rc1.md) for unsupported
+steps and differences from CASA, and the
+[1.1 RC1 tutorial comparison report](https://github.com/bglenden/casa-rs/blob/codex/1.1-rc1-evidence/docs/tutorial-parity/artifacts/1.1-rc1/comparison.md)
+for per-guide verdicts, timings, and side-by-side plots.
+
+After [installing the Python package and measures data](docs/install.md),
+try the ALMA disk simulation. It uses two inputs included in the checkout.
+From the repository root, prepare a fresh directory for each run. The
+guide overwrites products in its working directory.
+
+```sh
+mkdir -p target
+work="$(mktemp -d "$PWD/target/disk.XXXXXXXX")"
+cp libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits "$work/"
+cp libs/casa/casa-simulation/tests/data/readantenna/alma.out20.cfg "$work/"
+guide="$PWD/tutorials/sim_alma_ppdisk.py"
+```
+
+Run the script with `(cd "$work" && python "$guide")`. For a notebook,
+install Jupytext and use `jupytext --to ipynb --output "$work/disk.ipynb" "$guide"`
+in the same shell. Start the notebook in `$work` with the same Python
+environment so it can find the model and antenna configuration.
 
 ### Deliberate limits
 
@@ -149,34 +177,17 @@ from casars.tools import table
 
 ## Tutorials
 
-The [tutorial index](tutorials/README.md) lists the NRAO CASA Guides,
-required inputs and supported steps. Each Python script contains the
-explanations as Jupytext Markdown cells. Some steps have known differences
-from CASA.
-
-After [installing the Python package and measures data](docs/install.md),
-try the ALMA disk simulation. It uses two inputs included in the checkout.
-From the repository root, prepare a fresh directory for each run. The
-guide overwrites products in its working directory.
-
-```sh
-mkdir -p target
-work="$(mktemp -d "$PWD/target/disk.XXXXXXXX")"
-cp libs/casacore/casa-images/tests/data/ppdisk672_GHz_50pc.fits "$work/"
-cp libs/casa/casa-simulation/tests/data/readantenna/alma.out20.cfg "$work/"
-guide="$PWD/tutorials/sim_alma_ppdisk.py"
-```
-
-Run the script with `(cd "$work" && python "$guide")`. For a notebook,
-install Jupytext and use `jupytext --to ipynb --output "$work/disk.ipynb" "$guide"`
-in the same shell. Start the notebook in `$work` with the same Python
-environment so it can find the model and antenna configuration.
+See [Try a CASA Guide](#try-a-casa-guide) for the bundled ALMA disk
+simulation quickstart and Jupytext notebook instructions across the
+[1.1 tutorial index](tutorials/README.md) (27 executable scripts: 20 from
+1.0 plus 7 Phase-1.1 guides).
 
 To compare results, follow the [paired run instructions](tutorials/README.md#compare-a-guide-with-casa)
-with separate Python environments for casa-rs and CASA 6.7.6.14. The
-runner saves a summary, per-product comparisons and an HTML report in
-the working directory. See [#2769](https://github.com/bglenden/casa-rs/issues/2769)
-for the full inventory.
+with separate Python environments for casa-rs and CASA 6.7.6.14, and review
+the [comparison notes](docs/tutorial-parity/1.1-rc1.md). The runner saves a
+summary, per-product comparisons and an HTML report in the working
+directory. See [#2769](https://github.com/bglenden/casa-rs/issues/2769) for
+the full inventory.
 
 ## Performance
 
