@@ -436,5 +436,422 @@
     ],
     "max_nrms": 4.070855532195553e-06,
     "reference_notes": "14/14 numerical, mask and beam checks passed. 12/14 raw passes. CASA retained the .gridwt file on the two global density cases (#980)."
+  },
+  "alpha_pb_oracle": {
+    "casa_version": "6.7.6.14",
+    "revision": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+    "rc3_original_geometry_recovered": false,
+    "original_discriminating_pixels": 534,
+    "controls": [
+      {
+        "parameters": {
+          "vis": "initial/input.ms",
+          "imsize": 384,
+          "cell": "8.0arcsec",
+          "datacolumn": "data",
+          "specmode": "mfs",
+          "deconvolver": "mtmfs",
+          "nterms": 2,
+          "pblimit": 0.2,
+          "niter": 5,
+          "gain": 0.1,
+          "mask": "circle[[192pix,192pix],40pix]",
+          "weighting": "natural",
+          "interactive": false
+        },
+        "components_arcsec_Jy": [
+          [
+            1400,
+            0,
+            10
+          ],
+          [
+            0,
+            0,
+            2.5
+          ],
+          [
+            80.0,
+            0.0,
+            0.5
+          ]
+        ],
+        "uvw_w_term": 0.0,
+        "phase_sign": -1.0,
+        "products": {
+          "pb.tt0": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 0.0,
+            "max_abs_diff": 0.0,
+            "discriminating_valid": 508,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "residual.tt0": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 2.7327202745274383e-07,
+            "max_abs_diff": 7.152557373046875e-07,
+            "discriminating_valid": 508,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "image.tt0": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 1.3628761752346075e-07,
+            "max_abs_diff": 4.76837158203125e-07,
+            "discriminating_valid": 508,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "image.tt1": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 2.4210233301860743e-07,
+            "max_abs_diff": 6.556510925292969e-07,
+            "discriminating_valid": 508,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "alpha": {
+            "casa_valid_count": 1735,
+            "native_valid_count": 1735,
+            "mask_diff": 0,
+            "nrms": 1.7740994549936431e-07,
+            "max_abs_diff": 1.6689300537109375e-06,
+            "discriminating_valid": 508,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "alpha.error": {
+            "casa_valid_count": 1735,
+            "native_valid_count": 1735,
+            "mask_diff": 0,
+            "nrms": 1.9156998263045157e-07,
+            "max_abs_diff": 2.384185791015625e-06,
+            "discriminating_valid": 508,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          }
+        },
+        "casa_global_max": 9.999889373779297,
+        "casa_pb_max": 1.5081816911697388,
+        "discriminating_pixels": 508,
+        "native_global_max": 9.99988842010498,
+        "native_pb_max": 1.508182168006897,
+        "indices": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "parameters": {
+          "vis": "spectrum/input.ms",
+          "imsize": 384,
+          "cell": "8.0arcsec",
+          "datacolumn": "data",
+          "specmode": "mfs",
+          "deconvolver": "mtmfs",
+          "nterms": 2,
+          "pblimit": 0.2,
+          "niter": 5,
+          "gain": 0.1,
+          "mask": "circle[[192pix,192pix],40pix]",
+          "weighting": "natural",
+          "interactive": false
+        },
+        "components_arcsec_Jy": [
+          [
+            1400,
+            0,
+            10
+          ],
+          [
+            0,
+            0,
+            2.5
+          ],
+          [
+            80.0,
+            0.0,
+            0.5
+          ]
+        ],
+        "indices": [
+          -0.35,
+          -0.7,
+          0.5
+        ],
+        "uvw_w_term": 0.0,
+        "phase_sign": -1.0,
+        "products": {
+          "pb.tt0": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 0.0,
+            "max_abs_diff": 0.0,
+            "discriminating_valid": 515,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "residual.tt0": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 4.689279221650656e-07,
+            "max_abs_diff": 1.0728836059570312e-06,
+            "discriminating_valid": 515,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "image.tt0": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 1.8928521750944268e-07,
+            "max_abs_diff": 4.76837158203125e-07,
+            "discriminating_valid": 515,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "image.tt1": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 3.507653477035109e-07,
+            "max_abs_diff": 1.1920928955078125e-06,
+            "discriminating_valid": 515,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "alpha": {
+            "casa_valid_count": 1760,
+            "native_valid_count": 1760,
+            "mask_diff": 0,
+            "nrms": 1.968547637912605e-07,
+            "max_abs_diff": 1.9073486328125e-06,
+            "discriminating_valid": 515,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "alpha.error": {
+            "casa_valid_count": 1760,
+            "native_valid_count": 1760,
+            "mask_diff": 0,
+            "nrms": 2.2452928861877697e-07,
+            "max_abs_diff": 2.384185791015625e-06,
+            "discriminating_valid": 515,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          }
+        },
+        "casa_global_max": 10.093975067138672,
+        "casa_pb_max": 1.5415619611740112,
+        "discriminating_pixels": 515,
+        "native_global_max": 10.093975067138672,
+        "native_pb_max": 1.5415630340576172
+      },
+      {
+        "parameters": {
+          "vis": "separated/input.ms",
+          "imsize": 384,
+          "cell": "8.0arcsec",
+          "datacolumn": "data",
+          "specmode": "mfs",
+          "deconvolver": "mtmfs",
+          "nterms": 2,
+          "pblimit": 0.2,
+          "niter": 5,
+          "gain": 0.1,
+          "mask": "circle[[192pix,192pix],40pix]",
+          "weighting": "natural",
+          "interactive": false
+        },
+        "components_arcsec_Jy": [
+          [
+            1400,
+            0,
+            10
+          ],
+          [
+            0,
+            0,
+            2.5
+          ],
+          [
+            192.0,
+            96.0,
+            0.5
+          ]
+        ],
+        "indices": [
+          -0.35,
+          -0.7,
+          0.5
+        ],
+        "uvw_w_term": 0.0,
+        "phase_sign": -1.0,
+        "products": {
+          "pb.tt0": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 0.0,
+            "max_abs_diff": 0.0,
+            "discriminating_valid": 472,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "residual.tt0": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 3.8764205711192396e-07,
+            "max_abs_diff": 9.5367431640625e-07,
+            "discriminating_valid": 472,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "image.tt0": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 1.699099025379605e-07,
+            "max_abs_diff": 4.76837158203125e-07,
+            "discriminating_valid": 472,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "image.tt1": {
+            "casa_valid_count": 78773,
+            "native_valid_count": 78773,
+            "mask_diff": 0,
+            "nrms": 3.062260006972636e-07,
+            "max_abs_diff": 1.0728836059570312e-06,
+            "discriminating_valid": 472,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "alpha": {
+            "casa_valid_count": 1722,
+            "native_valid_count": 1722,
+            "mask_diff": 0,
+            "nrms": 1.8610048464626522e-07,
+            "max_abs_diff": 1.9073486328125e-06,
+            "discriminating_valid": 472,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          },
+          "alpha.error": {
+            "casa_valid_count": 1722,
+            "native_valid_count": 1722,
+            "mask_diff": 0,
+            "nrms": 2.1136840318630428e-07,
+            "max_abs_diff": 2.86102294921875e-06,
+            "discriminating_valid": 472,
+            "rc3_rc1_mask_diff": 0,
+            "rc3_rc1_nrms": 0.0
+          }
+        },
+        "casa_global_max": 10.093215942382812,
+        "casa_pb_max": 1.515527367591858,
+        "discriminating_pixels": 472,
+        "native_global_max": 10.093215942382812,
+        "native_pb_max": 1.5155282020568848
+      }
+    ],
+    "unique_coordinates": 582,
+    "reference_wheel": "1.0.0rc3",
+    "control_script_sha256": "3a3f5150afde2ba486aeb12f1af4c1a1a5c7da5c1243aa2d0a5db42088781bc6",
+    "substitution": "Owner approved three independent fields in place of the unavailable RC3 source geometry."
+  },
+  "mac_imaging_rechecks": {
+    "beams": {
+      "total": 7,
+      "passed": 7,
+      "failed": [],
+      "native_extension_sha256": "6dd0da83351239f5da5d3efc666a381125e3ba1ee276bf306f0e166f3361b1ea",
+      "receipt_sha256": "20033417a0e59389a2936f55aad8fbae86a3c8aee5b508abdf2d5fa8f2d6a640"
+    },
+    "psfcutoff": {
+      "total": 11,
+      "passed": 10,
+      "failed": [
+        "mtmfs_065"
+      ],
+      "native_extension_sha256": "6dd0da83351239f5da5d3efc666a381125e3ba1ee276bf306f0e166f3361b1ea",
+      "receipt_sha256": "c9724f1090e82005ce74a8e60247f661decc7039d5bf568945559751ad71f185"
+    },
+    "mask": {
+      "total": 18,
+      "passed": 18,
+      "failed": [],
+      "native_extension_sha256": "6dd0da83351239f5da5d3efc666a381125e3ba1ee276bf306f0e166f3361b1ea",
+      "receipt_sha256": "9e443fc24709b4b6d01b9e6be07dbe405410a1c09821b941703cc7b27173890b"
+    },
+    "iterbot-1": {
+      "total": 17,
+      "passed": 17,
+      "failed": [],
+      "native_extension_sha256": "6dd0da83351239f5da5d3efc666a381125e3ba1ee276bf306f0e166f3361b1ea",
+      "receipt_sha256": "1e00e72426c0833abee6809f8124214e2b0890a36baa24216f16c5b5bd6084b3"
+    },
+    "iterbot-2": {
+      "total": 16,
+      "passed": 15,
+      "failed": [
+        "test_iterbot.test_iterbot_cube_nsigma.1"
+      ],
+      "native_extension_sha256": "6dd0da83351239f5da5d3efc666a381125e3ba1ee276bf306f0e166f3361b1ea",
+      "receipt_sha256": "5418ff1367cecdaa22875be412f8e316a48d34395f020656a5297b21ea8a61ae"
+    },
+    "upstream-deconvolve": {
+      "total": 143,
+      "rc3": {
+        "totals": {
+          "skipped": 4,
+          "passed": 109,
+          "failed": 30
+        },
+        "junit_sha256": "57704a1ec7290c13b07d1036d883acb0b7e9a05de96e01ed16e0d147d1fcc01d",
+        "native_extension_sha256": "f6f240a56e67f9cedca9b18513f558e9ccd98b55a4accd3076562bcd8202119f"
+      },
+      "rc1": {
+        "totals": {
+          "skipped": 4,
+          "passed": 109,
+          "failed": 30
+        },
+        "junit_sha256": "fb1a85bda97dc251c53b38341779c639c338a97559488fba98135671be9a621f",
+        "native_extension_sha256": "6dd0da83351239f5da5d3efc666a381125e3ba1ee276bf306f0e166f3361b1ea"
+      },
+      "casa": {
+        "totals": {
+          "skipped": 4,
+          "passed": 136,
+          "failed": 3
+        },
+        "junit_sha256": "8393a8556f9ef86ec952764c08899b31c81f996cef493d0f9fa97fecb1e0812e"
+      },
+      "changed_vs_rc3": [],
+      "regressions": 0
+    }
+  },
+  "antennae_input": {
+    "registry_http_status": 404,
+    "pre_staged": true,
+    "owner_approved": true,
+    "patch_sha256": "638c6be5f7f15e38f37435bea354ab70e7c368ff743f3cdbb2b6a57d2f0ef4f7",
+    "sha256": "1976fea9239dea06c144c963c3750b03e7c53e82787f0a3c46b72fe17b5df339",
+    "bytes": 912711095,
+    "source": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_6.6.6/Antennae_Band7_CalibratedData.tgz"
   }
 }

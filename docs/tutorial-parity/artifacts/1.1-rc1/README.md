@@ -64,9 +64,49 @@ all 14 T1.5 CPU and Metal rows. The raw inventory passed 12. CASA kept an
 extra `.gridwt` directory for both global-density cubes
 ([#980](https://github.com/bglenden/casa-rs/issues/980)).
 
+The [imaging checks](imaging.md) show no regression from RC3 across the
+beam, PSF cutoff, mask, iteration and 143 deconvolution cases. Both
+wheels passed 109 deconvolution cases, failed the same 30 and skipped four.
+
+The owner approved [three paired fields](alpha-control.py) in place of
+the earlier 534-pixel MT-MFS probe because its exact inputs were unavailable.
+All 508, 515 and 472 distinguishing pixels agreed with CASA for both alpha
+products. The fields overlap and cover 582 distinct coordinates. The
+maximum alpha or error NRMS was below 2.25 × 10⁻⁷.
+
 The [measurements](guides.json) preserve 15 unaffected guides from
 [1.0 RC3](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3).
 All 15 candidate script hashes match the RC3 inventory. The original build
 identifiers, timings and 122 paired plots remain attached to those runs.
 The seven new guides and five affected earlier guides require fresh native
 results. No carried run counts as execution of the RC1 wheel.
+
+## Reproducing Antennae Band 7
+
+The RC1 registry URL returned HTTP 404 on both hosts. With owner approval,
+we kept the release commit and staged the same archive listed in the
+[Rust test data catalog](../../../../dev/casa-test-support/src/test_data.rs).
+For a clean cache, set `DATA_ROOT` to the directory supplied to `--data-root`.
+Run this before invoking the guide with `--download`.
+
+```sh
+(
+  set -eu
+  dir="${DATA_ROOT:?Set DATA_ROOT}/alma_antennae_band7_imaging"
+  mkdir -p "$dir"
+  cd "$dir"
+  file=Antennae_Band7_CalibratedData.tgz
+  base=https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_6.6.6
+  sha=1976fea9239dea06c144c963c3750b03e7c53e82787f0a3c46b72fe17b5df339
+  test ! -e "$file"
+  curl -fL --retry 3 "$base/$file" -o "$file.partial"
+  test "$(wc -c < "$file.partial")" -eq 912711095
+  printf '%s  %s\n' "$sha" "$file.partial" | shasum -a 256 -c -
+  mv "$file.partial" "$file"
+)
+```
+
+The [separate registry patch](antennae-registry.patch) adds the versioned
+NRAO directory and pins that digest. It passed the registry and Jupytext
+checks and all 38 tutorial tests in a scratch copy. The patch is unapplied
+on the release branch.

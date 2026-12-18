@@ -1,0 +1,748 @@
+{
+  "total": 143,
+  "rc3": {
+    "totals": {
+      "skipped": 4,
+      "passed": 109,
+      "failed": 30
+    },
+    "junit_sha256": "57704a1ec7290c13b07d1036d883acb0b7e9a05de96e01ed16e0d147d1fcc01d",
+    "native_extension_sha256": "f6f240a56e67f9cedca9b18513f558e9ccd98b55a4accd3076562bcd8202119f"
+  },
+  "rc1": {
+    "totals": {
+      "skipped": 4,
+      "passed": 109,
+      "failed": 30
+    },
+    "junit_sha256": "fb1a85bda97dc251c53b38341779c639c338a97559488fba98135671be9a621f",
+    "native_extension_sha256": "6dd0da83351239f5da5d3efc666a381125e3ba1ee276bf306f0e166f3361b1ea"
+  },
+  "casa": {
+    "totals": {
+      "skipped": 4,
+      "passed": 136,
+      "failed": 3
+    },
+    "junit_sha256": "8393a8556f9ef86ec952764c08899b31c81f996cef493d0f9fa97fecb1e0812e"
+  },
+  "changed_vs_rc3": [],
+  "regressions": 0,
+  "cases": {
+    "test_task_deconvolve.test_cube::test_cube_0": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_1": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_10": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_11": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_12": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_13": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_14": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_15": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_16": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_17": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_18": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_19": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_2": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_20": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_21": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_22": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_23": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_3": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_4": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_5": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_6": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_7": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_8": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_9": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_cube::test_cube_chanchunks_auto": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "failed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_axesmismatch_model": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_axesmismatch_pb": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_axesmismatch_psf": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_axesmismatch_residual": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_missingimgs_model": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_missingimgs_psf": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_missingimgs_residual": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_missingimgs_sumwt": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_shapemismatch_model": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_shapemismatch_pb": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_shapemismatch_psf": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_shapemismatch_residual": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_startmodel_axesmismatch": {
+      "rc3": "skipped",
+      "rc1": "skipped",
+      "casa": "skipped"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_startmodel_basic_copy": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_startmodel_csysmismatch": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_startmodel_dne": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_startmodel_empty": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_startmodel_model_exists": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_imgval::test_imgval_startmodel_shapemismatch": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_iterbot::test_iterbot_cube_fullsummary_false": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "failed"
+    },
+    "test_task_deconvolve.test_iterbot::test_iterbot_cube_fullsummary_true": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "failed"
+    },
+    "test_task_deconvolve.test_iterbot::test_iterbot_mfs_4": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_iterbot::test_iterbot_mfs_5": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_iterbot::test_iterbot_mfs_fullsummary_false": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_iterbot::test_iterbot_mfs_fullsummary_true": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_iterbot::test_iterbot_threshold_num": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_iterbot::test_iterbot_threshold_str": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_1": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_2": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_autobox_multithresh": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_autobox_multithresh_newnoise": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_autobox_multithresh_with_nsigma": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_autobox_multithresh_with_nsigma_newnoise": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_autobox_multithresh_with_prune": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_missingfile": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_pbmask0": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_pbmask995": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mask::test_mask_preserve_input_zero_mask": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_cutthreshold": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_deconvolver_clark": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_deconvolver_mtmfs": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_deconvolver_multiscale": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_dogrowprune": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_fastnoise": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_fullsummary": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_gain": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_growiterations": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_lownoisethreshold": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_mask": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_minbeamfrac": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_negativethreshold": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_niter": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_noisethreshold": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_nsigma": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_nsigma_mtmfs": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_nsigma_nopb": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_nsigma_nopb_mtmfs": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_restoration": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_restoringbeam": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_sidelobethreshold": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_smallscalebias": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_smoothfactor": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_threshold": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_usemask": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_minimages::test_minimages_verbose": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_axesmismatch_model": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_axesmismatch_pb": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_axesmismatch_psf": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_axesmismatch_residual": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_missingimgs_model": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_missingimgs_psf": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_missingimgs_residual": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_missingimgs_sumwt": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_shapemismatch_model": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_shapemismatch_pb": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_shapemismatch_psf": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_shapemismatch_residual": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_startmodel_axesmismatch": {
+      "rc3": "skipped",
+      "rc1": "skipped",
+      "casa": "skipped"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_startmodel_basic_copy": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_startmodel_csysmismatch": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_startmodel_dne": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_startmodel_empty": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_startmodel_model_exists": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_mtmfsimgval::test_mtmfsimgval_startmodel_shapemismatch": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_multirun::test_multirun_aspasp": {
+      "rc3": "skipped",
+      "rc1": "skipped",
+      "casa": "skipped"
+    },
+    "test_task_deconvolve.test_multirun::test_multirun_clarkclark": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_multirun::test_multirun_clarkstokesclarkstokes": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_multirun::test_multirun_hogbomhogbom": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_multirun::test_multirun_mtmfs3x": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_multirun::test_multirun_mtmfsmtmfs": {
+      "rc3": "failed",
+      "rc1": "failed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_multirun::test_multirun_multiscalehog": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_multirun::test_multirun_multiscalemultiscale": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_multirun::test_multirun_norestore_restore": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_niterparms::test_niterparms_gain_1": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_niterparms::test_niterparms_gain_2": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_niterparms::test_niterparms_nsigma_1": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_niterparms::test_niterparms_nsigma_2": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_niterparms::test_niterparms_threshold_1": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_niterparms::test_niterparms_threshold_2": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_niterparms::test_niterparms_threshold_3": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_niterparms::test_niterparms_unset": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_onefield::test_onefield_asp": {
+      "rc3": "skipped",
+      "rc1": "skipped",
+      "casa": "skipped"
+    },
+    "test_task_deconvolve.test_onefield::test_onefield_clark": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_onefield::test_onefield_hogbom": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_onefield::test_onefield_mtmfs": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_onefield::test_onefield_multiscale": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_onefield::test_onefield_rectangular_pixels": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_residual_update::test_residual_update_clark": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_residual_update::test_residual_update_clarkstokes": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_residual_update::test_residual_update_hogbom": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_residual_update::test_residual_update_mtmfs": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_residual_update::test_residual_update_multiscale": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_restoration::test_restoration_basic": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_restoration::test_restoration_bigbeam": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_restoration::test_restoration_none": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_restoration::test_restoration_onlyrestore": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_stokes::test_stokes_mfs_I": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    },
+    "test_task_deconvolve.test_stokes::test_stokes_mtmfs_IQUV": {
+      "rc3": "passed",
+      "rc1": "passed",
+      "casa": "passed"
+    }
+  }
+}

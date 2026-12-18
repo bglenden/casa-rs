@@ -1,0 +1,332 @@
+{
+  "test_onefield.test_onefield_cube_restoringbeam.1": {
+    "passed": true,
+    "group": "beams"
+  },
+  "test_onefield.test_onefield_cube_restoringbeam.2": {
+    "passed": true,
+    "group": "beams"
+  },
+  "test_onefield.test_onefield_mtmfs_restoringbeam.1": {
+    "passed": true,
+    "group": "beams"
+  },
+  "test_onefield.test_onefield_mtmfs_restoringbeam.2": {
+    "passed": true,
+    "group": "beams"
+  },
+  "test_cube.test_cube_badchannel_restoringbeam.1": {
+    "passed": true,
+    "group": "beams"
+  },
+  "test_cube.test_cube_badchannel_restoringbeam.2": {
+    "passed": true,
+    "group": "beams"
+  },
+  "test_cube.test_cube_common_restoringbeam.1+2": {
+    "passed": true,
+    "group": "beams"
+  },
+  "cutoff_015": {
+    "passed": true,
+    "group": "psfcutoff"
+  },
+  "cutoff_065": {
+    "passed": true,
+    "group": "psfcutoff"
+  },
+  "auto_015": {
+    "passed": true,
+    "group": "psfcutoff"
+  },
+  "auto_065": {
+    "passed": true,
+    "group": "psfcutoff"
+  },
+  "restart_015_to_065": {
+    "passed": true,
+    "group": "psfcutoff"
+  },
+  "restart_065_to_015": {
+    "passed": true,
+    "group": "psfcutoff"
+  },
+  "cube_iquv_065": {
+    "passed": true,
+    "group": "psfcutoff"
+  },
+  "mtmfs_065": {
+    "passed": false,
+    "group": "psfcutoff",
+    "details": {
+      "im.model.tt1": {
+        "shape_equal": true,
+        "mask_mismatch": 0,
+        "finite": true,
+        "nrms": 0.9999995774203535,
+        "numeric_passed": false,
+        "metadata": {
+          "unit": true,
+          "stokes": true,
+          "units": true,
+          "codes": true,
+          "projection": true,
+          "referencevalue": true,
+          "referencepixel": true,
+          "increment": true,
+          "restfreq": true,
+          "projection_parameters": true
+        },
+        "beam": [
+          null,
+          null
+        ],
+        "beam_passed": true,
+        "passed": false
+      }
+    }
+  },
+  "rectangular_restart_015_to_065": {
+    "passed": true,
+    "group": "psfcutoff"
+  },
+  "mtmfs_polarized_065": {
+    "passed": true,
+    "group": "psfcutoff"
+  },
+  "mtmfs_twochan_065": {
+    "passed": true,
+    "group": "psfcutoff"
+  },
+  "test_mask.test_mask_1.2": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_2.2": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_autobox_multithresh.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_autobox_multithresh_newnoise.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_autobox_multithresh_with_nsigma.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_autobox_multithresh_with_nsigma_newnoise.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_autobox_multithresh_with_prune.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_autobox_multithresh_with_stopmask.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_autobox_multithresh_with_absorption.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_autobox_multithresh_mfs_IQUV.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_autobox_multithresh_cube_IQUV.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_zerostart.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_expand_contstokesImask_to_cube.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_expand_contstokesImask_to_IQUV.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_expand_contstokesImask_to_cube_IQUV.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_expand_contstokesIQUVmask_to_cube_IQUV.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_expand_cubestokesImask_to_cube_IQUV.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_mask.test_mask_preserve_input_zero_mask.1": {
+    "passed": true,
+    "group": "mask"
+  },
+  "test_iterbot.test_iterbot_mfs_1.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_2.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_3.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_4.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_5.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_6.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_7.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_8.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_9.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_cube_1.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_cube_2.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_cube_3.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_divergence.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_deconvolvers.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_deconvolvers.2": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_mfs_deconvolvers.3": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_cube_deconvolvers.1": {
+    "passed": true,
+    "group": "iterbot-1"
+  },
+  "test_iterbot.test_iterbot_cube_deconvolvers.2": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_cube_deconvolvers.3": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_cube_tol.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_cube_nsigma.1": {
+    "passed": false,
+    "group": "iterbot-2",
+    "details": {
+      "tst.residual": {
+        "shape_equal": true,
+        "mask_mismatch": 0,
+        "finite": true,
+        "nrms": 0.04447500775016365,
+        "numeric_passed": false,
+        "metadata": {
+          "unit": true,
+          "stokes": true,
+          "units": true,
+          "codes": true,
+          "projection": true,
+          "referencevalue": true,
+          "referencepixel": true,
+          "increment": true,
+          "restfreq": true,
+          "projection_parameters": true
+        },
+        "beam": [
+          null,
+          null
+        ],
+        "beam_passed": true,
+        "passed": false
+      }
+    }
+  },
+  "test_iterbot.test_iterbot_mfs_restart_updatedmask.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_cube_restart_updatedmask.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_mfs_restart_pbmask.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_cube_restart_pbmask.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_nmajor_0.1+2": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_nmajor_2.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_mfs_fullsummary_true.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_mfs_fullsummary_false.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_cube_fullsummary_true.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_cube_fullsummary_false.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_fullstokes_cube_fullsummary_true.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  },
+  "test_iterbot.test_iterbot_fullstokes_cube_fullsummary_false.1": {
+    "passed": true,
+    "group": "iterbot-2"
+  }
+}
