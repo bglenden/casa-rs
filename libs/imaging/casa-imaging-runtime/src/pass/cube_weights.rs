@@ -95,6 +95,7 @@ impl CubeDensityRule {
     fn weighting(
         &self,
         grid: DensityGrid,
+        workers: usize,
     ) -> Result<WeightingGeneration, casa_imaging_operator::OperatorError> {
         match *self {
             Self::Uniform { taper } => WeightingGeneration::density(grid, None, None, taper),
@@ -102,7 +103,9 @@ impl CubeDensityRule {
                 robust,
                 bandwidth,
                 taper,
-            } => WeightingGeneration::density(grid, Some(robust), bandwidth, taper),
+            } => {
+                WeightingGeneration::density_parallel(grid, Some(robust), bandwidth, taper, workers)
+            }
             Self::BriggsAbsolute {
                 robust,
                 noise_jy,
@@ -670,7 +673,7 @@ pub fn run_per_field_cube_weight_pass(
             team,
             cancel,
         )?;
-        let weighting = rule.weighting(single_grid)?;
+        let weighting = rule.weighting(single_grid, team.workers())?;
         source
             .begin_for_field(planes, false, SampleContent::FlagsAndWeights, field_key)
             .map_err(PassError::Source)?;

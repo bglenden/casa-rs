@@ -258,41 +258,41 @@ fn w_projection_stages_hold_at_most_what_they_state() {
         return;
     }
     let routing = routing();
-    for (image, planes) in [(64, 1), (64, 8), (200, 16)] {
+    for (image, planes) in [(64, 1), (64, 8), (200, 16), (200, 32)] {
         let geometry = geometry(
             image,
             1.0e-3,
             GridPadding::CasaComposite(PaddingFactor::TCLEAN),
         );
         let count = WPlaneCount::Fixed(planes);
-        let label = format!("{image} px, {planes} planes");
-        let stated = WPlanes::screens_bytes(&geometry, count).expect("screens bytes");
         // FFTW's plan for the screen joins the process's plan cache, which
-        // keeps it; plan it before measuring.
-        drop(WPlanes::screens(&geometry, &routing, count).expect("screens"));
-        let (peak, left, screens) =
-            measure(|| WPlanes::screens(&geometry, &routing, count).expect("screens"));
-        assert!(
-            peak <= stated,
-            "{label}: screens held {peak}, stated {stated}"
-        );
-        assert_eq!(
-            left,
-            screens.bytes() as i64,
-            "{label}: the screens hold what they say"
-        );
-        let kernels = screens.kernel_bytes();
-        let screens_bytes = screens.bytes() as i64;
-        let (peak, left, set) = measure(|| screens.finish().expect("planes"));
-        assert!(
-            peak <= kernels,
-            "{label}: the kernels held {peak} beside the screens, stated {kernels}"
-        );
-        assert_eq!(
-            left + screens_bytes,
-            set.resident_bytes() as i64,
-            "{label}: the set holds what it says once its screens are freed"
-        );
+        // keeps it; plan it before measuring retained bytes.
+        drop(WPlanes::new(&geometry, &routing, count).expect("warm planes"));
+        for workers in [1, 4] {
+            let label = format!("{image} px, {planes} planes, {workers} workers");
+            let screens = WPlanes::screens_bytes(&geometry, count, workers).expect("screens bytes");
+            let fixed =
+                WPlanes::fixed_resident_bytes(&geometry, count).expect("fixed resident bytes");
+            let admitted_cells = AtomicU64::new(0);
+            let (peak, left, set) = measure(|| {
+                WPlanes::build_admitted(&geometry, &routing, count, workers, |bytes| {
+                    admitted_cells.fetch_add(bytes, Ordering::Relaxed);
+                    Ok::<(), casa_imaging_operator::OperatorError>(())
+                })
+                .expect("planes")
+            });
+            let stated = screens + fixed + admitted_cells.load(Ordering::Relaxed);
+            assert!(
+                peak <= stated,
+                "{label}: build held {peak}, stated {stated} (screens {screens}, fixed {fixed}, cells {})",
+                admitted_cells.load(Ordering::Relaxed)
+            );
+            assert_eq!(
+                left,
+                set.resident_bytes() as i64,
+                "{label}: the set holds what it says once its screens are freed"
+            );
+        }
     }
 }
 

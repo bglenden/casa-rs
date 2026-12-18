@@ -754,19 +754,25 @@ pub(crate) fn weighting(
     }
     let grid_values =
         run_density_pass(&main.operator, &main.resampler, shape, source, team, cancel)?;
-    weights.retain(grid);
     let weighting = match scheme {
         WeightingScheme::BriggsAbsolute { robust, noise_jy } => {
             WeightingGeneration::absolute_density(grid_values, robust, noise_jy, taper)?
         }
         WeightingScheme::Briggs { robust } | WeightingScheme::BriggsBandwidthTaper { robust } => {
-            WeightingGeneration::density(grid_values, Some(robust), bandwidth, taper)?
+            WeightingGeneration::density_parallel(
+                grid_values,
+                Some(robust),
+                bandwidth,
+                taper,
+                team.workers(),
+            )?
         }
         // Natural and radial weighting returned above, with no density.
         WeightingScheme::Uniform | WeightingScheme::Natural | WeightingScheme::Radial => {
             WeightingGeneration::density(grid_values, None, None, taper)?
         }
     };
+    weights.retain(grid);
     Ok((weighting, None, weights))
 }
 
