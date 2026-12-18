@@ -5,11 +5,30 @@ use std::collections::{HashMap, HashSet};
 
 use super::clip_time::ClipTimedRow;
 use super::tfcrop::AutoflagChunk;
-use super::{ChangeSet, Sample, sample_row_runs};
+use super::{ArrayValue, ChangeSet, FLAG_COLUMN, MeasurementSet, Sample, sample_row_runs};
 
 /// Bound resident sample buffers for automatic flagging to ~2k rows per batch
 /// (~500k 80-byte `Sample`s ≈ 40 MB even on 256-channel/pol MSes).
 pub(super) const AUTOFLAG_BATCH_ROWS: usize = 2048;
+
+/// Target ~1M samples per batch (~80 MB resident `Sample`s), clamped to
+/// `[256, 16_384]` rows so narrow-SPW VLA scans fit in a single batch.
+pub(super) fn autoflag_batch_rows(ms: &MeasurementSet, sample_row: Option<usize>) -> usize {
+    let Some(row) = sample_row else {
+        return AUTOFLAG_BATCH_ROWS;
+    };
+    let Ok(accessor) = ms.main_table().column_accessor(FLAG_COLUMN) else {
+        return AUTOFLAG_BATCH_ROWS;
+    };
+    let Ok(mut cells) = accessor.array_cells_owned_uncached(&[row]) else {
+        return AUTOFLAG_BATCH_ROWS;
+    };
+    let count = match cells.pop().flatten() {
+        Some(ArrayValue::Bool(flags)) => flags.len(),
+        _ => return AUTOFLAG_BATCH_ROWS,
+    };
+    (1_000_000usize / count.max(1)).clamp(256, 16_384)
+}
 
 /// Bound resident flag cell buffers for manual channel/correlation/row edits.
 pub(super) const WRITE_FLAG_BATCH_ROWS: usize = 4096;
@@ -46,6 +65,28 @@ pub(super) fn pack_baseline_batches(
         batches.push(&timed[batch_start..batch_start + batch_len]);
     }
     batches
+}
+
+/// Zero-copy slice view of `samples` grouped by baseline when `samples` is
+/// already ordered identically to `batch`.
+pub(super) fn grouped_autoflag_slices<'a>(
+    batch: &[ClipTimedRow],
+    samples: &'a [Sample],
+) -> Option<Vec<(AutoflagChunk, &'a [Sample])>> {
+    let mut groups = Vec::new();
+    let mut pos = 0usize;
+    for baseline in batch.chunk_by(|left, right| left.baseline_key() == right.baseline_key()) {
+        let start = pos;
+        for row in baseline {
+            while pos < samples.len() && samples[pos].row == row.row {
+                pos += 1;
+            }
+        }
+        if pos > start {
+            groups.push((baseline[0].chunk_key(), &samples[start..pos]));
+        }
+    }
+    (pos == samples.len()).then_some(groups)
 }
 
 /// Group batch `samples` by baseline in the order given by `batch`.

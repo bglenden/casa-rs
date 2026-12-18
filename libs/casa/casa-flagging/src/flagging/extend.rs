@@ -16,11 +16,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::clip_time::ordered_baseline_chunks;
 use super::{
     ChangeSet, ChannelSelection, CorrelationSelection, FlagDataRequest, FlaggingError,
-    MeasurementSet, Sample, SampleLoadOptions, load_samples, stage_flag_mask,
-    write_touched_flag_updates,
+    MeasurementSet, Sample,
 };
 
 pub(super) fn apply(
@@ -31,57 +29,7 @@ pub(super) fn apply(
     request: &FlagDataRequest,
     path: &str,
 ) -> Result<ChangeSet, FlaggingError> {
-    let mut changed = ChangeSet::default();
-    if !valid_request(request) {
-        changed.agent_skipped = true;
-        return Ok(changed);
-    }
-    let timed = ordered_baseline_chunks(
-        ms,
-        selected,
-        request.time_chunk,
-        request.combinescans,
-        path,
-        request.cancellation.as_ref(),
-    )?;
-    // Stage changed cells only. Later invalid rows must not leave a
-    // caller with a partially updated MeasurementSet open in memory.
-    let mut pending = BTreeMap::new();
-    for baseline in timed.chunk_by(|a, b| a.baseline_key() == b.baseline_key()) {
-        request.check_cancelled()?;
-        let rows = baseline.iter().map(|row| row.row).collect::<Vec<_>>();
-        let mut loaded = load_samples(
-            ms,
-            &rows,
-            channels,
-            None,
-            correlations,
-            SampleLoadOptions {
-                retain_channel_overlaps: request.casa_row_selection,
-                cancellation: request.cancellation.as_ref(),
-                ..SampleLoadOptions::default()
-            },
-        )?;
-        let grown = grow(&loaded.samples, request);
-        let (touched, changed_samples) = stage_flag_mask(
-            &loaded.samples,
-            &grown,
-            &mut loaded.flags_by_row,
-            request.action.value(),
-        );
-        changed.changed_samples += changed_samples;
-        loaded.flags_by_row.retain(|row, _| touched.contains(row));
-        pending.append(&mut loaded.flags_by_row);
-    }
-    let touched = pending.keys().copied().collect();
-    write_touched_flag_updates(
-        ms,
-        pending,
-        touched,
-        |_| !request.casa_row_selection,
-        &mut changed,
-    )?;
-    Ok(changed)
+    super::dense_extend::apply_batched_extend(ms, selected, channels, correlations, request, path)
 }
 
 pub(crate) fn valid_request(request: &FlagDataRequest) -> bool {

@@ -90,6 +90,7 @@ pub(super) fn apply_rflag_flags(
                 uv: averaged_uv,
                 view: view.as_deref_mut(),
             },
+            timed: None,
         },
     )?;
     let samples = loaded.samples;
@@ -330,6 +331,7 @@ pub(super) struct AutomaticSampleSource<'a> {
     pub(super) seconds: Option<f64>,
     pub(super) widths: Option<&'a [u32]>,
     pub(super) input: AveragedAgentInput<'a>,
+    pub(super) timed: Option<&'a [clip_time::ClipTimedRow]>,
 }
 
 pub(super) fn load_automatic_samples(
@@ -345,6 +347,7 @@ pub(super) fn load_automatic_samples(
         seconds,
         widths,
         input,
+        timed,
     } = source;
     let column = request.data_column;
     if let Some(view) = input.view {
@@ -392,6 +395,7 @@ pub(super) fn load_automatic_samples(
         SampleLoadOptions {
             widths,
             cancellation: request.cancellation.as_ref(),
+            timed,
             ..SampleLoadOptions::default()
         },
     )
@@ -810,11 +814,20 @@ pub(super) fn rflag_accumulate_group_histograms(
     let Some(first) = group.first() else {
         return Ok(());
     };
-    let planes = samples_by_corr(group);
     let projections = rflag_group_projections(group, description, context)?;
     if projections.is_empty() {
         return Ok(());
     }
+    if super::rflag_fast::accumulate_rect_stored_histograms(
+        group,
+        &projections,
+        histograms,
+        window_size,
+        context,
+    ) {
+        return Ok(());
+    }
+    let planes = samples_by_corr(group);
     let key = (first.field, first.spw);
     // CASA histograms have one bin per selected channel.
     let channels = context.casa_arithmetic.then(|| {
@@ -1001,6 +1014,29 @@ pub(super) fn rflag_group_flags(
     roundoff_buf: &mut [f32],
     masks: &mut TfcropFitMasks<'_>,
 ) -> Result<(), FlaggingError> {
+    rflag_group_flags_with_offset(
+        description,
+        group,
+        thresholds,
+        request,
+        context,
+        roundoff_buf,
+        0,
+        masks,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rflag_group_flags_with_offset(
+    description: Option<i32>,
+    group: &[Sample],
+    thresholds: &RFlagThresholds,
+    request: &FlagDataRequest,
+    context: RflagContext<'_>,
+    roundoff_buf: &mut [f32],
+    base_offset: usize,
+    masks: &mut TfcropFitMasks<'_>,
+) -> Result<(), FlaggingError> {
     let Some(window_size) = request.rflag_window else {
         return Ok(());
     };
@@ -1008,6 +1044,23 @@ pub(super) fn rflag_group_flags(
         return Ok(());
     };
     let check_existing = request.action.value();
+    let projections_spec = rflag_group_projections(group, description, context)?;
+    if context.model_roundoff.is_empty()
+        && super::rflag_fast::flag_rect_stored_group(
+            group,
+            &projections_spec,
+            thresholds,
+            context.casa_arithmetic,
+            check_existing,
+            window_size,
+            request.spectralmin,
+            request.spectralmax,
+            base_offset,
+            masks,
+        )
+    {
+        return Ok(());
+    }
     let key = (first.field, first.spw);
     let timedev = thresholds
         .timedev
@@ -1021,7 +1074,7 @@ pub(super) fn rflag_group_flags(
         .unwrap_or(f64::INFINITY);
     let planes = samples_by_corr(group);
     let mut projections = Vec::new();
-    for projection in rflag_group_projections(group, description, context)? {
+    for projection in projections_spec {
         if let Some(series) =
             rflag_projection_series(&planes, projection, context.model_roundoff, roundoff_buf)
         {

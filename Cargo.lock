@@ -362,6 +362,7 @@ dependencies = [
  "libc",
  "ndarray",
  "num-complex",
+ "rayon",
  "schemars",
  "serde",
  "serde_json",

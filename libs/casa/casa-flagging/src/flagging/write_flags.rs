@@ -306,15 +306,27 @@ pub(super) fn stage_flag_coordinates(
 ) -> (std::collections::BTreeSet<usize>, usize) {
     let mut changed_samples = 0;
     let mut touched_rows = std::collections::BTreeSet::<usize>::new();
-    for (row, corr, chan) in coordinates {
+    let mut iter = coordinates.peekable();
+    while let Some((row, corr, chan)) = iter.next() {
         let Some(flags) = updates.get_mut(&row) else {
+            while iter.next_if(|&(r, _, _)| r == row).is_some() {}
             continue;
         };
-        if let Some(value) = flags.get_mut(IxDyn(&[corr, chan]))
-            && *value != flag_value
-        {
-            *value = flag_value;
-            changed_samples += 1;
+        let mut row_touched = false;
+        let mut apply = |c: usize, ch: usize| {
+            if let Some(value) = flags.get_mut(IxDyn(&[c, ch]))
+                && *value != flag_value
+            {
+                *value = flag_value;
+                changed_samples += 1;
+                row_touched = true;
+            }
+        };
+        apply(corr, chan);
+        while let Some((_, c, ch)) = iter.next_if(|&(r, _, _)| r == row) {
+            apply(c, ch);
+        }
+        if row_touched {
             touched_rows.insert(row);
         }
     }
