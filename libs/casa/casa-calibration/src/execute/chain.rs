@@ -17,6 +17,9 @@ pub(super) struct ApplyChain {
     pub(super) legacy_corruption: bool,
     pub(super) legacy_scans: crate::plan::LegacyScanOverrides,
     pub(super) single_dish_solve: bool,
+    pub(super) data_spw_indices: HashMap<i32, usize>,
+    pub(super) table_spw_maps: Vec<HashMap<i32, (i32, usize)>>,
+    pub(super) table_nearest_gainfields: Vec<HashMap<i32, i32>>,
 }
 
 impl ApplyChain {
@@ -35,6 +38,49 @@ impl ApplyChain {
             .iter()
             .map(|table| fields::load(table, engine.as_ref(), ms))
             .collect::<Result<Vec<_>, _>>()?;
+        let data_spw_indices = plan
+            .measurement_set_spectral_windows
+            .iter()
+            .enumerate()
+            .map(|(index, spw)| (spw.spw_id, index))
+            .collect();
+        let table_spw_maps = plan
+            .calibration_tables
+            .iter()
+            .map(|table_plan| {
+                let cal_indices: HashMap<i32, usize> = table_plan
+                    .calibration_spectral_windows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, spw)| (spw.spw_id, index))
+                    .collect();
+                table_plan
+                    .spw_mapping
+                    .iter()
+                    .filter_map(|mapping| {
+                        cal_indices
+                            .get(&mapping.calibration_spw_id)
+                            .map(|&idx| (mapping.data_spw_id, (mapping.calibration_spw_id, idx)))
+                    })
+                    .collect()
+            })
+            .collect();
+        let table_nearest_gainfields = plan
+            .calibration_tables
+            .iter()
+            .map(|table_plan| {
+                table_plan
+                    .resolved_nearest_gainfields
+                    .iter()
+                    .map(|mapping| {
+                        (
+                            mapping.measurement_set_field_id,
+                            mapping.calibration_field_id,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
         let parang = plan
             .parang
             .then(|| load_parallactic_angle_state(ms))
@@ -70,6 +116,9 @@ impl ApplyChain {
             legacy_corruption: false,
             legacy_scans: Default::default(),
             single_dish_solve: false,
+            data_spw_indices,
+            table_spw_maps,
+            table_nearest_gainfields,
         })
     }
 

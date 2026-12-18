@@ -444,13 +444,14 @@ fn row_geometry_cache_reuses_row_dependent_grids_and_fast_terms() {
         flags: ArrayD::from_shape_vec(IxDyn(&[1, 1]).f(), vec![false]).unwrap(),
     }));
 
-    let antpos_key = materialized_grid_key(&antpos, 3, 2, 12.5, 7).expect("antpos key");
-    let gain_curve_key = materialized_grid_key(&gain_curve, 3, 2, 12.5, 7).expect("gain curve key");
-    let opacity_key = materialized_grid_key(&opacity, 3, 2, 12.5, 7).expect("opacity key");
+    let antpos_key = materialized_grid_key(&antpos, 3, 2, 12.5, 7, 1.0e9).expect("antpos key");
+    let gain_curve_key =
+        materialized_grid_key(&gain_curve, 3, 2, 12.5, 7, 1.0e9).expect("gain curve key");
+    let opacity_key = materialized_grid_key(&opacity, 3, 2, 12.5, 7, 1.0e9).expect("opacity key");
     assert_eq!(antpos_key.kind, 1);
     assert_eq!(gain_curve_key.kind, 2);
     assert_eq!(opacity_key.kind, 3);
-    assert!(materialized_grid_key(&complex, 3, 2, 12.5, 7).is_none());
+    assert!(materialized_grid_key(&complex, 3, 2, 12.5, 7, 1.0e9).is_none());
 
     assert!(cache.materialized_grid(antpos_key, false).is_none());
     cache.insert_materialized_grid(antpos_key, antpos.clone(), false);
@@ -743,6 +744,7 @@ fn fast_gain_pair_application_covers_layouts_flags_and_frequency_errors() {
             FastGainPair::Complex(scalar_ant1.clone(), scalar_ant2.clone()),
             FastGainPair::Complex(channel_ant1.clone(), channel_ant2.clone()),
         ],
+        false,
         &mut ApplyBuffer {
             data_desc_id: 0,
             correlation_types: &[5, 8],
@@ -784,6 +786,7 @@ fn fast_gain_pair_application_covers_layouts_flags_and_frequency_errors() {
                 flagged: false,
             },
         ],
+        false,
         &mut ApplyBuffer {
             data_desc_id: 0,
             correlation_types: &[5, 8],
@@ -813,6 +816,7 @@ fn fast_gain_pair_application_covers_layouts_flags_and_frequency_errors() {
                 delay_delta_ns: 1.0,
                 flagged: false,
             }],
+            false,
             &mut ApplyBuffer {
                 data_desc_id: 0,
                 correlation_types: &[5],

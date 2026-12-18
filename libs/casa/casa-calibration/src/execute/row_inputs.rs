@@ -26,6 +26,9 @@ pub(super) struct ExecutionRowInputs<'a> {
     pub(super) skip_unavailable_terms: bool,
     pub(super) trial: bool,
     pub(super) parang_calwt: bool,
+    /// Only compute per-channel calwt factors (`updated_weight_spectrum`)
+    /// starting from unit weights, skipping scalar `WEIGHT` median reduction.
+    pub(super) weight_factors_only: bool,
 }
 
 pub(super) struct PrefetchedExecutionRowInputs {

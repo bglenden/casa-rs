@@ -68,9 +68,9 @@ use crate::{
     output::CalibrationOutputMode,
 };
 use control::SolveControl;
-use gain_group::solve_group_with_stats;
 #[cfg(test)]
 use gain_group::{solve_closed_group, solve_gain};
+use gain_group::{solve_closed_groups, solve_group_with_stats};
 use grouping::{SolveGroupOptions, build_solve_groups_with_control};
 use writer::write_gain_caltable;
 
@@ -921,7 +921,6 @@ fn solve_gain_rows_with_settings(
 
     drop(input_phase);
     let kernel_phase = crate::timing::Phase::start("gain_solve");
-    let mut solution_rows = Vec::new();
     let mut attempted_spw_ids = BTreeSet::new();
     let mut legacy_refant_slots = LegacyRefantSlots::new();
     let mut solve_stats = SolveStatsBuilder::new(
@@ -932,7 +931,10 @@ fn solve_gain_rows_with_settings(
         spectral_window_ids(ms)?,
         &context.available_antennas,
     );
-    for ((base_key, bucket_key), mut group) in groups {
+    // Checks and bookkeeping that read the open intervals run in interval
+    // order; the closed intervals are independent and solve in parallel.
+    let mut open_groups = Vec::with_capacity(groups.len());
+    for (keys, group) in groups {
         control.check()?;
         if (group.attempted || group.gather_attempted())
             && (multi_bin_windows.contains(&group.spw_id)
@@ -947,35 +949,17 @@ fn solve_gain_rows_with_settings(
             attempted_spw_ids.insert(group.spw_id);
         }
         record_legacy_refant_slots(&mut legacy_refant_slots, &group);
-        group.finalize(
-            request.solve_mode,
-            request.robustness.enabled(),
-            false,
-            control,
-        )?;
-        trace::trace_group(control.trace_path, &base_key, &bucket_key, &group, request);
-        let Some(group_rows) = solve_group_with_stats(
-            group,
-            &context.available_antennas,
-            request,
-            context.refant_id,
-            correlation_dependent_flags,
-            &mut solve_stats,
-            control,
-        )?
-        else {
-            continue;
-        };
-        trace::trace_solution_rows(
-            control.trace_path,
-            &base_key,
-            &bucket_key,
-            &group_rows,
-            request,
-            context.refant_id,
-        );
-        solution_rows.extend(group_rows);
+        open_groups.push((keys, group));
     }
+    let mut solution_rows = solve_closed_groups(
+        open_groups,
+        &context.available_antennas,
+        request,
+        context.refant_id,
+        correlation_dependent_flags,
+        &mut solve_stats,
+        control,
+    )?;
     control.check()?;
     apply_requested_reference(
         ms,

@@ -237,53 +237,83 @@ impl Prediction<'_> {
             })
             .transpose()?;
         let mut ranges = BTreeMap::new();
-        let mut values = Vec::with_capacity(rows.len());
-        for (offset, row) in rows.iter().enumerate() {
-            let correlation = &self.correlations[&row.polarization_id];
-            let no_flags = ArrayD::from_elem(IxDyn(&[0, 0]), false);
-            let flags = match flags.as_ref().and_then(|flags| flags[offset].as_ref()) {
-                Some(ArrayValue::Bool(flags)) => flags,
-                None => &no_flags,
-                _ => return Err(invalid("FLAG is not a Bool array")),
-            };
-            let slice = self.channels.get(&row.spectral_window_id);
-            let previous = if self.incremental || slice.is_some() {
-                let Some(ArrayValue::Complex32(previous)) =
-                    existing.as_mut().and_then(|cells| cells[offset].take())
-                else {
-                    return Err(invalid("MODEL_DATA is not a defined Complex array"));
+        let values = if rows.len() >= 64 && !self.incremental && self.channels.is_empty() {
+            use rayon::prelude::*;
+            rows.par_iter()
+                .enumerate()
+                .map(|(offset, row)| {
+                    let correlation = &self.correlations[&row.polarization_id];
+                    let no_flags = ArrayD::from_elem(IxDyn(&[0, 0]), false);
+                    let flags = match flags.as_ref().and_then(|flags| flags[offset].as_ref()) {
+                        Some(ArrayValue::Bool(flags)) => flags,
+                        None => &no_flags,
+                        _ => return Err(invalid("FLAG is not a Bool array")),
+                    };
+                    let sampled = self
+                        .models
+                        .predict_scratch(
+                            ms,
+                            row.row_index,
+                            correlation,
+                            flags,
+                            None,
+                            uvw[offset].as_ref(),
+                        )
+                        .map_err(invalid)?
+                        .ok_or_else(|| invalid("the selected row is absent from the prediction"))?;
+                    Ok(ArrayValue::Complex32(sampled))
+                })
+                .collect::<MsResult<Vec<_>>>()?
+        } else {
+            let mut values = Vec::with_capacity(rows.len());
+            for (offset, row) in rows.iter().enumerate() {
+                let correlation = &self.correlations[&row.polarization_id];
+                let no_flags = ArrayD::from_elem(IxDyn(&[0, 0]), false);
+                let flags = match flags.as_ref().and_then(|flags| flags[offset].as_ref()) {
+                    Some(ArrayValue::Bool(flags)) => flags,
+                    None => &no_flags,
+                    _ => return Err(invalid("FLAG is not a Bool array")),
                 };
-                Some(previous)
-            } else {
-                None
-            };
-            let starting = if self.incremental {
-                previous.clone()
-            } else {
-                None
-            };
-            let sampled = self
-                .models
-                .predict_scratch(
-                    ms,
-                    row.row_index,
-                    correlation,
-                    flags,
-                    starting,
-                    uvw[offset].as_ref(),
-                )
-                .map_err(invalid)?
-                .ok_or_else(|| invalid("the selected row is absent from the prediction"))?;
-            let value = if let Some((span, step)) = slice {
-                let mut previous = previous.expect("selected channels retain previous cells");
-                ranges.insert(row.spectral_window_id, span.clone());
-                update_channels(&mut previous, &sampled, span, *step)?;
-                previous
-            } else {
-                sampled
-            };
-            values.push(ArrayValue::Complex32(value));
-        }
+                let slice = self.channels.get(&row.spectral_window_id);
+                let previous = if self.incremental || slice.is_some() {
+                    let Some(ArrayValue::Complex32(previous)) =
+                        existing.as_mut().and_then(|cells| cells[offset].take())
+                    else {
+                        return Err(invalid("MODEL_DATA is not a defined Complex array"));
+                    };
+                    Some(previous)
+                } else {
+                    None
+                };
+                let starting = if self.incremental {
+                    previous.clone()
+                } else {
+                    None
+                };
+                let sampled = self
+                    .models
+                    .predict_scratch(
+                        ms,
+                        row.row_index,
+                        correlation,
+                        flags,
+                        starting,
+                        uvw[offset].as_ref(),
+                    )
+                    .map_err(invalid)?
+                    .ok_or_else(|| invalid("the selected row is absent from the prediction"))?;
+                let value = if let Some((span, step)) = slice {
+                    let mut previous = previous.expect("selected channels retain previous cells");
+                    ranges.insert(row.spectral_window_id, span.clone());
+                    update_channels(&mut previous, &sampled, span, *step)?;
+                    previous
+                } else {
+                    sampled
+                };
+                values.push(ArrayValue::Complex32(value));
+            }
+            values
+        };
         Ok(MeasurementSetMutationBatch {
             columns: self
                 .destination

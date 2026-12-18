@@ -977,3 +977,69 @@ fn linear_feed_parang_propagates_prior_flags_in_viscal_order() {
         .expect("ant 2 row");
     assert_eq!(ant2_parang.flags, vec![true, true]);
 }
+
+#[test]
+fn parallel_streaming_priors_separate_data_and_model_caches() {
+    // When a solve has both a preceding data prior (K at table_index 0) and a
+    // same-order model prior (G at table_index 0), the parallel batch worker
+    // must keep separate RowGeometryCaches so lookup keys at table_index 0 do
+    // not collide across the two ApplyChains.
+    let base = [
+        Complex32::new(1.0, 0.0),
+        Complex32::from_polar(1.2, 0.25),
+        Complex32::from_polar(0.85, -0.15),
+    ];
+    let g_prior = [
+        Complex32::new(1.0, 0.0),
+        Complex32::from_polar(1.0, 0.7),
+        Complex32::from_polar(1.0, -0.5),
+    ];
+    let combined = [
+        base[0] * g_prior[0],
+        base[1] * g_prior[1],
+        base[2] * g_prior[2],
+    ];
+    let dir = TempDir::new().expect("tempdir");
+    // 24 clusters * 3 baselines = 72 rows (>= 64 triggers parallel streaming).
+    let clusters: Vec<_> = (0..24)
+        .map(|i| cluster(100.0 + i as f64, combined))
+        .collect();
+    let ms_path = common::create_gain_solve_fixture_ms_from_clusters(dir.path(), &clusters);
+
+    let k_rows: Vec<_> = (0..3)
+        .map(
+            |antenna_id| common::synthetic_tables::SyntheticDelaySolutionRow {
+                time_seconds: 100.0,
+                field_id: 0,
+                spectral_window_id: 0,
+                antenna_id,
+                delays_ns: vec![0.0, 0.0],
+                flags: vec![false, false],
+            },
+        )
+        .collect();
+    let prior_k = common::synthetic_tables::create_apply_delay_caltable(
+        &dir.path().join("prior.kcal"),
+        &["GAIN_CAL"],
+        &k_rows,
+    );
+    let g_rows: Vec<_> = (0..3)
+        .map(|antenna| prior_row(100.0, antenna, [g_prior[antenna as usize]; 2]))
+        .collect();
+    let prior_g = calwt_prior(&dir.path().join("prior.gcal"), &g_rows);
+
+    let caltable = dir.path().join("solved.gcal");
+    let mut request = gain_request(
+        caltable.clone(),
+        GainType::G,
+        GainSolveMode::AmplitudePhase,
+        GainSolveInterval::Infinite,
+    );
+    request.prior_calibration_tables = vec![ApplyCalibrationTableSpec::new(&prior_k), prior_g];
+
+    run_gain_solve(&ms_path, &request).expect("solve G with K data prior + G model prior");
+
+    for row in read_cal_rows(&caltable) {
+        assert_gain_close(row.gains[0], base[row.antenna as usize], "solved gain");
+    }
+}

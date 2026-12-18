@@ -233,6 +233,7 @@ pub(super) fn for_each_apply_row_controlled(
                     skip_unavailable_terms: false,
                     trial: false,
                     parang_calwt: false,
+                    weight_factors_only: false,
                 },
                 plan,
                 &chain,
@@ -388,7 +389,7 @@ pub(super) fn applies_preview_weights(plan: &ApplyPlan, chain: &ApplyChain) -> b
             .any(|(table, loaded)| table.calwt && loaded.supports_calwt)
 }
 
-pub(super) fn shared_channel_flags(flags: &ArrayValue) -> Option<ArrayValue> {
+pub(crate) fn shared_channel_flags(flags: &ArrayValue) -> Option<ArrayValue> {
     let ArrayValue::Bool(flags) = flags else {
         return None;
     };
@@ -396,6 +397,19 @@ pub(super) fn shared_channel_flags(flags: &ArrayValue) -> Option<ArrayValue> {
         return None;
     }
     let mut flags = flags.clone();
+    let corrs = flags.shape()[0];
+    if corrs > 0
+        && flags.strides()[0] == 1
+        && usize::try_from(flags.strides()[1]) == Ok(corrs)
+        && let Some(slice) = flags.as_slice_memory_order_mut()
+    {
+        for chan in slice.chunks_exact_mut(corrs) {
+            if chan.iter().any(|&flag| flag) {
+                chan.fill(true);
+            }
+        }
+        return Some(ArrayValue::Bool(flags));
+    }
     for mut channel in flags.axis_iter_mut(ndarray::Axis(1)) {
         if channel.iter().any(|&flag| flag) {
             channel.fill(true);

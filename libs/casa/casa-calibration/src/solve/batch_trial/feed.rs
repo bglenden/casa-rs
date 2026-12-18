@@ -183,7 +183,7 @@ fn finish(
     group.finalize_for_solve(request.solve_mode, request.robustness.enabled());
     solved.rows.extend(
         solve_closed_group(
-            group,
+            &group,
             available,
             request,
             solved.refant_id,

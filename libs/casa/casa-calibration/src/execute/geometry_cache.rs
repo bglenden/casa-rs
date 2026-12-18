@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Default)]
-pub(super) struct RowGeometryCache {
+pub(crate) struct RowGeometryCache {
     pub(super) elevations: HashMap<RowGeometryKey, f64>,
     pub(super) projected_offsets: HashMap<ProjectedOffsetKey, [f64; 3]>,
     pub(super) materialized_grids: HashMap<MaterializedGridKey, Arc<CalibrationGrid>>,
@@ -315,15 +315,28 @@ pub(super) fn materialized_grid_key(
     antenna_id: i32,
     time_seconds: f64,
     data_spw_id: i32,
+    cal_ref_frequency_hz: f64,
 ) -> Option<MaterializedGridKey> {
-    let kind = match grid.as_ref() {
-        CalibrationGrid::Antpos(_) => 1,
-        CalibrationGrid::GainCurve(_) => 2,
-        CalibrationGrid::Opacity(_) | CalibrationGrid::SpectralOpacity(_) => 3,
-        _ => return None,
-    };
-    Some(MaterializedGridKey {
-        row: RowGeometryKey::new(time_seconds, field_id, antenna_id),
+    match grid.as_ref() {
+        CalibrationGrid::Antpos(_) => {
+            Some((1, RowGeometryKey::new(time_seconds, field_id, antenna_id)))
+        }
+        CalibrationGrid::GainCurve(_) => {
+            Some((2, RowGeometryKey::new(time_seconds, field_id, antenna_id)))
+        }
+        CalibrationGrid::Opacity(_) | CalibrationGrid::SpectralOpacity(_) => {
+            Some((3, RowGeometryKey::new(time_seconds, field_id, antenna_id)))
+        }
+        // A K grid's materialization depends only on the grid, the data
+        // window and the reference frequency, not on the row. The key uses
+        // the grid's address, which stays unique because the source Arc
+        // lives in this cache's `calibration_lookups` for as long as the
+        // materialized entry does (K grids are not frequency-bounded).
+        CalibrationGrid::Delay(_) => Some((5, RowGeometryKey::new(cal_ref_frequency_hz, -1, -1))),
+        _ => None,
+    }
+    .map(|(kind, row)| MaterializedGridKey {
+        row,
         kind,
         data_spw_id,
         grid_id: Arc::as_ptr(grid) as usize,

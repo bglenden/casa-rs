@@ -55,6 +55,54 @@ impl<'a> SolveControl<'a> {
         Ok(())
     }
 
+    /// Whether independent solution intervals may be solved on the rayon
+    /// pool: not under a one-worker limit, while a parity trace is written in
+    /// interval order, or while a test observer (thread-local) watches.
+    pub(crate) fn parallel_groups(self) -> bool {
+        #[cfg(feature = "solve-test-hooks")]
+        let observing = crate::solve_test_hooks::is_observing();
+        #[cfg(not(feature = "solve-test-hooks"))]
+        let observing = false;
+        self.max_workers != Some(1) && self.trace_path.is_none() && !observing
+    }
+
+    /// Solve independent solution intervals with one implementation for
+    /// the serial and parallel schedules. `init` makes per-worker scratch
+    /// state (for example FFT plans); `solve` must depend only on its item and
+    /// that reusable scratch, so both schedules give identical results.
+    /// Results keep the order of `items`; any error ends the run.
+    pub(crate) fn map_groups<T, S, R, E>(
+        self,
+        items: Vec<T>,
+        init: impl Fn() -> S + Sync + Send,
+        solve: impl Fn(&mut S, T) -> Result<R, E> + Sync + Send,
+    ) -> Result<Vec<R>, E>
+    where
+        T: Send,
+        R: Send,
+        E: Send + From<GainSolveError>,
+    {
+        if items.len() >= 2 && self.parallel_groups() {
+            use rayon::prelude::*;
+            items
+                .into_par_iter()
+                .map_init(&init, |state, item| {
+                    self.check()?;
+                    solve(state, item)
+                })
+                .collect()
+        } else {
+            let mut state = init();
+            items
+                .into_iter()
+                .map(|item| {
+                    self.check()?;
+                    solve(&mut state, item)
+                })
+                .collect()
+        }
+    }
+
     #[cfg(feature = "solve-test-hooks")]
     pub(crate) fn observe(self, checkpoint: crate::solve_test_hooks::Checkpoint) {
         if self.cancellation.is_some() {

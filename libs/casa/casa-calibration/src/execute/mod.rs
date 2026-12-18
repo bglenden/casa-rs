@@ -142,6 +142,7 @@ mod workflow;
 
 use columns::*;
 use gain_pairs::*;
+pub(crate) use geometry_cache::RowGeometryCache;
 use geometry_cache::*;
 pub(crate) use grids::AntposGrid;
 pub(crate) use grids::CalibrationGrid;
@@ -156,6 +157,7 @@ pub(crate) use parallactic::load_parallactic_angle_state;
 pub(crate) use parallactic::single_receptor_angle;
 use parallactic::*;
 pub(crate) use parallactic::{ParallacticAngleState, has_linear_full_pol};
+pub(crate) use preview::shared_channel_flags;
 use preview::*;
 use row_apply::*;
 use row_inputs::*;

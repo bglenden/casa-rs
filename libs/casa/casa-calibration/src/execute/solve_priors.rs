@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Place prior calibration on the correct side of a solve.
 
-use std::cell::RefCell;
+use std::sync::Mutex;
 
 use ndarray::{ArrayD, IxDyn};
 
@@ -14,6 +14,13 @@ use super::{
     HashMap, MeasurementSet, PreviewWeightSource, RowGeometryCache, applies_preview_weights,
     apply_row, complex_visibility_from_float, evaluate_apply_rows, shared_channel_flags,
 };
+
+#[derive(Clone, Copy)]
+enum PriorCheckpoint {
+    None,
+    PriorBatch,
+    DeferredPolarization,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum PriorSolveBoundary {
@@ -49,6 +56,7 @@ pub(crate) struct PreappliedRows {
     pub(crate) data_prior: Option<SolvePriorApply>,
     pub(crate) model: Option<SolvePriorApply>,
     pub(crate) polarized: bool,
+    pub(crate) share_input_flags: bool,
 }
 
 impl From<HashMap<usize, EvaluatedApplyRow>> for PreappliedRows {
@@ -58,6 +66,7 @@ impl From<HashMap<usize, EvaluatedApplyRow>> for PreappliedRows {
             data_prior: None,
             model: None,
             polarized: false,
+            share_input_flags: false,
         }
     }
 }
@@ -67,19 +76,22 @@ pub struct SolvePriorApply {
     plan: ApplyPlan,
     chain: ApplyChain,
     rows: HashMap<usize, usize>,
-    geometry: RefCell<RowGeometryCache>,
+    geometry: Mutex<RowGeometryCache>,
     forward: bool,
     calwt: bool,
     share_input_flags: bool,
 }
 
 impl SolvePriorApply {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         ms: &MeasurementSet,
         plan: ApplyPlan,
         forward: bool,
         share_input_flags: bool,
         parang_terms: usize,
+        #[cfg_attr(not(feature = "solve-test-hooks"), allow(unused_variables))]
+        checkpoint: PriorCheckpoint,
         control: SolveControl<'_>,
     ) -> Result<Self, ApplyExecutionError> {
         let check = || {
@@ -101,9 +113,15 @@ impl SolvePriorApply {
         for (batch_index, batch) in plan.selected_rows.chunks(batch_rows).enumerate() {
             check()?;
             #[cfg(feature = "solve-test-hooks")]
-            control.observe(
-                crate::solve_test_hooks::Checkpoint::DeferredPriorBatchStarted(batch_index),
-            );
+            match checkpoint {
+                PriorCheckpoint::DeferredPolarization => control.observe(
+                    crate::solve_test_hooks::Checkpoint::DeferredPriorBatchStarted(batch_index),
+                ),
+                PriorCheckpoint::PriorBatch => control.observe(
+                    crate::solve_test_hooks::Checkpoint::PriorBatchStarted(batch_index),
+                ),
+                PriorCheckpoint::None => {}
+            }
             let start = batch_index * batch_rows;
             rows.extend(
                 batch
@@ -112,9 +130,15 @@ impl SolvePriorApply {
                     .map(|(index, row)| (row.row_index, start + index)),
             );
             #[cfg(feature = "solve-test-hooks")]
-            control.observe(
-                crate::solve_test_hooks::Checkpoint::DeferredPriorBatchPrepared(batch_index),
-            );
+            match checkpoint {
+                PriorCheckpoint::DeferredPolarization => control.observe(
+                    crate::solve_test_hooks::Checkpoint::DeferredPriorBatchPrepared(batch_index),
+                ),
+                PriorCheckpoint::PriorBatch => control.observe(
+                    crate::solve_test_hooks::Checkpoint::PriorBatchFinished(batch_index),
+                ),
+                PriorCheckpoint::None => {}
+            }
         }
         check()?;
         let mut chain = ApplyChain::load(ms, &plan, forward)?;
@@ -125,7 +149,7 @@ impl SolvePriorApply {
             plan,
             chain,
             rows,
-            geometry: RefCell::default(),
+            geometry: Mutex::default(),
             forward,
             calwt,
             share_input_flags,
@@ -135,7 +159,15 @@ impl SolvePriorApply {
     /// Prepares prior calibration for single-dish data using the input MeasurementSet's antenna and
     /// spectral metadata.
     pub fn single_dish(ms: &MeasurementSet, plan: ApplyPlan) -> Result<Self, ApplyExecutionError> {
-        let mut priors = Self::new(ms, plan, false, false, 1, SolveControl::default())?;
+        let mut priors = Self::new(
+            ms,
+            plan,
+            false,
+            false,
+            1,
+            PriorCheckpoint::None,
+            SolveControl::default(),
+        )?;
         priors.chain.single_dish_solve = true;
         Ok(priors)
     }
@@ -147,6 +179,7 @@ impl SolvePriorApply {
         data: &ArrayValue,
         flags: ArrayValue,
     ) -> Result<Option<EvaluatedApplyRow>, ApplyExecutionError> {
+        let mut geometry = self.geometry.lock().expect("prior geometry lock");
         let Some(&position) = self.rows.get(&row) else {
             return Ok(None);
         };
@@ -157,7 +190,8 @@ impl SolvePriorApply {
         } else {
             data
         };
-        self.apply(position, correlations, data, flags).map(Some)
+        self.apply_with_geometry(position, correlations, data, flags, &mut geometry)
+            .map(Some)
     }
 
     pub(crate) fn correct(
@@ -167,6 +201,18 @@ impl SolvePriorApply {
         data: &ArrayValue,
         flags: &ArrayValue,
     ) -> Result<Option<EvaluatedApplyRow>, ApplyExecutionError> {
+        let mut geometry = self.geometry.lock().expect("prior geometry lock");
+        self.correct_with_geometry(row, correlations, data, flags, &mut geometry)
+    }
+
+    pub(crate) fn correct_with_geometry(
+        &self,
+        row: usize,
+        correlations: &[i32],
+        data: &ArrayValue,
+        flags: &ArrayValue,
+        geometry: &mut RowGeometryCache,
+    ) -> Result<Option<EvaluatedApplyRow>, ApplyExecutionError> {
         let Some(&position) = self.rows.get(&row) else {
             return Ok(None);
         };
@@ -175,7 +221,15 @@ impl SolvePriorApply {
         } else {
             flags.clone()
         };
-        self.apply(position, correlations, data, flags).map(Some)
+        let converted;
+        let data = if let ArrayValue::Float32(samples) = data {
+            converted = complex_visibility_from_float(samples);
+            &converted
+        } else {
+            data
+        };
+        self.apply_with_geometry(position, correlations, data, flags, geometry)
+            .map(Some)
     }
 
     pub(crate) fn corrupt(
@@ -185,14 +239,27 @@ impl SolvePriorApply {
         model: ArrayD<Complex32>,
         flags: &ArrayD<bool>,
     ) -> Result<(ArrayD<Complex32>, Option<ArrayD<bool>>), ApplyExecutionError> {
+        let mut geometry = self.geometry.lock().expect("prior geometry lock");
+        self.corrupt_with_geometry(row, correlations, model, flags, &mut geometry)
+    }
+
+    pub(crate) fn corrupt_with_geometry(
+        &self,
+        row: usize,
+        correlations: &[i32],
+        model: ArrayD<Complex32>,
+        flags: &ArrayD<bool>,
+        geometry: &mut RowGeometryCache,
+    ) -> Result<(ArrayD<Complex32>, Option<ArrayD<bool>>), ApplyExecutionError> {
         let Some(&position) = self.rows.get(&row) else {
             return Ok((model, None));
         };
-        let applied = self.apply(
+        let applied = self.apply_with_geometry(
             position,
             correlations,
             &ArrayValue::Complex32(model),
             ArrayValue::Bool(flags.clone()),
+            geometry,
         )?;
         let ArrayValue::Complex32(model) = applied.corrected_data else {
             unreachable!("forward application returns complex visibility data")
@@ -203,12 +270,13 @@ impl SolvePriorApply {
         Ok((model, Some(flags)))
     }
 
-    fn apply(
+    fn apply_with_geometry(
         &self,
         position: usize,
         correlations: &[i32],
         data: &ArrayValue,
         flags: ArrayValue,
+        geometry: &mut RowGeometryCache,
     ) -> Result<EvaluatedApplyRow, ApplyExecutionError> {
         let row = &self.plan.selected_rows[position];
         if !super::availability::available(row, &self.plan) {
@@ -221,16 +289,13 @@ impl SolvePriorApply {
                 plot_weights: None,
             });
         }
-        let unit_weights = self
-            .calwt
-            .then(|| ArrayValue::Float32(ArrayD::from_elem(IxDyn(&[correlations.len()]), 1.0)));
         let result = apply_row(
             row,
             ExecutionRowInputs {
                 correlation_types: correlations,
                 data,
                 original_flags: Some(&flags),
-                original_weight: unit_weights.as_ref(),
+                original_weight: None,
                 original_weight_spectrum: None,
                 has_weight_spectrum: self.calwt,
                 preserved_corrected_data: None,
@@ -240,10 +305,11 @@ impl SolvePriorApply {
                 skip_unavailable_terms: false,
                 trial: false,
                 parang_calwt: false,
+                weight_factors_only: self.calwt,
             },
             &self.plan,
             &self.chain,
-            Some(&mut self.geometry.borrow_mut()),
+            Some(geometry),
             None,
             None,
         )?;
@@ -267,12 +333,13 @@ pub(crate) fn evaluate_solve_priors(
     share_input_flags: bool,
     control: SolveControl<'_>,
 ) -> Result<PreappliedRows, ApplyExecutionError> {
-    let deferred_data = matches!(
+    let deferred_pol = matches!(
         boundary,
         PriorSolveBoundary::Leakage { .. }
             | PriorSolveBoundary::CrossHand { .. }
             | PriorSolveBoundary::PositionAngle { .. }
     );
+    let streaming = !matches!(boundary, PriorSolveBoundary::GainSpline);
     let parang_terms = match boundary {
         PriorSolveBoundary::Leakage { parang_terms }
         | PriorSolveBoundary::CrossHand { parang_terms }
@@ -280,7 +347,7 @@ pub(crate) fn evaluate_solve_priors(
         _ => usize::from(plan.parang),
     };
     let linear_parang = plan.parang && super::has_linear_full_pol(ms);
-    let polarized = deferred_data || has_polarization_matrix(&plan) || linear_parang;
+    let polarized = deferred_pol || has_polarization_matrix(&plan) || linear_parang;
     let baseline = plan
         .calibration_tables
         .iter()
@@ -313,7 +380,26 @@ pub(crate) fn evaluate_solve_priors(
                 | PriorSolveBoundary::GainSpline
         );
     if !type_ordered && gain_boundary {
-        return evaluate_apply_rows(ms, &plan, share_input_flags, control).map(Into::into);
+        let data_prior = (!plan.calibration_tables.is_empty() || plan.parang)
+            .then(|| {
+                SolvePriorApply::new(
+                    ms,
+                    plan,
+                    false,
+                    share_input_flags,
+                    parang_terms,
+                    PriorCheckpoint::PriorBatch,
+                    control,
+                )
+            })
+            .transpose()?;
+        return Ok(PreappliedRows {
+            data: HashMap::new(),
+            data_prior,
+            model: None,
+            polarized,
+            share_input_flags,
+        });
     }
     // The measurement equation corrects DATA with earlier terms and corrupts
     // MODEL_DATA with the remaining terms. The channel-dependent opacity
@@ -335,7 +421,13 @@ pub(crate) fn evaluate_solve_priors(
     let forward_parang = type_ordered && plan.parang && viscal_order("P Jones") >= solve_order;
     plan.parang &= !forward_parang;
     plan.calibration_tables = data_tables;
-    let data_prior = (deferred_data && (!plan.calibration_tables.is_empty() || plan.parang))
+    let has_data_prior = !plan.calibration_tables.is_empty() || plan.parang;
+    let first_checkpoint = if deferred_pol {
+        PriorCheckpoint::DeferredPolarization
+    } else {
+        PriorCheckpoint::PriorBatch
+    };
+    let data_prior = (streaming && has_data_prior)
         .then(|| {
             SolvePriorApply::new(
                 ms,
@@ -343,11 +435,12 @@ pub(crate) fn evaluate_solve_priors(
                 false,
                 share_input_flags,
                 parang_terms,
+                first_checkpoint,
                 control,
             )
         })
         .transpose()?;
-    let mut rows = if deferred_data {
+    let mut rows = if streaming {
         HashMap::new()
     } else {
         evaluate_apply_rows(ms, &plan, share_input_flags, control)?
@@ -358,6 +451,7 @@ pub(crate) fn evaluate_solve_priors(
             data_prior,
             model: None,
             polarized,
+            share_input_flags,
         });
     }
     for table in &mut model_tables {
@@ -367,7 +461,14 @@ pub(crate) fn evaluate_solve_priors(
     plan.parang = forward_parang;
     // Additive offsets must operate on the actual model, just as matrix terms
     // must. Applying them to unit visibilities cannot represent a gain factor.
-    if polarized || forward_parang || super::additive::in_plan(&plan) {
+    if streaming || polarized || forward_parang || super::additive::in_plan(&plan) {
+        let model_checkpoint = if deferred_pol {
+            PriorCheckpoint::DeferredPolarization
+        } else if has_data_prior {
+            PriorCheckpoint::None
+        } else {
+            PriorCheckpoint::PriorBatch
+        };
         return Ok(PreappliedRows {
             data: rows,
             data_prior,
@@ -377,9 +478,11 @@ pub(crate) fn evaluate_solve_priors(
                 true,
                 share_input_flags && !gain_boundary,
                 parang_terms,
+                model_checkpoint,
                 control,
             )?),
             polarized,
+            share_input_flags,
         });
     }
     for_each_apply_row_controlled(

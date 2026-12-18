@@ -182,6 +182,38 @@ impl PlotWeightColumns {
     }
 }
 
+/// Multiply every channel of each present weight spectrum by one scalar factor
+/// per correlation.
+pub(super) fn apply_corr_factors(
+    factors: &[f32],
+    weights: Option<&mut ArrayD<f32>>,
+    implicit_weights: Option<&mut ArrayD<f32>>,
+) {
+    let corr_count = factors.len();
+    if corr_count == 0 {
+        return;
+    }
+    for spectrum in [weights, implicit_weights].into_iter().flatten() {
+        if spectrum.ndim() == 2
+            && spectrum.strides()[0] == 1
+            && spectrum.shape()[0] == corr_count
+            && let Some(slice) = spectrum.as_slice_memory_order_mut()
+        {
+            for chunk in slice.chunks_exact_mut(corr_count) {
+                for (weight, &factor) in chunk.iter_mut().zip(factors) {
+                    *weight *= factor;
+                }
+            }
+            continue;
+        }
+        for (correlation, &factor) in factors.iter().enumerate() {
+            spectrum
+                .index_axis_mut(Axis(0), correlation)
+                .mapv_inplace(|weight| weight * factor);
+        }
+    }
+}
+
 /// Single-channel diagonal gains have one weight factor per correlation.
 /// Apply it over the spectrum without sampling the antenna gains per bin.
 /// EPowerCurve uses zero weight for a noninvertible receptor, even though
@@ -192,9 +224,18 @@ pub(super) fn apply_scalar_pair(
     correlations: &[i32],
     data_desc_id: i32,
     zero_weight_for_invalid_gain: bool,
-    mut weights: Option<&mut ArrayD<f32>>,
-    mut implicit_weights: Option<&mut ArrayD<f32>>,
+    weights: Option<&mut ArrayD<f32>>,
+    implicit_weights: Option<&mut ArrayD<f32>>,
 ) -> Result<(), ApplyExecutionError> {
+    let corr_count = correlations.len();
+    let mut stack_factors = [0.0_f32; 4];
+    let mut heap_factors = Vec::new();
+    let factors: &mut [f32] = if corr_count <= stack_factors.len() {
+        &mut stack_factors[..corr_count]
+    } else {
+        heap_factors.resize(corr_count, 0.0_f32);
+        &mut heap_factors
+    };
     for (correlation, &code) in correlations.iter().enumerate() {
         let (left, right) = correlation_receptors(code).ok_or_else(|| {
             ApplyExecutionError::UnsupportedCorrelationLayout {
@@ -210,19 +251,12 @@ pub(super) fn apply_scalar_pair(
         let (left, left_invalid) = correcting_gain(first.value_at(left, 0), first.flag_at(left, 0));
         let (right, right_invalid) =
             correcting_gain(second.value_at(right, 0), second.flag_at(right, 0));
-        let factor = if zero_weight_for_invalid_gain && (left_invalid || right_invalid) {
+        factors[correlation] = if zero_weight_for_invalid_gain && (left_invalid || right_invalid) {
             0.0
         } else {
             left.norm_sqr() * right.norm_sqr()
         };
-        for spectrum in [weights.as_deref_mut(), implicit_weights.as_deref_mut()]
-            .into_iter()
-            .flatten()
-        {
-            spectrum
-                .index_axis_mut(Axis(0), correlation)
-                .mapv_inplace(|weight| weight * factor);
-        }
     }
+    apply_corr_factors(factors, weights, implicit_weights);
     Ok(())
 }
