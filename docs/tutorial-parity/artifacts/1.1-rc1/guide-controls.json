@@ -66,5 +66,12 @@
         }
       }
     }
+  },
+  "alma_first_look_line_imaging": {
+    "verdict": "Pass",
+    "analysis": "The two continuum-subtracted datasets contain the same 44,772 rows and agree on every flag. The data NRMS is `2.11e-10` on 20,500,608 commonly unflagged samples. The restored line cube agrees to `2.92e-7`. The largest image NRMS is `1.83e-6` in the dirty PSF. Both before-and-after spectra are present.",
+    "controls": [],
+    "reviewed_products": [],
+    "raw_comparison_sha256": "fb576417358e261ebc3cf3d6533178fa59bf18826461fdc7ce5bc0cefec40bb2"
   }
 }

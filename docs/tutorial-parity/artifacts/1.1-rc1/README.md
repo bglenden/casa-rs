@@ -79,8 +79,12 @@ The [comparison](comparison.md), [guide index](guides.md) and
 [1.0 RC3](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3).
 All 15 candidate script hashes match the RC3 inventory. The original build
 identifiers, timings and 122 paired plots remain attached to those runs.
-The seven new guides and five affected earlier guides require fresh native
-results. No carried run counts as execution of the RC1 wheel.
+
+### Tutorial progress
+
+We reviewed 1 of 12 planned RC1 runs, including 1 fresh pair
+and 0 native runs against archived CASA products.
+The [oracle inventory](oracle-archives.json) preserves reference hashes.
 
 ## Reproducing Antennae Band 7
 

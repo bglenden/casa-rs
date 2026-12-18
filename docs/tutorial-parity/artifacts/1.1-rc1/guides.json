@@ -5346,6 +5346,477 @@
       "verdict": "Deferred"
     },
     {
+      "id": "alma_first_look_line_imaging",
+      "guide_oldid": 41726,
+      "guide_url": "https://casaguides.nrao.edu/index.php/First_Look_at_Line_Imaging",
+      "candidate_script_sha256": "47918310307449d51c4a914584e18bc01ee925a35585929e4e77944dd897d473",
+      "rc1_script_sha256": "47918310307449d51c4a914584e18bc01ee925a35585929e4e77944dd897d473",
+      "casa_script_sha256": "47918310307449d51c4a914584e18bc01ee925a35585929e4e77944dd897d473",
+      "phase": "1.1",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/FirstLook_TWHya_Band7_6.6.6/twhya_selfcal.ms.tar",
+          "filename": "twhya_selfcal.ms.tar",
+          "sha256": "204d9443a2e5edbf8169598eb9854586a6eab9de7447d5391d565b44df4354c3",
+          "extract": true,
+          "requires": [
+            "twhya_selfcal.ms"
+          ],
+          "bytes": 392786323
+        }
+      ],
+      "state": "pass",
+      "runs": [
+        {
+          "native_build": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 24.277,
+          "native_seconds": 18.918,
+          "casa_log_sha256": "b43e054fea9778850fb9f5ad641e477972a06db7343a5326edf92c0e9763c8ce",
+          "native_log_sha256": "604bfa5802752a02f3620219720e63b15be7d3968100e709efd695415395c8db",
+          "compare_log_sha256": "d75ac7c4fdbd009b3f646da6915bf6e6ea48c7bd0f5cd0054c464fd9b469d332",
+          "original_comparison_sha256": "fb576417358e261ebc3cf3d6533178fa59bf18826461fdc7ce5bc0cefec40bb2",
+          "casa_summary_sha256": "a6ae7ea79799a5c5960c88f9f760a7ad273fde6738692a81504444f348817ccf",
+          "native_summary_sha256": "ed67dea0f46d365cab215f90e72c244f7f5b93bf2efb31a5a4436d0f1320a50d",
+          "state": "pass",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "alma_first_look_line_imaging",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 5,
+                  "scans": 17,
+                  "rows": 68335
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 5,
+                  "scans": 17,
+                  "rows": 68335
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "twhya_selfcal.ms.contsub": {
+                "rows": 44772,
+                "native_rows": 44772,
+                "samples": 34384896,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 20500608,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 2.1070072778149346e-10,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": true
+              }
+            },
+            "images": {
+              "twhya_n2hp_dirty.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.0108761795937206e-07,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  [
+                    0.625965,
+                    0.463909,
+                    -53.059187
+                  ],
+                  [
+                    0.625965,
+                    0.463909,
+                    -53.05919
+                  ]
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp_dirty.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  null,
+                  null
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp_dirty.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.8252229971723109e-06,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  null,
+                  null
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp_dirty.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.0108761795937206e-07,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  null,
+                  null
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp_dirty.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 8.107015009746461e-08,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  null,
+                  null
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.916527467550548e-07,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  [
+                    0.625965,
+                    0.463909,
+                    -53.059187
+                  ],
+                  [
+                    0.625965,
+                    0.463909,
+                    -53.05919
+                  ]
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  null,
+                  null
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.3507758147377446e-07,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  null,
+                  null
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  null,
+                  null
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.8252229971723109e-06,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  null,
+                  null
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.973042161399793e-07,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  null,
+                  null
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 8.107015009746461e-08,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  null,
+                  null
+                ],
+                "beam_passed": true,
+                "passed": true
+              },
+              "twhya_n2hp.pbcor.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.869997925460005e-07,
+                "numeric_passed": true,
+                "metadata": {
+                  "unit": true,
+                  "stokes": true,
+                  "units": true,
+                  "codes": true,
+                  "projection": true,
+                  "referencevalue": true,
+                  "referencepixel": true,
+                  "increment": true,
+                  "restfreq": true,
+                  "projection_parameters": true
+                },
+                "beam": [
+                  [
+                    0.625965,
+                    0.463909,
+                    -53.059187
+                  ],
+                  [
+                    0.625965,
+                    0.463909,
+                    -53.05919
+                  ]
+                ],
+                "beam_passed": true,
+                "passed": true
+              }
+            },
+            "pngs": {
+              "twhya_n2hp_spectrum_after.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_first_look_line_imaging/twhya_n2hp_spectrum_after.side_by_side.png"
+              },
+              "twhya_n2hp_spectrum_before.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_first_look_line_imaging/twhya_n2hp_spectrum_before.side_by_side.png"
+              }
+            },
+            "passed": true
+          },
+          "plot_sha256": {
+            "twhya_n2hp_spectrum_after.side_by_side.png": "f2bdb4320d30085300de5fb4dc3d5bb64ab470c3e0f62209fa17d0ba5f466caa",
+            "twhya_n2hp_spectrum_before.side_by_side.png": "ec82ef6c576967ef637f22822c27f5c78871f07cc31af9e647570f201270456d"
+          }
+        }
+      ],
+      "provenance": "RC1 paired with fresh CASA",
+      "verdict": "Pass"
+    },
+    {
       "id": "vla_3c391_continuum_mosaic",
       "guide_oldid": 42338,
       "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Continuum_Tutorial_3C391-CASA6.7.2",

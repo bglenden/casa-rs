@@ -853,5 +853,48 @@
     "sha256": "1976fea9239dea06c144c963c3750b03e7c53e82787f0a3c46b72fe17b5df339",
     "bytes": 912711095,
     "source": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_6.6.6/Antennae_Band7_CalibratedData.tgz"
+  },
+  "tutorials": {
+    "executable": 27,
+    "carried_forward": 15,
+    "fresh_pairs": 1,
+    "fresh_native_with_preserved_casa": 0,
+    "pending": [
+      "alma_antennae_band7_imaging",
+      "alma_iras16293_band9_imaging",
+      "alma_3c286_band6_polarization",
+      "vla_self_calibration",
+      "vla_3c75_polarization",
+      "vla_g55_flagging",
+      "vla_3c129_pband_continuum",
+      "vla_mg0414_pband_line",
+      "vla_irc10216_spectral_line",
+      "vla_g55_imaging",
+      "vla_sgra_source_subtraction"
+    ],
+    "verdicts": {
+      "Pass": 9,
+      "CASA bug": 3,
+      "Accepted diff": 3,
+      "Deferred": 1,
+      "Fail": 0
+    },
+    "registry_sha256": "0e818be52ef61d16a2c241a06bebe6db81817435deb5638e260f767acac64101",
+    "reference_evidence": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
+    "guide_records_sha256": "b7e7fa86879edc92a5b4d1038c30a9fa21cee01c2fe812d87eb6908d9b5eba99",
+    "oracle_archives_sha256": "d3ba4d3f59a0bcc7a7257b73678a85059c980e2904989e4ece19be9e8bc43210",
+    "comparison_sha256": "320731967bf9d1560a4a2a63583e212b476ecfe24110bb527dd019f9f9fde352",
+    "plot_count": 124,
+    "python": "3.12.12",
+    "wheel": "1.1.0rc1",
+    "casa": "6.7.6-14",
+    "timeout_seconds": 36000,
+    "fd_soft_limit": 8192,
+    "measures": "trimmed snapshot",
+    "host": "Apple M2 Mac mini",
+    "sequence": "One guide at a time, CASA first for paired runs. Original CASA timings for the archived references.",
+    "fresh_native": [
+      "alma_first_look_line_imaging"
+    ]
   }
 }
