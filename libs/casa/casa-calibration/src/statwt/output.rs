@@ -92,11 +92,23 @@ impl Output {
         .filter_map(|(write, name, value)| write.then_some((name, value)))
     }
 
+    /// Build the output cells. `spectrum` is in casacore cell order for a
+    /// `[correlation, channel]` cell of `shape`; it becomes WEIGHT_SPECTRUM
+    /// without copying.
     pub(super) fn cells(
         &self,
         scalar_weights: &[f32],
-        spectrum: Option<&ArrayD<f32>>,
+        spectrum: Option<Vec<f32>>,
+        shape: [usize; 2],
     ) -> Vec<ArrayValue> {
+        let cell = |values: Vec<f32>| {
+            ArrayD::from_shape_vec(IxDyn(&shape).f(), values).expect("spectrum cell shape")
+        };
+        let mut sigma_spectrum = self.sigma_spectrum.then(|| {
+            let spectrum = spectrum.as_deref().expect("spectral output");
+            cell(spectrum.iter().copied().map(sigma).collect())
+        });
+        let mut weight_spectrum = spectrum.filter(|_| self.weight_spectrum).map(cell);
         self.values()
             .map(|(_, value)| {
                 ArrayValue::Float32(match value {
@@ -104,8 +116,8 @@ impl Output {
                     OutputValue::Sigma => {
                         Array1::from_iter(scalar_weights.iter().copied().map(sigma)).into_dyn()
                     }
-                    OutputValue::WeightSpectrum => spectrum.expect("spectral output").clone(),
-                    OutputValue::SigmaSpectrum => spectrum.expect("spectral output").mapv(sigma),
+                    OutputValue::WeightSpectrum => weight_spectrum.take().expect("spectral output"),
+                    OutputValue::SigmaSpectrum => sigma_spectrum.take().expect("spectral output"),
                 })
             })
             .collect()

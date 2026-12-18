@@ -3,12 +3,15 @@
 
 mod channels;
 mod classic;
+mod compute;
 mod grouping;
 mod legacy;
 mod observation;
 mod output;
 mod robust;
 mod storage;
+#[cfg(test)]
+mod tests;
 
 pub use observation::estimate_statwt_msv4;
 
@@ -19,12 +22,14 @@ use casa_core::quanta::{Quantity, Unit};
 use casa_core::{ArrayValue, Complex32, ScalarValue, Value};
 use casa_ms::{MsError, MsResult, ResolvedMsSelectionRow};
 use casa_tables::{Table, TableWriteLock};
-use ndarray::{ArrayD, Axis, IxDyn, ShapeBuilder};
+use ndarray::ArrayD;
+use rayon::prelude::*;
 
 use channels::Channels;
-use classic::{Moments, VisibilityMoments};
+use classic::Moments;
+use compute::{RowUpdate, SampleBatch, Samples, add_summary, estimate_variances};
+use grouping::Group;
 pub use legacy::{LegacyStatWtOptions, reweight_legacy};
-use output::Output;
 pub use robust::StatWtAlgorithm;
 pub use storage::StatWtMs;
 
@@ -209,7 +214,19 @@ pub fn estimate_statwt(
     ms: &mut StatWtMs,
     selection: &[ResolvedMsSelectionRow],
     options: &StatWtOptions,
+    locks: Option<&mut BTreeMap<PathBuf, TableWriteLock>>,
+) -> MsResult<StatWtSummary> {
+    estimate_in_batches(ms, selection, options, locks, casa_ms::TARGET_BATCH_BYTES)
+}
+
+/// Run [`estimate_statwt`] with read batches of at most `batch_bytes`
+/// projected sample bytes.
+fn estimate_in_batches(
+    ms: &mut StatWtMs,
+    selection: &[ResolvedMsSelectionRow],
+    options: &StatWtOptions,
     mut locks: Option<&mut BTreeMap<PathBuf, TableWriteLock>>,
+    batch_bytes: usize,
 ) -> MsResult<StatWtSummary> {
     if selection.is_empty() {
         return Err(MsError::InvalidInput(
@@ -246,9 +263,6 @@ pub fn estimate_statwt(
         options.time_bin,
         options.sliding,
     )?;
-    let mut summary = Moments::default();
-    let mut pending = Vec::new();
-    let mut pending_bytes = 0;
     let output = ms.output(selection, options, locks.as_deref_mut())?;
     let columns = output.columns();
     let polarizations = ms.metadata().polarization()?;
@@ -257,111 +271,81 @@ pub fn estimate_statwt(
         .collect::<MsResult<Vec<_>>>()?;
     let cell_bytes =
         size_of::<Complex32>() * (1 + usize::from(models.is_some())) + size_of::<bool>();
+    let persist = locks.is_some();
+    let effective_batch_bytes = if output.spectral {
+        (batch_bytes / 2).max(1)
+    } else {
+        batch_bytes
+    };
+    let mut summary = Moments::default();
+    let mut unsaved = Vec::new();
     let mut remaining = groups.as_slice();
+    // Memory counting law, with B = `batch_bytes` (TARGET_BATCH_BYTES = 32 MiB
+    // in production) and cells = channels x correlations per row:
+    // - Each batch holds at most MAX_BATCH_ROWS rows and, unless one group is
+    //   larger, projects at most B_eff: 128 + cells x cell_bytes per row
+    //   (cell_bytes >= 9 for Complex32 DATA + bool FLAG, or 17 with MODEL_DATA),
+    //   where B_eff = B for scalar output and B_eff = B / 2 for spectral output.
+    // - Packed reads issue one coalesced uncached read per column directly
+    //   into a single flat buffer (no concat copy and no duplicate tile reads),
+    //   and any MODEL_DATA buffer is subtracted in-place and dropped before
+    //   returning, so retained samples never exceed B_eff.
+    // - Non-spectral output retains <= B of packed samples for batch N+1,
+    //   <= B / 9 of changed FLAG updates (typically ~0) plus scalar weights
+    //   within the 128-byte row allowance, and <= B / 9 of unsaved batch N
+    //   updates being saved concurrently: peak <= 1.3 B <= 2 B.
+    // - Spectral output retains <= 0.5 B of packed samples, <= 0.5 B of
+    //   spectral + changed FLAG updates, <= 0.45 B of 8-byte summary terms,
+    //   and <= 0.5 B of batch N updates being saved concurrently: peak
+    //   <= 1.95 B <= 2 B.
     while !remaining.is_empty() {
-        let mut bytes = 0;
-        let mut count = 0;
-        for group in remaining {
-            let row = group.rows[0];
-            let channels = channel_plans[&row.spectral_window_id].fit.len();
-            let correlations = correlation_count
-                .get(row.polarization_id as usize)
-                .copied()
-                .ok_or_else(|| MsError::InvalidInput("invalid POLARIZATION_ID".into()))?;
-            let group_bytes = group
-                .rows
-                .len()
-                .saturating_mul(128 + channels * correlations * cell_bytes);
-            if count > 0 && bytes + group_bytes > casa_ms::TARGET_BATCH_BYTES {
-                break;
-            }
-            bytes = bytes.saturating_add(group_bytes);
-            count += 1;
-        }
+        let count = batch_len(
+            remaining,
+            &channel_plans,
+            &correlation_count,
+            cell_bytes,
+            effective_batch_bytes,
+        )?;
         let (batch, rest) = remaining.split_at(count);
         remaining = rest;
-        let rows = batch
-            .iter()
-            .flat_map(|group| group.rows.iter().copied())
-            .collect::<Vec<_>>();
-        let samples = read_samples(ms, options.data_column, models.as_deref(), &rows)?;
-        let mut offset = 0;
-        for group in batch {
-            let channel_plan = &channel_plans[&group.rows[0].spectral_window_id];
-            let samples = &samples[offset..offset + group.rows.len()];
-            offset += samples.len();
-            let shape = samples[0].values.shape();
-            if shape[1] != channel_plan.fit.len()
-                || samples.iter().any(|sample| sample.values.shape() != shape)
-            {
-                return Err(MsError::InvalidInput(
-                    "visibility shape disagrees with spectral window".into(),
-                ));
-            }
-            let estimate = |range: std::ops::Range<usize>| {
-                estimate_variances(
-                    &samples[range.clone()],
-                    &group.exposures[range],
-                    channel_plan,
+        let samples = read_samples(
+            ms,
+            options.data_column,
+            models.as_deref(),
+            batch,
+            &channel_plans,
+            &correlation_count,
+        )?;
+        let mut saving = std::mem::take(&mut unsaved);
+        let mut evaluated = None;
+        // Save the previous batch on this thread while the pool evaluates
+        // this one; the table is never read and written at the same time.
+        let saved = rayon::in_place_scope(|scope| {
+            scope.spawn(|_| {
+                evaluated = Some(compute::evaluate_batch(
+                    batch,
+                    &samples,
+                    &channel_plans,
+                    &output,
                     options,
-                )
-            };
-            let mut previous_window = 0..0;
-            let mut variances = Vec::new();
-            let mut weights = Vec::new();
-            for (index, (&row, sample)) in group.rows.iter().zip(samples).enumerate() {
-                let window = group.window(index, options.time_bin, options.sliding);
-                if window != previous_window {
-                    variances = estimate(window.clone());
-                    previous_window = window;
-                }
-                let exposure = group.exposures[index];
-                weights.clear();
-                weights.extend(variances.iter().map(|&variance| {
-                    if variance == 0.0 {
-                        0.0
-                    } else {
-                        (exposure / variance) as f32
-                    }
-                }));
-                add_summary(
-                    &mut summary,
-                    sample,
-                    &weights,
-                    channel_plan,
-                    output.spectral,
-                    options.combine.correlations,
-                );
-                if let Some(locks) = &mut locks {
-                    let use_duration_scalar = !output.spectral
-                        && matches!(options.time_bin, StatWtTimeBin::Seconds(_))
-                        && !options.sliding;
-                    let update = RowUpdate::new(
-                        row.row_index,
-                        sample,
-                        &weights,
-                        channel_plan,
-                        &output,
-                        options,
-                        use_duration_scalar.then_some((variances.as_slice(), exposure)),
-                    );
-                    pending_bytes += update.flags.len()
-                        + update
-                            .values
-                            .iter()
-                            .map(|value| value.len() * size_of::<f32>())
-                            .sum::<usize>();
-                    pending.push(update);
-                    if pending_bytes >= casa_ms::TARGET_BATCH_BYTES || pending.len() == 65_536 {
-                        ms.persist(&columns, &mut pending, locks)?;
-                        pending_bytes = 0;
-                    }
-                }
+                    persist,
+                ));
+            });
+            match locks.as_deref_mut() {
+                Some(locks) => ms.persist(&columns, &mut saving, locks),
+                None => Ok(()),
             }
+        });
+        saved?;
+        for outcome in evaluated.expect("evaluated batch")? {
+            for (weight, count) in outcome.terms {
+                summary.add_repeated(f64::from(weight), count as usize);
+            }
+            unsaved.extend(outcome.updates);
         }
     }
     if let Some(locks) = locks {
-        ms.persist(&columns, &mut pending, locks)?;
+        ms.persist(&columns, &mut unsaved, locks)?;
     }
     Ok(StatWtSummary {
         mean: summary.mean(),
@@ -369,130 +353,43 @@ pub fn estimate_statwt(
     })
 }
 
-fn add_summary(
-    summary: &mut Moments,
-    sample: &Samples,
-    weights: &[f32],
-    channels: &Channels,
-    spectral: bool,
-    combine: bool,
-) {
-    let correlations = sample.flags.len_of(Axis(0));
-    for (bin, bounds) in channels.bins.iter().enumerate() {
-        let count = |correlation| {
-            bounds
-                .clone()
-                .filter(|&channel| !sample.flags[[correlation, channel]])
-                .count()
-        };
-        for (correlation, &weight) in weights[bin * correlations..][..correlations]
-            .iter()
-            .enumerate()
+/// Bound on the rows written by one save, which keeps per-row table
+/// bookkeeping bounded for narrow cells.
+const MAX_BATCH_ROWS: usize = 65_536;
+
+/// Count the leading groups that form the next read batch.
+fn batch_len(
+    groups: &[Group<'_>],
+    channel_plans: &BTreeMap<i32, Channels>,
+    correlation_count: &[usize],
+    cell_bytes: usize,
+    limit: usize,
+) -> MsResult<usize> {
+    let mut bytes = 0_usize;
+    let mut rows = 0;
+    let mut count = 0;
+    for group in groups {
+        let row = group.rows[0];
+        let channels = channel_plans[&row.spectral_window_id].fit.len();
+        let correlations = correlation_count
+            .get(row.polarization_id as usize)
+            .copied()
+            .ok_or_else(|| MsError::InvalidInput("invalid POLARIZATION_ID".into()))?;
+        let group_bytes = group
+            .rows
+            .len()
+            .saturating_mul(128 + channels * correlations * cell_bytes);
+        if count > 0
+            && (bytes.saturating_add(group_bytes) > limit
+                || rows + group.rows.len() > MAX_BATCH_ROWS)
         {
-            let unflagged = if !spectral && combine {
-                if correlation != 0 {
-                    continue;
-                }
-                usize::from((0..correlations).any(|corr| count(corr) != 0))
-            } else if spectral {
-                count(correlation)
-            } else {
-                usize::from(count(correlation) != 0)
-            };
-            summary.add_repeated(f64::from(weight), unflagged);
+            break;
         }
+        bytes = bytes.saturating_add(group_bytes);
+        rows += group.rows.len();
+        count += 1;
     }
-}
-
-struct RowUpdate {
-    row: usize,
-    values: Vec<ArrayValue>,
-    flags: ArrayValue,
-    row_flagged: bool,
-}
-
-impl RowUpdate {
-    fn new(
-        row: usize,
-        sample: &Samples,
-        weights: &[f32],
-        channels: &Channels,
-        output: &Output,
-        options: &StatWtOptions,
-        duration_scalar: Option<(&[f64], f64)>,
-    ) -> Self {
-        let mut flags = sample.flags.clone();
-        let correlations = flags.len_of(Axis(0));
-        let mut spectrum = output
-            .spectral
-            .then(|| ArrayD::zeros(IxDyn(flags.shape()).f()));
-        for (bin, bounds) in channels.bins.iter().enumerate() {
-            for correlation in 0..correlations {
-                let weight = weights[bin * correlations + correlation];
-                let rejected = weight == 0.0
-                    || options.weight_range.is_some_and(|[low, high]| {
-                        f64::from(weight) < low || f64::from(weight) > high
-                    });
-                for channel in bounds.clone() {
-                    flags[[correlation, channel]] |= rejected;
-                    if let Some(spectrum) = &mut spectrum {
-                        spectrum[[correlation, channel]] = if rejected { 0.0 } else { weight };
-                    }
-                }
-            }
-        }
-        let scalar_weights = if let Some(spectrum) = &spectrum {
-            spectral_medians(spectrum, &flags, options.combine.correlations)
-        } else if let Some((variances, exposure)) = duration_scalar {
-            // The duration-block scalar path divides exposure by the bin variance directly.
-            variances
-                .iter()
-                .map(|value| (exposure / value) as f32)
-                .collect()
-        } else {
-            weights.to_vec()
-        };
-        Self {
-            row,
-            values: output.cells(&scalar_weights, spectrum.as_ref()),
-            row_flagged: flags.iter().all(|&flag| flag),
-            flags: ArrayValue::Bool(flags),
-        }
-    }
-}
-
-fn spectral_medians(spectrum: &ArrayD<f32>, flags: &ArrayD<bool>, combine: bool) -> Vec<f32> {
-    let correlations = flags.len_of(Axis(0));
-    let channels = flags.len_of(Axis(1));
-    let mut values = Vec::with_capacity(channels);
-    let mut median = |selected: std::ops::Range<usize>| {
-        values.clear();
-        for correlation in selected {
-            values.extend((0..channels).filter_map(|channel| {
-                (!flags[[correlation, channel]]).then_some(spectrum[[correlation, channel]])
-            }));
-        }
-        let midpoint = values.len() / 2;
-        let even = values.len() % 2 == 0;
-        if values.is_empty() {
-            return 0.0;
-        }
-        let (lower, middle, _) = values.select_nth_unstable_by(midpoint, f32::total_cmp);
-        if even {
-            (0.5 * (f64::from(*middle)
-                + f64::from(*lower.iter().max_by(|a, b| a.total_cmp(b)).unwrap())))
-                as f32
-        } else {
-            *middle
-        }
-    };
-    if combine {
-        vec![median(0..correlations); correlations]
-    } else {
-        (0..correlations)
-            .map(|correlation| median(correlation..correlation + 1))
-            .collect()
-    }
+    Ok(count)
 }
 
 fn persist_updates(
@@ -504,58 +401,274 @@ fn persist_updates(
     if pending.is_empty() {
         return Ok(());
     }
-    let mut columns = weight_columns.to_vec();
-    columns.extend(["FLAG", "FLAG_ROW"]);
+    let total = pending.len();
+    let flag_count = pending.iter().filter(|u| u.flags.is_some()).count();
+    let flag_row_count = pending.iter().filter(|u| u.row_flagged.is_some()).count();
+    let inline_flag = flag_count == total;
+    let inline_flag_row = flag_row_count == total;
+
+    let mut main_columns = weight_columns.to_vec();
+    if inline_flag {
+        main_columns.push("FLAG");
+    }
+    if inline_flag_row {
+        main_columns.push("FLAG_ROW");
+    }
+    for &column in weight_columns {
+        table.reserve_array_cell_updates(column, total);
+    }
+    if inline_flag {
+        table.reserve_array_cell_updates("FLAG", total);
+    }
+
     let rows: Vec<_> = pending.iter().map(|update| update.row).collect();
-    let mut writer = table.row_accessor_mut().prepare(&columns)?;
+    let mut extra_flags = Vec::with_capacity(if inline_flag { 0 } else { flag_count });
+    let mut extra_flag_rows = Vec::with_capacity(if inline_flag_row { 0 } else { flag_row_count });
+    let mut writer = table.row_accessor_mut().prepare(&main_columns)?;
+    let flag_slot = inline_flag.then_some(weight_columns.len());
+    let flag_row_slot = inline_flag_row.then_some(weight_columns.len() + usize::from(inline_flag));
     for update in pending.drain(..) {
         writer.seek(update.row)?;
         for (index, value) in update.values.into_iter().enumerate() {
             writer.set_value_at(index, Value::Array(value))?;
         }
-        writer.set_value_at(weight_columns.len(), Value::Array(update.flags))?;
-        writer.set_value_at(
-            weight_columns.len() + 1,
-            Value::Scalar(ScalarValue::Bool(update.row_flagged)),
-        )?;
+        if let Some(flags) = update.flags {
+            if let Some(slot) = flag_slot {
+                writer.set_value_at(slot, Value::Array(flags))?;
+            } else {
+                extra_flags.push((update.row, flags));
+            }
+        }
+        if let Some(row_flagged) = update.row_flagged {
+            if let Some(slot) = flag_row_slot {
+                writer.set_value_at(slot, Value::Scalar(ScalarValue::Bool(row_flagged)))?;
+            } else {
+                extra_flag_rows.push((update.row, row_flagged));
+            }
+        }
     }
     writer.flush()?;
     drop(writer);
+    save_and_discard(table, &main_columns, &rows, lock)?;
+
+    if !extra_flags.is_empty()
+        && extra_flags.len() == extra_flag_rows.len()
+        && extra_flags
+            .iter()
+            .zip(&extra_flag_rows)
+            .all(|((a, _), (b, _))| a == b)
+    {
+        let flag_rows: Vec<_> = extra_flags.iter().map(|(row, _)| *row).collect();
+        table.reserve_array_cell_updates("FLAG", extra_flags.len());
+        let cols = ["FLAG", "FLAG_ROW"];
+        let mut writer = table.row_accessor_mut().prepare(&cols)?;
+        for ((row, flags), (_, row_flagged)) in extra_flags.into_iter().zip(extra_flag_rows) {
+            writer.seek(row)?;
+            writer.set_value_at(0, Value::Array(flags))?;
+            writer.set_value_at(1, Value::Scalar(ScalarValue::Bool(row_flagged)))?;
+        }
+        writer.flush()?;
+        drop(writer);
+        save_and_discard(table, &cols, &flag_rows, lock)?;
+        return Ok(());
+    }
+    if !extra_flags.is_empty() {
+        let flag_rows: Vec<_> = extra_flags.iter().map(|(row, _)| *row).collect();
+        table.reserve_array_cell_updates("FLAG", extra_flags.len());
+        let cols = ["FLAG"];
+        let mut writer = table.row_accessor_mut().prepare(&cols)?;
+        for (row, flags) in extra_flags {
+            writer.seek(row)?;
+            writer.set_value_at(0, Value::Array(flags))?;
+        }
+        writer.flush()?;
+        drop(writer);
+        save_and_discard(table, &cols, &flag_rows, lock)?;
+    }
+    if !extra_flag_rows.is_empty() {
+        let flag_row_indices: Vec<_> = extra_flag_rows.iter().map(|(row, _)| *row).collect();
+        let cols = ["FLAG_ROW"];
+        let mut writer = table.row_accessor_mut().prepare(&cols)?;
+        for (row, row_flagged) in extra_flag_rows {
+            writer.seek(row)?;
+            writer.set_value_at(0, Value::Scalar(ScalarValue::Bool(row_flagged)))?;
+        }
+        writer.flush()?;
+        drop(writer);
+        save_and_discard(table, &cols, &flag_row_indices, lock)?;
+    }
+    Ok(())
+}
+
+fn save_and_discard(
+    table: &mut Table,
+    columns: &[&str],
+    rows: &[usize],
+    lock: &mut TableWriteLock,
+) -> MsResult<()> {
     lock.record_write();
     table
         .prepare_patch()?
         .using_write_lock(Some(lock))
-        .save_selected_rows(&columns, &rows)?;
-    table.discard_persisted_cell_updates(&columns, &rows);
+        .save_selected_rows(columns, rows)?;
+    table.discard_persisted_cell_updates(columns, rows);
     Ok(())
-}
-
-struct Samples {
-    values: ArrayD<Complex32>,
-    flags: ArrayD<bool>,
 }
 
 fn read_samples(
     ms: &StatWtMs,
     column: StatWtDataColumn,
     models: Option<&[VisibilityModels]>,
-    integration: &[&ResolvedMsSelectionRow],
-) -> MsResult<Vec<Samples>> {
+    batch: &[Group<'_>],
+    channel_plans: &BTreeMap<i32, Channels>,
+    correlation_count: &[usize],
+) -> MsResult<SampleBatch> {
+    let integration = batch
+        .iter()
+        .flat_map(|group| group.rows.iter().copied())
+        .collect::<Vec<_>>();
     let indices = integration
         .iter()
         .map(|row| row.row_index)
         .collect::<Vec<_>>();
-    let read = |name| ms.array_cells(name, &indices);
-    let data = read(column.visibility_column())?;
-    let flags = read("FLAG")?;
-    let scratch = models
-        .is_some_and(|models| {
-            integration
-                .iter()
-                .any(|row| models[ms.by_row(row.row_index).0].reads_column(row.field_id))
-        })
-        .then(|| read("MODEL_DATA"))
-        .transpose()?;
+    let read_model = models.is_some_and(|models| {
+        integration
+            .iter()
+            .any(|row| models[ms.by_row(row.row_index).0].reads_column(row.field_id))
+    });
+    let all_read_model = models.is_none_or(|models| {
+        integration
+            .iter()
+            .all(|row| models[ms.by_row(row.row_index).0].reads_column(row.field_id))
+    });
+    if ms.is_single_part()
+        && all_read_model
+        && let Some(shape) = uniform_batch_shape(batch, channel_plans, correlation_count)
+        && let Some(packed) =
+            read_packed_samples(ms, column.visibility_column(), read_model, &indices, shape)?
+    {
+        return Ok(packed);
+    }
+    read_samples_per_row(ms, column, models, &integration, &indices, read_model)
+}
+
+fn uniform_batch_shape(
+    batch: &[Group<'_>],
+    channel_plans: &BTreeMap<i32, Channels>,
+    correlation_count: &[usize],
+) -> Option<[usize; 2]> {
+    let first = batch.first()?.rows.first()?;
+    let shape = [
+        *correlation_count.get(first.polarization_id as usize)?,
+        channel_plans.get(&first.spectral_window_id)?.fit.len(),
+    ];
+    if shape[0] == 0 || shape[1] == 0 {
+        return None;
+    }
+    for group in &batch[1..] {
+        let row = group.rows[0];
+        let correlations = *correlation_count.get(row.polarization_id as usize)?;
+        let channels = channel_plans.get(&row.spectral_window_id)?.fit.len();
+        if [correlations, channels] != shape {
+            return None;
+        }
+    }
+    Some(shape)
+}
+
+fn read_packed_samples(
+    ms: &StatWtMs,
+    data_column: &str,
+    read_model: bool,
+    rows: &[usize],
+    shape: [usize; 2],
+) -> MsResult<Option<SampleBatch>> {
+    let expected = [shape[0], shape[1], rows.len()];
+    // Issue one coalesced packed read per column concurrently (distinct TSM
+    // files, zero duplicate tile reads, zero concatenation buffer).
+    let (data_and_model, flags) = rayon::join(
+        || -> MsResult<Option<Vec<Complex32>>> {
+            let (data, model) = if read_model {
+                rayon::join(
+                    || ms.packed_2d_cells(data_column, rows),
+                    || ms.packed_2d_cells("MODEL_DATA", rows),
+                )
+            } else {
+                (ms.packed_2d_cells(data_column, rows), Ok(None))
+            };
+            let Some(ArrayValue::Complex32(data)) = data? else {
+                return Ok(None);
+            };
+            let Some(mut values) = into_packed_vec(data, expected) else {
+                return Ok(None);
+            };
+            if read_model {
+                let Some(ArrayValue::Complex32(model)) = model? else {
+                    return Ok(None);
+                };
+                let Some(model) = into_packed_vec(model, expected) else {
+                    return Ok(None);
+                };
+                let chunk = values
+                    .len()
+                    .div_ceil(rayon::current_num_threads().max(1))
+                    .max(4096);
+                values
+                    .par_chunks_mut(chunk)
+                    .zip(model.par_chunks(chunk))
+                    .for_each(|(dst, src)| {
+                        for (value, &m) in dst.iter_mut().zip(src) {
+                            *value -= m;
+                        }
+                    });
+            }
+            Ok(Some(values))
+        },
+        || -> MsResult<Option<Vec<bool>>> {
+            let Some(ArrayValue::Bool(flags)) = ms.packed_2d_cells("FLAG", rows)? else {
+                return Ok(None);
+            };
+            Ok(into_packed_vec(flags, expected))
+        },
+    );
+    Ok(match (data_and_model?, flags?) {
+        (Some(values), Some(flags)) => Some(SampleBatch::Packed {
+            shape,
+            values,
+            flags,
+        }),
+        _ => None,
+    })
+}
+
+fn into_packed_vec<T: Clone>(array: ArrayD<T>, expected_shape: [usize; 3]) -> Option<Vec<T>> {
+    if array.shape() != expected_shape || !array.view().reversed_axes().is_standard_layout() {
+        return None;
+    }
+    let len = array.len();
+    let (mut raw, offset) = array.into_raw_vec_and_offset();
+    let offset = offset.unwrap_or(0);
+    raw.truncate(offset + len);
+    raw.drain(..offset);
+    Some(raw)
+}
+
+fn read_samples_per_row(
+    ms: &StatWtMs,
+    column: StatWtDataColumn,
+    models: Option<&[VisibilityModels]>,
+    integration: &[&ResolvedMsSelectionRow],
+    indices: &[usize],
+    read_model: bool,
+) -> MsResult<SampleBatch> {
+    let mut names = vec![column.visibility_column(), "FLAG"];
+    if read_model {
+        names.push("MODEL_DATA");
+    }
+    let mut cells = read_columns(ms, &names, indices)?.into_iter();
+    let data = cells.next().expect("visibility column");
+    let flags = cells.next().expect("FLAG column");
+    let scratch = cells.next();
     let mut samples = Vec::with_capacity(integration.len());
     for (index, (values, flags)) in data.into_iter().zip(flags).enumerate() {
         let row = integration[index];
@@ -606,61 +719,20 @@ fn read_samples(
             }
             values -= model.as_ref();
         }
-        samples.push(Samples { values, flags });
+        samples.push(Samples::from_arrays(values, flags).expect("checked two-dimensional cells"));
     }
-    Ok(samples)
+    Ok(SampleBatch::PerRow(samples))
 }
 
-fn estimate_variances(
-    samples: &[Samples],
-    exposures: &[f64],
-    channels: &Channels,
-    options: &StatWtOptions,
-) -> Vec<f64> {
-    let correlations = samples[0].values.len_of(Axis(0));
-    let combine = options.combine.correlations;
-    let mut variances = Vec::with_capacity(channels.bins.len() * correlations);
-    let mut estimates = vec![VisibilityMoments::default(); if combine { 1 } else { correlations }];
-    let mut counts = vec![0usize; estimates.len()];
-    let mut robust_samples =
-        (!options.algorithm.uses_classical_moments()).then(|| vec![Vec::new(); estimates.len()]);
-    for bounds in &channels.bins {
-        estimates.fill(VisibilityMoments::default());
-        counts.fill(0);
-        if let Some(samples) = &mut robust_samples {
-            for sample in samples {
-                sample.clear();
-            }
-        }
-        for (row, &exposure) in samples.iter().zip(exposures) {
-            for channel in bounds.clone().filter(|&channel| channels.fit[channel]) {
-                for correlation in 0..correlations {
-                    let bin = if combine { 0 } else { correlation };
-                    if !row.flags[[correlation, channel]] {
-                        counts[bin] += 1;
-                        let visibility = row.values[[correlation, channel]];
-                        if let Some(samples) = &mut robust_samples {
-                            samples[bin].push((visibility, exposure));
-                        } else {
-                            estimates[bin].add(visibility, exposure);
-                        }
-                    }
-                }
-            }
-        }
-        let bin_start = variances.len();
-        variances.extend((0..estimates.len()).map(|correlation| {
-            if counts[correlation] < options.minimum_samples {
-                0.0
-            } else if let Some(samples) = &robust_samples {
-                options.algorithm.variance(&samples[correlation])
-            } else {
-                estimates[correlation].variance()
-            }
-        }));
-        if combine {
-            variances.resize(bin_start + correlations, variances[bin_start]);
-        }
-    }
-    variances
+/// Read whole cells of each column for `rows`, preserving row order. Distinct
+/// columns are decoded concurrently without splitting tiles across threads.
+fn read_columns(
+    ms: &StatWtMs,
+    names: &[&str],
+    rows: &[usize],
+) -> MsResult<Vec<Vec<Option<ArrayValue>>>> {
+    names
+        .par_iter()
+        .map(|&name| ms.array_cells(name, rows))
+        .collect()
 }

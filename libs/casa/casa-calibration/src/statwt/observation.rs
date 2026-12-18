@@ -16,10 +16,11 @@ use casa_observation::{
     PartitionId, PatchValues, ReadEvent, Roles, TimeSelection, UpdateTarget, WeightChannels,
     WeightRequest, WritableRole,
 };
-use ndarray::{Array3, ArrayD, Axis, IxDyn, ShapeBuilder, s};
+use ndarray::{Array3, s};
 
 use super::channels::Channels;
 use super::classic::Moments;
+use super::compute::GroupSamples;
 use super::grouping::Boundary;
 use super::{
     Samples, StatWtChannelBin, StatWtOptions, StatWtSummary, StatWtTimeBin, add_summary,
@@ -75,20 +76,11 @@ pub fn estimate_statwt_msv4(
         let group_samples: Vec<Samples> = group
             .rows
             .iter()
-            .map(|row| {
-                let src = &records[row.row_index].sample;
-                Samples {
-                    values: src.values.clone(),
-                    flags: src.flags.clone(),
-                }
-            })
+            .map(|row| records[row.row_index].sample.clone())
             .collect();
-        let n_corr = group_samples[0].values.len_of(Axis(0));
-        let n_chan = group_samples[0].values.len_of(Axis(1));
+        let [n_corr, n_chan] = group_samples[0].shape();
         if n_chan != channel_plan.fit.len()
-            || group_samples
-                .iter()
-                .any(|s| s.values.shape() != [n_corr, n_chan])
+            || group_samples.iter().any(|s| s.shape() != [n_corr, n_chan])
         {
             return Err(ObservationError::InvalidBatch {
                 reason: "visibility shape disagrees with spectral window".into(),
@@ -101,7 +93,7 @@ pub fn estimate_statwt_msv4(
             let window = group.window(index, options.time_bin, options.sliding);
             if window != previous_window {
                 variances = estimate_variances(
-                    &group_samples[window.clone()],
+                    GroupSamples::PerRow(&group_samples[window.clone()]),
                     &group.exposures[window.clone()],
                     channel_plan,
                     options,
@@ -118,8 +110,8 @@ pub fn estimate_statwt_msv4(
                 }
             }));
             add_summary(
-                &mut summary,
-                sample,
+                &mut |weight, count| summary.add_repeated(f64::from(weight), count),
+                sample.as_ref(),
                 &weights,
                 channel_plan,
                 true,
@@ -414,12 +406,7 @@ fn collect_partition_records(
                     row,
                     boundary,
                     exposure,
-                    sample: Samples {
-                        values: ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), v_buf)
-                            .expect("valid sample shape"),
-                        flags: ArrayD::from_shape_vec(IxDyn(&[n_corr, n_chan]).f(), f_buf)
-                            .expect("valid flag shape"),
-                    },
+                    sample: Samples::from_cell_order([n_corr, n_chan], v_buf, f_buf),
                 });
             }
         }

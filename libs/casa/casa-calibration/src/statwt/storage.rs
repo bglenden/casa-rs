@@ -83,6 +83,7 @@ pub(super) struct RowMetadata {
     pub(super) scan: i32,
     pub(super) state: i32,
     pub(super) exposure: f64,
+    pub(super) flag_row: bool,
 }
 
 impl StatWtMs {
@@ -213,6 +214,27 @@ impl StatWtMs {
             fragments[part].push((position, physical_row));
         }
         fragments
+    }
+
+    pub(super) fn is_single_part(&self) -> bool {
+        self.parts.len() == 1
+    }
+
+    pub(super) fn packed_2d_cells(
+        &self,
+        column: &str,
+        rows: &[usize],
+    ) -> MsResult<Option<ArrayValue>> {
+        let [part] = self.parts.as_slice() else {
+            return Ok(None);
+        };
+        let table = part.ms.main_table();
+        if column == "MODEL_DATA" && !has_column(table, column) {
+            return Ok(None);
+        }
+        Ok(table
+            .column_accessor(column)?
+            .packed_2d_cells_uncached(rows)?)
     }
 
     pub(super) fn array_cells(
@@ -492,11 +514,20 @@ impl StatWtMs {
 
 fn row_metadata(table: &Table, rows: &[usize]) -> MsResult<Vec<RowMetadata>> {
     let mut metadata = table.required_scalar_columns_owned_for_rows(
-        &["ARRAY_ID", "SCAN_NUMBER", "STATE_ID", "EXPOSURE"],
+        &[
+            "ARRAY_ID",
+            "SCAN_NUMBER",
+            "STATE_ID",
+            "EXPOSURE",
+            "FLAG_ROW",
+        ],
         rows,
     )?;
     let Some(RequiredScalarColumnValues::Float64(exposures)) = metadata.remove("EXPOSURE") else {
         return Err(invalid("EXPOSURE must be float64"));
+    };
+    let Some(RequiredScalarColumnValues::Bool(flag_rows)) = metadata.remove("FLAG_ROW") else {
+        return Err(invalid("FLAG_ROW must be bool"));
     };
     let mut ints = |name: &str| match metadata.remove(name) {
         Some(RequiredScalarColumnValues::Int32(values)) => Ok(values),
@@ -510,12 +541,16 @@ fn row_metadata(table: &Table, rows: &[usize]) -> MsResult<Vec<RowMetadata>> {
         .zip(scans)
         .zip(states)
         .zip(exposures)
-        .map(|(((array, scan), state), exposure)| RowMetadata {
-            array,
-            scan,
-            state,
-            exposure,
-        })
+        .zip(flag_rows)
+        .map(
+            |((((array, scan), state), exposure), flag_row)| RowMetadata {
+                array,
+                scan,
+                state,
+                exposure,
+                flag_row,
+            },
+        )
         .collect())
 }
 
