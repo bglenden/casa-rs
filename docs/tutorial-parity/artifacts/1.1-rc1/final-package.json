@@ -165,5 +165,270 @@
       "Linux x86_64",
       "macOS arm64"
     ]
+  },
+  "installed": {
+    "linux": {
+      "system": "Debian 13 x86_64, glibc 2.41",
+      "python_local_tested": [
+        "3.10.21",
+        "3.11.16",
+        "3.12.14"
+      ],
+      "smoke": "Three fresh venvs. pip check, snapshot measures, installed extension path, Python and binding versions, isolated CPU tclean on mssel_test_small.ms, PSF and residual products passed.",
+      "rollback": "Published 1.0.0rc3 to rehearsal 1.1.0rc1 and back twice in separate cp312 environments. Import paths verified and fixture tree hash unchanged.",
+      "round_trip": {
+        "fixture": "mssel_test_small.ms",
+        "rows": 1058,
+        "partitions": 6,
+        "keys": [
+          "TIME",
+          "ANTENNA1",
+          "ANTENNA2",
+          "FIELD_ID",
+          "CHAN_FREQ"
+        ],
+        "exact": [
+          "DATA",
+          "FLAG",
+          "WEIGHT",
+          "UVW"
+        ],
+        "scope": "Supported MSv2 to MSv4 to MSv2 conversion. Metadata losses reported by msconvert are outside these column comparisons."
+      },
+      "test_python": "3.12.14",
+      "passed": 101,
+      "skipped": 79,
+      "xml_sha256": "72573a3fa89baa5b02c01e971f14326d752a9ec623475a6892a04744af9a68aa",
+      "extension_sha256": [
+        "28c1094c3fa1a22a77e20459f48cb819fa16044320870cb3814f58e8366b626e",
+        "b13991673a49535b7d1ee79eebe59d41333e9f9ad3c767373412c9ce051efdcf",
+        "4f9a9705e0a7cb404a4c3289884b30ab23afa54b060875fa5e21889d77f2f25b"
+      ],
+      "sdist_build": "Hosted Linux CPython 3.12 smoke in rehearsal 50354234277."
+    },
+    "mac": {
+      "system": "macOS 27.2.1 arm64, Apple M2",
+      "python_local_tested": [
+        "3.10.22",
+        "3.11.18",
+        "3.12.12"
+      ],
+      "smoke": "Three fresh venvs. pip check, snapshot measures, installed extension path, Python and binding versions, isolated CPU tclean on mssel_test_small.ms, PSF and residual products passed.",
+      "rollback": "Published 1.0.0rc3 to rehearsal 1.1.0rc1 and back twice in separate cp312 environments. Import paths verified and fixture tree hash unchanged.",
+      "round_trip": {
+        "fixture": "mssel_test_small.ms",
+        "rows": 1058,
+        "partitions": 6,
+        "keys": [
+          "TIME",
+          "ANTENNA1",
+          "ANTENNA2",
+          "FIELD_ID",
+          "CHAN_FREQ"
+        ],
+        "exact": [
+          "DATA",
+          "FLAG",
+          "WEIGHT",
+          "UVW"
+        ],
+        "scope": "Supported MSv2 to MSv4 to MSv2 conversion. Metadata losses reported by msconvert are outside these column comparisons."
+      },
+      "test_python": "3.12.12",
+      "passed": 103,
+      "skipped": 77,
+      "xml_sha256": "65f89d8fca59f639033a3fdc9e0177877bcca9c62d8edc2c16b6f83b2b423fe5",
+      "gatekeeper": "spctl assessments enabled. No warnings or blocks observed on first imports or isolated tasks. Previously used Mac. No fresh macOS 11 system tested.",
+      "extension_sha256": [
+        "ddd1adb01feb7b238968cd06c97f1d7ef185c86bed20f066dca0f9d2bf27fe9b",
+        "9efec3e3ba90535a0c72f5b7b9a95abc245469ae5b7ff8ddba740fd0f68cb508",
+        "6dd0da83351239f5da5d3efc666a381125e3ba1ee276bf306f0e166f3361b1ea"
+      ],
+      "sdist_build": "Local CPython 3.12.12 with FFTW 3.3.11 NEON. Fresh environment passed pip check and isolated tclean."
+    }
+  },
+  "t15": {
+    "engines": {
+      "cpu": "CPU f64",
+      "gpu": "Metal f32"
+    },
+    "reference": "Locally staged IF-8 T1.5 CASA refim_point.ms reference products and request.json, casatools 6.7.6-14",
+    "measures": "~/.casa/data",
+    "rows": [
+      {
+        "name": "point-cube-briggs",
+        "engine": "cpu",
+        "seconds": 4.606,
+        "nrms": 2.5183080898827516e-06,
+        "sumwt": 0.0,
+        "masks": 0,
+        "beams": 1.675458776216427e-07,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-cube-briggs-global",
+        "engine": "cpu",
+        "seconds": 3.19,
+        "nrms": 2.5524432565306874e-06,
+        "sumwt": 1.1874015273070885e-07,
+        "masks": 0,
+        "beams": 2.334119659344572e-07,
+        "absent": [
+          ".gridwt"
+        ],
+        "flag": [],
+        "ok": false
+      },
+      {
+        "name": "point-cube-briggs-offset-dirty",
+        "engine": "cpu",
+        "seconds": 1.052,
+        "nrms": 8.26992850699782e-08,
+        "sumwt": 6.015770703846375e-08,
+        "masks": 0,
+        "beams": 1.1415927799279678e-07,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-cube-briggs-offset",
+        "engine": "cpu",
+        "seconds": 1.867,
+        "nrms": 2.813980934453235e-06,
+        "sumwt": 6.015770703846375e-08,
+        "masks": 0,
+        "beams": 1.1415927799279678e-07,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-mfs-dirty",
+        "engine": "cpu",
+        "seconds": 1.098,
+        "nrms": 7.68762849056249e-08,
+        "sumwt": 0.0,
+        "masks": 0,
+        "beams": 7.900391859436228e-08,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-cubedata",
+        "engine": "cpu",
+        "seconds": 2.62,
+        "nrms": 7.617061485418004e-07,
+        "sumwt": 0.0,
+        "masks": 0,
+        "beams": 1.2249611809801748e-07,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-mfs-clark-briggs",
+        "engine": "cpu",
+        "seconds": 3.498,
+        "nrms": 2.2962298316876887e-06,
+        "sumwt": 0.0,
+        "masks": 0,
+        "beams": 0.0,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-cube-briggs",
+        "engine": "gpu",
+        "seconds": 3.134,
+        "nrms": 4.070855532195553e-06,
+        "sumwt": 0.0,
+        "masks": 0,
+        "beams": 2.601617894136005e-07,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-cube-briggs-global",
+        "engine": "gpu",
+        "seconds": 1.754,
+        "nrms": 3.909940894356562e-06,
+        "sumwt": 1.1874015273070885e-07,
+        "masks": 0,
+        "beams": 2.334119659344572e-07,
+        "absent": [
+          ".gridwt"
+        ],
+        "flag": [],
+        "ok": false
+      },
+      {
+        "name": "point-cube-briggs-offset-dirty",
+        "engine": "gpu",
+        "seconds": 0.697,
+        "nrms": 3.0154758443729725e-06,
+        "sumwt": 6.015770703846375e-08,
+        "masks": 0,
+        "beams": 1.1446627010972049e-07,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-cube-briggs-offset",
+        "engine": "gpu",
+        "seconds": 1.178,
+        "nrms": 3.922996925569187e-06,
+        "sumwt": 6.015770703846375e-08,
+        "masks": 0,
+        "beams": 1.1446627010972049e-07,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-mfs-dirty",
+        "engine": "gpu",
+        "seconds": 0.788,
+        "nrms": 2.6244579464697587e-06,
+        "sumwt": 0.0,
+        "masks": 0,
+        "beams": 0.0,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-cubedata",
+        "engine": "gpu",
+        "seconds": 1.36,
+        "nrms": 2.5257029934876207e-06,
+        "sumwt": 0.0,
+        "masks": 0,
+        "beams": 1.327738508804931e-07,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      },
+      {
+        "name": "point-mfs-clark-briggs",
+        "engine": "gpu",
+        "seconds": 2.093,
+        "nrms": 3.5257891414445657e-06,
+        "sumwt": 0.0,
+        "masks": 0,
+        "beams": 0.0,
+        "absent": [],
+        "flag": [],
+        "ok": true
+      }
+    ],
+    "max_nrms": 4.070855532195553e-06,
+    "reference_notes": "14/14 numerical, mask and beam checks passed. 12/14 raw passes. CASA retained the .gridwt file on the two global density cases (#980)."
   }
 }

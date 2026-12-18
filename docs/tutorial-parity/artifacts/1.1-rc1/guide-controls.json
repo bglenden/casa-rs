@@ -1,0 +1,70 @@
+{
+  "sim_aca": {
+    "experiment": "Both feather implementations on each saved input pair. CASA control restores the feather function binding after simanalyze failed to call it. Compare with the intersection of input masks, then compare the two outputs.",
+    "common-first": "fa950b4590c87aebc112eeabdcd35b9f7acadbff",
+    "common-aligned": "development build with the aligned grid correction",
+    "common-final": "0c4a73b07cad33e0df307062c42de363d8c5c915",
+    "results": {
+      "common-first": {
+        "casa_casa": {
+          "valid": 133828,
+          "difference_from_intersection": 0,
+          "original_guide_mask_differences": 0
+        },
+        "casa_first": {
+          "valid": 133828,
+          "difference_from_intersection": 0,
+          "original_guide_mask_differences": 0
+        },
+        "casa_comparison": {
+          "masks": 0,
+          "nrms": 1.7908149718390673e-07
+        },
+        "native_casa": {
+          "valid": 133828,
+          "difference_from_intersection": 0,
+          "original_guide_mask_differences": 591
+        },
+        "native_first": {
+          "valid": 133242,
+          "difference_from_intersection": 586,
+          "original_guide_mask_differences": 5
+        },
+        "native_comparison": {
+          "masks": 586,
+          "nrms": 1.759905116326861e-07
+        }
+      },
+      "common-aligned": {
+        "casa_casa": {
+          "valid": 133828,
+          "difference_from_intersection": 0,
+          "original_guide_mask_differences": 0
+        },
+        "casa_aligned": {
+          "valid": 133828,
+          "difference_from_intersection": 0,
+          "original_guide_mask_differences": 0
+        },
+        "casa_comparison": {
+          "masks": 0,
+          "nrms": 1.7456339516314083e-07
+        },
+        "native_casa": {
+          "valid": 133828,
+          "difference_from_intersection": 0,
+          "original_guide_mask_differences": 591
+        },
+        "native_aligned": {
+          "valid": 133828,
+          "difference_from_intersection": 0,
+          "original_guide_mask_differences": 591
+        },
+        "native_comparison": {
+          "masks": 0,
+          "nrms": 1.8117532410030407e-07
+        }
+      }
+    }
+  }
+}
