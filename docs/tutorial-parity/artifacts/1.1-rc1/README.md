@@ -11,6 +11,8 @@ evidence for [#2818](https://github.com/bglenden/casa-rs/issues/2818)
 at [7c333f5e85](https://github.com/bglenden/casa-rs/commit/7c333f5e85b7838c899d66bbcab7f084a4c03660)
 on `release/1.1`. Publication requires owner approval.
 
+A [separate fix and rerun plan](irc10216.md#separate-flux-correction) has [passing local controls](imstat-fix.json). The rehearsal artifacts below still exhibit the defect.
+
 ## Rehearsal
 
 [Release CI](https://github.com/bglenden/casa-rs/actions/runs/50354230336)
