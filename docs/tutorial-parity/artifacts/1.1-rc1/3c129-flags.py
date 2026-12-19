@@ -50,7 +50,15 @@ def compare():
     first,ci = key('casa')
     second,ni = key('native')
     for c in COLUMNS:
-        np.testing.assert_array_equal(first[c],second[c])
+        if c == 'TIME':
+            # The importers can round seconds since MJD zero to adjacent doubles.
+            delta = np.abs(first[c] - second[c])
+            assert np.all(delta <= np.spacing(first[c]))
+            np.testing.assert_array_equal(np.rint(first[c]*1000),np.rint(second[c]*1000))
+            result['maximum_time_delta_seconds'] = float(delta.max())
+            result['adjacent_double_rows'] = int(np.count_nonzero(delta))
+        else:
+            np.testing.assert_array_equal(first[c],second[c])
     result['rows'] = len(ci)
     result['cells'] = len(ci)*512
     result['columns'] = COLUMNS

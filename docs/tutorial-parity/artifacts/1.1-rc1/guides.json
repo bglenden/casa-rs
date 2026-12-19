@@ -12841,6 +12841,992 @@
       "verdict": "Pass"
     },
     {
+      "id": "vla_3c129_pband_continuum",
+      "guide_oldid": 41952,
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Radio_galaxy_3C_129:_P-band_continuum_tutorial",
+      "candidate_script_sha256": "452e5769502ce6aa7e9d95d553677805ce253807ab8cbc356bbdb404a4e9b065",
+      "rc1_script_sha256": "452e5769502ce6aa7e9d95d553677805ce253807ab8cbc356bbdb404a4e9b065",
+      "casa_script_sha256": "811f4adc48cd2aa32b83725fd67c0e0fd3abce5c7f14c48edd998d32afd3454f",
+      "phase": "1.0",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/Pband/P_band_3C129.tgz",
+          "filename": "P_band_3C129.tgz",
+          "sha256": "552b8e2fbf91c043de447d0cc8b5ce3d1ab8e6965b14c97e82c9c9ac87236a82",
+          "extract": true,
+          "copy": false,
+          "requires": [
+            "imag-test-copy.57080.956837025464"
+          ],
+          "bytes": 24254033749
+        },
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/Pband/igsg0580.15i",
+          "filename": "igsg0580.15i",
+          "sha256": "48f8cf44eb5f600ba196756a1a5e413709246865367dc01c53e6853d89cd6c92",
+          "extract": false,
+          "copy": false,
+          "bytes": 888706
+        }
+      ],
+      "state": "failed",
+      "runs": [
+        {
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 30305.569,
+          "native_seconds": 14843.996,
+          "casa_log_sha256": "c828abaff01e05071a45242068950a606459cd3901147975144a06192fc5290e",
+          "native_log_sha256": "0cec72f29f6739bea8cb95774682e03ae92395e297f25f41c80a460461bde9ba",
+          "compare_log_sha256": "b6bb1f40522eb62fc9f6a6f9aae3232f43b6dcfc196c263f263fd5024592541b",
+          "original_comparison_sha256": "a1f9be7237abf1fdbf37ff0733c1df64f9f636aca2b4db3c8dde25533a3e01fe",
+          "casa_summary_sha256": "1fcaf9703a51011daffcdfe6d96370a9710120a34cacc67bb431b8591a48e2c4",
+          "native_summary_sha256": "682cc02bff2464b891f3a5e3d40616818033702da5949bce749963f85e88031c",
+          "state": "failed",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "vla_3c129_pband_continuum",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 2,
+                  "scans": 5,
+                  "rows": 5077674
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 2,
+                  "scans": 5,
+                  "rows": 5077674
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "3C129.ms": {
+                "rows": 5077674,
+                "native_rows": 5077674,
+                "samples": 3420748800,
+                "checked_flagged_samples": false,
+                "row_order_equal": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 2545497600,
+                "time_max_abs_s": 9.5367431640625e-07,
+                "uvw_max_m": 8.331855497090146e-06,
+                "nrms": {
+                  "DATA": 0.0,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 7.237025306608095e-08
+                },
+                "passed": true
+              },
+              "3C129_pband.ms": {
+                "rows": 4275936,
+                "native_rows": 4275936,
+                "samples": 2189279232,
+                "checked_flagged_samples": false,
+                "row_order_equal": false,
+                "flag_disagreements": 67722780,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 814318776,
+                "time_max_abs_s": 9.5367431640625e-07,
+                "uvw_max_m": 8.331855497090146e-06,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 1.1224522149793586e-19,
+                  "CORRECTED_DATA": 0.034184556499598354,
+                  "WEIGHT": 42.10416251449321,
+                  "SIGMA": 0.0
+                },
+                "passed": false
+              },
+              "3C129_pband_target.ms": {
+                "rows": 3090528,
+                "native_rows": 3090528,
+                "samples": 1582350336,
+                "checked_flagged_samples": false,
+                "row_order_equal": false,
+                "flag_disagreements": 46129420,
+                "row_flag_disagreements": 125695,
+                "common_unflagged_samples": 535030952,
+                "time_max_abs_s": 9.5367431640625e-07,
+                "uvw_max_m": 8.331855497090146e-06,
+                "nrms": {
+                  "DATA": 0.01635212384796543,
+                  "MODEL_DATA": 0.06881699332023106,
+                  "CORRECTED_DATA": 0.017630806258927243,
+                  "WEIGHT": 0.05838761827057753,
+                  "SIGMA": 0.1710266522118527
+                },
+                "passed": false
+              }
+            },
+            "caltables": {
+              "3C129_pband.antpos": {
+                "rows": 27,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 81,
+                "cparam_nrms": 0.0,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "3C129_pband.tecim": {
+                "rows": 19089,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 19089,
+                "cparam_nrms": 4.9650294915247196e-08,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "3C129_pband.rq": {
+                "casa_rows": 728001,
+                "native_rows": 727947,
+                "rows_equal": false,
+                "passed": false
+              },
+              "3C129_pband.G0": {
+                "rows": 64341,
+                "flag_disagreements": 6462,
+                "common_unflagged_samples": 87165,
+                "cparam_nrms": 0.5689194194106401,
+                "passed": false,
+                "snr_nrms": 0.09367739303666545
+              },
+              "3C129_pband.K0": {
+                "rows": 405,
+                "flag_disagreements": 18,
+                "common_unflagged_samples": 658,
+                "cparam_nrms": 0.8326403856865381,
+                "passed": false,
+                "snr_nrms": 0.0
+              },
+              "3C129_pband.B0": {
+                "rows": 405,
+                "flag_disagreements": 4211,
+                "common_unflagged_samples": 71459,
+                "cparam_nrms": 0.5638488645507526,
+                "passed": false,
+                "snr_nrms": 0.09068348884870987
+              },
+              "3C129_pband.K1": {
+                "casa_rows": 378,
+                "native_rows": 405,
+                "rows_equal": false,
+                "passed": false
+              },
+              "3C129_pband.B1": {
+                "casa_rows": 351,
+                "native_rows": 378,
+                "rows_equal": false,
+                "passed": false
+              },
+              "3C129_pband.G1": {
+                "casa_rows": 51300,
+                "native_rows": 54729,
+                "rows_equal": false,
+                "passed": false
+              },
+              "3C129_pband.Gs1": {
+                "casa_rows": 51300,
+                "native_rows": 54729,
+                "rows_equal": false,
+                "passed": false
+              },
+              "3C129_pband_target.ScG0": {
+                "rows": 324,
+                "flag_disagreements": 16,
+                "common_unflagged_samples": 486,
+                "cparam_nrms": 0.01302712127335666,
+                "passed": false,
+                "snr_nrms": 0.09097491626444786
+              },
+              "3C129_pband_target.ScB0": {
+                "rows": 162,
+                "flag_disagreements": 663,
+                "common_unflagged_samples": 29271,
+                "cparam_nrms": 0.05372408222250559,
+                "passed": false,
+                "snr_nrms": 0.035126111100909435
+              }
+            },
+            "images": {
+              "3C129_clean_sc0.alpha": {
+                "shape_equal": true,
+                "mask_mismatch": 1106515,
+                "finite": true,
+                "nrms": 0.3592871631217118,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.alpha.error": {
+                "shape_equal": true,
+                "mask_mismatch": 1106515,
+                "finite": true,
+                "nrms": 0.34393729091588,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.image.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.08056796299800854,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.image.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.3177879559578334,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C129_clean_sc0.model.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.059891485699308224,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.model.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.28465365836106116,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.pb.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C129_clean_sc0.psf.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.05757329936299116,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.psf.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.14283075925074504,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.psf.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.14196112502249428,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.residual.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.2204284414023982,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.residual.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.33695107145917846,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.sumwt.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00817246130674474,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_clean_sc0.sumwt.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00042782643731239335,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C129_clean_sc0.sumwt.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.007362509315620014,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.alpha": {
+                "shape_equal": true,
+                "mask_mismatch": 1002532,
+                "finite": true,
+                "nrms": 0.3247743815858059,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.alpha.error": {
+                "shape_equal": true,
+                "mask_mismatch": 1002532,
+                "finite": true,
+                "nrms": 0.31288697281189665,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.image.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.07015983926683661,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.image.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.2800772065029062,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C129_initial_clean.model.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.05070141203826672,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.model.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.2808760479357979,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.pb.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C129_initial_clean.psf.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0511508117500271,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.psf.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.13131302509291803,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.psf.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.13036594202552157,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.residual.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.1849852343411783,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.residual.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.2964536233655868,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.sumwt.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0009195685243974981,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C129_initial_clean.sumwt.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.022747655101942925,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C129_initial_clean.sumwt.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.007201519386859104,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              }
+            },
+            "pngs": {
+              "3C129_pband.ms.IGS_TEC_at_site.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband.ms.IGS_TEC_at_site.side_by_side.png"
+              },
+              "3C129_pband_3C147_prebp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_3C147_prebp.side_by_side.png"
+              },
+              "3C129_pband_3C147_prebp_Baselineea01@N12_with_ea02@N16_559m.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_3C147_prebp_Baselineea01@N12_with_ea02@N16_559m.side_by_side.png"
+              },
+              "3C129_pband_3C147_prebp_hanning.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_3C147_prebp_hanning.side_by_side.png"
+              },
+              "3C129_pband_3C147_prebp_hanning_Baselineea01@N12_with_ea02@N16_559m.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_3C147_prebp_hanning_Baselineea01@N12_with_ea02@N16_559m.side_by_side.png"
+              },
+              "3C129_pband_3C147_prebp_hanning_automatic.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_3C147_prebp_hanning_automatic.side_by_side.png"
+              },
+              "3C129_pband_3C147_prebp_hanning_automatic_Baselineea01@N12_with_ea02@N16_559m.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_3C147_prebp_hanning_automatic_Baselineea01@N12_with_ea02@N16_559m.side_by_side.png"
+              },
+              "3C129_pband_B1_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_B1_amp.side_by_side.png"
+              },
+              "3C129_pband_B1_amp_Antennaea01@N12.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_B1_amp_Antennaea01@N12.side_by_side.png"
+              },
+              "3C129_pband_B1_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_B1_phase.side_by_side.png"
+              },
+              "3C129_pband_B1_phase_Antennaea01@N12.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_B1_phase_Antennaea01@N12.side_by_side.png"
+              },
+              "3C129_pband_G1_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_G1_amp.side_by_side.png"
+              },
+              "3C129_pband_G1_amp_Antennaea01@N12.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_G1_amp_Antennaea01@N12.side_by_side.png"
+              },
+              "3C129_pband_G1_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_G1_phase.side_by_side.png"
+              },
+              "3C129_pband_G1_phase_Antennaea01@N12.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_G1_phase_Antennaea01@N12.side_by_side.png"
+              },
+              "3C129_pband_Gs1_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_Gs1_amp.side_by_side.png"
+              },
+              "3C129_pband_Gs1_amp_Antennaea01@N12.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_Gs1_amp_Antennaea01@N12.side_by_side.png"
+              },
+              "3C129_pband_Gs1_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_Gs1_phase.side_by_side.png"
+              },
+              "3C129_pband_Gs1_phase_Antennaea01@N12.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_Gs1_phase_Antennaea01@N12.side_by_side.png"
+              },
+              "3C129_pband_K1_delay.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C129_pband_K1_delay.side_by_side.png"
+              },
+              "3C129_pband_plotants.png": {
+                "passed": false,
+                "casa_exists": true,
+                "native_exists": false,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": null,
+                "casa_non_blank": true,
+                "native_non_blank": false,
+                "side_by_side": null
+              },
+              "3C147_postbandpass_rflag.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C147_postbandpass_rflag.side_by_side.png"
+              },
+              "3C147_postbandpass_rflag_Baselineea01@N12_with_ea02@N16_559m.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c129_pband_continuum/3C147_postbandpass_rflag_Baselineea01@N12_with_ea02@N16_559m.side_by_side.png"
+              }
+            },
+            "passed": false
+          },
+          "plot_sha256": {
+            "3C129_pband.ms.IGS_TEC_at_site.side_by_side.png": "e4ebb5f5e3aced5469f7ab8d3e15023f7b0c60de647a9c73a81d13f55f2cf37a",
+            "3C129_pband_3C147_prebp.side_by_side.png": "3258f1f7b9443ba2d3e2eb89ce4c0fb27a78a4c53c0e507e7dc663be0ddc9498",
+            "3C129_pband_3C147_prebp_Baselineea01@N12_with_ea02@N16_559m.side_by_side.png": "ad918b3f9521e774500574d205d864065d31d90b5d8f910c8149e8f7f2257418",
+            "3C129_pband_3C147_prebp_hanning.side_by_side.png": "f66afb7f82f33c8d8bf6dfa2f83be03c69d6ca2d3fb1d85311848ea4c02bc3b2",
+            "3C129_pband_3C147_prebp_hanning_Baselineea01@N12_with_ea02@N16_559m.side_by_side.png": "1560656a3ba4b8da471489e548c8f312d8bd30d504bc37e47907c5a592a819fd",
+            "3C129_pband_3C147_prebp_hanning_automatic.side_by_side.png": "37caf71e534e5d334b0be01577d21d92f22ea1e46cb64c2e48223539184cdcf4",
+            "3C129_pband_3C147_prebp_hanning_automatic_Baselineea01@N12_with_ea02@N16_559m.side_by_side.png": "c6e435d3595bf873e92e31c37c9091cc10485bb8e05b208f3266a3a5af9e05db",
+            "3C129_pband_B1_amp.side_by_side.png": "f744a044779c7744e094c67b28142b9ab9cf4c785ddc666c950208f2f82f38db",
+            "3C129_pband_B1_amp_Antennaea01@N12.side_by_side.png": "df0b032e934463a51114325c255441979d030d4615966d7d3844fd44eba0d1d4",
+            "3C129_pband_B1_phase.side_by_side.png": "17af277e09c1d79515e51904e2db1624eb6b390428dbb8dbd969f90b3d480707",
+            "3C129_pband_B1_phase_Antennaea01@N12.side_by_side.png": "f404fbc5149b914d47b1ef806632e79f6ba11d28202b82e552f267839d131814",
+            "3C129_pband_G1_amp.side_by_side.png": "0d9e7e09373f649566a2b9a5e047cf3690e39a451702812dbd3eea953dd2d2a0",
+            "3C129_pband_G1_amp_Antennaea01@N12.side_by_side.png": "77dbbfdac41f4bfd70f3fd9dd5423bd59fcef04614cd7860587b3bd140ea4a45",
+            "3C129_pband_G1_phase.side_by_side.png": "0f45871c8db63a1a13727d8c4dcf02c38d4b96f892606243aac3ba3e5ffca8a6",
+            "3C129_pband_G1_phase_Antennaea01@N12.side_by_side.png": "593234cf0fcc5e208c751d5cfba5dfe049c531638c9c27e3c22bee69a2702cd8",
+            "3C129_pband_Gs1_amp.side_by_side.png": "2a312faf2bf9f8120a82271b338946900bdc76aa7c611d57fac96677f523d03d",
+            "3C129_pband_Gs1_amp_Antennaea01@N12.side_by_side.png": "8bee3bc69e3957431eaf89872eb4b14b1ddb262a82b3e5ae9c4313b33c8849d6",
+            "3C129_pband_Gs1_phase.side_by_side.png": "8d6c5efd0083be6b74b4b6daaae11bc1bfc2c6111b0f68a9edb4ba3667d5689e",
+            "3C129_pband_Gs1_phase_Antennaea01@N12.side_by_side.png": "4843d3718ac424adacfe08c89c5ef962a12dd6b2c7f9f068e76758c0a133f63d",
+            "3C129_pband_K1_delay.side_by_side.png": "bcc9e0ced57525fda12da8a637b5115b113ac3b78b49b4aed15e51140ffbcc88",
+            "3C147_postbandpass_rflag.side_by_side.png": "adb7e5482c5a37aecfacbb941f51fc3e2e39563284e87ea49b4d4dfd99f730d5",
+            "3C147_postbandpass_rflag_Baselineea01@N12_with_ea02@N16_559m.side_by_side.png": "24c5f1a3d612bcdd58e187b7007661159638339b3f2a8d71a779c2c7ac08c2f3"
+          }
+        }
+      ],
+      "provenance": "RC1 native with preserved RC3 CASA reference and timing",
+      "verdict": "CASA bug",
+      "measures": "Private trimmed snapshot copy supplemented with nrao/VLA from the Mac CASA runtime.",
+      "evla_corrections": {
+        "2010.htm": "cee0c6da3e2449468e1597b6c52dd59d04f494e6483b43c4cfeb16cec5db0ce2",
+        "2011.htm": "e56f745f61de931492e2af16e9b23e9fc9a069b757eeac233a5b700395466c56",
+        "2012.htm": "b115a91923e37b6a6faae153aa3d5d01567c4a4847f09158d2551145a4dbb42d",
+        "2013.htm": "b44e5e3776c92fe9d91c763593ad9007f407483132874243deea083d6d73200d",
+        "2014.htm": "a9c81d46df3db228799d63fef3814d4755cd67acfcf03c890e86dc7b4e5cfca3",
+        "2015.htm": "8d2b5ad1e0d5b9f3435501ce2ee90ca2000ccd91052099abce2cd290c00cde5d",
+        "2016.htm": "23818d879be06b37b9ce7fa74896b6c2ea0187f37eb290201010a56d3a6dea67",
+        "2017.htm": "093d54edc6b54eaa56ae96a93a1bec8a8bcb30af0fc2c6947c9d5698ae248ee9",
+        "2018.htm": "67d216421eb5822b2c68268bf19bb5ec8bfdec0774740059c160968d78da0d9c",
+        "2019.htm": "2987f9a4fbb6b0e52e87a6a4fb95af775764a69f65954f22603e337c3a9d5ad3",
+        "2020.htm": "963c4cdceec3f0315771cc73df0f0def752dc97e3b7a28d1a99a41c6b7d8dd88",
+        "2021.htm": "600d0df4dbdc168743e14f8c030775d3a90db8a816d26d1e20ac8a274dea7e92",
+        "2022.htm": "c475fe231781cb2deffd6b1de93d34295c48caeaae0381a515c0b20a3d4aaf30",
+        "2023.htm": "e67d446f58987e36e3cf45749302592871607cabf3056d1bcd3e942c5ff2922a",
+        "2024.htm": "e8b95bf3a84a731273155f77280fff19c153de5637409c6ca46ea5b28fb51432",
+        "2025.htm": "544f144631d37dff687a88c271a7fbc40a4f71899ad6b7991f1d6d49489bd874",
+        "2026.htm": "6f2631ac70a86053f1a7c2e0639c961c97c71907d9ad429f10f00be14d6e42e1"
+      },
+      "host_observations": {
+        "apfs_min_free_gib": 197.46,
+        "idle_at_start": true,
+        "native_start_utc": "2026-12-19T13:14:40.348129Z",
+        "native_end_utc": "2026-12-19T17:22:04.344129Z",
+        "native_samples": 248,
+        "scheduled_backup_samples_utc": [
+          "2026-12-19T13:40:49Z",
+          "2026-12-19T13:41:49Z",
+          "2026-12-19T13:42:49Z",
+          "2026-12-19T13:43:49Z",
+          "2026-12-19T13:44:49Z",
+          "2026-12-19T13:45:49Z",
+          "2026-12-19T14:40:52Z",
+          "2026-12-19T14:41:52Z",
+          "2026-12-19T14:42:52Z",
+          "2026-12-19T14:43:52Z",
+          "2026-12-19T14:44:52Z",
+          "2026-12-19T14:45:52Z",
+          "2026-12-19T14:46:52Z",
+          "2026-12-19T15:41:56Z",
+          "2026-12-19T15:42:56Z",
+          "2026-12-19T15:43:56Z",
+          "2026-12-19T15:44:56Z",
+          "2026-12-19T15:45:56Z",
+          "2026-12-19T15:46:56Z",
+          "2026-12-19T16:41:59Z",
+          "2026-12-19T16:42:59Z",
+          "2026-12-19T16:43:59Z",
+          "2026-12-19T16:44:59Z",
+          "2026-12-19T16:45:59Z",
+          "2026-12-19T16:46:59Z"
+        ],
+        "timing_note": "Time Machine was active at 25 of 248 one-minute checks during the native run. Treat the time as observed wall time.",
+        "antenna_table_years": [
+          2010,
+          2011,
+          2012,
+          2013,
+          2014,
+          2015,
+          2016,
+          2017,
+          2018,
+          2019,
+          2020,
+          2021,
+          2022,
+          2023,
+          2024,
+          2025,
+          2026
+        ],
+        "transport": "Local replay of SHA-256 verified NRAO archive responses via the installed wheel and its usual HTTP client."
+      },
+      "plot_completeness": {
+        "archived_casa": 23,
+        "paired": 22,
+        "native_deferred": [
+          "3C129_pband_plotants.png"
+        ],
+        "missing_required": []
+      },
+      "oracle_reuse": "The RC1 script changes native online flag handling. The archived script used the same CASA science calls. The owner approved reuse with separate plot checks."
+    },
+    {
       "id": "vla_mg0414_pband_line",
       "guide_oldid": 42234,
       "guide_url": "https://casaguides.nrao.edu/index.php?title=MG0414%2B0534_P-band_Spectral_Line_Tutorial",

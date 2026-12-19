@@ -1779,5 +1779,388 @@
       }
     },
     "polarization_script_sha256": "95180fd0199d412e1ce00d1f32b8fe4741335c664e73f57a919e0ecf1ce4773c"
+  },
+  "vla_3c129_pband_continuum": {
+    "verdict": "CASA bug",
+    "analysis": "The two imports agree on all channel flags and on every common unflagged visibility. CASA then flags samples in correlations the guide did not select. This changes the data available for calibration and imaging. The independently restored intensity images differ by `0.07016` NRMS before self-calibration and `0.08057` afterwards, compared with `0.07025` and `0.08130` in RC3. Both restored intensity masks agree. The independent calibration and spectral-index products still differ substantially. These measurements do not establish full numerical agreement.",
+    "controls": [
+      "The [saved flag check](3c129-flags.py) matched all 112 online commands byte for byte. Across 4,275,936 keyed rows, timestamps differed by at most one adjacent floating-point value (0.954 microseconds). All 2,189,279,232 flags agree before TFCrop. The next backup differs on 71,284,446 flags, exactly as in RC3. The [readback](guide-controls.json) records all five checkpoints. The first four difference counts match RC3. Before the second `applycal`, 56,525,172 flags differ, four more than in RC3, all four in data description 3. Row flags agree at all five checkpoints.",
+      "In the [earlier controlled comparisons](../../vla-3c129-pband.md), restoring the unselected correlations in CASA or disabling automatic extension eliminated every sampled flag difference. With common inputs, four calibration solves agreed within `8.01e-6`, five smoothing checks agreed exactly and the sampled dirty image and PSF agreed within `6.2e-7`. The independent requantizer tables differ by 54 rows. The largest weight discrepancy in the earlier run was on the calibrator, outside the target imaging windows.",
+      "The [mask check](pb-controls.py) reproduced `.alpha` and `.alpha.error` exactly for both images from each engine using its own residual peak inside the primary beam. Using the global peak instead would change 46,537 pixels in the native self-calibrated mask. The different image intensities and thresholds still leave 1,002,532 initial and 1,106,515 final mask differences between engines."
+    ],
+    "reviewed_products": [
+      [
+        "measurement_sets",
+        "3C129_pband.ms"
+      ],
+      [
+        "measurement_sets",
+        "3C129_pband_target.ms"
+      ],
+      [
+        "caltables",
+        "3C129_pband.rq"
+      ],
+      [
+        "caltables",
+        "3C129_pband.G0"
+      ],
+      [
+        "caltables",
+        "3C129_pband.K0"
+      ],
+      [
+        "caltables",
+        "3C129_pband.B0"
+      ],
+      [
+        "caltables",
+        "3C129_pband.K1"
+      ],
+      [
+        "caltables",
+        "3C129_pband.B1"
+      ],
+      [
+        "caltables",
+        "3C129_pband.G1"
+      ],
+      [
+        "caltables",
+        "3C129_pband.Gs1"
+      ],
+      [
+        "caltables",
+        "3C129_pband_target.ScG0"
+      ],
+      [
+        "caltables",
+        "3C129_pband_target.ScB0"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.alpha"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.alpha.error"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.image.tt0"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.image.tt1"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.model.tt0"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.model.tt1"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.psf.tt0"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.psf.tt1"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.psf.tt2"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.residual.tt0"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.residual.tt1"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.sumwt.tt0"
+      ],
+      [
+        "images",
+        "3C129_clean_sc0.sumwt.tt2"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.alpha"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.alpha.error"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.image.tt0"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.image.tt1"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.model.tt0"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.model.tt1"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.psf.tt0"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.psf.tt1"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.psf.tt2"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.residual.tt0"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.residual.tt1"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.sumwt.tt1"
+      ],
+      [
+        "images",
+        "3C129_initial_clean.sumwt.tt2"
+      ],
+      [
+        "pngs",
+        "3C129_pband_plotants.png"
+      ]
+    ],
+    "raw_comparison_sha256": "a1f9be7237abf1fdbf37ff0733c1df64f9f636aca2b4db3c8dde25533a3e01fe",
+    "mask_readback": {
+      "casa/3C129_initial_clean": {
+        "peak": 0.006480691023170948,
+        "hessian": [
+          [
+            1.0,
+            -0.011708756908774376
+          ],
+          [
+            -0.011708756908774376,
+            0.004324925132095814
+          ]
+        ],
+        "global_peak": 0.006480691023170948,
+        "global_mask_difference": 0,
+        "residual_support": 14864325,
+        "min_valid": 0.0006480693118646741,
+        "valid": 6223336,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0
+      },
+      "casa/3C129_clean_sc0": {
+        "peak": 0.0053483895026147366,
+        "hessian": [
+          [
+            1.0,
+            -0.013332579284906387
+          ],
+          [
+            -0.013332579284906387,
+            0.004485019948333502
+          ]
+        ],
+        "global_peak": 0.0053483895026147366,
+        "global_mask_difference": 0,
+        "residual_support": 14864325,
+        "min_valid": 0.0005348391132429242,
+        "valid": 7075097,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0
+      },
+      "native/3C129_initial_clean": {
+        "peak": 0.005911857821047306,
+        "hessian": [
+          [
+            1.0,
+            -0.011431897059082985
+          ],
+          [
+            -0.011431897059082985,
+            0.004352068528532982
+          ]
+        ],
+        "global_peak": 0.005911857821047306,
+        "global_mask_difference": 0,
+        "residual_support": 14864325,
+        "min_valid": 0.0005911858752369881,
+        "valid": 6651466,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0
+      },
+      "native/3C129_clean_sc0": {
+        "peak": 0.005394207313656807,
+        "hessian": [
+          [
+            1.0,
+            -0.013448188081383705
+          ],
+          [
+            -0.013448188081383705,
+            0.00455526914447546
+          ]
+        ],
+        "global_peak": 0.005452179349958897,
+        "global_mask_difference": 46537,
+        "residual_support": 14864325,
+        "min_valid": 0.0005394209292717278,
+        "valid": 7034778,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0
+      }
+    },
+    "mask_script_sha256": "1f9baf770878b3e9482c66839f44bda2e34cd67df55a6d03106938d5efffe2e6",
+    "saved_flags": {
+      "casa": {
+        "lines": 112,
+        "sha256": "46af33aca13815e99ee79d86ab8f1dcedfce9528179585b6f920f828e711d2f5"
+      },
+      "native": {
+        "lines": 112,
+        "sha256": "46af33aca13815e99ee79d86ab8f1dcedfce9528179585b6f920f828e711d2f5"
+      },
+      "maximum_time_delta_seconds": 9.5367431640625e-07,
+      "adjacent_double_rows": 2134944,
+      "rows": 4275936,
+      "cells": 2189279232,
+      "columns": [
+        "DATA_DESC_ID",
+        "TIME",
+        "FIELD_ID",
+        "ANTENNA1",
+        "ANTENNA2"
+      ],
+      "flagdata_1": {
+        "different_flags": 0,
+        "by_ddid": {
+          "0": 0,
+          "1": 0,
+          "2": 0,
+          "3": 0,
+          "4": 0,
+          "5": 0,
+          "6": 0,
+          "7": 0,
+          "8": 0,
+          "9": 0,
+          "10": 0,
+          "11": 0,
+          "12": 0,
+          "13": 0,
+          "14": 0,
+          "15": 0
+        },
+        "different_row_flags": 0
+      },
+      "flagdata_2": {
+        "different_flags": 71284446,
+        "by_ddid": {
+          "0": 516604,
+          "1": 10674732,
+          "2": 8233538,
+          "3": 4564278,
+          "4": 522214,
+          "5": 443502,
+          "6": 576550,
+          "7": 791938,
+          "8": 2347034,
+          "9": 3077274,
+          "10": 624292,
+          "11": 11273600,
+          "12": 1351800,
+          "13": 5909738,
+          "14": 14442706,
+          "15": 5934646
+        },
+        "different_row_flags": 0
+      },
+      "applycal_1": {
+        "different_flags": 53951892,
+        "by_ddid": {
+          "0": 113188,
+          "1": 8025104,
+          "2": 5298196,
+          "3": 2867876,
+          "4": 116800,
+          "5": 45588,
+          "6": 114136,
+          "7": 237728,
+          "8": 841312,
+          "9": 1437484,
+          "10": 151116,
+          "11": 12045880,
+          "12": 700656,
+          "13": 4274932,
+          "14": 12860312,
+          "15": 4821584
+        },
+        "different_row_flags": 0
+      },
+      "flagdata_3": {
+        "different_flags": 60677624,
+        "by_ddid": {
+          "0": 113188,
+          "1": 6231336,
+          "2": 7564548,
+          "3": 2966204,
+          "4": 116800,
+          "5": 45588,
+          "6": 114136,
+          "7": 313872,
+          "8": 1259948,
+          "9": 1512816,
+          "10": 151116,
+          "11": 13435704,
+          "12": 700656,
+          "13": 4042100,
+          "14": 18466420,
+          "15": 3643192
+        },
+        "different_row_flags": 0
+      },
+      "applycal_2": {
+        "different_flags": 56525172,
+        "by_ddid": {
+          "0": 116328,
+          "1": 6231336,
+          "2": 3664508,
+          "3": 3010952,
+          "4": 117624,
+          "5": 42284,
+          "6": 103008,
+          "7": 397512,
+          "8": 1438260,
+          "9": 1567952,
+          "10": 148276,
+          "11": 11151900,
+          "12": 700252,
+          "13": 4048776,
+          "14": 20144572,
+          "15": 3641632
+        },
+        "different_row_flags": 0
+      }
+    },
+    "flag_control_script_sha256": "707c8bd32f6d47c60fb62b7f607d8e09d59111f92bc921bb3e186d140ae4d6c0"
   }
 }

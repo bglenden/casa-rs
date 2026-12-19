@@ -4,7 +4,7 @@ Truth class: current descriptive
 Last reality check: 2026-12-18
 Verification: just docs-check
 
-**Qualification in progress.** The candidate is untagged.
+**Pre-tag qualification complete.** The candidate is untagged.
 The [reviewed multi-beam flux correction](irc10216.md#independent-review-and-regression-checks)
 merged via [#2820](https://github.com/bglenden/casa-rs/pull/2820) and
 [#2821](https://github.com/bglenden/casa-rs/pull/2821). See the
@@ -17,7 +17,7 @@ merged via [#2820](https://github.com/bglenden/casa-rs/pull/2820) and
 wheels and source package with publication skipped. We checked the three
 downloaded archives against GitHub's digests, then verified all nine files.
 The [package record](final-package.json) includes individual sizes, hashes,
-job IDs and the receipt for this candidate. The bundle SHA-256 is
+job IDs and the [annotated tag receipt](release-tag.txt) for this candidate. The bundle SHA-256 is
 `2015c55903ebe14ac0eceb04251a3aabd2644e0643fef44793d8ce5b99da6ca7`.
 
 Fresh macOS arm64 and Linux x86-64 environments passed dependency,
@@ -99,9 +99,9 @@ identifiers, timings and 122 paired plots remain attached to those runs.
 
 The first four pairs retain their original build and times. The [IRC+10216 flux replay](irc10216.md) used the new binary on both saved images. The IRC+10216 run and subsequent guides use a private copy of the measures snapshot with the VLA runtime tables added. The initial attempt lacked gain curves and is excluded from timing.
 
-We reviewed 11 of 12 planned RC1 runs, including 9 fresh pairs
-and 2 native runs against archived CASA products.
-All 12 native scripts have completed. The last comparison, 3C129, is under review. Its 112 online commands match the CASA file byte for byte.
+We reviewed 12 of 12 planned RC1 runs, including 9 fresh pairs
+and 3 native runs against archived CASA products.
+The 15 carried runs retain their original build identifiers and timings.
 The [oracle inventory](oracle-archives.json) preserves reference hashes.
 
 CASA warned that its leap-second table was old. All 41 rows and four

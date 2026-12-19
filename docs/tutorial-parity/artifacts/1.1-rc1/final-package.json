@@ -217,7 +217,7 @@
     "bytes": 912711095,
     "source": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_6.6.6/Antennae_Band7_CalibratedData.tgz"
   },
-  "status": "Rebuilt package checks passed, tutorial qualification in progress",
+  "status": "Pre-tag checks complete, awaiting owner approval",
   "original_checks": {
     "revision": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
     "installed": {
@@ -907,23 +907,21 @@
     "executable": 27,
     "carried_forward": 15,
     "fresh_pairs": 9,
-    "fresh_native_with_preserved_casa": 2,
-    "pending": [
-      "vla_3c129_pband_continuum"
-    ],
+    "fresh_native_with_preserved_casa": 3,
+    "pending": [],
     "verdicts": {
       "Pass": 10,
-      "CASA bug": 8,
+      "CASA bug": 9,
       "Accepted diff": 7,
       "Deferred": 1,
       "Fail": 0
     },
     "registry_sha256": "0e818be52ef61d16a2c241a06bebe6db81817435deb5638e260f767acac64101",
     "reference_evidence": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
-    "guide_records_sha256": "b331453926513315c55a77f0ee5feaeb8883a86ff3fa3911e768c050e159faf1",
+    "guide_records_sha256": "4b4c92879fa8614100e7237f4dbe26f3cf29f1eb78f7619547a2089dc20cef1c",
     "oracle_archives_sha256": "8fbf96d8695d5721e5b87e333d23c8ccc162923b123b9afd00fb202e4f7ec3b4",
-    "comparison_sha256": "1bcddd6f87cf99eb2854cb0df8f36bb2b3cc43eff7f656e49056fde2b1e9b0dd",
-    "plot_count": 251,
+    "comparison_sha256": "0198aaf3d5d32882afd7d77a9a00baaeb43dcb805d2aa4d8ceea00791f005960",
+    "plot_count": 273,
     "python": "3.12.12",
     "wheel": "1.1.0rc1",
     "casa": "6.7.6-14",
@@ -940,6 +938,7 @@
       "vla_self_calibration",
       "vla_3c75_polarization",
       "vla_g55_flagging",
+      "vla_3c129_pband_continuum",
       "vla_mg0414_pband_line",
       "vla_irc10216_spectral_line",
       "vla_g55_imaging",
@@ -961,6 +960,7 @@
         "vla_self_calibration",
         "vla_3c75_polarization",
         "vla_g55_flagging",
+        "vla_3c129_pband_continuum",
         "vla_mg0414_pband_line",
         "vla_irc10216_spectral_line",
         "vla_g55_imaging"
@@ -1003,7 +1003,8 @@
       "vla_sgra_source_subtraction"
     ],
     "first_rehearsal_revision": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
-    "rechecked_statistic": "imstat-wheel.json"
+    "rechecked_statistic": "imstat-wheel.json",
+    "guide_controls_sha256": "056522ac0e8ad9de924518785973633013b45729574af7645d7cb64d0d223f33"
   },
   "assets": {
     "build-fftw.sh": {
@@ -1201,6 +1202,6 @@
     "native_plots": 22,
     "online_flag_commands": 112,
     "identical_online_files_sha256": "46af33aca13815e99ee79d86ab8f1dcedfce9528179585b6f920f828e711d2f5",
-    "flag_control_script_sha256": "37693cca4465b3780e8895f32d921af6249e9a75c8f24e737ebe1f665cffc738"
+    "flag_control_script_sha256": "707c8bd32f6d47c60fb62b7f607d8e09d59111f92bc921bb3e186d140ae4d6c0"
   }
 }

@@ -6,9 +6,9 @@ Verification: just docs-check
 
 [Detailed side-by-side report and plot gallery](comparison.md) · [Measurements](guides.json) · [Controls](guide-controls.json)
 
-**26 of 27 executable guides reviewed** with 10 Pass, 8 CASA bug, 7 Accepted diff, 1 Deferred, 0 Fail.
+**27 of 27 executable guides reviewed** with 10 Pass, 9 CASA bug, 7 Accepted diff, 1 Deferred, 0 Fail.
 
-11 native runs use RC1. We ran one guide at a time on the Mac mini. 2 of these comparisons reuse preserved CASA products and original CASA times. We ran both engines for the other 9 guides. The 15 rows marked **RC3** carry forward unaffected paths from the [1.0 RC3 evidence](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3). Their script hashes still match. The earlier timings reflect a shared host. The original record names some builds only as `development`. Four paired runs were timed on the first RC1 rehearsal at `7c333f5e85`. The only science change in the new candidate is the multi-beam `imstat` correction. The [IRC+10216 recheck](irc10216.md) updates that measurement on both saved cubes and leaves the original timings and files intact.
+12 native runs use RC1. We ran one guide at a time on the Mac mini. 3 of these comparisons reuse preserved CASA products and original CASA times. We ran both engines for the other 9 guides. The 15 rows marked **RC3** carry forward unaffected paths from the [1.0 RC3 evidence](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3). Their script hashes still match. The earlier timings reflect a shared host. The original record names some builds only as `development`. Four paired runs were timed on the first RC1 rehearsal at `7c333f5e85`. The only science change in the new candidate is the multi-beam `imstat` correction. The [IRC+10216 recheck](irc10216.md) updates that measurement on both saved cubes and leaves the original timings and files intact.
 
 **Speedup (CASA/casa-rs)** divides CASA wall time by casa-rs wall time. Above `1.00x` means casa-rs finished faster. Times include work inside each script, including I/O. They exclude separate cache preparation, comparison and archiving. The total divides the sums for paired rows only.
 
@@ -32,15 +32,16 @@ Verification: just docs-check
 | 16 | [`vla_w49a_data_combination`](comparison.md#vla_w49a_data_combination) | 1.0 | RC3 `development` | `CASA bug` | 558.56 | 416.15 | **1.34x** | 5/5 | – | 20/30 | 13/13 | `failed` |
 | 17 | [`vla_g55_flagging`](comparison.md#vla_g55_flagging) | 1.0 | RC1 `8f60772129` | `Accepted diff` | 794.84 | 770.46 | **1.03x** | 1/2 | 2/2 | – | 10/10 | `failed` |
 | 18 | [`vla_g192_bandpass_slope`](comparison.md#vla_g192_bandpass_slope) | 1.0 | RC3 `development` | `Pass` | 625.24 | 623.70 | **1.00x** | 1/1 | 9/9 | – | 22/22 | `pass` |
-| 19 | [`vla_mg0414_pband_line`](comparison.md#vla_mg0414_pband_line) | 1.0 | RC1† `8f60772129` | `CASA bug` | 5,211.41 | 4,051.32 | **1.29x** | 1/5 | 10/12 | 15/36 | 14/14 | `failed` |
-| 20 | [`vla_irc10216_spectral_line`](comparison.md#vla_irc10216_spectral_line) | 1.1 | RC1 `7c333f5e85` | `Accepted diff` | 553.21 | 158.41 | **3.49x** | 0/4 | 8/10 | 15/45 | 22/22 | `failed` |
-| 21 | [`vla_g55_imaging`](comparison.md#vla_g55_imaging) | 1.1 | RC1 `8f60772129` | `CASA bug` | 2,241.72 | 880.64 | **2.55x** | 0/1 | – | 93/121 | – | `failed` |
-| 22 | [`vla_sgra_source_subtraction`](comparison.md#vla_sgra_source_subtraction) | 1.1 | RC1 `7c333f5e85` | `Accepted diff` | 454.29 | 212.38 | **2.14x** | 6/6 | – | 53/63 | 3/3 | `failed` |
-| 23 | [`sim_alma_ppdisk`](comparison.md#sim_alma_ppdisk) | 1.0 | RC3 `fa950b4590` | `Accepted diff` | 14.88 | 10.66 | **1.40x** | 1 checked* | – | 11/15 | 4/4 | `failed` |
-| 24 | [`sim_vla_ppdisk`](comparison.md#sim_vla_ppdisk) | 1.0 | RC3 `fa950b4590` | `Pass` | 612.20 | 248.22 | **2.47x** | 14/14 | – | 134/134 | 29/29 | `pass` |
-| 25 | [`sim_alma_simalma`](comparison.md#sim_alma_simalma) | 1.0 | RC3 `fa950b4590` | `Pass` | 215.94 | 40.08 | **5.39x** | 5/5 | – | 55/55 | 14/14 | `pass` |
-| 26 | [`sim_aca`](comparison.md#sim_aca) | 1.0 | RC3 `fa950b4590` | `CASA bug` | 250.60 | 38.24 | **6.55x** | 6/6 | – | 34/38 | 8/8 | `failed` |
-|  | **25 paired runs** |  |  | **0 Fail** | **48,085.05** | **23,442.38** | **2.05x** | **61/76** | **54/60** | **746/983** | **251/251** |  |
+| 19 | [`vla_3c129_pband_continuum`](comparison.md#vla_3c129_pband_continuum) | 1.0 | RC1† `8f60772129` | `CASA bug` | 30,305.57 | 14,844.00 | **2.04x** | 1/3 | 2/12 | 6/32 | 22/23 | `failed` |
+| 20 | [`vla_mg0414_pband_line`](comparison.md#vla_mg0414_pband_line) | 1.0 | RC1† `8f60772129` | `CASA bug` | 5,211.41 | 4,051.32 | **1.29x** | 1/5 | 10/12 | 15/36 | 14/14 | `failed` |
+| 21 | [`vla_irc10216_spectral_line`](comparison.md#vla_irc10216_spectral_line) | 1.1 | RC1 `7c333f5e85` | `Accepted diff` | 553.21 | 158.41 | **3.49x** | 0/4 | 8/10 | 15/45 | 22/22 | `failed` |
+| 22 | [`vla_g55_imaging`](comparison.md#vla_g55_imaging) | 1.1 | RC1 `8f60772129` | `CASA bug` | 2,241.72 | 880.64 | **2.55x** | 0/1 | – | 93/121 | – | `failed` |
+| 23 | [`vla_sgra_source_subtraction`](comparison.md#vla_sgra_source_subtraction) | 1.1 | RC1 `7c333f5e85` | `Accepted diff` | 454.29 | 212.38 | **2.14x** | 6/6 | – | 53/63 | 3/3 | `failed` |
+| 24 | [`sim_alma_ppdisk`](comparison.md#sim_alma_ppdisk) | 1.0 | RC3 `fa950b4590` | `Accepted diff` | 14.88 | 10.66 | **1.40x** | 1 checked* | – | 11/15 | 4/4 | `failed` |
+| 25 | [`sim_vla_ppdisk`](comparison.md#sim_vla_ppdisk) | 1.0 | RC3 `fa950b4590` | `Pass` | 612.20 | 248.22 | **2.47x** | 14/14 | – | 134/134 | 29/29 | `pass` |
+| 26 | [`sim_alma_simalma`](comparison.md#sim_alma_simalma) | 1.0 | RC3 `fa950b4590` | `Pass` | 215.94 | 40.08 | **5.39x** | 5/5 | – | 55/55 | 14/14 | `pass` |
+| 27 | [`sim_aca`](comparison.md#sim_aca) | 1.0 | RC3 `fa950b4590` | `CASA bug` | 250.60 | 38.24 | **6.55x** | 6/6 | – | 34/38 | 8/8 | `failed` |
+|  | **26 paired runs** |  |  | **0 Fail** | **78,390.62** | **38,286.38** | **2.05x** | **62/79** | **56/72** | **752/1015** | **273/274** |  |
 
 - † RC1 native time paired with archived CASA time. The [oracle manifests](oracle-archives.json) retain the CASA script hashes. The [measurements](guides.json) give both script hashes where they differ.
 - * The ALMA disk simulation records one MS separately with 147,000 rows, `DATA` NRMS `2.31e-7` and exact flags, weights and sigma. As in RC3 the MS total counts only the standard per-MS tables.
