@@ -90,6 +90,7 @@ pub use immoments::{
 mod impbcor;
 pub(crate) mod impv;
 pub use impv::{ImagePvProduct, generate_image_pv};
+mod imstat_flux;
 mod imstat_log;
 mod lel_mask;
 
@@ -173,6 +174,7 @@ pub use edit_metadata::validate_imhead_image;
 pub use edit_metadata::validate_imhead_writable;
 use edit_metadata::*;
 use header_summary::*;
+use imstat_flux::{ImstatFlux, sample_channel_sums};
 pub(super) use moment_coordinates::patch_saved_coords_keyword;
 use moment_coordinates::*;
 pub(super) use regions::PixelRegion;
