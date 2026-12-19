@@ -9,12 +9,107 @@
   "ci": {
     "id": 50429168436,
     "url": "https://github.com/bglenden/casa-rs/actions/runs/50429168436",
-    "name": "CI"
+    "name": "CI",
+    "head_sha": "8f60772129785081eec1a142be7dca28cba6457f",
+    "conclusion": "success",
+    "jobs": [
+      {
+        "id": 155598042208,
+        "name": "coverage",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155598042481,
+        "name": "smoke",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155598042485,
+        "name": "ci_scope",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155598347680,
+        "name": "docs",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155598347696,
+        "name": "perf_tools",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155598347723,
+        "name": "python_package",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155598347769,
+        "name": "rust_checks",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155614654871,
+        "name": "lint_test",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      }
+    ],
+    "scope": "release"
   },
   "release_workflow": {
     "id": 50429171296,
     "url": "https://github.com/bglenden/casa-rs/actions/runs/50429171296",
-    "name": "Python Release"
+    "name": "Python Release",
+    "head_sha": "8f60772129785081eec1a142be7dca28cba6457f",
+    "conclusion": "success",
+    "jobs": [
+      {
+        "id": 155598049104,
+        "name": "Resolve release version",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155598558641,
+        "name": "Build release assets (linux-x86_64)",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155598558651,
+        "name": "Build release assets (macos-arm64)",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155598558754,
+        "name": "Build sdist",
+        "conclusion": "success",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155598560262,
+        "name": "release_checks",
+        "conclusion": "skipped",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      },
+      {
+        "id": 155610999266,
+        "name": "Publish release artifacts",
+        "conclusion": "skipped",
+        "head_sha": "8f60772129785081eec1a142be7dca28cba6457f"
+      }
+    ],
+    "publish": "skipped",
+    "linux": "Hosted cp310, cp311 and cp312 wheels and cp312 source smoke passed."
   },
   "previous_blocked_candidate": {
     "revision": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
@@ -122,7 +217,7 @@
     "bytes": 912711095,
     "source": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_6.6.6/Antennae_Band7_CalibratedData.tgz"
   },
-  "status": "Qualification blocked pending installed-wheel verification of the imstat fix",
+  "status": "Rebuilt package checks passed, tutorial qualification in progress",
   "original_checks": {
     "revision": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
     "installed": {
@@ -811,10 +906,9 @@
   "tutorials": {
     "executable": 27,
     "carried_forward": 15,
-    "fresh_pairs": 3,
+    "fresh_pairs": 5,
     "fresh_native_with_preserved_casa": 0,
     "pending": [
-      "alma_antennae_band7_imaging",
       "alma_3c286_band6_polarization",
       "vla_self_calibration",
       "vla_3c75_polarization",
@@ -823,12 +917,19 @@
       "vla_mg0414_pband_line",
       "vla_g55_imaging"
     ],
+    "verdicts": {
+      "Pass": 9,
+      "CASA bug": 5,
+      "Accepted diff": 5,
+      "Deferred": 1,
+      "Fail": 0
+    },
     "registry_sha256": "0e818be52ef61d16a2c241a06bebe6db81817435deb5638e260f767acac64101",
     "reference_evidence": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
-    "guide_records_sha256": "39952a1b15ca5056a6eaa934b888b623fcbf1ba10f333331214212ef108c618e",
-    "oracle_archives_sha256": "0336319e47b2305af034e054581760dd00afde78c49b5469aa4528fe45f8e7e1",
-    "comparison_sha256": "fac69fa67669250d2f647ee93c18702e252a4bb7a47b023ceffcf553bee80c7f",
-    "plot_count": 157,
+    "guide_records_sha256": "0dd2de95b34ddec30983c003c7ccaf200d5fb0ecf0fe890319d8e38ae66961d7",
+    "oracle_archives_sha256": "d5cc2427b4fccc04fff8cd755818e2072ca98c6f1b37d031962f8be32cf65d72",
+    "comparison_sha256": "f3074db5ae4cac44f5789b95410f6cb8b1175da6a614f1d0952c26d0e7424f5a",
+    "plot_count": 167,
     "python": "3.12.12",
     "wheel": "1.1.0rc1",
     "casa": "6.7.6-14",
@@ -839,7 +940,9 @@
     "sequence": "One guide at a time, CASA first for paired runs. Original CASA timings for the archived references.",
     "fresh_native": [
       "alma_first_look_line_imaging",
+      "alma_antennae_band7_imaging",
       "alma_iras16293_band9_imaging",
+      "vla_irc10216_spectral_line",
       "vla_sgra_source_subtraction"
     ],
     "vla_supplement": {
@@ -853,6 +956,7 @@
       },
       "source": "Full Mac CASA runtime nrao/VLA",
       "guides": [
+        "alma_antennae_band7_imaging",
         "vla_irc10216_spectral_line"
       ],
       "reason": "Both installations stopped at gencal(gc) on the trimmed snapshot because GainCurves was absent. Only the completed retry contributes timing. setjy also needs CalModels/3C286_A.im."
@@ -885,20 +989,194 @@
       },
       "warning": "CASA reported the age of the snapshot TAI_UTC table. All 41 rows and four columns match the full Mac CASA table exactly."
     },
-    "prior_reviewed": 18,
-    "prior_verdicts": {
-      "Pass": 9,
-      "CASA bug": 4,
-      "Accepted diff": 4,
-      "Deferred": 1,
-      "Fail": 0
-    },
-    "blocked": [
-      "vla_irc10216_spectral_line"
+    "unresolved_casa_rs_bugs": 0,
+    "paired_on_first_rehearsal": [
+      "alma_first_look_line_imaging",
+      "alma_iras16293_band9_imaging",
+      "vla_irc10216_spectral_line",
+      "vla_sgra_source_subtraction"
     ],
-    "unresolved_casa_rs_bugs": 1,
-    "blocker_evidence_sha256": "e1105e5c1fb81b01f5a4083b2301678ad762a6f4b85573d178fea362fe3f282e",
-    "blocked_run_plots": 22,
-    "blocked_reason": "IRC+10216 imstat regression requires verification using the corrected rehearsal wheel."
+    "first_rehearsal_revision": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+    "rechecked_statistic": "imstat-wheel.json"
+  },
+  "assets": {
+    "build-fftw.sh": {
+      "bytes": 1980,
+      "sha256": "067289a9ff360a1b59b91cb1747baf95f4b960f5ab3323c0d4b06f49439ab9f6"
+    },
+    "casa_rs_python-1.1.0rc1-cp310-cp310-macosx_11_0_arm64.whl": {
+      "bytes": 39292314,
+      "sha256": "0107a80ff6722875597a97e3e27f80ea093609e29ff37c2d103d835b890e5ac8"
+    },
+    "casa_rs_python-1.1.0rc1-cp311-cp311-macosx_11_0_arm64.whl": {
+      "bytes": 39292472,
+      "sha256": "8dfc135745d46f1545a87998fadf0bd4e6753bffcf8b3dd0a0103c8769d3a6bb"
+    },
+    "casa_rs_python-1.1.0rc1-cp312-cp312-macosx_11_0_arm64.whl": {
+      "bytes": 39268920,
+      "sha256": "bb7ff0c64a3c7310c94fc6e06b8a7d73d8540feebf4b7b8e6fcb5b0e63095632"
+    },
+    "fftw-3.3.11.tar.gz": {
+      "bytes": 4310712,
+      "sha256": "5630c24cdeb33b131612f7eb4b1a9934234754f9f388ff8617458d0be6f239a1"
+    },
+    "casa_rs_python-1.1.0rc1.tar.gz": {
+      "bytes": 35753021,
+      "sha256": "e6926bf0197a9cea08f8f0f578b35578208b5cd2af65753d807df9b7497f109c"
+    },
+    "casa_rs_python-1.1.0rc1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+      "bytes": 45004497,
+      "sha256": "2f6e104cd09adb33fa8305138b7e5d67aee2903e56aff3e1275037e0f814f871"
+    },
+    "casa_rs_python-1.1.0rc1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+      "bytes": 45003803,
+      "sha256": "c68dfd980a74e95a50aabd3df50daf0134f984272422c9ae22d99c80fd6e1fda"
+    },
+    "casa_rs_python-1.1.0rc1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+      "bytes": 45003844,
+      "sha256": "a3920771828f2fff98e5b320c5cf3fb4a680594584b7746431c175fd5e03bebd"
+    }
+  },
+  "zip_files": [
+    {
+      "name": "release-assets-macos-arm64",
+      "size_in_bytes": 122038111,
+      "id": 17286293703,
+      "digest": "sha256:e58306f8b50fe7a5527b57bbc8e58467d49815034db374b05abfdc59730e63b1",
+      "expires_at": "2027-03-19T02:03:33Z"
+    },
+    {
+      "name": "python-sdist",
+      "size_in_bytes": 35717365,
+      "id": 17286035601,
+      "digest": "sha256:7abea556bbcb6626f978601bd56705d68f3a47b48a4346488b7f2152ff7e2d9d",
+      "expires_at": "2027-03-19T02:03:33Z"
+    },
+    {
+      "name": "release-assets-linux-x86_64",
+      "size_in_bytes": 139103702,
+      "id": 17285874467,
+      "digest": "sha256:64b99f1843294acaa6620fb016b320677ca914929a245c71431a1806e386afde",
+      "expires_at": "2027-03-19T02:03:33Z"
+    }
+  ],
+  "bundle_sha256": "2015c55903ebe14ac0eceb04251a3aabd2644e0643fef44793d8ce5b99da6ca7",
+  "installed": {
+    "mac": {
+      "platform": "macosx",
+      "artifacts": {
+        "310": {
+          "asset": "casa_rs_python-1.1.0rc1-cp310-cp310-macosx_11_0_arm64.whl",
+          "extension_sha256": "994a96372ba239cb220da572562321c3405ba236cde888324a9c8e81e3b49045",
+          "imstat_passed": 13
+        },
+        "311": {
+          "asset": "casa_rs_python-1.1.0rc1-cp311-cp311-macosx_11_0_arm64.whl",
+          "extension_sha256": "0bfc1c5187d91d3c7733536a427f7cd4c86f47c1aac11cb1322ff073393acaa8",
+          "imstat_passed": 13
+        },
+        "312": {
+          "asset": "casa_rs_python-1.1.0rc1-cp312-cp312-macosx_11_0_arm64.whl",
+          "extension_sha256": "88a027ed6354cbca7c171d53b6370a94f1c7b259a315b9d06de9c94578542d85",
+          "imstat_passed": 25
+        },
+        "sdist": {
+          "asset": "casa_rs_python-1.1.0rc1.tar.gz",
+          "extension_sha256": "9da25a6bea85dc605c8d67bcc7356d8a70e2a3638724761b352ea1c89ababf5f",
+          "imstat_passed": 13
+        }
+      },
+      "log_sha256": "cd39449e87aec2e9442d4b1b54299408f1bbd3467df77c5e9f9c63cbf3c30417",
+      "isolation": "Each wheel in a fresh venv with pip check, version, installed path, exact extension bytes, cached verified measures snapshot and isolated tclean on mssel_test_small.ms.",
+      "rollback": {
+        "versions": [
+          "1.0.0rc3",
+          "1.1.0rc1",
+          "1.0.0rc3",
+          "1.1.0rc1"
+        ],
+        "fixture_tree_sha256": "c9d82c461cb6e8035fc5e045a5b9591d73b34fcbb119b354b5baa0c663d361e7",
+        "unchanged": true
+      },
+      "python_check": {
+        "test": "test_a_missing_input_image_is_a_parameter_error",
+        "passed": 1,
+        "junit_sha256": "ea680f8ab093f909d812c278f3729a35620835bf1ac64f527c1e55302deb0085"
+      },
+      "flux_controls": "imstat-wheel.json",
+      "gatekeeper": "Enabled. First isolated import and tclean passed on this previously used host.",
+      "source_build": "Fresh CPython 3.12 venv with verified unchanged SIMD FFTW 3.3.11, pip check, isolated tclean and imstat checks.",
+      "build_log_sha256": "438ade852c86b4489030dc0b84b8036f0c8d8c962b01a0f545d7c26957fbddff",
+      "source_build_control": {
+        "changed_rust_sources": {
+          "libs/casa/casa-imageanalysis/src/analysis/imstat_flux.rs": "de3effce1e8f65eeb45bf9e957ab566aad40b682d04409be1305cfacbebb6efc",
+          "libs/casa/casa-imageanalysis/src/analysis/mod.rs": "a6d99576cf80ad73fe7d10e4b7f219deed6c85cf4ef7a9b58ad3be67ff700e0c",
+          "libs/casa/casa-imageanalysis/src/analysis/regions.rs": "ffde22565719df09a5bb2616dbe7a0bf2ddea751b2bc60b593fc436f428048b3",
+          "libs/casa/casa-imageanalysis/src/analysis/statistics.rs": "9ab42019804c82f3b11251a1c887561b7160ad3576708b10e7e889abd9bec548",
+          "libs/casa/casa-imageanalysis/src/analysis/tests.rs": "e222b0d0fcb9387ede0047cb4bbc180d871134b1c8f5795bb32badbbfd5618f5"
+        },
+        "excluded_attempt": "New venv with a shared Cargo target reused the original casa-imageanalysis rlib. The extension matched the earlier build byte for byte and omitted multi-beam flux. The qualifying build used an empty target directory.",
+        "excluded_extension_sha256": "98e9f3a4f0905a87b2f5317633d82c959668d2da5409bbf1a1822ea4f598acc0",
+        "excluded_log_sha256": "f1aa70cfd6ba4166d82956ed2e269c1ff62f606ee5f056b3b2c9ccf344939da4"
+      }
+    },
+    "linux": {
+      "platform": "manylinux",
+      "artifacts": {
+        "310": {
+          "asset": "casa_rs_python-1.1.0rc1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "extension_sha256": "14d29d2e4e1d344fd14c571f8af056f4082bc0c75b8a24a5b693622ef2096451",
+          "imstat_passed": 13
+        },
+        "311": {
+          "asset": "casa_rs_python-1.1.0rc1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "extension_sha256": "44c24718372b51c79bc4c36fa261c64b99eeddfb73c7398604f785b67e74612c",
+          "imstat_passed": 13
+        },
+        "312": {
+          "asset": "casa_rs_python-1.1.0rc1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "extension_sha256": "565f765fa3010e749ae56c9a7efbd184afcbb599a7f14e6ccd88935f826d393c",
+          "imstat_passed": 13
+        }
+      },
+      "log_sha256": "7d28341de4fee445a0cad56d3951171817455b54d9dd349411aec721894afd8e",
+      "isolation": "Each wheel in a fresh venv with pip check, version, installed path, exact extension bytes, cached verified measures snapshot and isolated tclean on mssel_test_small.ms.",
+      "rollback": {
+        "versions": [
+          "1.0.0rc3",
+          "1.1.0rc1",
+          "1.0.0rc3",
+          "1.1.0rc1"
+        ],
+        "fixture_tree_sha256": "c9d82c461cb6e8035fc5e045a5b9591d73b34fcbb119b354b5baa0c663d361e7",
+        "unchanged": true
+      },
+      "python_check": {
+        "test": "test_a_missing_input_image_is_a_parameter_error",
+        "passed": 1,
+        "junit_sha256": "11791909384d9cb1e36a48fa763f76052c222e3663ccceac7b676a5acfbe0a4b"
+      },
+      "flux_controls": "imstat-wheel.json"
+    }
+  },
+  "receipt": "casa-rs-release-v1 8f60772129785081eec1a142be7dca28cba6457f 50429171296 50429168436 2015c55903ebe14ac0eceb04251a3aabd2644e0643fef44793d8ce5b99da6ca7 github",
+  "artifact_checks": {
+    "zip_sizes_and_sha256": true,
+    "version_and_licenses": true,
+    "asset_count": 9,
+    "bundle_verified": true,
+    "imstat_wheel_sha256": "8b09caa549991b248b19a9c9c7763d5f2e50a42206283d3f37063d5fa65bc775"
+  },
+  "retained_checks": {
+    "revision": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+    "reason": "Only the imstat task changed. Single-beam and multi-beam controls passed. All 21 previous noise statistics matched on the original native cube, including RMS. The guide uses only RMS for downstream imaging.",
+    "scope": [
+      "MSv2 to MSv4 to MSv2",
+      "focused science suites",
+      "T1.5",
+      "MT-MFS alpha controls",
+      "upstream imaging and deconvolution",
+      "first four paired guide runs"
+    ]
   }
 }

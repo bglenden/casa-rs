@@ -4,11 +4,43 @@ Truth class: current descriptive
 Last reality check: 2026-12-18
 Verification: just docs-check
 
-**Qualification in progress.** The [reviewed correction](irc10216.md#independent-review-and-regression-checks) for the IRC+10216 multi-beam flux issue merged in [#2820](https://github.com/bglenden/casa-rs/pull/2820) and [#2821](https://github.com/bglenden/casa-rs/pull/2821). The [new candidate](https://github.com/bglenden/casa-rs/commit/8f60772129785081eec1a142be7dca28cba6457f) at `8f60772129` is untagged. The guide review is paused until the rebuilt wheel passes the controls on the saved cubes. See [#2818](https://github.com/bglenden/casa-rs/issues/2818).
+**Qualification in progress.** The candidate is untagged.
+The [reviewed multi-beam flux correction](irc10216.md#independent-review-and-regression-checks)
+merged via [#2820](https://github.com/bglenden/casa-rs/pull/2820) and
+[#2821](https://github.com/bglenden/casa-rs/pull/2821). See the
+[release checkpoint](https://github.com/bglenden/casa-rs/issues/2818).
 
-## Rehearsal
+## Rehearsal at `8f60772129`
 
-[Release CI](https://github.com/bglenden/casa-rs/actions/runs/50429168436) and [Python Release](https://github.com/bglenden/casa-rs/actions/runs/50429171296) were dispatched on the new SHA. The [package record](final-package.json) preserves the [earlier rehearsal](https://github.com/bglenden/casa-rs/blob/3404c0b3ad4664e960caeb0730e489454444fb2a/docs/tutorial-parity/artifacts/1.1-rc1/final-package.json) at `7c333f5e85`. Its receipt cannot authorize this candidate.
+[Release CI](https://github.com/bglenden/casa-rs/actions/runs/50429168436) passed all eight jobs.
+[Python Release](https://github.com/bglenden/casa-rs/actions/runs/50429171296) built and tested the
+wheels and source package with publication skipped. We checked the three
+downloaded archives against GitHub's digests, then verified all nine files.
+The [package record](final-package.json) includes individual sizes, hashes,
+job IDs and the receipt for this candidate. The bundle SHA-256 is
+`2015c55903ebe14ac0eceb04251a3aabd2644e0643fef44793d8ce5b99da6ca7`.
+
+Fresh macOS arm64 and Linux x86-64 environments passed dependency,
+installed version, binary identity, isolated `tclean` and
+[flux checks](imstat-wheel.json) on CPython 3.10, 3.11 and 3.12. Gatekeeper
+was enabled on the Mac. We switched between published RC3 and the rebuilt
+RC1 on both hosts without changing the fixture. The Mac CPython 3.12 source
+build passed with the verified, unchanged NEON FFTW library. The hosted
+Linux build tested the source package on CPython 3.12.
+
+For source builds, use an empty `CARGO_TARGET_DIR`. Our first attempt
+shared this directory across rehearsals. Cargo reused the earlier
+`casa-imageanalysis` library and produced a byte-for-byte copy of the old
+extension. It passed `tclean` but omitted multi-beam flux. All five changed
+Rust files in the archive match the reviewed commit. Building that same
+archive in an empty target directory passed all 13 flux checks.
+
+Only the `imstat` implementation, its tests and the CASA behavior notes
+changed since the [first rehearsal](https://github.com/bglenden/casa-rs/blob/3404c0b3ad4664e960caeb0730e489454444fb2a/docs/tutorial-parity/artifacts/1.1-rc1/final-package.json).
+The [replay on both IRC+10216 noise cubes](irc10216.md#rebuilt-wheel-verification)
+restored flux and preserved the RMS used for subsequent imaging. The
+remaining package, conversion and imaging evidence below retains its
+original build identifier. Only the new receipt applies to this candidate.
 
 ## Original package checks at `7c333f5e85`
 
@@ -65,13 +97,10 @@ identifiers, timings and 122 paired plots remain attached to those runs.
 
 ### Tutorial progress
 
-IRC+10216 required a private copy of the measures bundle supplemented with
-`nrao/VLA` from the full Mac CASA runtime. The compact bundle lacks
-`GainCurves` and the `3C286_A.im` flux calibrator. The initial attempt
-stopped before the measurements and is excluded from timing.
+The first four pairs retain their original build and times. The [IRC+10216 flux replay](irc10216.md) used the new binary on both saved images. The IRC+10216 run and subsequent guides use a private copy of the measures snapshot with the VLA runtime tables added. The initial attempt lacked gain curves and is excluded from timing.
 
-Three fresh pairs cleared review. The fourth is [blocked](irc10216.md).
-The remaining eight runs are on hold.
+We reviewed 5 of 12 planned RC1 runs, including 5 fresh pairs
+and 0 native runs against archived CASA products.
 The [oracle inventory](oracle-archives.json) preserves reference hashes.
 
 CASA warned that its leap-second table was old. All 41 rows and four

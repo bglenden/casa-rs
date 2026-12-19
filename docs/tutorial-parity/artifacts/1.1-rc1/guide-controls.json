@@ -517,5 +517,490 @@
         }
       }
     }
+  },
+  "vla_irc10216_spectral_line": {
+    "verdict": "Accepted diff",
+    "analysis": "Eight of ten calibration tables agree. Small shifts in the times used to select solutions change flags in three scans, which changes the four MeasurementSets, statistical weights and downstream fluxes. Fifteen of 45 images pass directly. The largest remaining differences come from where the iterative deconvolution puts model components. Those differences propagate to the moments and spectral fit. The [installed wheel](irc10216.md#rebuilt-wheel-verification) restored the missing flux on the saved noise cube without changing the RMS used for cleaning.",
+    "controls": [
+      "On the same inputs, the paired gain and bandpass fits have identical flags and parameter NRMS at most `2.83e-6`. Both engines apply the same tables with identical flags. Changing sub-integration times by at most 10 µs in CASA alone shifts its bandpass by `0.001711` NRMS. See the [time and flag controls](irc10216.md#key-divergences-and-controls).",
+      "All ten extra PSF and weight differences disappear with CASA’s calibrated data. Twelve automatic and full-cube products match published RC3 exactly on those inputs. Holding each final model fixed brings paired restored images within `6.71e-7` NRMS and residuals within `1.52e-6`. The [original measurements](irc10216.json) retain every independent difference.",
+      "The first attempt lacked VLA gain curves. The successful pair used a private measures copy with the Mac CASA VLA tables and calibrator models. Only that pair contributes timing."
+    ],
+    "reviewed_products": [
+      [
+        "measurement_sets",
+        "TDRW0001_10s.ms.prior"
+      ],
+      [
+        "measurement_sets",
+        "irc10216.ms"
+      ],
+      [
+        "measurement_sets",
+        "irc10216.ms.contsub"
+      ],
+      [
+        "measurement_sets",
+        "irc10216.ms.contsub.cvel"
+      ],
+      [
+        "caltables",
+        "cal.bp"
+      ],
+      [
+        "caltables",
+        "cal.gn"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_autom.image"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_autom.mask"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_autom.model"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_autom.psf"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_autom.residual"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_autom.sumwt"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_cont.image"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_cont.residual"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_dirty.psf"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_dirty.sumwt"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_full.image"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_full.integrated"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_full.mask"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_full.maximum"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_full.model"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_full.psf"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_full.residual"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_full.sumwt"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_full.weighted_coord"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_full.weighted_dispersion_coord"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_interactive.image"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_interactive.model"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_interactive.psf"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_interactive.residual"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_interactive.sumwt"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_noise.image"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_noise.psf"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_noise.residual"
+      ],
+      [
+        "images",
+        "IRC+10216_HC3N_noise.sumwt"
+      ],
+      [
+        "images",
+        "IRC+10216_pv.image"
+      ]
+    ],
+    "raw_comparison_sha256": "3d144f426f56d7ef0f4f8c644550454b327c3ed0571b06836f4936a42a092dc4",
+    "controls_file": "irc10216.json",
+    "correction_file": "imstat-wheel.json",
+    "installed_control": {
+      "native_flux": 0.08093875355221444,
+      "casa_flux": 0.0809276110762515,
+      "rms_before": 0.001033420522111205,
+      "rms_after": 0.001033420522111205,
+      "same_input_original_fields_verified": [
+        "blc",
+        "blcf",
+        "max",
+        "maxpos",
+        "maxposf",
+        "mean",
+        "medabsdevmed",
+        "median",
+        "min",
+        "minpos",
+        "minposf",
+        "npts",
+        "q1",
+        "q3",
+        "quartile",
+        "rms",
+        "sigma",
+        "sum",
+        "sumsq",
+        "trc",
+        "trcf"
+      ],
+      "noise_stats_differences": [],
+      "rtol": 0.001,
+      "atol": 1e-05,
+      "original_run": "7c333f5e85b7838c899d66bbcab7f084a4c03660"
+    }
+  },
+  "alma_antennae_band7_imaging": {
+    "verdict": "CASA bug",
+    "analysis": "Before self-calibration, the northern and southern continuum images agree within `1.42e-6` NRMS. The line cubes use Briggs weighting. CASA rotates the baselines while forming the density grid, then looks up weights in a different frame. The resulting PSF differences alter deconvolution and the models used for the two gain tables. The later flag choices change the calibrated data, line moments, FITS exports and moment statistics.",
+    "controls": [
+      "Before self-calibration the two line PSFs differ by `0.00520` and `0.00802` NRMS (#712 and #818). At the 581 northern and 1,395 southern mask differences, the retained primary beam is within `0.000421` of the 0.2 cutoff. On southern channel 38 CASA reaches `−9.506 Jy/beam` at a beam response of `0.200366`.",
+      "The [flag and beam readback](antennae-controls.py) matches the recorded `CTTimeInterp1` pattern. CASA alone flags 36 northern rows on scan 17 and 520 southern rows on scan 13, all involving antenna 9. Only the native run flags 11 southern rows on scan 64 involving antenna 6, at the shifted solution boundary. These account for all 185,976 flag differences. The [controls](guide-controls.json) include measurements before and after self-calibration.",
+      "The registry download returned HTTP 404. The [pre-staged archive](README.md#reproducing-antennae-band-7) matches the size and SHA-256 in the candidate’s Rust catalog."
+    ],
+    "reviewed_products": [
+      [
+        "measurement_sets",
+        "Antennae_North.cal.ms.contsub"
+      ],
+      [
+        "measurement_sets",
+        "Antennae_South.cal.ms.contsub"
+      ],
+      [
+        "caltables",
+        "north_self_1.pcal"
+      ],
+      [
+        "caltables",
+        "south_self_1.pcal"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.image"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.model"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.pb"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_coord"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom0"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.pcal1.model"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.pcal1.pb"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.pcal1.psf"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.pcal1.residual"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.pcal1.weight"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.psf"
+      ],
+      [
+        "images",
+        "Antennae_North.CO3_2Line.Clean.residual"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.image"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.model"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pb"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_coord"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom0"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pcal1.model"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pcal1.pb"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pcal1.psf"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pcal1.residual"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pcal1.sumwt"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.pcal1.weight"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.psf"
+      ],
+      [
+        "images",
+        "Antennae_South.CO3_2Line.Clean.residual"
+      ],
+      [
+        "fits",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.fits"
+      ],
+      [
+        "fits",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom0.fits"
+      ],
+      [
+        "fits",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_coord.fits"
+      ],
+      [
+        "fits",
+        "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord.fits"
+      ],
+      [
+        "fits",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.fits"
+      ],
+      [
+        "fits",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom0.fits"
+      ],
+      [
+        "fits",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_coord.fits"
+      ],
+      [
+        "fits",
+        "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord.fits"
+      ]
+    ],
+    "raw_comparison_sha256": "78560e6790b6ca0b96114d2d4d17b524f29908a26f492f76669fffc45c4d69a0",
+    "diagnostics": {
+      "Antennae_North": {
+        "flag_groups": [
+          {
+            "observation": 0,
+            "scan": 17,
+            "fields": [
+              10
+            ],
+            "antennas": [
+              9
+            ],
+            "rows": 36,
+            "casa_only": 11808,
+            "native_only": 0
+          }
+        ],
+        ".CO3_2Line.Clean": {
+          "mask_differences": 581,
+          "max_unmasked_distance_to_pb_limit": 0.0002897411584854015,
+          "casa_min": {
+            "value": -0.21613553166389465,
+            "channel": 43,
+            "pb": 0.9315180778503418
+          },
+          "native_min": {
+            "value": -0.2150813788175583,
+            "channel": 43,
+            "pb": 0.930128812789917
+          }
+        },
+        ".CO3_2Line.Clean.pcal1": {
+          "mask_differences": 2546,
+          "max_unmasked_distance_to_pb_limit": 0.001366111636161793,
+          "casa_min": {
+            "value": -0.18614411354064941,
+            "channel": 43,
+            "pb": 0.9312601089477539
+          },
+          "native_min": {
+            "value": -0.18802319467067719,
+            "channel": 43,
+            "pb": 0.9312240481376648
+          }
+        }
+      },
+      "Antennae_South": {
+        "flag_groups": [
+          {
+            "observation": 0,
+            "scan": 13,
+            "fields": [
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29
+            ],
+            "antennas": [
+              9
+            ],
+            "rows": 520,
+            "casa_only": 170560,
+            "native_only": 0
+          },
+          {
+            "observation": 3,
+            "scan": 64,
+            "fields": [
+              22
+            ],
+            "antennas": [
+              6
+            ],
+            "rows": 11,
+            "casa_only": 0,
+            "native_only": 3608
+          }
+        ],
+        ".CO3_2Line.Clean": {
+          "mask_differences": 1395,
+          "max_unmasked_distance_to_pb_limit": 0.0004209756851196178,
+          "casa_min": {
+            "value": -9.505868911743164,
+            "channel": 38,
+            "pb": 0.20036569237709045
+          },
+          "native_min": {
+            "value": -2.064650774002075,
+            "channel": 38,
+            "pb": 0.5232457518577576
+          }
+        },
+        ".CO3_2Line.Clean.pcal1": {
+          "mask_differences": 9758,
+          "max_unmasked_distance_to_pb_limit": 0.001448872685432423,
+          "casa_min": {
+            "value": -0.13804477453231812,
+            "channel": 30,
+            "pb": 0.9676638245582581
+          },
+          "native_min": {
+            "value": -0.1326456069946289,
+            "channel": 30,
+            "pb": 0.9690460562705994
+          }
+        }
+      }
+    },
+    "diagnostics_script_sha256": "de78618a2aa89d1e6457ea41e8b0494e6a9a542543ab04e5e8741d0feb838d59"
   }
 }

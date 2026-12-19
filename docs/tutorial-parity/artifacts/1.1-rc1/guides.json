@@ -1,6 +1,6 @@
 {
   "registry_sha256": "0e818be52ef61d16a2c241a06bebe6db81817435deb5638e260f767acac64101",
-  "candidate_inventory_at": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+  "candidate_inventory_at": "8f60772129785081eec1a142be7dca28cba6457f",
   "platform": "macOS 27.2.1 arm64",
   "casa": "6.7.6.14",
   "carried_from": {
@@ -5813,8 +5813,1004 @@
           }
         }
       ],
-      "provenance": "RC1 paired with fresh CASA",
+      "provenance": "Original RC1 paired run at `7c333f5e85`. Time and unmodified comparison retained.",
       "verdict": "Pass"
+    },
+    {
+      "id": "alma_antennae_band7_imaging",
+      "guide_oldid": 41615,
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=AntennaeBand7_Imaging_6.6.6",
+      "candidate_script_sha256": "606a81d4f388859218f2510d55b128fb41f0d6d807314609fdde82c04cce103a",
+      "rc1_script_sha256": "606a81d4f388859218f2510d55b128fb41f0d6d807314609fdde82c04cce103a",
+      "casa_script_sha256": "606a81d4f388859218f2510d55b128fb41f0d6d807314609fdde82c04cce103a",
+      "phase": "1.1",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_6.6.6/Antennae_Band7_CalibratedData.tgz",
+          "filename": "Antennae_Band7_CalibratedData.tgz",
+          "sha256": "1976fea9239dea06c144c963c3750b03e7c53e82787f0a3c46b72fe17b5df339",
+          "extract": true,
+          "requires": [
+            "Antennae_Band7_CalibratedData/Antennae_North.cal.ms",
+            "Antennae_Band7_CalibratedData/Antennae_South.cal.ms"
+          ],
+          "bytes": 912711095,
+          "registry_url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_CalibratedData.tgz"
+        }
+      ],
+      "state": "failed",
+      "runs": [
+        {
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 668.645,
+          "native_seconds": 467.403,
+          "casa_log_sha256": "057db55cbb5377b963399010791aefa5e233851a5f53aca048dffeafa853165b",
+          "native_log_sha256": "8a323e2a4f90156dd6e7a393e81912fbbaf58983cd0303baa02b646975ead5dc",
+          "compare_log_sha256": "187e507a0d467658ba2eb2a347d464c13e781ab614c7554855f8f2588872bf67",
+          "original_comparison_sha256": "78560e6790b6ca0b96114d2d4d17b524f29908a26f492f76669fffc45c4d69a0",
+          "casa_summary_sha256": "54af40e29706074537320d292eafb9f9c521dcd49b59eb271158f71db2aa4269",
+          "native_summary_sha256": "fb96f6ca377fa5ee8a4b95fadf8cfee1c7d907f4d7bfccbb01224a5d5fe29828",
+          "state": "failed",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "alma_antennae_band7_imaging",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 23,
+                  "scans": 17,
+                  "rows": 75895
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 23,
+                  "scans": 17,
+                  "rows": 75895
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "Antennae_North.cal.ms.contsub": {
+                "rows": 75895,
+                "native_rows": 75895,
+                "samples": 25197140,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 11808,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 22022248,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 0.0022719986277471107,
+                  "CORRECTED_DATA": 0.002107646699065769,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": false
+              },
+              "Antennae_South.cal.ms.contsub": {
+                "rows": 119010,
+                "native_rows": 119010,
+                "samples": 39511320,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 174168,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 36246296,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 5.069407618402654e-11,
+                  "MODEL_DATA": 0.014648738462000233,
+                  "CORRECTED_DATA": 0.025139128534880664,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": false
+              }
+            },
+            "caltables": {
+              "north_self_1.pcal": {
+                "rows": 60,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 45,
+                "cparam_nrms": 0.0015638864382332277,
+                "passed": false,
+                "snr_nrms": 0.002687673353613647
+              },
+              "south_self_1.pcal": {
+                "rows": 154,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 121,
+                "cparam_nrms": 0.02514858863607039,
+                "passed": false,
+                "snr_nrms": 0.02962014399689265
+              }
+            },
+            "images": {
+              "Antennae_North.CO3_2Line.Clean.image": {
+                "shape_equal": true,
+                "mask_mismatch": 581,
+                "finite": true,
+                "nrms": 0.013548845579387004,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.CO3_2Line.Clean.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.45397909440753503,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 581,
+                "finite": true,
+                "nrms": 0.00019421690179691187,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.image": {
+                "shape_equal": true,
+                "mask_mismatch": 2546,
+                "finite": true,
+                "nrms": 0.012678730673448393,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_coord": {
+                "shape_equal": true,
+                "mask_mismatch": 97,
+                "finite": true,
+                "nrms": 0.0007698186477396826,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord": {
+                "shape_equal": true,
+                "mask_mismatch": 97,
+                "finite": true,
+                "nrms": 0.08192384891803176,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.image.mom0": {
+                "shape_equal": true,
+                "mask_mismatch": 35,
+                "finite": true,
+                "nrms": 0.003949897765539018,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.42475918306344856,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 2546,
+                "finite": true,
+                "nrms": 0.0009132323023304075,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.007883967008472385,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 2546,
+                "finite": true,
+                "nrms": 0.03243955397043059,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0008414481613204386,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.001474350894954341,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.005202336932787784,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 581,
+                "finite": true,
+                "nrms": 0.02940932974621203,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00017879641377145124,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.CO3_2Line.Clean.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0002948399077019218,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Clean.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.0967798065365948e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Clean.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Clean.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.586070932943161e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Clean.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.003311943161983e-08,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Clean.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.0325626053548737e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Clean.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.1163350613964369e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Clean.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Clean.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.423286122019582e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Dirty.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.1387781887699988e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Dirty.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Dirty.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.552887009292988e-08,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Dirty.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.726792288088549e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Dirty.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.1387781887699988e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Dirty.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_North.Cont.Dirty.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.8903379942829973e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.CO3_2Line.Clean.image": {
+                "shape_equal": true,
+                "mask_mismatch": 1395,
+                "finite": true,
+                "nrms": 0.6748688142617872,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.CO3_2Line.Clean.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.785948158222056,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 1395,
+                "finite": true,
+                "nrms": 0.00029932286343368586,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.image": {
+                "shape_equal": true,
+                "mask_mismatch": 9758,
+                "finite": true,
+                "nrms": 0.06755906559059058,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_coord": {
+                "shape_equal": true,
+                "mask_mismatch": 4208,
+                "finite": true,
+                "nrms": 0.006522943598703868,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord": {
+                "shape_equal": true,
+                "mask_mismatch": 4208,
+                "finite": true,
+                "nrms": 0.28379740058098624,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.image.mom0": {
+                "shape_equal": true,
+                "mask_mismatch": 156,
+                "finite": true,
+                "nrms": 0.04160292653599692,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.5453299921758084,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 9758,
+                "finite": true,
+                "nrms": 0.0020280653988517658,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.036343311687693496,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 9758,
+                "finite": true,
+                "nrms": 0.11484766087526284,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.004181188571004812,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0029995192099073866,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.008024264481036094,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 1395,
+                "finite": true,
+                "nrms": 0.2823411432868011,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00046317801606236386,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.CO3_2Line.Clean.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00046613009014635483,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.Cont.Clean.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.4119482062569052e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.Cont.Clean.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.Cont.Clean.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.47876108449673e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.Cont.Clean.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 8.978480028362179e-08,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.Cont.Clean.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.7417036931151176e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.Cont.Clean.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.4334524411491209e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.Cont.Clean.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Antennae_South.Cont.Clean.weight": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 6.023940277038344e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              }
+            },
+            "fits": {
+              "Antennae_North.Cont.Clean.image.fits": {
+                "shape": [
+                  500,
+                  500,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 0,
+                "unit_equal": true,
+                "nrms": 1.0967798065365948e-06,
+                "passed": true
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.image.fits": {
+                "shape": [
+                  500,
+                  500,
+                  70,
+                  1
+                ],
+                "mask_mismatch": 2546,
+                "unit_equal": true,
+                "nrms": 0.012678730673448393,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.image.mom0.fits": {
+                "shape": [
+                  500,
+                  500,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 35,
+                "unit_equal": true,
+                "nrms": 0.003949897765539018,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_coord.fits": {
+                "shape": [
+                  500,
+                  500,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 97,
+                "unit_equal": true,
+                "nrms": 0.0007698186477396826,
+                "passed": false
+              },
+              "Antennae_North.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord.fits": {
+                "shape": [
+                  500,
+                  500,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 97,
+                "unit_equal": true,
+                "nrms": 0.08192384891803176,
+                "passed": false
+              },
+              "Antennae_South.Cont.Clean.image.fits": {
+                "shape": [
+                  750,
+                  750,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 0,
+                "unit_equal": true,
+                "nrms": 1.4119482062569052e-06,
+                "passed": true
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.image.fits": {
+                "shape": [
+                  750,
+                  750,
+                  70,
+                  1
+                ],
+                "mask_mismatch": 9758,
+                "unit_equal": true,
+                "nrms": 0.06755906559059058,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.image.mom0.fits": {
+                "shape": [
+                  750,
+                  750,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 156,
+                "unit_equal": true,
+                "nrms": 0.04160292653599692,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_coord.fits": {
+                "shape": [
+                  750,
+                  750,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 4208,
+                "unit_equal": true,
+                "nrms": 0.006522943598703868,
+                "passed": false
+              },
+              "Antennae_South.CO3_2Line.Clean.pcal1.image.mom.weighted_dispersion_coord.fits": {
+                "shape": [
+                  750,
+                  750,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 4208,
+                "unit_equal": true,
+                "nrms": 0.28379740058098624,
+                "passed": false
+              }
+            },
+            "pngs": {
+              "Antennae_North-AMPvsCH.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_antennae_band7_imaging/Antennae_North-AMPvsCH.side_by_side.png"
+              },
+              "Antennae_South-AMPvsCH.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_antennae_band7_imaging/Antennae_South-AMPvsCH.side_by_side.png"
+              },
+              "North_CO3_2_vel.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_antennae_band7_imaging/North_CO3_2_vel.side_by_side.png"
+              },
+              "North_selfchan_data.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_antennae_band7_imaging/North_selfchan_data.side_by_side.png"
+              },
+              "North_selfchan_model.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_antennae_band7_imaging/North_selfchan_model.side_by_side.png"
+              },
+              "South_CO3_2_vel.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_antennae_band7_imaging/South_CO3_2_vel.side_by_side.png"
+              },
+              "South_selfchan_data.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_antennae_band7_imaging/South_selfchan_data.side_by_side.png"
+              },
+              "South_selfchan_model.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_antennae_band7_imaging/South_selfchan_model.side_by_side.png"
+              },
+              "north_pcal1_phase_AntennaDV02@A015,DV04@J505,DV06@T704,DV07@A004,DV08@A072,DV09@A008,DV10@A009,DV11@A016,PM01@T702,PM02@A017,PM03@J504,DV05@A067,DV12@A011,DV01@A137,DV13@A075.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_antennae_band7_imaging/north_pcal1_phase_AntennaDV02@A015,DV04@J505,DV06@T704,DV07@A004,DV08@A072,DV09@A008,DV10@A009,DV11@A016,PM01@T702,PM02@A017,PM03@J504,DV05@A067,DV12@A011,DV01@A137,DV13@A075.side_by_side.png"
+              },
+              "south_pcal1_phase_AntennaDV02@A015,DV04@J505,DV06@T704,DV07@A004,DV08@A072,DV09@A008,DV10@A009,DV11@A016,PM01@T702,PM02@A017,PM03@J504,DV05@A067,DV12@A011,DV13@A075.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_antennae_band7_imaging/south_pcal1_phase_AntennaDV02@A015,DV04@J505,DV06@T704,DV07@A004,DV08@A072,DV09@A008,DV10@A009,DV11@A016,PM01@T702,PM02@A017,PM03@J504,DV05@A067,DV12@A011,DV13@A075.side_by_side.png"
+              }
+            },
+            "summary_diffs": [
+              "imstat_north_mom0.medabsdevmed.[0].0.6344003989361227 != 0.6331710601225495",
+              "imstat_north_mom0.median.[0].0.01096955081447959 != 0.011512436904013157",
+              "imstat_north_mom0.min.[0].-11.530387878417969 != -11.507380485534668",
+              "imstat_north_mom0.minpos.[0].257 != 258",
+              "imstat_north_mom0.minpos.[1].245 != 246",
+              "imstat_north_mom0.minposf.'12:01:52.895, -18.52.03.570, I, 3.44008e+11Hz' != '12:01:52.885, -18.52.03.440, I, 3.44008e+11Hz'",
+              "imstat_north_mom0.q3.[0].0.6665694117546082 != 0.6656550168991089",
+              "imstat_north_mom0.quartile.[0].1.2686437368392944 != 1.2671830654144287",
+              "imstat_south_mom0.flux.[0].1436.99044181926 != 1409.7568410102404",
+              "imstat_south_mom0.max.[0].45.19981002807617 != 45.44413757324219",
+              "imstat_south_mom0.mean.[0].0.3943015596052081 != 0.386785535601575",
+              "imstat_south_mom0.medabsdevmed.[0].0.7328387191519141 != 0.734835147857666",
+              "imstat_south_mom0.median.[0].0.017760842107236385 != 0.017676355317234993",
+              "imstat_south_mom0.min.[0].-8.781508445739746 != -9.151729583740234",
+              "imstat_south_mom0.minpos.[0].291 != 292",
+              "imstat_south_mom0.minposf.'12:01:54.785, -18.53.02.200, I, 3.44262e+11Hz' != '12:01:54.776, -18.53.02.200, I, 3.44262e+11Hz'",
+              "imstat_south_mom0.q1.[0].-0.6925126910209656 != -0.6979326605796814",
+              "imstat_south_mom0.q3.[0].0.7735533118247986 != 0.7746536731719971",
+              "imstat_south_mom0.quartile.[0].1.4660660028457642 != 1.4725863337516785",
+              "imstat_south_mom0.rms.[0].3.2210480564755906 != 3.2050306280251535",
+              "imstat_south_mom0.sigma.[0].3.196832114557149 != 3.181615384623575",
+              "imstat_south_mom0.sum.[0].68640.80409919383 != 67296.81533931804",
+              "imstat_south_mom0.sumsq.[0].1806126.9636375154 != 1787263.788611534"
+            ],
+            "passed": false
+          },
+          "plot_sha256": {
+            "Antennae_North-AMPvsCH.side_by_side.png": "6085f2819e2c29ff09e11058e8b5bb5c7003f6580e41791cb3e5de131fa891f2",
+            "Antennae_South-AMPvsCH.side_by_side.png": "ccae47f78c8cb26bfdc4e4d2611bb8e7ca101fcf8348d165c651eee4221b3bdb",
+            "North_CO3_2_vel.side_by_side.png": "4fc77afa6920e719c566dc8b9e3dfb34e5df6a66d5298b3d5ebd00158d6074dc",
+            "North_selfchan_data.side_by_side.png": "b871c36d3d79fff4232f16b8af1d8cdc332ccef57cc4423b1cd62d91c232c118",
+            "North_selfchan_model.side_by_side.png": "ce072b646a0727309250424bb6fd8a8ce14e1dad761c735b9172bd0c8e7801e5",
+            "South_CO3_2_vel.side_by_side.png": "c3b546f1b24a6867f5549f3ae251da3d8573f6c31961180a94f7381de1f65966",
+            "South_selfchan_data.side_by_side.png": "8c6bd833c12e0eb1a34a2690c5e81af5dfa44270ef609c3fc6a30c16bbf918fa",
+            "South_selfchan_model.side_by_side.png": "8ce6e4a6ef35474c130261dfd7cded9884a5f4bcf85106e49f13cf4da3f1a80c",
+            "north_pcal1_phase_AntennaDV02@A015,DV04@J505,DV06@T704,DV07@A004,DV08@A072,DV09@A008,DV10@A009,DV11@A016,PM01@T702,PM02@A017,PM03@J504,DV05@A067,DV12@A011,DV01@A137,DV13@A075.side_by_side.png": "8dfb2770f8182362d8030c660c2cff6315c56976a12c08a39235fde5ccd92cbc",
+            "south_pcal1_phase_AntennaDV02@A015,DV04@J505,DV06@T704,DV07@A004,DV08@A072,DV09@A008,DV10@A009,DV11@A016,PM01@T702,PM02@A017,PM03@J504,DV05@A067,DV12@A011,DV13@A075.side_by_side.png": "b47b29b476f8bd5f4a69c7984d8dc26506950cb0b591ced972ab10b9b452aac9"
+          }
+        }
+      ],
+      "provenance": "RC1 paired with fresh CASA",
+      "verdict": "CASA bug",
+      "measures": "Private trimmed snapshot copy supplemented with nrao/VLA from the Mac CASA runtime."
     },
     {
       "id": "alma_iras16293_band9_imaging",
@@ -6647,7 +7643,7 @@
           }
         }
       ],
-      "provenance": "RC1 paired with fresh CASA",
+      "provenance": "Original RC1 paired run at `7c333f5e85`. Time and unmodified comparison retained.",
       "verdict": "CASA bug"
     },
     {
@@ -8590,6 +9586,1101 @@
       "verdict": "Pass"
     },
     {
+      "id": "vla_irc10216_spectral_line",
+      "guide_oldid": 42680,
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=VLA_high_frequency_Spectral_Line_tutorial_-_IRC%2B10216-CASA6.7.2",
+      "candidate_script_sha256": "120538218430ba29d20554f7ccfa2c0822e9da53ff3406df42525eac427391ca",
+      "rc1_script_sha256": "120538218430ba29d20554f7ccfa2c0822e9da53ff3406df42525eac427391ca",
+      "casa_script_sha256": "120538218430ba29d20554f7ccfa2c0822e9da53ff3406df42525eac427391ca",
+      "phase": "1.1",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/IRC10216/TDRW0001_10s.ms.tgz",
+          "filename": "TDRW0001_10s.ms.tgz",
+          "sha256": "96292e62103b51a456e9a6620ffab54ca00785448935122eaf714aa5b21308cb",
+          "extract": true,
+          "requires": [
+            "TDRW0001_10s.ms"
+          ],
+          "bytes": 1068298240
+        }
+      ],
+      "state": "failed",
+      "runs": [
+        {
+          "native_build": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 553.207,
+          "native_seconds": 158.405,
+          "casa_log_sha256": "cffd4d8449fa06fd4834ea6ae70a5d345da795859cf621684e8b6b4e8336c8ec",
+          "native_log_sha256": "e767472460bdbfed3125b73c96313876e1505e8efe922cc243e3b783629f4a3f",
+          "compare_log_sha256": "3dcbe6846ca31038383f172ba577f0e1096be8d83ff7b68832ba5c3bfd6ffdf3",
+          "original_comparison_sha256": "3d144f426f56d7ef0f4f8c644550454b327c3ed0571b06836f4936a42a092dc4",
+          "casa_summary_sha256": "7c83780853e27dcd91b352a5b19ea5da758420c2afe45deb34b6c7dfe59a0aab",
+          "native_summary_sha256": "e5cf99e1f77a4b0d65785776ba3b766bf5956af3b9528114ce1a26918b3c0167",
+          "state": "failed",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "vla_irc10216_spectral_line",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 4,
+                  "scans": 47,
+                  "rows": 472674
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 4,
+                  "scans": 47,
+                  "rows": 472674
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "TDRW0001_10s.ms.prior": {
+                "rows": 472674,
+                "native_rows": 472674,
+                "samples": 121004544,
+                "checked_flagged_samples": false,
+                "row_order_equal": true,
+                "flag_disagreements": 1123840,
+                "row_flag_disagreements": 650,
+                "common_unflagged_samples": 100947200,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 1.3449479789851388e-07,
+                  "MODEL_DATA": 8.27303318121339e-08,
+                  "CORRECTED_DATA": 0.002914079279218056,
+                  "WEIGHT": 1.4525145372224626e-07,
+                  "SIGMA": 8.352415104132872e-08
+                },
+                "passed": false
+              },
+              "irc10216.ms": {
+                "rows": 284080,
+                "native_rows": 284080,
+                "samples": 32953280,
+                "checked_flagged_samples": false,
+                "row_order_equal": true,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 32953280,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.003996312425808861,
+                  "WEIGHT": 1.4633163170245258e-07,
+                  "SIGMA": 8.401277886128184e-08
+                },
+                "passed": false
+              },
+              "irc10216.ms.contsub": {
+                "rows": 284080,
+                "native_rows": 284080,
+                "samples": 32953280,
+                "checked_flagged_samples": false,
+                "row_order_equal": true,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 32953280,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.003996656412902732,
+                  "WEIGHT": 0.006970619691535161,
+                  "SIGMA": 0.003545029865144804
+                },
+                "passed": false
+              },
+              "irc10216.ms.contsub.cvel": {
+                "rows": 142040,
+                "native_rows": 142040,
+                "samples": 2840800,
+                "checked_flagged_samples": false,
+                "row_order_equal": true,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 2840800,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0022730270753459226,
+                  "WEIGHT": 0.0036437945972426474,
+                  "SIGMA": 0.00204185693143122
+                },
+                "passed": false
+              }
+            },
+            "caltables": {
+              "cal.ant": {
+                "rows": 27,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 81,
+                "cparam_nrms": 0.0,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "cal.gc": {
+                "rows": 54,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 432,
+                "cparam_nrms": 0.0,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "cal.tau": {
+                "rows": 54,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 54,
+                "cparam_nrms": 0.0,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "cal.dly": {
+                "rows": 54,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 108,
+                "cparam_nrms": 5.0424725106675025e-05,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "cal.pbp": {
+                "rows": 1728,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 2272,
+                "cparam_nrms": 5.38906224113946e-07,
+                "passed": true,
+                "snr_nrms": 1.3139162328231003e-06
+              },
+              "cal.bp": {
+                "rows": 54,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 6656,
+                "cparam_nrms": 0.0017107951687095487,
+                "passed": false,
+                "snr_nrms": 0.030248000049258206
+              },
+              "cal.ign": {
+                "rows": 26055,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 33314,
+                "cparam_nrms": 0.00020761177071036604,
+                "passed": true,
+                "snr_nrms": 0.00010267606182401407
+              },
+              "cal.sgn": {
+                "rows": 1404,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 2700,
+                "cparam_nrms": 5.258951524742182e-05,
+                "passed": true,
+                "snr_nrms": 7.082785158810031e-05
+              },
+              "cal.gn": {
+                "rows": 1404,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 2636,
+                "cparam_nrms": 0.0020560584433480483,
+                "passed": false,
+                "snr_nrms": 0.011249165524528456
+              },
+              "cal.flx": {
+                "rows": 162,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 324,
+                "cparam_nrms": 0.0007400561886869261,
+                "passed": true,
+                "snr_nrms": 0.0
+              }
+            },
+            "images": {
+              "IRC+10216_HC3N_autom.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.006450732785393106,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_autom.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.06774682892485559,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_autom.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.11777864008341576,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_autom.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_autom.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0010574984245749917,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_autom.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.02212429297890588,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_autom.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0010848610956004337,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_cont.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.003755719896453063,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_cont.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_cont.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00035106606786293226,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_cont.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_cont.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.854887384810539e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_cont.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.004628840513228989,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_cont.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 6.865621275270427e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_dirty.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0009347895168764666,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_dirty.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_dirty.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_dirty.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0010574320620935684,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_dirty.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0009347895168764666,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_dirty.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.001084882188161754,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_full.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.04172562193195335,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_full.integrated": {
+                "shape_equal": true,
+                "mask_mismatch": 648,
+                "finite": true,
+                "nrms": 0.012247568847099842,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_full.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.19917697443910196,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_full.maximum": {
+                "shape_equal": true,
+                "mask_mismatch": 648,
+                "finite": true,
+                "nrms": 0.011948002061123467,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_full.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.1821032433764705,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_full.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_full.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0010799069700676508,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_full.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.09924289944344898,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_full.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0010909079862430984,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_full.weighted_coord": {
+                "shape_equal": true,
+                "mask_mismatch": 648,
+                "finite": true,
+                "nrms": 0.022878631120443364,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_full.weighted_dispersion_coord": {
+                "shape_equal": true,
+                "mask_mismatch": 648,
+                "finite": true,
+                "nrms": 0.08989551985358413,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_interactive.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.021293972611090693,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_interactive.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_interactive.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.09436616438875885,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_interactive.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_interactive.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0010574984245749917,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_interactive.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.06397983482213766,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_interactive.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0010848610956004337,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_noise.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.002441074519822015,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_noise.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_noise.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "IRC+10216_HC3N_noise.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0010565374246569654,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_noise.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.002441074519822015,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_HC3N_noise.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.001085266704666313,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "IRC+10216_pv.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.026520890744324243,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              }
+            },
+            "pngs": {
+              "ant_locations_linspaced.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/ant_locations_linspaced.side_by_side.png"
+              },
+              "ant_locations_logspaced.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/ant_locations_logspaced.side_by_side.png"
+              },
+              "bp_chan_phase_bl.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/bp_chan_phase_bl.side_by_side.png"
+              },
+              "bp_chan_phase_refant_CorrRR.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/bp_chan_phase_refant_CorrRR.side_by_side.png"
+              },
+              "bp_time_phase_bl.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/bp_time_phase_bl.side_by_side.png"
+              },
+              "bp_time_phase_refant_CorrRR.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/bp_time_phase_refant_CorrRR.side_by_side.png"
+              },
+              "cal_bp_chan_amp_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_bp_chan_amp_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png"
+              },
+              "cal_bp_chan_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_bp_chan_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png"
+              },
+              "cal_flux_time_amp_Antennaea01@W06.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_flux_time_amp_Antennaea01@W06.side_by_side.png"
+              },
+              "cal_gain_time_amp_Antennaea01@W06.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_gain_time_amp_Antennaea01@W06.side_by_side.png"
+              },
+              "cal_gn_time_amp_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_gn_time_amp_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png"
+              },
+              "cal_gn_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_gn_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png"
+              },
+              "cal_ign_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_ign_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png"
+              },
+              "cal_pbp_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_pbp_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png"
+              },
+              "cal_sgn_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_sgn_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png"
+              },
+              "cal_target_chan_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_target_chan_amp.side_by_side.png"
+              },
+              "cal_target_uvdist_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/cal_target_uvdist_amp.side_by_side.png"
+              },
+              "uncal_amp_time.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/uncal_amp_time.side_by_side.png"
+              },
+              "uncal_amp_time_target.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/uncal_amp_time_target.side_by_side.png"
+              },
+              "uncal_amp_uvdist_target.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/uncal_amp_uvdist_target.side_by_side.png"
+              },
+              "uncal_elevation_time.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1000,
+                  800
+                ],
+                "native_size": [
+                  1000,
+                  800
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/uncal_elevation_time.side_by_side.png"
+              },
+              "weather.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  1275,
+                  1500
+                ],
+                "native_size": [
+                  1275,
+                  1500
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_irc10216_spectral_line/weather.side_by_side.png"
+              }
+            },
+            "summary_diffs": [
+              "fluxscale_results.0.0.fluxd.[0].0.2958984358997057 != 0.29659064399927715",
+              "fluxscale_results.0.0.fluxdErr.[0].0.00525500243898603 != 0.005225281455432369",
+              "fluxscale_results.0.covarMat.[0].[1].-0.0030547533656479437 != -0.0010301856559031502",
+              "fluxscale_results.0.covarMat.[1].[0].-0.0030547533656479437 != -0.0010301856559031502",
+              "fluxscale_results.0.covarMat.[1].[1].640.2299274742456 != 634.057837199398",
+              "fluxscale_results.0.spidx.[1].5.08876462088948 != 3.826856800946623",
+              "fluxscale_results.0.spidxerr.[1].0.0 != 1.6980462943489712e-05",
+              "statwt_results.mean.3.583265076603469 != 3.5793293202026177",
+              "statwt_results.variance.1.4537452532028532 != 1.4461405609820834",
+              "noise_stats.missing key flux",
+              "imstat_mom0.flux.[0].78.20822611204522 != 78.10497801653676",
+              "imstat_mom0.max.[0].0.38289138674736023 != 0.3834395408630371",
+              "imstat_mom0.mean.[0].0.13127814000452578 != 0.13172253754257832",
+              "imstat_mom0.medabsdevmed.[0].0.09403213858604431 != 0.09507981059141457",
+              "imstat_mom0.median.[0].0.09875884279608727 != 0.09984968230128288",
+              "imstat_mom0.minpos.[0].101 != 280",
+              "imstat_mom0.minpos.[1].70 != 168",
+              "imstat_mom0.minposf.'09:47:58.725, +13.16.08.660, I, 3.63935e+10Hz' != '09:47:53.820, +13.16.47.858, I, 3.63935e+10Hz'",
+              "imstat_mom0.npts.[0].14076.0 != 14010.0",
+              "imstat_mom0.q1.[0].0.012785823084414005 != 0.013736567460000515",
+              "imstat_mom0.q3.[0].0.24016577005386353 != 0.2406640499830246",
+              "imstat_mom0.quartile.[0].0.22737994696944952 != 0.22692748252302408",
+              "imstat_mom0.rms.[0].0.1755119077742583 != 0.17575201866340728",
+              "imstat_mom0.sigma.[0].0.11649654021633639 != 0.11635682851663068",
+              "imstat_mom0.sum.[0].1847.8710987037048 != 1845.4327509715222",
+              "imstat_mom0.sumsq.[0].433.603153450399 != 432.75169662031993",
+              "specfit_results.gs.amp.[0].[0].[0].[0].[0].0.008302582389591794 != 0.00833444925320772",
+              "specfit_results.gs.amp.[0].[0].[0].[0].[1].0.0068336812087399935 != 0.0069310831453149955",
+              "specfit_results.gs.ampErr.[0].[0].[0].[0].[1].0.0004560152354176725 != 0.0004444159054838056",
+              "specfit_results.gs.center.[0].[0].[0].[0].[0].-18.25727635190864 != -18.138224500474074",
+              "specfit_results.gs.center.[0].[0].[0].[0].[1].-34.3557075398957 != -34.247976274981355",
+              "specfit_results.gs.centerErr.[0].[0].[0].[0].[0].0.3667809276495508 != 0.34477650249174074",
+              "specfit_results.gs.centerErr.[0].[0].[0].[0].[1].0.4888108878260466 != 0.4609922883973169",
+              "specfit_results.gs.fwhm.[0].[0].[0].[0].[0].10.097331621525818 != 9.827423386896804",
+              "specfit_results.gs.fwhm.[0].[0].[0].[0].[1].12.459092928638007 != 12.502583892042498",
+              "specfit_results.gs.fwhmErr.[0].[0].[0].[0].[0].0.8848528385513235 != 0.8326386887522008",
+              "specfit_results.gs.fwhmErr.[0].[0].[0].[0].[1].1.2474395689528202 != 1.182635280151666",
+              "specfit_results.gs.integral.[0].[0].[0].[0].[0].0.0892384511489577 != 0.08718640761334369",
+              "specfit_results.gs.integral.[0].[0].[0].[0].[1].0.09063028597527006 != 0.09224293143547645",
+              "specfit_results.gs.integralErr.[0].[0].[0].[0].[0].0.009470014592967268 != 0.00899597187012251",
+              "specfit_results.gs.integralErr.[0].[0].[0].[0].[1].0.01090487795756906 != 0.010541065751946327",
+              "specfit_results.niter.[0].[0].[0].[0].21 != 17"
+            ],
+            "passed": false
+          },
+          "plot_sha256": {
+            "ant_locations_linspaced.side_by_side.png": "c66080184510ec469aa857f939bed950a8dc022d88a69a8e6fad1a29a480c839",
+            "ant_locations_logspaced.side_by_side.png": "14a6e86604d0c4b5ac286150f9da5944a9b496506ac38994359523476c116f6c",
+            "bp_chan_phase_bl.side_by_side.png": "00258e965c006bc3f632662f1e7ba6121543d45ab1afd49e847f45e241cebd15",
+            "bp_chan_phase_refant_CorrRR.side_by_side.png": "e752c570adcfd429eae2f77477159dcb8b2f7eb95edd28a2fa09ba8ce97c229e",
+            "bp_time_phase_bl.side_by_side.png": "92083c5334e428349749a1347c3152690d494ef80c4b9ea72ff7e81202b1b3a3",
+            "bp_time_phase_refant_CorrRR.side_by_side.png": "9922788b469087b1d9c3185bbfb1a22f75910759f41fd787a28da01bfc78160f",
+            "cal_bp_chan_amp_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png": "293d73c9df5bf6514b3e00b3bf2d6d00e784bae1f72b9f67eb23f8d431987ec8",
+            "cal_bp_chan_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png": "f0b165d35f0a33c4748d55542d12aea2c6157ab3b4f85192961b4c8043919d55",
+            "cal_flux_time_amp_Antennaea01@W06.side_by_side.png": "aa82d419ba723d8c348d516461daeba5cd06f2f58b8d1c75c2dc9a34df243adb",
+            "cal_gain_time_amp_Antennaea01@W06.side_by_side.png": "1ab7f2e30e5c8b5d6caeae304d32a08c299f82f5be3c787e67066df8944e3b70",
+            "cal_gn_time_amp_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png": "8e11273ce5a19d70e5162c1f3b39c29a6e00c40f3174ce3b6dcfffb8f80f70ee",
+            "cal_gn_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png": "bfb983361e81385981b90f517330d5a4519819a3f1bf74ce7e05ea75e2b2f6f0",
+            "cal_ign_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png": "54803889bc07433c348e3f2c9b67b794bce7341f7567abfc6e70bb8f9f2028f2",
+            "cal_pbp_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png": "990824fe1e7561de377154f3118b57919f1ee439bc9800c200cf90396f21d4fd",
+            "cal_sgn_time_phase_Antennaea01@W06,ea02@W04,ea03@W07,ea04@N04,ea05@E05,ea06@N06,ea07@E04,ea08@E01,ea09@N05.side_by_side.png": "688d0dbb75cb31f2298a3d7c0c61407f6249059c7c69b2014d8bc6157fc50a0f",
+            "cal_target_chan_amp.side_by_side.png": "ccf3e0d784340ac663e65c20f7223749a16256507c0b17b09903f05321a1413e",
+            "cal_target_uvdist_amp.side_by_side.png": "4f45a5172df8e9545ca0fe22d49a0db930f0e1d3de03f92387c9d2a47199d125",
+            "uncal_amp_time.side_by_side.png": "fcf6a44f45346fbfbb49a0fdb220018992d2c3fe2d82889b9acb8d5ca55f2966",
+            "uncal_amp_time_target.side_by_side.png": "e7700a371644e8308eb61eb335e3c44cc03369711d6a61e7f4015bd188ca9240",
+            "uncal_amp_uvdist_target.side_by_side.png": "f4b1efc34097605db63cb5af76e6c3aeed38751b47c18ff15f64ab010636cdb3",
+            "uncal_elevation_time.side_by_side.png": "02e8573b409246c58608c412f0b8abf1fb125f9bfef43b48dfbcb766ddbc5c33",
+            "weather.side_by_side.png": "24d84ce3dae9c6d54b01c469486f1c4566a991652e1134c05219327f7bf1888f"
+          }
+        }
+      ],
+      "provenance": "Original RC1 paired run at `7c333f5e85`. Time and unmodified comparison retained.",
+      "verdict": "Accepted diff",
+      "statistic_recheck": {
+        "native_flux": 0.08093875355221444,
+        "casa_flux": 0.0809276110762515,
+        "rms_before": 0.001033420522111205,
+        "rms_after": 0.001033420522111205,
+        "same_input_original_fields_verified": [
+          "blc",
+          "blcf",
+          "max",
+          "maxpos",
+          "maxposf",
+          "mean",
+          "medabsdevmed",
+          "median",
+          "min",
+          "minpos",
+          "minposf",
+          "npts",
+          "q1",
+          "q3",
+          "quartile",
+          "rms",
+          "sigma",
+          "sum",
+          "sumsq",
+          "trc",
+          "trcf"
+        ],
+        "noise_stats_differences": [],
+        "rtol": 0.001,
+        "atol": 1e-05,
+        "original_run": "7c333f5e85b7838c899d66bbcab7f084a4c03660"
+      },
+      "measures": "Private trimmed snapshot copy supplemented with nrao/VLA from the Mac CASA runtime.",
+      "excluded_attempts": [
+        {
+          "casa_exit": 1,
+          "native_exit": 1,
+          "reason": "Missing nrao/VLA/GainCurves on trimmed snapshot",
+          "log_sha256": {
+            "native.log": "ecf7930f176efe78ae16579464865641573bff430f9a601f395e2cbe7e875c0b",
+            "casa.log": "f15627e23f8c28f1e21a5a11f7784b12600194d88f7d2f6620a155154763164f"
+          }
+        }
+      ]
+    },
+    {
       "id": "vla_sgra_source_subtraction",
       "guide_oldid": 42447,
       "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Source_Subtraction_Topical_Guide",
@@ -9386,7 +11477,7 @@
           }
         }
       ],
-      "provenance": "RC1 paired with fresh CASA",
+      "provenance": "Original RC1 paired run at `7c333f5e85`. Time and unmodified comparison retained.",
       "verdict": "Accepted diff"
     },
     {
