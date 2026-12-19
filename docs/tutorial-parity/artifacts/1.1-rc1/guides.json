@@ -11506,6 +11506,904 @@
       "verdict": "Pass"
     },
     {
+      "id": "vla_mg0414_pband_line",
+      "guide_oldid": 42234,
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=MG0414%2B0534_P-band_Spectral_Line_Tutorial",
+      "candidate_script_sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835",
+      "rc1_script_sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835",
+      "casa_script_sha256": "6500c3b7c1689fd4093d55641030ba916558898f81c3afd7314fbf0503fa1835",
+      "phase": "1.0",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/MG0414/MG0414_d1_data.ms.tgz",
+          "filename": "MG0414_d1_data.ms.tgz",
+          "sha256": "06c1bb339c0b824d10d7948d20f67e77519d914c11e9dba3c2cb7adef2a6503b",
+          "extract": true,
+          "copy": false,
+          "requires": [
+            "MG0414_d1_data.ms"
+          ],
+          "bytes": 35571742720
+        },
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/MG0414/igsg2580.16i",
+          "filename": "igsg2580.16i",
+          "sha256": "afc89b615b5990b7dcae49f0a4d71cc6a9157dd500a9d754a75afc30f9d0d2e4",
+          "extract": false,
+          "copy": false,
+          "bytes": 870319
+        }
+      ],
+      "state": "failed",
+      "runs": [
+        {
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 5211.409,
+          "native_seconds": 4051.32,
+          "casa_log_sha256": "e94ca47dd852784befff80f2c010753397b8d6fe379b9655a6f8f4e0e74cca0a",
+          "native_log_sha256": "520d67d7fb4d19c258f8f74401c75fb8197787b20665e52f0e28c865ad7e4a1d",
+          "compare_log_sha256": "5c0539a3016f3be9f8214ec487822ffd394677178f5b1d9f401f3222b3904f31",
+          "original_comparison_sha256": "c0c1151684a5767c19b0bcc5e169e9f861fa9c310938dbe67f3e08db11d43e7a",
+          "casa_summary_sha256": "8e82790b4764269ddec0f4eb94700ca15376e08ba49baec5737a92d51cae30e2",
+          "native_summary_sha256": "e76db4f6f2fbb9edc652afe002f981d213cf9a12159017650e6cca9d32cc7cb2",
+          "state": "failed",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "vla_mg0414_pband_line",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 2,
+                  "scans": 10,
+                  "rows": 1179738
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 2,
+                  "scans": 10,
+                  "rows": 1179738
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "MG0414_d1_data.ms": {
+                "rows": 1179738,
+                "native_rows": 1179738,
+                "samples": 2199031632,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 1781452400,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 1.1680318188789326e-11,
+                  "CORRECTED_DATA": 0.00021504364081188703,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": true
+              },
+              "MG0414_d1_calibrated.ms": {
+                "rows": 905179,
+                "native_rows": 905179,
+                "samples": 843626828,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 812850742,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0001919066985311627,
+                  "MODEL_DATA": 0.01339636929999696,
+                  "CORRECTED_DATA": 0.00019418540808701214,
+                  "WEIGHT": 2.096323809322236e-07,
+                  "SIGMA": 0.0
+                },
+                "passed": false
+              },
+              "MG0414_d1_sc1.ms": {
+                "rows": 905179,
+                "native_rows": 905179,
+                "samples": 843626828,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 812038052,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.00019367417126071458,
+                  "MODEL_DATA": 0.0023676999217741765,
+                  "CORRECTED_DATA": 0.00019139882202638025,
+                  "WEIGHT": 2.898951067427854e-07,
+                  "SIGMA": 1.1067711815324497e-07
+                },
+                "passed": false
+              },
+              "MG0414_d1_sc2.ms": {
+                "rows": 904274,
+                "native_rows": 904274,
+                "samples": 842783368,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 811906046,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.00019126073225940183,
+                  "MODEL_DATA": 0.0018162695625143475,
+                  "CORRECTED_DATA": 0.00019180429587245453,
+                  "WEIGHT": 3.062264642176853e-05,
+                  "SIGMA": 1.5077286041555883e-07
+                },
+                "passed": false
+              },
+              "MG0414_d1_sc3ap.ms": {
+                "rows": 904127,
+                "native_rows": 904127,
+                "samples": 842646364,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 15260,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 666711720,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 7.75133019558693e-05,
+                  "WEIGHT": 3.1104337726342476e-05,
+                  "SIGMA": 1.6808860023012596e-05
+                },
+                "passed": false
+              }
+            },
+            "caltables": {
+              "antpos.cal": {
+                "rows": 27,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 81,
+                "cparam_nrms": 0.0,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "tecim.cal": {
+                "rows": 84267,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 84267,
+                "cparam_nrms": 5.0540286767600255e-08,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "rq.cal": {
+                "rows": 264924,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 1059668,
+                "cparam_nrms": 0.0,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "delays.cal": {
+                "rows": 27,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 52,
+                "cparam_nrms": 9.244939320096464e-05,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "bpphase.gcal": {
+                "rows": 6858,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 12986,
+                "cparam_nrms": 1.011319825746686e-05,
+                "passed": true,
+                "snr_nrms": 2.97501337504226e-06
+              },
+              "bandpass.cal": {
+                "rows": 81,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 70044,
+                "cparam_nrms": 0.00016583792324958698,
+                "passed": true,
+                "snr_nrms": 0.0010407554290815242
+              },
+              "intphase.gcal": {
+                "rows": 6858,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 12986,
+                "cparam_nrms": 3.009143685592517e-05,
+                "passed": true,
+                "snr_nrms": 7.46559063332904e-06
+              },
+              "scanphase.gcal": {
+                "rows": 81,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 156,
+                "cparam_nrms": 2.6263190728785754e-05,
+                "passed": true,
+                "snr_nrms": 3.680722029113681e-06
+              },
+              "amp.gcal": {
+                "rows": 81,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 156,
+                "cparam_nrms": 1.502945528542804e-05,
+                "passed": true,
+                "snr_nrms": 1.4078763338485552e-06
+              },
+              "sc1.gcal": {
+                "rows": 3537,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 6812,
+                "cparam_nrms": 0.0014467442163011031,
+                "passed": false,
+                "snr_nrms": 0.0005124058231991734
+              },
+              "sc2.gcal": {
+                "rows": 7047,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 13548,
+                "cparam_nrms": 0.0013788374237205278,
+                "passed": false,
+                "snr_nrms": 2.202436565802912e-05
+              },
+              "sc3ap.gcal": {
+                "rows": 7047,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 13548,
+                "cparam_nrms": 3.654226646505197e-05,
+                "passed": true,
+                "snr_nrms": 1.2386671168342386e-05
+              }
+            },
+            "images": {
+              "MG0414_d1_cont_R03.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.10785445811648528,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_R03.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_R03.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.015357881095610608,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_R03.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_R03.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.11695747451170531,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_R03.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.12032241900539885,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_R03.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.3625822053742933,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc1.R03.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.06741804616535688,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc1.R03.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc1.R03.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0019255693335546796,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc1.R03.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc1.R03.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.11695749696549998,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc1.R03.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.11964490787899065,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc1.R03.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.3625822053742933,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc2_R03.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.06142281802532003,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc2_R03.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc2_R03.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0015120048816231564,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc2_R03.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc2_R03.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.116969278703105,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc2_R03.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.13115513312048319,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc2_R03.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.36255896537505455,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc3ap_R03.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.05178385060458928,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc3ap_R03.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc3ap_R03.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0009172082856077021,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc3ap_R03.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_cont_sc3ap_R03.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.09143635710135313,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc3ap_R03.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.10883505315169531,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_cont_sc3ap_R03.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.26650938028343707,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00040325967147528835,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.image.pbcor": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00040334776499865256,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0031288872935407034,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.5323605987015856e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.003033453748263893,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "MG0414_d1_line_sc3ap_vel_R03.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0001466119689787357,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              }
+            },
+            "pngs": {
+              "MG0414_d1_data.ms.IGS_TEC_at_site.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/MG0414_d1_data.ms.IGS_TEC_at_site.side_by_side.png"
+              },
+              "MG0414_d1_data.ms/.IGS_TEC_at_site.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/MG0414_d1_data.ms__.IGS_TEC_at_site.side_by_side.png"
+              },
+              "plotms_3C48_corr_amp_freq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_3C48_corr_amp_freq.side_by_side.png"
+              },
+              "plotms_3C48_corr_amp_time.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_3C48_corr_amp_time.side_by_side.png"
+              },
+              "plotms_3C48_corr_amp_time_post_ea17.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_3C48_corr_amp_time_post_ea17.side_by_side.png"
+              },
+              "plotms_3C48_corr_phase_freq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_3C48_corr_phase_freq.side_by_side.png"
+              },
+              "plotms_3C48_corr_phase_time.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_3C48_corr_phase_time.side_by_side.png"
+              },
+              "plotms_3C48_preapply_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_3C48_preapply_amp.side_by_side.png"
+              },
+              "plotms_3C48_preapply_amp_time.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_3C48_preapply_amp_time.side_by_side.png"
+              },
+              "plotms_3C48_preapply_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_3C48_preapply_phase.side_by_side.png"
+              },
+              "plotms_3C48_preapply_scanphase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_3C48_preapply_scanphase.side_by_side.png"
+              },
+              "plotms_delays_cal.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_delays_cal.side_by_side.png"
+              },
+              "plotms_ea01_post_flag.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_ea01_post_flag.side_by_side.png"
+              },
+              "plotms_ea01_pre_flag.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_mg0414_pband_line/plotms_ea01_pre_flag.side_by_side.png"
+              }
+            },
+            "passed": false
+          },
+          "plot_sha256": {
+            "MG0414_d1_data.ms.IGS_TEC_at_site.side_by_side.png": "396209fd3fb3d7cc0fae2e5dd9c819e50062493833049575303510208bfc76dc",
+            "MG0414_d1_data.ms__.IGS_TEC_at_site.side_by_side.png": "40a59770c9ef46a71661c7d6952c59ec5575528250ae260e72db2153bd847ee3",
+            "plotms_3C48_corr_amp_freq.side_by_side.png": "37888c09e71452d1649979484ebadacd5d42d61341a836dc331c91a3566972d5",
+            "plotms_3C48_corr_amp_time.side_by_side.png": "5ca453a7c0037cc9059ccb98fade8acc11b273747690a512e655af2ab9931184",
+            "plotms_3C48_corr_amp_time_post_ea17.side_by_side.png": "abc0352aceb5adede76c21a6c8498bb46c0ab3fbc54ff9033677d87dedf8c8a2",
+            "plotms_3C48_corr_phase_freq.side_by_side.png": "70e2fd68caaf8d535b829354749a4244a29854f1265b5b75e98e72a66d1dad03",
+            "plotms_3C48_corr_phase_time.side_by_side.png": "d6d7915831a65ca92b6c7ebded6173d2a28a0656e6e35f5f4bef64cc6a99f5e9",
+            "plotms_3C48_preapply_amp.side_by_side.png": "075677423d6cbfe9bc9b145f9b098659a62515219fd6d6a59efa15d9178a95b9",
+            "plotms_3C48_preapply_amp_time.side_by_side.png": "be8b26f7b9367507bea8a792d33b4f5286253033f1ebe31cd3d1037f47322bb7",
+            "plotms_3C48_preapply_phase.side_by_side.png": "74228a2f1bc7d5d053364ab394b129786c9a0095376983554857c6073807d3f9",
+            "plotms_3C48_preapply_scanphase.side_by_side.png": "34cbce6fde6d1d2db6e3fcde39d6016ad6b16b6a49f96a4a4e09c296aa09ef7c",
+            "plotms_delays_cal.side_by_side.png": "ba433c37db5fb8c2aa1022c5f4b01c84ea93645d27ecfe373e01054e1548a8d3",
+            "plotms_ea01_post_flag.side_by_side.png": "d1ed9c39fce8966c42702c9d05a949c58c1ea2b5f875b736c8e809c34c025272",
+            "plotms_ea01_pre_flag.side_by_side.png": "8bf57e12ee48b2c0e35c9578ad6ff39584130691029baf95478f1ac9e7480433"
+          }
+        }
+      ],
+      "provenance": "RC1 native with preserved RC3 CASA reference and timing",
+      "verdict": "CASA bug",
+      "measures": "Private trimmed snapshot copy supplemented with nrao/VLA from the Mac CASA runtime.",
+      "excluded_attempts": [
+        {
+          "native_exit": 0,
+          "reason": "The NRAO service disconnected while fetching 2015 antenna corrections. The tutorial continued without antpos.cal. Both those dependent results and that timing are excluded.",
+          "native_log_sha256": "bbcf4b0a2402a40a1f451e21ee3b118896bda9d2a36231e03c634306c5f3ffdb",
+          "native_summary_sha256": "965d4244f95d8de9b102ea5ed7c63e1811beb8b78f5a95147a3c93acc61b615e"
+        }
+      ],
+      "evla_corrections": {
+        "2010.htm": "cee0c6da3e2449468e1597b6c52dd59d04f494e6483b43c4cfeb16cec5db0ce2",
+        "2011.htm": "e56f745f61de931492e2af16e9b23e9fc9a069b757eeac233a5b700395466c56",
+        "2012.htm": "b115a91923e37b6a6faae153aa3d5d01567c4a4847f09158d2551145a4dbb42d",
+        "2013.htm": "b44e5e3776c92fe9d91c763593ad9007f407483132874243deea083d6d73200d",
+        "2014.htm": "a9c81d46df3db228799d63fef3814d4755cd67acfcf03c890e86dc7b4e5cfca3",
+        "2015.htm": "8d2b5ad1e0d5b9f3435501ce2ee90ca2000ccd91052099abce2cd290c00cde5d",
+        "2016.htm": "23818d879be06b37b9ce7fa74896b6c2ea0187f37eb290201010a56d3a6dea67",
+        "2017.htm": "093d54edc6b54eaa56ae96a93a1bec8a8bcb30af0fc2c6947c9d5698ae248ee9",
+        "2018.htm": "67d216421eb5822b2c68268bf19bb5ec8bfdec0774740059c160968d78da0d9c",
+        "2019.htm": "2987f9a4fbb6b0e52e87a6a4fb95af775764a69f65954f22603e337c3a9d5ad3",
+        "2020.htm": "963c4cdceec3f0315771cc73df0f0def752dc97e3b7a28d1a99a41c6b7d8dd88",
+        "2021.htm": "600d0df4dbdc168743e14f8c030775d3a90db8a816d26d1e20ac8a274dea7e92",
+        "2022.htm": "c475fe231781cb2deffd6b1de93d34295c48caeaae0381a515c0b20a3d4aaf30",
+        "2023.htm": "e67d446f58987e36e3cf45749302592871607cabf3056d1bcd3e942c5ff2922a",
+        "2024.htm": "e8b95bf3a84a731273155f77280fff19c153de5637409c6ca46ea5b28fb51432",
+        "2025.htm": "544f144631d37dff687a88c271a7fbc40a4f71899ad6b7991f1d6d49489bd874",
+        "2026.htm": "6f2631ac70a86053f1a7c2e0639c961c97c71907d9ad429f10f00be14d6e42e1"
+      },
+      "host_observations": {
+        "apfs_min_free_gib": 256.94,
+        "idle_at_start": true,
+        "native_start_utc": "2026-12-19T08:51:58.177506Z",
+        "native_end_utc": "2026-12-19T09:59:29.497506Z",
+        "native_samples": 68,
+        "scheduled_backup_samples_utc": [
+          "2026-12-19T09:39:11Z",
+          "2026-12-19T09:40:11Z",
+          "2026-12-19T09:41:11Z",
+          "2026-12-19T09:42:11Z",
+          "2026-12-19T09:43:11Z",
+          "2026-12-19T09:44:11Z"
+        ],
+        "timing_note": "Time Machine was active at 6 of 68 one-minute checks during the native run. Treat the time as observed wall time.",
+        "antenna_table_years": [
+          2010,
+          2011,
+          2012,
+          2013,
+          2014,
+          2015,
+          2016,
+          2017,
+          2018,
+          2019,
+          2020,
+          2021,
+          2022,
+          2023,
+          2024,
+          2025,
+          2026
+        ],
+        "transport": "Local replay of SHA-256 verified NRAO archive responses via the installed wheel and its usual HTTP client."
+      }
+    },
+    {
       "id": "vla_irc10216_spectral_line",
       "guide_oldid": 42680,
       "guide_url": "https://casaguides.nrao.edu/index.php?title=VLA_high_frequency_Spectral_Line_tutorial_-_IRC%2B10216-CASA6.7.2",

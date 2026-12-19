@@ -1329,5 +1329,197 @@
       }
     },
     "diagnostics_script_sha256": "ac76f19417ffbce2b0c2e81089637c13d7391ddf3c49be4fdecd670c437667b5"
+  },
+  "vla_mg0414_pband_line": {
+    "verdict": "CASA bug",
+    "analysis": "The unrestricted line-cube call completed on the installed RC1 wheel (#2811). The restored image and its primary-beam correction agree to `4.04e-4` NRMS or better. The initial MeasurementSet, ten of twelve calibration tables and all 14 plots pass. CASA’s single-precision Briggs density calculation changes the continuum weights. The resulting model differences propagate through self-calibration and the last flagging pass.",
+    "controls": [
+      "The [CASA beam refit](mg-beams.py) on a copy of the native PSF agrees at single precision in every channel of the PSF, restored image and beam-corrected image. At pixel `(131, 130)` spectrum NRMS is `2.48e-5`. The same 17 channels have zero weight. The minimum among the other 449 is at channel 277 in both cubes.",
+      "The [prior weighting and calibration controls](https://github.com/bglenden/casa-rs/blob/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3/mg0414-weighting.md) reproduce the initial `0.36258` sum-of-weights NRMS. The two self-calibration gain differences and 15,260 final flag differences match the earlier run. On identical native inputs the earlier CASA flagging control matched every flag and all eight cube products passed. Here the model and residual differ at `0.00313` and `0.00303` NRMS. The weight sum differs by `0.000147` NRMS and passes the current guide comparator.",
+      "An interrupted download left the first native attempt without `antpos.cal`. Its results and timing are excluded. For the completed run the wheel read 17 local NRAO replies verified against the RC3 hashes. All 81 antenna offsets and flags agree. Interactive viewer and optional antenna plots remain outside this run."
+    ],
+    "reviewed_products": [
+      [
+        "measurement_sets",
+        "MG0414_d1_calibrated.ms"
+      ],
+      [
+        "measurement_sets",
+        "MG0414_d1_sc1.ms"
+      ],
+      [
+        "measurement_sets",
+        "MG0414_d1_sc2.ms"
+      ],
+      [
+        "measurement_sets",
+        "MG0414_d1_sc3ap.ms"
+      ],
+      [
+        "caltables",
+        "sc1.gcal"
+      ],
+      [
+        "caltables",
+        "sc2.gcal"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_R03.image"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_R03.model"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_R03.psf"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_R03.residual"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_R03.sumwt"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc1.R03.image"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc1.R03.model"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc1.R03.psf"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc1.R03.residual"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc1.R03.sumwt"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc2_R03.image"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc2_R03.model"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc2_R03.psf"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc2_R03.residual"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc2_R03.sumwt"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc3ap_R03.image"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc3ap_R03.psf"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc3ap_R03.residual"
+      ],
+      [
+        "images",
+        "MG0414_d1_cont_sc3ap_R03.sumwt"
+      ],
+      [
+        "images",
+        "MG0414_d1_line_sc3ap_vel_R03.model"
+      ],
+      [
+        "images",
+        "MG0414_d1_line_sc3ap_vel_R03.residual"
+      ]
+    ],
+    "raw_comparison_sha256": "c0c1151684a5767c19b0bcc5e169e9f861fa9c310938dbe67f3e08db11d43e7a",
+    "beam_and_spectrum": {
+      "psf": {
+        "equal_at_float32": 466,
+        "max_absolute_difference_arcsec_arcsec_deg": [
+          1.7763568394002505e-15,
+          0.0,
+          2.842170943040401e-14
+        ]
+      },
+      "image": {
+        "equal_at_float32": 466,
+        "max_absolute_difference_arcsec_arcsec_deg": [
+          1.7763568394002505e-15,
+          0.0,
+          2.842170943040401e-14
+        ]
+      },
+      "spectrum": {
+        "x": 131,
+        "y": 130,
+        "blank_channels": [
+          51,
+          52,
+          53,
+          54,
+          55,
+          56,
+          57,
+          58,
+          59,
+          148,
+          149,
+          150,
+          151,
+          152,
+          153,
+          154,
+          155
+        ],
+        "native_minimum_channel": 277,
+        "casa_minimum_channel": 277,
+        "nrms": 2.4831438909304666e-05
+      },
+      "image.pbcor": {
+        "equal_at_float32": 466,
+        "max_absolute_difference_arcsec_arcsec_deg": [
+          1.7763568394002505e-15,
+          0.0,
+          2.842170943040401e-14
+        ]
+      }
+    },
+    "diagnostics_script_sha256": "2195daaa24570734a19c5378ef5d0dd79342fe53d0f1a67e62e4c9fd13875b90",
+    "baseline_records": {
+      "2010.htm": "cee0c6da3e2449468e1597b6c52dd59d04f494e6483b43c4cfeb16cec5db0ce2",
+      "2011.htm": "e56f745f61de931492e2af16e9b23e9fc9a069b757eeac233a5b700395466c56",
+      "2012.htm": "b115a91923e37b6a6faae153aa3d5d01567c4a4847f09158d2551145a4dbb42d",
+      "2013.htm": "b44e5e3776c92fe9d91c763593ad9007f407483132874243deea083d6d73200d",
+      "2014.htm": "a9c81d46df3db228799d63fef3814d4755cd67acfcf03c890e86dc7b4e5cfca3",
+      "2015.htm": "8d2b5ad1e0d5b9f3435501ce2ee90ca2000ccd91052099abce2cd290c00cde5d",
+      "2016.htm": "23818d879be06b37b9ce7fa74896b6c2ea0187f37eb290201010a56d3a6dea67",
+      "2017.htm": "093d54edc6b54eaa56ae96a93a1bec8a8bcb30af0fc2c6947c9d5698ae248ee9",
+      "2018.htm": "67d216421eb5822b2c68268bf19bb5ec8bfdec0774740059c160968d78da0d9c",
+      "2019.htm": "2987f9a4fbb6b0e52e87a6a4fb95af775764a69f65954f22603e337c3a9d5ad3",
+      "2020.htm": "963c4cdceec3f0315771cc73df0f0def752dc97e3b7a28d1a99a41c6b7d8dd88",
+      "2021.htm": "600d0df4dbdc168743e14f8c030775d3a90db8a816d26d1e20ac8a274dea7e92",
+      "2022.htm": "c475fe231781cb2deffd6b1de93d34295c48caeaae0381a515c0b20a3d4aaf30",
+      "2023.htm": "e67d446f58987e36e3cf45749302592871607cabf3056d1bcd3e942c5ff2922a",
+      "2024.htm": "e8b95bf3a84a731273155f77280fff19c153de5637409c6ca46ea5b28fb51432",
+      "2025.htm": "544f144631d37dff687a88c271a7fbc40a4f71899ad6b7991f1d6d49489bd874",
+      "2026.htm": "6f2631ac70a86053f1a7c2e0639c961c97c71907d9ad429f10f00be14d6e42e1"
+    }
   }
 }
