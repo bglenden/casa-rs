@@ -20,7 +20,11 @@ pub(crate) struct RowGeometryCache {
     pub(super) last_projected_offsets: Vec<Option<LastProjectedOffset>>,
     pub(super) last_fast_term_context: Option<RowGeometryContextKey>,
     pub(super) last_fast_antpos_delays: Vec<Vec<Option<FastAntposDelay>>>,
+    pub(super) parallactic_angles: HashMap<(u64, i32, i32, i32, i32), f64>,
+    pub(super) ionosphere_fields: HashMap<(u64, i32, i32, u64), f64>,
 }
+
+const BOUNDED_GEOMETRY_CACHE_CAP: usize = 65_536;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct RowGeometryKey {
@@ -272,6 +276,38 @@ impl RowGeometryCache {
         let grid = load()?;
         lookups.insert(key, grid.clone());
         Ok(grid)
+    }
+
+    pub(super) fn parallactic_angle<E>(
+        &mut self,
+        key: (u64, i32, i32, i32, i32),
+        compute: impl FnOnce() -> Result<f64, E>,
+    ) -> Result<f64, E> {
+        if let Some(&angle) = self.parallactic_angles.get(&key) {
+            return Ok(angle);
+        }
+        let angle = compute()?;
+        if self.parallactic_angles.len() >= BOUNDED_GEOMETRY_CACHE_CAP {
+            self.parallactic_angles.clear();
+        }
+        self.parallactic_angles.insert(key, angle);
+        Ok(angle)
+    }
+
+    pub(super) fn ionosphere_field<E>(
+        &mut self,
+        key: (u64, i32, i32, u64),
+        compute: impl FnOnce() -> Result<f64, E>,
+    ) -> Result<f64, E> {
+        if let Some(&field) = self.ionosphere_fields.get(&key) {
+            return Ok(field);
+        }
+        let field = compute()?;
+        if self.ionosphere_fields.len() >= BOUNDED_GEOMETRY_CACHE_CAP {
+            self.ionosphere_fields.clear();
+        }
+        self.ionosphere_fields.insert(key, field);
+        Ok(field)
     }
 }
 

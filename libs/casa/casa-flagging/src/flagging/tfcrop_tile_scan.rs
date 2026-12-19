@@ -568,6 +568,7 @@ pub(super) fn try_tfcrop_tile_scan_with_budget(
         ms,
         deferred_updates,
         total_changed_samples,
+        false,
         request.cancellation.as_ref(),
     )?;
     total.summary = Some(FlagSummary {

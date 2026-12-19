@@ -32,7 +32,7 @@ pub(super) struct VisibilityAxisColumns<'a> {
 }
 
 pub(super) struct AxisPresentation<'a> {
-    pub(super) spectra: &'a [PlotLayerData],
+    pub(super) spectra: &'a [Vec<PlotLayerData>],
     pub(super) columns: Option<VisibilityAxisColumns<'a>>,
     pub(super) spec: &'a MsPlotSpec,
     pub(super) clock_reference: Option<i64>,
@@ -584,7 +584,7 @@ fn label_visibility_columns(
 }
 
 struct PanelStyle<'a> {
-    spectra: &'a [PlotLayerData],
+    spectra: &'a [Vec<PlotLayerData>],
     frequency: [bool; 3],
     limits: [f64; 4],
     x_axis: MsAxis,
@@ -680,19 +680,21 @@ impl PanelStyle<'_> {
                     )
                     .map_err(write_failure)
             };
-            layer.data = Some(if let Some(data) = self.spectra.get(panel) {
-                let PlotLayerData::Points { x, .. } = data else {
-                    return Err(TaskFailure::execution("expected spectral coordinates"));
-                };
-                layer.x_values.clear();
-                layer.y_values.clear();
-                layer.source_sample_count = x.shape[0];
-                data.clone()
-            } else {
-                let x = values(&mut layer.x_values, x_scale)?;
-                let y = values(&mut layer.y_values, y_scale)?;
-                PlotLayerData::Points { x, y }
-            });
+            layer.data = Some(
+                if let Some(data) = self.spectra.get(panel).and_then(|layers| layers.get(index)) {
+                    let PlotLayerData::Points { x, .. } = data else {
+                        return Err(TaskFailure::execution("expected spectral coordinates"));
+                    };
+                    layer.x_values.clear();
+                    layer.y_values.clear();
+                    layer.source_sample_count = x.shape[0];
+                    data.clone()
+                } else {
+                    let x = values(&mut layer.x_values, x_scale)?;
+                    let y = values(&mut layer.y_values, y_scale)?;
+                    PlotLayerData::Points { x, y }
+                },
+            );
             layer.payload_strategy = PlotPayloadStrategy::BinaryArrays;
             layer.style = Some(PlotLayerStyle {
                 color,

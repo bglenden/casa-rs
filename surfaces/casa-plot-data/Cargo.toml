@@ -22,6 +22,7 @@ ms = [
     "dep:ndarray",
     "dep:num-complex",
     "dep:serde_json",
+    "dep:tempfile",
     "dep:tracing",
 ]
 calibration = [

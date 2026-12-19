@@ -111,6 +111,7 @@ fn is_calibration_table(ms: &MeasurementSet) -> bool {
 mod autoflag_stream;
 mod clip_quack;
 mod dense_extend;
+mod extend_tile_scan;
 pub(crate) mod rflag;
 mod rflag_fast;
 mod rflag_stream;

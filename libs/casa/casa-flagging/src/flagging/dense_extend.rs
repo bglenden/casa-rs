@@ -35,6 +35,16 @@ pub(super) fn apply_batched_extend(
         changed.agent_skipped = true;
         return Ok(changed);
     }
+    if let Some(result) = super::extend_tile_scan::try_apply_extend_tile_scan(
+        ms,
+        selected,
+        channels,
+        correlations,
+        request,
+        path,
+    )? {
+        return Ok(result);
+    }
     let calibration = is_calibration_table(ms);
     let ddid_to_spw = if calibration {
         BTreeMap::new()
@@ -157,7 +167,7 @@ fn split_flag_work<'a>(
     out
 }
 
-fn has_overlapping_channels(
+pub(super) fn has_overlapping_channels(
     channels: Option<&BTreeMap<i32, ChannelSelection>>,
     spw: i32,
     nchan: usize,
@@ -326,7 +336,7 @@ fn grow_dense_rect(
     (touched, changed_samples)
 }
 
-fn apply_neighbor_growth(
+pub(super) fn apply_neighbor_growth(
     orig: &[bool],
     cur: &mut [bool],
     nt: usize,
@@ -371,7 +381,7 @@ fn apply_neighbor_growth(
     }
 }
 
-fn apply_percentage_growth(
+pub(super) fn apply_percentage_growth(
     cur: &mut [bool],
     nt: usize,
     sc: usize,
@@ -422,7 +432,7 @@ fn apply_percentage_growth(
     }
 }
 
-fn apply_pol_extension(cur: &mut [bool], nt: usize, sc: usize, sk: usize, value: bool) {
+pub(super) fn apply_pol_extension(cur: &mut [bool], nt: usize, sc: usize, sk: usize, value: bool) {
     if sc <= 1 {
         return;
     }

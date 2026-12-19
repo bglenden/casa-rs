@@ -14,13 +14,14 @@ use tempfile::TempDir;
 
 use super::clip_columns::ClipColumns;
 use super::correlation::{RflagCorrelations, TfcropCorrelations};
+use super::extend_tile_scan::try_apply_extend_tile_scan_with_budget;
 use super::rflag_stream::stream_rflag_batches_impl;
 use super::tfcrop_stream::stream_tfcrop_batches_impl;
 use super::tfcrop_tile_scan::try_tfcrop_tile_scan_with_budget;
 use super::tile_scan::probe_packed_complex32;
 use super::{
-    ChangeSet, ChannelSelection, FlagDataColumn, FlagDataMode, FlagDataRequest, TfcropOptions,
-    parse_spw_selector,
+    ChangeSet, ChannelSelection, FlagDataAction, FlagDataColumn, FlagDataMode, FlagDataRequest,
+    TfcropOptions, parse_spw_selector,
 };
 
 const N_CORR: usize = 4;
@@ -753,6 +754,185 @@ fn tfcrop_tile_scan_matches_reference_across_modes() {
             true,
             true,
             Some(4096),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_extend(
+    base_ms: &Path,
+    label: &str,
+    spw: Option<&str>,
+    correlation: Option<&str>,
+    request: FlagDataRequest,
+    budget_bytes: usize,
+) {
+    let tmp = TempDir::new().unwrap();
+    let ref_path = tmp.path().join(format!("{label}_ref.ms"));
+    let fast_path = tmp.path().join(format!("{label}_fast.ms"));
+    let mut request = request;
+    request.correlation = correlation.map(str::to_string);
+    copy_dir_recursive(base_ms, &ref_path);
+    copy_dir_recursive(base_ms, &fast_path);
+
+    let mut ms_ref = MeasurementSet::open(&ref_path).unwrap();
+    let mut ms_fast = MeasurementSet::open(&fast_path).unwrap();
+    let selected: Vec<usize> = (0..ms_ref.row_count()).collect();
+    let ch = channel_map(spw);
+    let corr = correlation
+        .map(|expr| {
+            super::CorrelationSelection::read(&ms_ref, request.mode, request.data_column, expr)
+        })
+        .transpose()
+        .unwrap()
+        .flatten();
+    let ref_changes =
+        apply_extend_reference(&mut ms_ref, &selected, ch.as_ref(), corr.as_ref(), &request);
+    let fast_changes = try_apply_extend_tile_scan_with_budget(
+        &mut ms_fast,
+        &selected,
+        ch.as_ref(),
+        corr.as_ref(),
+        &request,
+        &fast_path.display().to_string(),
+        budget_bytes,
+    )
+    .unwrap()
+    .expect("fixture must hit extend_tile_scan fast path");
+    ms_ref.save().unwrap();
+    ms_fast.save().unwrap();
+
+    assert_eq!(
+        fast_changes.changed_samples, ref_changes.changed_samples,
+        "{label}: changed_samples mismatch"
+    );
+    let (flags_ref, flag_row_ref) = read_all_flags(&ref_path);
+    let (flags_fast, flag_row_fast) = read_all_flags(&fast_path);
+    assert_eq!(flags_fast, flags_ref, "{label}: FLAG mismatch");
+    assert_eq!(flag_row_fast, flag_row_ref, "{label}: FLAG_ROW mismatch");
+}
+
+fn apply_extend_reference(
+    ms: &mut MeasurementSet,
+    selected: &[usize],
+    channels: Option<&BTreeMap<i32, ChannelSelection>>,
+    correlations: Option<&super::CorrelationSelection>,
+    request: &FlagDataRequest,
+) -> ChangeSet {
+    let path = ms.path().unwrap().display().to_string();
+    let timed = super::clip_time::ordered_baseline_chunks(
+        ms,
+        selected,
+        request.time_chunk,
+        request.combinescans,
+        &path,
+        None,
+    )
+    .unwrap();
+    let mut pending = BTreeMap::new();
+    let mut changed = ChangeSet::default();
+    for chunk in timed.chunk_by(|a, b| a.baseline_key() == b.baseline_key()) {
+        let rows: Vec<usize> = chunk.iter().map(|r| r.row).collect();
+        let mut loaded = super::load_samples(
+            ms,
+            &rows,
+            channels,
+            None,
+            correlations,
+            super::SampleLoadOptions::default(),
+        )
+        .unwrap();
+        let grown = super::extend::grow(&loaded.samples, request);
+        let (touched, cs) = super::stage_flag_mask(
+            &loaded.samples,
+            &grown,
+            &mut loaded.flags_by_row,
+            request.action.value(),
+        );
+        changed.changed_samples += cs;
+        loaded.flags_by_row.retain(|row, _| touched.contains(row));
+        pending.append(&mut loaded.flags_by_row);
+    }
+    let touched = pending.keys().copied().collect();
+    super::write_touched_flag_updates(
+        ms,
+        pending,
+        touched,
+        |_| !request.casa_row_selection,
+        &mut changed,
+    )
+    .unwrap();
+    changed
+}
+
+#[test]
+fn extend_tile_scan_matches_reference_across_modes_and_layouts() {
+    let tmp = TempDir::new().unwrap();
+    let ordered = build_fixture_ms(tmp.path(), "ordered.ms", false);
+    let reversed = build_fixture_ms(tmp.path(), "reversed.ms", true);
+
+    let default_req = FlagDataRequest {
+        mode: FlagDataMode::Extend,
+        growtime: 50.0,
+        growfreq: 50.0,
+        extendpols: true,
+        casa_row_selection: true,
+        ..FlagDataRequest::default()
+    };
+    let neighbor_req = FlagDataRequest {
+        mode: FlagDataMode::Extend,
+        growaround: true,
+        flagneartime: true,
+        flagnearfreq: true,
+        growtime: 60.0,
+        growfreq: 40.0,
+        extendpols: false,
+        combinescans: true,
+        casa_row_selection: true,
+        ..FlagDataRequest::default()
+    };
+    let unflag_req = FlagDataRequest {
+        mode: FlagDataMode::Extend,
+        action: FlagDataAction::Unflag,
+        growtime: 50.0,
+        growfreq: 50.0,
+        extendpols: true,
+        casa_row_selection: false,
+        ..FlagDataRequest::default()
+    };
+
+    for (name, base) in [("ordered", &ordered), ("reversed", &reversed)] {
+        compare_extend(
+            base,
+            &format!("{name}_default"),
+            None,
+            None,
+            default_req.clone(),
+            512 * 1024 * 1024,
+        );
+        compare_extend(
+            base,
+            &format!("{name}_neighbors_combinescans"),
+            None,
+            None,
+            neighbor_req.clone(),
+            512 * 1024 * 1024,
+        );
+        compare_extend(
+            base,
+            &format!("{name}_unflag"),
+            None,
+            None,
+            unflag_req.clone(),
+            512 * 1024 * 1024,
+        );
+        compare_extend(
+            base,
+            &format!("{name}_subset_multipass"),
+            Some("0:2~12,1:4~18"),
+            Some("RR,LL"),
+            default_req.clone(),
+            512,
         );
     }
 }

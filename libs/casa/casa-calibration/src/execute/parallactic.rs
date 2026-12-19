@@ -20,31 +20,48 @@ pub(super) fn apply_parallactic_step(
     state: &ParallacticAngleState,
     output: &mut ApplyBuffer<'_>,
     forward: bool,
+    mut geometry_cache: Option<&mut RowGeometryCache>,
     profile: Option<&mut ApplyRowComputeProfile>,
 ) -> Result<(), ApplyExecutionError> {
     let started = profile.as_ref().map(|_| Instant::now());
-    let angle = |antenna, feed| {
-        state
-            .feed_angle_components(
-                row.time_seconds,
+    let mut angle = |antenna, feed| {
+        let compute = || {
+            state
+                .feed_angle_components(
+                    row.time_seconds,
+                    row.field_id,
+                    antenna,
+                    feed,
+                    row.data_spw_id,
+                )
+                // The visibility iterator adds the mount and receptor angles as CASA Floats.
+                .map(|(mount, receptor)| f64::from(mount as f32 + receptor as f32))
+        };
+        if let Some(cache) = geometry_cache.as_deref_mut() {
+            let key = (
+                row.time_seconds.to_bits(),
                 row.field_id,
                 antenna,
                 feed,
                 row.data_spw_id,
-            )
-            // The visibility iterator adds the mount and receptor angles as CASA Floats.
-            .map(|(mount, receptor)| f64::from(mount as f32 + receptor as f32))
+            );
+            cache.parallactic_angle(key, compute)
+        } else {
+            compute()
+        }
     };
     let apply = if forward {
         parang::corrupt
     } else {
         parang::apply
     };
+    let ant1 = angle(row.antenna1, row.feed1)?;
+    let ant2 = angle(row.antenna2, row.feed2)?;
     apply(
         row.data_desc_id,
         output.correlation_types,
-        angle(row.antenna1, row.feed1)?,
-        angle(row.antenna2, row.feed2)?,
+        ant1,
+        ant2,
         output.corrected,
     )?;
     if output.propagate_flags {
@@ -102,23 +119,19 @@ impl ParallacticAngleState {
         time_seconds: f64,
     ) -> Option<f64> {
         let rows = self.feed_rows.get(&(antenna_id, feed_id))?;
-        let mut exact_spw = rows
-            .iter()
-            .copied()
+        rows.iter()
             .filter(|row| row.spectral_window_id == data_spw_id)
-            .collect::<Vec<_>>();
-        if exact_spw.is_empty() {
-            exact_spw = rows
-                .iter()
-                .copied()
-                .filter(|row| row.spectral_window_id < 0)
-                .collect::<Vec<_>>();
-        }
-        exact_spw
-            .into_iter()
             .min_by(|left, right| {
                 feed_row_distance(left, time_seconds)
                     .total_cmp(&feed_row_distance(right, time_seconds))
+            })
+            .or_else(|| {
+                rows.iter()
+                    .filter(|row| row.spectral_window_id < 0)
+                    .min_by(|left, right| {
+                        feed_row_distance(left, time_seconds)
+                            .total_cmp(&feed_row_distance(right, time_seconds))
+                    })
             })
             .map(|row| row.receptor0_angle_rad)
     }

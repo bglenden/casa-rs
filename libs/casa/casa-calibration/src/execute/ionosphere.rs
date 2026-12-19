@@ -55,42 +55,52 @@ impl Ionosphere {
         row: &ApplyRowPlan,
         antenna: i32,
         context: &CalibrationSamplingContext<'_>,
+        geometry_cache: Option<&mut RowGeometryCache>,
     ) -> Result<f64, ApplyExecutionError> {
-        let key = (row.time_seconds.to_bits(), row.field_id, antenna);
-        let cache = || {
-            self.field_cache
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
+        let time_bits = row.time_seconds.to_bits();
+        let compute_shared = || {
+            let key = (time_bits, row.field_id, antenna);
+            let cache = || {
+                self.field_cache
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+            };
+            if let Some(value) = cache().get(&key) {
+                return Ok(*value);
+            }
+            let engine = context.engine.ok_or_else(|| {
+                invalid(
+                    context.path,
+                    "F Jones apply requires MeasurementSet geometry",
+                )
+            })?;
+            let failed = |source| ApplyExecutionError::MutateMeasurementSet {
+                path: context.path.display().to_string(),
+                source,
+            };
+            let direction = engine
+                .reference_phase_direction(row.field_id as usize, row.time_seconds)
+                .map_err(failed)?;
+            let frame = engine
+                .antenna_frame(row.time_seconds, antenna as usize)
+                .map_err(failed)?
+                .with_epoch(MEpoch::from_mjd_seconds(row.time_seconds, EpochRef::UTC));
+            let sample = calculate_igrf_at_shell_offset(self.height_m, &direction, &frame)
+                .map_err(|error| failed(error.into()))?;
+            let field_gauss = sample.los_field_nt * 1e-5;
+            let mut cache = cache();
+            if cache.len() >= 65_536 {
+                cache.clear();
+            }
+            cache.insert(key, field_gauss);
+            Ok(field_gauss)
         };
-        if let Some(value) = cache().get(&key) {
-            return Ok(*value);
+        if let Some(cache) = geometry_cache {
+            let key = (time_bits, row.field_id, antenna, self.height_m.to_bits());
+            cache.ionosphere_field(key, compute_shared)
+        } else {
+            compute_shared()
         }
-        let engine = context.engine.ok_or_else(|| {
-            invalid(
-                context.path,
-                "F Jones apply requires MeasurementSet geometry",
-            )
-        })?;
-        let failed = |source| ApplyExecutionError::MutateMeasurementSet {
-            path: context.path.display().to_string(),
-            source,
-        };
-        let direction = engine
-            .reference_phase_direction(row.field_id as usize, row.time_seconds)
-            .map_err(failed)?;
-        let frame = engine
-            .antenna_frame(row.time_seconds, antenna as usize)
-            .map_err(failed)?
-            .with_epoch(MEpoch::from_mjd_seconds(row.time_seconds, EpochRef::UTC));
-        let sample = calculate_igrf_at_shell_offset(self.height_m, &direction, &frame)
-            .map_err(|error| failed(error.into()))?;
-        let field_gauss = sample.los_field_nt * 1e-5;
-        let mut cache = cache();
-        if cache.len() >= 8192 {
-            cache.clear();
-        }
-        cache.insert(key, field_gauss);
-        Ok(field_gauss)
     }
 
     pub(super) fn apply(
@@ -100,6 +110,7 @@ impl Ionosphere {
         context: &CalibrationSamplingContext<'_>,
         output: &mut ApplyBuffer<'_>,
         forward: bool,
+        mut geometry_cache: Option<&mut RowGeometryCache>,
     ) -> Result<(), ApplyExecutionError> {
         let (left, left_flag) = electrons(grids[0], context.path)?;
         let (right, right_flag) = electrons(grids[1], context.path)?;
@@ -108,8 +119,9 @@ impl Ionosphere {
         let mut rotation = [0.; 2];
         for (side, antenna) in [row.antenna1, row.antenna2].into_iter().enumerate() {
             if !missing[side] {
-                rotation[side] =
-                    2.3649 * values[side] * self.magnetic_field(row, antenna, context)?;
+                rotation[side] = 2.3649
+                    * values[side]
+                    * self.magnetic_field(row, antenna, context, geometry_cache.as_deref_mut())?;
             }
         }
         let circular = output

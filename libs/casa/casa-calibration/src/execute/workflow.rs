@@ -678,19 +678,20 @@ impl ApplyBatches<'_> {
         }
 
         let row_compute_started_at = Instant::now();
-        let results = self.compute_prefetched_rows(&prefetched_rows, tool)?;
+        let results = self.compute_prefetched_rows(prefetched_rows, tool)?;
         self.trace.row_compute_ns += row_compute_started_at.elapsed().as_nanos() as u64;
 
-        for ((_, _, prefetched), result) in prefetched_rows.into_iter().zip(results) {
+        for (result, unchanged_flags) in results {
             if plan.apply_mode.writes_corrected_data() {
                 corrected_batch.push(result.corrected_data);
             }
             if plan.apply_mode.writes_flags() {
-                flag_batch.push(result.updated_flags.unwrap_or_else(|| {
-                    prefetched
-                        .original_flags
-                        .expect("CalFlag rows always prefetch FLAG")
-                }));
+                flag_batch.push(
+                    result
+                        .updated_flags
+                        .or(unchanged_flags)
+                        .expect("CalFlag rows always prefetch FLAG"),
+                );
                 if result.row_became_fully_flagged {
                     self.trace.flagged_row_count += 1;
                 }
@@ -754,23 +755,31 @@ impl ApplyBatches<'_> {
 
     fn compute_prefetched_rows(
         &mut self,
-        prefetched_rows: &[(&ApplyRowPlan, &[i32], PrefetchedExecutionRowInputs)],
+        mut prefetched_rows: Vec<(&ApplyRowPlan, &[i32], PrefetchedExecutionRowInputs)>,
         mut tool: Option<&mut ToolApplyExecution<'_>>,
-    ) -> Result<Vec<ExecutionRowResult>, ApplyExecutionError> {
+    ) -> Result<Vec<(ExecutionRowResult, Option<ArrayValue>)>, ApplyExecutionError> {
         let has_ws = self.any_calwt && self.has_weight_spectrum;
         if tool.is_none() && self.row_compute_profile.is_none() && prefetched_rows.len() >= 64 {
             use rayon::prelude::*;
             let plan = self.plan;
             let chain = self.chain;
             let num_threads = rayon::current_num_threads().max(1);
-            let chunk_size = (prefetched_rows.len() / (num_threads * 2).max(1)).clamp(16, 128);
-            let chunks: Result<Vec<Vec<ExecutionRowResult>>, ApplyExecutionError> = prefetched_rows
-                .par_chunks(chunk_size)
+            let chunk_size = (prefetched_rows.len() / (num_threads * 2).max(1)).clamp(32, 512);
+            let mut chunks_in: Vec<Vec<(&ApplyRowPlan, &[i32], PrefetchedExecutionRowInputs)>> =
+                Vec::with_capacity(prefetched_rows.len().div_ceil(chunk_size));
+            while !prefetched_rows.is_empty() {
+                let split_at = prefetched_rows.len().saturating_sub(chunk_size);
+                chunks_in.push(prefetched_rows.split_off(split_at));
+            }
+            chunks_in.reverse();
+            type RowChunkOutput = Vec<(ExecutionRowResult, Option<ArrayValue>)>;
+            let chunks: Result<Vec<RowChunkOutput>, ApplyExecutionError> = chunks_in
+                .into_par_iter()
                 .map_init(RowGeometryCache::default, |cache, chunk| {
                     chunk
-                        .iter()
+                        .into_iter()
                         .map(|(row, corr_types, prefetched)| {
-                            apply_row_prefetched(
+                            apply_row_prefetched_owned(
                                 row,
                                 corr_types,
                                 prefetched,
@@ -789,7 +798,7 @@ impl ApplyBatches<'_> {
         }
         let mut results = Vec::with_capacity(prefetched_rows.len());
         for (row, corr_types, prefetched) in prefetched_rows {
-            results.push(apply_row_prefetched(
+            results.push(apply_row_prefetched_owned(
                 row,
                 corr_types,
                 prefetched,

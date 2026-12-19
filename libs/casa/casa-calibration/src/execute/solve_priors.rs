@@ -102,10 +102,12 @@ impl SolvePriorApply {
             }
         };
         check()?;
-        let batch_rows = super::staging::CANCELLABLE_BATCH_ROWS;
+        let batch_rows = super::staging::APPLY_STREAM_BATCH_ROWS;
         #[cfg(feature = "solve-test-hooks")]
         let batch_rows = if crate::solve_test_hooks::small_batches() {
             16
+        } else if crate::solve_test_hooks::is_observing() {
+            super::staging::CANCELLABLE_BATCH_ROWS
         } else {
             batch_rows
         };

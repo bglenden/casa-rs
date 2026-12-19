@@ -552,6 +552,14 @@ impl TimeProjection {
         }
     }
 
+    pub(super) fn from_sample(value: Complex32, weight: f32) -> Self {
+        Self {
+            projection: None,
+            weighted_sums: [value * weight, Complex32::default()],
+            total_weights: [weight, 0.0],
+        }
+    }
+
     pub(super) fn accumulate(&mut self, sample: Self) {
         for (operand, value) in sample.weighted_sums.into_iter().enumerate() {
             self.weighted_sums[operand] += value;

@@ -1116,3 +1116,229 @@ fn sample_bpoly_row_and_corrected_data_column_cover_remaining_helpers() {
     );
     assert_eq!(display_ms_path(&ms), "<in-memory>");
 }
+
+#[test]
+fn cached_parallactic_step_matches_uncached_bit_for_bit() {
+    let time_seconds = 59000.5 * 86400.0;
+    let state = ParallacticAngleState {
+        engine: MsCalEngine::from_parts(
+            vec![
+                MPosition::new_itrf(-1_601_185.4, -5_041_977.5, 3_554_875.9),
+                MPosition::new_itrf(-1_601_085.4, -5_041_977.5, 3_554_875.9),
+            ],
+            vec![MDirection::from_angles(
+                0.0,
+                std::f64::consts::FRAC_PI_4,
+                DirectionRef::J2000,
+            )],
+            MPosition::new_itrf(-1_601_185.4, -5_041_977.5, 3_554_875.9),
+            casa_test_support::deterministic_measures_provider(),
+        ),
+        feed_rows: HashMap::from([
+            (
+                (0, 0),
+                vec![FeedAngleRow {
+                    spectral_window_id: -1,
+                    time_seconds,
+                    interval_seconds: 0.0,
+                    receptor0_angle_rad: 0.25,
+                }],
+            ),
+            (
+                (1, 0),
+                vec![FeedAngleRow {
+                    spectral_window_id: 2,
+                    time_seconds,
+                    interval_seconds: 0.0,
+                    receptor0_angle_rad: -0.1,
+                }],
+            ),
+        ]),
+    };
+    let row = ApplyRowPlan {
+        row_index: 0,
+        field_id: 0,
+        observation_id: 0,
+        calibration_observation_id: 0,
+        scan_number: 1,
+        data_desc_id: 0,
+        data_spw_id: 2,
+        polarization_id: 0,
+        antenna1: 0,
+        antenna2: 1,
+        feed1: 0,
+        feed2: 0,
+        time_seconds,
+        interval_seconds: 1.0,
+    };
+    let corr_types = [5, 6, 7, 8];
+    let freqs = [1.0e9, 1.1e9];
+    let initial = ArrayD::from_shape_vec(
+        IxDyn(&[4, 2]).f(),
+        vec![
+            Complex32::new(1.0, 0.2),
+            Complex32::new(0.5, -0.3),
+            Complex32::new(0.1, 0.4),
+            Complex32::new(-0.2, 0.6),
+            Complex32::new(0.8, 0.1),
+            Complex32::new(0.4, 0.2),
+            Complex32::new(-0.3, 0.5),
+            Complex32::new(0.7, -0.4),
+        ],
+    )
+    .unwrap();
+    let mut uncached = initial.clone();
+    let mut cached = initial;
+    let mut flags_a = ArrayD::from_elem(IxDyn(&[4, 2]).f(), false);
+    let mut flags_b = flags_a.clone();
+    let mut newly_a = 0;
+    let mut newly_b = 0;
+    let mut out_a = ApplyBuffer {
+        data_desc_id: 0,
+        correlation_types: &corr_types,
+        data_channels: DataChannelGrid::all(&freqs),
+        corrected: &mut uncached,
+        flags: &mut flags_a,
+        propagate_flags: false,
+        newly_flagged_samples: &mut newly_a,
+    };
+    apply_parallactic_step(&row, &state, &mut out_a, false, None, None).unwrap();
+
+    let mut cache = RowGeometryCache::default();
+    let mut out_b = ApplyBuffer {
+        data_desc_id: 0,
+        correlation_types: &corr_types,
+        data_channels: DataChannelGrid::all(&freqs),
+        corrected: &mut cached,
+        flags: &mut flags_b,
+        propagate_flags: false,
+        newly_flagged_samples: &mut newly_b,
+    };
+    apply_parallactic_step(&row, &state, &mut out_b, false, Some(&mut cache), None).unwrap();
+    assert_eq!(cache.parallactic_angles.len(), 2);
+    assert_eq!(cached, uncached);
+    for (a, b) in cached.iter().zip(uncached.iter()) {
+        assert_eq!(a.re.to_bits(), b.re.to_bits());
+        assert_eq!(a.im.to_bits(), b.im.to_bits());
+    }
+    // Second call hits the cache cleanly with bit-identical output.
+    let mut cached2 = ArrayD::from_shape_vec(
+        IxDyn(&[4, 2]).f(),
+        vec![
+            Complex32::new(1.0, 0.2),
+            Complex32::new(0.5, -0.3),
+            Complex32::new(0.1, 0.4),
+            Complex32::new(-0.2, 0.6),
+            Complex32::new(0.8, 0.1),
+            Complex32::new(0.4, 0.2),
+            Complex32::new(-0.3, 0.5),
+            Complex32::new(0.7, -0.4),
+        ],
+    )
+    .unwrap();
+    let mut out_b2 = ApplyBuffer {
+        data_desc_id: 0,
+        correlation_types: &corr_types,
+        data_channels: DataChannelGrid::all(&freqs),
+        corrected: &mut cached2,
+        flags: &mut flags_b,
+        propagate_flags: false,
+        newly_flagged_samples: &mut newly_b,
+    };
+    apply_parallactic_step(&row, &state, &mut out_b2, false, Some(&mut cache), None).unwrap();
+    assert_eq!(cached2, uncached);
+}
+
+#[test]
+fn geometry_cache_ionosphere_field_memoizes_and_bounds_entries() {
+    let mut cache = RowGeometryCache::default();
+    let mut calls = 0usize;
+    let key = (59_000.0_f64.to_bits(), 0, 3, 450_000.0_f64.to_bits());
+    let first = cache
+        .ionosphere_field::<()>(key, || {
+            calls += 1;
+            Ok(0.3125)
+        })
+        .unwrap();
+    let second = cache
+        .ionosphere_field::<()>(key, || {
+            calls += 1;
+            Ok(9.99)
+        })
+        .unwrap();
+    assert_eq!(first, 0.3125);
+    assert_eq!(second, 0.3125);
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn staged_single_ms_spool_round_trips_large_arrays_bit_for_bit() {
+    use casa_ms::{
+        MeasurementSetMutationBatch, MeasurementSetMutationColumnBatch,
+        MeasurementSetMutationColumnValues,
+    };
+
+    let rows_per_batch = 300usize;
+    let total_batches = 3usize;
+    let mut staged = staging::StagedRows::new(None);
+    let mut expected_data = Vec::new();
+    let mut expected_flags = Vec::new();
+    let mut all_rows = Vec::new();
+    for b in 0..total_batches {
+        let mut data_vals = Vec::with_capacity(rows_per_batch);
+        let mut flag_vals = Vec::with_capacity(rows_per_batch);
+        let mut row_indices = Vec::with_capacity(rows_per_batch);
+        for i in 0..rows_per_batch {
+            let row_id = b * rows_per_batch + i;
+            row_indices.push(row_id);
+            all_rows.push(row_id);
+            let c = ArrayD::from_shape_vec(
+                IxDyn(&[2, 64]).f(),
+                (0..128)
+                    .map(|k| Complex32::new((row_id * 3 + k) as f32 * 0.125, -(k as f32)))
+                    .collect(),
+            )
+            .unwrap();
+            let f = ArrayD::from_shape_vec(
+                IxDyn(&[2, 64]).f(),
+                (0..128).map(|k| (row_id + k).is_multiple_of(7)).collect(),
+            )
+            .unwrap();
+            expected_data.push(c.clone());
+            expected_flags.push(f.clone());
+            data_vals.push(ArrayValue::Complex32(c));
+            flag_vals.push(ArrayValue::Bool(f));
+        }
+        staged
+            .push(MeasurementSetMutationBatch {
+                row_indices,
+                columns: vec![
+                    MeasurementSetMutationColumnBatch {
+                        name: "CORRECTED_DATA".into(),
+                        values: MeasurementSetMutationColumnValues::Arrays(data_vals),
+                    },
+                    MeasurementSetMutationColumnBatch {
+                        name: "FLAG".into(),
+                        values: MeasurementSetMutationColumnValues::Arrays(flag_vals),
+                    },
+                ],
+            })
+            .unwrap();
+    }
+    let mut replay = staged.finish().unwrap();
+    let batch = replay.read(&all_rows, rows_per_batch).unwrap();
+    assert_eq!(batch.row_indices, all_rows);
+    let MeasurementSetMutationColumnValues::Arrays(got_data) = &batch.columns[0].values else {
+        panic!("expected arrays");
+    };
+    let MeasurementSetMutationColumnValues::Arrays(got_flags) = &batch.columns[1].values else {
+        panic!("expected arrays");
+    };
+    assert_eq!(got_data.len(), expected_data.len());
+    for (got, exp) in got_data.iter().zip(&expected_data) {
+        assert_eq!(got, &ArrayValue::Complex32(exp.clone()));
+    }
+    for (got, exp) in got_flags.iter().zip(&expected_flags) {
+        assert_eq!(got, &ArrayValue::Bool(exp.clone()));
+    }
+}

@@ -6,7 +6,11 @@ use casa_ms::MeasurementSetWriteError;
 use super::*;
 
 mod spool;
-use spool::{ReplayRows, StagedRows};
+use spool::ReplayRows;
+#[cfg(test)]
+pub(super) use spool::StagedRows;
+#[cfg(not(test))]
+use spool::StagedRows;
 mod partition;
 mod plan_memory;
 pub use partition::{ApplyPartitionScratch, PreparedApplyPartition, prepare_apply_partition};
@@ -14,6 +18,7 @@ pub use partition::{ApplyPartitionScratch, PreparedApplyPartition, prepare_apply
 /// A native task checks this before each batch. Keep the existing write
 /// session's memory bound as well; either bound may require fewer rows.
 pub(super) const CANCELLABLE_BATCH_ROWS: usize = 256;
+pub(super) const APPLY_STREAM_BATCH_ROWS: usize = 4_096;
 
 pub(super) fn check(cancellation: Option<&Cancellation>) -> Result<(), ApplyExecutionError> {
     if cancellation.is_some_and(Cancellation::is_cancelled) {
@@ -177,7 +182,21 @@ impl ApplyMutation<'_, '_> {
                     column.name == VisibilityDataColumn::CorrectedData.name()
                         && column.mode == MeasurementSetColumnWriteMode::Create
                 });
-                let batch_rows = batch_rows.min(CANCELLABLE_BATCH_ROWS);
+                let cap = if scratch.is_some() {
+                    CANCELLABLE_BATCH_ROWS
+                } else {
+                    #[cfg(feature = "solve-test-hooks")]
+                    let observing = crate::solve_test_hooks::is_observing()
+                        || crate::solve_test_hooks::small_batches();
+                    #[cfg(not(feature = "solve-test-hooks"))]
+                    let observing = false;
+                    if observing {
+                        CANCELLABLE_BATCH_ROWS
+                    } else {
+                        APPLY_STREAM_BATCH_ROWS
+                    }
+                };
+                let batch_rows = batch_rows.min(cap);
                 if let Some(scratch) = scratch {
                     scratch.reserve(&plan, batch_rows)?;
                 }

@@ -389,11 +389,131 @@ impl CompactFlagUpdate {
     }
 }
 
+/// Owned buffers backing a flag-only packed block (`[n_corr, n_chan, n_rows]`, Fortran order).
+pub(super) struct PackedFlagBlock<'a> {
+    pub(super) n_corr: usize,
+    pub(super) n_chan: usize,
+    flags: &'a [bool],
+}
+
+impl<'a> PackedFlagBlock<'a> {
+    #[inline]
+    pub(super) fn flag(&self, row_slot: usize, corr: usize, chan: usize) -> bool {
+        self.flags[(row_slot * self.n_chan + chan) * self.n_corr + corr]
+    }
+}
+
+fn read_packed_flag_block(
+    table: &Table,
+    rows: &[usize],
+    path: &str,
+) -> Result<Option<ArrayD<bool>>, FlaggingError> {
+    let flag_arr = table
+        .column_accessor(FLAG_COLUMN)
+        .and_then(|acc| acc.packed_2d_cells_uncached(rows))
+        .map_err(|e| FlaggingError::MutateFlags {
+            path: path.to_string(),
+            reason: format!("read packed {FLAG_COLUMN}: {e}"),
+        })?;
+    let Some(ArrayValue::Bool(flags)) = flag_arr else {
+        return Ok(None);
+    };
+    if flags.ndim() != 3 || flags.shape()[2] != rows.len() {
+        return Ok(None);
+    }
+    let n_corr = flags.shape()[0];
+    let n_chan = flags.shape()[1];
+    let expected_strides = [1isize, n_corr as isize, (n_corr * n_chan) as isize];
+    if flags.strides() != expected_strides || flags.as_slice_memory_order().is_none() {
+        return Ok(None);
+    }
+    Ok(Some(flags))
+}
+
+/// Read ascending blocks of `FLAG` only, splitting by `ddid` when mixed shapes occur.
+pub(super) fn visit_packed_flag_blocks<F>(
+    ms: &MeasurementSet,
+    events: &[ScanEvent],
+    group_ddid: &[i32],
+    cancellation: Option<&Cancellation>,
+    mut on_subblock: F,
+) -> Result<bool, FlaggingError>
+where
+    F: FnMut(&[(usize, ScanEvent)], PackedFlagBlock<'_>) -> Result<bool, FlaggingError>,
+{
+    let path = display_ms_path(ms);
+    let table = ms.main_table();
+    let mut mapped = Vec::with_capacity(TILE_SCAN_BLOCK_ROWS);
+    let mut unique_rows = Vec::with_capacity(TILE_SCAN_BLOCK_ROWS);
+    for chunk in events.chunks(TILE_SCAN_BLOCK_ROWS) {
+        check_cancelled(cancellation)?;
+        unique_rows.clear();
+        mapped.clear();
+        for &ev in chunk {
+            let slot = if unique_rows.last() == Some(&ev.ms_row) {
+                unique_rows.len() - 1
+            } else {
+                let s = unique_rows.len();
+                unique_rows.push(ev.ms_row);
+                s
+            };
+            mapped.push((slot, ev));
+        }
+        if let Some(arr) = read_packed_flag_block(table, &unique_rows, &path)? {
+            let shape = arr.shape();
+            let view = PackedFlagBlock {
+                n_corr: shape[0],
+                n_chan: shape[1],
+                flags: arr.as_slice_memory_order().expect("checked layout"),
+            };
+            if !on_subblock(&mapped, view)? {
+                return Ok(false);
+            }
+            continue;
+        }
+        let mut by_ddid = BTreeMap::<i32, Vec<ScanEvent>>::new();
+        for &ev in chunk {
+            by_ddid.entry(group_ddid[ev.group_id]).or_default().push(ev);
+        }
+        if by_ddid.len() <= 1 {
+            return Ok(false);
+        }
+        for sub_events in by_ddid.into_values() {
+            let mut sub_rows = Vec::with_capacity(sub_events.len());
+            let mut sub_mapped = Vec::with_capacity(sub_events.len());
+            for ev in sub_events {
+                let slot = if sub_rows.last() == Some(&ev.ms_row) {
+                    sub_rows.len() - 1
+                } else {
+                    let s = sub_rows.len();
+                    sub_rows.push(ev.ms_row);
+                    s
+                };
+                sub_mapped.push((slot, ev));
+            }
+            let Some(arr) = read_packed_flag_block(table, &sub_rows, &path)? else {
+                return Ok(false);
+            };
+            let shape = arr.shape();
+            let view = PackedFlagBlock {
+                n_corr: shape[0],
+                n_chan: shape[1],
+                flags: arr.as_slice_memory_order().expect("checked layout"),
+            };
+            if !on_subblock(&sub_mapped, view)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Write compact bitpacked flag updates in ascending `WRITE_FLAG_BATCH_ROWS` batches.
 pub(super) fn write_compact_updates_batched(
     ms: &mut MeasurementSet,
     mut updates: Vec<CompactFlagUpdate>,
     changed_samples: usize,
+    update_flag_row: bool,
     cancellation: Option<&Cancellation>,
 ) -> Result<ChangeSet, FlaggingError> {
     let mut total = ChangeSet {
@@ -418,7 +538,7 @@ pub(super) fn write_compact_updates_batched(
             map.insert(row, update.into_array());
         }
         let mut part = ChangeSet::default();
-        write_touched_flag_updates(ms, map, touched, |_| false, &mut part)?;
+        write_touched_flag_updates(ms, map, touched, |_| update_flag_row, &mut part)?;
         merge_autoflag_changes(&mut total, part);
     }
     Ok(total)

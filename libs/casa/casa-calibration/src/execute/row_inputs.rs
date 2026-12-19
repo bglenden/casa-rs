@@ -42,6 +42,74 @@ pub(super) struct PrefetchedExecutionRowInputs {
     pub(super) preserved_weight_spectrum: Option<ArrayValue>,
 }
 
+pub(super) struct OwnedRowBuffers {
+    pub(super) corrected: ArrayD<Complex32>,
+    pub(super) flags: ArrayD<bool>,
+    pub(super) weight: Option<ArrayD<f32>>,
+    pub(super) weight_spectrum: Option<ArrayD<f32>>,
+    pub(super) had_flags: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RowApplyFlags<'a> {
+    pub(super) correlation_types: &'a [i32],
+    pub(super) channel_grid: Option<DataChannelGrid<'a>>,
+    pub(super) forward_model: bool,
+    pub(super) skip_unavailable_terms: bool,
+    pub(super) trial: bool,
+    pub(super) parang_calwt: bool,
+    pub(super) weight_factors_only: bool,
+    pub(super) has_weight_spectrum: bool,
+    pub(super) return_unchanged_flags: bool,
+}
+
+pub(super) fn validate_row_shape(
+    row: &ApplyRowPlan,
+    data: &ArrayD<Complex32>,
+    flag_array: Option<&ArrayD<bool>>,
+    correlation_types: &[i32],
+) -> Result<(), ApplyExecutionError> {
+    if data.ndim() != 2
+        || flag_array
+            .is_some_and(|flag_array| flag_array.ndim() != 2 || data.shape() != flag_array.shape())
+    {
+        return Err(ApplyExecutionError::UnsupportedParameterShape {
+            path: "<measurement-set row>".to_string(),
+            shape: data.shape().to_vec(),
+        });
+    }
+    if data.shape()[0] != correlation_types.len() {
+        return Err(ApplyExecutionError::UnsupportedCorrelationLayout {
+            data_desc_id: row.data_desc_id,
+            correlation_types: correlation_types
+                .iter()
+                .map(|code| stokes_name(*code).to_string())
+                .collect(),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn row_uses_calwt(plan: &ApplyPlan, chain: &ApplyChain, parang_calwt: bool) -> bool {
+    plan.apply_mode.writes_corrected_data()
+        && (parang_calwt
+            || plan
+                .calibration_tables
+                .iter()
+                .zip(&chain.tables)
+                .any(|(table, loaded)| table.calwt && loaded.supports_calwt))
+}
+
+pub(super) fn missing_flag_error(row_index: usize) -> ApplyExecutionError {
+    ApplyExecutionError::MutateMeasurementSet {
+        path: "<measurement-set FLAG>".to_string(),
+        source: MsError::from(TableError::ColumnNotFound {
+            row_index,
+            column: "FLAG".to_string(),
+        }),
+    }
+}
+
 pub(super) fn maximum_visibility_cells(
     plan: &ApplyPlan,
     correlation_types_by_ddid: &HashMap<i32, Vec<i32>>,

@@ -9,32 +9,16 @@ pub(super) fn apply_row_all_channels(
     chain: &ApplyChain,
     geometry_cache: Option<&mut RowGeometryCache>,
     compute_profile: Option<&mut ApplyRowComputeProfile>,
-    mut activity: Option<&mut ToolApplyActivity>,
+    activity: Option<&mut ToolApplyActivity>,
 ) -> Result<ExecutionRowResult, ApplyExecutionError> {
-    let mut compute_profile = compute_profile;
     let setup_started_at = compute_profile.as_ref().map(|_| Instant::now());
-    let ExecutionRowInputs {
-        correlation_types,
-        data,
-        original_flags,
-        original_weight,
-        original_weight_spectrum,
-        has_weight_spectrum,
-        channel_grid,
-        forward_model,
-        skip_unavailable_terms,
-        trial,
-        parang_calwt,
-        weight_factors_only,
-        ..
-    } = inputs;
-    let ArrayValue::Complex32(data) = data else {
+    let ArrayValue::Complex32(data) = inputs.data else {
         return Err(ApplyExecutionError::UnsupportedParameterShape {
             path: "<measurement-set DATA>".to_string(),
-            shape: data.shape().to_vec(),
+            shape: inputs.data.shape().to_vec(),
         });
     };
-    let flag_array = match original_flags {
+    let flag_array = match inputs.original_flags {
         Some(ArrayValue::Bool(flag_array)) => Some(flag_array),
         Some(other) => {
             return Err(ApplyExecutionError::UnsupportedParameterShape {
@@ -44,32 +28,9 @@ pub(super) fn apply_row_all_channels(
         }
         None => None,
     };
-    if data.ndim() != 2
-        || flag_array
-            .is_some_and(|flag_array| flag_array.ndim() != 2 || data.shape() != flag_array.shape())
-    {
-        return Err(ApplyExecutionError::UnsupportedParameterShape {
-            path: "<measurement-set row>".to_string(),
-            shape: data.shape().to_vec(),
-        });
-    }
-    if data.shape()[0] != correlation_types.len() {
-        return Err(ApplyExecutionError::UnsupportedCorrelationLayout {
-            data_desc_id: row.data_desc_id,
-            correlation_types: correlation_types
-                .iter()
-                .map(|code| stokes_name(*code).to_string())
-                .collect(),
-        });
-    }
-
-    let any_calwt = plan.apply_mode.writes_corrected_data()
-        && (parang_calwt
-            || plan
-                .calibration_tables
-                .iter()
-                .zip(&chain.tables)
-                .any(|(table, loaded)| table.calwt && loaded.supports_calwt));
+    validate_row_shape(row, data, flag_array, inputs.correlation_types)?;
+    let propagate_flags = plan.apply_mode.writes_flags() || activity.is_some();
+    let any_calwt = row_uses_calwt(plan, chain, inputs.parang_calwt);
     if chain.steps.is_empty() && !any_calwt && activity.is_none() {
         return Ok(ExecutionRowResult {
             corrected_data: ArrayValue::Complex32(data.clone()),
@@ -80,29 +41,14 @@ pub(super) fn apply_row_all_channels(
             row_became_fully_flagged: false,
         });
     }
-    let mut corrected = data.clone();
-    let propagate_flags = plan.apply_mode.writes_flags() || activity.is_some();
-    let mut flags = if propagate_flags {
+    let flags = if propagate_flags {
         flag_array
-            .ok_or_else(|| ApplyExecutionError::MutateMeasurementSet {
-                path: "<measurement-set FLAG>".to_string(),
-                source: MsError::from(TableError::ColumnNotFound {
-                    row_index: row.row_index,
-                    column: "FLAG".to_string(),
-                }),
-            })?
+            .ok_or_else(|| missing_flag_error(row.row_index))?
             .clone()
     } else {
         ArrayD::from_elem(IxDyn(&[0]).f(), false)
     };
-    let mut newly_flagged_samples = 0;
-    let initial_flags = activity
-        .as_ref()
-        .map_or(0, |_| flags.iter().filter(|flag| **flag).count());
-    if let Some(activity) = activity.as_deref_mut() {
-        activity.begin_row(data.len());
-    }
-    let mut weight = match original_weight {
+    let weight = match inputs.original_weight {
         Some(ArrayValue::Float32(weight)) => Some(weight.clone()),
         Some(other) => {
             return Err(ApplyExecutionError::UnsupportedParameterShape {
@@ -112,35 +58,96 @@ pub(super) fn apply_row_all_channels(
         }
         None => None,
     };
-    let mut weight_spectrum = if any_calwt {
+    let weight_spectrum = if any_calwt {
         prepare_calwt_weight_spectrum(
             data,
-            correlation_types.len(),
+            inputs.correlation_types.len(),
             weight.as_ref(),
-            original_weight_spectrum,
-            has_weight_spectrum,
-            weight_factors_only,
+            inputs.original_weight_spectrum,
+            inputs.has_weight_spectrum,
+            inputs.weight_factors_only,
         )?
     } else {
         None
     };
-    let mut implicit_weight_spectrum =
-        (any_calwt && !has_weight_spectrum).then(|| ArrayD::from_elem(data.raw_dim(), 1.0_f32));
+    let trial_backup = (inputs.trial && plan.apply_mode.writes_corrected_data()).then_some(data);
+    let (result, _) = apply_row_all_channels_core(
+        row,
+        OwnedRowBuffers {
+            corrected: data.clone(),
+            flags,
+            weight,
+            weight_spectrum,
+            had_flags: propagate_flags,
+        },
+        trial_backup,
+        RowApplyFlags {
+            correlation_types: inputs.correlation_types,
+            channel_grid: inputs.channel_grid,
+            forward_model: inputs.forward_model,
+            skip_unavailable_terms: inputs.skip_unavailable_terms,
+            trial: inputs.trial,
+            parang_calwt: inputs.parang_calwt,
+            weight_factors_only: inputs.weight_factors_only,
+            has_weight_spectrum: inputs.has_weight_spectrum,
+            return_unchanged_flags: false,
+        },
+        plan,
+        chain,
+        geometry_cache,
+        compute_profile,
+        activity,
+        setup_started_at,
+    )?;
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_row_all_channels_core(
+    row: &ApplyRowPlan,
+    buffers: OwnedRowBuffers,
+    trial_backup: Option<&ArrayD<Complex32>>,
+    flags_cfg: RowApplyFlags<'_>,
+    plan: &ApplyPlan,
+    chain: &ApplyChain,
+    geometry_cache: Option<&mut RowGeometryCache>,
+    mut compute_profile: Option<&mut ApplyRowComputeProfile>,
+    mut activity: Option<&mut ToolApplyActivity>,
+    setup_started_at: Option<Instant>,
+) -> Result<(ExecutionRowResult, Option<ArrayValue>), ApplyExecutionError> {
+    let OwnedRowBuffers {
+        mut corrected,
+        mut flags,
+        mut weight,
+        mut weight_spectrum,
+        had_flags,
+    } = buffers;
+    let any_calwt = row_uses_calwt(plan, chain, flags_cfg.parang_calwt);
+    let mut implicit_weight_spectrum = (any_calwt && !flags_cfg.has_weight_spectrum)
+        .then(|| ArrayD::from_elem(corrected.raw_dim(), 1.0_f32));
     let data_spw = chain
         .data_spw_indices
         .get(&row.data_spw_id)
         .map(|&index| &plan.measurement_set_spectral_windows[index])
         .expect("planner guarantees selected MS spectral windows");
-    let data_channels =
-        channel_grid.unwrap_or_else(|| DataChannelGrid::all(&data_spw.channel_frequencies_hz));
+    let data_channels = flags_cfg
+        .channel_grid
+        .unwrap_or_else(|| DataChannelGrid::all(&data_spw.channel_frequencies_hz));
+    let propagate_flags = plan.apply_mode.writes_flags() || activity.is_some();
     if let Some(profile) = compute_profile.as_deref_mut() {
         profile.rows += 1;
         ApplyRowComputeProfile::add_elapsed(&mut profile.setup_ns, setup_started_at);
     }
-
+    let mut newly_flagged_samples = 0;
+    let initial_flags = activity
+        .as_ref()
+        .map_or(0, |_| flags.iter().filter(|flag| **flag).count());
+    if let Some(activity) = activity.as_deref_mut() {
+        activity.begin_row(corrected.len());
+    }
     let output = ApplyBuffer {
         data_desc_id: row.data_desc_id,
-        correlation_types,
+        correlation_types: flags_cfg.correlation_types,
         data_channels,
         corrected: &mut corrected,
         flags: &mut flags,
@@ -159,12 +166,12 @@ pub(super) fn apply_row_all_channels(
         fast_gain_pairs: Vec::new(),
         weight_spectrum: &mut weight_spectrum,
         implicit_weight_spectrum: &mut implicit_weight_spectrum,
-        forward_model,
-        has_weight_spectrum,
-        trial,
+        forward_model: flags_cfg.forward_model,
+        has_weight_spectrum: flags_cfg.has_weight_spectrum,
+        trial: flags_cfg.trial,
     }
-    .run(activity, initial_flags, skip_unavailable_terms)?;
-    if any_calwt && !weight_factors_only {
+    .run(activity, initial_flags, flags_cfg.skip_unavailable_terms)?;
+    if any_calwt && !flags_cfg.weight_factors_only {
         let weight_finalize_started_at = compute_profile.as_ref().map(|_| Instant::now());
         finalize_calwt_weights(
             weight
@@ -181,21 +188,30 @@ pub(super) fn apply_row_all_channels(
         }
     }
 
-    if trial && plan.apply_mode.writes_corrected_data() {
+    if let Some(data) = trial_backup {
         corrected.assign(data);
     }
     let flags_changed = newly_flagged_samples > 0;
     let row_became_fully_flagged = flags_changed && flags.iter().all(|flag| *flag);
-    Ok(ExecutionRowResult {
-        corrected_data: ArrayValue::Complex32(corrected),
-        updated_flags: (plan.apply_mode.writes_flags() && flags_changed)
-            .then_some(ArrayValue::Bool(flags)),
-        updated_weight: (any_calwt && !weight_factors_only)
-            .then(|| ArrayValue::Float32(weight.expect("calwt weight"))),
-        updated_weight_spectrum: weight_spectrum.map(ArrayValue::Float32),
-        newly_flagged_samples,
-        row_became_fully_flagged,
-    })
+    let (updated_flags, unchanged_flags) = if plan.apply_mode.writes_flags() && flags_changed {
+        (Some(ArrayValue::Bool(flags)), None)
+    } else if flags_cfg.return_unchanged_flags && had_flags {
+        (None, Some(ArrayValue::Bool(flags)))
+    } else {
+        (None, None)
+    };
+    Ok((
+        ExecutionRowResult {
+            corrected_data: ArrayValue::Complex32(corrected),
+            updated_flags,
+            updated_weight: (any_calwt && !flags_cfg.weight_factors_only)
+                .then(|| ArrayValue::Float32(weight.expect("calwt weight"))),
+            updated_weight_spectrum: weight_spectrum.map(ArrayValue::Float32),
+            newly_flagged_samples,
+            row_became_fully_flagged,
+        },
+        unchanged_flags,
+    ))
 }
 
 fn prepare_calwt_weight_spectrum(
@@ -337,6 +353,7 @@ impl RowCalibration<'_, '_> {
                     chain.parang.as_ref().expect("planned parallactic angle"),
                     &mut self.output,
                     self.forward_model,
+                    self.geometry_cache.as_deref_mut(),
                     self.compute_profile.as_deref_mut(),
                 )?;
                 continue;
@@ -797,6 +814,7 @@ impl RowCalibration<'_, '_> {
                 &sampling_context,
                 &mut self.output,
                 self.forward_model,
+                self.geometry_cache.as_deref_mut(),
             )?;
             return Ok(());
         }
@@ -1113,40 +1131,131 @@ pub(super) fn flush_fast_gain_pairs(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply_row_prefetched(
+pub(super) fn apply_row_prefetched_owned(
     row: &ApplyRowPlan,
     correlation_types: &[i32],
-    inputs: &PrefetchedExecutionRowInputs,
+    inputs: PrefetchedExecutionRowInputs,
     has_weight_spectrum: bool,
     plan: &ApplyPlan,
     chain: &ApplyChain,
     geometry_cache: Option<&mut RowGeometryCache>,
     compute_profile: Option<&mut ApplyRowComputeProfile>,
     activity: Option<&mut ToolApplyActivity>,
-) -> Result<ExecutionRowResult, ApplyExecutionError> {
-    apply_row(
-        row,
-        ExecutionRowInputs {
-            correlation_types,
-            data: &inputs.data,
-            original_flags: inputs.original_flags.as_ref(),
-            original_weight: inputs.original_weight.as_ref(),
-            original_weight_spectrum: inputs.original_weight_spectrum.as_ref(),
+) -> Result<(ExecutionRowResult, Option<ArrayValue>), ApplyExecutionError> {
+    if inputs.trial || plan.channel_selections.contains_key(&row.data_spw_id) {
+        let result = apply_row(
+            row,
+            ExecutionRowInputs {
+                correlation_types,
+                data: &inputs.data,
+                original_flags: inputs.original_flags.as_ref(),
+                original_weight: inputs.original_weight.as_ref(),
+                original_weight_spectrum: inputs.original_weight_spectrum.as_ref(),
+                has_weight_spectrum,
+                preserved_corrected_data: inputs.preserved_corrected_data.as_ref(),
+                preserved_weight_spectrum: inputs.preserved_weight_spectrum.as_ref(),
+                channel_grid: None,
+                forward_model: false,
+                skip_unavailable_terms: false,
+                trial: inputs.trial,
+                parang_calwt: inputs.parang_calwt,
+                weight_factors_only: false,
+            },
+            plan,
+            chain,
+            geometry_cache,
+            compute_profile,
+            activity,
+        )?;
+        return Ok((result, inputs.original_flags));
+    }
+    let setup_started_at = compute_profile.as_ref().map(|_| Instant::now());
+    let ArrayValue::Complex32(data) = inputs.data else {
+        return Err(ApplyExecutionError::UnsupportedParameterShape {
+            path: "<measurement-set DATA>".to_string(),
+            shape: inputs.data.shape().to_vec(),
+        });
+    };
+    let flag_array = match inputs.original_flags {
+        Some(ArrayValue::Bool(flag_array)) => Some(flag_array),
+        Some(other) => {
+            return Err(ApplyExecutionError::UnsupportedParameterShape {
+                path: "<measurement-set FLAG>".to_string(),
+                shape: other.shape().to_vec(),
+            });
+        }
+        None => None,
+    };
+    validate_row_shape(row, &data, flag_array.as_ref(), correlation_types)?;
+    let propagate_flags = plan.apply_mode.writes_flags() || activity.is_some();
+    let any_calwt = row_uses_calwt(plan, chain, inputs.parang_calwt);
+    if chain.steps.is_empty() && !any_calwt && activity.is_none() {
+        return Ok((
+            ExecutionRowResult {
+                corrected_data: ArrayValue::Complex32(data),
+                updated_flags: None,
+                updated_weight: None,
+                updated_weight_spectrum: None,
+                newly_flagged_samples: 0,
+                row_became_fully_flagged: false,
+            },
+            flag_array.map(ArrayValue::Bool),
+        ));
+    }
+    let flags = if propagate_flags {
+        flag_array.ok_or_else(|| missing_flag_error(row.row_index))?
+    } else {
+        ArrayD::from_elem(IxDyn(&[0]).f(), false)
+    };
+    let weight = match inputs.original_weight {
+        Some(ArrayValue::Float32(weight)) => Some(weight),
+        Some(other) => {
+            return Err(ApplyExecutionError::UnsupportedParameterShape {
+                path: "<measurement-set WEIGHT>".to_string(),
+                shape: other.shape().to_vec(),
+            });
+        }
+        None => None,
+    };
+    let weight_spectrum = if any_calwt {
+        prepare_calwt_weight_spectrum(
+            &data,
+            correlation_types.len(),
+            weight.as_ref(),
+            inputs.original_weight_spectrum.as_ref(),
             has_weight_spectrum,
-            preserved_corrected_data: inputs.preserved_corrected_data.as_ref(),
-            preserved_weight_spectrum: inputs.preserved_weight_spectrum.as_ref(),
+            false,
+        )?
+    } else {
+        None
+    };
+    apply_row_all_channels_core(
+        row,
+        OwnedRowBuffers {
+            corrected: data,
+            flags,
+            weight,
+            weight_spectrum,
+            had_flags: propagate_flags,
+        },
+        None,
+        RowApplyFlags {
+            correlation_types,
             channel_grid: None,
             forward_model: false,
             skip_unavailable_terms: false,
-            trial: inputs.trial,
+            trial: false,
             parang_calwt: inputs.parang_calwt,
             weight_factors_only: false,
+            has_weight_spectrum,
+            return_unchanged_flags: true,
         },
         plan,
         chain,
         geometry_cache,
         compute_profile,
         activity,
+        setup_started_at,
     )
 }
 

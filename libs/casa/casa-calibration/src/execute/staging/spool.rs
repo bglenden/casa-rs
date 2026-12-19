@@ -4,6 +4,8 @@
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 
 pub(super) const SPOOL_BUFFER_BYTES: usize = 64 * 1024;
+const SINGLE_MS_SPOOL_BUFFER_BYTES: usize = 1024 * 1024;
+const CHUNK_BYTES: usize = 32 * 1024;
 
 use super::*;
 
@@ -18,14 +20,17 @@ pub(in crate::execute) struct StagedRows {
 }
 
 impl StagedRows {
-    pub(super) fn new(spill_dir: Option<PathBuf>) -> Self {
+    pub(in crate::execute) fn new(spill_dir: Option<PathBuf>) -> Self {
         Self {
             spill_dir,
             ..Self::default()
         }
     }
 
-    pub(super) fn push(&mut self, batch: MeasurementSetMutationBatch) -> io::Result<()> {
+    pub(in crate::execute) fn push(
+        &mut self,
+        batch: MeasurementSetMutationBatch,
+    ) -> io::Result<()> {
         if self.first.is_none() {
             self.columns = batch
                 .columns
@@ -38,11 +43,11 @@ impl StagedRows {
         let writer = match &mut self.spill {
             Some(writer) => writer,
             slot @ None => {
-                let file = match &self.spill_dir {
-                    Some(dir) => tempfile::tempfile_in(dir)?,
-                    None => tempfile::tempfile()?,
+                let (file, cap) = match &self.spill_dir {
+                    Some(dir) => (tempfile::tempfile_in(dir)?, SPOOL_BUFFER_BYTES),
+                    None => (tempfile::tempfile()?, SINGLE_MS_SPOOL_BUFFER_BYTES),
                 };
-                slot.insert(BufWriter::with_capacity(SPOOL_BUFFER_BYTES, file))
+                slot.insert(BufWriter::with_capacity(cap, file))
             }
         };
         for column in batch.columns {
@@ -56,13 +61,18 @@ impl StagedRows {
         Ok(())
     }
 
-    pub(super) fn finish(self) -> io::Result<ReplayRows> {
+    pub(in crate::execute) fn finish(self) -> io::Result<ReplayRows> {
+        let cap = if self.spill_dir.is_some() {
+            SPOOL_BUFFER_BYTES
+        } else {
+            SINGLE_MS_SPOOL_BUFFER_BYTES
+        };
         let reader = self
             .spill
             .map(|writer| {
                 let mut file = writer.into_inner().map_err(|error| error.into_error())?;
                 file.rewind()?;
-                Ok::<_, io::Error>(BufReader::with_capacity(SPOOL_BUFFER_BYTES, file))
+                Ok::<_, io::Error>(BufReader::with_capacity(cap, file))
             })
             .transpose()?;
         Ok(ReplayRows {
@@ -73,14 +83,14 @@ impl StagedRows {
     }
 }
 
-pub(super) struct ReplayRows {
+pub(in crate::execute) struct ReplayRows {
     first: Option<MeasurementSetMutationBatch>,
     reader: Option<BufReader<File>>,
     columns: Vec<String>,
 }
 
 impl ReplayRows {
-    pub(super) fn read(
+    pub(in crate::execute) fn read(
         &mut self,
         rows: &[usize],
         staging_batch_rows: usize,
@@ -152,40 +162,54 @@ fn write_array(writer: &mut impl Write, name: &str, value: ArrayValue) -> io::Re
     match (name, value) {
         ("CORRECTED_DATA", ArrayValue::Complex32(array)) => {
             let array = array.reversed_axes();
-            write_values(
-                writer,
-                array
-                    .as_standard_layout()
-                    .as_slice()
-                    .expect("standard layout"),
-                |value| {
-                    let [a, b, c, d] = value.re.to_le_bytes();
-                    let [e, f, g, h] = value.im.to_le_bytes();
-                    [a, b, c, d, e, f, g, h]
-                },
-            )
+            let encode = |value: Complex32| {
+                let [a, b, c, d] = value.re.to_le_bytes();
+                let [e, f, g, h] = value.im.to_le_bytes();
+                [a, b, c, d, e, f, g, h]
+            };
+            if let Some(slice) = array.as_slice() {
+                write_values(writer, slice, encode)
+            } else {
+                write_values(
+                    writer,
+                    array
+                        .as_standard_layout()
+                        .as_slice()
+                        .expect("standard layout"),
+                    encode,
+                )
+            }
         }
         ("WEIGHT" | "WEIGHT_SPECTRUM", ArrayValue::Float32(array)) => {
             let array = array.reversed_axes();
-            write_values(
-                writer,
-                array
-                    .as_standard_layout()
-                    .as_slice()
-                    .expect("standard layout"),
-                |value| value.to_le_bytes(),
-            )
+            if let Some(slice) = array.as_slice() {
+                write_values(writer, slice, f32::to_le_bytes)
+            } else {
+                write_values(
+                    writer,
+                    array
+                        .as_standard_layout()
+                        .as_slice()
+                        .expect("standard layout"),
+                    f32::to_le_bytes,
+                )
+            }
         }
         ("FLAG", ArrayValue::Bool(array)) => {
             let array = array.reversed_axes();
-            write_values(
-                writer,
-                array
-                    .as_standard_layout()
-                    .as_slice()
-                    .expect("standard layout"),
-                |value| [u8::from(value)],
-            )
+            let encode = |value: bool| [u8::from(value)];
+            if let Some(slice) = array.as_slice() {
+                write_values(writer, slice, encode)
+            } else {
+                write_values(
+                    writer,
+                    array
+                        .as_standard_layout()
+                        .as_slice()
+                        .expect("standard layout"),
+                    encode,
+                )
+            }
         }
         _ => Err(invalid("unexpected staged array type")),
     }
@@ -196,12 +220,13 @@ fn write_values<T: Copy, const N: usize>(
     values: &[T],
     encode: impl Fn(T) -> [u8; N],
 ) -> io::Result<()> {
-    let mut encoded = [[0u8; N]; 1024];
-    for chunk in values.chunks(encoded.len()) {
-        for (value, slot) in chunk.iter().zip(&mut encoded) {
+    let mut encoded = [0u8; CHUNK_BYTES];
+    let slots = encoded.as_chunks_mut::<N>().0;
+    for chunk in values.chunks(slots.len()) {
+        for (value, slot) in chunk.iter().zip(slots.iter_mut()) {
             *slot = encode(*value);
         }
-        writer.write_all(encoded[..chunk.len()].as_flattened())?;
+        writer.write_all(slots[..chunk.len()].as_flattened())?;
     }
     Ok(())
 }
@@ -245,11 +270,12 @@ fn read_values<T, const N: usize>(
         .ok_or_else(|| invalid("staged array shape overflows"))?;
     let mut cells = Vec::new();
     cells.try_reserve_exact(count).map_err(io::Error::other)?;
-    let mut encoded = [[0u8; N]; 1024];
+    let mut encoded = [0u8; CHUNK_BYTES];
+    let slots = encoded.as_chunks_mut::<N>().0;
     while count != 0 {
-        let chunk = count.min(encoded.len());
-        reader.read_exact(encoded[..chunk].as_flattened_mut())?;
-        cells.extend(encoded[..chunk].iter().copied().map(&decode));
+        let chunk = count.min(slots.len());
+        reader.read_exact(slots[..chunk].as_flattened_mut())?;
+        cells.extend(slots[..chunk].iter().copied().map(&decode));
         count -= chunk;
     }
     ArrayD::from_shape_vec(IxDyn(shape).f(), cells).map_err(io::Error::other)
