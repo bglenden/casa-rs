@@ -1017,18 +1017,15 @@ impl ImagingRequest {
         self.niter
     }
 
-    /// The resource policy `parallel` asks for: the balanced share of the
-    /// host, or one worker with no memory ceiling of its own.
+    /// The resource policy for single-node imaging.
+    ///
+    /// `parallel` applies only to multi-node/multi-process distributed
+    /// execution (not yet implemented in `casa-rs`). Single-node runs always
+    /// use [`ResourcePolicy::Balanced`] host multithreading and memory
+    /// admission, matching CASA C++ OpenMP threading when `parallel=False`.
     #[must_use]
     pub const fn resource_policy(&self) -> ResourcePolicy {
-        if self.parallel {
-            ResourcePolicy::Balanced
-        } else {
-            ResourcePolicy::Explicit {
-                workers: 1,
-                memory: u64::MAX,
-            }
-        }
+        ResourcePolicy::Balanced
     }
 }
 

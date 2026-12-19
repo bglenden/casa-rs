@@ -24,11 +24,47 @@ pub(crate) const MAX_TERMS: usize = 16;
 /// Grid or visibility polarizations of one sample (`MAX_POLS`).
 pub(crate) const MAX_POLS: usize = 4;
 
+/// Term routing table for one `w` sign (`RouteTable` in `kernels.metal`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RouteTable {
+    pub count: u32,
+    pub gpol: [u8; MAX_POLS * MAX_POLS],
+    pub mueller: [u8; MAX_POLS * MAX_POLS],
+    pub vpols: [u8; MAX_POLS * MAX_POLS],
+}
+
+impl RouteTable {
+    pub(crate) fn of(table: &[Vec<Option<u8>>]) -> Self {
+        let mut out = Self::default();
+        for (gpol, row) in table.iter().enumerate() {
+            for (vpol, plane) in row.iter().enumerate() {
+                let Some(mueller) = *plane else {
+                    continue;
+                };
+                let count = out.count as usize;
+                let found = (0..count)
+                    .find(|&i| out.gpol[i] == gpol as u8 && out.mueller[i] == mueller)
+                    .unwrap_or(count);
+                if found == count {
+                    out.gpol[found] = gpol as u8;
+                    out.mueller[found] = mueller;
+                    out.vpols[found] = 0;
+                    out.count += 1;
+                }
+                out.vpols[found] |= 1_u8 << vpol;
+            }
+        }
+        out
+    }
+}
+
 // The host and kernel layouts must agree byte for byte.
 const _: () = {
     assert!(size_of::<SampleRecord>() == crate::SAMPLE_BYTES);
     assert!(size_of::<TableRecord>() == 16);
-    assert!(size_of::<Params>() == 160);
+    assert!(size_of::<RouteTable>() == 52);
+    assert!(size_of::<Params>() == 304);
     assert!(size_of::<casa_imaging_operator::NativeTerm>() == crate::SOURCE_BYTES);
     assert!(size_of::<casa_imaging_operator::NativeSource>() == crate::SOURCE_BYTES);
 };
@@ -122,8 +158,8 @@ pub(crate) struct Params {
     pub tile_shape: [u32; 2],
     pub tile_origin: [u32; 2],
     pub grid_shape: [u32; 2],
-    pub adjoint: [[i8; 16]; 2],
-    pub forward: [[i8; 16]; 2],
+    pub adjoint: [RouteTable; 2],
+    pub forward: [RouteTable; 2],
     /// Float offset of the experimental rounding-loss grid; zero otherwise.
     pub compensation: u64,
     /// `float2` axis-ramp slots per SIMD group in `threadgroup(0)`.

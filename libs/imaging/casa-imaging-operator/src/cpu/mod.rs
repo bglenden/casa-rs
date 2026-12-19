@@ -714,30 +714,43 @@ fn gather_mueller_terms<T: dense::DenseGridScalar>(
         return (sum.conj(), norm);
     }
 
-    if ctx.rotated_pointing.is_none()
-        && ctx.terms.len() == 2
-        && ctx.powers.len() == 2
-        && matches!(ctx.taps, TapLayout::Dense { .. })
-    {
+    if ctx.rotated_pointing.is_none() && ctx.terms.len() == 2 && ctx.powers.len() == 2 {
         let off0 = ctx
             .layout
             .block_offset(ctx.plane, ctx.gpol, ctx.terms.start);
         let off1 = ctx
             .layout
             .block_offset(ctx.plane, ctx.gpol, ctx.terms.start + 1);
-        sum = kernel::gather_pair_prepared::<T>(
-            &ctx.cells[off0..off0 + block_cells],
-            &ctx.cells[off1..off1 + block_cells],
-            ctx.layout.tile(),
-            ctx.loc_use,
-            ctx.taps,
-            ctx.mueller,
-            ctx.conj_use,
-            ctx.ramp,
-            [ctx.powers[0], ctx.powers[1]],
-        );
-    } else {
-        for (power, term) in ctx.powers.iter().zip(ctx.terms.clone()) {
+        match *ctx.taps {
+            TapLayout::Dense { .. } => {
+                sum = kernel::gather_pair_prepared::<T>(
+                    &ctx.cells[off0..off0 + block_cells],
+                    &ctx.cells[off1..off1 + block_cells],
+                    ctx.layout.tile(),
+                    ctx.loc_use,
+                    ctx.taps,
+                    ctx.mueller,
+                    ctx.conj_use,
+                    ctx.ramp,
+                    [ctx.powers[0], ctx.powers[1]],
+                );
+                return (if ctx.reflect { sum.conj() } else { sum }, norm);
+            }
+            TapLayout::SeparableReal { rows, support, .. } if support == 7 => {
+                sum = kernel::gather_separable_pair_prepared::<T>(
+                    &ctx.cells[off0..off0 + block_cells],
+                    &ctx.cells[off1..off1 + block_cells],
+                    ctx.layout.tile(),
+                    ctx.loc_use,
+                    rows,
+                    [ctx.powers[0], ctx.powers[1]],
+                );
+                return (if ctx.reflect { sum.conj() } else { sum }, norm);
+            }
+            _ => {}
+        }
+    }
+    for (power, term) in ctx.powers.iter().zip(ctx.terms.clone()) {
             let offset = ctx.layout.block_offset(ctx.plane, ctx.gpol, term);
             let grid = &ctx.cells[offset..offset + block_cells];
             if let Some(rotation) = ctx.rotated_pointing {
@@ -764,7 +777,6 @@ fn gather_mueller_terms<T: dense::DenseGridScalar>(
                 ) * *power;
             }
         }
-    }
     if ctx.reflect {
         sum = sum.conj();
     }
@@ -985,6 +997,38 @@ fn spread_mueller_terms<T: dense::DenseGridScalar, const COMPENSATED: bool>(
             );
             return;
         }
+        if clip.is_none()
+            && !COMPENSATED
+            && terms.len() == 3
+            && powers.len() == 3
+            && powers[0] == 1.0
+        {
+            let off0 = layout.block_offset(plane, gpol, terms.start);
+            debug_assert_eq!(
+                layout.block_offset(plane, gpol, terms.start + 1),
+                off0 + block_cells
+            );
+            debug_assert_eq!(
+                layout.block_offset(plane, gpol, terms.start + 2),
+                off0 + 2 * block_cells
+            );
+            let (grid0, rest) = cells[off0..off0 + 3 * block_cells].split_at_mut(block_cells);
+            let (grid1, grid2) = rest.split_at_mut(block_cells);
+            kernel::spread_dense_taps_triple_prepared::<T>(
+                grid0,
+                grid1,
+                grid2,
+                layout.tile(),
+                loc_use,
+                rev,
+                support,
+                conj_use,
+                ramp,
+                base_use,
+                [powers[1], powers[2]],
+            );
+            return;
+        }
         for (power, term) in powers.iter().zip(terms.clone()) {
             let value = Complex::new(
                 T::from_f64(base_use.re * power),
@@ -1028,32 +1072,99 @@ fn spread_mueller_terms<T: dense::DenseGridScalar, const COMPENSATED: bool>(
         return;
     }
 
-    if clip.is_none()
-        && !COMPENSATED
-        && terms.len() == 2
-        && powers.len() == 2
-        && powers[0] == 1.0
-        && matches!(taps, TapLayout::Dense { .. })
-    {
+    if clip.is_none() && !COMPENSATED && powers.first().copied() == Some(1.0) {
         let off0 = layout.block_offset(plane, gpol, terms.start);
-        debug_assert_eq!(
-            layout.block_offset(plane, gpol, terms.start + 1),
-            off0 + block_cells
-        );
-        let (grid0, grid1) = cells[off0..off0 + 2 * block_cells].split_at_mut(block_cells);
-        kernel::spread_pair_prepared::<T>(
-            grid0,
-            grid1,
-            layout.tile(),
-            loc_use,
-            taps,
-            mueller,
-            conj_use,
-            ramp,
-            base_use,
-            powers[1],
-        );
-        return;
+        match (terms.len(), powers.len(), *taps) {
+            (2, 2, TapLayout::Dense { .. }) => {
+                debug_assert_eq!(
+                    layout.block_offset(plane, gpol, terms.start + 1),
+                    off0 + block_cells
+                );
+                let (grid0, grid1) = cells[off0..off0 + 2 * block_cells].split_at_mut(block_cells);
+                kernel::spread_pair_prepared::<T>(
+                    grid0,
+                    grid1,
+                    layout.tile(),
+                    loc_use,
+                    taps,
+                    mueller,
+                    conj_use,
+                    ramp,
+                    base_use,
+                    powers[1],
+                );
+                return;
+            }
+            (3, 3, TapLayout::Dense { .. }) => {
+                debug_assert_eq!(
+                    layout.block_offset(plane, gpol, terms.start + 1),
+                    off0 + block_cells
+                );
+                debug_assert_eq!(
+                    layout.block_offset(plane, gpol, terms.start + 2),
+                    off0 + 2 * block_cells
+                );
+                let (grid0, rest) = cells[off0..off0 + 3 * block_cells].split_at_mut(block_cells);
+                let (grid1, grid2) = rest.split_at_mut(block_cells);
+                kernel::spread_triple_prepared::<T>(
+                    grid0,
+                    grid1,
+                    grid2,
+                    layout.tile(),
+                    loc_use,
+                    taps,
+                    mueller,
+                    conj_use,
+                    ramp,
+                    base_use,
+                    [powers[1], powers[2]],
+                );
+                return;
+            }
+            (2, 2, TapLayout::SeparableReal { rows, support, .. }) if support == 7 => {
+                debug_assert_eq!(
+                    layout.block_offset(plane, gpol, terms.start + 1),
+                    off0 + block_cells
+                );
+                let (grid0, grid1) = cells[off0..off0 + 2 * block_cells].split_at_mut(block_cells);
+                kernel::spread_separable_pair_prepared::<T>(
+                    grid0,
+                    grid1,
+                    layout.tile(),
+                    loc_use,
+                    rows,
+                    base_use,
+                    powers[1],
+                );
+                return;
+            }
+            (3, 3, TapLayout::SeparableReal { rows, support, .. })
+                if support == 7 && base_use.im == 0.0 =>
+            {
+                debug_assert_eq!(
+                    layout.block_offset(plane, gpol, terms.start + 1),
+                    off0 + block_cells
+                );
+                debug_assert_eq!(
+                    layout.block_offset(plane, gpol, terms.start + 2),
+                    off0 + 2 * block_cells
+                );
+                let (grid0, rest) = cells[off0..off0 + 3 * block_cells].split_at_mut(block_cells);
+                let (grid1, grid2) = rest.split_at_mut(block_cells);
+                kernel::spread_separable_triple_real_prepared::<T>(
+                    grid0,
+                    grid1,
+                    grid2,
+                    layout.tile(),
+                    loc_use,
+                    rows,
+                    base_use.re,
+                    [powers[1], powers[2]],
+                );
+                return;
+            }
+            _ => {}
+        }
     }
     for (power, term) in powers.iter().zip(terms.clone()) {
         let value = Complex::new(

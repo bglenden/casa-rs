@@ -113,10 +113,161 @@ pub(super) fn try_gather_pair_f64<const RAMPED: bool, const CONJ: bool>(
     None
 }
 
+/// Try to spread three MT-MFS Taylor-term `f64` planes in one pass via SIMD.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_triple_f64<const RAMPED: bool, const CONJ: bool>(
+    grid0: &mut [Complex64],
+    grid1: &mut [Complex64],
+    grid2: &mut [Complex64],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    value0: Complex64,
+    scales: [f64; 2],
+) -> bool {
+    if block.support[0] < 4 {
+        return false;
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon::spread_triple_f64::<RAMPED, CONJ>(
+                grid0, grid1, grid2, block, ramp, value0, scales,
+            );
+        };
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread one uncompensated 7×7 separable `f64` placement via NEON.
+pub(super) fn try_spread_separable_7_f64(
+    grid: &mut [Complex64],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    value: Complex64,
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            if value.im == 0.0 {
+                neon_separable::spread_7_real_f64(grid, nx, x0, y0, rx, ry, value.re);
+            } else {
+                neon_separable::spread_7_f64(grid, nx, x0, y0, rx, ry, value);
+            }
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread two uncompensated 7×7 separable `f64` Taylor planes via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_separable_7_pair_f64(
+    grid0: &mut [Complex64],
+    grid1: &mut [Complex64],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    value0: Complex64,
+    scale1: f64,
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon_separable::spread_7_pair_f64(grid0, grid1, nx, x0, y0, rx, ry, value0, scale1);
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to spread three purely real 7×7 separable `f64` Taylor planes via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_spread_separable_7_triple_real_f64(
+    grid0: &mut [Complex64],
+    grid1: &mut [Complex64],
+    grid2: &mut [Complex64],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    value0_re: f64,
+    scale1: f64,
+    scale2: f64,
+) -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        unsafe {
+            neon_separable::spread_7_triple_real_f64(
+                grid0, grid1, grid2, nx, x0, y0, rx, ry, value0_re, scale1, scale2,
+            );
+        }
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Try to gather one 7×7 separable `f64` placement via NEON.
+pub(super) fn try_gather_separable_7_f64(
+    grid: &[Complex64],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+) -> Option<Complex64> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        return Some(unsafe { neon_separable::gather_7_f64(grid, nx, x0, y0, rx, ry) });
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Try to gather two 7×7 separable `f64` Taylor planes in one pass via NEON.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_gather_separable_7_pair_f64(
+    grid0: &[Complex64],
+    grid1: &[Complex64],
+    nx: usize,
+    x0: usize,
+    y0: usize,
+    rx: &[f32],
+    ry: &[f32],
+    powers: [f64; 2],
+) -> Option<Complex64> {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: this branch compiles only under target_feature = "neon".
+        return Some(unsafe {
+            neon_separable::gather_7_pair_f64(grid0, grid1, nx, x0, y0, rx, ry, powers)
+        });
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod neon_separable;
 
 #[cfg(test)]
 mod tests {

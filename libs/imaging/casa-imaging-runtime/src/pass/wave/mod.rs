@@ -614,10 +614,11 @@ pub(super) fn chunk_bytes(
     workers: usize,
     weight: bool,
     with_model: bool,
+    writes_predictions: bool,
     placements: usize,
 ) -> u64 {
     let count = chunks(workers);
-    let sourced = super::native_residuals(domains, with_model);
+    let sourced = super::native_residuals(domains, with_model) || (with_model && writes_predictions);
     let shape = ChunkShape::new(domains, block, weight, sourced, count, placements);
     let owners = match backend {
         BackendChoice::Cpu if with_model && sourced => domains
@@ -971,34 +972,176 @@ where
                 .predict(block, team, &self.predicted, ordered)?;
             self.stages.predicting += started.elapsed();
         }
-        if let Some(sink) = visibilities {
-            let predictions: &[Complex32] = if sink.predictions {
-                self.prediction.host_cells(rows * cells)?
-            } else {
-                &[]
-            };
-            (sink.write)(block, predictions).map_err(PassError::VisibilityWrite)?;
+        if sink_predictions {
+            self.prediction.complete()?;
         }
-        // Slices of the block, each owner's in the block's order as a whole
-        // block's would be, so the accumulation is the same.
-        let chunks = self.chunks.len();
-        for slice in slices(rows, chunks, self.shape.rows) {
+        let native_model = self
+            .native_residuals
+            .then(|| self.prediction.native_model());
+        let predictions: &[Complex32] = if sink_predictions {
+            self.prediction.host_cells_ready(rows * cells)?
+        } else {
+            &[]
+        };
+        let Wave {
+            pass,
+            planes,
+            domains,
+            native_residuals,
+            shape,
+            chunks,
+            samples,
+            weights,
+            cube_block_weights,
+            cube_channel_map,
+            cube_mapping,
+            weight_base,
+            stages,
+            ..
+        } = self;
+        let mut ctx = PlaceContext {
+            pass: *pass,
+            planes: *planes,
+            native_residuals: *native_residuals,
+            shape: *shape,
+            domains,
+            chunks,
+            samples,
+            weights: *weights,
+            cube_block_weights,
+            cube_channel_map,
+            cube_mapping: *cube_mapping,
+            weight_base: *weight_base,
+            stages,
+            native_model,
+        };
+        if let Some(sink) = visibilities {
+            let (write_result, place_result) = std::thread::scope(|scope| {
+                let write_handle = scope.spawn(|| (sink.write)(block, predictions));
+                let place_result = ctx.place_slices(block, team, ordered);
+                let write_result = write_handle
+                    .join()
+                    .unwrap_or_else(|_| Err("visibility writer panicked".into()));
+                (write_result, place_result)
+            });
+            write_result.map_err(PassError::VisibilityWrite)?;
+            place_result?;
+        } else {
+            ctx.place_slices(block, team, ordered)?;
+        }
+        self.weight_base += rows * block.channels();
+        Ok(())
+    }
+}
+
+struct PlaceContext<'a, 'w, 'm, 'p> {
+    pass: &'w MajorCyclePass<'p>,
+    planes: PlaneRange,
+    native_residuals: bool,
+    shape: ChunkShape,
+    domains: &'a mut [Domain<'p, 'm>],
+    chunks: &'a mut Vec<Chunk>,
+    samples: &'a mut u64,
+    weights: Option<(&'w WeightCache, bool)>,
+    cube_block_weights: &'a [f32],
+    cube_channel_map: &'a [usize],
+    cube_mapping: BlockChannelMapping,
+    weight_base: usize,
+    stages: &'a mut WaveStages,
+    native_model: Option<NativeModel<'a>>,
+}
+
+impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
+    fn place_slices(
+        &mut self,
+        block: &NativeBlock,
+        team: &WorkerTeam,
+        ordered: bool,
+    ) -> Result<(), PassError> {
+        let rows = block.len();
+        let chunk_count = self.chunks.len();
+        for slice in slices(rows, chunk_count, self.shape.rows) {
             let mut count = 0;
-            for (chunk, rows) in self.chunks.iter_mut().zip(chunk_ranges(slice, chunks)) {
+            for (chunk, rows) in self.chunks.iter_mut().zip(chunk_ranges(slice, chunk_count)) {
                 chunk.rows = rows;
                 count += 1;
             }
             for index in 0..self.domains.len() {
                 let placed = self.place(block, team, count, index, ordered)?;
                 if index == 0 {
-                    self.samples += placed;
+                    *self.samples += placed;
                 }
             }
         }
-        self.weight_base += rows * block.channels();
         Ok(())
     }
 
+    fn placer<'b>(
+        &'b self,
+        block: &'b NativeBlock,
+        index: usize,
+        ordered: bool,
+    ) -> Placer<'b, 'w, 'p> {
+        let domain = &self.domains[index];
+        Placer {
+            pass: self.pass,
+            target: &self.pass.domains[index],
+            router: &domain.router,
+            owners: domain.router.owners(),
+            planes: self.planes,
+            native_residuals: self.native_residuals,
+            shape: self.shape,
+            weights: self.weights.filter(|_| index == 0),
+            cube_weights: self.pass.cube_weights,
+            cube_block_weights: self.cube_block_weights,
+            cube_channel_map: self.cube_channel_map,
+            cube_mapping: self.cube_mapping,
+            weight_base: self.weight_base,
+            grid_rows: domain.row_work.as_ref().map(Vec::len),
+            block,
+            index,
+            ordered,
+        }
+    }
+
+    fn place(
+        &mut self,
+        block: &NativeBlock,
+        team: &WorkerTeam,
+        count: usize,
+        index: usize,
+        ordered: bool,
+    ) -> Result<u64, PassError> {
+        let placing = std::time::Instant::now();
+        let mut chunks = std::mem::take(self.chunks);
+        let placed = self
+            .placer(block, index, ordered)
+            .place(team, &mut chunks[..count]);
+        *self.chunks = chunks;
+        placed?;
+        let pass = self.pass;
+        let target = &pass.domains[index];
+        let domain = &mut self.domains[index];
+        let chunks = &self.chunks[..count];
+        domain.add_row_work(chunks);
+        self.stages.placing += placing.elapsed();
+        let accumulating = std::time::Instant::now();
+        let model = domain.model.filter(|_| !self.native_residuals);
+        let native = self.native_model;
+        let weight_owner = domain.router.weight_owner();
+        team.for_each_mut(&mut domain.owners, |owner_index, owner| {
+            let subtract = Subtract { model, native };
+            owner.accumulate(pass, target, (owner_index, weight_owner), subtract, chunks)
+        })?;
+        self.stages.accumulating += accumulating.elapsed();
+        Ok(chunks.iter().map(|chunk| chunk.placed).sum())
+    }
+}
+
+impl<'w, 'm, 'p> Wave<'w, 'm, 'p>
+where
+    'p: 'm,
+{
     /// What placing `block`'s rows on domain `index` reads: the wave's
     /// state at this block. Chunks hold positions in the block's locality
     /// order when `ordered`, else row indices ([`row_at`]).
@@ -1028,44 +1171,6 @@ where
             index,
             ordered,
         }
-    }
-
-    /// Place the rows of `block` on domain `index` and accumulate them;
-    /// returns the samples placed. Chunks hold positions in the block's
-    /// locality order when `ordered`, else row indices ([`row_at`]).
-    fn place(
-        &mut self,
-        block: &NativeBlock,
-        team: &WorkerTeam,
-        count: usize,
-        index: usize,
-        ordered: bool,
-    ) -> Result<u64, PassError> {
-        let placing = std::time::Instant::now();
-        let mut chunks = std::mem::take(&mut self.chunks);
-        let placed = self
-            .placer(block, index, ordered)
-            .place(team, &mut chunks[..count]);
-        self.chunks = chunks;
-        placed?;
-        let pass = self.pass;
-        let target = &pass.domains[index];
-        let domain = &mut self.domains[index];
-        let chunks = &self.chunks[..count];
-        domain.add_row_work(chunks);
-        self.stages.placing += placing.elapsed();
-        let accumulating = std::time::Instant::now();
-        let model = domain.model.filter(|_| !self.native_residuals);
-        let native = self
-            .native_residuals
-            .then(|| self.prediction.native_model());
-        let weight_owner = domain.router.weight_owner();
-        team.for_each_mut(&mut domain.owners, |owner_index, owner| {
-            let subtract = Subtract { model, native };
-            owner.accumulate(pass, target, (owner_index, weight_owner), subtract, chunks)
-        })?;
-        self.stages.accumulating += accumulating.elapsed();
-        Ok(chunks.iter().map(|chunk| chunk.placed).sum())
     }
 
     /// Each domain's gridding work by anchor row, when it is split into

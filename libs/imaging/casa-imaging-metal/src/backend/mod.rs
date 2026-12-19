@@ -367,17 +367,9 @@ impl<'cf> MetalBackend<'cf> {
             "the Metal kernels serve at most {MAX_POLS} polarizations"
         );
         let table = |forward: bool| {
-            let mut out = [[-1_i8; 16]; 2];
-            for (w_positive, target) in out.iter_mut().enumerate() {
-                for (gpol, row) in mueller.table(w_positive == 1, forward).iter().enumerate() {
-                    for (vpol, plane) in row.iter().enumerate() {
-                        if let Some(plane) = plane {
-                            target[gpol * 4 + vpol] = *plane as i8;
-                        }
-                    }
-                }
-            }
-            out
+            [false, true].map(|w_positive| {
+                crate::records::RouteTable::of(mueller.table(w_positive, forward))
+            })
         };
         let shape =
             |extent: [usize; 2]| extent.map(|n| u32::try_from(n).expect("grid extent fits u32"));

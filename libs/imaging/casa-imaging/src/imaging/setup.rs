@@ -372,7 +372,7 @@ impl SetupDemand<'_> {
         };
         // The first pass cuts its strips from the row work measured before
         // it; no cut holds more than the widest strips (#736).
-        let domains = pass_domains(self.domains, streaming, None)
+        let domains = pass_domains(self.domains, streaming, self.backend, None)
             .into_iter()
             .map(|domain| match domain.partition {
                 Partition::Regions { ref regions, .. } => PassDomain {
@@ -405,6 +405,7 @@ impl SetupDemand<'_> {
             block: self.block,
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
+            writes_predictions: false,
             stitched_bytes_per_channel: self.stitch.pass_bytes_per_channel(modes.psf),
         };
         let refreshing = wave(ModeSet::DATA, true);
@@ -425,7 +426,10 @@ impl SetupDemand<'_> {
         // (`write_pass`), beside the seeding (#970 review). The pass that
         // writes holds every plane (#778 review).
         if let Some((modes, with_model, written)) = self.write {
-            let demand = wave(modes, with_model);
+            let demand = WaveDemand {
+                writes_predictions: with_model,
+                ..wave(modes, with_model)
+            };
             let writing = demand.bytes(demand.planes()) + written + cube_wave;
             let cleans = self
                 .problem

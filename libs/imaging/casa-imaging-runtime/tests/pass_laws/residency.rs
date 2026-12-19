@@ -57,6 +57,7 @@ fn region_owners_take_the_largest_chunks_that_fit() {
         block,
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
+        writes_predictions: false,
         stitched_bytes_per_channel: 0,
     };
     let regions = [PassDomain {
@@ -171,6 +172,7 @@ fn a_cube_wave_admits_stitched_images_for_each_channel_it_holds() {
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
+        writes_predictions: false,
         stitched_bytes_per_channel: 0,
     };
     // A charge comparable to the full pass makes the extra per-channel
@@ -209,6 +211,7 @@ fn one_plane_budget(backend: BackendChoice, precision: GridPrecision) {
             block: rows.maximum_block(),
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
+            writes_predictions: false,
             stitched_bytes_per_channel: 0,
         };
         let one = demand.bytes(1);
@@ -504,6 +507,7 @@ fn metal_owners_and_predictors_are_shared_one_kernel_copy_per_domain() {
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
+        writes_predictions: false,
         stitched_bytes_per_channel: 0,
     };
     let kernels = casa_imaging_metal::kernel_bytes(operator.cf());
@@ -573,6 +577,7 @@ fn metal_owners_and_predictors_are_shared_one_kernel_copy_per_domain() {
             block: rows.maximum_block(),
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
+            writes_predictions: false,
             stitched_bytes_per_channel: 0,
         }
         .bytes(1)
@@ -634,6 +639,7 @@ fn cpu_half_plane_reduces_grid_and_transform_demand() {
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
+        writes_predictions: false,
         stitched_bytes_per_channel: 0,
     }
     .bytes(1);
@@ -647,6 +653,7 @@ fn cpu_half_plane_reduces_grid_and_transform_demand() {
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
+        writes_predictions: false,
         stitched_bytes_per_channel: 0,
     }
     .bytes(1);
@@ -679,6 +686,7 @@ fn wave_demand_separates_gridding_merging_transforming_and_appending() {
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 2,
+        writes_predictions: false,
         stitched_bytes_per_channel: 0,
     };
     let with_model = WaveDemand {
@@ -700,6 +708,7 @@ fn wave_demand_separates_gridding_merging_transforming_and_appending() {
         block: BlockShape::default(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
+        writes_predictions: false,
         stitched_bytes_per_channel: 0,
     }
     .bytes(1);
@@ -725,6 +734,7 @@ fn wave_demand_separates_gridding_merging_transforming_and_appending() {
         block: rows.maximum_block(),
         chunk_placements: CHUNK_PLACEMENTS,
         chunk_sets: 1,
+        writes_predictions: false,
         stitched_bytes_per_channel: 0,
     };
     let bytes: Vec<u64> = (1..=4).map(|p| cube_demand.bytes(p)).collect();

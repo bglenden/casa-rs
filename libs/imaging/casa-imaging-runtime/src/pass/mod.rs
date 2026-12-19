@@ -69,7 +69,7 @@ pub type ModelPreparation<'a> =
 
 /// Receives one block and its model visibilities.
 pub type VisibilityWrite<'a> =
-    dyn FnMut(&NativeBlock, &[num_complex::Complex32]) -> Result<(), SourceError> + 'a;
+    dyn FnMut(&NativeBlock, &[num_complex::Complex32]) -> Result<(), SourceError> + Send + 'a;
 
 /// Writes visibilities back to the source during a final pass: each block
 /// in source order, with the model visibility of every selected sample,
@@ -409,7 +409,10 @@ pub fn run_major_cycle(
         return Err(PassError::PlaneAxes);
     }
     let restrict = !pass.whole_rows();
-    let native_residuals = pass.native_residuals();
+    let sink_predictions = visibilities.as_ref().is_some_and(|sink| sink.predictions);
+    // Reuse native predictions already computed for `VisibilitySink` instead
+    // of degridding the model a second time in `Work::ResidualGrid`.
+    let native_residuals = pass.native_residuals() || (pass.model.is_some() && sink_predictions);
     let mut summary = PassSummary::default();
     for planes in pass.residency.waves(total) {
         source

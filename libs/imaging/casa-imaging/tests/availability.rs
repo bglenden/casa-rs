@@ -435,7 +435,8 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
             .visibility_columns()
             .is_empty()
     );
-    assert_eq!(resolve(&model_write, BackendRequest::Auto, None, true), Cpu);
+    assert_eq!(resolve(&model_write, BackendRequest::Auto, None, true), Metal);
+    assert_eq!(resolve(&model_write, BackendRequest::Auto, None, false), Cpu);
     let combined = ProblemFixture {
         algorithm: ReconstructionAlgorithm::Hogbom,
         polarizations: vec![
@@ -467,6 +468,68 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
     let asked = resolve(&mosaic, BackendRequest::Gpu, None, true);
     assert_eq!(asked, Metal);
     check(&mosaic, asked, None, &host(true)).expect("mosaic on Metal");
+
+    let mut mosaic_write = ProblemFixture::standard()
+        .with_primary_beam(InstrumentModel::CasaAlmaAcaHeterogeneousInterferometricResponseV1);
+    mosaic_write.uvw = UvwCoordinateLaw::MosaicPhaseTrackingCentre;
+    mosaic_write.products.push(ProductKind::Sensitivity);
+    mosaic_write.weighting = WeightingScheme::Briggs { robust: 0.5 };
+    mosaic_write.algorithm = ReconstructionAlgorithm::Multiscale {
+        scales_px: vec![0.0, 5.0],
+        small_scale_bias: 0.9,
+    };
+    mosaic_write.model_column_write = ModelColumnWrite::SelectedSamples;
+    let mosaic_write = mosaic_write.compile();
+    assert_eq!(
+        resolve(&mosaic_write, BackendRequest::Auto, None, true),
+        Metal
+    );
+    assert_eq!(
+        resolve(&mosaic_write, BackendRequest::Auto, None, false),
+        Cpu
+    );
+
+    let iquv_cube = ProblemFixture {
+        basis: ReconstructionBasis::ChannelLocal { channels: 1 },
+        sampling: SpectralSamplingLaw::NEAREST,
+        weighting: WeightingScheme::Briggs { robust: 0.5 },
+        algorithm: ReconstructionAlgorithm::Multiscale {
+            scales_px: vec![0.0, 6.0],
+            small_scale_bias: 0.6,
+        },
+        polarizations: vec![
+            PolarizationCoordinate::StokesI,
+            PolarizationCoordinate::StokesQ,
+            PolarizationCoordinate::StokesU,
+            PolarizationCoordinate::StokesV,
+        ],
+        ..ProblemFixture::standard()
+    }
+    .compile();
+    assert_eq!(resolve(&iquv_cube, BackendRequest::Auto, None, true), Metal);
+    assert_eq!(resolve(&iquv_cube, BackendRequest::Auto, None, false), Cpu);
+
+    let iquv_mtmfs_write = ProblemFixture {
+        basis: ReconstructionBasis::Taylor { terms: 2 },
+        algorithm: ReconstructionAlgorithm::Mtmfs {
+            scales_px: vec![0.0, 6.0],
+            small_scale_bias: 0.6,
+        },
+        weighting: WeightingScheme::Briggs { robust: 0.5 },
+        polarizations: vec![
+            PolarizationCoordinate::StokesI,
+            PolarizationCoordinate::StokesQ,
+            PolarizationCoordinate::StokesU,
+            PolarizationCoordinate::StokesV,
+        ],
+        model_column_write: ModelColumnWrite::SelectedSamples,
+        ..ProblemFixture::standard()
+    }
+    .compile();
+    assert_eq!(
+        resolve(&iquv_mtmfs_write, BackendRequest::Auto, None, true),
+        Cpu
+    );
 }
 
 /// Constant-basis facets run with the standard or W kernel set, and

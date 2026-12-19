@@ -467,17 +467,16 @@ impl<'w> BlockPrediction<'w> {
         }
     }
 
-    /// The model at the first `len` native cells of the block for the host:
-    /// on Metal once every predictor's work, which alone writes the cells,
-    /// has completed.
-    pub(super) fn host_cells(&mut self, len: usize) -> Result<&[Complex32], PassError> {
+    /// The model at the first `len` native cells of the block for the host,
+    /// assuming any pending device prediction work has already completed via
+    /// [`Self::complete`].
+    pub(super) fn host_cells_ready(&self, len: usize) -> Result<&[Complex32], PassError> {
         match &self.store {
             NativeStore::Host(cells) => Ok(&cells[..len]),
             NativeStore::Device(cells) => {
-                complete(&mut self.chunks)?;
-                // SAFETY: only the predictors' work writes the cells, every
-                // command of it has completed, and none is issued while the
-                // slice, which borrows the prediction, lives.
+                // SAFETY: only the predictors' work writes the cells, the
+                // caller waited for completion via `Self::complete`, and no
+                // prediction command is issued while the returned slice lives.
                 Ok(&unsafe { cells.host_cells() }[..len])
             }
         }

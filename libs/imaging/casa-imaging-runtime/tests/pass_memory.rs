@@ -400,6 +400,7 @@ fn a_pass_with_a_model_holds_at_most_its_admission_over_wide_native_spectra() {
             block: rows.maximum_block(),
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
+            writes_predictions: false,
             stitched_bytes_per_channel: 0,
         };
         let admitted = demand.bytes(demand.planes()) + source_block_bytes(rows.maximum_block());
@@ -753,6 +754,7 @@ fn a_pipelined_pass_holds_at_most_its_admission_at_two_sets() {
             block: rows.maximum_block(),
             chunk_placements: 64,
             chunk_sets: 2,
+            writes_predictions: false,
             stitched_bytes_per_channel: 0,
         };
         let admitted = demand.bytes(demand.planes()) + source_block_bytes(rows.maximum_block());
@@ -1113,6 +1115,7 @@ fn per_field_cube_weight_counting_law(axis: SpectralAxis, padding: u32) {
                     block,
                     chunk_placements: CHUNK_PLACEMENTS,
                     chunk_sets: 1,
+                    writes_predictions: false,
                     stitched_bytes_per_channel: 0,
                 };
                 let planes_held = match residency {
@@ -1122,7 +1125,7 @@ fn per_field_cube_weight_counting_law(axis: SpectralAxis, padding: u32) {
                 let wave_admitted = demand.bytes(planes_held)
                     + store.wave_bytes(block, workers)
                     + source_block_bytes(block);
-                let pass = MajorCyclePass {
+                let pass = casa_imaging_runtime::pass::MajorCyclePass {
                     domains: &domains,
                     weighting: &WeightingGeneration::StoredCube,
                     modes: ModeSet::DATA_PSF,
@@ -1211,5 +1214,102 @@ fn verify_wave_slice(
         for (&a, &b) in got_psf.iter().zip(ref_psf.iter()) {
             diffs.2 = diffs.2.max(f64::from(a - b).abs());
         }
+    }
+}
+
+/// A writing pass with a model reuses native predictions for
+/// `Work::NativeResidualGrid` and holds at most its `writes_predictions`
+/// admission (including `NativeSource` buffers and per-owner CPU batches).
+#[test]
+fn a_writing_pass_with_model_holds_at_most_its_admission() {
+    const IMAGE: usize = 16;
+    if !alone("a_writing_pass_with_model_holds_at_most_its_admission") {
+        return;
+    }
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let operator = operator_of(IMAGE, GridPrecision::F64, Basis::Constant);
+    let model = sparse_model(IMAGE, 1, 19);
+    let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
+        Ok(window_of_for(&operator, &model, planes, BackendChoice::Cpu))
+    };
+    for workers in [1, 2] {
+        let mut rows = Rows::at(120, 29, operator.geometry(), natives(256));
+        let domains = [PassDomain {
+            operator: &operator,
+            resampler: &resampler,
+            partition: Partition::regions(&operator, workers),
+        }];
+        let demand = WaveDemand {
+            domains: &domains,
+            modes: ModeSet::DATA,
+            with_model: true,
+            native_spacing_hz: 1.0e4,
+            workers,
+            backend: BackendChoice::Cpu,
+            block: rows.maximum_block(),
+            chunk_placements: 1024,
+            chunk_sets: 1,
+            writes_predictions: true,
+            stitched_bytes_per_channel: 0,
+        };
+        let without = WaveDemand {
+            writes_predictions: false,
+            ..demand
+        };
+        assert!(
+            demand.bytes(1) > without.bytes(1),
+            "writes_predictions must charge native-residual buffers for direct sampling"
+        );
+        let admitted = demand.bytes(1) + source_block_bytes(rows.maximum_block());
+        let weighting = WeightingGeneration::Natural { taper: None };
+        let pass = casa_imaging_runtime::pass::MajorCyclePass {
+            domains: &domains,
+            weighting: &weighting,
+            modes: ModeSet::DATA,
+            refill_scalar_sum_weight: false,
+            model: Some(&prepare),
+            residency: Residency::All,
+            native_spacing_hz: 1.0e4,
+            backend: BackendChoice::Cpu,
+            metal_stage_timing: false,
+            weights: None,
+            cube_weights: None,
+            chunk_placements: 1024,
+            chunk_sets: 1,
+        };
+        let mut seen = 0_usize;
+        let mut write = |block: &casa_imaging_runtime::pass::NativeBlock,
+                         predictions: &[num_complex::Complex32]| {
+            assert_eq!(
+                predictions.len(),
+                block.len() * block.channels() * block.correlations()
+            );
+            seen += block.len();
+            Ok::<_, casa_imaging_runtime::pass::SourceError>(())
+        };
+        let mut sink = casa_imaging_runtime::pass::VisibilitySink {
+            predictions: true,
+            write: &mut write,
+        };
+        let team = WorkerTeam::new(workers).expect("team");
+        let baseline = LIVE.load(Ordering::Relaxed);
+        PEAK.store(baseline, Ordering::Relaxed);
+        MEASURING.store(true, Ordering::Relaxed);
+        casa_imaging_runtime::pass::run_major_cycle(
+            &pass,
+            &mut rows,
+            &team,
+            &Cancel::new(),
+            &mut |_, _| Ok(()),
+            Some(&mut sink),
+        )
+        .expect("writing pass");
+        MEASURING.store(false, Ordering::Relaxed);
+        let held = PEAK.load(Ordering::Relaxed) - baseline;
+        assert_eq!(seen, 120);
+        assert!(
+            held <= admitted,
+            "{workers}w writing pass held {held} > {admitted} admitted"
+        );
     }
 }

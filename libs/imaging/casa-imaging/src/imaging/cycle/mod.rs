@@ -23,7 +23,7 @@ use casa_imaging_products::{
 };
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, MajorCyclePass,
-    MeasuredRowWork, ModelPreparation, Partition, PassDomain, PassError, PassSummary, Residency,
+    MeasuredRowWork, ModelPreparation, PassError, PassSummary, Residency,
     VisibilitySink, WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
     row_work_pass_bytes, run_major_cycle, run_row_work_pass,
 };
@@ -37,10 +37,7 @@ use casa_imaging_runtime::{
 
 use super::charts::{Chart, ChartStitch, charts};
 use super::images::{pass_images, prepare_model};
-use super::measurement::{
-    DomainOperator, KernelAdmission, domain_operator, native_spacing_hz, selected_correlations,
-};
-use super::observation_source::PlaneBounds;
+use super::measurement::{DomainOperator, KernelAdmission, native_spacing_hz};
 use super::observation_source::{BatchRoute, ObservationSource};
 use super::setup::{self, MinorDemand, RefreshDemand, SetupDemand, WorkerChoice};
 use super::visibility_write::{VisibilityWriteTarget, VisibilityWriter};
@@ -49,8 +46,16 @@ use crate::compile::StartModel;
 
 mod clean;
 mod continuation;
+mod helpers;
 mod prediction;
 mod separate_psf;
+pub(crate) use helpers::pass_domains;
+#[cfg(test)]
+pub(crate) use helpers::plane_bounds;
+use helpers::{
+    domain_scales, initial_modes, kept_weight_bytes, next_masks, open_domains, plane_bounds_for,
+    write_pass, writes_initially,
+};
 pub(crate) use separate_psf::{SeparatePsf, form as form_separate_psf};
 mod seeding;
 type BeamGrid = Option<std::sync::Arc<[casa_imaging_deconvolution::RestoringBeam]>>;
@@ -993,7 +998,7 @@ impl<'a> Run<'a> {
             store.wave_bytes(self.source.maximum_block(), workers)
         });
         let besides = besides + image_reader + cube_wave;
-        let domains = pass_domains(&self.domains, workers, self.row_work(modes));
+        let domains = pass_domains(&self.domains, workers, self.backend, self.row_work(modes));
         let mut demand = WaveDemand {
             domains: &domains,
             modes,
@@ -1004,6 +1009,7 @@ impl<'a> Run<'a> {
             block: self.source.maximum_block(),
             chunk_placements: CHUNK_PLACEMENTS,
             chunk_sets: 1,
+            writes_predictions: writes && with_model,
             stitched_bytes_per_channel,
         };
         let free = free_memory(&self.host, &self.policy).saturating_sub(besides);
@@ -1075,7 +1081,7 @@ impl<'a> Run<'a> {
         }
         let team = self.teams.streaming();
         let work = {
-            let domains = pass_domains(&self.domains, team.workers(), None);
+            let domains = pass_domains(&self.domains, team.workers(), self.backend, None);
             if !needs_row_work(&domains) {
                 return Ok(());
             }
@@ -1175,7 +1181,12 @@ impl<'a> Run<'a> {
             }
         }
         let team = self.teams.streaming();
-        let domains = pass_domains(&self.domains, team.workers(), self.row_work(modes));
+        let domains = pass_domains(
+            &self.domains,
+            team.workers(),
+            self.backend,
+            self.row_work(modes),
+        );
         let charts = &self.charts;
         let saved_by_domain = |domain| match domain {
             0 => self.existing.as_ref(),
@@ -1277,218 +1288,4 @@ impl<'a> Run<'a> {
             sink.as_mut(),
         )?)
     }
-}
-
-/// The samples and bytes of the imaging weights a run keeps across its
-/// passes ([`Run::keep_weights`]): one image domain placed a channel at a
-/// time, `channels` per row, whose slots take at most a sixteenth of
-/// `free`; `None` when the run weighs every pass instead.
-fn kept_weight_bytes(
-    problem: &CompiledProblem,
-    domains: &[DomainOperator],
-    channels: usize,
-    free: u64,
-) -> Option<(usize, u64)> {
-    if setup::uses_per_field_cube_weights(problem)
-        || domains.len() != 1
-        || !domains[0].resampler.is_direct()
-    {
-        return None;
-    }
-    let rows = problem
-        .observation()
-        .sources()
-        .iter()
-        .map(|source| source.selection().samples())
-        .sum::<u64>();
-    let samples = usize::try_from(rows).ok()?.checked_mul(channels)?;
-    let bytes = WeightCache::bytes(samples);
-    (bytes <= free / 16).then_some((samples, bytes))
-}
-
-/// Every image domain's operator, resampler and partition: planes split
-/// among `workers` for a channel-local basis, grid strips otherwise, cut to
-/// equal shares of an earlier pass's gridding work by anchor row when the
-/// run has it (`row_work`, per domain; #736), for a pass of the modes given
-/// with it: one that grids the weight image adds that work to the centre
-/// row's owner ([`casa_imaging_runtime::pass::ModeWork::weighed`]).
-///
-/// That weighed histogram is a transient of 8 bytes per grid row for each
-/// region domain, dropped once the strips are cut. It goes uncharged, like
-/// the prefix sums [`Partition::regions_balanced`] builds while cutting:
-/// 32 KB at 4096².
-pub(super) fn pass_domains<'d>(
-    domains: &'d [DomainOperator],
-    workers: usize,
-    row_work: Option<(&MeasuredRowWork, ModeSet)>,
-) -> Vec<PassDomain<'d>> {
-    domains
-        .iter()
-        .enumerate()
-        .map(|(index, domain)| PassDomain {
-            operator: &domain.operator,
-            resampler: &domain.resampler,
-            partition: match domain.operator.basis() {
-                Basis::ChannelLocal { .. } => Partition::Planes { owners: workers },
-                Basis::Constant | Basis::Taylor { .. } => {
-                    match row_work.and_then(|(work, modes)| {
-                        let rows = work.rows.get(index)?.as_ref()?;
-                        Some((
-                            rows,
-                            work.modes.get(index).and_then(|w| w.weighed(rows, modes)),
-                        ))
-                    }) {
-                        Some((rows, weighed)) => Partition::regions_balanced(
-                            &domain.operator,
-                            workers,
-                            weighed.as_deref().unwrap_or(rows),
-                        ),
-                        None => Partition::regions(&domain.operator, workers),
-                    }
-                }
-            },
-        })
-        .collect()
-}
-
-fn domain_scales(problem: &CompiledProblem, route: &BatchRoute) -> Result<Vec<f64>, ImagingError> {
-    problem
-        .geometry()
-        .domains()
-        .iter()
-        .map(|domain| {
-            route.stores[0]
-                .plan
-                .domain_resampler_frequency_scale(problem.geometry().domain_spectral(domain))
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| ImagingError::Observation(Box::new(error)))
-}
-
-fn open_domains(
-    inputs: &ImagingInputs<'_>,
-    charts: &[Chart],
-    domain_scales: &[f64],
-    keys: &super::observation_source::StoreKeys,
-    admission: KernelAdmission,
-) -> Result<Vec<DomainOperator>, ImagingError> {
-    let correlations = selected_correlations(inputs.problem)?;
-    charts
-        .iter()
-        .map(|chart| {
-            let domain = &inputs.problem.geometry().domains()[chart.domain];
-            domain_operator(
-                inputs.problem,
-                domain,
-                chart.extent(domain)?,
-                domain_scales[chart.domain],
-                &correlations,
-                inputs.backend,
-                inputs.grid_precision,
-                inputs.ft_padding,
-                inputs.kernel_deployments(),
-                keys,
-                admission,
-            )
-        })
-        .collect()
-}
-
-/// The next cycle's mask plans: automask evolves from the masks just used,
-/// and knows whether the cycle cleaned to the global threshold.
-fn next_masks(
-    plans: &ImageDomainReconstructionMaskPlans,
-    outcome: &MinorCycleOutcome,
-    cycle: usize,
-    threshold_reached: bool,
-) -> Result<ImageDomainReconstructionMaskPlans, ImagingError> {
-    Ok(plans.next_cycle(
-        &outcome.masks,
-        &outcome.auto_masks,
-        cycle,
-        threshold_reached,
-    )?)
-}
-
-/// The modes of the initial pass: data and PSF, plus the sensitivity image
-/// when a kernel set has weight taps (mosaic, AW), `weight_image`.
-const fn initial_modes(weight_image: bool) -> ModeSet {
-    ModeSet {
-        data: true,
-        psf: true,
-        weight: weight_image,
-    }
-}
-
-/// The modes of the pass that writes visibilities, and whether it has a
-/// model: the initial pass, of modes `initial`, without cleaning, with the
-/// model when it was `seeded` from a start model; a residual refresh after
-/// cleaning, after the initial pass of a run that `reseeds` ([`seeding`]),
-/// or after a run's PSF or residual was read ([`continuation`]).
-fn write_pass(
-    problem: &CompiledProblem,
-    forms: Forms,
-    initial: ModeSet,
-    (seeded, reseeds): (bool, bool),
-) -> (ModeSet, bool) {
-    if writes_initially(problem, forms) && !reseeds {
-        (initial, seeded)
-    } else {
-        (ModeSet::DATA, true)
-    }
-}
-
-/// Whether the first major cycle writes visibilities: a run without
-/// cleaning that forms its PSF and residual in one pass, whose write is
-/// beside a start model's seeding ([`write_pass`]).
-fn writes_initially(problem: &CompiledProblem, forms: Forms) -> bool {
-    problem.reconstruction().controls().max_minor_iterations() == 0 && forms.psf && forms.residual
-}
-
-/// The gridding-frame frequency envelope of a plane range of a channel-local
-/// basis: from the low edge of its first channel to the high edge of its
-/// last.
-#[cfg(test)]
-pub(crate) fn plane_bounds(problem: &CompiledProblem) -> Option<PlaneBounds> {
-    let scales = vec![1.0; problem.geometry().domains().len()];
-    plane_bounds_for(problem, &scales)
-}
-
-fn plane_bounds_for(problem: &CompiledProblem, domain_scales: &[f64]) -> Option<PlaneBounds> {
-    if !matches!(
-        problem.reconstruction().basis(),
-        casa_imaging_model::ReconstructionBasis::ChannelLocal { .. }
-    ) {
-        return None;
-    }
-    let grids = problem
-        .geometry()
-        .domains()
-        .iter()
-        .enumerate()
-        .map(|(index, domain)| {
-            let [reference_pixel, reference_frequency_hz, increment_hz] =
-                problem.geometry().domain_spectral(domain).linear_grid()?;
-            let scale = domain_scales.get(index).copied().unwrap_or(1.0);
-            Some((
-                reference_pixel,
-                reference_frequency_hz * scale,
-                increment_hz * scale,
-            ))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Box::new(move |planes: PlaneRange| {
-        let mut min_hz = f64::INFINITY;
-        let mut max_hz = f64::NEG_INFINITY;
-        for &(reference_pixel, reference_frequency_hz, increment_hz) in &grids {
-            let centre = |channel: u32| {
-                reference_frequency_hz + (f64::from(channel) - reference_pixel) * increment_hz
-            };
-            let half = increment_hz.abs() / 2.0;
-            let [first, last] = [centre(planes.start), centre(planes.end - 1)];
-            min_hz = min_hz.min(first.min(last) - half);
-            max_hz = max_hz.max(first.max(last) + half);
-        }
-        [min_hz, max_hz]
-    }))
 }

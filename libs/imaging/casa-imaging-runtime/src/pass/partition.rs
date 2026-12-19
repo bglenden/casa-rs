@@ -285,6 +285,10 @@ pub struct WaveDemand<'a> {
     /// Sets of row chunks the wave places into
     /// ([`super::MajorCyclePass::chunk_sets`]): 1, or [`Self::plan_chunks`].
     pub chunk_sets: usize,
+    /// Whether the pass writes model predictions through a
+    /// [`super::VisibilitySink`], which reuses native predictions for
+    /// [`casa_imaging_operator::Work::NativeResidualGrid`] when `with_model`.
+    pub writes_predictions: bool,
     /// Bytes per channel to assemble the images of this wave before appending.
     pub stitched_bytes_per_channel: u64,
 }
@@ -364,6 +368,7 @@ impl WaveDemand<'_> {
                 self.workers,
                 self.modes.weight,
                 self.with_model,
+                self.writes_predictions,
                 self.chunk_placements,
             );
         let mut tiles: u64 = per_domain.iter().map(|d| d.tiles + d.extra).sum();

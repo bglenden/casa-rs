@@ -160,8 +160,11 @@ pub fn resolve_backend(
 }
 
 /// Whether a T1 law compares this GPU route with the CPU. The existing
-/// single-domain Stokes I route covers all admitted bases. Issue #822 adds
+/// single-domain Stokes I route covers all admitted bases; issue #822 adds
 /// separate standard MFS laws for full Stokes, one outlier and MODEL_DATA.
+/// Non-faceted Stokes I constant-basis MODEL_DATA writes (standard and
+/// non-conjugate mosaic) and standard full-Stokes cubes also route to Metal
+/// where benchmarks show Metal wins over balanced CPU execution.
 fn gpu_checked(problem: &CompiledProblem) -> bool {
     use PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
 
@@ -178,6 +181,35 @@ fn gpu_checked(problem: &CompiledProblem) -> bool {
         return true;
     }
 
+    let faceted = problem
+        .required_capabilities()
+        .contains(&RequiredCapability::FacetedGeometry);
+    let only_model_write =
+        matches!(writes, [access] if access.column() == MsColumnKind::ModelData);
+    if domains == 1
+        && !faceted
+        && coordinates == [StokesI]
+        && only_model_write
+        && matches!(
+            problem.reconstruction().basis(),
+            ReconstructionBasis::Constant
+        )
+    {
+        return true;
+    }
+    if domains == 1
+        && !faceted
+        && coordinates == [StokesI, StokesQ, StokesU, StokesV]
+        && writes.is_empty()
+        && crate::imaging::standard_kernel_set(problem)
+        && matches!(
+            problem.reconstruction().basis(),
+            ReconstructionBasis::ChannelLocal { .. }
+        )
+    {
+        return true;
+    }
+
     let standard_hogbom_mfs = crate::imaging::standard_kernel_set(problem)
         && problem.observation().sources().len() == 1
         && problem.weighting().scheme() == WeightingScheme::Natural
@@ -189,15 +221,12 @@ fn gpu_checked(problem: &CompiledProblem) -> bool {
             problem.reconstruction().algorithm(),
             ReconstructionAlgorithm::Hogbom
         )
-        && !problem
-            .required_capabilities()
-            .contains(&RequiredCapability::FacetedGeometry);
+        && !faceted;
     standard_hogbom_mfs
-        && match (domains, coordinates, writes) {
-            (1, [StokesI, StokesQ, StokesU, StokesV], []) | (2, [StokesI], []) => true,
-            (1, [StokesI], [access]) => access.column() == MsColumnKind::ModelData,
-            _ => false,
-        }
+        && matches!(
+            (domains, coordinates, writes),
+            (1, [StokesI, StokesQ, StokesU, StokesV], []) | (2, [StokesI], [])
+        )
 }
 
 /// Require the installed implementation to run `problem` on `backend` at

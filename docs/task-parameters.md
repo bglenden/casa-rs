@@ -117,6 +117,14 @@ reference frequency alone; without the aperture CASA drops it), `conjbeams`
 An imported CASA cache already holds the cells its run made; with it only
 `conjbeams` changes the run, choosing the cell each sample grids with.
 
+## Single-node `tclean` parallelism
+
+`tclean`'s `parallel` parameter applies only to multi-node/multi-process
+distributed imaging, which `casa-rs` does not yet implement. Single-node runs
+always use balanced host multithreading and memory admission
+(`ResourcePolicy::Balanced`), including when `parallel = false` (matching CASA
+C++ OpenMP multithreading when `parallel=False`).
+
 ## Sources and precedence
 
 Every task run resolves its parameters from exactly one base source:
