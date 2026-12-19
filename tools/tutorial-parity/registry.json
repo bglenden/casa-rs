@@ -257,9 +257,9 @@
       "datasets": [
         {
           "kind": "tar",
-          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_CalibratedData.tgz",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_6.6.6/Antennae_Band7_CalibratedData.tgz",
           "filename": "Antennae_Band7_CalibratedData.tgz",
-          "sha256": null,
+          "sha256": "1976fea9239dea06c144c963c3750b03e7c53e82787f0a3c46b72fe17b5df339",
           "extract": true,
           "requires": [
             "Antennae_Band7_CalibratedData/Antennae_North.cal.ms",
