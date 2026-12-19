@@ -1197,3 +1197,46 @@ fn read_fits_key_as_f64(path: &Path, key: &str) -> f64 {
     let hdu = fits.primary_hdu().unwrap();
     hdu.read_key::<f64>(&mut fits, key).unwrap()
 }
+
+#[test]
+fn imstat_integrates_channel_fluxes_with_their_own_restoring_beams() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("multibeam.image");
+    create_spectral_test_image(&path);
+    let mut image = PagedImage::<f32>::open(&path).unwrap();
+    let mut info = image.image_info().unwrap();
+    info.beam_set = ImageBeamSet::from_grid(
+        [2e-5, 3e-5, 4e-5]
+            .into_iter()
+            .map(|major| vec![GaussianBeam::new(major, 1e-5, 0.0)])
+            .collect(),
+    );
+    image.set_image_info(&info).unwrap();
+    image.save().unwrap();
+    drop(image);
+
+    // The four pixels of each channel sum to 10, 26 and 42 Jy/beam.
+    let expected = [10.0, 26.0, 42.0].map(|sum| sum * 6e-12);
+    let densities: Vec<_> = expected
+        .iter()
+        .enumerate()
+        .map(|(i, value)| value / info.beam_set.beam(i, 0).area())
+        .collect();
+    let width = 299_792.458 * 2e6 / 372e9;
+    let close = |x: f64, y: f64| assert!((x - y).abs() < 1e-9, "{x} != {y}");
+    let mut request = imstat_request(&path, None, None);
+    let global = imstat_global(&request);
+    assert_eq!(global.sum, 78.0);
+    close(global.flux.unwrap(), width * densities.iter().sum::<f64>());
+    request.chans = Some("2".into());
+    close(imstat_global(&request).flux.unwrap(), densities[2]);
+    request.chans = Some("1~2".into());
+    request.axes = Some(vec![0, 1]);
+    let ImstatOutcome::Planes(planes) = imstat(&request).unwrap() else {
+        panic!("expected per-channel statistics");
+    };
+    let flux = planes.flux.unwrap();
+    assert_eq!(flux.len(), 2);
+    close(flux[0], densities[1]);
+    close(flux[1], densities[2]);
+}
