@@ -9543,6 +9543,1335 @@
       ]
     },
     {
+      "id": "vla_3c75_polarization",
+      "guide_oldid": 42490,
+      "guide_url": "https://casaguides.nrao.edu/index.php/Polarization_Calibration_based_on_CASA_pipeline_standard_reduction:_The_radio_galaxy_3C75",
+      "candidate_script_sha256": "a9314d4e63b0fb124b8d7ccda3b5e4d52a9e09d48200183c2b48ec129c93c0f2",
+      "rc1_script_sha256": "a9314d4e63b0fb124b8d7ccda3b5e4d52a9e09d48200183c2b48ec129c93c0f2",
+      "casa_script_sha256": "c396f8be1cb86fe872225d8f162855c90960b07764631faf8f727c0c54066321",
+      "phase": "1.0",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/VLA/Polarization/TDRW0001_calibrated_CASA6.5.4.ms.tgz",
+          "filename": "TDRW0001_calibrated_CASA6.5.4.ms.tgz",
+          "sha256": "57bfd5d976a0c8feeaf7cc55ca05d5cb2aa450fe5bc87a87635472ad3d6cb740",
+          "extract": true,
+          "copy": false,
+          "requires": [
+            "TDRW0001_calibrated.ms"
+          ],
+          "bytes": 10939683744
+        },
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/VLA/Polarization/CASA6.5.4_Polarization_Guide_Files.tgz",
+          "filename": "CASA6.5.4_Polarization_Guide_Files.tgz",
+          "sha256": "c2590c5bca756964dbcdeaeac4719a3f9905e13def2179afd79f4e28f76676ff",
+          "extract": true,
+          "copy": false,
+          "requires": [
+            "neededFiles/3C48.dat",
+            "neededFiles/3C75_final_large.mask"
+          ],
+          "bytes": 62638
+        }
+      ],
+      "state": "failed",
+      "runs": [
+        {
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 21029.611,
+          "native_seconds": 8017.54,
+          "casa_log_sha256": "03d9d63ccbe19749af53440ac3131eb49b489fa490e8d4557dd5017efcfff49b",
+          "native_log_sha256": "9905678420bc42b59f187eddc0625698aa5546b2155fb9d67a342218f5d1f6c6",
+          "compare_log_sha256": "bd6661425b869a364e01e554a88988aa7916a6e08f28c339cb131fbbaee60e4d",
+          "original_comparison_sha256": "993127833d3041234158088f7f85f037c11638c61193c924a934cf2ba1b65bd5",
+          "casa_summary_sha256": "d2c55e238d4762e745497da62850bb360a8839b21a6000ae02b7d878e2377963",
+          "native_summary_sha256": "87d3e86c89c52418d1e8ebec843d5e908ca28fee095f14766bdb3211047211b8",
+          "state": "failed",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "vla_3c75_polarization",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 4,
+                  "scans": 23,
+                  "rows": 5503680
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 4,
+                  "scans": 23,
+                  "rows": 5503680
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "TDRW0001_calibrated.ms": {
+                "rows": 5503680,
+                "native_rows": 5503680,
+                "samples": 1408942080,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 1120435264,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 2.3739369202550983e-12,
+                  "CORRECTED_DATA": 5.710600435114542e-07,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": true
+              },
+              "3C75.ms": {
+                "rows": 4512456,
+                "native_rows": 4512456,
+                "samples": 1155188736,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 29088,
+                "row_flag_disagreements": 5,
+                "common_unflagged_samples": 924097508,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 1.3027811033415794e-06,
+                  "MODEL_DATA": 0.0003049812507878045,
+                  "CORRECTED_DATA": 0.00012980069668332535,
+                  "WEIGHT": 0.0020277944438614783,
+                  "SIGMA": 4.858750663377955e-07
+                },
+                "passed": false
+              }
+            },
+            "caltables": {
+              "TDRW0001_calibrated.Kcross_mbd": {
+                "rows": 27,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 54,
+                "cparam_nrms": 6.448140475577443e-08,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "TDRW0001_calibrated.Kcross_sbd": {
+                "rows": 216,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 432,
+                "cparam_nrms": 6.673911686405619e-08,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "TDRW0001_calibrated.Df": {
+                "rows": 216,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 24086,
+                "cparam_nrms": 4.049675260386869e-06,
+                "passed": true,
+                "snr_nrms": 7.901616978396277e-08
+              },
+              "TDRW0001_calibrated.DfQU": {
+                "rows": 216,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 24300,
+                "cparam_nrms": 3.0389084550322996e-06,
+                "passed": true,
+                "snr_nrms": 1.0763406290170934e-07
+              },
+              "TDRW0001_calibrated.Xf": {
+                "rows": 216,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 12150,
+                "cparam_nrms": 8.195652382758746e-06,
+                "passed": true,
+                "snr_nrms": 0.0
+              },
+              "3C75.ScG0": {
+                "rows": 1944,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 3872,
+                "cparam_nrms": 0.00017266713960346528,
+                "passed": true,
+                "snr_nrms": 0.0007113842677590809
+              },
+              "3C75.ScB0": {
+                "rows": 216,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 24300,
+                "cparam_nrms": 9.00597720564127e-05,
+                "passed": true,
+                "snr_nrms": 0.0006224202604212093
+              }
+            },
+            "images": {
+              "3C75_chan8.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.03541808228138699,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_chan8.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.23779874968551282,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_chan8.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_chan8.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.017144152741675217,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_chan8.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.27284076152769005,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_chan8.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.015291664338774519,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_final.Q.image": {
+                "shape_equal": true,
+                "mask_mismatch": 6,
+                "finite": true,
+                "nrms": 0.0004972328555470107,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_final.U.image": {
+                "shape_equal": true,
+                "mask_mismatch": 6,
+                "finite": true,
+                "nrms": 0.0007471863679316236,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_final.pola": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.13470028381684088,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_final.poli": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0006186239190464468,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_final_large.image.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00030437953263639486,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_final_large.image.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0026661791360456087,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_final_large.model.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.02318864798149366,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_final_large.model.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.06938442030215723,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_final_large.pb.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_final_large.psf.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00010482690308313149,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_final_large.psf.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00025475694959893824,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_final_large.psf.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.000159019539310306,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_final_large.residual.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.022010828979056107,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_final_large.residual.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.022884544873359735,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_final_large.sumwt.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00012047318943322138,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_final_large.sumwt.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0002582584026999224,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_final_large.sumwt.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00011262253028638093,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial.image.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0001897627070988663,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial.image.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0020223608286959014,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial.model.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.009379461803571364,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial.model.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.04023143873215059,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial.pb.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial.psf.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.809512211213057e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial.psf.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.3162463185582901e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial.psf.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.5770939510935422e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial.residual.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.01909881339903617,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial.residual.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.017966476754341505,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial.sumwt.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.1293086560655486e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial.sumwt.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.3472286496255716e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial.sumwt.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.0732644793185557e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial_I.alpha": {
+                "shape_equal": true,
+                "mask_mismatch": 412,
+                "finite": true,
+                "nrms": 0.019104296210980556,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial_I.alpha.error": {
+                "shape_equal": true,
+                "mask_mismatch": 412,
+                "finite": true,
+                "nrms": 0.02128541751740166,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial_I.image.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.000211388629717194,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial_I.image.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.002515272786861016,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial_I.model.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.005251689285262307,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial_I.model.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.026572512826957575,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial_I.pb.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial_I.psf.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.367452634374289e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial_I.psf.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.322995885040008e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial_I.psf.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.6292785334372176e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial_I.residual.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.02198169322181151,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial_I.residual.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.022442021210517055,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_initial_I.sumwt.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.292080714888964e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial_I.sumwt.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.016370727083592e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_initial_I.sumwt.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.110850196694839e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_selfcal_1.alpha": {
+                "shape_equal": true,
+                "mask_mismatch": 829,
+                "finite": true,
+                "nrms": 0.03695000357830533,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_selfcal_1.alpha.error": {
+                "shape_equal": true,
+                "mask_mismatch": 829,
+                "finite": true,
+                "nrms": 0.04711014158163638,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_selfcal_1.image.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00047770526088651506,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_selfcal_1.image.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00394483232256441,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_selfcal_1.model.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.06756053456127167,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_selfcal_1.model.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.09106213976279265,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_selfcal_1.pb.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_selfcal_1.psf.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.110655802131445e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_selfcal_1.psf.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0002492517751127884,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_selfcal_1.psf.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00013514342084490924,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_selfcal_1.residual.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.035978685633715986,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_selfcal_1.residual.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.03937947210009543,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "3C75_selfcal_1.sumwt.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00011096572038176602,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_selfcal_1.sumwt.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00023688315778295065,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3C75_selfcal_1.sumwt.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0001026066910665193,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              }
+            },
+            "pngs": {
+              "3C75_rmscript_8chan4px.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/3C75_rmscript_8chan4px.side_by_side.png"
+              },
+              "FluxvFreq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/FluxvFreq.side_by_side.png"
+              },
+              "LinPolAnglevFreq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/LinPolAnglevFreq.side_by_side.png"
+              },
+              "LinPolFracvFreq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  640,
+                  480
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/LinPolFracvFreq.side_by_side.png"
+              },
+              "colorbyfield.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/colorbyfield.side_by_side.png"
+              },
+              "plotms_3C48_model_RL_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_3C48_model_RL_amp.side_by_side.png"
+              },
+              "plotms_3C48_model_RL_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_3C48_model_RL_phase.side_by_side.png"
+              },
+              "plotms_3C48_model_RR_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_3C48_model_RR_amp.side_by_side.png"
+              },
+              "plotms_3c75-uvdist_resid_RL.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_3c75-uvdist_resid_RL.side_by_side.png"
+              },
+              "plotms_3c75-uvdist_resid_RR.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_3c75-uvdist_resid_RR.side_by_side.png"
+              },
+              "plotms_3c75_uvwave.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_3c75_uvwave.side_by_side.png"
+              },
+              "plotms_DfQU_amp_ant1.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_DfQU_amp_ant1.side_by_side.png"
+              },
+              "plotms_DfQU_amp_freq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_DfQU_amp_freq.side_by_side.png"
+              },
+              "plotms_DfQU_amp_freq_Antennaea01@W06.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_DfQU_amp_freq_Antennaea01@W06.side_by_side.png"
+              },
+              "plotms_DfQU_phase_chan.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_DfQU_phase_chan.side_by_side.png"
+              },
+              "plotms_DfQU_phase_chan_Antennaea01@W06.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_DfQU_phase_chan_Antennaea01@W06.side_by_side.png"
+              },
+              "plotms_Df_amp_freq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_Df_amp_freq.side_by_side.png"
+              },
+              "plotms_Df_amp_freq_Antennaea01@W06.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_Df_amp_freq_Antennaea01@W06.side_by_side.png"
+              },
+              "plotms_Df_phase_chan.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_Df_phase_chan.side_by_side.png"
+              },
+              "plotms_Df_phase_chan_Antennaea01@W06.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_Df_phase_chan_Antennaea01@W06.side_by_side.png"
+              },
+              "plotms_Xf_phase_freq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_Xf_phase_freq.side_by_side.png"
+              },
+              "plotms_cal_RLLR_amp_freq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_cal_RLLR_amp_freq.side_by_side.png"
+              },
+              "plotms_cal_RRLL_amp_freq.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_cal_RRLL_amp_freq.side_by_side.png"
+              },
+              "plotms_ea01_spw0_time_ant2.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_ea01_spw0_time_ant2.side_by_side.png"
+              },
+              "plotms_kcross_sbd_delay.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_kcross_sbd_delay.side_by_side.png"
+              },
+              "plotms_postcal_bpcal_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_postcal_bpcal_amp.side_by_side.png"
+              },
+              "plotms_postcal_bpcal_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_postcal_bpcal_phase.side_by_side.png"
+              },
+              "plotms_postcal_gaincal_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_postcal_gaincal_amp.side_by_side.png"
+              },
+              "plotms_postcal_gaincal_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_postcal_gaincal_phase.side_by_side.png"
+              },
+              "plotms_postcal_polcal_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_postcal_polcal_amp.side_by_side.png"
+              },
+              "plotms_postcal_polcal_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_3c75_polarization/plotms_postcal_polcal_phase.side_by_side.png"
+              }
+            },
+            "passed": false
+          },
+          "plot_sha256": {
+            "3C75_rmscript_8chan4px.side_by_side.png": "d31aeb7efdd56a29fbe6f0f0f9d3cf28251dce39c6773b086a465dea2a3ebadd",
+            "FluxvFreq.side_by_side.png": "55076ff1c6b4a4fbf2aa7825f1ab1054dc7d5cb203bd7b3c1aa07a9fca45f17a",
+            "LinPolAnglevFreq.side_by_side.png": "7a551613afce9eafd5f36917992607ad3393da6458ff0a814bbc3709ee7a546f",
+            "LinPolFracvFreq.side_by_side.png": "655ca8b06af5fa410d7828826da5e8834724a44de1e6a78a616935e31fa8bb01",
+            "colorbyfield.side_by_side.png": "a748ab00107d54e7ddbd82ea972e837d41c6e2e082565ff862490805f332b869",
+            "plotms_3C48_model_RL_amp.side_by_side.png": "633b7ac3d3251dc5bf1fc6dfee34fd89215191787c015725ef5b165768d15eaa",
+            "plotms_3C48_model_RL_phase.side_by_side.png": "64eb8a142b616febf2006dba6a4d9485f5b217688fd2c786e163b5b1e9976506",
+            "plotms_3C48_model_RR_amp.side_by_side.png": "9f1c30b44c59e4a836d079792039d7c396b171f46caad52f1c619b7d7b7e2218",
+            "plotms_3c75-uvdist_resid_RL.side_by_side.png": "4fd0de68784eeda7505cdfe7f40ae4c6aafc64c6472156d9e5708d34f84dd5cb",
+            "plotms_3c75-uvdist_resid_RR.side_by_side.png": "f5e431aaafee2fc766dbc0b71e89bc5a05f1388d2a9e70d1e20f325b116de608",
+            "plotms_3c75_uvwave.side_by_side.png": "b5751027c2c99ed6c597c4216c541e009a3d67d94e3aa38cad6900f15b18e754",
+            "plotms_DfQU_amp_ant1.side_by_side.png": "83cd251bf82aaf9b3cc2c82c9474d0b9ff7003f646d26e7c831a1d41b25df2f6",
+            "plotms_DfQU_amp_freq.side_by_side.png": "57dc3d99315784b04381e65d03b951320e728fed663698b8f2271dcba17860d9",
+            "plotms_DfQU_amp_freq_Antennaea01@W06.side_by_side.png": "7625d3c7146fad4d7bb726ccb09149e8aad7ef98388fec57ad928682202348d3",
+            "plotms_DfQU_phase_chan.side_by_side.png": "2d61a0404a6ddb1ede02232d06b20e200beb4ade37e12036ad656ba518e1dc8e",
+            "plotms_DfQU_phase_chan_Antennaea01@W06.side_by_side.png": "1fd391c1fa41429ef99d73b5d72bc55371126b4885c3015a3160bf9a5cb2ed2a",
+            "plotms_Df_amp_freq.side_by_side.png": "de387d4acf2eb2b6288a94caa0dad2f425b33d3b1911d4b37743b2d5a5ce36a0",
+            "plotms_Df_amp_freq_Antennaea01@W06.side_by_side.png": "c546f128c11addcb06962015f99be0544aa16ed52b2179c6a2d33cb43f3cb07e",
+            "plotms_Df_phase_chan.side_by_side.png": "4a25d72ac4968c893b71f42d06f4c4e8b9e0295cd6f6f2fc79db5705f9ad6684",
+            "plotms_Df_phase_chan_Antennaea01@W06.side_by_side.png": "35e7fec9d54b07b83f19db31b99c2ee164b841b6dfc51e84bdb498c04a0c8256",
+            "plotms_Xf_phase_freq.side_by_side.png": "c62914a902ccb0b19b8b4a5556051f26d3ccd456e0609234d8a06c6d1af9e304",
+            "plotms_cal_RLLR_amp_freq.side_by_side.png": "3d82fd7311ec1c8f113539100fbc3bfc5a18c3a55bf9a31897e8efb524c064fa",
+            "plotms_cal_RRLL_amp_freq.side_by_side.png": "ca228975fcddcbffa5f23ce2343b94c3e4a63c011c4baf3eb097599b854cc9c3",
+            "plotms_ea01_spw0_time_ant2.side_by_side.png": "970627173a450e116237b0974b02e1cdc3889f28b33930ea398b32b14f6e4d7a",
+            "plotms_kcross_sbd_delay.side_by_side.png": "c2c1defa5267fbb5e1ad3187787b4f6b8a3c3fdc1e17bd90c8bbf8cc1ac56937",
+            "plotms_postcal_bpcal_amp.side_by_side.png": "5b27c4e13f44c1e780c79c94ed3fdab0ab8e68175642bda76ff7a9b56a554f13",
+            "plotms_postcal_bpcal_phase.side_by_side.png": "4d94cc94e06d93e20826e86882b2804a05123bf07acddc0f872f6dafc0f1d8fa",
+            "plotms_postcal_gaincal_amp.side_by_side.png": "70252082ab852e91d63a6fe3d41f90c5a88c01cef54ff888f98629b9293b43a4",
+            "plotms_postcal_gaincal_phase.side_by_side.png": "d6b00e76b179d677aefdbf60fa022a7300f2fa02bf141d8a631be70997ec9332",
+            "plotms_postcal_polcal_amp.side_by_side.png": "9e5011b0b52678612e276726bdbd5544d1509ba1535f86ee0e12332435eb6a43",
+            "plotms_postcal_polcal_phase.side_by_side.png": "1ba908572edc8014b35505184e050faff267170f5701abbe5c01279a1b041d6b"
+          }
+        }
+      ],
+      "provenance": "RC1 native with preserved RC3 CASA reference and timing",
+      "verdict": "CASA bug",
+      "measures": "Private trimmed snapshot copy supplemented with nrao/VLA from the Mac CASA runtime.",
+      "host_observations": {
+        "apfs_min_free_gib": 450.03,
+        "idle_at_start": true,
+        "native_start_utc": "2026-12-19T10:22:18.872232Z",
+        "native_end_utc": "2026-12-19T12:35:56.412232Z",
+        "native_samples": 134,
+        "scheduled_backup_samples_utc": [
+          "2026-12-19T10:39:37Z",
+          "2026-12-19T10:40:37Z",
+          "2026-12-19T10:41:37Z",
+          "2026-12-19T10:42:37Z",
+          "2026-12-19T10:43:37Z",
+          "2026-12-19T10:44:37Z",
+          "2026-12-19T11:39:41Z",
+          "2026-12-19T11:40:41Z",
+          "2026-12-19T11:41:41Z",
+          "2026-12-19T11:42:41Z",
+          "2026-12-19T11:43:41Z",
+          "2026-12-19T11:44:41Z",
+          "2026-12-19T11:45:41Z",
+          "2026-12-19T11:46:41Z",
+          "2026-12-19T11:47:41Z"
+        ],
+        "timing_note": "Time Machine was active at 15 of 134 one-minute checks during the native run. Treat the time as observed wall time."
+      },
+      "oracle_reuse": "The RC1 script changes plot-file handling. The archived script used the same CASA science calls. The owner approved reuse with separate plot checks."
+    },
+    {
       "id": "vla_w49a_data_combination",
       "guide_oldid": 42192,
       "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Data_Combination",

@@ -1521,5 +1521,263 @@
       "2025.htm": "544f144631d37dff687a88c271a7fbc40a4f71899ad6b7991f1d6d49489bd874",
       "2026.htm": "6f2631ac70a86053f1a7c2e0639c961c97c71907d9ad429f10f00be14d6e42e1"
     }
+  },
+  "vla_3c75_polarization": {
+    "verdict": "CASA bug",
+    "analysis": "The parent MeasurementSet and seven calibration tables pass. The target has 29,088 flag differences and five different row flags. On the [common-scan control](../../vla-3c75-polarization.md), changing only the saved model reproduced that scan’s flag changes. This explains the sensitivity of the subsequent weights and deconvolution to the initial model. It does not establish the cause of every flag. The eight-channel image difference of `0.03542` NRMS reproduces the known CASA normalization error.",
+    "controls": [
+      "In the [one-Jy control](../../vla-3c75-polarization.md#cube-normalization), CASA recovered `0.5767 Jy` and the native calculation recovered `1.000001 Jy`. The two cube PSFs differ by `0.01714` NRMS in this guide.",
+      "The [primary-beam check](pb-controls.py) and [spectral-index calculation](polarization.py) reproduce each run’s masks with zero mismatches and values within `7.34e-8` NRMS. The first self-calibration mask difference fell from 13,809 to 829 pixels (#2814). The corrected cutoff adds 13,451 shared faint pixels. On the old common support, alpha and error NRMS are `0.03220` and `0.03728`. On the expanded support they are `0.03695` and `0.04711`.",
+      "The unmasked angles cross the ±90° boundary in 988 pixels. The formula `atan2(U,Q)/2` agrees to `8.35e-6°` in both engines. Six pixels change sides at the 0.5 mJy/beam intensity cutoff. Each Q and U mask reproduces its own cutoff exactly. Among the 4,563 shared pixels, there are no wraps, angle NRMS is `0.000745` and the median absolute difference is `0.01325°`.",
+      "The 31 plot pairs include both time-averaged RR and RL residual ratios. The optional `widebandpbcor` and `rmfit` sections remain outside the default guide run."
+    ],
+    "reviewed_products": [
+      [
+        "measurement_sets",
+        "3C75.ms"
+      ],
+      [
+        "images",
+        "3C75_chan8.image"
+      ],
+      [
+        "images",
+        "3C75_chan8.model"
+      ],
+      [
+        "images",
+        "3C75_chan8.psf"
+      ],
+      [
+        "images",
+        "3C75_chan8.residual"
+      ],
+      [
+        "images",
+        "3C75_chan8.sumwt"
+      ],
+      [
+        "images",
+        "3C75_final.Q.image"
+      ],
+      [
+        "images",
+        "3C75_final.U.image"
+      ],
+      [
+        "images",
+        "3C75_final.pola"
+      ],
+      [
+        "images",
+        "3C75_final_large.image.tt1"
+      ],
+      [
+        "images",
+        "3C75_final_large.model.tt0"
+      ],
+      [
+        "images",
+        "3C75_final_large.model.tt1"
+      ],
+      [
+        "images",
+        "3C75_final_large.residual.tt0"
+      ],
+      [
+        "images",
+        "3C75_final_large.residual.tt1"
+      ],
+      [
+        "images",
+        "3C75_initial.image.tt1"
+      ],
+      [
+        "images",
+        "3C75_initial.model.tt0"
+      ],
+      [
+        "images",
+        "3C75_initial.model.tt1"
+      ],
+      [
+        "images",
+        "3C75_initial.residual.tt0"
+      ],
+      [
+        "images",
+        "3C75_initial.residual.tt1"
+      ],
+      [
+        "images",
+        "3C75_initial_I.alpha"
+      ],
+      [
+        "images",
+        "3C75_initial_I.alpha.error"
+      ],
+      [
+        "images",
+        "3C75_initial_I.image.tt1"
+      ],
+      [
+        "images",
+        "3C75_initial_I.model.tt0"
+      ],
+      [
+        "images",
+        "3C75_initial_I.model.tt1"
+      ],
+      [
+        "images",
+        "3C75_initial_I.residual.tt0"
+      ],
+      [
+        "images",
+        "3C75_initial_I.residual.tt1"
+      ],
+      [
+        "images",
+        "3C75_selfcal_1.alpha"
+      ],
+      [
+        "images",
+        "3C75_selfcal_1.alpha.error"
+      ],
+      [
+        "images",
+        "3C75_selfcal_1.image.tt1"
+      ],
+      [
+        "images",
+        "3C75_selfcal_1.model.tt0"
+      ],
+      [
+        "images",
+        "3C75_selfcal_1.model.tt1"
+      ],
+      [
+        "images",
+        "3C75_selfcal_1.residual.tt0"
+      ],
+      [
+        "images",
+        "3C75_selfcal_1.residual.tt1"
+      ]
+    ],
+    "raw_comparison_sha256": "993127833d3041234158088f7f85f037c11638c61193c924a934cf2ba1b65bd5",
+    "mask_readback": {
+      "casa/3C75_selfcal_1": {
+        "peak": 0.0005693603307008743,
+        "hessian": [
+          [
+            1.0,
+            0.022501682862639427
+          ],
+          [
+            0.022501682862639427,
+            0.00927712395787239
+          ]
+        ],
+        "global_peak": 0.0007956412737257779,
+        "global_mask_difference": 13824,
+        "residual_support": 183075,
+        "min_valid": 5.6937024055514485e-05,
+        "valid": 47344,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0
+      },
+      "native/3C75_selfcal_1": {
+        "peak": 0.0005689726676791906,
+        "hessian": [
+          [
+            1.0,
+            0.02250451035797596
+          ],
+          [
+            0.02250451035797596,
+            0.009277046658098698
+          ]
+        ],
+        "global_peak": 0.0007962555391713977,
+        "global_mask_difference": 13922,
+        "residual_support": 183075,
+        "min_valid": 5.689729005098343e-05,
+        "valid": 47457,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0
+      }
+    },
+    "mask_script_sha256": "1f9baf770878b3e9482c66839f44bda2e34cd67df55a6d03106938d5efffe2e6",
+    "polarization": {
+      "3C75_initial_I": {
+        "casa": {
+          "alpha_formula_nrms": 2.5370332032306993e-08,
+          "error_formula_nrms": 7.337482012803135e-08,
+          "mask_differences": 0,
+          "error_mask_differences": 0
+        },
+        "native": {
+          "alpha_formula_nrms": 2.5291583569979262e-08,
+          "error_formula_nrms": 4.773767281468982e-08,
+          "mask_differences": 0,
+          "error_mask_differences": 0
+        },
+        "independent_mask_difference": 412,
+        "common_pixels": 42484,
+        "earlier_cutoff_pixels": 42484,
+        "common_alpha_nrms": 0.01910429621098079,
+        "earlier_cutoff_alpha_nrms": 0.01910429621098079,
+        "common_error_nrms": 0.02128541751740185,
+        "earlier_cutoff_error_nrms": 0.02128541751740185
+      },
+      "3C75_selfcal_1": {
+        "casa": {
+          "alpha_formula_nrms": 2.5355911751503616e-08,
+          "error_formula_nrms": 6.277095526112976e-08,
+          "mask_differences": 0,
+          "error_mask_differences": 0
+        },
+        "native": {
+          "alpha_formula_nrms": 2.540874507958032e-08,
+          "error_formula_nrms": 4.896227854620378e-08,
+          "mask_differences": 0,
+          "error_mask_differences": 0
+        },
+        "independent_mask_difference": 829,
+        "common_pixels": 46986,
+        "earlier_cutoff_pixels": 33535,
+        "common_alpha_nrms": 0.03695000357830615,
+        "earlier_cutoff_alpha_nrms": 0.032198287819917855,
+        "common_error_nrms": 0.04711014158163751,
+        "earlier_cutoff_error_nrms": 0.03728106533679292
+      },
+      "angle": {
+        "casa": {
+          "angle_max_error_deg": 8.341105697695639e-06,
+          "masks": {
+            "Q.image": 0,
+            "U.image": 0,
+            "pola.masked": 0
+          }
+        },
+        "native": {
+          "angle_max_error_deg": 3.8146821310647283e-06,
+          "masks": {
+            "Q.image": 0,
+            "U.image": 0,
+            "pola.masked": 0
+          }
+        },
+        "mask_differences": 6,
+        "max_cutoff_distance_jy": 2.0238459110259906e-06,
+        "wraps": 988,
+        "common_pixels": 4563,
+        "masked_wraps": 0,
+        "masked_nrms": 0.0007448888242368789,
+        "median_angle_difference_deg": 0.013245582580566406
+      }
+    },
+    "polarization_script_sha256": "95180fd0199d412e1ce00d1f32b8fe4741335c664e73f57a919e0ecf1ce4773c"
   }
 }

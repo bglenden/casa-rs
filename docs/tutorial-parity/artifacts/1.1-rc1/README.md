@@ -99,8 +99,8 @@ identifiers, timings and 122 paired plots remain attached to those runs.
 
 The first four pairs retain their original build and times. The [IRC+10216 flux replay](irc10216.md) used the new binary on both saved images. The IRC+10216 run and subsequent guides use a private copy of the measures snapshot with the VLA runtime tables added. The initial attempt lacked gain curves and is excluded from timing.
 
-We reviewed 10 of 12 planned RC1 runs, including 9 fresh pairs
-and 1 native run against archived CASA products.
+We reviewed 11 of 12 planned RC1 runs, including 9 fresh pairs
+and 2 native runs against archived CASA products.
 The [oracle inventory](oracle-archives.json) preserves reference hashes.
 
 CASA warned that its leap-second table was old. All 41 rows and four
