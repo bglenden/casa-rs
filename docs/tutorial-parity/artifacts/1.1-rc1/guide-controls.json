@@ -1009,5 +1009,204 @@
     "controls": [],
     "reviewed_products": [],
     "raw_comparison_sha256": "1a35df160341fcc9b0cce03b0a4eee69c9589b4039580d665ab298c0970725d0"
+  },
+  "vla_g55_imaging": {
+    "verdict": "CASA bug",
+    "analysis": "Both engines agree exactly on the input data, weights and uncertainties for the 1,280,640 rows. No flags differ. The deeper CLEAN runs, outlier fields and W-projection model take different component paths. That changes the saved model visibilities, residuals and brightness-temperature statistics. The dirty, 1,000-iteration and alternative weighting controls agree. Overall 93 of 121 images pass.",
+    "controls": [
+      "CASA’s `widebandpbcor` treats four irregularly spaced frequencies as uniformly spaced. It shifts the two inner frequencies by about 45 MHz, moving the beam response across the 0.2 cutoff. Both corrected Taylor images show the documented 1,724 mask differences and NRMS of `0.0341` and `0.0408`.",
+      "The [mask readback](g55-controls.py) uses the Taylor PSF matrix to recover the principal residual. For each engine, pixels above 10% of that peak reproduce both uncorrected spectral-index masks exactly. The two runs differ at 3 pixels without W-projection and 1,750 with it. With W-projection, the respective positive residual peaks are `0.526` and `0.530` mJy/beam. All three W-projection PSFs and sums of weights pass.",
+      "The optional experimental ASP run (#223) remains outside this guide’s default execution."
+    ],
+    "reviewed_products": [
+      [
+        "measurement_sets",
+        "SNR_G55_10s.calib.ms"
+      ],
+      [
+        "images",
+        "Outlier1.image"
+      ],
+      [
+        "images",
+        "Outlier1.residual"
+      ],
+      [
+        "images",
+        "Outlier2.image"
+      ],
+      [
+        "images",
+        "Outlier2.residual"
+      ],
+      [
+        "images",
+        "SNR.MS.MFS-Main.image"
+      ],
+      [
+        "images",
+        "SNR.MS.MFS-Main.model"
+      ],
+      [
+        "images",
+        "SNR.MS.MFS-Main.residual"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.Reg.Clean.niter10K.image"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.Reg.Clean.niter10K.model"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.Reg.Clean.niter10K.residual"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.Reg.Clean.nmajor4.image"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.Reg.Clean.nmajor4.model"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.Reg.Clean.nmajor4.residual"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.alpha"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.alpha.error"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.alpha"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.alpha.error"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.image.tt0"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.image.tt0-Tb"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.image.tt1"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.model.tt0"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.model.tt1"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.alpha"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.alpha.error"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.tt0"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.tt1"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.residual.tt0"
+      ],
+      [
+        "images",
+        "SNR_G55_10s.ms.MTMFS.wProj.residual.tt1"
+      ]
+    ],
+    "raw_comparison_sha256": "a34d94334158e2aec00177bccc3be1bf7790e9ffc680cab76ec271e3fd285982",
+    "mask_diagnostics": {
+      "casa/SNR_G55_10s.ms.MTMFS": {
+        "peak": 0.0004981151432730258,
+        "hessian": [
+          [
+            1.0,
+            0.05806853622198105
+          ],
+          [
+            0.05806853622198105,
+            0.015404975041747093
+          ]
+        ],
+        "min_valid": 4.9811616918304935e-05,
+        "valid": 78016,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0
+      },
+      "casa/SNR_G55_10s.ms.MTMFS.wProj": {
+        "peak": 0.0005255819414742291,
+        "hessian": [
+          [
+            1.0,
+            0.058069080114364624
+          ],
+          [
+            0.058069080114364624,
+            0.015405004844069481
+          ]
+        ],
+        "min_valid": 5.255827272776514e-05,
+        "valid": 64946,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0
+      },
+      "native/SNR_G55_10s.ms.MTMFS": {
+        "peak": 0.0004981160745956004,
+        "hessian": [
+          [
+            1.0,
+            0.05806906148791313
+          ],
+          [
+            0.05806906148791313,
+            0.015405002050101757
+          ]
+        ],
+        "min_valid": 4.9812129873316735e-05,
+        "valid": 78015,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0
+      },
+      "native/SNR_G55_10s.ms.MTMFS.wProj": {
+        "peak": 0.0005297643947415054,
+        "hessian": [
+          [
+            1.0,
+            0.05806960538029671
+          ],
+          [
+            0.05806960538029671,
+            0.015405031852424145
+          ]
+        ],
+        "min_valid": 5.29765420651529e-05,
+        "valid": 63416,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0
+      }
+    },
+    "diagnostics_script_sha256": "f545158c54514007b3719b8ada738da82527fa8289117667e855b797ea018f85"
   }
 }

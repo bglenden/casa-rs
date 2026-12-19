@@ -11343,6 +11343,1192 @@
       ]
     },
     {
+      "id": "vla_g55_imaging",
+      "guide_oldid": 36701,
+      "guide_url": "https://casaguides.nrao.edu/index.php?title=VLA_CASA_Imaging-CASA6.5.4",
+      "candidate_script_sha256": "ce98b28dcf7e7920c688b3133b4158d70b202621757996d86325e59ce42fe58d",
+      "rc1_script_sha256": "ce98b28dcf7e7920c688b3133b4158d70b202621757996d86325e59ce42fe58d",
+      "casa_script_sha256": "ce98b28dcf7e7920c688b3133b4158d70b202621757996d86325e59ce42fe58d",
+      "phase": "1.1",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/SNRG55/SNR_G55_10s.calib.tar.gz",
+          "filename": "SNR_G55_10s.calib.tar.gz",
+          "sha256": "b79a63d1142674c89c4c3ae702a28625867728a420a3c156e0ec44078200bf6a",
+          "extract": true,
+          "requires": [
+            "SNR_G55_10s.calib.ms"
+          ],
+          "bytes": 1250616054
+        }
+      ],
+      "state": "failed",
+      "runs": [
+        {
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 2241.716,
+          "native_seconds": 880.638,
+          "casa_log_sha256": "9d2b807056117b5470f3fafdb45cef3a38a9dcdb9c9f0cd9be99efb2f607a5a2",
+          "native_log_sha256": "5a4f3ff7f6f5bfc0aee67a2711b9f3755f1b24f81346c0dbe68f22140b90ffcc",
+          "compare_log_sha256": "8a1ab69fa91a03f07afddac14ae90ff4fdb64541e8cf53446342d19b92907e76",
+          "original_comparison_sha256": "a34d94334158e2aec00177bccc3be1bf7790e9ffc680cab76ec271e3fd285982",
+          "casa_summary_sha256": "5cbf8b756a1b6610a02f16e6483ca6b5cd065eda64a34d8eb6e464811a3d8e52",
+          "native_summary_sha256": "9dbd92fc7338c460e70eb02cc73de7fd6f44a673e4219ee88e41bb3b52c2b7e4",
+          "state": "failed",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "vla_g55_imaging",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 1,
+                  "scans": 250,
+                  "rows": 1280640
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 1,
+                  "scans": 250,
+                  "rows": 1280640
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "SNR_G55_10s.calib.ms": {
+                "rows": 1280640,
+                "native_rows": 1280640,
+                "samples": 163921920,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 146124159,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 0.012160903717813682,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": false
+              }
+            },
+            "images": {
+              "Outlier1.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0040423521449918865,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Outlier1.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Outlier1.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.676350984712765e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Outlier1.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Outlier1.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.3880558600298354e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Outlier1.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.006518421513407764,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Outlier1.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00011509341391253034,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Outlier2.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.002957998554832159,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Outlier2.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Outlier2.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.937506103491974e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Outlier2.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Outlier2.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.420076803459553e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "Outlier2.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.005215991372710766,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "Outlier2.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00011509341391253034,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR.MS.MFS-Main.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0050037141551075685,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR.MS.MFS-Main.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR.MS.MFS-Main.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.007728617289965281,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR.MS.MFS-Main.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR.MS.MFS-Main.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.732922670974497e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR.MS.MFS-Main.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.017260718073250164,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR.MS.MFS-Main.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00011509341391253034,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.MS.pbcorr.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.6373960320678213e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.MultiScale.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.020927597565753e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.MultiScale.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.MultiScale.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.339061106772675e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.MultiScale.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.MultiScale.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.4735920366965874e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.MultiScale.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.332171643187488e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.MultiScale.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 8.686625908267981e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter10K.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.004606195011039003,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.Reg.Clean.niter10K.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter10K.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.150742367914557,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.Reg.Clean.niter10K.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter10K.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.362142506888599e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter10K.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.015251864192504497,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.Reg.Clean.niter10K.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter1K.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.6435526482980722e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter1K.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter1K.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.5790934161756934e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter1K.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter1K.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.362142506888599e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter1K.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.9442489767700306e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.niter1K.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.nmajor4.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.004606195011039003,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.Reg.Clean.nmajor4.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.nmajor4.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.150742367914557,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.Reg.Clean.nmajor4.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.nmajor4.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.362142506888599e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.Reg.Clean.nmajor4.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.015251864192504497,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.Reg.Clean.nmajor4.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.briggs.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00011861394953795705,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.briggs.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.briggs.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.4052357735933424e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.briggs.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.briggs.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.228123513553616e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.briggs.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00019251056673490178,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.briggs.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00011582900359754355,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.dirty.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.600926347531197e-08,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.dirty.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.dirty.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.dirty.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.193502720761619e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.dirty.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.600926347531197e-08,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.dirty.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.alpha": {
+                "shape_equal": true,
+                "mask_mismatch": 3,
+                "finite": true,
+                "nrms": 2.443623311634418e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.alpha.error": {
+                "shape_equal": true,
+                "mask_mismatch": 3,
+                "finite": true,
+                "nrms": 3.1428873051089855e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.image.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.3218196775539816e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.image.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.947751359957194e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.model.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.581793171198337e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.model.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.631430739844144e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.pb.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.psf.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.279589855342598e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.psf.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.289316557139494e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.psf.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.294551929934734e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.residual.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.753948157518464e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.residual.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.801623006264682e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.sumwt.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.8555938373036316e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.sumwt.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.947074052837589e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.sumwt.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.673521263116733e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.alpha": {
+                "shape_equal": true,
+                "mask_mismatch": 1750,
+                "finite": true,
+                "nrms": 0.012101759954760144,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.alpha.error": {
+                "shape_equal": true,
+                "mask_mismatch": 1750,
+                "finite": true,
+                "nrms": 0.015994089309340914,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.image.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.007409115694183606,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.image.tt0-Tb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00740911628933055,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.image.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.012170613208618487,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.model.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.01562770210440296,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.model.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.010076206331388874,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.pb.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.alpha": {
+                "shape_equal": true,
+                "mask_mismatch": 226,
+                "finite": true,
+                "nrms": 0.021597172564013792,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.alpha.error": {
+                "shape_equal": true,
+                "mask_mismatch": 226,
+                "finite": true,
+                "nrms": 0.037842111062228206,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 1724,
+                "finite": true,
+                "nrms": 0.03413832304364304,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.pbcor.image.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 1724,
+                "finite": true,
+                "nrms": 0.04074725836974039,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.psf.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 6.106182504266769e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.psf.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0001031516337378291,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.psf.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.56040722075824e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.residual.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0206075440920025,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.residual.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.017347100160358488,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.sumwt.tt0": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.882919968650196e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.sumwt.tt1": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.976929104767373e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.ms.MTMFS.wProj.sumwt.tt2": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.6939316334401604e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.natural.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.3307602530581577e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.natural.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.natural.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.6173898130527636e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.natural.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.natural.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.514003282234783e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.natural.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.7045497240049576e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.natural.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.uniform.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.656759027374785e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.uniform.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.uniform.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.0897155763930362e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.uniform.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.uniform.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.751014510785978e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.uniform.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00015319634003279706,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.uniform.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.2345382897341439e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.wProj.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0003006426068070865,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.wProj.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.wProj.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00020194228335755225,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.wProj.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.wProj.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.733574599025534e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.wProj.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0007726167418329637,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SNR_G55_10s.wProj.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 8.711019661986061e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              }
+            },
+            "summary_diffs": [
+              "imstat_tb.flux.[0].133794.11176675055 != 134735.72648611988",
+              "imstat_tb.medabsdevmed.[0].0.009690725710242987 != 0.009714524108858313",
+              "imstat_tb.min.[0].-0.36660557985305786 != -0.36827823519706726",
+              "imstat_tb.q1.[0].-0.00982667040079832 != -0.009846820496022701",
+              "imstat_tb.q3.[0].0.00955531932413578 != 0.009581745602190495",
+              "imstat_tb.quartile.[0].0.0193819897249341 != 0.019428566098213196",
+              "imstat_tb.sum.[0].2090.5329963554773 != 2105.245726345623",
+              "imstat_tb.sumsq.[0].3020.0436366968197 != 3024.3153021231074"
+            ],
+            "passed": false
+          },
+          "plot_sha256": {}
+        }
+      ],
+      "provenance": "RC1 paired with fresh CASA",
+      "verdict": "CASA bug",
+      "measures": "Private trimmed snapshot copy supplemented with nrao/VLA from the Mac CASA runtime."
+    },
+    {
       "id": "vla_sgra_source_subtraction",
       "guide_oldid": 42447,
       "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Source_Subtraction_Topical_Guide",
