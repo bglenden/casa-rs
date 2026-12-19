@@ -41,6 +41,7 @@ impl Table {
         Ok(TablePatch {
             table: self,
             write_lock: None,
+            max_run_bytes: crate::storage::tiled_stman::MAX_COALESCED_RUN_BYTES,
         })
     }
 

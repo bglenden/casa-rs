@@ -1060,14 +1060,14 @@ fn per_field_cube_weight_counting_law(axis: SpectralAxis, padding: u32) {
                 partition_count,
             );
             let admitted = admitted_pass + source_block_bytes(block);
+            let baseline = LIVE.load(Ordering::Relaxed);
+            PEAK.store(baseline, Ordering::Relaxed);
+            MEASURING.store(true, Ordering::Relaxed);
             let backing = if in_memory {
                 CubeWeightBacking::InMemory
             } else {
                 CubeWeightBacking::Spilled(spill_dir.path().to_path_buf())
             };
-            let baseline = LIVE.load(Ordering::Relaxed);
-            PEAK.store(baseline, Ordering::Relaxed);
-            MEASURING.store(true, Ordering::Relaxed);
             let store: CubeWeightStore = run_per_field_cube_weight_pass(
                 &operator,
                 &resampler,

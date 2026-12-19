@@ -5,10 +5,15 @@
 //! density grid before any major-cycle pass allocates its planes.
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Write};
+#[cfg(not(unix))]
+use std::io::{Read, Seek, SeekFrom};
 use std::mem::size_of;
 use std::ops::Range;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
+#[cfg(not(unix))]
 use std::sync::{Mutex, PoisonError};
 
 use casa_imaging_operator::{
@@ -133,8 +138,16 @@ struct Segment {
 
 enum Backing {
     InMemory(Vec<f32>),
+    #[cfg(unix)]
+    Spilled(File),
+    #[cfg(not(unix))]
     Spilled(Mutex<File>),
 }
+
+#[cfg(unix)]
+type SpilledReader<'a> = &'a File;
+#[cfg(not(unix))]
+type SpilledReader<'a> = std::sync::MutexGuard<'a, File>;
 
 impl std::fmt::Debug for Backing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -200,7 +213,15 @@ impl CubeWeightStore {
                         ),
                     ));
                 }
-                Backing::Spilled(Mutex::new(tempfile::tempfile_in(&dir)?))
+                let file = tempfile::tempfile_in(&dir)?;
+                #[cfg(unix)]
+                {
+                    Backing::Spilled(file)
+                }
+                #[cfg(not(unix))]
+                {
+                    Backing::Spilled(Mutex::new(file))
+                }
             }
         };
         Ok(Self {
@@ -329,7 +350,10 @@ impl CubeWeightStore {
             out[..rows * block_channels].fill(0.0);
             return Ok(());
         }
-        let mut guard = file.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(unix)]
+        let mut guard: SpilledReader<'_> = file;
+        #[cfg(not(unix))]
+        let mut guard: SpilledReader<'_> = file.lock().unwrap_or_else(PoisonError::into_inner);
         let mut buf = [0_u8; IO_STACK_BYTES];
         let mut idx = 0;
         while idx < rows {
@@ -508,26 +532,42 @@ impl CubeWeightStore {
 }
 
 fn read_f32_bytes(
-    file: &mut File,
+    file: &mut SpilledReader<'_>,
     elem_offset: u64,
     floats: usize,
     buf: &mut [u8; IO_STACK_BYTES],
 ) -> io::Result<()> {
-    file.seek(SeekFrom::Start(elem_offset * size_of::<f32>() as u64))?;
-    file.read_exact(&mut buf[..floats * size_of::<f32>()])
+    let byte_offset = elem_offset * size_of::<f32>() as u64;
+    let dst = &mut buf[..floats * size_of::<f32>()];
+    #[cfg(unix)]
+    {
+        file.read_exact_at(dst, byte_offset)
+    }
+    #[cfg(not(unix))]
+    {
+        file.seek(SeekFrom::Start(byte_offset))?;
+        file.read_exact(dst)
+    }
 }
 
 fn read_f32_contiguous(
-    file: &mut File,
+    file: &mut SpilledReader<'_>,
     elem_offset: u64,
     out: &mut [f32],
     buf: &mut [u8; IO_STACK_BYTES],
 ) -> io::Result<()> {
+    #[cfg(not(unix))]
     file.seek(SeekFrom::Start(elem_offset * size_of::<f32>() as u64))?;
     let mut pos = 0;
     while pos < out.len() {
         let count = (out.len() - pos).min(IO_STACK_FLOATS);
         let bytes = count * size_of::<f32>();
+        #[cfg(unix)]
+        file.read_exact_at(
+            &mut buf[..bytes],
+            (elem_offset + pos as u64) * size_of::<f32>() as u64,
+        )?;
+        #[cfg(not(unix))]
         file.read_exact(&mut buf[..bytes])?;
         for (i, slot) in out[pos..pos + count].iter_mut().enumerate() {
             let b = i * size_of::<f32>();
@@ -697,8 +737,11 @@ pub fn run_per_field_cube_weight_pass(
             .into_density_grid()
             .expect("weighting holds the field density grid");
     }
-    if let Backing::Spilled(file) = &store.backing {
-        file.lock()
+    if let Backing::Spilled(file) = &mut store.backing {
+        #[cfg(unix)]
+        file.flush()?;
+        #[cfg(not(unix))]
+        file.get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .flush()?;
     }
@@ -844,6 +887,9 @@ fn append_evaluated_block(
     let mut stack_pos = 0;
     let (mut in_memory_vec, mut file_guard) = match &mut append.store.backing {
         Backing::InMemory(vec) => (Some(vec), None),
+        #[cfg(unix)]
+        Backing::Spilled(file) => (None, Some(file)),
+        #[cfg(not(unix))]
         Backing::Spilled(file) => (
             None,
             Some(file.get_mut().unwrap_or_else(PoisonError::into_inner)),

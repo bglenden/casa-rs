@@ -403,6 +403,7 @@ pub struct TableWritePlan<'a> {
 pub struct TablePatch<'a> {
     pub(super) table: &'a mut Table,
     pub(super) write_lock: Option<&'a crate::TableWriteLock>,
+    pub(super) max_run_bytes: usize,
 }
 
 /// Read-only column accessor for a [`Table`].

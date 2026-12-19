@@ -832,8 +832,12 @@ pub(super) fn patch_tiled_cube_sparse_rows(
     } else {
         Vec::new()
     };
-    let mut writer =
-        super::typed_patch::TileRunWriter::new(file, cube.file_offset as u64, bucket_size);
+    let mut writer = super::typed_patch::TileRunWriter::new(
+        file,
+        cube.file_offset as u64,
+        bucket_size,
+        super::typed_patch::MAX_COALESCED_RUN_BYTES,
+    );
     let mut apply_tile = |(group_idx, cell_tile_linear): (usize, usize),
                           skip_read: bool,
                           packed_bucket: &mut [u8]| {

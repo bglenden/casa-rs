@@ -149,6 +149,17 @@ impl<'a> TablePatch<'a> {
         self
     }
 
+    /// Cap coalesced tiled-write runs to at most `max_run_bytes` (treating `0` as the default).
+    #[doc(hidden)]
+    pub fn with_max_run_bytes(mut self, max_run_bytes: usize) -> Self {
+        self.max_run_bytes = if max_run_bytes == 0 {
+            crate::storage::tiled_stman::MAX_COALESCED_RUN_BYTES
+        } else {
+            max_run_bytes
+        };
+        self
+    }
+
     /// Replace a cell in an existing row.
     pub fn set_cell(&mut self, row: usize, column: &str, value: Value) -> Result<(), TableError> {
         self.table.set_cell(row, column, value)
@@ -211,8 +222,12 @@ impl<'a> TablePatch<'a> {
         column: &str,
         patch: &crate::TiledComplex32WindowPatch<'_>,
     ) -> Result<bool, TableError> {
-        self.table
-            .patch_tiled_complex32_window_in_place(column, patch, self.write_lock)
+        self.table.patch_tiled_complex32_window_in_place(
+            column,
+            patch,
+            self.write_lock,
+            self.max_run_bytes,
+        )
     }
 
     /// Directly patch whole 2-D `Complex32` cells for `rows` in `[row][channel][correlation]` order.
@@ -232,6 +247,7 @@ impl<'a> TablePatch<'a> {
             cell_shape,
             TiledComplex32RowFill::Slice(values),
             self.write_lock,
+            self.max_run_bytes,
         )
     }
 
@@ -252,6 +268,7 @@ impl<'a> TablePatch<'a> {
             cell_shape,
             TiledComplex32RowFill::Constant(value),
             self.write_lock,
+            self.max_run_bytes,
         )
     }
 
@@ -272,6 +289,7 @@ impl<'a> TablePatch<'a> {
             cell_shape,
             values,
             self.write_lock,
+            self.max_run_bytes,
         )
     }
 
@@ -292,6 +310,7 @@ impl<'a> TablePatch<'a> {
             cell_shape,
             values,
             self.write_lock,
+            self.max_run_bytes,
         )
     }
 
@@ -312,6 +331,7 @@ impl<'a> TablePatch<'a> {
             cell_len,
             values,
             self.write_lock,
+            self.max_run_bytes,
         )
     }
 
@@ -732,6 +752,7 @@ impl Table {
         column: &str,
         patch: &crate::TiledComplex32WindowPatch<'_>,
         lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
     ) -> Result<bool, TableError> {
         self.require_column(column)?;
         self.validate_unique_selected_rows(
@@ -749,6 +770,7 @@ impl Table {
                     &group.dm_type,
                     &metadata.tiled,
                     patch,
+                    max_run_bytes,
                 )
             },
             |prepared| prepared.apply(patch),
@@ -762,6 +784,7 @@ impl Table {
         cell_shape: [usize; 2],
         fill: TiledComplex32RowFill<'_>,
         lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
     ) -> Result<bool, TableError> {
         self.require_column(column)?;
         self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
@@ -794,6 +817,7 @@ impl Table {
                     &metadata.tiled,
                     rows,
                     cell_shape,
+                    max_run_bytes,
                 )
             },
             |prepared| match fill {
@@ -810,6 +834,7 @@ impl Table {
         cell_shape: [usize; 2],
         values: &[f32],
         lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
     ) -> Result<bool, TableError> {
         self.require_column(column)?;
         self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
@@ -825,6 +850,7 @@ impl Table {
                     &metadata.tiled,
                     rows,
                     cell_shape,
+                    max_run_bytes,
                 )
             },
             |prepared| prepared.apply_slice(values),
@@ -838,6 +864,7 @@ impl Table {
         cell_shape: [usize; 2],
         values: &[bool],
         lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
     ) -> Result<bool, TableError> {
         self.require_column(column)?;
         self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
@@ -853,6 +880,7 @@ impl Table {
                     &metadata.tiled,
                     rows,
                     cell_shape,
+                    max_run_bytes,
                 )
             },
             |prepared| prepared.apply_slice(values),
@@ -866,6 +894,7 @@ impl Table {
         cell_len: usize,
         values: &[f32],
         lock: Option<&crate::TableWriteLock>,
+        max_run_bytes: usize,
     ) -> Result<bool, TableError> {
         self.require_column(column)?;
         self.validate_unique_selected_rows(rows.iter().copied(), rows.len())?;
@@ -881,6 +910,7 @@ impl Table {
                     &metadata.tiled,
                     rows,
                     cell_len,
+                    max_run_bytes,
                 )
             },
             |prepared| prepared.apply_slice(values),

@@ -719,6 +719,7 @@ fn prepare_write(input: WritePreparation<'_, '_>) -> Result<PreparedWrite, MsTra
             has_legacy_grid: legacy_grid.is_some(),
             legacy_direct_band,
             hanning: mode.hanning,
+            hanning_windows: &options.hanning_windows,
             has_operation: operation.is_some(),
             has_continuum: continuum.is_some(),
             has_polarization: polarization.is_some(),

@@ -12,7 +12,7 @@ use super::*;
 use crate::storage::canonical::write_bool_bits_from_bytes;
 
 /// Maximum contiguous byte span read or written in a single coalesced tile run.
-pub(super) const MAX_COALESCED_RUN_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_COALESCED_RUN_BYTES: usize = 8 * 1024 * 1024;
 
 /// A single queued tile inside [`TileRunWriter`].
 struct QueuedTile<T> {
@@ -34,11 +34,18 @@ pub(super) struct TileRunWriter<T> {
 }
 
 impl<T> TileRunWriter<T> {
-    pub(super) fn new(file: File, file_offset: u64, bucket_size: usize) -> Self {
-        let max_run_tiles = MAX_COALESCED_RUN_BYTES
-            .checked_div(bucket_size)
-            .unwrap_or(1)
-            .max(1);
+    pub(super) fn new(
+        file: File,
+        file_offset: u64,
+        bucket_size: usize,
+        max_run_bytes: usize,
+    ) -> Self {
+        let limit = if max_run_bytes == 0 {
+            MAX_COALESCED_RUN_BYTES
+        } else {
+            max_run_bytes
+        };
+        let max_run_tiles = limit.checked_div(bucket_size).unwrap_or(1).max(1);
         Self {
             file,
             file_offset,
@@ -305,6 +312,7 @@ pub(crate) struct PreparedTiledFloat32RowsPatch {
     big_endian: bool,
     cell_shape: [usize; 2],
     expected_rows: usize,
+    max_run_bytes: usize,
     cubes: Vec<(TsmCubeInfo, Vec<RowPatch>)>,
 }
 
@@ -324,6 +332,7 @@ impl PreparedTiledFloat32RowsPatch {
                 &cube,
                 &cube_patches,
                 values,
+                self.max_run_bytes,
             )?;
         }
         Ok(())
@@ -337,6 +346,7 @@ pub(crate) fn prepare_tiled_column_float32_rows(
     read_metadata: &TiledReadMetadata,
     rows: &[usize],
     cell_shape: [usize; 2],
+    max_run_bytes: usize,
 ) -> Result<Option<PreparedTiledFloat32RowsPatch>, StorageError> {
     let Some((big_endian, cubes)) = prepare_2d_patch_cubes(
         table_path,
@@ -356,6 +366,7 @@ pub(crate) fn prepare_tiled_column_float32_rows(
         big_endian,
         cell_shape,
         expected_rows: rows.len(),
+        max_run_bytes,
         cubes,
     }))
 }
@@ -376,6 +387,7 @@ fn patch_cube_full_rows_float32(
     cube: &TsmCubeInfo,
     cube_patches: &[RowPatch],
     values: &[f32],
+    max_run_bytes: usize,
 ) -> Result<(), StorageError> {
     let [n_corr, n_chan, n_rows] = [cube.cube_shape[0], cube.cube_shape[1], cube.cube_shape[2]];
     let [t_corr, t_chan, t_row] = [cube.tile_shape[0], cube.tile_shape[1], cube.tile_shape[2]];
@@ -392,7 +404,7 @@ fn patch_cube_full_rows_float32(
     } else {
         sorted_storage.as_slice()
     };
-    let mut writer = TileRunWriter::new(file, cube.file_offset as u64, bucket_size);
+    let mut writer = TileRunWriter::new(file, cube.file_offset as u64, bucket_size, max_run_bytes);
     let mut apply_tile = |work: FullTileWork, _skip: bool, tile_buf: &mut [u8]| {
         let (_, ref range) = row_tiles[work.row_range_idx];
         let row_patches = &patches[range.clone()];
@@ -506,6 +518,7 @@ pub(crate) struct PreparedTiledBoolRowsPatch {
     dm_seq_nr: u32,
     cell_shape: [usize; 2],
     expected_rows: usize,
+    max_run_bytes: usize,
     cubes: Vec<(TsmCubeInfo, Vec<RowPatch>)>,
 }
 
@@ -524,6 +537,7 @@ impl PreparedTiledBoolRowsPatch {
                 &cube,
                 &cube_patches,
                 values,
+                self.max_run_bytes,
             )?;
         }
         Ok(())
@@ -537,6 +551,7 @@ pub(crate) fn prepare_tiled_column_bool_rows(
     read_metadata: &TiledReadMetadata,
     rows: &[usize],
     cell_shape: [usize; 2],
+    max_run_bytes: usize,
 ) -> Result<Option<PreparedTiledBoolRowsPatch>, StorageError> {
     let Some((_, cubes)) = prepare_2d_patch_cubes(
         table_path,
@@ -555,6 +570,7 @@ pub(crate) fn prepare_tiled_column_bool_rows(
         dm_seq_nr,
         cell_shape,
         expected_rows: rows.len(),
+        max_run_bytes,
         cubes,
     }))
 }
@@ -579,6 +595,7 @@ fn patch_cube_full_rows_bool(
     cube: &TsmCubeInfo,
     cube_patches: &[RowPatch],
     values: &[bool],
+    max_run_bytes: usize,
 ) -> Result<(), StorageError> {
     let [n_corr, n_chan, n_rows] = [cube.cube_shape[0], cube.cube_shape[1], cube.cube_shape[2]];
     let [t_corr, t_chan, t_row] = [cube.tile_shape[0], cube.tile_shape[1], cube.tile_shape[2]];
@@ -597,7 +614,7 @@ fn patch_cube_full_rows_bool(
         sorted_storage.as_slice()
     };
     let mut unpacked = vec![0u8; nrpixels];
-    let mut writer = TileRunWriter::new(file, cube.file_offset as u64, bucket_size);
+    let mut writer = TileRunWriter::new(file, cube.file_offset as u64, bucket_size, max_run_bytes);
     let mut apply_tile = |work: FullTileWork, skip_read: bool, tile_buf: &mut [u8]| {
         let (_, ref range) = row_tiles[work.row_range_idx];
         let row_patches = &patches[range.clone()];
@@ -688,6 +705,7 @@ pub(crate) struct PreparedTiledFloat32Vec1DRowsPatch {
     big_endian: bool,
     cell_len: usize,
     expected_rows: usize,
+    max_run_bytes: usize,
     cubes: Vec<(TsmCubeInfo, Vec<RowPatch>)>,
 }
 
@@ -707,6 +725,7 @@ impl PreparedTiledFloat32Vec1DRowsPatch {
                 &cube,
                 &cube_patches,
                 values,
+                self.max_run_bytes,
             )?;
         }
         Ok(())
@@ -720,6 +739,7 @@ pub(crate) fn prepare_tiled_column_float32_vec1d_rows(
     read_metadata: &TiledReadMetadata,
     rows: &[usize],
     cell_len: usize,
+    max_run_bytes: usize,
 ) -> Result<Option<PreparedTiledFloat32Vec1DRowsPatch>, StorageError> {
     if !matches!(dm_type_name, "TiledShapeStMan" | "TiledColumnStMan") || cell_len == 0 {
         return Ok(None);
@@ -731,6 +751,7 @@ pub(crate) fn prepare_tiled_column_float32_vec1d_rows(
             big_endian: false,
             cell_len,
             expected_rows: 0,
+            max_run_bytes,
             cubes: Vec::new(),
         }));
     }
@@ -757,6 +778,7 @@ pub(crate) fn prepare_tiled_column_float32_vec1d_rows(
         big_endian: header.big_endian,
         cell_len,
         expected_rows: rows.len(),
+        max_run_bytes,
         cubes,
     }))
 }
@@ -768,6 +790,7 @@ fn patch_cube_full_rows_float32_1d(
     cube: &TsmCubeInfo,
     cube_patches: &[RowPatch],
     values: &[f32],
+    max_run_bytes: usize,
 ) -> Result<(), StorageError> {
     let [n_corr, n_rows] = [cube.cube_shape[0], cube.cube_shape[1]];
     let [t_corr, t_row] = [cube.tile_shape[0], cube.tile_shape[1]];
@@ -783,7 +806,7 @@ fn patch_cube_full_rows_float32_1d(
     } else {
         sorted_storage.as_slice()
     };
-    let mut writer = TileRunWriter::new(file, cube.file_offset as u64, bucket_size);
+    let mut writer = TileRunWriter::new(file, cube.file_offset as u64, bucket_size, max_run_bytes);
     let mut apply_tile = |work: FullTileWork, _skip: bool, tile_buf: &mut [u8]| {
         let (_, ref range) = row_tiles[work.row_range_idx];
         let row_patches = &patches[range.clone()];

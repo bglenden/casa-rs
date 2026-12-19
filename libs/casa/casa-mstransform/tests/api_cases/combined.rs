@@ -57,3 +57,66 @@ fn combined_spw_retains_unselected_window_on_the_frequency_grid() {
         assert_eq!(data.shape(row).unwrap(), vec![4, frequencies.len()]);
     }
 }
+
+#[test]
+fn hanningsmooth_fast_path_skips_excluded_hanning_windows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let input_ms = common::create_msexplore_spectrum_fixture_ms(dir.path(), true, &[]);
+    let output_ms = dir.path().join("hanning_excluded.ms");
+
+    let report = mstransform_task(
+        &MsTransformRequest {
+            input_ms: input_ms.clone(),
+            output_ms: output_ms.clone(),
+            spw: "0:1~6".to_string(),
+            width: 1,
+            data_column: TransformDataColumn::Data,
+            selection: MsSelection::new(),
+            keep_flags: true,
+        },
+        &MsTransformTaskOptions {
+            hanning: true,
+            hanning_windows: vec![std::ops::RangeInclusive::new(7, 9)],
+            ..Default::default()
+        },
+    )
+    .expect("hanning with excluded smooth_spw");
+    assert_eq!(report.row_count, 4);
+
+    let in_t = Table::open(TableOptions::new(&input_ms)).expect("open input");
+    let out_t = Table::open(TableOptions::new(&output_ms)).expect("open output");
+    for row in 0..4 {
+        let ArrayValue::Complex32(d_in) = in_t.cell_accessor(row, "DATA").unwrap().array().unwrap()
+        else {
+            panic!("expected Complex32 input DATA");
+        };
+        let ArrayValue::Complex32(d_out) =
+            out_t.cell_accessor(row, "DATA").unwrap().array().unwrap()
+        else {
+            panic!("expected Complex32 output DATA");
+        };
+        let ArrayValue::Bool(f_in) = in_t.cell_accessor(row, "FLAG").unwrap().array().unwrap()
+        else {
+            panic!("expected Bool input FLAG");
+        };
+        let ArrayValue::Bool(f_out) = out_t.cell_accessor(row, "FLAG").unwrap().array().unwrap()
+        else {
+            panic!("expected Bool output FLAG");
+        };
+        assert_eq!(d_out.shape(), &[common::NUM_CORR, 6]);
+        assert_eq!(f_out.shape(), &[common::NUM_CORR, 6]);
+        for corr in 0..common::NUM_CORR {
+            for ch in 0..6 {
+                assert_eq!(
+                    d_out[[corr, ch]].re.to_bits(),
+                    d_in[[corr, ch + 1]].re.to_bits()
+                );
+                assert_eq!(
+                    d_out[[corr, ch]].im.to_bits(),
+                    d_in[[corr, ch + 1]].im.to_bits()
+                );
+                assert_eq!(f_out[[corr, ch]], f_in[[corr, ch + 1]]);
+            }
+        }
+    }
+}

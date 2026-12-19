@@ -50,6 +50,7 @@ pub(crate) struct PreparedTiledComplex32WindowPatch {
     ch_end: usize,
     product_for_corr: Vec<Option<usize>>,
     identity_products: bool,
+    max_run_bytes: usize,
     cubes: Vec<(TsmCubeInfo, Vec<RowPatch>)>,
 }
 
@@ -73,6 +74,7 @@ impl PreparedTiledComplex32WindowPatch {
                 &cube,
                 &plan,
                 &cube_patches,
+                self.max_run_bytes,
             )?;
         }
         Ok(())
@@ -87,6 +89,7 @@ pub(crate) struct PreparedTiledComplex32RowsPatch {
     big_endian: bool,
     cell_shape: [usize; 2],
     expected_rows: usize,
+    max_run_bytes: usize,
     cubes: Vec<(TsmCubeInfo, Vec<RowPatch>)>,
 }
 
@@ -114,6 +117,7 @@ impl PreparedTiledComplex32RowsPatch {
                 &cube,
                 &cube_patches,
                 values,
+                self.max_run_bytes,
             )?;
         }
         Ok(())
@@ -129,6 +133,7 @@ impl PreparedTiledComplex32RowsPatch {
                 &cube,
                 &cube_patches,
                 elem_bytes,
+                self.max_run_bytes,
             )?;
         }
         Ok(())
@@ -142,6 +147,7 @@ pub(crate) fn prepare_tiled_column_complex32_rows(
     read_metadata: &TiledReadMetadata,
     rows: &[usize],
     cell_shape: [usize; 2],
+    max_run_bytes: usize,
 ) -> Result<Option<PreparedTiledComplex32RowsPatch>, StorageError> {
     if !matches!(dm_type_name, "TiledShapeStMan" | "TiledColumnStMan")
         || cell_shape[0] == 0
@@ -156,6 +162,7 @@ pub(crate) fn prepare_tiled_column_complex32_rows(
             big_endian: false,
             cell_shape,
             expected_rows: 0,
+            max_run_bytes,
             cubes: Vec::new(),
         }));
     }
@@ -186,6 +193,7 @@ pub(crate) fn prepare_tiled_column_complex32_rows(
         big_endian: header.big_endian,
         cell_shape,
         expected_rows: rows.len(),
+        max_run_bytes,
         cubes,
     }))
 }
@@ -196,6 +204,7 @@ pub(crate) fn prepare_tiled_column_complex32_window(
     dm_type_name: &str,
     read_metadata: &TiledReadMetadata,
     patch: &TiledComplex32WindowPatch<'_>,
+    max_run_bytes: usize,
 ) -> Result<Option<PreparedTiledComplex32WindowPatch>, StorageError> {
     if !matches!(dm_type_name, "TiledShapeStMan" | "TiledColumnStMan") {
         return Ok(None);
@@ -214,6 +223,7 @@ pub(crate) fn prepare_tiled_column_complex32_window(
             ch_end,
             product_for_corr,
             identity_products,
+            max_run_bytes,
             cubes: Vec::new(),
         }));
     }
@@ -247,6 +257,7 @@ pub(crate) fn prepare_tiled_column_complex32_window(
         ch_end,
         product_for_corr,
         identity_products,
+        max_run_bytes,
         cubes,
     }))
 }
@@ -407,6 +418,7 @@ fn patch_cube_window(
     cube: &TsmCubeInfo,
     plan: &WindowPlan<'_, '_>,
     cube_patches: &[RowPatch],
+    max_run_bytes: usize,
 ) -> Result<(), StorageError> {
     let [n_corr, n_chan, n_rows] = [cube.cube_shape[0], cube.cube_shape[1], cube.cube_shape[2]];
     let [t_corr, t_chan, t_row] = [cube.tile_shape[0], cube.tile_shape[1], cube.tile_shape[2]];
@@ -433,8 +445,12 @@ fn patch_cube_window(
         })
         .collect();
 
-    let mut writer =
-        super::typed_patch::TileRunWriter::new(file, cube.file_offset as u64, bucket_size);
+    let mut writer = super::typed_patch::TileRunWriter::new(
+        file,
+        cube.file_offset as u64,
+        bucket_size,
+        max_run_bytes,
+    );
     let mut apply_tile = |(row_range_idx, chan_tile, corr_tile): (usize, usize, usize),
                           _skip_read: bool,
                           packed_bucket: &mut [u8]| {
@@ -633,6 +649,7 @@ fn patch_cube_full_rows(
     cube: &TsmCubeInfo,
     cube_patches: &[RowPatch],
     values: &[Complex32],
+    max_run_bytes: usize,
 ) -> Result<(), StorageError> {
     let [n_corr, n_chan, n_rows] = [cube.cube_shape[0], cube.cube_shape[1], cube.cube_shape[2]];
     let [t_corr, t_chan, t_row] = [cube.tile_shape[0], cube.tile_shape[1], cube.tile_shape[2]];
@@ -649,8 +666,12 @@ fn patch_cube_full_rows(
     } else {
         sorted_storage.as_slice()
     };
-    let mut writer =
-        super::typed_patch::TileRunWriter::new(file, cube.file_offset as u64, bucket_size);
+    let mut writer = super::typed_patch::TileRunWriter::new(
+        file,
+        cube.file_offset as u64,
+        bucket_size,
+        max_run_bytes,
+    );
     let mut apply_tile = |(row_range_idx, chan_tile, corr_tile): (usize, usize, usize),
                           _skip_read: bool,
                           packed_bucket: &mut [u8]| {
@@ -759,6 +780,7 @@ fn patch_cube_constant(
     cube: &TsmCubeInfo,
     cube_patches: &[RowPatch],
     elem_bytes: [u8; 8],
+    max_run_bytes: usize,
 ) -> Result<(), StorageError> {
     let [n_corr, n_chan, n_rows] = [cube.cube_shape[0], cube.cube_shape[1], cube.cube_shape[2]];
     let [t_corr, t_chan, t_row] = [cube.tile_shape[0], cube.tile_shape[1], cube.tile_shape[2]];
@@ -774,8 +796,12 @@ fn patch_cube_constant(
     } else {
         sorted_storage.as_slice()
     };
-    let mut writer =
-        super::typed_patch::TileRunWriter::new(file, cube.file_offset as u64, bucket_size);
+    let mut writer = super::typed_patch::TileRunWriter::new(
+        file,
+        cube.file_offset as u64,
+        bucket_size,
+        max_run_bytes,
+    );
     let mut apply_tile = |(row_range_idx, chan_tile, corr_tile): (usize, usize, usize),
                           can_skip_read: bool,
                           packed_bucket: &mut [u8]| {

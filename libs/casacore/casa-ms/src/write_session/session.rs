@@ -900,6 +900,7 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
             &*guard,
             &batch.row_indices,
             batch.columns,
+            self.plan.tiled_column_buffer_bytes(),
         )?;
         if !fallback_columns.is_empty() {
             write_fallback_mutation_columns(
@@ -1032,11 +1033,25 @@ impl<'lock> MeasurementSetWriteSession<'lock> {
     }
 }
 
+fn configure_direct_patch<'a>(
+    patch: casa_tables::TablePatch<'a>,
+    guard: &'a TableWriteLock,
+    tiled_column_buffer_bytes: usize,
+) -> casa_tables::TablePatch<'a> {
+    let patch = patch.using_write_lock(Some(guard));
+    if tiled_column_buffer_bytes > 0 {
+        patch.with_max_run_bytes(tiled_column_buffer_bytes)
+    } else {
+        patch
+    }
+}
+
 fn write_direct_tiled_mutation_columns(
     measurement_set: &mut MeasurementSet,
     guard: &TableWriteLock,
     row_indices: &[usize],
     columns: Vec<MeasurementSetMutationColumnBatch>,
+    tiled_column_buffer_bytes: usize,
 ) -> Result<Vec<MeasurementSetMutationColumnBatch>, MeasurementSetWriteError> {
     let mut fallback = Vec::new();
     for column in columns {
@@ -1046,8 +1061,7 @@ fn write_direct_tiled_mutation_columns(
                     .main_table_mut()
                     .prepare_patch()
                     .and_then(|patch| {
-                        patch
-                            .using_write_lock(Some(guard))
+                        configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
                             .patch_tiled_complex32_rows(
                                 &column.name,
                                 row_indices,
@@ -1083,8 +1097,7 @@ fn write_direct_tiled_mutation_columns(
                     .main_table_mut()
                     .prepare_patch()
                     .and_then(|patch| {
-                        patch
-                            .using_write_lock(Some(guard))
+                        configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
                             .patch_tiled_complex32_constant(
                                 &column.name,
                                 row_indices,
@@ -1110,8 +1123,7 @@ fn write_direct_tiled_mutation_columns(
                     .main_table_mut()
                     .prepare_patch()
                     .and_then(|patch| {
-                        patch
-                            .using_write_lock(Some(guard))
+                        configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
                             .patch_tiled_float32_rows(
                                 &column.name,
                                 row_indices,
@@ -1143,12 +1155,8 @@ fn write_direct_tiled_mutation_columns(
                     .main_table_mut()
                     .prepare_patch()
                     .and_then(|patch| {
-                        patch.using_write_lock(Some(guard)).patch_tiled_bool_rows(
-                            &column.name,
-                            row_indices,
-                            cell_shape,
-                            &values,
-                        )
+                        configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
+                            .patch_tiled_bool_rows(&column.name, row_indices, cell_shape, &values)
                     })
                     .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
                 if !applied {
@@ -1174,8 +1182,7 @@ fn write_direct_tiled_mutation_columns(
                     .main_table_mut()
                     .prepare_patch()
                     .and_then(|patch| {
-                        patch
-                            .using_write_lock(Some(guard))
+                        configure_direct_patch(patch, guard, tiled_column_buffer_bytes)
                             .patch_tiled_float32_vec1d_rows(
                                 &column.name,
                                 row_indices,

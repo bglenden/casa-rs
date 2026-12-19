@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 use std::collections::BTreeMap;
-use std::ops::{AddAssign, Div, Mul};
+use std::ops::{AddAssign, Div, Mul, RangeInclusive};
 
 use num_complex::Complex32;
 use rayon::prelude::*;
@@ -14,7 +14,7 @@ use super::*;
 const STRIP_ROWS: usize = 1_024;
 type ChannelBinsMap = BTreeMap<i32, Vec<Vec<usize>>>;
 
-pub(super) struct FastArrayConfig {
+pub(super) struct FastArrayConfig<'a> {
     pub(super) writes_rows: bool,
     pub(super) copies_per_row: usize,
     pub(super) averaging_time: bool,
@@ -24,6 +24,7 @@ pub(super) struct FastArrayConfig {
     pub(super) has_legacy_grid: bool,
     pub(super) legacy_direct_band: bool,
     pub(super) hanning: bool,
+    pub(super) hanning_windows: &'a [RangeInclusive<i32>],
     pub(super) has_operation: bool,
     pub(super) has_continuum: bool,
     pub(super) has_polarization: bool,
@@ -98,6 +99,7 @@ struct FastVisCol {
 
 pub(super) struct FastArrayPath {
     mode: FastMode,
+    hanning_windows: Vec<RangeInclusive<i32>>,
     align_mode: ScalarNoiseAlign,
     grammar: RowGrammar,
     legacy: bool,
@@ -137,7 +139,7 @@ struct StripShape {
 
 impl FastArrayPath {
     pub(super) fn try_new(
-        config: &FastArrayConfig,
+        config: &FastArrayConfig<'_>,
         visibility: &VisibilityColumns,
         write_session: &MeasurementSetWriteSession,
     ) -> Option<Self> {
@@ -261,10 +263,7 @@ impl FastArrayPath {
 
         let align_mode = if config.splitting {
             ScalarNoiseAlign::Split
-        } else if config.grammar == RowGrammar::Transform
-            && !config.task_average
-            && !config.hanning
-            && !config.legacy
+        } else if config.grammar == RowGrammar::Transform && !config.task_average && !config.legacy
         {
             ScalarNoiseAlign::Transform
         } else {
@@ -273,6 +272,7 @@ impl FastArrayPath {
 
         Some(Self {
             mode,
+            hanning_windows: config.hanning_windows.to_vec(),
             align_mode,
             grammar: config.grammar,
             legacy: config.legacy,
@@ -377,7 +377,30 @@ impl FastArrayPath {
             };
             match self.mode {
                 FastMode::Hanning(source) => {
-                    self.stage_hanning(bins, corr_axes, &shape, source, write_session, output_path)?
+                    let smooth_spw = self.hanning_windows.is_empty()
+                        || self
+                            .hanning_windows
+                            .iter()
+                            .any(|range| range.contains(&spw_id));
+                    if smooth_spw {
+                        self.stage_hanning(
+                            bins,
+                            corr_axes,
+                            &shape,
+                            source,
+                            write_session,
+                            output_path,
+                        )?
+                    } else {
+                        self.stage_direct(
+                            bins,
+                            corr_axes,
+                            &shape,
+                            visibility,
+                            write_session,
+                            output_path,
+                        )?
+                    }
                 }
                 FastMode::TaskAverage {
                     main,

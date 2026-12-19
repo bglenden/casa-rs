@@ -197,6 +197,7 @@ pub use typed_array::DEFAULT_TILED_ARRAY_CACHE_BYTES;
 pub use typed_array::TiledArrayStorage;
 pub use typed_array::TiledArrayStorageLayout;
 use typed_array::*;
+pub(crate) use typed_patch::MAX_COALESCED_RUN_BYTES;
 pub(crate) use typed_patch::prepare_tiled_column_bool_rows;
 pub(crate) use typed_patch::prepare_tiled_column_float32_rows;
 pub(crate) use typed_patch::prepare_tiled_column_float32_vec1d_rows;
