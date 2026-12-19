@@ -569,7 +569,7 @@ impl ApplyBatches<'_> {
         &mut self,
         ms: &MeasurementSet,
         planned_rows: &[ApplyRowPlan],
-        mut tool: Option<&mut ToolApplyExecution<'_>>,
+        tool: Option<&mut ToolApplyExecution<'_>>,
     ) -> Result<MeasurementSetMutationBatch, ApplyExecutionError> {
         let input = self.input;
         let observed_column = input.observed_column;
@@ -633,6 +633,7 @@ impl ApplyBatches<'_> {
         let mut flag_batch = allocate(plan.apply_mode.writes_flags());
         let mut weight_batch = allocate(any_calwt);
         let mut weight_spectrum_batch = allocate(has_weight_spectrum);
+        let mut prefetched_rows = Vec::with_capacity(planned_rows.len());
         for row in planned_rows {
             let required = |values: &mut std::vec::IntoIter<Option<ArrayValue>>, column: &str| {
                 required_prefetched_array(values.next().flatten(), row.row_index, column, ms_path)
@@ -673,19 +674,14 @@ impl ApplyBatches<'_> {
                     data_desc_id: row.data_desc_id,
                     correlation_types: Vec::new(),
                 })?;
-            let row_compute_started_at = Instant::now();
-            let result = apply_row_prefetched(
-                row,
-                correlation_types,
-                &prefetched,
-                any_calwt && has_weight_spectrum,
-                plan,
-                self.chain,
-                Some(&mut self.geometry_cache),
-                self.row_compute_profile.as_mut(),
-                tool.as_deref_mut().map(|run| &mut *run.activity),
-            )?;
-            self.trace.row_compute_ns += row_compute_started_at.elapsed().as_nanos() as u64;
+            prefetched_rows.push((row, correlation_types.as_slice(), prefetched));
+        }
+
+        let row_compute_started_at = Instant::now();
+        let results = self.compute_prefetched_rows(&prefetched_rows, tool)?;
+        self.trace.row_compute_ns += row_compute_started_at.elapsed().as_nanos() as u64;
+
+        for ((_, _, prefetched), result) in prefetched_rows.into_iter().zip(results) {
             if plan.apply_mode.writes_corrected_data() {
                 corrected_batch.push(result.corrected_data);
             }
@@ -754,6 +750,58 @@ impl ApplyBatches<'_> {
             row_indices: selected_row_indices,
             columns,
         })
+    }
+
+    fn compute_prefetched_rows(
+        &mut self,
+        prefetched_rows: &[(&ApplyRowPlan, &[i32], PrefetchedExecutionRowInputs)],
+        mut tool: Option<&mut ToolApplyExecution<'_>>,
+    ) -> Result<Vec<ExecutionRowResult>, ApplyExecutionError> {
+        let has_ws = self.any_calwt && self.has_weight_spectrum;
+        if tool.is_none() && self.row_compute_profile.is_none() && prefetched_rows.len() >= 64 {
+            use rayon::prelude::*;
+            let plan = self.plan;
+            let chain = self.chain;
+            let num_threads = rayon::current_num_threads().max(1);
+            let chunk_size = (prefetched_rows.len() / (num_threads * 2).max(1)).clamp(16, 128);
+            let chunks: Result<Vec<Vec<ExecutionRowResult>>, ApplyExecutionError> = prefetched_rows
+                .par_chunks(chunk_size)
+                .map_init(RowGeometryCache::default, |cache, chunk| {
+                    chunk
+                        .iter()
+                        .map(|(row, corr_types, prefetched)| {
+                            apply_row_prefetched(
+                                row,
+                                corr_types,
+                                prefetched,
+                                has_ws,
+                                plan,
+                                chain,
+                                Some(cache),
+                                None,
+                                None,
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+            return Ok(chunks?.into_iter().flatten().collect());
+        }
+        let mut results = Vec::with_capacity(prefetched_rows.len());
+        for (row, corr_types, prefetched) in prefetched_rows {
+            results.push(apply_row_prefetched(
+                row,
+                corr_types,
+                prefetched,
+                has_ws,
+                self.plan,
+                self.chain,
+                Some(&mut self.geometry_cache),
+                self.row_compute_profile.as_mut(),
+                tool.as_deref_mut().map(|run| &mut *run.activity),
+            )?);
+        }
+        Ok(results)
     }
 }
 pub(super) fn execute_apply_available(

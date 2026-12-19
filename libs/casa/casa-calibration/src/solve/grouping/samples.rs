@@ -275,6 +275,55 @@ pub(super) fn corrupt_model(
     correlations: &[i32],
     stokes: [f32; 4],
 ) -> ArrayD<Complex32> {
+    if gains.ndim() == 2 {
+        let ncorr = gains.shape()[0];
+        let nchan = gains.shape()[1];
+        if ncorr > 0
+            && gains.strides()[0] == 1
+            && usize::try_from(gains.strides()[1]) == Ok(ncorr)
+            && let Some(gain_slice) = gains.as_slice_memory_order()
+        {
+            if let Some(model) = model {
+                if model.ndim() == 2
+                    && model.strides()[0] == 1
+                    && usize::try_from(model.strides()[1]) == Ok(ncorr)
+                    && let Some(model_slice) = model.as_slice_memory_order()
+                {
+                    let out: Vec<Complex32> = gain_slice
+                        .iter()
+                        .zip(model_slice.iter())
+                        .map(|(&g, &m)| g * m)
+                        .collect();
+                    return ArrayD::from_shape_vec(IxDyn(&[ncorr, nchan]).f(), out)
+                        .expect("corrupt_model shape");
+                }
+            } else {
+                let mut pts = [Complex32::default(); 4];
+                let heap_pts;
+                let point_slice: &[Complex32] = if let Some(point) = rotated_point {
+                    point
+                } else if ncorr <= 4 {
+                    for c in 0..ncorr {
+                        pts[c] = point_visibility(stokes, correlations[c], correlations[0]);
+                    }
+                    &pts[..ncorr]
+                } else {
+                    heap_pts = (0..ncorr)
+                        .map(|c| point_visibility(stokes, correlations[c], correlations[0]))
+                        .collect::<Vec<_>>();
+                    &heap_pts
+                };
+                let mut out = Vec::with_capacity(ncorr * nchan);
+                for chan in gain_slice.chunks_exact(ncorr) {
+                    for c in 0..ncorr {
+                        out.push(chan[c] * point_slice[c]);
+                    }
+                }
+                return ArrayD::from_shape_vec(IxDyn(&[ncorr, nchan]).f(), out)
+                    .expect("corrupt_model shape");
+            }
+        }
+    }
     ArrayD::from_shape_fn(gains.raw_dim().f(), |index| {
         let correlation = index[0];
         let visibility = if let Some(model) = model {
@@ -361,10 +410,46 @@ pub(super) fn centroid_weight(
             .map(|bin| bin.iter().map(weight).sum::<f32>());
         mean_weights(weights)
     } else if channelized {
+        let count = channels.indices.len();
+        if count == 0 {
+            return 0.0;
+        }
+        // Uniform scalar weight with point model: all unflagged channels share one weight.
+        if samples.model.is_none() && samples.weights.strides()[1] == 0 {
+            let w0 = samples.weights[[correlation, channels.indices[0]]];
+            let power = normalization(channels.indices[0]).norm_sqr();
+            let scale = if power == 0.0 { 1.0 } else { power };
+            let uniform_w = w0 * scale;
+            if uniform_w.is_finite() && uniform_w >= 0.0 {
+                let mut rejected = 0usize;
+                for &ch in channels.indices {
+                    if flagged(ch) {
+                        rejected += 1;
+                    }
+                }
+                let middle = count / 2;
+                return if rejected > middle {
+                    0.0
+                } else if count.is_multiple_of(2) {
+                    let lower = if rejected == middle { 0.0 } else { uniform_w };
+                    f64::from((lower + uniform_w) / 2.0)
+                } else {
+                    f64::from(uniform_w)
+                };
+            }
+        }
         // VisEquation::divideCorrByModel replaces each scalar row weight
         // by the median of the channel weights after model normalization.
-        let mut weights = channels.indices.iter().map(weight).collect::<Vec<_>>();
-        f64::from(median_with_even_mean(&mut weights))
+        if count <= 256 {
+            let mut buf = [0.0_f32; 256];
+            for (slot, ch) in buf[..count].iter_mut().zip(channels.indices.iter()) {
+                *slot = weight(ch);
+            }
+            f64::from(median_with_even_mean(&mut buf[..count]))
+        } else {
+            let mut weights = channels.indices.iter().map(weight).collect::<Vec<_>>();
+            f64::from(median_with_even_mean(&mut weights))
+        }
     } else {
         channels.indices.iter().map(weight).map(f64::from).sum()
     }
@@ -434,6 +519,7 @@ pub(super) struct SampleAccumulation<'a> {
     pub(super) channelized: bool,
     pub(super) average_row_first: bool,
     pub(super) retain_zero_model: bool,
+    pub(super) compute_weight: bool,
 }
 
 struct Sample {
@@ -454,10 +540,10 @@ impl SampleAccumulation<'_> {
     ) -> f64 {
         let data = samples.data.index_axis(Axis(0), correlation);
         let weights = samples.weights.index_axis(Axis(0), correlation);
-        let flags = shared_flags.map_or_else(
-            || Cow::Owned(samples.flags.row(correlation).to_vec()),
-            Cow::Borrowed,
-        );
+        let flags_view = samples.flags.index_axis(Axis(0), correlation);
+        let flag_at = |channel: usize| {
+            shared_flags.map_or_else(|| flags_view[channel], |flags| flags[channel])
+        };
         let model = samples
             .model
             .map(|model| model.index_axis_move(Axis(0), correlation));
@@ -465,7 +551,7 @@ impl SampleAccumulation<'_> {
             data: data[channel],
             model: model.as_ref().map_or(point, |model| model[channel]),
             weight: weights[channel],
-            flagged: flags[channel],
+            flagged: flag_at(channel),
         };
         if let Some(width) = channels.bin_width {
             let weights = self
@@ -498,10 +584,40 @@ impl SampleAccumulation<'_> {
             // Scalar SIGMA broadcasts a single weight. Casacore's packed
             // channel cells avoid generic strided array iteration as well.
             let weight = weights[0];
+            if let Some(shared) = shared_flags {
+                return self.add_uniform(
+                    packed.chunks_exact(correlations).zip(shared.iter()).map(
+                        |(channel, &flagged)| Sample {
+                            data: channel[correlation],
+                            model: point,
+                            weight,
+                            flagged,
+                        },
+                    ),
+                    weight * point.norm_sqr(),
+                );
+            }
+            if samples.flags.strides()[0] == 1
+                && usize::try_from(samples.flags.strides()[1]) == Ok(correlations)
+                && let Some(packed_flags) = samples.flags.as_slice_memory_order()
+            {
+                return self.add_uniform(
+                    packed
+                        .chunks_exact(correlations)
+                        .zip(packed_flags.chunks_exact(correlations))
+                        .map(|(channel, flag_chan)| Sample {
+                            data: channel[correlation],
+                            model: point,
+                            weight,
+                            flagged: flag_chan[correlation],
+                        }),
+                    weight * point.norm_sqr(),
+                );
+            }
             return self.add_uniform(
                 packed
                     .chunks_exact(correlations)
-                    .zip(flags.iter())
+                    .zip(flags_view.iter())
                     .map(|(channel, &flagged)| Sample {
                         data: channel[correlation],
                         model: point,
@@ -514,23 +630,44 @@ impl SampleAccumulation<'_> {
         if channels.all_channels {
             // Strided row iterators avoid repeated two-dimensional indexing;
             // scalar weights retain their broadcast stride of zero.
-            let values = data.iter().zip(weights.iter()).zip(flags.iter());
-            if let Some(model) = &model {
-                self.add::<false>(values.zip(model).map(
-                    |(((&data, &weight), &flagged), &model)| Sample {
+            if let Some(shared) = shared_flags {
+                let values = data.iter().zip(weights.iter()).zip(shared.iter());
+                if let Some(model) = &model {
+                    self.add::<false>(values.zip(model).map(
+                        |(((&data, &weight), &flagged), &model)| Sample {
+                            data,
+                            model,
+                            weight,
+                            flagged,
+                        },
+                    ))
+                } else {
+                    self.add::<true>(values.map(|((&data, &weight), &flagged)| Sample {
                         data,
-                        model,
+                        model: point,
                         weight,
                         flagged,
-                    },
-                ))
+                    }))
+                }
             } else {
-                self.add::<true>(values.map(|((&data, &weight), &flagged)| Sample {
-                    data,
-                    model: point,
-                    weight,
-                    flagged,
-                }))
+                let values = data.iter().zip(weights.iter()).zip(flags_view.iter());
+                if let Some(model) = &model {
+                    self.add::<false>(values.zip(model).map(
+                        |(((&data, &weight), &flagged), &model)| Sample {
+                            data,
+                            model,
+                            weight,
+                            flagged,
+                        },
+                    ))
+                } else {
+                    self.add::<true>(values.map(|((&data, &weight), &flagged)| Sample {
+                        data,
+                        model: point,
+                        weight,
+                        flagged,
+                    }))
+                }
             }
         } else {
             self.add::<false>(channels.indices.iter().map(selected))
@@ -562,6 +699,9 @@ impl SampleAccumulation<'_> {
             rejected += usize::from(actual_weight == 0.0);
             count = channel + 1;
         }
+        if !self.compute_weight {
+            return 0.0;
+        }
         let middle = count / 2;
         if count == 0 || rejected > middle {
             0.0
@@ -579,6 +719,30 @@ impl SampleAccumulation<'_> {
     ) -> f64 {
         if !CHANNELIZED && self.retain_zero_model {
             return self.add_scalar_row::<POINT>(samples);
+        }
+        if CHANNELIZED && !self.compute_weight {
+            for (channel, sample) in samples.enumerate() {
+                self.values[channel].add_sample::<POINT>(
+                    self.attempted,
+                    sample,
+                    self.retain_zero_model,
+                );
+            }
+            return 0.0;
+        }
+        if CHANNELIZED && self.values.len() <= 256 {
+            let mut stack = [0.0_f32; 256];
+            let mut count = 0usize;
+            for (channel, sample) in samples.enumerate() {
+                let weight = self.values[channel].add_sample::<POINT>(
+                    self.attempted,
+                    sample,
+                    self.retain_zero_model,
+                );
+                stack[count] = weight;
+                count += 1;
+            }
+            return f64::from(median_with_even_mean(&mut stack[..count]));
         }
         let mut weights = Vec::new();
         if CHANNELIZED {
@@ -791,6 +955,7 @@ mod tests {
                 channelized: true,
                 average_row_first: false,
                 retain_zero_model: false,
+                compute_weight: true,
             }
             .add_uniform(
                 (0..channels).map(|channel| Sample {

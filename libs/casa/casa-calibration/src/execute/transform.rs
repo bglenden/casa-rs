@@ -126,6 +126,7 @@ impl PreparedReadOnlyApply {
                 skip_unavailable_terms: true,
                 trial: false,
                 parang_calwt: false,
+                weight_factors_only: false,
             },
             &self.plan,
             &self.chain,

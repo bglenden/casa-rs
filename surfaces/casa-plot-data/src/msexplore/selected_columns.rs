@@ -103,7 +103,7 @@ pub(super) fn selected_uvw_values(
     table
         .column_accessor(column)
         .map_err(|error| error.to_string())?
-        .array_cells_owned(rows)
+        .array_cells_owned_uncached(rows)
         .map_err(|error| error.to_string())?
         .into_iter()
         .zip(rows.iter().copied())
@@ -235,7 +235,7 @@ impl PagedArrayColumn<'_> {
             .table
             .column_accessor(self.column)
             .map_err(|error| error.to_string())?
-            .array_cells_owned(&self.row_indices[row_slot..end])
+            .array_cells_owned_uncached(&self.row_indices[row_slot..end])
             .map_err(|error| error.to_string())?;
         let next_window_rows = cells.iter().flatten().next().map_or(window_rows, |sample| {
             let cell_bytes = estimate_cell_bytes(sample).max(1);
@@ -289,7 +289,7 @@ impl PagedArrayColumn<'_> {
                 .table
                 .column_accessor(self.column)
                 .map_err(|error| error.to_string())?
-                .array_cells_owned(&[self.row_indices[row_slot]])
+                .array_cells_owned_uncached(&[self.row_indices[row_slot]])
                 .map_err(|error| error.to_string())?
                 .first()
                 .is_some_and(Option::is_some),

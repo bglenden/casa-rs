@@ -61,17 +61,9 @@ pub(super) fn rows(
     let windows = ms.spectral_window().map_err(invalid)?.row_count();
     let labels = visibility_labels(ms, selection)?;
     let noise = noise_temperatures(&noise, antennas, windows)?;
-    let mut samples = (0..power.row_count())
-        .map(|row| {
-            let time = get_f64(&power, row, COL_TIME)?;
-            if !time.is_finite() {
-                return Err(invalid(format!("Invalid TIME in SYSPOWER row {row}")));
-            }
-            let (window, antenna) = ids(&power, row, windows, antennas)?;
-            Ok((time, window, antenna, row))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut samples = load_power_samples(&power, windows, antennas)?;
     samples.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let prefetched = prefetch_power_receptors(&power);
 
     let mut output = Vec::new();
     let mut gains = vec![([1.0; 4], false); antennas];
@@ -83,7 +75,12 @@ pub(super) fn rows(
                 .get(&(window, antenna))
                 .copied()
                 .unwrap_or(MISSING_NOISE);
-            gains[antenna] = power_parameters(&power, row, temperature, caltype)?;
+            gains[antenna] = match prefetched.get(row).and_then(|entry| *entry) {
+                Some((sum, diff, rq)) => {
+                    compute_power_parameters(sum, diff, rq, temperature, caltype)
+                }
+                None => power_parameters(&power, row, temperature, caltype)?,
+            };
         }
         let (field, scan) = labels_at(&labels, time);
         for (antenna, &(values, good)) in gains.iter().enumerate() {
@@ -216,6 +213,100 @@ fn noise_temperatures(
     Ok(noise)
 }
 
+const SYSPOWER_BATCH_ROWS: usize = 16_384;
+
+type PowerReceptorTriplet = ([f32; 2], [f32; 2], [f32; 2]);
+
+fn load_power_samples(
+    power: &Table,
+    windows: usize,
+    antennas: usize,
+) -> Result<Vec<(f64, usize, usize, usize)>, GencalError> {
+    let row_count = power.row_count();
+    let bulk = power
+        .required_scalar_columns_owned(&[COL_TIME, "SPECTRAL_WINDOW_ID", "ANTENNA_ID"])
+        .ok();
+    if let Some(cols) = bulk
+        && let (
+            Some(RequiredScalarColumnValues::Float64(times)),
+            Some(RequiredScalarColumnValues::Int32(spws)),
+            Some(RequiredScalarColumnValues::Int32(ants)),
+        ) = (
+            cols.get(COL_TIME),
+            cols.get("SPECTRAL_WINDOW_ID"),
+            cols.get("ANTENNA_ID"),
+        )
+    {
+        let mut samples = Vec::with_capacity(row_count);
+        for row in 0..row_count {
+            let time = times[row];
+            if !time.is_finite() {
+                return Err(invalid(format!("Invalid TIME in SYSPOWER row {row}")));
+            }
+            let spw = spws[row];
+            if spw < 0 || spw as usize >= windows {
+                return Err(invalid(format!("Invalid SPECTRAL_WINDOW_ID in row {row}")));
+            }
+            let ant = ants[row];
+            if ant < 0 || ant as usize >= antennas {
+                return Err(invalid(format!("Invalid ANTENNA_ID in row {row}")));
+            }
+            samples.push((time, spw as usize, ant as usize, row));
+        }
+        return Ok(samples);
+    }
+    (0..row_count)
+        .map(|row| {
+            let time = get_f64(power, row, COL_TIME)?;
+            if !time.is_finite() {
+                return Err(invalid(format!("Invalid TIME in SYSPOWER row {row}")));
+            }
+            let (window, antenna) = ids(power, row, windows, antennas)?;
+            Ok((time, window, antenna, row))
+        })
+        .collect()
+}
+
+fn prefetch_power_receptors(power: &Table) -> Vec<Option<PowerReceptorTriplet>> {
+    let row_count = power.row_count();
+    let (Ok(sum_col), Ok(diff_col), Ok(rq_col)) = (
+        power.column_accessor("SWITCHED_SUM"),
+        power.column_accessor("SWITCHED_DIFF"),
+        power.column_accessor("REQUANTIZER_GAIN"),
+    ) else {
+        return Vec::new();
+    };
+    let as_pair = |cell: &Option<ArrayValue>| -> Option<[f32; 2]> {
+        match cell.as_ref()? {
+            ArrayValue::Float32(values) if values.shape() == [2] => {
+                Some([values[[0]], values[[1]]])
+            }
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(row_count);
+    for start in (0..row_count).step_by(SYSPOWER_BATCH_ROWS) {
+        let end = (start + SYSPOWER_BATCH_ROWS).min(row_count);
+        let rows: Vec<usize> = (start..end).collect();
+        let (Ok(sums), Ok(diffs), Ok(rqs)) = (
+            sum_col.array_cells_owned_uncached(&rows),
+            diff_col.array_cells_owned_uncached(&rows),
+            rq_col.array_cells_owned_uncached(&rows),
+        ) else {
+            return Vec::new();
+        };
+        for ((s, d), r) in sums.iter().zip(&diffs).zip(&rqs) {
+            out.push(
+                as_pair(s)
+                    .zip(as_pair(d))
+                    .zip(as_pair(r))
+                    .map(|((s, d), r)| (s, d, r)),
+            );
+        }
+    }
+    out
+}
+
 fn power_parameters(
     table: &Table,
     row: usize,
@@ -234,6 +325,16 @@ fn power_parameters(
     let sum = receptors("SWITCHED_SUM")?;
     let diff = receptors("SWITCHED_DIFF")?;
     let rq = receptors("REQUANTIZER_GAIN")?;
+    Ok(compute_power_parameters(sum, diff, rq, noise, caltype))
+}
+
+fn compute_power_parameters(
+    sum: [f32; 2],
+    diff: [f32; 2],
+    rq: [f32; 2],
+    noise: [f32; 2],
+    caltype: GencalType,
+) -> ([f32; 4], bool) {
     let good = |values: [f32; 2]| values.iter().all(|&value| value > f32::EPSILON);
     // CASA's SWPOW validity check also requires the RQ plane, including for
     // the evlagain alias, while the gain formula itself uses diff and noise.
@@ -258,7 +359,7 @@ fn power_parameters(
             parameters[receptor * 2 + 1] = tsys;
         }
     }
-    Ok((parameters, valid))
+    (parameters, valid)
 }
 
 fn visibility_labels(

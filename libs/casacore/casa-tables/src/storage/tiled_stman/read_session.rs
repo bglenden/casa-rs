@@ -126,9 +126,7 @@ impl TileReadSession {
         } else {
             debug_assert_eq!(dt, CasacoreDataType::TpBool);
             debug_assert_eq!(dst.len(), tile_nelem);
-            for (pixel, value) in dst.iter_mut().enumerate() {
-                *value = u8::from((buffered[pixel / 8] & (1 << (pixel % 8))) != 0);
-            }
+            unpack_bool_bits(buffered, dst);
         }
         Ok(())
     }

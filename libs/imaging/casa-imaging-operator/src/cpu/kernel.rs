@@ -245,6 +245,247 @@ pub(super) fn spread_dense_taps_pair_prepared<T: DenseGridScalar>(
     dense::spread_dense_pair::<T>(grid0, grid1, &block, ramp, value0, scale1);
 }
 
+/// Spread three uncompensated Taylor-term grids `(grid0, grid1, grid2)` in one
+/// pass over dense taps (`scales = [power1, power2]`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spread_triple_prepared<T: DenseGridScalar>(
+    grid0: &mut [Complex<T>],
+    grid1: &mut [Complex<T>],
+    grid2: &mut [Complex<T>],
+    tile: Tile,
+    location: CellLocation,
+    taps: &TapLayout<'_>,
+    mueller: u8,
+    conjugate: bool,
+    ramp: Option<PreparedRamp<'_>>,
+    value0: Complex64,
+    scales: [f64; 2],
+) {
+    let TapLayout::Dense {
+        data,
+        support,
+        oversampling,
+        mueller_planes,
+        ..
+    } = *taps
+    else {
+        unreachable!("triple spread expects dense taps");
+    };
+    let tile_taps = dense_tile(
+        data,
+        support,
+        oversampling,
+        mueller_planes,
+        location,
+        mueller,
+    );
+    spread_dense_taps_triple_prepared::<T>(
+        grid0, grid1, grid2, tile, location, tile_taps, support, conjugate, ramp, value0, scales,
+    );
+}
+
+/// Spread three uncompensated Taylor-term grids with pre-extracted dense taps.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spread_dense_taps_triple_prepared<T: DenseGridScalar>(
+    grid0: &mut [Complex<T>],
+    grid1: &mut [Complex<T>],
+    grid2: &mut [Complex<T>],
+    tile: Tile,
+    location: CellLocation,
+    tile_taps: &[Complex32],
+    support: [u16; 2],
+    conjugate: bool,
+    ramp: Option<PreparedRamp<'_>>,
+    value0: Complex64,
+    scales: [f64; 2],
+) {
+    let [sx, sy] = support.map(usize::from);
+    let (x0, y0) = block_origin(tile, location, [sx / 2, sy / 2]);
+    let block = dense::DenseBlock {
+        nx: tile.shape[0],
+        origin: [x0, y0],
+        support: [sx, sy],
+        taps: tile_taps,
+        conjugate,
+    };
+    if let (Some(g0), Some(g1), Some(g2)) = (
+        T::as_f64_slice_mut(grid0),
+        T::as_f64_slice_mut(grid1),
+        T::as_f64_slice_mut(grid2),
+    ) {
+        let dispatched = match (ramp, conjugate) {
+            (Some(ramp), false) => super::simd::try_spread_triple_f64::<true, false>(
+                g0, g1, g2, &block, ramp, value0, scales,
+            ),
+            (Some(ramp), true) => super::simd::try_spread_triple_f64::<true, true>(
+                g0, g1, g2, &block, ramp, value0, scales,
+            ),
+            (None, false) => super::simd::try_spread_triple_f64::<false, false>(
+                g0,
+                g1,
+                g2,
+                &block,
+                PreparedRamp::NONE,
+                value0,
+                scales,
+            ),
+            (None, true) => super::simd::try_spread_triple_f64::<false, true>(
+                g0,
+                g1,
+                g2,
+                &block,
+                PreparedRamp::NONE,
+                value0,
+                scales,
+            ),
+        };
+        if dispatched {
+            return;
+        }
+    }
+    spread_dense_triple_scalar::<T>(grid0, grid1, grid2, &block, ramp, value0, scales);
+}
+
+fn spread_dense_triple_scalar<T: GridScalar>(
+    grid0: &mut [Complex<T>],
+    grid1: &mut [Complex<T>],
+    grid2: &mut [Complex<T>],
+    block: &dense::DenseBlock<'_>,
+    ramp: Option<PreparedRamp<'_>>,
+    value0: Complex64,
+    [scale1, scale2]: [f64; 2],
+) {
+    let ([x0, y0], [sx, sy]) = (block.origin, block.support);
+    let r = ramp.unwrap_or(PreparedRamp::NONE);
+    let mut row_phasor = r.row_start;
+    for iy in 0..sy {
+        let base = (y0 + iy) * block.nx + x0;
+        let row0 = &mut grid0[base..base + sx];
+        let row1 = &mut grid1[base..base + sx];
+        let row2 = &mut grid2[base..base + sx];
+        let taps = &block.taps[iy * sx..iy * sx + sx];
+        let mut start = if ramp.is_some() {
+            value0 * row_phasor
+        } else {
+            value0
+        };
+        for (((c0, c1), c2), seg_taps) in row0
+            .chunks_mut(dense::RAMP_SEGMENT)
+            .zip(row1.chunks_mut(dense::RAMP_SEGMENT))
+            .zip(row2.chunks_mut(dense::RAMP_SEGMENT))
+            .zip(taps.chunks(dense::RAMP_SEGMENT))
+        {
+            for (ix, &tap) in seg_taps.iter().enumerate() {
+                let oriented_tap = oriented(tap, block.conjugate);
+                let added0 = if ramp.is_some() {
+                    start * (oriented_tap * r.factors[ix])
+                } else {
+                    start * oriented_tap
+                };
+                let added1 = added0 * scale1;
+                let added2 = added0 * scale2;
+                c0[ix] = c0[ix] + Complex::new(T::from_f64(added0.re), T::from_f64(added0.im));
+                c1[ix] = c1[ix] + Complex::new(T::from_f64(added1.re), T::from_f64(added1.im));
+                c2[ix] = c2[ix] + Complex::new(T::from_f64(added2.re), T::from_f64(added2.im));
+            }
+            if ramp.is_some() {
+                start *= r.segment;
+            }
+        }
+        if ramp.is_some() {
+            row_phasor *= r.step_y;
+        }
+    }
+}
+
+/// Spread two uncompensated Taylor-term grids over 7×7 separable real taps.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spread_separable_pair_prepared<T: DenseGridScalar>(
+    grid0: &mut [Complex<T>],
+    grid1: &mut [Complex<T>],
+    tile: Tile,
+    location: CellLocation,
+    rows: &[f32],
+    value0: Complex64,
+    scale1: f64,
+) {
+    let rx = &rows[usize::from(location.ox) * 7..][..7];
+    let ry = &rows[usize::from(location.oy) * 7..][..7];
+    let (x0, y0) = block_origin(tile, location, [3, 3]);
+    let nx = tile.shape[0];
+    if let (Some(g0), Some(g1)) = (T::as_f64_slice_mut(grid0), T::as_f64_slice_mut(grid1))
+        && super::simd::try_spread_separable_7_pair_f64(g0, g1, nx, x0, y0, rx, ry, value0, scale1)
+    {
+        return;
+    }
+    let v0 = Complex::new(T::from_f64(value0.re), T::from_f64(value0.im));
+    let v1 = Complex::new(
+        T::from_f64(value0.re * scale1),
+        T::from_f64(value0.im * scale1),
+    );
+    spread_separable::<T, 7, false>(grid0, &mut [], nx, x0, y0, rx, ry, v0);
+    spread_separable::<T, 7, false>(grid1, &mut [], nx, x0, y0, rx, ry, v1);
+}
+
+/// Spread three purely real Taylor-term grids over 7×7 separable real taps.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spread_separable_triple_real_prepared<T: DenseGridScalar>(
+    grid0: &mut [Complex<T>],
+    grid1: &mut [Complex<T>],
+    grid2: &mut [Complex<T>],
+    tile: Tile,
+    location: CellLocation,
+    rows: &[f32],
+    value0_re: f64,
+    scales: [f64; 2],
+) {
+    let rx = &rows[usize::from(location.ox) * 7..][..7];
+    let ry = &rows[usize::from(location.oy) * 7..][..7];
+    let (x0, y0) = block_origin(tile, location, [3, 3]);
+    let nx = tile.shape[0];
+    if let (Some(g0), Some(g1), Some(g2)) = (
+        T::as_f64_slice_mut(grid0),
+        T::as_f64_slice_mut(grid1),
+        T::as_f64_slice_mut(grid2),
+    ) && super::simd::try_spread_separable_7_triple_real_f64(
+        g0, g1, g2, nx, x0, y0, rx, ry, value0_re, scales[0], scales[1],
+    ) {
+        return;
+    }
+    let v0 = Complex::new(T::from_f64(value0_re), T::zero());
+    let v1 = Complex::new(T::from_f64(value0_re * scales[0]), T::zero());
+    let v2 = Complex::new(T::from_f64(value0_re * scales[1]), T::zero());
+    spread_separable::<T, 7, false>(grid0, &mut [], nx, x0, y0, rx, ry, v0);
+    spread_separable::<T, 7, false>(grid1, &mut [], nx, x0, y0, rx, ry, v1);
+    spread_separable::<T, 7, false>(grid2, &mut [], nx, x0, y0, rx, ry, v2);
+}
+
+/// Gather and combine two Taylor-term planes over 7×7 separable real taps.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn gather_separable_pair_prepared<T: DenseGridScalar>(
+    grid0: &[Complex<T>],
+    grid1: &[Complex<T>],
+    tile: Tile,
+    location: CellLocation,
+    rows: &[f32],
+    powers: [f64; 2],
+) -> Complex64 {
+    let rx = &rows[usize::from(location.ox) * 7..][..7];
+    let ry = &rows[usize::from(location.oy) * 7..][..7];
+    let (x0, y0) = block_origin(tile, location, [3, 3]);
+    let nx = tile.shape[0];
+    if let (Some(g0), Some(g1)) = (T::as_f64_slice(grid0), T::as_f64_slice(grid1))
+        && let Some(sum) =
+            super::simd::try_gather_separable_7_pair_f64(g0, g1, nx, x0, y0, rx, ry, powers)
+    {
+        return sum;
+    }
+    let s0 = gather_separable::<T, 7>(grid0, nx, x0, y0, rx, ry);
+    let s1 = gather_separable::<T, 7>(grid1, nx, x0, y0, rx, ry);
+    Complex64::new(s0.re.into_f64(), s0.im.into_f64()) * powers[0]
+        + Complex64::new(s1.re.into_f64(), s1.im.into_f64()) * powers[1]
+}
+
 /// [`spread_clipped_prepared`] for pre-extracted dense `tile_taps`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spread_clipped_dense_taps_prepared<T: DenseGridScalar, const COMPENSATED: bool>(
@@ -720,7 +961,7 @@ fn block_origin(tile: Tile, location: CellLocation, half: [usize; 2]) -> (usize,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spread_separable<T: GridScalar, const S: usize, const COMPENSATED: bool>(
+fn spread_separable<T: DenseGridScalar, const S: usize, const COMPENSATED: bool>(
     grid: &mut [Complex<T>],
     correction: &mut [Complex32],
     nx: usize,
@@ -730,6 +971,21 @@ fn spread_separable<T: GridScalar, const S: usize, const COMPENSATED: bool>(
     ry: &[f32],
     value: Complex<T>,
 ) {
+    if !COMPENSATED
+        && S == 7
+        && let Some(grid_f64) = T::as_f64_slice_mut(grid)
+        && super::simd::try_spread_separable_7_f64(
+            grid_f64,
+            nx,
+            x0,
+            y0,
+            rx,
+            ry,
+            Complex64::new(value.re.into_f64(), value.im.into_f64()),
+        )
+    {
+        return;
+    }
     let mut taps_x = [T::zero(); S];
     for (target, tap) in taps_x.iter_mut().zip(rx) {
         *target = T::from_f32(*tap);
@@ -753,7 +1009,7 @@ fn spread_separable<T: GridScalar, const S: usize, const COMPENSATED: bool>(
 /// `Σ_y ry[y] · Σ_x rx[x] · grid[y][x]` over an `S × S` support, each row
 /// summed in `x` order and the rows in `y` order, as
 /// [`gather_separable_dyn`] sums them.
-fn gather_separable<T: GridScalar, const S: usize>(
+fn gather_separable<T: DenseGridScalar, const S: usize>(
     grid: &[Complex<T>],
     nx: usize,
     x0: usize,
@@ -761,6 +1017,12 @@ fn gather_separable<T: GridScalar, const S: usize>(
     rx: &[f32],
     ry: &[f32],
 ) -> Complex<T> {
+    if S == 7
+        && let Some(grid_f64) = T::as_f64_slice(grid)
+        && let Some(sum) = super::simd::try_gather_separable_7_f64(grid_f64, nx, x0, y0, rx, ry)
+    {
+        return Complex::new(T::from_f64(sum.re), T::from_f64(sum.im));
+    }
     let mut taps_x = [T::zero(); S];
     for (target, tap) in taps_x.iter_mut().zip(rx) {
         *target = T::from_f32(*tap);
@@ -840,7 +1102,7 @@ mod tests {
     /// The seven-tap separable gather sums in the general gather's order,
     /// so it equals it bit for bit, in both precisions and at every offset
     /// of a block row.
-    fn seven_taps_gather_as_the_general_gather<T: GridScalar>() {
+    fn seven_taps_gather_as_the_general_gather<T: DenseGridScalar>() {
         let nx = 13;
         let grid = (0..nx * nx)
             .map(|i| Complex::new(T::from_f64(noise(2 * i)), T::from_f64(noise(2 * i + 1))))

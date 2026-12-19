@@ -57,7 +57,10 @@ impl FastGainPair {
         matches!(self, Self::Antpos { .. })
     }
 
-    fn scalar_sample(&self, receptors: (usize, usize)) -> Option<FastGainSample> {
+    fn scalar_sample<const FORWARD: bool>(
+        &self,
+        receptors: (usize, usize),
+    ) -> Option<FastGainSample> {
         match self {
             Self::Complex(ant1, ant2) => {
                 let (CalibrationGrid::Complex(ant1), CalibrationGrid::Complex(ant2)) =
@@ -70,10 +73,15 @@ impl FastGainPair {
                 }
                 let receptor1 = receptors.0.min(ant1.receptor_count.saturating_sub(1));
                 let receptor2 = receptors.1.min(ant2.receptor_count.saturating_sub(1));
+                let gain_fn = if FORWARD {
+                    gain_validity::forward_gain
+                } else {
+                    correcting_gain
+                };
                 let (gain1, flag1) =
-                    correcting_gain(ant1.value_at(receptor1, 0), ant1.flag_at(receptor1, 0));
+                    gain_fn(ant1.value_at(receptor1, 0), ant1.flag_at(receptor1, 0));
                 let (gain2, flag2) =
-                    correcting_gain(ant2.value_at(receptor2, 0), ant2.flag_at(receptor2, 0));
+                    gain_fn(ant2.value_at(receptor2, 0), ant2.flag_at(receptor2, 0));
                 Some(FastGainSample {
                     denom: gain1 * gain2.conj(),
                     flagged: flag1 || flag2,
@@ -95,7 +103,7 @@ impl FastGainPair {
         }
     }
 
-    fn channel_sample(
+    fn channel_sample<const FORWARD: bool>(
         &self,
         receptors: (usize, usize),
         chan_index: usize,
@@ -127,11 +135,16 @@ impl FastGainPair {
                         .original_index(chan_index)
                         .min(ant2.channel_count.saturating_sub(1))
                 };
-                let (gain1, flag1) = correcting_gain(
+                let gain_fn = if FORWARD {
+                    gain_validity::forward_gain
+                } else {
+                    correcting_gain
+                };
+                let (gain1, flag1) = gain_fn(
                     ant1.value_at(receptor1, ant1_chan),
                     ant1.flag_at(receptor1, ant1_chan),
                 );
-                let (gain2, flag2) = correcting_gain(
+                let (gain2, flag2) = gain_fn(
                     ant2.value_at(receptor2, ant2_chan),
                     ant2.flag_at(receptor2, ant2_chan),
                 );
@@ -147,8 +160,9 @@ impl FastGainPair {
                 let frequency_hz = data_channels.frequencies_hz[chan_index];
                 let phase_rad =
                     2.0 * std::f64::consts::PI * *delay_delta_ns * (frequency_hz / 1.0e9);
+                let (sin, cos) = phase_rad.sin_cos();
                 Some(FastGainSample {
-                    denom: Complex32::new(phase_rad.cos() as f32, phase_rad.sin() as f32),
+                    denom: Complex32::new(cos as f32, sin as f32),
                     flagged: *flagged,
                 })
             }
@@ -157,7 +171,113 @@ impl FastGainPair {
     }
 }
 
+struct FastChannelComplexPair<'a> {
+    vals1: &'a [Complex32],
+    flags1: &'a [bool],
+    rc1: usize,
+    ch1: usize,
+    vals2: &'a [Complex32],
+    flags2: &'a [bool],
+    rc2: usize,
+    ch2: usize,
+}
+
+enum PreparedChannelPair<'a> {
+    ComplexSlice(FastChannelComplexPair<'a>),
+    Generic(&'a FastGainPair),
+}
+
+impl<'a> PreparedChannelPair<'a> {
+    #[inline]
+    fn sample<const FORWARD: bool>(
+        &self,
+        receptors: (usize, usize),
+        chan_index: usize,
+        data_channels: DataChannelGrid<'_>,
+    ) -> Option<FastGainSample> {
+        match self {
+            Self::ComplexSlice(p) => {
+                let r1 = receptors.0.min(p.rc1.saturating_sub(1));
+                let r2 = receptors.1.min(p.rc2.saturating_sub(1));
+                let orig = data_channels.original_index(chan_index);
+                let idx1 = if p.ch1 <= 1 {
+                    r1
+                } else {
+                    r1 + orig.min(p.ch1 - 1) * p.rc1
+                };
+                let idx2 = if p.ch2 <= 1 {
+                    r2
+                } else {
+                    r2 + orig.min(p.ch2 - 1) * p.rc2
+                };
+                let gain_fn = if FORWARD {
+                    gain_validity::forward_gain
+                } else {
+                    correcting_gain
+                };
+                let (gain1, flag1) = gain_fn(p.vals1[idx1], p.flags1[idx1]);
+                let (gain2, flag2) = gain_fn(p.vals2[idx2], p.flags2[idx2]);
+                Some(FastGainSample {
+                    denom: gain1 * gain2.conj(),
+                    flagged: flag1 || flag2,
+                })
+            }
+            Self::Generic(pair) => {
+                pair.channel_sample::<FORWARD>(receptors, chan_index, data_channels)
+            }
+        }
+    }
+}
+
+fn prepare_channel_pairs(pairs: &[FastGainPair]) -> Vec<PreparedChannelPair<'_>> {
+    let mut out = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        match pair {
+            FastGainPair::Complex(ant1, ant2) => {
+                if let (CalibrationGrid::Complex(g1), CalibrationGrid::Complex(g2)) =
+                    (ant1.as_ref(), ant2.as_ref())
+                {
+                    if g1.channel_count <= 1 && g2.channel_count <= 1 {
+                        continue;
+                    }
+                    if let (Some((vals1, flags1)), Some((vals2, flags2))) =
+                        (g1.as_fortran_slices(), g2.as_fortran_slices())
+                    {
+                        out.push(PreparedChannelPair::ComplexSlice(FastChannelComplexPair {
+                            vals1,
+                            flags1,
+                            rc1: g1.receptor_count,
+                            ch1: g1.channel_count,
+                            vals2,
+                            flags2,
+                            rc2: g2.receptor_count,
+                            ch2: g2.channel_count,
+                        }));
+                        continue;
+                    }
+                }
+                out.push(PreparedChannelPair::Generic(pair));
+            }
+            FastGainPair::Antpos { .. } => out.push(PreparedChannelPair::Generic(pair)),
+            FastGainPair::GainCurve { .. } | FastGainPair::Opacity { .. } => {}
+        }
+    }
+    out
+}
+
 pub(super) fn apply_complex_gain_pairs_fast(
+    pairs: &[FastGainPair],
+    forward_model: bool,
+    ctx: &mut ApplyBuffer<'_>,
+) -> Result<(), ApplyExecutionError> {
+    if forward_model {
+        apply_complex_gain_pairs_fast_impl::<true>(pairs, ctx)
+    } else {
+        apply_complex_gain_pairs_fast_impl::<false>(pairs, ctx)
+    }
+}
+
+fn apply_complex_gain_pairs_fast_impl<const FORWARD: bool>(
     pairs: &[FastGainPair],
     ctx: &mut ApplyBuffer<'_>,
 ) -> Result<(), ApplyExecutionError> {
@@ -178,7 +298,7 @@ pub(super) fn apply_complex_gain_pairs_fast(
         let flags = (ctx.propagate_flags)
             .then(|| ctx.flags.as_slice_memory_order_mut())
             .flatten();
-        return apply_complex_gain_pairs_fast_fortran(
+        return apply_complex_gain_pairs_fast_fortran::<FORWARD>(
             pairs,
             ctx.data_desc_id,
             ctx.correlation_types,
@@ -193,14 +313,20 @@ pub(super) fn apply_complex_gain_pairs_fast(
 
     let receptors_by_corr =
         fast_pair_receptors(ctx.data_desc_id, ctx.correlation_types, corr_count)?;
+    let chan_pairs = prepare_channel_pairs(pairs);
 
     for (corr_index, &receptors) in receptors_by_corr.iter().enumerate().take(corr_count) {
         let mut scalar_denom = Complex32::new(1.0, 0.0);
         for pair in pairs {
-            let Some(sample) = pair.scalar_sample(receptors) else {
+            let Some(sample) = pair.scalar_sample::<FORWARD>(receptors) else {
                 continue;
             };
-            if fast_gain_sample_invalid(sample) && ctx.propagate_flags {
+            let invalid = if FORWARD {
+                sample.flagged
+            } else {
+                fast_gain_sample_invalid(sample)
+            };
+            if invalid && ctx.propagate_flags {
                 flag_all_channels_generic(
                     ctx.flags,
                     corr_index,
@@ -208,30 +334,36 @@ pub(super) fn apply_complex_gain_pairs_fast(
                     ctx.newly_flagged_samples,
                 );
             }
-            if sample.denom != Complex32::new(0., 0.) {
+            if FORWARD || sample.denom != Complex32::new(0., 0.) {
                 scalar_denom *= sample.denom;
             }
         }
 
         for chan_index in 0..channel_count {
             let mut denom = scalar_denom;
-            for pair in pairs {
-                let Some(sample) = pair.channel_sample(receptors, chan_index, ctx.data_channels)
+            for pair in &chan_pairs {
+                let Some(sample) = pair.sample::<FORWARD>(receptors, chan_index, ctx.data_channels)
                 else {
                     continue;
                 };
-                if fast_gain_sample_invalid(sample)
-                    && ctx.propagate_flags
-                    && !ctx.flags[[corr_index, chan_index]]
-                {
+                let invalid = if FORWARD {
+                    sample.flagged
+                } else {
+                    fast_gain_sample_invalid(sample)
+                };
+                if invalid && ctx.propagate_flags && !ctx.flags[[corr_index, chan_index]] {
                     ctx.flags[[corr_index, chan_index]] = true;
                     *ctx.newly_flagged_samples += 1;
                 }
-                if sample.denom != Complex32::new(0., 0.) {
+                if FORWARD || sample.denom != Complex32::new(0., 0.) {
                     denom *= sample.denom;
                 }
             }
-            ctx.corrected[[corr_index, chan_index]] /= denom;
+            if FORWARD {
+                ctx.corrected[[corr_index, chan_index]] *= denom;
+            } else {
+                ctx.corrected[[corr_index, chan_index]] /= denom;
+            }
         }
     }
 
@@ -239,7 +371,7 @@ pub(super) fn apply_complex_gain_pairs_fast(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn apply_complex_gain_pairs_fast_fortran(
+pub(super) fn apply_complex_gain_pairs_fast_fortran<const FORWARD: bool>(
     pairs: &[FastGainPair],
     data_desc_id: i32,
     correlation_types: &[i32],
@@ -250,17 +382,39 @@ pub(super) fn apply_complex_gain_pairs_fast_fortran(
     mut flags: Option<&mut [bool]>,
     newly_flagged_samples: &mut usize,
 ) -> Result<(), ApplyExecutionError> {
-    let receptors_by_corr = fast_pair_receptors(data_desc_id, correlation_types, corr_count)?;
+    let mut stack_receptors = [(0usize, 0usize); FAST_GAIN_RECEPTOR_LIMIT];
+    let heap_receptors;
+    let receptors_slice: &[(usize, usize)] = if corr_count <= FAST_GAIN_RECEPTOR_LIMIT {
+        for corr_index in 0..corr_count {
+            stack_receptors[corr_index] = correlation_receptors(correlation_types[corr_index])
+                .ok_or_else(|| ApplyExecutionError::UnsupportedCorrelationLayout {
+                    data_desc_id,
+                    correlation_types: correlation_types
+                        .iter()
+                        .map(|code| stokes_name(*code).to_string())
+                        .collect(),
+                })?;
+        }
+        &stack_receptors[..corr_count]
+    } else {
+        heap_receptors = fast_pair_receptors(data_desc_id, correlation_types, corr_count)?;
+        &heap_receptors
+    };
 
-    for (corr_index, &receptors) in receptors_by_corr.iter().enumerate().take(corr_count) {
+    let chan_pairs = prepare_channel_pairs(pairs);
+
+    for (corr_index, &receptors) in receptors_slice.iter().enumerate() {
         let mut scalar_denom = Complex32::new(1.0, 0.0);
         for pair in pairs {
-            let Some(sample) = pair.scalar_sample(receptors) else {
+            let Some(sample) = pair.scalar_sample::<FORWARD>(receptors) else {
                 continue;
             };
-            if fast_gain_sample_invalid(sample)
-                && let Some(flags) = flags.as_deref_mut()
-            {
+            let invalid = if FORWARD {
+                sample.flagged
+            } else {
+                fast_gain_sample_invalid(sample)
+            };
+            if invalid && let Some(flags) = flags.as_deref_mut() {
                 flag_all_channels_fortran(
                     flags,
                     corr_index,
@@ -269,30 +423,53 @@ pub(super) fn apply_complex_gain_pairs_fast_fortran(
                     newly_flagged_samples,
                 );
             }
-            if sample.denom != Complex32::new(0., 0.) {
+            if FORWARD || sample.denom != Complex32::new(0., 0.) {
                 scalar_denom *= sample.denom;
             }
+        }
+
+        if chan_pairs.is_empty() {
+            if FORWARD {
+                for chan_index in 0..channel_count {
+                    corrected[corr_index + chan_index * corr_count] *= scalar_denom;
+                }
+            } else {
+                for chan_index in 0..channel_count {
+                    corrected[corr_index + chan_index * corr_count] /= scalar_denom;
+                }
+            }
+            continue;
         }
 
         for chan_index in 0..channel_count {
             let offset = corr_index + chan_index * corr_count;
             let mut denom = scalar_denom;
-            for pair in pairs {
-                let Some(sample) = pair.channel_sample(receptors, chan_index, data_channels) else {
+            for pair in &chan_pairs {
+                let Some(sample) = pair.sample::<FORWARD>(receptors, chan_index, data_channels)
+                else {
                     continue;
                 };
-                if fast_gain_sample_invalid(sample)
+                let invalid = if FORWARD {
+                    sample.flagged
+                } else {
+                    fast_gain_sample_invalid(sample)
+                };
+                if invalid
                     && let Some(flags) = flags.as_deref_mut()
                     && !flags[offset]
                 {
                     flags[offset] = true;
                     *newly_flagged_samples += 1;
                 }
-                if sample.denom != Complex32::new(0., 0.) {
+                if FORWARD || sample.denom != Complex32::new(0., 0.) {
                     denom *= sample.denom;
                 }
             }
-            corrected[offset] /= denom;
+            if FORWARD {
+                corrected[offset] *= denom;
+            } else {
+                corrected[offset] /= denom;
+            }
         }
     }
 

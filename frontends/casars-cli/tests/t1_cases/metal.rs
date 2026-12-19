@@ -462,3 +462,78 @@ fn metal_model_column_matches_the_cpu_prediction() {
         );
     }
 }
+
+#[test]
+fn metal_mosaic_multiscale_briggs_model_column_matches_the_cpu() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let (metal_obs, mut controls) = super::mosaic::mosaic_run(false);
+    controls["deconvolver"] = json!("multiscale");
+    controls["scales"] = json!([0, 5]);
+    controls["smallscalebias"] = json!(0.9);
+    controls["weighting"] = json!("briggs");
+    controls["robust"] = json!(0.5);
+    controls["savemodel"] = json!("modelcolumn");
+    controls["niter"] = json!(30);
+    let metal = metal_obs.try_image("metal-mosaic-ms-save", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal mosaic multiscale Briggs MODEL_DATA");
+    let (cpu_obs, _) = super::mosaic::mosaic_run(false);
+    let (cpu_run, cpu) = cpu_obs.image("cpu-mosaic-ms-save", controls);
+    assert_eq!(cpu_run.visibility_products, metal_run.visibility_products);
+    assert_products_agree(&metal, &cpu, "mosaic multiscale Briggs MODEL_DATA");
+    assert_masks_agree(&metal, &cpu);
+    let cpu_samples = cpu_obs.data_and_model();
+    let metal_samples = metal_obs.data_and_model();
+    assert_eq!(cpu_samples.len(), metal_samples.len());
+    assert!(cpu_samples.iter().any(|(_, model)| model.norm() > 0.1));
+    for ((_, model_cpu), (_, model_metal)) in cpu_samples.into_iter().zip(metal_samples) {
+        assert!(
+            f64::from((model_cpu - model_metal).norm()) <= TOLERANCE,
+            "mosaic MODEL_DATA: {model_cpu} vs {model_metal}"
+        );
+    }
+}
+
+#[test]
+fn metal_full_stokes_cube_multiscale_briggs_matches_the_cpu() {
+    use super::fixture::Setup;
+    use casa_simulation::synthetic::{PolarizationBasis, PolarizationSetup};
+
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let observation = Observation::synthesise_polarized(
+        Setup::vla_q_band(2),
+        PolarizationSetup {
+            basis: PolarizationBasis::Linear,
+            correlation_count: 4,
+            source_stokes_fractional_quv: [0.2, 0.3, 0.4],
+        },
+        &[("point", POINT)],
+    );
+    let controls = json!({
+        "stokes": "IQUV",
+        "specmode": "cube",
+        "channel_count": 2,
+        "weighting": "briggs",
+        "robust": 0.5,
+        "deconvolver": "multiscale",
+        "scales": [0, 6],
+        "niter": 30,
+    });
+    let metal = observation.try_image("metal-iquv-cube-ms", on_metal(controls.clone()));
+    if no_device(&metal) {
+        return;
+    }
+    let (metal_run, metal) = metal.expect("Metal IQUV cube multiscale Briggs");
+    let (cpu_run, cpu) = observation.image("cpu-iquv-cube-ms", controls);
+    assert_eq!(metal_run.planes, [1, 2, 4]);
+    assert_eq!(cpu_run.planes, metal_run.planes);
+    assert_eq!(cpu_run.major_cycles, metal_run.major_cycles);
+    assert_products_agree(&metal, &cpu, "IQUV cube multiscale Briggs");
+    assert_masks_agree(&metal, &cpu);
+}

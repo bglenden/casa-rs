@@ -313,6 +313,7 @@ fn corrupt_row_model(
             skip_unavailable_terms: false,
             trial: false,
             parang_calwt: false,
+            weight_factors_only: false,
         },
         plan,
         chain,

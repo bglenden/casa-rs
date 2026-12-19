@@ -21,9 +21,11 @@ use num_complex::Complex64;
 
 use super::{GainSolveMode, GainSolveRobustness, GainType};
 use crate::solve::grouping::{SolveAccumulator, SolveEdgeStats};
-use crate::solve::trace;
 
+mod dense_lm;
 mod robust;
+
+use dense_lm::solve_lm;
 
 /// `VisCalSolver2::maxIter_`: a solve that has not converged after this many
 /// iterations fails.
@@ -248,7 +250,7 @@ pub(crate) struct PhaseSolverTraceEvent<'a> {
 /// the interval gets a row; antennas without a solution are flagged, as are
 /// solutions at or below `min_snr`.
 pub(crate) fn solve_group(
-    group: SolveAccumulator,
+    group: &SolveAccumulator,
     available_antennas: &BTreeSet<i32>,
     gain_type: GainType,
     solve_mode: GainSolveMode,
@@ -263,7 +265,7 @@ pub(crate) fn solve_group(
         gain_type,
         solve_mode,
         SolveGraphOptions {
-            group_seed: Some(&group),
+            group_seed: Some(group),
             // GJones::guessPar checks correlation 0 twice for one-hand
             // data. The empty second output slot cannot veto a baseline.
             independent_input_flags: options.independent_input_flags || group.single_parallel_hand,
@@ -803,126 +805,6 @@ enum SolveIteration {
     L1(f32),
 }
 
-/// The Levenberg–Marquardt iteration of `VisCalSolver2::solve`, with its
-/// step size optimisation (`optStepSize2`) and convergence test
-/// (`converged`): a step counts towards convergence when chi-square has not
-/// risen by more than 0.1% and changed by less than 10%, and six such steps
-/// converge. `None` when [`MAX_ITERATIONS`] pass without converging.
-fn solve_lm(
-    graphs: &[SolveGraph],
-    antennas: &mut [BTreeSet<i32>],
-    mut gains: Vec<HashMap<i32, Complex64>>,
-    refant_id: i32,
-    strategy: SolveIteration,
-    control: SolveControl<'_>,
-) -> Option<Vec<HashMap<i32, Complex64>>> {
-    let mut last_gains = gains.clone();
-    let mut last_chi_square = f64::MAX;
-    let mut convergence_count = 0_i32;
-    let robust_iteration = !matches!(strategy, SolveIteration::Ordinary);
-    for iteration in 0..=MAX_ITERATIONS {
-        if control.is_cancelled() {
-            return None;
-        }
-        let weighted = match strategy {
-            SolveIteration::L1(clamp) => Some(robust::working_graphs(graphs, &gains, clamp)),
-            _ => None,
-        };
-        let graphs = weighted.as_deref().unwrap_or(graphs);
-        if robust_iteration && graphs.iter().all(|graph| graph.weights.is_empty()) {
-            return None;
-        }
-        let mut chi_square = chi_square_graphs(graphs, &gains);
-        if chi_square <= 0.0 {
-            return Some(gains);
-        }
-        let delta_chi_square = chi_square - last_chi_square;
-        let fractional_delta = delta_chi_square / chi_square;
-        if fractional_delta <= 0.001 {
-            if delta_chi_square.abs() < 0.1 * chi_square {
-                convergence_count += 1;
-            }
-            if convergence_count > 5 {
-                return Some(gains);
-            }
-        } else if delta_chi_square.abs() > 0.1 * chi_square {
-            convergence_count = 0;
-        } else {
-            convergence_count = (convergence_count - 1).max(0);
-        }
-
-        if delta_chi_square <= 0.0 || robust_iteration {
-            last_chi_square = chi_square;
-        } else {
-            gains.clone_from(&last_gains);
-            chi_square = chi_square_graphs(graphs, &gains);
-        }
-
-        let mut gradients = Vec::with_capacity(graphs.len());
-        let mut deltas = Vec::with_capacity(graphs.len());
-        for ((graph, antennas), receptor_gains) in
-            graphs.iter().zip(antennas.iter_mut()).zip(&gains)
-        {
-            let (gradient, hessian) = gradient_hessian(graph, antennas, receptor_gains);
-            if robust_iteration {
-                // solveGradHess clears parOK permanently, but residualate2
-                // and getErrors still use the last parameter value.
-                antennas.retain(|id| hessian.get(id).is_some_and(|value| *value > 0.0));
-            }
-            let delta = antennas
-                .iter()
-                .map(|antenna_id| {
-                    let hessian = hessian.get(antenna_id).copied().unwrap_or_default();
-                    // CASA (`VisCalSolver2::solveGradHess`) checks `hess()(ipar) != 0.0`.
-                    let value = if hessian > 0.0 {
-                        -gradient[antenna_id] / hessian / 2.0
-                    } else {
-                        Complex64::new(0.0, 0.0)
-                    };
-                    (*antenna_id, value)
-                })
-                .collect::<HashMap<_, _>>();
-            gradients.push((gradient, hessian));
-            deltas.push(delta);
-        }
-
-        last_gains.clone_from(&gains);
-        let step = (!matches!(strategy, SolveIteration::L1(_)))
-            .then(|| optimize_step(graphs, &last_gains, &mut gains, &mut deltas, chi_square));
-        for (receptor_gains, receptor_delta) in gains.iter_mut().zip(&deltas) {
-            for (antenna_id, gain) in receptor_gains.iter_mut() {
-                *gain += receptor_delta.get(antenna_id).copied().unwrap_or_default();
-            }
-        }
-        if let Some(step) = &step {
-            for (receptor, (antennas, (gradient, hessian))) in
-                antennas.iter().zip(&gradients).enumerate()
-            {
-                trace::trace_phase_solver_iteration(
-                    control.trace_path,
-                    PhaseSolverTraceEvent {
-                        iteration,
-                        refant_id,
-                        chi_square,
-                        last_chi_square,
-                        delta_chi_square,
-                        fractional_delta,
-                        convergence_count,
-                        step,
-                        antenna_ids: antennas,
-                        last_gains: &last_gains[receptor],
-                        gains: &gains[receptor],
-                        gradient,
-                        hessian,
-                        delta: &deltas[receptor],
-                    },
-                );
-            }
-        }
-    }
-    None
-}
-
 /// Refer one receptor's converged gains to the reference antenna's phase and
 /// derive its diagnostics. Errors and SNRs come from the solved gains, before
 /// a phase-only solve normalises them (`SolvableVisCal::formSolveSNR` runs
@@ -1031,101 +913,7 @@ fn snrs(
         .collect()
 }
 
-/// `VisCalSolver2::optStepSize2`: scale the Gauss–Newton step by trying it,
-/// doubling it while chi-square falls or halving it until it does, then
-/// taking the vertex of the parabola through the last three chi-squares.
-/// `gains` returns equal to `last_gains`; `deltas` returns scaled.
-fn optimize_step(
-    graphs: &[SolveGraph],
-    last_gains: &[HashMap<i32, Complex64>],
-    gains: &mut [HashMap<i32, Complex64>],
-    deltas: &mut [HashMap<i32, Complex64>],
-    current_chi_square: f64,
-) -> PhaseStepTrace {
-    let mut step = 1.0_f64;
-    let mut iterations = 0_usize;
-    let x0 = current_chi_square;
-    apply_step(gains, last_gains, deltas, 1.0);
-    let mut x1 = chi_square_graphs(graphs, gains);
-    let expanded;
-
-    let x2 = if x1 < x0 {
-        expanded = true;
-        apply_step(gains, last_gains, deltas, 2.0 * step);
-        let mut trial_x2 = chi_square_graphs(graphs, gains);
-        while trial_x2 < x1 {
-            iterations += 1;
-            step *= 2.0;
-            x1 = trial_x2;
-            apply_step(gains, last_gains, deltas, 2.0 * step);
-            trial_x2 = chi_square_graphs(graphs, gains);
-        }
-        trial_x2
-    } else {
-        expanded = false;
-        step *= 0.5;
-        apply_step(gains, last_gains, deltas, step);
-        let mut trial_x2 = x1;
-        x1 = chi_square_graphs(graphs, gains);
-        while x1 > x0 {
-            iterations += 1;
-            step *= 0.5;
-            trial_x2 = x1;
-            apply_step(gains, last_gains, deltas, step);
-            x1 = chi_square_graphs(graphs, gains);
-        }
-        trial_x2
-    };
-
-    let denominator = x0 - 2.0 * x1 + x2;
-    let opt_factor = if denominator.abs() > 0.0 {
-        step * (1.5 - (x2 - x1) / denominator)
-    } else {
-        0.0
-    };
-
-    for (gain, last_gain) in gains.iter_mut().zip(last_gains) {
-        gain.clone_from(last_gain);
-    }
-    if opt_factor > 0.0 {
-        for receptor_delta in deltas {
-            for value in receptor_delta.values_mut() {
-                *value *= opt_factor;
-            }
-        }
-    }
-    PhaseStepTrace {
-        x0,
-        x1,
-        x2,
-        step,
-        opt_factor,
-        expanded,
-        iterations,
-    }
-}
-
-fn apply_step(
-    gains: &mut [HashMap<i32, Complex64>],
-    bases: &[HashMap<i32, Complex64>],
-    deltas: &[HashMap<i32, Complex64>],
-    factor: f64,
-) {
-    for ((receptor_gains, base), delta) in gains.iter_mut().zip(bases).zip(deltas) {
-        for (antenna_id, gain) in receptor_gains.iter_mut() {
-            *gain = base[antenna_id] + factor * delta.get(antenna_id).copied().unwrap_or_default();
-        }
-    }
-}
-
-fn chi_square_graphs(graphs: &[SolveGraph], gains: &[HashMap<i32, Complex64>]) -> f64 {
-    graphs
-        .iter()
-        .zip(gains)
-        .map(|(graph, gains)| chi_square_complex64(graph, gains))
-        .sum()
-}
-
+#[cfg(test)]
 fn chi_square_complex64(graph: &SolveGraph, gains: &HashMap<i32, Complex64>) -> f64 {
     if !graph.robust_samples.is_empty() {
         return robust::chi_square(graph, gains);
@@ -1156,54 +944,6 @@ fn chi_square_complex64(graph: &SolveGraph, gains: &HashMap<i32, Complex64>) -> 
         total += contribution.max(0.0);
     }
     total
-}
-
-/// The chi-square's gradient and diagonal Hessian with respect to each gain
-/// of `antennas` (`VisCalSolver2::accGradHess2`).
-fn gradient_hessian(
-    graph: &SolveGraph,
-    antennas: &BTreeSet<i32>,
-    gains: &HashMap<i32, Complex64>,
-) -> (HashMap<i32, Complex64>, HashMap<i32, f64>) {
-    let mut gradient = antennas
-        .iter()
-        .map(|antenna_id| (*antenna_id, Complex64::new(0.0, 0.0)))
-        .collect::<HashMap<_, _>>();
-    let mut hessian = antennas
-        .iter()
-        .map(|antenna_id| (*antenna_id, 0.0_f64))
-        .collect::<HashMap<_, _>>();
-
-    for (&(antenna1, antenna2), edge) in &graph.edges {
-        if antenna1 > antenna2 {
-            continue;
-        }
-        let weight = f64::from(graph.weight((antenna1, antenna2)));
-        if weight <= f64::EPSILON {
-            continue;
-        }
-        let gain1 = gains
-            .get(&antenna1)
-            .copied()
-            .unwrap_or_else(|| Complex64::new(1.0, 0.0));
-        let gain2 = gains
-            .get(&antenna2)
-            .copied()
-            .unwrap_or_else(|| Complex64::new(1.0, 0.0));
-        let residual_sum = weight * gain1 * gain2.conj() - complex32_to_64(*edge);
-        let deriv1 = gain2.conj();
-        let deriv2 = gain1;
-        if let Some(value) = gradient.get_mut(&antenna1) {
-            *value += residual_sum * deriv1.conj();
-            *hessian.entry(antenna1).or_default() += weight * deriv1.norm_sqr();
-        }
-        if let Some(value) = gradient.get_mut(&antenna2) {
-            *value += deriv2 * residual_sum.conj();
-            *hessian.entry(antenna2).or_default() += weight * deriv2.norm_sqr();
-        }
-    }
-
-    (gradient, hessian)
 }
 
 /// Rotate every gain by the reference antenna's phase; with `phase_only`

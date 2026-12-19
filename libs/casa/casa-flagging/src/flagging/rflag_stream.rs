@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Chunked streaming execution for `flagdata(mode='rflag')`.
 
+use rayon::prelude::*;
+
 use super::rflag::{
     RFlagHistograms, RFlagThresholds, RflagContext, apply_rflag_result, extend_autoflag_grouped,
     extend_rflag_selected_channels, rflag_accumulate_group_histograms, rflag_group_flags,
-    rflag_threshold_maps_with_roundoff, validate_rflag_matrix_scales,
+    rflag_group_flags_with_offset, rflag_threshold_maps_with_roundoff,
+    validate_rflag_matrix_scales,
 };
 use super::*;
 
@@ -15,11 +18,40 @@ pub(super) fn stream_rflag_batches(
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     request: &FlagDataRequest,
     calculate: bool,
+    columns: Option<&mut ClipColumns>,
+    correlations: Option<&correlation::RflagCorrelations>,
+    active: bool,
+    widths: Option<&[u32]>,
+    averaged_time: Option<&TimeSelection>,
+) -> Result<ChangeSet, FlaggingError> {
+    stream_rflag_batches_impl(
+        ms,
+        selected_rows,
+        channel_selections,
+        request,
+        calculate,
+        columns,
+        correlations,
+        active,
+        widths,
+        averaged_time,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stream_rflag_batches_impl(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    request: &FlagDataRequest,
+    calculate: bool,
     mut columns: Option<&mut ClipColumns>,
     correlations: Option<&correlation::RflagCorrelations>,
     active: bool,
     widths: Option<&[u32]>,
     averaged_time: Option<&TimeSelection>,
+    use_tile_scan: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     let path = display_ms_path(ms);
     let timed = clip_time::ordered_baseline_chunks(
@@ -31,6 +63,26 @@ pub(super) fn stream_rflag_batches(
         request.cancellation.as_ref(),
     )?;
     if calculate {
+        if use_tile_scan
+            && widths.is_none()
+            && averaged_time.is_none()
+            && active
+            && request.rflag_window.is_some()
+            && let Some(data_col) = columns
+                .as_deref()
+                .and_then(ClipColumns::direct_stored_column)
+            && let Some(done) = super::rflag_tile_scan::try_rflag_tile_scan(
+                ms,
+                data_col,
+                &timed,
+                channel_selections,
+                request,
+                true,
+                correlations,
+            )?
+        {
+            return Ok(done);
+        }
         return calculate_streamed_rflag(
             ms,
             &timed,
@@ -54,13 +106,34 @@ pub(super) fn stream_rflag_batches(
             widths,
             request,
         )?;
+        if use_tile_scan
+            && widths.is_none()
+            && request.action.value()
+            && averaged_time.is_none()
+            && request.rflag_window.is_some()
+            && let Some(data_col) = columns
+                .as_deref()
+                .and_then(ClipColumns::direct_stored_column)
+            && let Some(done) = super::rflag_tile_scan::try_rflag_tile_scan(
+                ms,
+                data_col,
+                &timed,
+                channel_selections,
+                request,
+                false,
+                correlations,
+            )?
+        {
+            return Ok(done);
+        }
     }
 
+    let batch_rows_limit = autoflag_batch_rows(ms, timed.first().map(|row| row.row));
     let mut changes = ChangeSet::default();
     let mut buffer_cutoffs = Vec::new();
     for chunk_rows in timed.chunk_by(|left, right| left.chunk_key() == right.chunk_key()) {
         request.check_cancelled()?;
-        let batches = pack_baseline_batches(chunk_rows, AUTOFLAG_BATCH_ROWS);
+        let batches = pack_baseline_batches(chunk_rows, batch_rows_limit);
         let chunk_thresholds = if !active {
             RFlagThresholds::default()
         } else if batches.len() == 1 {
@@ -111,22 +184,20 @@ pub(super) fn stream_rflag_batches(
                         uv: None,
                         view: None,
                     },
+                    timed: Some(batch),
                 },
             )?;
-            let groups = grouped_autoflag_batch(batch, &loaded.samples);
-            let fit_groups = time_selected_autoflag_groups(&groups, &loaded.axes);
             let context = RflagContext {
                 casa_arithmetic: true,
                 correlations,
                 calibration: None,
                 model_roundoff: &loaded.model_roundoff,
             };
-            let mut part = apply_rflag_batch(
+            let mut part = apply_rflag_batch_fast(
                 ms,
+                batch,
                 &batch_rows,
                 &loaded.samples,
-                &groups,
-                &fit_groups,
                 &loaded.axes,
                 loaded.flags_by_row,
                 &chunk_thresholds,
@@ -161,7 +232,8 @@ fn calculate_streamed_rflag(
 ) -> Result<ChangeSet, FlaggingError> {
     let mut histograms = RFlagHistograms::default();
     let mut selected_count = averaged_time.map(|_| 0usize);
-    for batch in pack_baseline_batches(timed, AUTOFLAG_BATCH_ROWS) {
+    let batch_rows_limit = autoflag_batch_rows(ms, timed.first().map(|row| row.row));
+    for batch in pack_baseline_batches(timed, batch_rows_limit) {
         request.check_cancelled()?;
         let batch_rows: Vec<usize> = batch.iter().map(|row| row.row).collect();
         let loaded = load_automatic_samples(
@@ -179,6 +251,7 @@ fn calculate_streamed_rflag(
                     uv: None,
                     view: None,
                 },
+                timed: Some(batch),
             },
         )?;
         if active && let Some(window_size) = request.rflag_window {
@@ -220,6 +293,31 @@ fn accumulate_rflag_batch_histograms(
     histograms: &mut RFlagHistograms,
     request: &FlagDataRequest,
 ) -> Result<(), FlaggingError> {
+    if loaded.axes.rows_outside_time.is_empty()
+        && context.model_roundoff.is_empty()
+        && let Some(slices) = grouped_autoflag_slices(batch, &loaded.samples)
+    {
+        let parts: Vec<Result<RFlagHistograms, FlaggingError>> = slices
+            .par_iter()
+            .map(|(chunk_key, group)| {
+                request.check_cancelled()?;
+                let mut local = RFlagHistograms::default();
+                rflag_accumulate_group_histograms(
+                    Some(chunk_key.0[4]),
+                    group,
+                    &mut local,
+                    window_size,
+                    context,
+                    &mut [],
+                )?;
+                Ok(local)
+            })
+            .collect();
+        for part in parts {
+            super::rflag_fast::merge_rflag_histograms(histograms, part?);
+        }
+        return Ok(());
+    }
     let groups = grouped_autoflag_batch(batch, &loaded.samples);
     let fit_groups = time_selected_autoflag_groups(&groups, &loaded.axes);
     let mut roundoff_buf = if context.model_roundoff.is_empty() {
@@ -269,31 +367,48 @@ fn apply_single_rflag_batch(
                 uv: None,
                 view: None,
             },
+            timed: Some(batch),
         },
     )?;
-    let groups = grouped_autoflag_batch(batch, &loaded.samples);
-    let fit_groups = time_selected_autoflag_groups(&groups, &loaded.axes);
     let context = RflagContext {
         casa_arithmetic: true,
         correlations,
         calibration: None,
         model_roundoff: &loaded.model_roundoff,
     };
-    let mut roundoff_buf = if context.model_roundoff.is_empty() {
-        Vec::new()
+    let chunk_thresholds = if loaded.axes.rows_outside_time.is_empty()
+        && context.model_roundoff.is_empty()
+        && grouped_autoflag_slices(batch, &loaded.samples).is_some()
+    {
+        let mut h = RFlagHistograms::default();
+        if let Some(window_size) = request.rflag_window {
+            accumulate_rflag_batch_histograms(
+                batch,
+                &loaded,
+                window_size,
+                context,
+                &mut h,
+                request,
+            )?;
+        }
+        h.into_thresholds(request, true).scaled(request, true)
     } else {
-        vec![0.0; context.model_roundoff.len()]
-    };
-    let chunk_thresholds =
+        let groups = grouped_autoflag_batch(batch, &loaded.samples);
+        let fit_groups = time_selected_autoflag_groups(&groups, &loaded.axes);
+        let mut roundoff_buf = if context.model_roundoff.is_empty() {
+            Vec::new()
+        } else {
+            vec![0.0; context.model_roundoff.len()]
+        };
         rflag_threshold_maps_with_roundoff(&fit_groups, request, context, &mut roundoff_buf)?
-            .scaled(request, true);
+            .scaled(request, true)
+    };
     let cutoff = chunk_thresholds.representative_pair();
-    let mut part = apply_rflag_batch(
+    let mut part = apply_rflag_batch_fast(
         ms,
+        batch,
         &batch_rows,
         &loaded.samples,
-        &groups,
-        &fit_groups,
         &loaded.axes,
         loaded.flags_by_row,
         &chunk_thresholds,
@@ -336,6 +451,7 @@ fn compute_multi_batch_thresholds(
                     uv: None,
                     view: None,
                 },
+                timed: Some(batch),
             },
         )?;
         if let Some(window_size) = request.rflag_window {
@@ -402,6 +518,7 @@ fn validate_streamed_rflag_matrix_scales(
                 uv: None,
                 view: None,
             },
+            timed: None,
         },
     )?;
     let groups = grouped_autoflag_batch(&probe_timed, &loaded.samples);
@@ -412,6 +529,110 @@ fn validate_streamed_rflag_matrix_scales(
         model_roundoff: &loaded.model_roundoff,
     };
     validate_rflag_matrix_scales(&groups, request, context)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_rflag_batch_fast(
+    ms: &mut MeasurementSet,
+    batch: &[clip_time::ClipTimedRow],
+    batch_rows: &[usize],
+    samples: &[Sample],
+    axes: &AveragedSampleAxes,
+    flags_by_row: BTreeMap<usize, ArrayD<bool>>,
+    chunk_thresholds: &RFlagThresholds,
+    request: &FlagDataRequest,
+    context: RflagContext<'_>,
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    active: bool,
+) -> Result<ChangeSet, FlaggingError> {
+    if axes.rows_outside_time.is_empty()
+        && context.model_roundoff.is_empty()
+        && let Some(slices) = grouped_autoflag_slices(batch, samples)
+    {
+        let mut modified = vec![false; samples.len()];
+        let mut time_flags = vec![false; samples.len()];
+        let mut freq_flags = vec![false; samples.len()];
+        let selected_chans = channel_selections.is_some() && axes.channels_by_row.is_empty();
+        let fit_flags = selected_chans.then(|| axes.flags_by_bin.as_ref().unwrap_or(&flags_by_row));
+
+        let mut mod_rest = modified.as_mut_slice();
+        let mut tf_rest = time_flags.as_mut_slice();
+        let mut ff_rest = freq_flags.as_mut_slice();
+        let mut work = Vec::with_capacity(slices.len());
+        let mut cursor = 0usize;
+        for (chunk_key, group) in slices {
+            let start = group[0].index;
+            let len = group.len();
+            let skip = start - cursor;
+            let (_, m_tail) = mod_rest.split_at_mut(skip);
+            let (m_here, m_next) = m_tail.split_at_mut(len);
+            mod_rest = m_next;
+            let (_, t_tail) = tf_rest.split_at_mut(skip);
+            let (t_here, t_next) = t_tail.split_at_mut(len);
+            tf_rest = t_next;
+            let (_, f_tail) = ff_rest.split_at_mut(skip);
+            let (f_here, f_next) = f_tail.split_at_mut(len);
+            ff_rest = f_next;
+            cursor = start + len;
+            work.push((chunk_key, group, start, m_here, t_here, f_here));
+        }
+        let results: Vec<Result<(), FlaggingError>> = work
+            .into_par_iter()
+            .map(|(chunk_key, group, start, m_here, t_here, f_here)| {
+                if active {
+                    let mut masks = TfcropFitMasks {
+                        modified: m_here,
+                        freq_flags: f_here,
+                        time_flags: t_here,
+                    };
+                    rflag_group_flags_with_offset(
+                        context.correlations.map(|_| chunk_key.0[4]),
+                        group,
+                        chunk_thresholds,
+                        request,
+                        context,
+                        &mut [],
+                        start,
+                        &mut masks,
+                    )?;
+                }
+                if request.extendflags {
+                    super::dense_extend::extend_autoflag_group_dense(
+                        group, fit_flags, m_here, start,
+                    );
+                }
+                Ok(())
+            })
+            .collect();
+        for res in results {
+            res?;
+        }
+        return apply_rflag_result(
+            samples,
+            &modified,
+            flags_by_row,
+            axes,
+            ms,
+            batch_rows,
+            request,
+        );
+    }
+    let groups = grouped_autoflag_batch(batch, samples);
+    let fit_groups = time_selected_autoflag_groups(&groups, axes);
+    apply_rflag_batch(
+        ms,
+        batch_rows,
+        samples,
+        &groups,
+        &fit_groups,
+        axes,
+        flags_by_row,
+        chunk_thresholds,
+        request,
+        context,
+        channel_selections,
+        active,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

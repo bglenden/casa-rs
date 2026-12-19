@@ -346,6 +346,171 @@ fn spread_pair_segment_ramped<const CONJ: bool>(
 }
 
 #[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spread_triple_f64<const RAMPED: bool, const CONJ: bool>(
+    grid0: &mut [Complex64],
+    grid1: &mut [Complex64],
+    grid2: &mut [Complex64],
+    block: &DenseBlock<'_>,
+    ramp: PreparedRamp<'_>,
+    value0: Complex64,
+    scales: [f64; 2],
+) {
+    let ([x0, y0], [sx, sy]) = (block.origin, block.support);
+    let mut row_phasor = ramp.row_start;
+    for iy in 0..sy {
+        let base = (y0 + iy) * block.nx + x0;
+        let row0 = &mut grid0[base..base + sx];
+        let row1 = &mut grid1[base..base + sx];
+        let row2 = &mut grid2[base..base + sx];
+        let taps = &block.taps[iy * sx..iy * sx + sx];
+        if !RAMPED {
+            spread_triple_row_unramped::<CONJ>(row0, row1, row2, taps, value0, scales);
+            continue;
+        }
+        let mut start = value0 * row_phasor;
+        for (((c0, c1), c2), seg_taps) in row0
+            .chunks_mut(RAMP_SEGMENT)
+            .zip(row1.chunks_mut(RAMP_SEGMENT))
+            .zip(row2.chunks_mut(RAMP_SEGMENT))
+            .zip(taps.chunks(RAMP_SEGMENT))
+        {
+            spread_triple_segment_ramped::<CONJ>(
+                c0,
+                c1,
+                c2,
+                seg_taps,
+                &ramp.factors[..c0.len()],
+                start,
+                scales,
+            );
+            start *= ramp.segment;
+        }
+        row_phasor *= ramp.step_y;
+    }
+}
+
+#[target_feature(enable = "neon")]
+fn spread_triple_row_unramped<const CONJ: bool>(
+    row0: &mut [Complex64],
+    row1: &mut [Complex64],
+    row2: &mut [Complex64],
+    taps: &[Complex32],
+    value0: Complex64,
+    [scale1, scale2]: [f64; 2],
+) {
+    let len = row0.len();
+    assert!(row1.len() == len && row2.len() == len && taps.len() == len);
+    let hi_mask = hi_sign_mask();
+    let lo_mask = lo_sign_mask();
+    let v_re = vdupq_n_f64(value0.re);
+    let v_im = vdupq_n_f64(value0.im);
+    let s1_v = vdupq_n_f64(scale1);
+    let s2_v = vdupq_n_f64(scale2);
+    let g0_ptr = row0.as_mut_ptr();
+    let g1_ptr = row1.as_mut_ptr();
+    let g2_ptr = row2.as_mut_ptr();
+    let t_ptr = taps.as_ptr();
+    let mut i = 0;
+    while i + 2 <= len {
+        // SAFETY: `i + 2 <= len`, and all four slices have `len` elements.
+        unsafe {
+            let t0 = orient_spread::<CONJ>(load_tap1(t_ptr.add(i)), hi_mask);
+            let t1 = orient_spread::<CONJ>(load_tap1(t_ptr.add(i + 1)), hi_mask);
+            let a0 = cmul_nofma_splat(v_re, v_im, t0, lo_mask);
+            let a1 = cmul_nofma_splat(v_re, v_im, t1, lo_mask);
+            store_c64(g0_ptr.add(i), vaddq_f64(load_c64(g0_ptr.add(i)), a0));
+            store_c64(
+                g0_ptr.add(i + 1),
+                vaddq_f64(load_c64(g0_ptr.add(i + 1)), a1),
+            );
+            store_c64(
+                g1_ptr.add(i),
+                vaddq_f64(load_c64(g1_ptr.add(i)), vmulq_f64(a0, s1_v)),
+            );
+            store_c64(
+                g1_ptr.add(i + 1),
+                vaddq_f64(load_c64(g1_ptr.add(i + 1)), vmulq_f64(a1, s1_v)),
+            );
+            store_c64(
+                g2_ptr.add(i),
+                vaddq_f64(load_c64(g2_ptr.add(i)), vmulq_f64(a0, s2_v)),
+            );
+            store_c64(
+                g2_ptr.add(i + 1),
+                vaddq_f64(load_c64(g2_ptr.add(i + 1)), vmulq_f64(a1, s2_v)),
+            );
+        }
+        i += 2;
+    }
+    if i < len {
+        let added0 = value0 * oriented_const::<CONJ>(taps[i]);
+        row0[i] += added0;
+        row1[i] += added0 * scale1;
+        row2[i] += added0 * scale2;
+    }
+}
+
+#[target_feature(enable = "neon")]
+fn spread_triple_segment_ramped<const CONJ: bool>(
+    row0: &mut [Complex64],
+    row1: &mut [Complex64],
+    row2: &mut [Complex64],
+    taps: &[Complex32],
+    factors: &[Complex64],
+    start: Complex64,
+    [scale1, scale2]: [f64; 2],
+) {
+    let len = row0.len();
+    assert!(row1.len() == len && row2.len() == len && taps.len() == len && factors.len() == len);
+    let hi_mask = hi_sign_mask();
+    let lo_mask = lo_sign_mask();
+    let s_re = vdupq_n_f64(start.re);
+    let s_im = vdupq_n_f64(start.im);
+    let s1_v = vdupq_n_f64(scale1);
+    let s2_v = vdupq_n_f64(scale2);
+    let g0_ptr = row0.as_mut_ptr();
+    let g1_ptr = row1.as_mut_ptr();
+    let g2_ptr = row2.as_mut_ptr();
+    let t_ptr = taps.as_ptr();
+    let f_ptr = factors.as_ptr();
+    let mut i = 0;
+    while i + 2 <= len {
+        // SAFETY: `i + 2 <= len`, and all five slices have `len` elements.
+        unsafe {
+            let t0 = orient_spread::<CONJ>(load_tap1(t_ptr.add(i)), hi_mask);
+            let t1 = orient_spread::<CONJ>(load_tap1(t_ptr.add(i + 1)), hi_mask);
+            let w0 = cmul_fma(t0, load_c64(f_ptr.add(i)), lo_mask);
+            let w1 = cmul_fma(t1, load_c64(f_ptr.add(i + 1)), lo_mask);
+            let a0 = cmul_fma_splat(s_re, s_im, w0, lo_mask);
+            let a1 = cmul_fma_splat(s_re, s_im, w1, lo_mask);
+            store_c64(g0_ptr.add(i), vaddq_f64(load_c64(g0_ptr.add(i)), a0));
+            store_c64(
+                g0_ptr.add(i + 1),
+                vaddq_f64(load_c64(g0_ptr.add(i + 1)), a1),
+            );
+            store_c64(g1_ptr.add(i), vfmaq_f64(load_c64(g1_ptr.add(i)), a0, s1_v));
+            store_c64(
+                g1_ptr.add(i + 1),
+                vfmaq_f64(load_c64(g1_ptr.add(i + 1)), a1, s1_v),
+            );
+            store_c64(g2_ptr.add(i), vfmaq_f64(load_c64(g2_ptr.add(i)), a0, s2_v));
+            store_c64(
+                g2_ptr.add(i + 1),
+                vfmaq_f64(load_c64(g2_ptr.add(i + 1)), a1, s2_v),
+            );
+        }
+        i += 2;
+    }
+    if i < len {
+        let added0 = start * (oriented_const::<CONJ>(taps[i]) * factors[i]);
+        row0[i] += added0;
+        row1[i] += added0 * scale1;
+        row2[i] += added0 * scale2;
+    }
+}
+
+#[target_feature(enable = "neon")]
 pub(super) fn gather_f64<const RAMPED: bool, const CONJ: bool>(
     grid: &[Complex64],
     block: &DenseBlock<'_>,

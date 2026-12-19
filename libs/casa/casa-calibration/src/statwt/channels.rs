@@ -11,6 +11,8 @@ use super::{StatWtChannelBin, StatWtOptions};
 pub(super) struct Channels {
     pub(super) bins: Vec<Range<usize>>,
     pub(super) fit: Vec<bool>,
+    /// Contiguous ranges of fitted channels inside each bin of `bins`.
+    pub(super) fit_ranges: Vec<Vec<Range<usize>>>,
 }
 
 pub(super) fn prepare(
@@ -68,7 +70,32 @@ pub(super) fn prepare_spws(
         } else {
             vec![true; count]
         };
-        entry.insert(Channels { bins, fit });
+        let fit_ranges = bins
+            .iter()
+            .map(|bounds| contiguous_fit_ranges(bounds.clone(), &fit))
+            .collect();
+        entry.insert(Channels {
+            bins,
+            fit,
+            fit_ranges,
+        });
     }
     Ok(channels)
+}
+
+fn contiguous_fit_ranges(bounds: Range<usize>, fit: &[bool]) -> Vec<Range<usize>> {
+    let end = bounds.end;
+    let mut ranges = Vec::new();
+    let mut run_start = None;
+    for channel in bounds {
+        if fit[channel] {
+            run_start.get_or_insert(channel);
+        } else if let Some(start) = run_start.take() {
+            ranges.push(start..channel);
+        }
+    }
+    if let Some(start) = run_start {
+        ranges.push(start..end);
+    }
+    ranges
 }

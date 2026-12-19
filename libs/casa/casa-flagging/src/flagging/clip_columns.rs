@@ -154,6 +154,21 @@ impl ClipColumns {
                 .is_some_and(|weights| weights.scalar_fallback.is_some())
     }
 
+    /// Direct stored visibility column name when no subtraction, virtual model,
+    /// scalar fallback, or averaging is configured.
+    pub(super) fn direct_stored_column(&self) -> Option<&'static str> {
+        if self.subtract.is_none()
+            && self.models.is_none()
+            && !self.average
+            && self.primary.scalar_fallback.is_none()
+            && matches!(self.primary.name, "DATA" | "CORRECTED_DATA" | "MODEL_DATA")
+        {
+            Some(self.primary.name)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn prepare_spectrum_fallbacks(
         &mut self,
         table: &Table,

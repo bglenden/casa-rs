@@ -26,6 +26,76 @@ impl<'a> DataChannelGrid<'a> {
     }
 }
 
+fn select_2d_fortran<T: Copy>(arr: &ArrayD<T>, channels: &[usize]) -> Option<ArrayD<T>> {
+    if arr.ndim() != 2 {
+        return None;
+    }
+    let ncorr = arr.shape()[0];
+    let nchan = arr.shape()[1];
+    if ncorr == 0 {
+        return ArrayD::from_shape_vec(IxDyn(&[0, channels.len()]).f(), Vec::new()).ok();
+    }
+    if arr.strides()[0] != 1 || usize::try_from(arr.strides()[1]) != Ok(ncorr) {
+        return None;
+    }
+    let src = arr.as_slice_memory_order()?;
+    let mut out = Vec::with_capacity(ncorr * channels.len());
+    if let Some(&first) = channels.first()
+        && channels.len() > 1
+        && channels.windows(2).all(|pair| pair[1] == pair[0] + 1)
+        && first + channels.len() <= nchan
+    {
+        let start = first * ncorr;
+        let len = channels.len() * ncorr;
+        out.extend_from_slice(&src[start..start + len]);
+    } else {
+        for &ch in channels {
+            let start = ch * ncorr;
+            out.extend_from_slice(&src[start..start + ncorr]);
+        }
+    }
+    ArrayD::from_shape_vec(IxDyn(&[ncorr, channels.len()]).f(), out).ok()
+}
+
+fn scatter_2d_fortran<T: Copy>(
+    base: &ArrayD<T>,
+    selected: &ArrayD<T>,
+    channels: &[usize],
+) -> Option<ArrayD<T>> {
+    if base.ndim() != 2 || selected.ndim() != 2 {
+        return None;
+    }
+    let ncorr = base.shape()[0];
+    if ncorr == 0 {
+        return Some(base.clone());
+    }
+    if base.strides()[0] != 1
+        || usize::try_from(base.strides()[1]) != Ok(ncorr)
+        || selected.strides()[0] != 1
+        || usize::try_from(selected.strides()[1]) != Ok(ncorr)
+    {
+        return None;
+    }
+    let src = selected.as_slice_memory_order()?;
+    let mut output = base.clone();
+    let dst = output.as_slice_memory_order_mut()?;
+    if let Some(&first) = channels.first()
+        && channels.len() > 1
+        && channels.windows(2).all(|pair| pair[1] == pair[0] + 1)
+    {
+        let start = first * ncorr;
+        let len = channels.len() * ncorr;
+        dst[start..start + len].copy_from_slice(&src[..len]);
+    } else {
+        for (source, &target) in channels.iter().enumerate() {
+            let s_off = source * ncorr;
+            let d_off = target * ncorr;
+            dst[d_off..d_off + ncorr].copy_from_slice(&src[s_off..s_off + ncorr]);
+        }
+    }
+    Some(output)
+}
+
 fn select(
     value: &ArrayValue,
     channels: &[usize],
@@ -38,9 +108,15 @@ fn select(
         });
     }
     Ok(match value {
-        ArrayValue::Complex32(values) => ArrayValue::Complex32(values.select(Axis(1), channels)),
-        ArrayValue::Float32(values) => ArrayValue::Float32(values.select(Axis(1), channels)),
-        ArrayValue::Bool(values) => ArrayValue::Bool(values.select(Axis(1), channels)),
+        ArrayValue::Complex32(values) => ArrayValue::Complex32(
+            select_2d_fortran(values, channels).unwrap_or_else(|| values.select(Axis(1), channels)),
+        ),
+        ArrayValue::Float32(values) => ArrayValue::Float32(
+            select_2d_fortran(values, channels).unwrap_or_else(|| values.select(Axis(1), channels)),
+        ),
+        ArrayValue::Bool(values) => ArrayValue::Bool(
+            select_2d_fortran(values, channels).unwrap_or_else(|| values.select(Axis(1), channels)),
+        ),
         _ => {
             return Err(ApplyExecutionError::UnsupportedParameterShape {
                 path: format!("<measurement-set {column}>"),
@@ -67,13 +143,17 @@ fn scatter(
     }
     macro_rules! copy {
         ($base:expr, $selected:expr, $variant:ident) => {{
-            let mut output = $base.clone();
-            for (source, &target) in channels.iter().enumerate() {
-                output
-                    .index_axis_mut(Axis(1), target)
-                    .assign(&$selected.index_axis(Axis(1), source));
+            if let Some(output) = scatter_2d_fortran($base, $selected, channels) {
+                ArrayValue::$variant(output)
+            } else {
+                let mut output = $base.clone();
+                for (source, &target) in channels.iter().enumerate() {
+                    output
+                        .index_axis_mut(Axis(1), target)
+                        .assign(&$selected.index_axis(Axis(1), source));
+                }
+                ArrayValue::$variant(output)
             }
-            ArrayValue::$variant(output)
         }};
     }
     Ok(match (base, selected) {
@@ -179,6 +259,10 @@ pub(super) fn apply_row(
             .or(input.original_weight_spectrum)
         {
             value
+        } else if input.weight_factors_only {
+            expanded =
+                ArrayValue::Float32(ArrayD::from_elem(IxDyn(input.data.shape()).f(), 1.0_f32));
+            &expanded
         } else {
             let Some(ArrayValue::Float32(weight)) = input.original_weight else {
                 return Err(ApplyExecutionError::UnsupportedParameterShape {

@@ -611,3 +611,65 @@ fn saved_density_uses_u_fastest_and_both_coefficients() {
         assert!(restore(&pixels, 1.0, 0.0).is_err());
     }
 }
+
+#[test]
+fn parallel_robust_factors_match_the_reference_formula_bitwise() {
+    for rule in [DensityCellRule::Standard, DensityCellRule::Cube] {
+        // 16 planes × 64×64 = 65,536 cells, exercising the parallel path.
+        let shape = DensityGridShape {
+            width: 64,
+            height: 64,
+            planes: 16,
+            padding: 0,
+            box_half_width: 0,
+            increment_rad: [-1.0e-3, 1.0e-3],
+            rule,
+            fields: None,
+        };
+        let mut buffer = SampleBuffer::new(1);
+        for plane in 0..16_u32 {
+            // Leave plane 3 and plane 11 empty to test the zero-weight branches.
+            if plane == 3 || plane == 11 {
+                continue;
+            }
+            for k in 0..5_usize {
+                let mut p = placement(
+                    -200.0 + (k as f64) * 35.0 + f64::from(plane) * 3.0,
+                    -150.0 + (k as f64) * 45.0 - f64::from(plane) * 2.0,
+                );
+                p.plane = plane;
+                let w = 0.5 + f32::from(plane as u16) * 0.25 + (k as f32) * 0.1;
+                buffer.push(p, &[Complex32::default()], &[w]);
+            }
+        }
+        let grid = build_density_grid(std::iter::once(buffer.block()), shape);
+        let robust = 0.5;
+        let serial = grid.robust_factors(robust);
+        let parallel = grid.robust_factors_parallel(robust, 4);
+        for plane in 0..16 {
+            let density = grid.plane(plane);
+            let square_sum = density.iter().map(|v| v * v).sum::<f64>();
+            let sum = match rule {
+                DensityCellRule::Standard => density.iter().sum::<f64>(),
+                DensityCellRule::Cube => 2.0 * grid.sum_weights()[plane],
+            };
+            let expected = if sum > 0.0 && square_sum > 0.0 {
+                (5.0 * 10_f64.powf(-robust)).powi(2) / (square_sum / sum)
+            } else if rule == DensityCellRule::Cube && sum <= 0.0 {
+                1.0
+            } else {
+                0.0
+            };
+            assert_eq!(
+                serial.factor(plane).to_bits(),
+                expected.to_bits(),
+                "{rule:?} serial plane {plane}"
+            );
+            assert_eq!(
+                parallel.factor(plane).to_bits(),
+                expected.to_bits(),
+                "{rule:?} parallel plane {plane}"
+            );
+        }
+    }
+}

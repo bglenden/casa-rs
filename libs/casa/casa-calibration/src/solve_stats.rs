@@ -305,6 +305,43 @@ impl<'a> IntervalStages<'a> {
     }
 }
 
+/// Owned counterpart to [`IntervalStages`] so a solved interval's
+/// accumulator can be dropped immediately after its parallel solve while
+/// still recording its statistics in interval order.
+pub(crate) struct OwnedIntervalStages {
+    pub(crate) spw_id: i32,
+    pub(crate) antennas: BTreeSet<i32>,
+    pub(crate) expected_window: bool,
+    pub(crate) attempted_interval: Option<bool>,
+    pub(crate) with_data: Vec<BTreeSet<i32>>,
+    pub(crate) constrained: BTreeSet<i32>,
+}
+
+impl OwnedIntervalStages {
+    pub(crate) fn of(group: &SolveAccumulator, min_baselines_per_antenna: usize) -> Self {
+        let stages = IntervalStages::of(group, min_baselines_per_antenna);
+        Self {
+            spw_id: stages.spw_id,
+            antennas: stages.antennas.clone(),
+            expected_window: stages.expected_window,
+            attempted_interval: stages.attempted_interval,
+            with_data: stages.with_data,
+            constrained: stages.constrained,
+        }
+    }
+
+    pub(crate) fn as_ref(&self) -> IntervalStages<'_> {
+        IntervalStages {
+            spw_id: self.spw_id,
+            antennas: &self.antennas,
+            expected_window: self.expected_window,
+            attempted_interval: self.attempted_interval,
+            with_data: self.with_data.clone(),
+            constrained: self.constrained.clone(),
+        }
+    }
+}
+
 /// One antenna's solution in an interval: for each polarization, whether
 /// it passed `minsnr`.
 pub(crate) struct AntennaSolution {

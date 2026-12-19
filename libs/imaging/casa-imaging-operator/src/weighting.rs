@@ -403,29 +403,77 @@ impl DensityGrid {
     /// sum uses `f² = 1` and `d² = 0`, as in `BriggsCubeWeightor`.
     #[must_use]
     pub fn robust_factors(&self, robust: f64) -> RobustFactors {
+        self.robust_factors_parallel(robust, 1)
+    }
+
+    /// As [`Self::robust_factors`], evaluating independent planes across up to
+    /// `workers` threads when the grid has enough planes and cells to amortise
+    /// scoped-thread launch.
+    #[must_use]
+    pub fn robust_factors_parallel(&self, robust: f64, workers: usize) -> RobustFactors {
+        let total_planes = self.shape.total_planes();
         let cells = self.shape.width * self.shape.height;
-        let f2 = (0..self.shape.total_planes())
-            .map(|plane| {
-                let density = &self.cells[plane * cells..(plane + 1) * cells];
-                let square_sum = density.iter().map(|value| value * value).sum::<f64>();
-                let sum = match self.shape.rule {
-                    DensityCellRule::Standard => density.iter().sum::<f64>(),
-                    DensityCellRule::Cube => 2.0 * self.sum_weights[plane],
-                };
-                if sum > 0.0 && square_sum > 0.0 {
-                    (5.0 * 10_f64.powf(-robust)).powi(2) / (square_sum / sum)
-                } else if self.shape.rule == DensityCellRule::Cube && sum <= 0.0 {
-                    1.0
-                } else {
-                    0.0
+        let numerator = (5.0 * 10_f64.powf(-robust)).powi(2);
+        let rule = self.shape.rule;
+        let threads = if workers > 1 && total_planes >= 4 && self.cells.len() >= 65_536 {
+            workers.min(total_planes)
+        } else {
+            1
+        };
+        let f2 = if threads <= 1 {
+            (0..total_planes)
+                .map(|plane| {
+                    robust_factor_plane(
+                        &self.cells[plane * cells..(plane + 1) * cells],
+                        self.sum_weights[plane],
+                        rule,
+                        numerator,
+                    )
+                })
+                .collect()
+        } else {
+            let mut f2 = vec![0.0; total_planes];
+            let chunk_planes = total_planes.div_ceil(threads);
+            std::thread::scope(|scope| {
+                let mut rest = f2.as_mut_slice();
+                let mut start = 0;
+                let mut handles = Vec::with_capacity(threads - 1);
+                while !rest.is_empty() {
+                    let take = chunk_planes.min(rest.len());
+                    let (chunk, tail) = rest.split_at_mut(take);
+                    let chunk_start = start;
+                    start += take;
+                    rest = tail;
+                    let mut compute = move || {
+                        for (offset, slot) in chunk.iter_mut().enumerate() {
+                            let plane = chunk_start + offset;
+                            *slot = robust_factor_plane(
+                                &self.cells[plane * cells..(plane + 1) * cells],
+                                self.sum_weights[plane],
+                                rule,
+                                numerator,
+                            );
+                        }
+                    };
+                    if rest.is_empty() {
+                        compute();
+                    } else {
+                        handles.push(scope.spawn(compute));
+                    }
                 }
-            })
-            .collect();
+                for handle in handles {
+                    handle
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                }
+            });
+            f2
+        };
         RobustFactors {
             robust,
             f2,
             d2: 1.0,
-            cube_zero_sum: self.shape.rule == DensityCellRule::Cube,
+            cube_zero_sum: rule == DensityCellRule::Cube,
         }
     }
 
@@ -634,13 +682,25 @@ impl WeightingGeneration {
         bandwidth: Option<BandwidthTaper>,
         taper: Option<Taper>,
     ) -> Result<Self, OperatorError> {
+        Self::density_parallel(grid, robust, bandwidth, taper, 1)
+    }
+
+    /// As [`Self::density`], computing per-plane Briggs factors on up to
+    /// `workers` threads.
+    pub fn density_parallel(
+        grid: DensityGrid,
+        robust: Option<f64>,
+        bandwidth: Option<BandwidthTaper>,
+        taper: Option<Taper>,
+        workers: usize,
+    ) -> Result<Self, OperatorError> {
         let robust = match robust {
             Some(robust) if !robust.is_finite() => {
                 return Err(OperatorError::Weighting {
                     reason: "robustness is not finite",
                 });
             }
-            Some(robust) => Some(grid.robust_factors(robust)),
+            Some(robust) => Some(grid.robust_factors_parallel(robust, workers)),
             None => None,
         };
         if bandwidth.is_some() && robust.is_none() {
@@ -792,4 +852,29 @@ fn gaussian_taper(taper: Option<Taper>, u: f64, v: f64) -> f64 {
     let major = std::f64::consts::LN_2 / taper.major_lambda().powi(2);
     let minor = std::f64::consts::LN_2 / taper.minor_lambda().powi(2);
     (-major * rotated_u.powi(2) - minor * rotated_v.powi(2)).exp()
+}
+
+/// Briggs `f²` factor for one density plane.
+fn robust_factor_plane(
+    density: &[f64],
+    sum_weight: f64,
+    rule: DensityCellRule,
+    numerator: f64,
+) -> f64 {
+    let (square_sum, sum) = match rule {
+        DensityCellRule::Standard => density.iter().fold((0.0_f64, 0.0_f64), |(sq, s), &value| {
+            (sq + value * value, s + value)
+        }),
+        DensityCellRule::Cube => (
+            density.iter().map(|value| value * value).sum::<f64>(),
+            2.0 * sum_weight,
+        ),
+    };
+    if sum > 0.0 && square_sum > 0.0 {
+        numerator / (square_sum / sum)
+    } else if rule == DensityCellRule::Cube && sum <= 0.0 {
+        1.0
+    } else {
+        0.0
+    }
 }

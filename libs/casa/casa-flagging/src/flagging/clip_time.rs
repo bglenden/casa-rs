@@ -5,6 +5,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{AddAssign, DivAssign, Mul};
 
+use rayon::prelude::*;
+
 use casa_core::cancellation::Cancellation;
 use casa_core::{
     ArrayValue, ScalarValue,
@@ -39,6 +41,7 @@ const GROUP_COLUMNS: [&str; 7] = [
 pub(super) struct ClipTimedRow {
     pub(super) row: usize,
     group: [i32; GROUP_COLUMNS.len()],
+    original_scan: i32,
     chunk: usize,
     seconds: f64,
 }
@@ -53,6 +56,7 @@ impl ClipTimedRow {
         Self {
             row,
             group: [0, 0, 0, 0, 0, first, second],
+            original_scan: 0,
             chunk: 0,
             seconds,
         }
@@ -72,6 +76,10 @@ impl ClipTimedRow {
 
     pub(super) fn field(&self) -> i32 {
         self.group[3]
+    }
+
+    pub(super) fn scan(&self) -> i32 {
+        self.original_scan
     }
 
     pub(super) fn antennas(&self) -> [i32; 2] {
@@ -144,6 +152,7 @@ pub(super) fn read_clip_times(
                     timed.push(ClipTimedRow {
                         row,
                         group: [0; GROUP_COLUMNS.len()],
+                        original_scan: 0,
                         chunk: 0,
                         seconds,
                     });
@@ -169,6 +178,9 @@ pub(super) fn read_clip_times(
                 .zip(load_i32_cells(table, rows, name, path)?)
             {
                 row.group[slot] = value;
+                if slot == 2 {
+                    row.original_scan = value;
+                }
             }
         }
     }
@@ -197,22 +209,32 @@ pub(super) fn ordered_baseline_chunks(
     {
         mark_time_chunks(&mut timed, seconds);
     }
-    timed.sort_unstable_by(|left, right| {
+    let cmp = |left: &ClipTimedRow, right: &ClipTimedRow| {
         left.baseline_key()
             .cmp(&right.baseline_key())
             .then_with(|| left.time().total_cmp(&right.time()))
             .then_with(|| left.row.cmp(&right.row))
-    });
+    };
+    if timed.len() >= 16_384 {
+        timed.par_sort_unstable_by(cmp);
+    } else {
+        timed.sort_unstable_by(cmp);
+    }
     Ok(timed)
 }
 
 pub(super) fn sort_iterator_rows(rows: &mut [ClipTimedRow]) {
-    rows.sort_unstable_by(|left, right| {
+    let cmp = |left: &ClipTimedRow, right: &ClipTimedRow| {
         left.group[..5]
             .cmp(&right.group[..5])
             .then_with(|| left.seconds.total_cmp(&right.seconds))
             .then_with(|| left.row.cmp(&right.row))
-    });
+    };
+    if rows.len() >= 16_384 {
+        rows.par_sort_unstable_by(cmp);
+    } else {
+        rows.sort_unstable_by(cmp);
+    }
 }
 
 pub(super) fn integration_blocks(
@@ -888,6 +910,7 @@ mod tests {
             row,
             seconds,
             group: [0; GROUP_COLUMNS.len()],
+            original_scan: 0,
             chunk: 0,
         })
         .collect();

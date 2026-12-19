@@ -286,6 +286,7 @@ pub(super) fn load_samples(
         retain_channel_overlaps,
         widths,
         cancellation,
+        ..
     } = options;
     check_cancelled(cancellation)?;
     let path = display_ms_path(ms);
@@ -317,7 +318,16 @@ pub(super) fn load_samples(
     } else {
         "DATA_DESC_ID"
     };
-    let ddids = load_i32_cells(table, selected_rows, row_window, &path)?;
+    let timed_meta = options
+        .timed
+        .filter(|batch| !calibration && batch.len() == selected_rows.len());
+    let ddids = match timed_meta {
+        Some(batch) => batch
+            .iter()
+            .map(clip_time::ClipTimedRow::description)
+            .collect(),
+        None => load_i32_cells(table, selected_rows, row_window, &path)?,
+    };
     check_cancelled(cancellation)?;
     let visibility = if let Some(SampleData::Visibility(column, columns)) = data {
         Some((
@@ -334,11 +344,16 @@ pub(super) fn load_samples(
     } else {
         None
     };
-    let fields = load_i32_cells(table, selected_rows, "FIELD_ID", &path)?;
-    let scans = load_i32_cells(table, selected_rows, "SCAN_NUMBER", &path)?;
-    let ant1s = load_i32_cells(table, selected_rows, "ANTENNA1", &path)?;
-    let ant2s = load_i32_cells(table, selected_rows, "ANTENNA2", &path)?;
-    let mut samples = Vec::new();
+    let RowMetadataColumns {
+        fields,
+        scans,
+        ant1s,
+        ant2s,
+    } = load_row_metadata_columns(table, selected_rows, timed_meta, &path)?;
+    let est_samples = flag_cells
+        .first()
+        .map_or(0, |flags| flags.len().saturating_mul(selected_rows.len()));
+    let mut samples = Vec::with_capacity(est_samples);
     let mut flags_by_row = BTreeMap::new();
     let mut model_roundoff = Vec::new();
     let mut averaged_channels = BTreeMap::new();
@@ -469,12 +484,42 @@ pub(super) fn load_samples(
     })
 }
 
+pub(super) struct RowMetadataColumns {
+    pub(super) fields: Vec<i32>,
+    pub(super) scans: Vec<i32>,
+    pub(super) ant1s: Vec<i32>,
+    pub(super) ant2s: Vec<i32>,
+}
+
+pub(super) fn load_row_metadata_columns(
+    table: &Table,
+    selected_rows: &[usize],
+    timed_meta: Option<&[clip_time::ClipTimedRow]>,
+    path: &str,
+) -> Result<RowMetadataColumns, FlaggingError> {
+    if let Some(batch) = timed_meta {
+        return Ok(RowMetadataColumns {
+            fields: batch.iter().map(clip_time::ClipTimedRow::field).collect(),
+            scans: batch.iter().map(clip_time::ClipTimedRow::scan).collect(),
+            ant1s: batch.iter().map(|row| row.antennas()[0]).collect(),
+            ant2s: batch.iter().map(|row| row.antennas()[1]).collect(),
+        });
+    }
+    Ok(RowMetadataColumns {
+        fields: load_i32_cells(table, selected_rows, "FIELD_ID", path)?,
+        scans: load_i32_cells(table, selected_rows, "SCAN_NUMBER", path)?,
+        ant1s: load_i32_cells(table, selected_rows, "ANTENNA1", path)?,
+        ant2s: load_i32_cells(table, selected_rows, "ANTENNA2", path)?,
+    })
+}
+
 /// `row`'s cell of `column`: a numeric array of its flags' shape.
 #[derive(Default)]
 pub(super) struct SampleLoadOptions<'a> {
     pub(super) retain_channel_overlaps: bool,
     pub(super) widths: Option<&'a [u32]>,
     pub(super) cancellation: Option<&'a Cancellation>,
+    pub(super) timed: Option<&'a [clip_time::ClipTimedRow]>,
 }
 
 pub(super) fn load_sample_flags(
@@ -556,12 +601,23 @@ pub(super) fn push_flag_samples(
     metadata: RowSampleMetadata,
     samples: &mut Vec<Sample>,
 ) {
+    let n_planes = planes.map_or(flags.shape()[0], <[usize]>::len);
+    samples.reserve(n_planes.saturating_mul(channels.len()));
     for corr in 0..flags.shape()[0] {
         if planes.is_some_and(|indices| indices.binary_search(&corr).is_err()) {
             continue;
         }
         for &chan in channels {
-            push_sample(samples, metadata, corr, chan, 0.0, 0.0, flags[[corr, chan]]);
+            push_sample_with_amp(
+                samples,
+                metadata,
+                corr,
+                chan,
+                0.0,
+                0.0,
+                0.0,
+                flags[[corr, chan]],
+            );
         }
     }
 }
@@ -635,16 +691,25 @@ pub(super) fn push_row_samples(
                         metadata.row
                     ),
                 })?;
+            samples.reserve(values.shape()[0].saturating_mul(channels.len()));
             for corr in 0..values.shape()[0] {
                 for &chan in channels {
                     let value = values[(corr, chan)];
-                    push_sample(
+                    let re = f64::from(value.re);
+                    let im = f64::from(value.im);
+                    let amp = if re.is_finite() && im.is_finite() {
+                        (re * re + im * im).sqrt()
+                    } else {
+                        re.hypot(im)
+                    };
+                    push_sample_with_amp(
                         samples,
                         metadata,
                         corr,
                         chan,
-                        f64::from(value.re),
-                        f64::from(value.im),
+                        amp,
+                        re,
+                        im,
                         flag_view[(corr, chan)],
                     );
                 }
@@ -661,14 +726,16 @@ pub(super) fn push_row_samples(
                         metadata.row
                     ),
                 })?;
+            samples.reserve(values.shape()[0].saturating_mul(channels.len()));
             for corr in 0..values.shape()[0] {
                 for &chan in channels {
                     let value = values[(corr, chan)];
-                    push_sample(
+                    push_sample_with_amp(
                         samples,
                         metadata,
                         corr,
                         chan,
+                        value.re.hypot(value.im),
                         value.re,
                         value.im,
                         flag_view[(corr, chan)],
@@ -687,14 +754,17 @@ pub(super) fn push_row_samples(
                         metadata.row
                     ),
                 })?;
+            samples.reserve(values.shape()[0].saturating_mul(channels.len()));
             for corr in 0..values.shape()[0] {
                 for &chan in channels {
-                    push_sample(
+                    let re = f64::from(values[(corr, chan)]);
+                    push_sample_with_amp(
                         samples,
                         metadata,
                         corr,
                         chan,
-                        f64::from(values[(corr, chan)]),
+                        re.abs(),
+                        re,
                         0.0,
                         flag_view[(corr, chan)],
                     );
@@ -712,14 +782,17 @@ pub(super) fn push_row_samples(
                         metadata.row
                     ),
                 })?;
+            samples.reserve(values.shape()[0].saturating_mul(channels.len()));
             for corr in 0..values.shape()[0] {
                 for &chan in channels {
-                    push_sample(
+                    let re = values[(corr, chan)];
+                    push_sample_with_amp(
                         samples,
                         metadata,
                         corr,
                         chan,
-                        values[(corr, chan)],
+                        re.abs(),
+                        re,
                         0.0,
                         flag_view[(corr, chan)],
                     );
@@ -731,11 +804,14 @@ pub(super) fn push_row_samples(
     Ok(())
 }
 
-pub(super) fn push_sample(
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(super) fn push_sample_with_amp(
     samples: &mut Vec<Sample>,
     metadata: RowSampleMetadata,
     corr: usize,
     chan: usize,
+    amp: f64,
     real: f64,
     imag: f64,
     flag: bool,
@@ -745,7 +821,7 @@ pub(super) fn push_sample(
         row: metadata.row,
         corr,
         chan,
-        amp: real.hypot(imag),
+        amp,
         real,
         imag,
         flag,
@@ -755,6 +831,28 @@ pub(super) fn push_sample(
         ant1: metadata.ant1,
         ant2: metadata.ant2,
     });
+}
+
+#[allow(dead_code)]
+pub(super) fn push_sample(
+    samples: &mut Vec<Sample>,
+    metadata: RowSampleMetadata,
+    corr: usize,
+    chan: usize,
+    real: f64,
+    imag: f64,
+    flag: bool,
+) {
+    push_sample_with_amp(
+        samples,
+        metadata,
+        corr,
+        chan,
+        real.hypot(imag),
+        real,
+        imag,
+        flag,
+    );
 }
 
 pub(super) type GroupKey = (i32, i32, i32, i32, i32);
@@ -777,7 +875,12 @@ pub(super) fn samples_by_corr(samples: &[Sample]) -> Vec<Vec<Sample>> {
     let Some(max_corr) = samples.iter().map(|sample| sample.corr).max() else {
         return Vec::new();
     };
-    let mut groups = vec![Vec::<Sample>::new(); max_corr + 1];
+    let n_corr = max_corr + 1;
+    let mut counts = vec![0usize; n_corr];
+    for sample in samples {
+        counts[sample.corr] += 1;
+    }
+    let mut groups: Vec<Vec<Sample>> = counts.into_iter().map(Vec::with_capacity).collect();
     for sample in samples {
         groups[sample.corr].push(*sample);
     }
@@ -791,7 +894,12 @@ pub(super) fn samples_by_chan_dense(samples: &[Sample]) -> Vec<Vec<Sample>> {
     let Some(max_chan) = samples.iter().map(|sample| sample.chan).max() else {
         return Vec::new();
     };
-    let mut groups = vec![Vec::<Sample>::new(); max_chan + 1];
+    let n_chan = max_chan + 1;
+    let mut counts = vec![0usize; n_chan];
+    for sample in samples {
+        counts[sample.chan] += 1;
+    }
+    let mut groups: Vec<Vec<Sample>> = counts.into_iter().map(Vec::with_capacity).collect();
     for sample in samples {
         groups[sample.chan].push(*sample);
     }

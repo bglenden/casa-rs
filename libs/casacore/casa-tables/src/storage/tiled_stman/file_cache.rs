@@ -285,9 +285,9 @@ pub(super) fn read_tiled_file_tile(
     let mut packed = vec![0u8; file_tile_bytes];
     file.seek(SeekFrom::Start(file_pos))?;
     file.read_exact(&mut packed)?;
-    let unpacked = read_tile_storage(&packed, dt, tile_nelem);
-    debug_assert_eq!(unpacked.len(), dst.len());
-    dst.copy_from_slice(&unpacked);
+    debug_assert_eq!(dt, CasacoreDataType::TpBool);
+    debug_assert_eq!(dst.len(), tile_nelem);
+    unpack_bool_bits(&packed, dst);
     Ok(())
 }
 

@@ -58,13 +58,7 @@ fn the_catalog_defaults_validate() {
             science_trace: false,
         }
     );
-    assert_eq!(
-        request.resource_policy(),
-        ResourcePolicy::Explicit {
-            workers: 1,
-            memory: u64::MAX,
-        }
-    );
+    assert_eq!(request.resource_policy(), ResourcePolicy::Balanced);
 }
 
 /// CASA's `imsize` and `cell` take one value for both axes or one per

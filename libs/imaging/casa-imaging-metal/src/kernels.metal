@@ -50,6 +50,14 @@ struct Table {
     uint dense;             // 0: separable real rows; 1: dense complex tiles
 };
 
+// Distinct (grid polarization, Mueller plane) routes precomputed on the host.
+struct RouteTable {
+    uint count;
+    uchar gpol[MAX_ROUTES];
+    uchar mueller[MAX_ROUTES];
+    uchar vpols[MAX_ROUTES];
+};
+
 struct Params {
     uint samples;
     uint npol;
@@ -68,8 +76,8 @@ struct Params {
     uint2 tile_shape;
     uint2 tile_origin;
     uint2 grid_shape;
-    char adjoint[2][16];    // [w > 0][gpol * 4 + vpol]: Mueller plane or -1
-    char forward[2][16];
+    RouteTable adjoint[2];  // [w > 0]
+    RouteTable forward[2];
     ulong compensation;
     uint ramp_stride;       // float2 slots per SIMD group in threadgroup(0)
     uint _pad;
@@ -216,49 +224,15 @@ static inline void spectral_powers(float spectral, uint count, thread float *pow
     }
 }
 
-// The distinct (grid polarization, Mueller plane) routes of one Mueller
-// table row set, and which visibility polarizations each carries.
-struct Routes {
-    uint count;
-    uchar gpol[MAX_ROUTES];
-    uchar mueller[MAX_ROUTES];
-    uchar vpols[MAX_ROUTES];  // bit vpol: the route carries vpol
-};
-
-static inline Routes routes_of(constant char *table, uint gpols, uint npol) {
-    Routes r;
-    r.count = 0;
-    for (uint gpol = 0; gpol < gpols; ++gpol) {
-        for (uint vpol = 0; vpol < npol; ++vpol) {
-            int mueller = table[gpol * 4 + vpol];
-            if (mueller < 0) {
-                continue;
-            }
-            uint found = r.count;
-            for (uint i = 0; i < r.count; ++i) {
-                if (r.gpol[i] == gpol && r.mueller[i] == uint(mueller)) {
-                    found = i;
-                    break;
-                }
-            }
-            if (found == r.count) {
-                r.gpol[found] = uchar(gpol);
-                r.mueller[found] = uchar(mueller);
-                r.vpols[found] = 0;
-                r.count += 1;
-            }
-            r.vpols[found] |= uchar(1u << vpol);
-        }
-    }
-    return r;
-}
-
 // Each atomic add returns the preceding sum. TwoSum recovers that add's
 // rounding loss, independently of the interleaving of other threads. A second
 // f32 grid collects these much smaller corrections. No reassociation/FMA.
 static inline void accumulate(device atomic_float *grid, ulong at, float value, ulong correction) {
 #pragma clang fp contract(off)
 #pragma clang fp reassociate(off)
+    if (value == 0.0f) {
+        return;
+    }
     float previous = atomic_fetch_add_explicit(&grid[at], value, memory_order_relaxed);
     float sum = previous + value;
     float part = sum - previous;
@@ -314,46 +288,23 @@ static inline void build_spread_state(Sample s, thread const float2 *values,
                                       constant Params &p,
                                       threadgroup SimdSpreadState &st) {
     uint w_positive = s.flags & 1u;
-    constant char *table = p.adjoint[w_positive];
+    constant RouteTable &routes = p.adjoint[w_positive];
     uint used = 0;
-    for (uint gpol = 0; gpol < p.gpols; ++gpol) {
-        uchar seen_m[MAX_POLS];
-        uchar seen_v[MAX_POLS];
-        uint n_here = 0;
+    for (uint r = 0; r < routes.count; ++r) {
+        float2 sum = float2(0.0f);
+        bool any = false;
+        uchar mask = routes.vpols[r];
         for (uint vpol = 0; vpol < p.npol; ++vpol) {
-            int mueller = table[gpol * 4 + vpol];
-            if (mueller < 0) {
-                continue;
+            if (((mask >> vpol) & 1u) != 0u && weights[index * p.npol + vpol] != 0.0f) {
+                sum += values[vpol];
+                any = true;
             }
-            uint found = n_here;
-            for (uint i = 0; i < n_here; ++i) {
-                if (seen_m[i] == uchar(mueller)) {
-                    found = i;
-                    break;
-                }
-            }
-            if (found == n_here) {
-                seen_m[found] = uchar(mueller);
-                seen_v[found] = 0;
-                n_here += 1;
-            }
-            seen_v[found] |= uchar(1u << vpol);
         }
-        for (uint i = 0; i < n_here; ++i) {
-            float2 sum = float2(0.0f);
-            bool any = false;
-            for (uint vpol = 0; vpol < p.npol; ++vpol) {
-                if (((seen_v[i] >> vpol) & 1u) != 0u && weights[index * p.npol + vpol] != 0.0f) {
-                    sum += values[vpol];
-                    any = true;
-                }
-            }
-            if (any) {
-                st.carried[used] = sum;
-                st.gpol[used] = uchar(gpol);
-                st.mueller[used] = seen_m[i];
-                used += 1;
-            }
+        if (any) {
+            st.carried[used] = sum;
+            st.gpol[used] = routes.gpol[r];
+            st.mueller[used] = routes.mueller[r];
+            used += 1;
         }
     }
     st.used = used;
@@ -383,6 +334,8 @@ static inline void spread_simd_from_state(Sample s, Table t,
         ushort(clamp(s.clip_high.y - s.origin.y, 0, int(sy))));
     uint taps = sx * sy;
     ulong tile_cells = ulong(p.tile_shape.x) * ulong(p.tile_shape.y);
+    bool conjugate = (s.flags & CONJUGATE_ADJOINT) != 0u;
+    bool real_only = (p.weighted != 0u) && (t.dense == 0u);
     for (uint k = lane; k < taps; k += width) {
         uint ix = k % sx;
         uint iy = k / sx;
@@ -390,18 +343,33 @@ static inline void spread_simd_from_state(Sample s, Table t,
             continue;
         }
         ulong cell = ulong(s.origin.y + int(iy)) * ulong(p.tile_shape.x) + ulong(s.origin.x + int(ix));
+        float2 ramp = ramped ? cmul(tg_rx[ix], tg_rx[sx + iy]) : float2(1.0f, 0.0f);
+        uint last_m = 0xffffffffu;
+        float2 cached_tap = float2(0.0f);
         for (uint r = 0; r < used; ++r) {
-            float2 tap = tap_value_base(t, rows, dense, s, uint(st.mueller[r]), ix, iy, (s.flags & CONJUGATE_ADJOINT) != 0u);
-            if (ramped) {
-                tap = cmul(tap, cmul(tg_rx[ix], tg_rx[sx + iy]));
+            uint m = uint(st.mueller[r]);
+            if (m != last_m) {
+                cached_tap = tap_value_base(t, rows, dense, s, m, ix, iy, conjugate);
+                if (ramped) {
+                    cached_tap = cmul(cached_tap, ramp);
+                }
+                last_m = m;
             }
-            float2 contribution = cmul(st.carried[r], tap);
             ulong at = 2 * (ulong((s.plane * p.gpols + uint(st.gpol[r])) * p.terms + p.term_base) * tile_cells + cell);
-            for (uint term = 0; term < p.term_count; ++term) {
-                float2 value = contribution * st.powers[term];
-                accumulate(grid, at, value.x, p.compensation);
-                accumulate(grid, at + 1, value.y, p.compensation);
-                at += 2 * tile_cells;
+            if (real_only) {
+                float base = st.carried[r].x * cached_tap.x;
+                for (uint term = 0; term < p.term_count; ++term) {
+                    accumulate(grid, at, base * st.powers[term], p.compensation);
+                    at += 2 * tile_cells;
+                }
+            } else {
+                float2 contribution = cmul(st.carried[r], cached_tap);
+                for (uint term = 0; term < p.term_count; ++term) {
+                    float2 value = contribution * st.powers[term];
+                    accumulate(grid, at, value.x, p.compensation);
+                    accumulate(grid, at + 1, value.y, p.compensation);
+                    at += 2 * tile_cells;
+                }
             }
         }
     }
@@ -412,31 +380,91 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
                                         device const float *rows, device const float2 *dense,
                                         device atomic_float *grid, constant Params &p,
                                         SingleRamp ramp) {
-    float powers[MAX_TERMS];
-    spectral_powers(s.spectral, p.term_count, powers);
-    uint sx = t.support.x;
-    uint sy = support_y(t);
     uint w_positive = s.flags & 1u;
-    Routes routes = routes_of(p.adjoint[w_positive], p.gpols, p.npol);
+    constant RouteTable &routes = p.adjoint[w_positive];
     float2 carried[MAX_ROUTES];
+    uchar gpols[MAX_ROUTES];
+    uchar muellers[MAX_ROUTES];
     uint used = 0;
     for (uint r = 0; r < routes.count; ++r) {
         float2 sum = float2(0.0f);
         bool any = false;
+        uchar mask = routes.vpols[r];
         for (uint vpol = 0; vpol < p.npol; ++vpol) {
-            if ((routes.vpols[r] >> vpol) & 1u && weights[index * p.npol + vpol] != 0.0f) {
+            if (((mask >> vpol) & 1u) != 0u && weights[index * p.npol + vpol] != 0.0f) {
                 sum += values[vpol];
                 any = true;
             }
         }
         if (any) {
             carried[used] = sum;
-            routes.gpol[used] = routes.gpol[r];
-            routes.mueller[used] = routes.mueller[r];
+            gpols[used] = routes.gpol[r];
+            muellers[used] = routes.mueller[r];
             used += 1;
         }
     }
+    if (used == 0u) {
+        return;
+    }
+    float powers[MAX_TERMS];
+    spectral_powers(s.spectral, p.term_count, powers);
+    uint sx = t.support.x;
+    uint sy = support_y(t);
     ulong tile_cells = ulong(p.tile_shape.x) * ulong(p.tile_shape.y);
+    int y0 = max(0, s.clip_low.y - s.origin.y);
+    int y1 = min(int(sy), s.clip_high.y - s.origin.y);
+    int x0 = max(0, s.clip_low.x - s.origin.x);
+    int x1 = min(int(sx), s.clip_high.x - s.origin.x);
+    if (y0 >= y1 || x0 >= x1) {
+        return;
+    }
+    if (t.dense == 0u && sx <= 16u) {
+        float rx[16];
+        ulong ox_base = ulong(t.offset) + ulong(s.fine.x) * ulong(sx);
+        ulong oy_base = ulong(t.offset) + ulong(s.fine.y) * ulong(sx);
+        for (int ix = x0; ix < x1; ++ix) {
+            rx[ix] = rows[ox_base + ulong(ix)];
+        }
+        if (p.weighted != 0u) {
+            for (int iy = y0; iy < y1; ++iy) {
+                float wy = rows[oy_base + ulong(iy)];
+                ulong row_cell = ulong(s.origin.y + iy) * ulong(p.tile_shape.x) + ulong(s.origin.x);
+                for (int ix = x0; ix < x1; ++ix) {
+                    float tap = rx[ix] * wy;
+                    ulong cell = row_cell + ulong(ix);
+                    for (uint r = 0; r < used; ++r) {
+                        float base = carried[r].x * tap;
+                        ulong at = 2 * (ulong((s.plane * p.gpols + uint(gpols[r])) * p.terms + p.term_base) * tile_cells + cell);
+                        for (uint term = 0; term < p.term_count; ++term) {
+                            accumulate(grid, at, base * powers[term], p.compensation);
+                            at += 2 * tile_cells;
+                        }
+                    }
+                }
+            }
+        } else {
+            for (int iy = y0; iy < y1; ++iy) {
+                float wy = rows[oy_base + ulong(iy)];
+                ulong row_cell = ulong(s.origin.y + iy) * ulong(p.tile_shape.x) + ulong(s.origin.x);
+                for (int ix = x0; ix < x1; ++ix) {
+                    float tap = rx[ix] * wy;
+                    ulong cell = row_cell + ulong(ix);
+                    for (uint r = 0; r < used; ++r) {
+                        float2 contribution = carried[r] * tap;
+                        ulong at = 2 * (ulong((s.plane * p.gpols + uint(gpols[r])) * p.terms + p.term_base) * tile_cells + cell);
+                        for (uint term = 0; term < p.term_count; ++term) {
+                            float2 value = contribution * powers[term];
+                            accumulate(grid, at, value.x, p.compensation);
+                            accumulate(grid, at + 1, value.y, p.compensation);
+                            at += 2 * tile_cells;
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+    bool conjugate = (s.flags & CONJUGATE_ADJOINT) != 0u;
     for (uint iy = 0; iy < sy; ++iy) {
         int y = s.origin.y + int(iy);
         if (y >= s.clip_low.y && y < s.clip_high.y) {
@@ -446,15 +474,19 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
                 int x = s.origin.x + int(ix);
                 if (x >= s.clip_low.x && x < s.clip_high.x) {
                     ulong cell = row_cell + ulong(x);
+                    uint last_m = 0xffffffffu;
+                    float2 cached_tap = float2(0.0f);
                     for (uint r = 0; r < used; ++r) {
-                        uint gpol = routes.gpol[r];
-                        float2 tap = tap_value_base(t, rows, dense, s, routes.mueller[r], ix, iy,
-                                                    (s.flags & CONJUGATE_ADJOINT) != 0u);
-                        if (ramp.active) {
-                            tap = cmul(tap, cur);
+                        uint m = uint(muellers[r]);
+                        if (m != last_m) {
+                            cached_tap = tap_value_base(t, rows, dense, s, m, ix, iy, conjugate);
+                            if (ramp.active) {
+                                cached_tap = cmul(cached_tap, cur);
+                            }
+                            last_m = m;
                         }
-                        float2 contribution = cmul(carried[r], tap);
-                        ulong at = 2 * (ulong((s.plane * p.gpols + gpol) * p.terms + p.term_base) * tile_cells + cell);
+                        float2 contribution = cmul(carried[r], cached_tap);
+                        ulong at = 2 * (ulong((s.plane * p.gpols + uint(gpols[r])) * p.terms + p.term_base) * tile_cells + cell);
                         for (uint term = 0; term < p.term_count; ++term) {
                             float2 value = contribution * powers[term];
                             accumulate(grid, at, value.x, p.compensation);
@@ -476,12 +508,12 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
 
 static inline void gather_tap_ramped(Sample s, Table t, device const float *rows,
                                      device const float2 *dense, device const float2 *model,
-                                     constant Params &p, thread const Routes &routes,
+                                     constant Params &p, constant RouteTable &routes,
                                      thread const ulong *bases, ulong grid_cells,
                                      uint ix, uint iy, ulong cell, bool conjugate,
                                      bool apply_ramp, float2 ramp, thread float2 *sums) {
     for (uint r = 0; r < routes.count; ++r) {
-        float2 tap = tap_value_base(t, rows, dense, s, routes.mueller[r], ix, iy, conjugate);
+        float2 tap = tap_value_base(t, rows, dense, s, uint(routes.mueller[r]), ix, iy, conjugate);
         if (apply_ramp) {
             tap = cmul(tap, ramp);
         }
@@ -494,8 +526,9 @@ static inline void gather_tap_ramped(Sample s, Table t, device const float *rows
             at += grid_cells;
             power *= s.spectral;
         }
+        uchar mask = routes.vpols[r];
         for (uint vpol = 0; vpol < p.npol; ++vpol) {
-            if ((routes.vpols[r] >> vpol) & 1u) {
+            if ((mask >> vpol) & 1u) {
                 sums[vpol] += gathered;
             }
         }
@@ -519,11 +552,11 @@ static inline void gather_simd(Sample s, Table t, device const float2 *inverse_n
     uint sy = support_y(t);
     uint w_positive = (s.flags >> 1u) & 1u;
     uint2 origin = uint2(s.origin);
-    Routes routes = routes_of(p.forward[w_positive], p.gpols, p.npol);
+    constant RouteTable &routes = p.forward[w_positive];
     ulong grid_cells = ulong(p.grid_shape.x) * ulong(p.grid_shape.y);
     ulong bases[MAX_ROUTES];
     for (uint r = 0; r < routes.count; ++r) {
-        bases[r] = ulong((s.model_plane * p.gpols + routes.gpol[r]) * p.model_terms) * grid_cells;
+        bases[r] = ulong((s.model_plane * p.gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
     }
     for (uint k = lane; k < sx * sy; k += width) {
         uint ix = k % sx;
@@ -555,11 +588,48 @@ static inline void gather_single(Sample s, Table t, device const float2 *inverse
     uint sy = support_y(t);
     uint w_positive = (s.flags >> 1u) & 1u;
     uint2 origin = uint2(s.origin);
-    Routes routes = routes_of(p.forward[w_positive], p.gpols, p.npol);
+    constant RouteTable &routes = p.forward[w_positive];
     ulong grid_cells = ulong(p.grid_shape.x) * ulong(p.grid_shape.y);
     ulong bases[MAX_ROUTES];
     for (uint r = 0; r < routes.count; ++r) {
-        bases[r] = ulong((s.model_plane * p.gpols + routes.gpol[r]) * p.model_terms) * grid_cells;
+        bases[r] = ulong((s.model_plane * p.gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
+    }
+    if (t.dense == 0u && sx <= 16u) {
+        float rx[16];
+        ulong ox_base = ulong(t.offset) + ulong(s.fine.x) * ulong(sx);
+        ulong oy_base = ulong(t.offset) + ulong(s.fine.y) * ulong(sx);
+        for (uint ix = 0; ix < sx; ++ix) {
+            rx[ix] = rows[ox_base + ulong(ix)];
+        }
+        float powers[MAX_TERMS];
+        spectral_powers(s.spectral, p.term_count, powers);
+        for (uint iy = 0; iy < sy; ++iy) {
+            float wy = rows[oy_base + ulong(iy)];
+            ulong row = ulong(origin.y + p.tile_origin.y + iy) * ulong(p.grid_shape.x)
+                        + ulong(origin.x + p.tile_origin.x);
+            for (uint ix = 0; ix < sx; ++ix) {
+                float tap = rx[ix] * wy;
+                ulong cell = row + ix;
+                for (uint r = 0; r < routes.count; ++r) {
+                    float2 gathered = float2(0.0f);
+                    ulong at = bases[r] + cell;
+                    for (uint term = 0; term < p.term_count; ++term) {
+                        gathered += model[at] * (tap * powers[term]);
+                        at += grid_cells;
+                    }
+                    uchar mask = routes.vpols[r];
+                    for (uint vpol = 0; vpol < p.npol; ++vpol) {
+                        if ((mask >> vpol) & 1u) {
+                            sums[vpol] += gathered;
+                        }
+                    }
+                }
+            }
+        }
+        for (uint vpol = 0; vpol < p.npol; ++vpol) {
+            predicted[vpol] = cmul(sums[vpol], inverse_norms[index * p.npol + vpol]);
+        }
+        return;
     }
     for (uint iy = 0; iy < sy; ++iy) {
         ulong row = ulong(origin.y + p.tile_origin.y + iy) * ulong(p.grid_shape.x)

@@ -235,7 +235,7 @@ fn solve_group_flags_disconnected_antennas_instead_of_failing() {
     group.channel_graphs = vec![vec![graph]];
 
     let rows = solve_group(
-        group,
+        &group,
         &BTreeSet::from([0, 1, 2, 3]),
         GainType::T,
         GainSolveMode::Phase,
@@ -312,7 +312,7 @@ fn single_hand_gains_use_the_observed_hand_for_the_initial_guess() {
         }
         group.channel_graphs.push(graphs);
         solve_group(
-            group,
+            &group,
             &antennas,
             GainType::G,
             GainSolveMode::AmplitudePhase,

@@ -146,3 +146,7 @@ pub(crate) fn small_batches() -> bool {
             .is_some_and(|observer| observer.small_batches)
     })
 }
+
+pub(crate) fn is_observing() -> bool {
+    OBSERVER.with_borrow(Option::is_some)
+}

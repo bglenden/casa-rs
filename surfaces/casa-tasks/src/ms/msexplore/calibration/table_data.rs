@@ -1,14 +1,120 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Casacore table metadata and parameter cells for calibration plots.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use casa_core::{ArrayValue, ScalarValue, Value};
 use casa_tables::{Table, TableOptions, add_directory};
 use num_complex::Complex64;
 
 use super::axis::SampleCoordinates;
+
+const SOLUTION_WINDOW_ROWS: usize = 8_192;
+
+struct ScalarColumns {
+    time: Vec<Option<f64>>,
+    interval: Vec<Option<f64>>,
+    scan: Vec<Option<i32>>,
+    field: Vec<Option<i32>>,
+    window: Vec<Option<i32>>,
+    antenna1: Vec<Option<i32>>,
+    antenna2: Vec<Option<i32>>,
+    feed1: Vec<Option<i32>>,
+    observation: Vec<Option<i32>>,
+}
+
+impl ScalarColumns {
+    fn read(table: &Table) -> Self {
+        let rows = table.row_count();
+        let read_f64 = |col: &str| -> Vec<Option<f64>> {
+            table
+                .column_accessor(col)
+                .and_then(|acc| acc.scalar_cells_owned())
+                .map(|cells| {
+                    cells
+                        .into_iter()
+                        .map(|cell| match cell {
+                            Some(ScalarValue::Float64(v)) => Some(v),
+                            Some(ScalarValue::Float32(v)) => Some(f64::from(v)),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_else(|_| vec![None; rows])
+        };
+        let read_i32 = |col: &str| -> Vec<Option<i32>> {
+            table
+                .column_accessor(col)
+                .and_then(|acc| acc.scalar_cells_owned())
+                .map(|cells| {
+                    cells
+                        .into_iter()
+                        .map(|cell| match cell {
+                            Some(ScalarValue::Int32(v)) => Some(v),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_else(|_| vec![None; rows])
+        };
+        Self {
+            time: read_f64("TIME"),
+            interval: read_f64("INTERVAL"),
+            scan: read_i32("SCAN_NUMBER"),
+            field: read_i32("FIELD_ID"),
+            window: read_i32("SPECTRAL_WINDOW_ID"),
+            antenna1: read_i32("ANTENNA1"),
+            antenna2: read_i32("ANTENNA2"),
+            feed1: read_i32("FEED1"),
+            observation: read_i32("OBSERVATION_ID"),
+        }
+    }
+}
+
+#[derive(Default)]
+struct SolutionWindow {
+    start: usize,
+    values: Vec<Option<Arc<ArrayValue>>>,
+    flags: Vec<Option<Arc<ArrayValue>>>,
+    snr: Vec<Option<Arc<ArrayValue>>>,
+    weights: Vec<Option<Arc<ArrayValue>>>,
+}
+
+impl SolutionWindow {
+    fn contains(&self, row: usize) -> bool {
+        row >= self.start && row < self.start + self.values.len()
+    }
+
+    fn load(table: &Table, parameter_column: &str, row: usize) -> Result<Self, String> {
+        let row_count = table.row_count();
+        let start = (row / SOLUTION_WINDOW_ROWS) * SOLUTION_WINDOW_ROWS;
+        let end = (start + SOLUTION_WINDOW_ROWS).min(row_count);
+        let rows: Vec<usize> = (start..end).collect();
+        let read_req = |col: &str| -> Result<Vec<Option<Arc<ArrayValue>>>, String> {
+            table
+                .column_accessor(col)
+                .and_then(|acc| acc.array_cells_owned_uncached(&rows))
+                .map(|cells| cells.into_iter().map(|cell| cell.map(Arc::new)).collect())
+                .map_err(|error| error.to_string())
+        };
+        let read_opt = |col: &str| -> Vec<Option<Arc<ArrayValue>>> {
+            if !has_column(table, col) {
+                return Vec::new();
+            }
+            read_req(col).unwrap_or_default()
+        };
+        Ok(Self {
+            start,
+            values: read_req(parameter_column)?,
+            flags: read_req("FLAG")?,
+            snr: read_opt("SNR"),
+            weights: read_opt("WEIGHT"),
+        })
+    }
+}
 
 pub(super) struct CalibrationTable {
     pub(super) table: Table,
@@ -17,6 +123,8 @@ pub(super) struct CalibrationTable {
     pub(super) fields: Vec<Field>,
     pub(super) subtype: String,
     pub(super) parameter_column: &'static str,
+    scalars: ScalarColumns,
+    solutions: RefCell<SolutionWindow>,
 }
 
 pub(super) struct Window {
@@ -40,12 +148,12 @@ pub(super) struct Field {
     pub(super) flagged: bool,
 }
 
-pub(super) struct Solution<'a> {
+pub(super) struct Solution {
     pub(super) coordinates: SampleCoordinates,
-    pub(super) values: &'a ArrayValue,
-    pub(super) flags: &'a ArrayValue,
-    pub(super) snr: Option<&'a ArrayValue>,
-    weights: Option<&'a ArrayValue>,
+    pub(super) values: Arc<ArrayValue>,
+    pub(super) flags: Arc<ArrayValue>,
+    pub(super) snr: Option<Arc<ArrayValue>>,
+    weights: Option<Arc<ArrayValue>>,
 }
 
 impl CalibrationTable {
@@ -79,6 +187,7 @@ impl CalibrationTable {
         let fields = (0..field_table.row_count())
             .map(|row| Field::read(&field_table, row))
             .collect();
+        let scalars = ScalarColumns::read(&table);
         Ok(Self {
             table,
             windows,
@@ -86,6 +195,8 @@ impl CalibrationTable {
             fields,
             subtype,
             parameter_column,
+            scalars,
+            solutions: RefCell::new(SolutionWindow::default()),
         })
     }
 
@@ -119,32 +230,68 @@ impl CalibrationTable {
     }
 
     pub(super) fn coordinates(&self, row: usize) -> Result<SampleCoordinates, String> {
-        let table = &self.table;
+        let s = &self.scalars;
         Ok(SampleCoordinates {
             row,
             channel: 0,
             receptor: 0,
             frequency_ghz: 0.0,
-            time: number(table, row, "TIME").ok_or("calibration row has no TIME")?,
-            interval: number(table, row, "INTERVAL").unwrap_or_default(),
-            scan: integer(table, row, "SCAN_NUMBER").unwrap_or(-1),
-            field: integer(table, row, "FIELD_ID").unwrap_or(-1),
-            window: integer(table, row, "SPECTRAL_WINDOW_ID")
+            time: s
+                .time
+                .get(row)
+                .copied()
+                .flatten()
+                .ok_or("calibration row has no TIME")?,
+            interval: s.interval.get(row).copied().flatten().unwrap_or_default(),
+            scan: s.scan.get(row).copied().flatten().unwrap_or(-1),
+            field: s.field.get(row).copied().flatten().unwrap_or(-1),
+            window: s
+                .window
+                .get(row)
+                .copied()
+                .flatten()
                 .ok_or("calibration row has no SPECTRAL_WINDOW_ID")?,
             antennas: [
-                integer(table, row, "ANTENNA1").unwrap_or(-1),
-                integer(table, row, "ANTENNA2").unwrap_or(-1),
+                s.antenna1.get(row).copied().flatten().unwrap_or(-1),
+                s.antenna2.get(row).copied().flatten().unwrap_or(-1),
             ],
-            feed1: integer(table, row, "FEED1").unwrap_or(-1),
-            observation: integer(table, row, "OBSERVATION_ID").unwrap_or(-1),
+            feed1: s.feed1.get(row).copied().flatten().unwrap_or(-1),
+            observation: s.observation.get(row).copied().flatten().unwrap_or(-1),
         })
     }
 
-    pub(super) fn solution(&self, coordinates: SampleCoordinates) -> Result<Solution<'_>, String> {
-        let table = &self.table;
+    pub(super) fn solution(&self, coordinates: SampleCoordinates) -> Result<Solution, String> {
         let row = coordinates.row;
-        let values = array(table, row, self.parameter_column)?;
-        let flags = array(table, row, "FLAG")?;
+        let mut window = self.solutions.borrow_mut();
+        if !window.contains(row)
+            && let Ok(loaded) = SolutionWindow::load(&self.table, self.parameter_column, row)
+        {
+            *window = loaded;
+        }
+        if window.contains(row) {
+            let offset = row - window.start;
+            let val = window.values.get(offset).and_then(Option::as_ref).cloned();
+            let flg = window.flags.get(offset).and_then(Option::as_ref).cloned();
+            if let (Some(values), Some(flags)) = (val, flg) {
+                let snr = window.snr.get(offset).and_then(Option::as_ref).cloned();
+                let weights = window.weights.get(offset).and_then(Option::as_ref).cloned();
+                if values.shape().len() != 2 || flags.shape() != values.shape() {
+                    return Err(format!(
+                        "calibration row {row} needs matching receptor/channel parameter and FLAG axes"
+                    ));
+                }
+                return Ok(Solution {
+                    coordinates,
+                    values,
+                    flags,
+                    snr,
+                    weights,
+                });
+            }
+        }
+        let table = &self.table;
+        let values = Arc::new(array(table, row, self.parameter_column)?.clone());
+        let flags = Arc::new(array(table, row, "FLAG")?.clone());
         if values.shape().len() != 2 || flags.shape() != values.shape() {
             return Err(format!(
                 "calibration row {row} needs matching receptor/channel parameter and FLAG axes"
@@ -154,16 +301,16 @@ impl CalibrationTable {
             coordinates,
             values,
             flags,
-            snr: array(table, row, "SNR").ok(),
-            weights: array(table, row, "WEIGHT").ok(),
+            snr: array(table, row, "SNR").ok().cloned().map(Arc::new),
+            weights: array(table, row, "WEIGHT").ok().cloned().map(Arc::new),
         })
     }
 }
 
-impl Solution<'_> {
+impl Solution {
     pub(super) fn value(&self, receptor: usize, channel: usize) -> Option<Complex64> {
         let index = [receptor, channel];
-        match self.values {
+        match self.values.as_ref() {
             ArrayValue::Complex32(values) => values
                 .get(index)
                 .copied()
@@ -181,7 +328,7 @@ impl Solution<'_> {
 
     pub(super) fn snr(&self, receptor: usize, channel: usize) -> Option<f64> {
         let index = [receptor, channel];
-        match self.snr? {
+        match self.snr.as_deref()? {
             ArrayValue::Float32(values) => values.get(index).map(|&value| f64::from(value)),
             ArrayValue::Float64(values) => values.get(index).copied(),
             _ => None,
@@ -190,7 +337,7 @@ impl Solution<'_> {
 
     pub(super) fn weight(&self, receptor: usize, channel: usize) -> f64 {
         let index = [receptor, channel];
-        match self.weights {
+        match self.weights.as_deref() {
             Some(ArrayValue::Float32(values)) => values.get(index).map(|&value| f64::from(value)),
             Some(ArrayValue::Float64(values)) => values.get(index).copied(),
             _ => None,
@@ -200,7 +347,7 @@ impl Solution<'_> {
     }
 
     pub(super) fn flagged(&self, receptor: usize, channel: usize) -> bool {
-        let ArrayValue::Bool(flags) = self.flags else {
+        let ArrayValue::Bool(flags) = self.flags.as_ref() else {
             return true;
         };
         flags.get([receptor, channel]).copied().unwrap_or(true)

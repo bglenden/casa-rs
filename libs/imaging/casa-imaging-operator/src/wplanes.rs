@@ -2,13 +2,16 @@
 //! The W-projection kernel set, pinned to CASA `WPConvFunc::findConvFunction`
 //! (`TransformMachines2/WPConvFunc.cc`), `WProjectFT` and `wprojgrid.f`.
 
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use num_complex::{Complex32, Complex64};
 
 use crate::convolution::{
     CellHold, ConvolutionFunctionSet, DenseCell, GridEdge, ImageCorrection, KernelNormalisation,
     MuellerRouting, RowContext, TapFootprint, TapLayout,
 };
-use crate::dense::{dense_cell_from_quadrant, dense_cell_from_quadrant_bytes};
+use crate::dense::{dense_cell_from_quadrant_bytes, dense_cell_from_quadrant_fn};
 use crate::error::OperatorError;
 use crate::fft::PlaneFft;
 use crate::geometry::{GridGeometry, GridPadding, next_larger_even_composite};
@@ -22,6 +25,9 @@ const W_OVERSAMPLING: u16 = 4;
 /// `WPConvFunc`: a plane's support reaches the last fine pixel whose
 /// modulus exceeds this fraction of the peak-normalised plane.
 const SUPPORT_THRESHOLD: f64 = 1.0e-3;
+/// Per-lane thread spawn and scoped-handle bookkeeping when building planes
+/// across multiple lanes.
+const LANE_OVERHEAD_BYTES: usize = 4096;
 
 /// The most w-planes a set holds: a plane is keyed by a 16-bit index
 /// ([`CfKey::group`]).
@@ -150,66 +156,131 @@ impl WLayout {
         })
     }
 
-    /// Side of the positive quadrant kept of each plane's screen.
-    const fn quadrant_side(self) -> usize {
-        self.conv_size / 2 - 1
+    /// Worker lanes used for transforming planes `1..self.planes`.
+    fn lanes(self, workers: usize) -> usize {
+        if self.planes <= 2 {
+            1
+        } else {
+            workers.clamp(1, self.planes - 1)
+        }
+    }
+}
+
+/// Shared read-only parameters for transforming individual W-projection planes.
+struct WPlaneParams<'a> {
+    conv_size: usize,
+    inner: usize,
+    sampling: u16,
+    w_scale: f64,
+    screen_increment: [f64; 2],
+    taper: &'a [f64],
+}
+
+/// Sets `failed` when a worker unwinds so peer lanes stop before their next plane.
+struct StopOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for StopOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
     }
 }
 
 impl WPlanes {
-    /// Build the planes for `geometry`'s image on its CASA-padded grid:
-    /// [`Self::screens`], then [`WScreens::finish`].
+    /// Build the planes for `geometry`'s image on its CASA-padded grid on one
+    /// worker lane without an external cell admission hook.
     ///
     /// # Errors
     ///
-    /// As those two stages.
+    /// As [`Self::build_admitted`].
     pub fn new(
         geometry: &GridGeometry,
         polarization: &PolarizationRouting,
         count: WPlaneCount,
     ) -> Result<Self, OperatorError> {
-        Self::screens(geometry, polarization, count)?.finish()
+        Self::new_parallel(geometry, polarization, count, 1)
     }
 
-    /// Bytes [`Self::screens`] holds at most for `geometry` and `count`:
-    /// the screen every plane is transformed on and its planning, each
-    /// plane's quadrant, its support and the taper.
+    /// Build the planes on up to `workers` lanes without an external cell
+    /// admission hook.
     ///
     /// # Errors
     ///
-    /// The plane count resolves to zero.
+    /// As [`Self::build_admitted`].
+    pub fn new_parallel(
+        geometry: &GridGeometry,
+        polarization: &PolarizationRouting,
+        count: WPlaneCount,
+        workers: usize,
+    ) -> Result<Self, OperatorError> {
+        Self::build_admitted(geometry, polarization, count, workers, |_| Ok(()))
+    }
+
+    /// Temporary heap bytes [`Self::build_admitted`] holds at most beside the
+    /// retained set on up to `workers` lanes: one complex screen per active
+    /// lane, the serialized FFT planning scratch, the sky taper, the per-plane
+    /// slot table and scoped-thread bookkeeping.
+    ///
+    /// # Errors
+    ///
+    /// The plane count resolves to zero, exceeds [`MAX_W_PLANES`], or the grid
+    /// is not CASA-padded.
     pub fn screens_bytes(
+        geometry: &GridGeometry,
+        count: WPlaneCount,
+        workers: usize,
+    ) -> Result<u64, OperatorError> {
+        let layout = WLayout::new(geometry, count)?;
+        let lanes = layout.lanes(workers);
+        let screen = layout.conv_size * layout.conv_size * size_of::<Complex64>();
+        let taper = layout.conv_size / usize::from(layout.sampling) * size_of::<f64>();
+        let slots = layout.planes * size_of::<Option<DenseCell>>();
+        let overhead = if lanes > 1 {
+            lanes * LANE_OVERHEAD_BYTES
+        } else {
+            0
+        };
+        Ok((lanes * screen + taper + slots + overhead) as u64
+            + casa_fft::planning_bytes::<f64>(layout.conv_size * layout.conv_size))
+    }
+
+    /// Resident heap bytes [`Self`] holds beside its per-plane dense cells:
+    /// the plane table, Mueller routing and image-domain corrections.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::screens_bytes`].
+    pub fn fixed_resident_bytes(
         geometry: &GridGeometry,
         count: WPlaneCount,
     ) -> Result<u64, OperatorError> {
         let layout = WLayout::new(geometry, count)?;
-        let side = layout.quadrant_side();
-        let quadrant = side * side * size_of::<Complex32>() + size_of::<Vec<Complex32>>();
-        Ok(
-            (layout.conv_size * layout.conv_size * size_of::<Complex64>()
-                + layout.planes * (quadrant + size_of::<usize>())
-                + layout.conv_size / usize::from(layout.sampling) * size_of::<f64>())
-                as u64
-                + casa_fft::planning_bytes::<f64>(layout.conv_size * layout.conv_size)
-                + MuellerRouting::MAXIMUM_BYTES,
-        )
+        Ok((layout.planes * size_of::<DenseCell>()) as u64
+            + MuellerRouting::MAXIMUM_BYTES
+            + ImageCorrection::bytes(geometry.grid_shape()))
     }
 
-    /// The first stage of building the planes: transform every plane on its
-    /// screen and keep its positive quadrant, normalised to plane 0's peak,
-    /// with its support. [`WScreens::kernel_bytes`] then says what the
-    /// kernels cropped from them hold before [`WScreens::finish`] builds
-    /// them.
+    /// Build the planes on up to `workers` lanes, cropping each plane directly
+    /// from its transformed screen into its [`DenseCell`] without retaining
+    /// uncropped quadrants. Calls `admit_cell(bytes)` with the exact byte size
+    /// of each plane's dense cell immediately before allocating it.
     ///
     /// # Errors
     ///
-    /// The plane count resolves to zero, the FFT cannot be planned, or the
-    /// plane-0 kernel has no peak.
-    pub fn screens(
+    /// The plane count resolves to zero or exceeds [`MAX_W_PLANES`], the FFT
+    /// cannot be planned, the plane-0 kernel has no peak or no positive
+    /// integral, or `admit_cell` refuses a plane's cell.
+    pub fn build_admitted<E>(
         geometry: &GridGeometry,
         polarization: &PolarizationRouting,
         count: WPlaneCount,
-    ) -> Result<WScreens, OperatorError> {
+        workers: usize,
+        admit_cell: impl Fn(u64) -> Result<(), E> + Sync,
+    ) -> Result<Self, E>
+    where
+        E: From<OperatorError> + Send,
+    {
         let layout = WLayout::new(geometry, count)?;
         let WLayout {
             planes,
@@ -230,75 +301,56 @@ impl WPlanes {
             increment[0] * f64::from(sampling) * f64::from(padding * nx as f32) / conv_size as f64,
             increment[1] * f64::from(sampling) * f64::from(padding * ny as f32) / conv_size as f64,
         ];
-        let quadrant_side = layout.quadrant_side();
-        let correction_axis = |len: usize| {
-            (0..len)
-                .map(|index| grdsf((index as f64 - (len / 2) as f64).abs() / (len / 2) as f64))
-                .collect::<Vec<_>>()
-        };
-        let taper = correction_axis(inner);
-        let mut fft = PlaneFft::<f64>::new([conv_size, conv_size], false)?;
-        let mut screen = vec![Complex64::default(); conv_size * conv_size];
-        let mut quadrants = Vec::with_capacity(planes);
-        let mut peak = 0.0;
-        for plane in 0..planes {
-            // Plane `i` holds `w = i²/wScale`; with one plane CASA's
-            // `wScale` is zero and `makeGWplane` divides zero by zero, so
-            // the one-plane set takes the zero-w kernel instead.
-            let w = if planes > 1 {
-                (plane * plane) as f64 / w_scale
-            } else {
-                0.0
-            };
-            make_w_plane(&mut screen, conv_size, inner, screen_increment, &taper, w);
-            fft.transform(&mut screen, false)?;
-            let centre = conv_size / 2;
-            if plane == 0 {
-                peak = screen[centre * conv_size + centre].norm();
-                if !peak.is_finite() || peak <= 0.0 {
-                    return Err(OperatorError::ConvolutionFunction {
-                        reason: "the W-projection plane-0 kernel has no peak",
-                    });
-                }
-            }
-            let mut quadrant = Vec::with_capacity(quadrant_side * quadrant_side);
-            for y in 0..quadrant_side {
-                for x in 0..quadrant_side {
-                    let value = screen[(centre + y) * conv_size + centre + x] / peak;
-                    quadrant.push(Complex32::new(value.re as f32, value.im as f32));
-                }
-            }
-            quadrants.push(quadrant);
-        }
-        // Support per plane from the peak-normalised quadrant.
-        let fallback = conv_size / 2 / usize::from(sampling) - 1;
-        let supports = quadrants
-            .iter()
-            .map(|quadrant| {
-                let mut support = fallback;
-                for trial in (1..=conv_size / 2 - 2).rev() {
-                    if f64::from(quadrant[trial].norm()) > SUPPORT_THRESHOLD
-                        || f64::from(quadrant[trial * quadrant_side].norm()) > SUPPORT_THRESHOLD
-                    {
-                        support = (0.5 + trial as f64 / f64::from(sampling)) as usize + 1;
-                        if support * usize::from(sampling) * 2 >= conv_size {
-                            support = fallback;
-                        }
-                        break;
-                    }
-                }
-                support
-            })
+        let taper = (0..inner)
+            .map(|index| grdsf((index as f64 - (inner / 2) as f64).abs() / (inner / 2) as f64))
             .collect::<Vec<_>>();
-        Ok(WScreens {
-            w_scale,
+        let params = WPlaneParams {
             conv_size,
+            inner,
             sampling,
-            quadrant_side,
-            quadrants,
-            supports,
-            grid: geometry.grid_shape(),
+            w_scale,
+            screen_increment,
+            taper: &taper,
+        };
+
+        let mut fft0 = PlaneFft::<f64>::new([conv_size, conv_size], false)?;
+        let mut screen0 = vec![Complex64::default(); conv_size * conv_size];
+        let (peak, scale, cell0) = build_plane_zero(&mut screen0, &mut fft0, &params, &admit_cell)?;
+
+        let mut slots = Vec::with_capacity(planes);
+        slots.resize_with(planes, || None);
+        slots[0] = Some(cell0);
+
+        if planes > 1 {
+            let lanes = layout.lanes(workers);
+            build_remaining_planes(
+                &mut screen0,
+                &mut fft0,
+                &params,
+                planes,
+                lanes,
+                peak,
+                scale,
+                &mut slots,
+                &admit_cell,
+            )?;
+        }
+        drop(screen0);
+        drop(fft0);
+        drop(taper);
+
+        let mut cells = Vec::with_capacity(planes);
+        for slot in slots {
+            cells.push(slot.expect("every w-plane was built"));
+        }
+        let max_half_support = cells.last().expect("at least one plane").support()[0] / 2;
+        Ok(WPlanes {
+            max_half_support,
+            planes: cells,
+            w_scale,
+            screen_size: conv_size,
             mueller: MuellerRouting::scalar(polarization.pol_map(), polarization.grid_pols()),
+            correction: build_correction(geometry.grid_shape(), sampling),
         })
     }
 
@@ -315,168 +367,276 @@ impl WPlanes {
     }
 }
 
-/// The planes of a W-projection set transformed on their screens, each
-/// plane's positive quadrant and its support, before their kernels are
-/// cropped ([`WPlanes::screens`], [`Self::finish`]).
-#[derive(Debug)]
-pub struct WScreens {
-    w_scale: f64,
-    conv_size: usize,
-    sampling: u16,
-    quadrant_side: usize,
-    quadrants: Vec<Vec<Complex32>>,
-    supports: Vec<usize>,
-    grid: [usize; 2],
-    mueller: MuellerRouting,
+/// Transform plane 0 (`w = 0`), extract its peak and real support integral,
+/// admit its dense cell and pack it directly from `screen`.
+fn build_plane_zero<E>(
+    screen: &mut [Complex64],
+    fft: &mut PlaneFft<f64>,
+    params: &WPlaneParams<'_>,
+    admit_cell: &(impl Fn(u64) -> Result<(), E> + Sync),
+) -> Result<(f64, f32, DenseCell), E>
+where
+    E: From<OperatorError>,
+{
+    make_w_plane(
+        screen,
+        params.conv_size,
+        params.inner,
+        params.screen_increment,
+        params.taper,
+        0.0,
+    );
+    fft.transform(screen, false)?;
+    let centre = params.conv_size / 2;
+    let peak = screen[centre * params.conv_size + centre].norm();
+    if !peak.is_finite() || peak <= 0.0 {
+        return Err(OperatorError::ConvolutionFunction {
+            reason: "the W-projection plane-0 kernel has no peak",
+        }
+        .into());
+    }
+    let support = support_of_screen(screen, params.conv_size, params.sampling, peak);
+    let mut integral = 0.0;
+    for iy in -(support as i64)..=support as i64 {
+        for ix in -(support as i64)..=support as i64 {
+            let x = ix.unsigned_abs() as usize * usize::from(params.sampling);
+            let y = iy.unsigned_abs() as usize * usize::from(params.sampling);
+            integral += f64::from(quadrant_pixel(screen, params.conv_size, peak, x, y).re);
+        }
+    }
+    if !integral.is_finite() || integral <= 0.0 {
+        return Err(OperatorError::ConvolutionFunction {
+            reason: "the W-projection convolution function integral is not positive",
+        }
+        .into());
+    }
+    let scale = (1.0 / integral) as f32;
+    let half_support = u16::try_from(support).expect("support fits u16");
+    admit_cell(dense_cell_from_quadrant_bytes(
+        params.sampling,
+        half_support,
+    ))?;
+    let cell = cell_from_screen(
+        screen,
+        params.conv_size,
+        peak,
+        scale,
+        params.sampling,
+        half_support,
+    );
+    Ok((peak, scale, cell))
 }
 
-impl WScreens {
-    /// Bytes the screens hold: every plane's quadrant and support, and the
-    /// set's Mueller routing.
-    #[must_use]
-    pub fn bytes(&self) -> u64 {
-        (self
-            .quadrants
-            .iter()
-            .map(|quadrant| quadrant.capacity() * size_of::<Complex32>())
-            .sum::<usize>()
-            + self.quadrants.capacity() * size_of::<Vec<Complex32>>()
-            + self.supports.capacity() * size_of::<usize>()) as u64
-            + self.mueller.bytes()
-    }
+/// Transform and pack one plane (`plane >= 1`) directly from `screen`.
+fn build_plane_cell<E>(
+    screen: &mut [Complex64],
+    fft: &mut PlaneFft<f64>,
+    params: &WPlaneParams<'_>,
+    plane: usize,
+    peak: f64,
+    scale: f32,
+    admit_cell: &(impl Fn(u64) -> Result<(), E> + Sync),
+) -> Result<DenseCell, E>
+where
+    E: From<OperatorError>,
+{
+    let w = (plane * plane) as f64 / params.w_scale;
+    make_w_plane(
+        screen,
+        params.conv_size,
+        params.inner,
+        params.screen_increment,
+        params.taper,
+        w,
+    );
+    fft.transform(screen, false)?;
+    let support = support_of_screen(screen, params.conv_size, params.sampling, peak);
+    let half_support = u16::try_from(support).expect("support fits u16");
+    admit_cell(dense_cell_from_quadrant_bytes(
+        params.sampling,
+        half_support,
+    ))?;
+    Ok(cell_from_screen(
+        screen,
+        params.conv_size,
+        peak,
+        scale,
+        params.sampling,
+        half_support,
+    ))
+}
 
-    /// Bytes [`Self::finish`] allocates beside the screens: the kernels it
-    /// crops from them, which the set keeps ([`WPlanes::resident_bytes`]),
-    /// one cropped quadrant at a time and the corrections.
-    #[must_use]
-    pub fn kernel_bytes(&self) -> u64 {
-        let side = self.cropped_side();
-        self.supports
-            .iter()
-            .map(|support| {
-                dense_cell_from_quadrant_bytes(
-                    self.sampling,
-                    u16::try_from(*support).expect("support fits u16"),
-                )
-            })
-            .sum::<u64>()
-            + (self.supports.len() * size_of::<DenseCell>() + side * side * size_of::<Complex32>())
-                as u64
-            + ImageCorrection::bytes(self.grid)
+/// Transform planes `1..planes` on `lanes` threads, reusing `screen0` and
+/// `fft0` on the calling thread and spawning `lanes - 1` peer lanes.
+#[allow(clippy::too_many_arguments)]
+fn build_remaining_planes<E>(
+    screen0: &mut [Complex64],
+    fft0: &mut PlaneFft<f64>,
+    params: &WPlaneParams<'_>,
+    planes: usize,
+    lanes: usize,
+    peak: f64,
+    scale: f32,
+    slots: &mut [Option<DenseCell>],
+    admit_cell: &(impl Fn(u64) -> Result<(), E> + Sync),
+) -> Result<(), E>
+where
+    E: From<OperatorError> + Send,
+{
+    if lanes <= 1 {
+        for (plane, slot) in slots.iter_mut().enumerate().skip(1) {
+            *slot = Some(build_plane_cell(
+                screen0, fft0, params, plane, peak, scale, admit_cell,
+            )?);
+        }
+        return Ok(());
     }
-
-    /// Side of the quadrant every kernel is cropped from: the last plane's
-    /// support and two more pixels, at the oversampling.
-    fn cropped_side(&self) -> usize {
-        let last_support = *self.supports.last().expect("at least one plane");
-        (2 * (last_support + 2) * usize::from(self.sampling)).min(self.conv_size) / 2 - 1
-    }
-
-    /// The second stage of building the planes: crop every plane to the
-    /// last plane's support, normalise all of them by plane 0's integral
-    /// over its support, and form the corrections.
-    ///
-    /// # Errors
-    ///
-    /// The plane-0 kernel has no positive integral.
-    pub fn finish(self) -> Result<WPlanes, OperatorError> {
-        let cropped_side = self.cropped_side();
-        let Self {
-            w_scale,
-            conv_size,
-            sampling,
-            quadrant_side,
-            quadrants,
-            supports,
-            grid,
-            mueller,
-        } = self;
-        // Crop every plane to the last plane's support and normalise all
-        // of them by the plane-0 integral over its support.
-        let last_support = *supports.last().expect("at least one plane");
-        let mut integral = 0.0;
-        for iy in -(supports[0] as i64)..=supports[0] as i64 {
-            for ix in -(supports[0] as i64)..=supports[0] as i64 {
-                let x = ix.unsigned_abs() as usize * usize::from(sampling);
-                let y = iy.unsigned_abs() as usize * usize::from(sampling);
-                integral += f64::from(quadrants[0][y * quadrant_side + x].re);
+    let next = AtomicUsize::new(1);
+    let failed = AtomicBool::new(false);
+    let shared_slots = Mutex::new(slots);
+    let run_lane = |screen: &mut [Complex64], fft: &mut PlaneFft<f64>| -> Result<(), E> {
+        let _stop = StopOnPanic(&failed);
+        while !failed.load(Ordering::Relaxed) {
+            let plane = next.fetch_add(1, Ordering::Relaxed);
+            if plane >= planes {
+                break;
+            }
+            match build_plane_cell(screen, fft, params, plane, peak, scale, admit_cell) {
+                Ok(cell) => {
+                    shared_slots.lock().expect("w-plane slots lock poisoned")[plane] = Some(cell);
+                }
+                Err(error) => {
+                    failed.store(true, Ordering::Relaxed);
+                    return Err(error);
+                }
             }
         }
-        if !integral.is_finite() || integral <= 0.0 {
-            return Err(OperatorError::ConvolutionFunction {
-                reason: "the W-projection convolution function integral is not positive",
-            });
+        Ok(())
+    };
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let conv_size = params.conv_size;
+    let first_error = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(lanes - 1);
+        for _ in 1..lanes {
+            let dispatch = dispatch.clone();
+            handles.push(scope.spawn(move || {
+                tracing::dispatcher::with_default(&dispatch, || {
+                    let mut fft = PlaneFft::<f64>::new([conv_size, conv_size], false)?;
+                    let mut screen = vec![Complex64::default(); conv_size * conv_size];
+                    run_lane(&mut screen, &mut fft)
+                })
+            }));
         }
-        let scale = (1.0 / integral) as f32;
-        let cells = quadrants
-            .iter()
-            .zip(&supports)
-            .map(|(quadrant, support)| {
-                let mut cropped_quadrant = Vec::with_capacity(cropped_side * cropped_side);
-                for y in 0..cropped_side {
-                    for x in 0..cropped_side {
-                        cropped_quadrant.push(quadrant[y * quadrant_side + x] * scale);
-                    }
-                }
-                let half_support = u16::try_from(*support).expect("support fits u16");
-                dense_cell_from_quadrant(&cropped_quadrant, cropped_side, sampling, half_support)
-            })
-            .collect::<Vec<_>>();
-        // `WProjectFT`'s sinc of the oversampled kernel cell: `getImage`
-        // tabulates it over `max(nx, ny)` for both axes and divides the
-        // image by `correctX1D · sinc`; `initializeToVis` tabulates it per
-        // axis and divides the model by `correctX1D / sinc`, so the model is
-        // multiplied by the sinc the image is divided by (the `MosaicFT`
-        // asymmetry).
-        let [grid_nx, grid_ny] = grid;
-        let sinc = |len: usize, index: usize| {
-            let x = std::f64::consts::PI * (index as f64 - (len / 2) as f64)
-                / (len as f64 * f64::from(sampling));
-            if index == len / 2 { 1.0 } else { x.sin() / x }
-        };
-        let spheroidal = |len: usize, index: usize| {
-            let nu = ((index as f64 - (len / 2) as f64).abs() / (len / 2) as f64).clamp(0.0, 1.0);
-            grdsf(nu)
-        };
-        let sinc_len = grid_nx.max(grid_ny);
-        let image_correction = |len: usize| {
-            (0..len)
-                .map(|index| {
-                    let value = spheroidal(len, index) * sinc(sinc_len, index);
-                    if value.abs() > 1.0e-6 {
-                        1.0 / value
-                    } else {
-                        0.0
-                    }
-                })
-                .collect::<Vec<_>>()
-        };
-        let model_correction = |len: usize| {
-            (0..len)
-                .map(|index| {
-                    let value = spheroidal(len, index);
-                    if value.abs() > 1.0e-6 {
-                        sinc(len, index) / value
-                    } else {
-                        0.0
-                    }
-                })
-                .collect::<Vec<_>>()
-        };
-        Ok(WPlanes {
-            max_half_support: u16::try_from(last_support).expect("support fits u16"),
-            planes: cells,
-            w_scale,
-            screen_size: conv_size,
-            mueller,
-            correction: ImageCorrection::split(
-                image_correction(grid_nx),
-                image_correction(grid_ny),
-                model_correction(grid_nx),
-                model_correction(grid_ny),
-            ),
-        })
+        let mut first_error = run_lane(screen0, fft0).err();
+        for handle in handles {
+            if let Err(error) = handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        first_error
+    });
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
+}
+
+/// Positive-quadrant pixel `(x, y)` of a transformed W-plane screen, normalised
+/// to plane 0's peak and narrowed to `Complex32` as CASA `WPConvFunc` stores it.
+#[inline]
+fn quadrant_pixel(
+    screen: &[Complex64],
+    conv_size: usize,
+    peak: f64,
+    x: usize,
+    y: usize,
+) -> Complex32 {
+    let centre = conv_size / 2;
+    let value = screen[(centre + y) * conv_size + centre + x] / peak;
+    Complex32::new(value.re as f32, value.im as f32)
+}
+
+/// Support of one plane from the peak-normalised positive axes of its screen.
+fn support_of_screen(screen: &[Complex64], conv_size: usize, sampling: u16, peak: f64) -> usize {
+    let fallback = conv_size / 2 / usize::from(sampling) - 1;
+    let mut support = fallback;
+    for trial in (1..=conv_size / 2 - 2).rev() {
+        if f64::from(quadrant_pixel(screen, conv_size, peak, trial, 0).norm()) > SUPPORT_THRESHOLD
+            || f64::from(quadrant_pixel(screen, conv_size, peak, 0, trial).norm())
+                > SUPPORT_THRESHOLD
+        {
+            support = (0.5 + trial as f64 / f64::from(sampling)) as usize + 1;
+            if support * usize::from(sampling) * 2 >= conv_size {
+                support = fallback;
+            }
+            break;
+        }
+    }
+    support
+}
+
+/// Pack one plane's dense cell directly from its transformed screen.
+fn cell_from_screen(
+    screen: &[Complex64],
+    conv_size: usize,
+    peak: f64,
+    scale: f32,
+    sampling: u16,
+    half_support: u16,
+) -> DenseCell {
+    dense_cell_from_quadrant_fn(sampling, half_support, |x, y| {
+        quadrant_pixel(screen, conv_size, peak, x, y) * scale
+    })
+}
+
+/// `WProjectFT`'s sinc of the oversampled kernel cell paired with the
+/// spheroidal taper (`getImage` divides by `correctX1D · sinc`;
+/// `initializeToVis` divides the model by `correctX1D / sinc`).
+fn build_correction([grid_nx, grid_ny]: [usize; 2], sampling: u16) -> ImageCorrection {
+    let sinc = |len: usize, index: usize| {
+        let x = std::f64::consts::PI * (index as f64 - (len / 2) as f64)
+            / (len as f64 * f64::from(sampling));
+        if index == len / 2 { 1.0 } else { x.sin() / x }
+    };
+    let spheroidal = |len: usize, index: usize| {
+        let nu = ((index as f64 - (len / 2) as f64).abs() / (len / 2) as f64).clamp(0.0, 1.0);
+        grdsf(nu)
+    };
+    let sinc_len = grid_nx.max(grid_ny);
+    let image_correction = |len: usize| {
+        (0..len)
+            .map(|index| {
+                let value = spheroidal(len, index) * sinc(sinc_len, index);
+                if value.abs() > 1.0e-6 {
+                    1.0 / value
+                } else {
+                    0.0
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let model_correction = |len: usize| {
+        (0..len)
+            .map(|index| {
+                let value = spheroidal(len, index);
+                if value.abs() > 1.0e-6 {
+                    sinc(len, index) / value
+                } else {
+                    0.0
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    ImageCorrection::split(
+        image_correction(grid_nx),
+        image_correction(grid_ny),
+        model_correction(grid_nx),
+        model_correction(grid_ny),
+    )
 }
 
 impl WPlanes {

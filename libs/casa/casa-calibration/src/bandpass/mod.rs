@@ -48,9 +48,7 @@ use crate::solve::{
     GainNormalization, GainSolveCombine, GainSolveInterval, GainSolveMode, GainSolveModelSource,
     GainType, RefAntSelector,
 };
-use crate::solve_stats::{
-    AntennaSolution, IntervalStages, SolveStats, SolveStatsBuilder, ToolSolveActivity,
-};
+use crate::solve_stats::{AntennaSolution, SolveStats, SolveStatsBuilder, ToolSolveActivity};
 use crate::writer::{CalibrationTableDescriptor, CalibrationTableWriter};
 use bpoly::write_bpoly_caltable;
 use postprocess::{normalize_bandpass_rows, reference_bandpass_rows};
@@ -502,8 +500,13 @@ pub(crate) fn solve_bandpass(
         context.refant_id,
         correlation_dependent_flags,
     )?;
-    for group in groups.into_values() {
-        solver.solve(group, control)?;
+    let solved = control.map_groups(
+        groups.into_values().collect(),
+        || (),
+        |(), group| solver.solve_group(group, control),
+    )?;
+    for (stages, rows, refants) in solved {
+        solver.record(&stages, rows, &refants);
     }
     control.check()?;
     solver.stats.track_activity(activity);
@@ -576,12 +579,32 @@ impl<'a> BandpassIntervals<'a> {
         })
     }
 
+    /// Solve and record one interval as it closes (streaming readers).
     fn solve(
         &mut self,
-        mut group: SolveAccumulator,
+        group: SolveAccumulator,
         control: SolveControl<'_>,
     ) -> Result<(), BandpassSolveError> {
         control.check()?;
+        let (stages, rows, refants) = self.solve_group(group, control)?;
+        self.record(&stages, rows, &refants);
+        Ok(())
+    }
+
+    /// Finalize and solve one interval. Depends only on `group`, so
+    /// intervals may be solved in any order or in parallel.
+    fn solve_group(
+        &self,
+        mut group: SolveAccumulator,
+        control: SolveControl<'_>,
+    ) -> Result<
+        (
+            crate::solve_stats::OwnedIntervalStages,
+            Vec<BandpassSolutionRow>,
+            BTreeSet<i32>,
+        ),
+        BandpassSolveError,
+    > {
         let request = self.request;
         match request.band_type {
             BandpassType::B => group.finalize(self.controls.solve_mode, false, true, control)?,
@@ -589,7 +612,7 @@ impl<'a> BandpassIntervals<'a> {
                 group.finalize(GainSolveMode::AmplitudePhase, false, false, control)?
             }
         }
-        let mut stages = IntervalStages::of(
+        let mut stages = crate::solve_stats::OwnedIntervalStages::of(
             &group,
             request
                 .cuts
@@ -598,7 +621,6 @@ impl<'a> BandpassIntervals<'a> {
         if group.single_parallel_hand && request.band_type == BandpassType::B {
             stages.with_data[1] = stages.with_data[0].clone();
         }
-        self.stats.interval(&stages);
         let (mut rows, refants) = solve_bandpass_group(
             &group,
             self.available_antennas,
@@ -614,6 +636,18 @@ impl<'a> BandpassIntervals<'a> {
         if request.band_type == BandpassType::BPoly && request.normalize_average_amplitude {
             normalize_bandpass_rows(&mut rows, group.solution_channels);
         }
+        Ok((stages, rows, refants))
+    }
+
+    /// Record one solved interval's statistics and rows, in interval order.
+    fn record(
+        &mut self,
+        stages: &crate::solve_stats::OwnedIntervalStages,
+        rows: Vec<BandpassSolutionRow>,
+        refants: &BTreeSet<i32>,
+    ) {
+        let request = self.request;
+        self.stats.interval(&stages.as_ref());
         let solutions = rows
             .iter()
             .map(|row| AntennaSolution {
@@ -626,14 +660,14 @@ impl<'a> BandpassIntervals<'a> {
         if request.band_type == BandpassType::BPoly {
             for solution in &solutions {
                 if refants.contains(&solution.antenna_id) && solution.passed.contains(&true) {
-                    self.stats.used_as_refant(group.spw_id, solution.antenna_id);
+                    self.stats
+                        .used_as_refant(stages.spw_id, solution.antenna_id);
                 }
             }
         }
-        self.stats.record_success(group.spw_id, !rows.is_empty());
-        self.stats.solutions(group.spw_id, solutions);
+        self.stats.record_success(stages.spw_id, !rows.is_empty());
+        self.stats.solutions(stages.spw_id, solutions);
         self.rows.extend(rows);
-        Ok(())
     }
 
     fn finish_channelized(
