@@ -835,39 +835,3 @@ pub(crate) fn parse_box_region(
     }
     Ok(PixelRegion::Boxes(boxes))
 }
-
-/// CASA imstat's `flux` over the selection, as casacore's
-/// `ImageStatistics::_flux` computes it: a brightness in kelvin times the
-/// pixel area in square arcseconds; a brightness per beam divided by the
-/// beam's area in pixels (one beam; per-plane beams are not computed). Over
-/// a selection of more than one channel the flux is integrated along the
-/// spectral axis: times the channel width in km/s (radio, casacore's default
-/// velocity) when the axis has a rest frequency, else its frequency
-/// increment in Hz.
-pub(super) fn image_flux<T: ImagePixel>(
-    image: &PagedImage<T>,
-    sum: f64,
-    selection: &Selection,
-) -> Option<f64> {
-    image_flux_with_integration(image, sum, selection, true)
-}
-
-pub(super) fn image_flux_with_integration<T: ImagePixel>(
-    image: &PagedImage<T>,
-    sum: f64,
-    selection: &Selection,
-    spectral_axis_collapsed: bool,
-) -> Option<f64> {
-    let spectral_axis = spectral_axis_collapsed
-        .then(|| image.find_axis(CoordinateType::Spectral))
-        .flatten()
-        .filter(|&axis| selection.shape[axis] > 1);
-    let channels = spectral_axis.map(|axis| [selection.start[axis], selection.start[axis] + 1]);
-    let beam = image
-        .units()
-        .contains("/beam")
-        .then(|| image.image_info().ok()?.beam_set.single_beam())
-        .flatten();
-    statistics_flux_scale(image.coordinates(), image.units(), beam, channels)
-        .map(|factor| sum * factor)
-}
