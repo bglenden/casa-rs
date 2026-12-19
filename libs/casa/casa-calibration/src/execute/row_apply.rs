@@ -123,8 +123,11 @@ fn apply_row_all_channels_core(
         had_flags,
     } = buffers;
     let any_calwt = row_uses_calwt(plan, chain, flags_cfg.parang_calwt);
-    let mut implicit_weight_spectrum = (any_calwt && !flags_cfg.has_weight_spectrum)
-        .then(|| ArrayD::from_elem(corrected.raw_dim(), 1.0_f32));
+    let mut implicit_weight_spectrum = if any_calwt && !flags_cfg.has_weight_spectrum {
+        weights::ImplicitWeights::new_uniform(flags_cfg.correlation_types.len())
+    } else {
+        weights::ImplicitWeights::None
+    };
     let data_spw = chain
         .data_spw_indices
         .get(&row.data_spw_id)
@@ -178,7 +181,7 @@ fn apply_row_all_channels_core(
                 .as_mut()
                 .expect("validated WEIGHT availability when calwt is enabled"),
             weight_spectrum.as_ref(),
-            implicit_weight_spectrum.as_ref(),
+            &implicit_weight_spectrum,
         );
         if let Some(profile) = compute_profile {
             ApplyRowComputeProfile::add_elapsed(
@@ -258,7 +261,7 @@ fn prepare_calwt_weight_spectrum(
 fn finalize_calwt_weights(
     weight_values: &mut ArrayD<f32>,
     weight_spectrum: Option<&ArrayD<f32>>,
-    implicit_weight_spectrum: Option<&ArrayD<f32>>,
+    implicit_weight_spectrum: &weights::ImplicitWeights,
 ) {
     if let Some(weight_spectrum_values) = weight_spectrum {
         for corr_index in 0..weight_values.shape()[0] {
@@ -267,12 +270,22 @@ fn finalize_calwt_weights(
                 .collect::<Vec<_>>();
             weight_values[[corr_index]] = weights::lower_median(samples);
         }
-    } else if let Some(implicit_weight_spectrum) = implicit_weight_spectrum {
-        for corr_index in 0..weight_values.shape()[0] {
-            let samples = (0..implicit_weight_spectrum.shape()[1])
-                .map(|chan_index| implicit_weight_spectrum[[corr_index, chan_index]])
-                .collect::<Vec<_>>();
-            weight_values[[corr_index]] *= weights::lower_median(samples);
+    } else {
+        match implicit_weight_spectrum {
+            weights::ImplicitWeights::None => {}
+            weights::ImplicitWeights::Uniform(factors) => {
+                for (corr_index, &factor) in factors.iter().enumerate() {
+                    weight_values[[corr_index]] *= factor;
+                }
+            }
+            weights::ImplicitWeights::Spectrum(implicit) => {
+                for corr_index in 0..weight_values.shape()[0] {
+                    let samples = (0..implicit.shape()[1])
+                        .map(|chan_index| implicit[[corr_index, chan_index]])
+                        .collect::<Vec<_>>();
+                    weight_values[[corr_index]] *= weights::lower_median(samples);
+                }
+            }
         }
     }
 }
@@ -288,7 +301,7 @@ struct RowCalibration<'a, 'b> {
     compute_profile: Option<&'a mut ApplyRowComputeProfile>,
     fast_gain_pairs: Vec<FastGainPair>,
     weight_spectrum: &'a mut Option<ArrayD<f32>>,
-    implicit_weight_spectrum: &'a mut Option<ArrayD<f32>>,
+    implicit_weight_spectrum: &'a mut weights::ImplicitWeights,
     forward_model: bool,
     has_weight_spectrum: bool,
     trial: bool,
@@ -778,9 +791,7 @@ impl RowCalibration<'_, '_> {
                 if let Some(spectrum) = self.weight_spectrum.as_mut() {
                     *spectrum *= factor;
                 }
-                if let Some(spectrum) = self.implicit_weight_spectrum.as_mut() {
-                    *spectrum *= factor;
-                }
+                self.implicit_weight_spectrum.mul_scalar(factor);
             }
             return Ok(());
         }
@@ -858,12 +869,14 @@ impl RowCalibration<'_, '_> {
         } = gains;
         let ordered_gains = raw_jones.is_some();
         let materialize_started_at = self.compute_profile.as_ref().map(|_| Instant::now());
-        if !self.forward_model
-            && !ordered_gains
-            && !calibrate_weights
-            && !first_receptor_only
+        let is_unit_modulus = matches!(
+            (ant1.as_ref(), ant2.as_ref()),
+            (CalibrationGrid::Delay(_), CalibrationGrid::Delay(_))
+                | (CalibrationGrid::Antpos(_), CalibrationGrid::Antpos(_))
+        );
+        let fast_pair_eligible = !self.forward_model && !ordered_gains && !first_receptor_only;
+        if fast_pair_eligible
             && let Some(pair) = build_fast_gain_pair(
-                table_index,
                 &ant1,
                 &ant2,
                 row.field_id,
@@ -873,7 +886,25 @@ impl RowCalibration<'_, '_> {
                 loaded_table,
                 reborrow_geometry_cache(&mut self.geometry_cache),
             )?
+            && (!calibrate_weights || !matches!(pair, FastGainPair::Complex(_, _)))
         {
+            if calibrate_weights {
+                let (s1, s2) = match (ant1.as_ref(), ant2.as_ref()) {
+                    (CalibrationGrid::SwitchedPower(a), CalibrationGrid::SwitchedPower(b)) => {
+                        (Some(a), Some(b))
+                    }
+                    _ => (None, None),
+                };
+                weights::apply_fast_pair_weights(
+                    &pair,
+                    s1,
+                    s2,
+                    correlation_types,
+                    row.data_desc_id,
+                    self.weight_spectrum.as_mut(),
+                    self.implicit_weight_spectrum,
+                )?;
+            }
             if let Some(profile) = self.compute_profile.as_deref_mut() {
                 ApplyRowComputeProfile::add_elapsed(
                     &mut profile.row_dependent_grid_ns,
@@ -958,10 +989,8 @@ impl RowCalibration<'_, '_> {
                     zero_flagged_weights: ordered_tsys && self.has_weight_spectrum,
                 },
                 &mut self.output,
-                [
-                    self.weight_spectrum.as_mut(),
-                    self.implicit_weight_spectrum.as_mut(),
-                ],
+                self.weight_spectrum.as_mut(),
+                self.implicit_weight_spectrum,
             )? {
                 return Ok(());
             }
@@ -976,14 +1005,15 @@ impl RowCalibration<'_, '_> {
                 !is_bandpass && first.channel_count == 1 && second.channel_count == 1;
             let has_bandpass_weights = bandpass_weights.is_some();
             if !calibrate_weights
+                || is_unit_modulus
                 || (!self.forward_model && (scalar_weights || has_bandpass_weights))
             {
-                if calibrate_weights {
+                if calibrate_weights && !is_unit_modulus {
                     if let Some(factors) = bandpass_weights.as_deref() {
                         weights::apply_corr_factors(
                             factors,
                             self.weight_spectrum.as_mut(),
-                            self.implicit_weight_spectrum.as_mut(),
+                            self.implicit_weight_spectrum,
                         );
                     } else {
                         weights::apply_scalar_pair(
@@ -993,7 +1023,7 @@ impl RowCalibration<'_, '_> {
                             row.data_desc_id,
                             table_plan.summary.table_subtype == "EPowerCurve",
                             self.weight_spectrum.as_mut(),
-                            self.implicit_weight_spectrum.as_mut(),
+                            self.implicit_weight_spectrum,
                         )?;
                     }
                 }
@@ -1096,7 +1126,10 @@ impl RowCalibration<'_, '_> {
                     if let Some(spectrum) = self.weight_spectrum.as_mut() {
                         spectrum[[corr_index, chan_index]] *= factor;
                     }
-                    if let Some(spectrum) = self.implicit_weight_spectrum.as_mut() {
+                    if let Some(spectrum) = self
+                        .implicit_weight_spectrum
+                        .as_spectrum_mut(self.output.corrected.shape())
+                    {
                         spectrum[[corr_index, chan_index]] *= factor;
                     }
                 }

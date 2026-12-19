@@ -14,9 +14,9 @@ pub(super) struct ApplyBuffer<'a> {
 
 pub(super) enum FastGainPair {
     Complex(Arc<CalibrationGrid>, Arc<CalibrationGrid>),
-    Antpos {
-        delay_delta_ns: f64,
-        flagged: bool,
+    SwitchedPower {
+        ant1: [GainSample; 2],
+        ant2: [GainSample; 2],
     },
     GainCurve {
         ant1: FastReceptorGains,
@@ -42,7 +42,7 @@ pub(super) struct FastGainSample {
 }
 
 impl FastReceptorGains {
-    fn sample(self, receptor: usize) -> (f32, bool) {
+    pub(super) fn correcting_value(self, receptor: usize) -> (f32, bool) {
         let receptor = receptor.min(self.receptor_count.saturating_sub(1));
         let (value, flag) = correcting_gain(
             Complex32::new(self.values[receptor], 0.),
@@ -53,14 +53,15 @@ impl FastReceptorGains {
 }
 
 impl FastGainPair {
-    fn requires_data_frequencies(&self) -> bool {
-        matches!(self, Self::Antpos { .. })
-    }
-
     fn scalar_sample<const FORWARD: bool>(
         &self,
         receptors: (usize, usize),
     ) -> Option<FastGainSample> {
+        let gain_fn = if FORWARD {
+            gain_validity::forward_gain
+        } else {
+            correcting_gain
+        };
         match self {
             Self::Complex(ant1, ant2) => {
                 let (CalibrationGrid::Complex(ant1), CalibrationGrid::Complex(ant2)) =
@@ -73,11 +74,6 @@ impl FastGainPair {
                 }
                 let receptor1 = receptors.0.min(ant1.receptor_count.saturating_sub(1));
                 let receptor2 = receptors.1.min(ant2.receptor_count.saturating_sub(1));
-                let gain_fn = if FORWARD {
-                    gain_validity::forward_gain
-                } else {
-                    correcting_gain
-                };
                 let (gain1, flag1) =
                     gain_fn(ant1.value_at(receptor1, 0), ant1.flag_at(receptor1, 0));
                 let (gain2, flag2) =
@@ -87,9 +83,19 @@ impl FastGainPair {
                     flagged: flag1 || flag2,
                 })
             }
+            Self::SwitchedPower { ant1, ant2 } => {
+                let s1 = ant1[receptors.0.min(1)];
+                let s2 = ant2[receptors.1.min(1)];
+                let (gain1, flag1) = gain_fn(s1.value, s1.flagged);
+                let (gain2, flag2) = gain_fn(s2.value, s2.flagged);
+                Some(FastGainSample {
+                    denom: gain1 * gain2.conj(),
+                    flagged: flag1 || flag2,
+                })
+            }
             Self::GainCurve { ant1, ant2 } => {
-                let (gain1, flag1) = ant1.sample(receptors.0);
-                let (gain2, flag2) = ant2.sample(receptors.1);
+                let (gain1, flag1) = ant1.correcting_value(receptors.0);
+                let (gain2, flag2) = ant2.correcting_value(receptors.1);
                 Some(FastGainSample {
                     denom: Complex32::new(gain1 * gain2, 0.0),
                     flagged: flag1 || flag2,
@@ -99,7 +105,6 @@ impl FastGainPair {
                 denom: *denom,
                 flagged: *flagged,
             }),
-            Self::Antpos { .. } => None,
         }
     }
 
@@ -153,20 +158,7 @@ impl FastGainPair {
                     flagged: flag1 || flag2,
                 })
             }
-            Self::Antpos {
-                delay_delta_ns,
-                flagged,
-            } => {
-                let frequency_hz = data_channels.frequencies_hz[chan_index];
-                let phase_rad =
-                    2.0 * std::f64::consts::PI * *delay_delta_ns * (frequency_hz / 1.0e9);
-                let (sin, cos) = phase_rad.sin_cos();
-                Some(FastGainSample {
-                    denom: Complex32::new(cos as f32, sin as f32),
-                    flagged: *flagged,
-                })
-            }
-            Self::GainCurve { .. } | Self::Opacity { .. } => None,
+            Self::SwitchedPower { .. } | Self::GainCurve { .. } | Self::Opacity { .. } => None,
         }
     }
 }
@@ -258,8 +250,9 @@ fn prepare_channel_pairs(pairs: &[FastGainPair]) -> Vec<PreparedChannelPair<'_>>
                 }
                 out.push(PreparedChannelPair::Generic(pair));
             }
-            FastGainPair::Antpos { .. } => out.push(PreparedChannelPair::Generic(pair)),
-            FastGainPair::GainCurve { .. } | FastGainPair::Opacity { .. } => {}
+            FastGainPair::SwitchedPower { .. }
+            | FastGainPair::GainCurve { .. }
+            | FastGainPair::Opacity { .. } => {}
         }
     }
     out
@@ -287,7 +280,6 @@ fn apply_complex_gain_pairs_fast_impl<const FORWARD: bool>(
     let shape = ctx.corrected.shape();
     let corr_count = shape[0];
     let channel_count = shape[1];
-    ensure_fast_pair_frequency_coverage(pairs, ctx.data_channels.frequencies_hz, channel_count)?;
     let corrected_is_fortran = ctx.corrected.ndim() == 2 && ctx.corrected.strides()[0] == 1;
     let flags_are_fortran =
         !ctx.propagate_flags || (ctx.flags.ndim() == 2 && ctx.flags.strides()[0] == 1);
@@ -496,23 +488,6 @@ pub(super) fn fast_pair_receptors(
         .collect::<Result<Vec<_>, _>>()
 }
 
-pub(super) fn ensure_fast_pair_frequency_coverage(
-    pairs: &[FastGainPair],
-    data_frequencies_hz: &[f64],
-    channel_count: usize,
-) -> Result<(), ApplyExecutionError> {
-    if pairs.iter().any(FastGainPair::requires_data_frequencies)
-        && data_frequencies_hz.len() < channel_count
-    {
-        return Err(ApplyExecutionError::UnsupportedInterpolation {
-            path: "<measurement-set SPECTRAL_WINDOW>".to_string(),
-            interp: ApplyInterpolationMode::Nearest,
-            reason: "data channel index is outside the MeasurementSet SPW grid".to_string(),
-        });
-    }
-    Ok(())
-}
-
 pub(super) fn fast_gain_sample_invalid(sample: FastGainSample) -> bool {
     sample.flagged || sample.denom == Complex32::new(0.0, 0.0)
 }
@@ -549,7 +524,6 @@ pub(super) fn flag_all_channels_fortran(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_fast_gain_pair(
-    table_index: usize,
     ant1: &Arc<CalibrationGrid>,
     ant2: &Arc<CalibrationGrid>,
     field_id: i32,
@@ -566,35 +540,14 @@ pub(super) fn build_fast_gain_pair(
         (CalibrationGrid::Complex(_), CalibrationGrid::Complex(_)) => Ok(Some(
             FastGainPair::Complex(Arc::clone(ant1), Arc::clone(ant2)),
         )),
-        (CalibrationGrid::Antpos(ant1), CalibrationGrid::Antpos(ant2)) => {
-            let delay1_ns = fast_antpos_delay_ns(
-                table_index,
-                ant1,
-                engine,
-                field_id,
-                antenna1_id,
-                time_seconds,
-                path,
-                table.antpos_tropo.as_ref(),
-                reborrow_geometry_cache(&mut geometry_cache),
-            )?;
-            let delay2_ns = fast_antpos_delay_ns(
-                table_index,
-                ant2,
-                engine,
-                field_id,
-                antenna2_id,
-                time_seconds,
-                path,
-                table.antpos_tropo.as_ref(),
-                reborrow_geometry_cache(&mut geometry_cache),
-            )?;
-            Ok(Some(FastGainPair::Antpos {
-                delay_delta_ns: if ant1.flagged { 0. } else { delay1_ns }
-                    - if ant2.flagged { 0. } else { delay2_ns },
-                flagged: ant1.flagged || ant2.flagged,
+        (CalibrationGrid::SwitchedPower(a1), CalibrationGrid::SwitchedPower(a2)) => {
+            Ok(Some(FastGainPair::SwitchedPower {
+                ant1: [a1.sample(0), a1.sample(1)],
+                ant2: [a2.sample(0), a2.sample(1)],
             }))
         }
+        (CalibrationGrid::Antpos(_), CalibrationGrid::Antpos(_))
+        | (CalibrationGrid::Delay(_), CalibrationGrid::Delay(_)) => Ok(None),
         (CalibrationGrid::GainCurve(ant1), CalibrationGrid::GainCurve(ant2)) => {
             let Some(ant1) = fast_gain_curve_values(
                 ant1,
@@ -656,63 +609,6 @@ pub(super) fn reborrow_geometry_cache<'a>(
     geometry_cache: &'a mut Option<&mut RowGeometryCache>,
 ) -> Option<&'a mut RowGeometryCache> {
     geometry_cache.as_mut().map(|cache| &mut **cache)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn fast_antpos_delay_ns(
-    table_index: usize,
-    grid: &AntposGrid,
-    engine: Option<&MsCalEngine>,
-    field_id: i32,
-    antenna_id: i32,
-    time_seconds: f64,
-    path: &Path,
-    tropo: Option<&TropoDelay>,
-    geometry_cache: Option<&mut RowGeometryCache>,
-) -> Result<f64, ApplyExecutionError> {
-    let mut geometry_cache = geometry_cache;
-    let Some(engine) = engine else {
-        return Err(ApplyExecutionError::UnsupportedCalibrationTable {
-            path: path.display().to_string(),
-            reason: "KAntPos Jones apply requires MeasurementSet geometry".to_string(),
-        });
-    };
-    let offset_m = [
-        f64::from(grid.offsets_m[0]),
-        f64::from(grid.offsets_m[1]),
-        f64::from(grid.offsets_m[2]),
-    ];
-    let offset_bits = [
-        offset_m[0].to_bits(),
-        offset_m[1].to_bits(),
-        offset_m[2].to_bits(),
-    ];
-    let antenna_index = usize::try_from(antenna_id).ok();
-    if let Some(cache) = reborrow_geometry_cache(&mut geometry_cache) {
-        cache.ensure_fast_term_context(time_seconds, field_id);
-        if let Some(antenna_index) = antenna_index
-            && let Some(delay_ns) =
-                cache.cached_fast_antpos_delay(table_index, antenna_index, offset_bits)
-        {
-            return Ok(delay_ns);
-        }
-    }
-    let delay_ns = antpos_delay_ns(
-        engine,
-        field_id,
-        antenna_id,
-        time_seconds,
-        offset_m,
-        path,
-        tropo,
-        reborrow_geometry_cache(&mut geometry_cache),
-    )?;
-    if let (Some(cache), Some(antenna_index)) =
-        (reborrow_geometry_cache(&mut geometry_cache), antenna_index)
-    {
-        cache.remember_fast_antpos_delay(table_index, antenna_index, offset_bits, delay_ns);
-    }
-    Ok(delay_ns)
 }
 
 #[allow(clippy::too_many_arguments)]

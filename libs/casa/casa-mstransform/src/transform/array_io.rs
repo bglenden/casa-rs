@@ -547,6 +547,8 @@ pub(super) fn keep_unflagged_rows(
     let flag = table.column_accessor("FLAG").map_err(error)?;
     let mut kept_rows = Vec::with_capacity(rows.len());
     let mut kept_descriptions = Vec::with_capacity(rows.len());
+    let mut candidate_rows = Vec::new();
+    let mut candidate_ddids = Vec::new();
     for (rows, descriptions) in rows
         .chunks(rows_per_block)
         .zip(descriptions.chunks(rows_per_block))
@@ -555,27 +557,112 @@ pub(super) fn keep_unflagged_rows(
         #[cfg(feature = "transform-test-hooks")]
         test_hooks::notify(test_hooks::Checkpoint::FlagReadStarted(rows.len()));
         let flag_rows = flag_row.scalar_cells_owned_for_rows(rows).map_err(error)?;
-        let flags = flag.array_cells_owned_uncached(rows).map_err(error)?;
-        for (((&row, &ddid), flag_row), flags) in
-            rows.iter().zip(descriptions).zip(flag_rows).zip(flags)
-        {
-            let flagged_row = scalar_bool(flag_row.as_ref(), "FLAG_ROW", row)?;
-            let flagged_samples = match (selection, flags.as_ref()) {
-                (Some(selection), Some(flags)) => {
-                    selection.all_flagged(flags, ddid).map_err(error)?
-                }
-                _ => bool_array_all_true(flags.as_ref(), "FLAG", row)?,
-            };
-            if !flagged_row && !flagged_samples {
-                kept_rows.push(row);
-                kept_descriptions.push(ddid);
+        candidate_rows.clear();
+        candidate_ddids.clear();
+        for ((&row, &ddid), flag_row) in rows.iter().zip(descriptions).zip(flag_rows) {
+            if !scalar_bool(flag_row.as_ref(), "FLAG_ROW", row)? {
+                candidate_rows.push(row);
+                candidate_ddids.push(ddid);
             }
+        }
+        let mut run_start = 0;
+        while run_start < candidate_rows.len() {
+            let ddid = candidate_ddids[run_start];
+            let mut run_end = run_start + 1;
+            while run_end < candidate_rows.len() && candidate_ddids[run_end] == ddid {
+                run_end += 1;
+            }
+            let run_rows = &candidate_rows[run_start..run_end];
+            if let Some(kept) = filter_packed_flag_run(&flag, run_rows, ddid, selection, error)? {
+                for (&row, all_flagged) in run_rows.iter().zip(kept) {
+                    if !all_flagged {
+                        kept_rows.push(row);
+                        kept_descriptions.push(ddid);
+                    }
+                }
+            } else {
+                let flags = flag.array_cells_owned_uncached(run_rows).map_err(error)?;
+                for (&row, flags) in run_rows.iter().zip(flags) {
+                    let flagged_samples = match (selection, flags.as_ref()) {
+                        (Some(selection), Some(flags)) => {
+                            selection.all_flagged(flags, ddid).map_err(error)?
+                        }
+                        _ => bool_array_all_true(flags.as_ref(), "FLAG", row)?,
+                    };
+                    if !flagged_samples {
+                        kept_rows.push(row);
+                        kept_descriptions.push(ddid);
+                    }
+                }
+            }
+            run_start = run_end;
         }
         #[cfg(feature = "transform-test-hooks")]
         test_hooks::notify(test_hooks::Checkpoint::FlagReadFinished(rows.len()));
     }
     work.check()?;
     Ok((kept_rows, kept_descriptions))
+}
+
+fn filter_packed_flag_run(
+    flag: &casa_tables::TableColumn<'_>,
+    run_rows: &[usize],
+    ddid: i32,
+    selection: Option<&SelectedFlagAxes<'_>>,
+    error: impl Fn(TableError) -> MsTransformError,
+) -> Result<Option<Vec<bool>>, MsTransformError> {
+    use rayon::prelude::*;
+
+    let Some(ArrayValue::Bool(arr)) = flag.packed_2d_cells_uncached(run_rows).map_err(&error)?
+    else {
+        return Ok(None);
+    };
+    if arr.ndim() != 3 || arr.shape()[2] != run_rows.len() {
+        return Ok(None);
+    }
+    let ncorr = arr.shape()[0];
+    let nchan = arr.shape()[1];
+    let expected_strides = [1isize, ncorr as isize, (ncorr * nchan) as isize];
+    let Some(slice) = arr.as_slice_memory_order() else {
+        return Ok(None);
+    };
+    if arr.strides() != expected_strides || slice.len() != run_rows.len() * ncorr * nchan {
+        return Ok(None);
+    }
+    let row_len = ncorr * nchan;
+    let check_row = |row_slice: &[bool]| -> bool {
+        let Some(selection) = selection else {
+            return row_slice.iter().all(|&f| f);
+        };
+        let channels = &selection.channels[&selection.ddid_to_spw[&ddid]].channels;
+        let axes = selection.correlations.and_then(|sel| sel.axes(ddid));
+        (0..ncorr)
+            .filter(|corr| axes.is_none_or(|axes| axes.contains(corr)))
+            .all(|corr| channels.iter().all(|&chan| row_slice[chan * ncorr + corr]))
+    };
+    if let Some(selection) = selection {
+        let channels = &selection.channels[&selection.ddid_to_spw[&ddid]].channels;
+        let axes = selection.correlations.and_then(|sel| sel.axes(ddid));
+        if channels.iter().any(|&chan| chan >= nchan)
+            || axes.is_some_and(|axes| axes.iter().any(|&corr| corr >= ncorr))
+        {
+            return Err(error(TableError::Schema(
+                "selected axes exceed the FLAG shape".into(),
+            )));
+        }
+    }
+    let flagged = if run_rows.len() >= 64 {
+        slice
+            .par_chunks_exact(row_len)
+            .map(check_row)
+            .collect::<Vec<_>>()
+    } else {
+        slice
+            .chunks_exact(row_len)
+            .map(check_row)
+            .collect::<Vec<_>>()
+    };
+    Ok(Some(flagged))
 }
 
 pub(super) struct TransformInputBatches {

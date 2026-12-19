@@ -2,6 +2,13 @@
 
 use super::*;
 
+pub(super) struct IonosphereAntennaSpectrum {
+    pub(super) delay_cs: Vec<(f64, f64)>,
+    pub(super) rot_sc: Vec<(f32, f32)>,
+}
+
+type IonosphereSpectrumKey = (usize, i32, i32, i32, u64, bool, u64, u64);
+
 #[derive(Default)]
 pub(crate) struct RowGeometryCache {
     pub(super) elevations: HashMap<RowGeometryKey, f64>,
@@ -18,13 +25,66 @@ pub(crate) struct RowGeometryCache {
     pub(super) last_elevations: Vec<Option<f64>>,
     pub(super) last_projected_context: Option<RowGeometryContextKey>,
     pub(super) last_projected_offsets: Vec<Option<LastProjectedOffset>>,
-    pub(super) last_fast_term_context: Option<RowGeometryContextKey>,
-    pub(super) last_fast_antpos_delays: Vec<Vec<Option<FastAntposDelay>>>,
     pub(super) parallactic_angles: HashMap<(u64, i32, i32, i32, i32), f64>,
     pub(super) ionosphere_fields: HashMap<(u64, i32, i32, u64), f64>,
+    pub(super) ionosphere_spectra: HashMap<IonosphereSpectrumKey, Arc<IonosphereAntennaSpectrum>>,
 }
 
-const BOUNDED_GEOMETRY_CACHE_CAP: usize = 65_536;
+// Bounded per-worker caches: cover a full active timestamp across antennas and
+// spectral windows while keeping pooled memory to a few tens of MB even on
+// wide spectral-line datasets.
+const BOUNDED_GEOMETRY_CACHE_CAP: usize = 16_384;
+const BOUNDED_GRID_CACHE_CAP: usize = 512;
+const BOUNDED_IONOSPHERE_SPECTRUM_CAP: usize = 256;
+
+#[derive(Default)]
+pub(super) struct GeometryCachePool(std::sync::Mutex<Vec<RowGeometryCache>>);
+
+impl GeometryCachePool {
+    pub(super) fn checkout(&self) -> PooledGeometryCache<'_> {
+        let cache = self
+            .0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .pop()
+            .unwrap_or_default();
+        PooledGeometryCache {
+            pool: self,
+            cache: Some(cache),
+        }
+    }
+}
+
+pub(super) struct PooledGeometryCache<'a> {
+    pool: &'a GeometryCachePool,
+    cache: Option<RowGeometryCache>,
+}
+
+impl std::ops::Deref for PooledGeometryCache<'_> {
+    type Target = RowGeometryCache;
+
+    fn deref(&self) -> &Self::Target {
+        self.cache.as_ref().expect("cache present until drop")
+    }
+}
+
+impl std::ops::DerefMut for PooledGeometryCache<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.cache.as_mut().expect("cache present until drop")
+    }
+}
+
+impl Drop for PooledGeometryCache<'_> {
+    fn drop(&mut self) {
+        if let Some(cache) = self.cache.take() {
+            self.pool
+                .0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(cache);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct RowGeometryKey {
@@ -43,12 +103,6 @@ pub(super) struct RowGeometryContextKey {
 pub(super) struct LastProjectedOffset {
     pub(super) offset_bits: [u64; 3],
     pub(super) uvw: [f64; 3],
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct FastAntposDelay {
-    pub(super) offset_bits: [u64; 3],
-    pub(super) delay_ns: f64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -109,6 +163,9 @@ impl RowGeometryCache {
             usize::try_from(field_id).unwrap_or(usize::MAX),
             usize::try_from(antenna_id).unwrap_or(usize::MAX),
         )?;
+        if self.elevations.len() >= BOUNDED_GEOMETRY_CACHE_CAP {
+            self.elevations.clear();
+        }
         self.elevations.insert(key, elevation);
         if let Ok(antenna_index) = usize::try_from(antenna_id) {
             self.remember_last_elevation(antenna_index, elevation);
@@ -158,6 +215,9 @@ impl RowGeometryCache {
             usize::try_from(antenna_id).unwrap_or(usize::MAX),
             offset_m,
         )?;
+        if self.projected_offsets.len() >= BOUNDED_GEOMETRY_CACHE_CAP {
+            self.projected_offsets.clear();
+        }
         self.projected_offsets.insert(key, uvw);
         if let Ok(antenna_index) = usize::try_from(antenna_id) {
             self.remember_last_projected_offset(antenna_index, offset_bits, uvw);
@@ -172,7 +232,7 @@ impl RowGeometryCache {
         self.last_elevations[antenna_index] = Some(elevation);
     }
 
-    fn remember_last_projected_offset(
+    pub(super) fn remember_last_projected_offset(
         &mut self,
         antenna_index: usize,
         offset_bits: [u64; 3],
@@ -182,45 +242,6 @@ impl RowGeometryCache {
             self.last_projected_offsets.resize(antenna_index + 1, None);
         }
         self.last_projected_offsets[antenna_index] = Some(LastProjectedOffset { offset_bits, uvw });
-    }
-
-    pub(super) fn ensure_fast_term_context(&mut self, time_seconds: f64, field_id: i32) {
-        let context = RowGeometryContextKey::new(time_seconds, field_id);
-        if self.last_fast_term_context != Some(context) {
-            self.last_fast_term_context = Some(context);
-            self.last_fast_antpos_delays.clear();
-        }
-    }
-
-    pub(super) fn cached_fast_antpos_delay(
-        &mut self,
-        table_index: usize,
-        antenna_index: usize,
-        offset_bits: [u64; 3],
-    ) -> Option<f64> {
-        self.last_fast_antpos_delays
-            .get(table_index)
-            .and_then(|values| values.get(antenna_index))
-            .and_then(|value| *value)
-            .and_then(|value| (value.offset_bits == offset_bits).then_some(value.delay_ns))
-    }
-
-    pub(super) fn remember_fast_antpos_delay(
-        &mut self,
-        table_index: usize,
-        antenna_index: usize,
-        offset_bits: [u64; 3],
-        delay_ns: f64,
-    ) {
-        let values = resize_nested_vec(
-            &mut self.last_fast_antpos_delays,
-            table_index,
-            antenna_index,
-        );
-        values[antenna_index] = Some(FastAntposDelay {
-            offset_bits,
-            delay_ns,
-        });
     }
 
     pub(super) fn materialized_grid(
@@ -243,12 +264,15 @@ impl RowGeometryCache {
         grid: Arc<CalibrationGrid>,
         transient: bool,
     ) {
-        if transient {
+        let map = if transient {
             &mut self.transient_frequency_grids
         } else {
             &mut self.materialized_grids
+        };
+        if map.len() >= BOUNDED_GRID_CACHE_CAP {
+            map.clear();
         }
-        .insert(key, grid);
+        map.insert(key, grid);
     }
 
     pub(super) fn calibration_lookup<F>(
@@ -274,6 +298,9 @@ impl RowGeometryCache {
             return Ok(grid.clone());
         }
         let grid = load()?;
+        if transient_time.is_none() && lookups.len() >= BOUNDED_GRID_CACHE_CAP {
+            lookups.clear();
+        }
         lookups.insert(key, grid.clone());
         Ok(grid)
     }
@@ -309,6 +336,22 @@ impl RowGeometryCache {
         self.ionosphere_fields.insert(key, field);
         Ok(field)
     }
+
+    pub(super) fn ionosphere_spectrum<E>(
+        &mut self,
+        key: IonosphereSpectrumKey,
+        compute: impl FnOnce() -> Result<IonosphereAntennaSpectrum, E>,
+    ) -> Result<Arc<IonosphereAntennaSpectrum>, E> {
+        if let Some(spec) = self.ionosphere_spectra.get(&key) {
+            return Ok(Arc::clone(spec));
+        }
+        let spec = Arc::new(compute()?);
+        if self.ionosphere_spectra.len() >= BOUNDED_IONOSPHERE_SPECTRUM_CAP {
+            self.ionosphere_spectra.clear();
+        }
+        self.ionosphere_spectra.insert(key, Arc::clone(&spec));
+        Ok(spec)
+    }
 }
 
 impl RowGeometryKey {
@@ -328,21 +371,6 @@ impl RowGeometryContextKey {
             field_id,
         }
     }
-}
-
-pub(super) fn resize_nested_vec<T: Clone>(
-    values: &mut Vec<Vec<Option<T>>>,
-    table_index: usize,
-    antenna_index: usize,
-) -> &mut Vec<Option<T>> {
-    if values.len() <= table_index {
-        values.resize_with(table_index + 1, Vec::new);
-    }
-    let values = &mut values[table_index];
-    if values.len() <= antenna_index {
-        values.resize(antenna_index + 1, None);
-    }
-    values
 }
 
 pub(super) fn materialized_grid_key(

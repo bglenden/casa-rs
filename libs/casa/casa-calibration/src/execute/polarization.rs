@@ -87,7 +87,105 @@ impl JonesMatrix {
         forward: bool,
     ) -> Result<(), ApplyExecutionError> {
         let indices = coherency_order(row.data_desc_id, output.correlation_types)?;
-        for channel in 0..output.corrected.shape()[1] {
+        let nchan = output.corrected.shape()[1];
+        let ncorr = output.corrected.shape()[0];
+        let propagate = output.propagate_flags;
+        if sampling.interp == ApplyInterpolationMode::Nearest
+            && let (CalibrationGrid::Complex(g0), CalibrationGrid::Complex(g1)) =
+                (grids[0], grids[1])
+            && let (Some((vals0, flags0)), Some((vals1, flags1))) =
+                (g0.as_fortran_slices(), g1.as_fortran_slices())
+            && output.corrected.ndim() == 2
+            && output.corrected.strides()[0] == 1
+            && (!propagate || (output.flags.ndim() == 2 && output.flags.strides()[0] == 1))
+            && output.corrected.as_slice_memory_order().is_some()
+            && (!propagate || output.flags.as_slice_memory_order().is_some())
+        {
+            let data_slice = output
+                .corrected
+                .as_slice_memory_order_mut()
+                .expect("checked fortran DATA");
+            let mut flag_slice = propagate
+                .then(|| output.flags.as_slice_memory_order_mut())
+                .flatten();
+            let sample_grid = |vals: &[Complex32],
+                               flags: &[bool],
+                               rc: usize,
+                               ch_count: usize,
+                               rec: usize,
+                               ch: usize| {
+                let r = rec.min(rc.saturating_sub(1));
+                let c = if ch_count <= 1 {
+                    0
+                } else {
+                    sampling.data_channels.original_index(ch).min(ch_count - 1)
+                };
+                let off = r + c * rc;
+                GainSample {
+                    value: vals[off],
+                    flagged: flags[off],
+                }
+            };
+            let s0 =
+                |rec, ch| sample_grid(vals0, flags0, g0.receptor_count, g0.channel_count, rec, ch);
+            let s1 =
+                |rec, ch| sample_grid(vals1, flags1, g1.receptor_count, g1.channel_count, rec, ch);
+            let unity = GainSample {
+                value: Complex32::ONE,
+                flagged: false,
+            };
+            for channel in 0..nchan {
+                let base = channel * ncorr;
+                let values = indices.map(|index| data_slice[base + index]);
+                let flags =
+                    indices.map(|index| flag_slice.as_deref().is_some_and(|fs| fs[base + index]));
+                let (values, flags) = match self {
+                    Self::LinearizedLeakage => linearized(
+                        values,
+                        flags,
+                        [s0(0, channel), s0(1, channel)],
+                        [s1(0, channel), s1(1, channel)],
+                        forward,
+                    ),
+                    Self::FullLeakage => full(
+                        values,
+                        flags,
+                        [unity, s0(0, channel), s0(1, channel), unity],
+                        [unity, s1(0, channel), s1(1, channel), unity],
+                        forward,
+                    ),
+                    Self::General => full(
+                        values,
+                        flags,
+                        [
+                            s0(0, channel),
+                            s0(1, channel),
+                            s0(2, channel),
+                            s0(3, channel),
+                        ],
+                        [
+                            s1(0, channel),
+                            s1(1, channel),
+                            s1(2, channel),
+                            s1(3, channel),
+                        ],
+                        forward,
+                    ),
+                };
+                for (slot, index) in indices.into_iter().enumerate() {
+                    data_slice[base + index] = values[slot];
+                    if let Some(fs) = flag_slice.as_deref_mut()
+                        && flags[slot]
+                        && !fs[base + index]
+                    {
+                        fs[base + index] = true;
+                        *output.newly_flagged_samples += 1;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        for channel in 0..nchan {
             let sample = |side: usize, receptor| {
                 grids[side].sample(
                     receptor,

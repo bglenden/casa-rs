@@ -485,11 +485,13 @@ struct StreamedPlotCase<'a> {
     name: &'a str,
     x_axis: casa_plot_data::msexplore::MsAxis,
     y_axis: casa_plot_data::msexplore::MsAxis,
-    avgtime: f64,
+    avgtime: Option<f64>,
+    avgchannel: Option<usize>,
     avgbaseline: bool,
     color_by: casa_plot_data::msexplore::MsColorAxis,
     corr: Option<&'a str>,
     iteraxis: Option<casa_plot_data::msexplore::MsIterationAxis>,
+    clock_labels: bool,
     x_scale: f64,
 }
 
@@ -533,7 +535,8 @@ fn assert_streamed_plotms_case(
     plot.x_axis = case.x_axis;
     plot.y_axes = vec![case.y_axis];
     plot.color_by = case.color_by;
-    plot.averaging.avgtime = Some(case.avgtime);
+    plot.averaging.avgtime = case.avgtime;
+    plot.averaging.avgchannel = case.avgchannel;
     plot.averaging.avgbaseline = case.avgbaseline;
     plot.iteration.iteraxis = case.iteraxis;
     let spec = MsExploreSpec {
@@ -549,14 +552,26 @@ fn assert_streamed_plotms_case(
         max_plot_points: usize::MAX,
         plots: vec![plot],
     };
-    let (inline, _) =
-        build_uncalibrated_plotms_payload(ms, &spec, columns(), false, None, false).unwrap();
+    let (inline, inline_clock) =
+        build_uncalibrated_plotms_payload(ms, &spec, columns(), false, None, case.clock_labels)
+            .unwrap();
     let inline_panels = extract_panels(&inline, name);
     let dest = temp_dir.join(format!("{name}.bin"));
     std::fs::File::create(&dest).unwrap();
-    let figure =
-        build_uncalibrated_plotms_figure(ms, &spec, columns(), false, None, false, Some(&dest))
-            .unwrap();
+    let figure = build_uncalibrated_plotms_figure(
+        ms,
+        &spec,
+        columns(),
+        false,
+        None,
+        case.clock_labels,
+        Some(&dest),
+    )
+    .unwrap();
+    assert_eq!(
+        figure.clock_reference, inline_clock,
+        "{name}: clock_reference mismatch"
+    );
     let stream_panels = extract_panels(&figure.layout, name);
     assert_eq!(
         stream_panels.len(),
@@ -626,77 +641,156 @@ fn streamed_figures_match_inline_averaged_scatter_across_axes_and_colors() {
             name: "freq_amp_color_corr_spw",
             x_axis: MsAxis::Frequency,
             y_axis: MsAxis::Amplitude,
-            avgtime: 60.0,
+            avgtime: Some(60.0),
+            avgchannel: None,
             avgbaseline: false,
             color_by: MsColorAxis::Correlation,
             corr: None,
             iteraxis: Some(MsIterationAxis::SpectralWindow),
+            clock_labels: false,
             x_scale: 1e9,
         },
         StreamedPlotCase {
             name: "freq_amp_color_corr_flat",
             x_axis: MsAxis::Frequency,
             y_axis: MsAxis::Amplitude,
-            avgtime: 60.0,
+            avgtime: Some(60.0),
+            avgchannel: None,
             avgbaseline: false,
             color_by: MsColorAxis::Correlation,
             corr: None,
             iteraxis: None,
+            clock_labels: false,
             x_scale: 1e9,
         },
         StreamedPlotCase {
             name: "freq_phase_avgbl_color_corr",
             x_axis: MsAxis::Frequency,
             y_axis: MsAxis::Phase,
-            avgtime: 60.0,
+            avgtime: Some(60.0),
+            avgchannel: None,
             avgbaseline: true,
             color_by: MsColorAxis::Correlation,
             corr: None,
             iteraxis: None,
+            clock_labels: false,
             x_scale: 1e9,
         },
         StreamedPlotCase {
             name: "freq_phase_avgbl_spw",
             x_axis: MsAxis::Frequency,
             y_axis: MsAxis::Phase,
-            avgtime: 60.0,
+            avgtime: Some(60.0),
+            avgchannel: None,
             avgbaseline: true,
             color_by: MsColorAxis::Correlation,
             corr: None,
             iteraxis: Some(MsIterationAxis::SpectralWindow),
+            clock_labels: false,
             x_scale: 1e9,
         },
         StreamedPlotCase {
             name: "uvwave_amp_xx",
             x_axis: MsAxis::UvWave,
             y_axis: MsAxis::Amplitude,
-            avgtime: 30.0,
+            avgtime: Some(30.0),
+            avgchannel: None,
             avgbaseline: false,
             color_by: MsColorAxis::None,
             corr: Some("XX"),
             iteraxis: None,
+            clock_labels: false,
             x_scale: 1.0,
         },
         StreamedPlotCase {
             name: "uvdist_amp",
             x_axis: MsAxis::UvDistance,
             y_axis: MsAxis::Amplitude,
-            avgtime: 30.0,
+            avgtime: Some(30.0),
+            avgchannel: None,
             avgbaseline: false,
             color_by: MsColorAxis::None,
             corr: None,
             iteraxis: None,
+            clock_labels: false,
             x_scale: 1.0,
         },
         StreamedPlotCase {
             name: "chan_amp_color_spw",
             x_axis: MsAxis::Channel,
             y_axis: MsAxis::Amplitude,
-            avgtime: 60.0,
+            avgtime: Some(60.0),
+            avgchannel: None,
             avgbaseline: false,
             color_by: MsColorAxis::SpectralWindow,
             corr: None,
             iteraxis: Some(MsIterationAxis::SpectralWindow),
+            clock_labels: false,
+            x_scale: 1.0,
+        },
+        StreamedPlotCase {
+            name: "raw_freq_amp",
+            x_axis: MsAxis::Frequency,
+            y_axis: MsAxis::Amplitude,
+            avgtime: None,
+            avgchannel: None,
+            avgbaseline: false,
+            color_by: MsColorAxis::None,
+            corr: None,
+            iteraxis: None,
+            clock_labels: false,
+            x_scale: 1e9,
+        },
+        StreamedPlotCase {
+            name: "raw_freq_amp_color_corr",
+            x_axis: MsAxis::Frequency,
+            y_axis: MsAxis::Amplitude,
+            avgtime: None,
+            avgchannel: None,
+            avgbaseline: false,
+            color_by: MsColorAxis::Correlation,
+            corr: None,
+            iteraxis: None,
+            clock_labels: false,
+            x_scale: 1e9,
+        },
+        StreamedPlotCase {
+            name: "raw_time_amp_avgchan4_color_field",
+            x_axis: MsAxis::Time,
+            y_axis: MsAxis::Amplitude,
+            avgtime: None,
+            avgchannel: Some(4),
+            avgbaseline: false,
+            color_by: MsColorAxis::Field,
+            corr: None,
+            iteraxis: None,
+            clock_labels: true,
+            x_scale: 1.0,
+        },
+        StreamedPlotCase {
+            name: "raw_freq_phase_avgchan4_spw",
+            x_axis: MsAxis::Frequency,
+            y_axis: MsAxis::Phase,
+            avgtime: None,
+            avgchannel: Some(4),
+            avgbaseline: false,
+            color_by: MsColorAxis::None,
+            corr: None,
+            iteraxis: Some(MsIterationAxis::SpectralWindow),
+            clock_labels: false,
+            x_scale: 1e9,
+        },
+        StreamedPlotCase {
+            name: "raw_uvwave_amp_xx",
+            x_axis: MsAxis::UvWave,
+            y_axis: MsAxis::Amplitude,
+            avgtime: None,
+            avgchannel: None,
+            avgbaseline: false,
+            color_by: MsColorAxis::None,
+            corr: Some("XX"),
+            iteraxis: None,
+            clock_labels: false,
             x_scale: 1.0,
         },
     ];

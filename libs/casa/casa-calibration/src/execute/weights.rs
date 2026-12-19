@@ -8,9 +8,91 @@ use casa_tables::Table;
 use crate::model::{CalibrationParameterFamily, CalibrationTableSummary};
 
 use super::{
-    ApplyExecutionError, GainGrid, PlotWeights, correcting_gain, correlation_receptors, stokes_name,
+    ApplyExecutionError, FastGainPair, GainGrid, PlotWeights, correcting_gain,
+    correlation_receptors, stokes_name,
 };
-use ndarray::{Array1, Array2, ArrayD, Axis};
+use ndarray::{Array1, Array2, ArrayD, Axis, IxDyn, ShapeBuilder};
+
+/// Implicit per-row weight factor when `WEIGHT_SPECTRUM` is absent.
+/// Stays scalar per correlation until a channel-varying term forces expansion.
+pub(super) enum ImplicitWeights {
+    None,
+    Uniform(Vec<f32>),
+    Spectrum(ArrayD<f32>),
+}
+
+impl ImplicitWeights {
+    pub(super) fn new_uniform(corr_count: usize) -> Self {
+        Self::Uniform(vec![1.0_f32; corr_count])
+    }
+
+    pub(super) fn mul_uniform(&mut self, factors: &[f32]) {
+        match self {
+            Self::None => {}
+            Self::Uniform(values) => {
+                for (dst, &factor) in values.iter_mut().zip(factors) {
+                    *dst *= factor;
+                }
+            }
+            Self::Spectrum(spectrum) => {
+                apply_corr_factors_array(factors, spectrum);
+            }
+        }
+    }
+
+    pub(super) fn mul_scalar(&mut self, factor: f32) {
+        match self {
+            Self::None => {}
+            Self::Uniform(values) => {
+                for dst in values {
+                    *dst *= factor;
+                }
+            }
+            Self::Spectrum(spectrum) => *spectrum *= factor,
+        }
+    }
+
+    pub(super) fn as_spectrum_mut(&mut self, shape: &[usize]) -> Option<&mut ArrayD<f32>> {
+        match self {
+            Self::None => None,
+            Self::Uniform(values) => {
+                let channels = shape.get(1).copied().unwrap_or(0);
+                let mut array = ArrayD::from_elem(IxDyn(&[values.len(), channels]).f(), 1.0_f32);
+                apply_corr_factors_array(values, &mut array);
+                *self = Self::Spectrum(array);
+                match self {
+                    Self::Spectrum(array) => Some(array),
+                    _ => unreachable!(),
+                }
+            }
+            Self::Spectrum(array) => Some(array),
+        }
+    }
+}
+
+fn apply_corr_factors_array(factors: &[f32], spectrum: &mut ArrayD<f32>) {
+    let corr_count = factors.len();
+    if corr_count == 0 {
+        return;
+    }
+    if spectrum.ndim() == 2
+        && spectrum.strides()[0] == 1
+        && spectrum.shape()[0] == corr_count
+        && let Some(slice) = spectrum.as_slice_memory_order_mut()
+    {
+        for chunk in slice.chunks_exact_mut(corr_count) {
+            for (weight, &factor) in chunk.iter_mut().zip(factors) {
+                *weight *= factor;
+            }
+        }
+        return;
+    }
+    for (correlation, &factor) in factors.iter().enumerate() {
+        spectrum
+            .index_axis_mut(Axis(0), correlation)
+            .mapv_inplace(|weight| weight * factor);
+    }
+}
 
 pub(super) fn supports_calwt(
     summary: &CalibrationTableSummary,
@@ -187,31 +269,80 @@ impl PlotWeightColumns {
 pub(super) fn apply_corr_factors(
     factors: &[f32],
     weights: Option<&mut ArrayD<f32>>,
-    implicit_weights: Option<&mut ArrayD<f32>>,
+    implicit_weights: &mut ImplicitWeights,
 ) {
     let corr_count = factors.len();
     if corr_count == 0 {
         return;
     }
-    for spectrum in [weights, implicit_weights].into_iter().flatten() {
-        if spectrum.ndim() == 2
-            && spectrum.strides()[0] == 1
-            && spectrum.shape()[0] == corr_count
-            && let Some(slice) = spectrum.as_slice_memory_order_mut()
-        {
-            for chunk in slice.chunks_exact_mut(corr_count) {
-                for (weight, &factor) in chunk.iter_mut().zip(factors) {
-                    *weight *= factor;
-                }
-            }
-            continue;
-        }
-        for (correlation, &factor) in factors.iter().enumerate() {
-            spectrum
-                .index_axis_mut(Axis(0), correlation)
-                .mapv_inplace(|weight| weight * factor);
-        }
+    if let Some(spectrum) = weights {
+        apply_corr_factors_array(factors, spectrum);
     }
+    implicit_weights.mul_uniform(factors);
+}
+
+/// Apply scalar calwt factors for a `FastGainPair` (`SwitchedPower`,
+/// `GainCurve`, or `Opacity`) before pushing it onto the deferred queue.
+pub(super) fn apply_fast_pair_weights(
+    pair: &FastGainPair,
+    ant1_swpow: Option<&super::switched_power::SwitchedPowerGrid>,
+    ant2_swpow: Option<&super::switched_power::SwitchedPowerGrid>,
+    correlations: &[i32],
+    data_desc_id: i32,
+    weights: Option<&mut ArrayD<f32>>,
+    implicit_weights: &mut ImplicitWeights,
+) -> Result<(), ApplyExecutionError> {
+    let corr_count = correlations.len();
+    let mut stack_factors = [1.0_f32; 4];
+    let mut heap_factors = Vec::new();
+    let factors: &mut [f32] = if corr_count <= stack_factors.len() {
+        &mut stack_factors[..corr_count]
+    } else {
+        heap_factors.resize(corr_count, 1.0_f32);
+        &mut heap_factors
+    };
+    match pair {
+        FastGainPair::SwitchedPower { .. } => {
+            let (Some(left), Some(right)) = (ant1_swpow, ant2_swpow) else {
+                return Ok(());
+            };
+            for (corr, &code) in correlations.iter().enumerate() {
+                let (r0, r1) = correlation_receptors(code).ok_or_else(|| {
+                    ApplyExecutionError::UnsupportedCorrelationLayout {
+                        data_desc_id,
+                        correlation_types: correlations
+                            .iter()
+                            .map(|&code| stokes_name(code).to_string())
+                            .collect(),
+                    }
+                })?;
+                factors[corr] = left.weight_scale(r0) * right.weight_scale(r1);
+            }
+        }
+        FastGainPair::GainCurve { ant1, ant2 } => {
+            for (corr, &code) in correlations.iter().enumerate() {
+                let (r0, r1) = correlation_receptors(code).ok_or_else(|| {
+                    ApplyExecutionError::UnsupportedCorrelationLayout {
+                        data_desc_id,
+                        correlation_types: correlations
+                            .iter()
+                            .map(|&code| stokes_name(code).to_string())
+                            .collect(),
+                    }
+                })?;
+                let (v1, _) = ant1.correcting_value(r0);
+                let (v2, _) = ant2.correcting_value(r1);
+                factors[corr] = v1 * v1 * v2 * v2;
+            }
+        }
+        FastGainPair::Opacity { denom, .. } => {
+            let factor = denom.norm_sqr();
+            factors.fill(factor);
+        }
+        FastGainPair::Complex(_, _) => return Ok(()),
+    }
+    apply_corr_factors(factors, weights, implicit_weights);
+    Ok(())
 }
 
 /// Single-channel diagonal gains have one weight factor per correlation.
@@ -225,7 +356,7 @@ pub(super) fn apply_scalar_pair(
     data_desc_id: i32,
     zero_weight_for_invalid_gain: bool,
     weights: Option<&mut ArrayD<f32>>,
-    implicit_weights: Option<&mut ArrayD<f32>>,
+    implicit_weights: &mut ImplicitWeights,
 ) -> Result<(), ApplyExecutionError> {
     let corr_count = correlations.len();
     let mut stack_factors = [0.0_f32; 4];

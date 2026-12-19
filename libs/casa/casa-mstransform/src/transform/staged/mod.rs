@@ -4,6 +4,7 @@ use super::*;
 
 mod batches;
 mod fast_arrays;
+mod fast_hanning;
 mod metadata;
 mod noise;
 mod publication;
@@ -721,13 +722,13 @@ fn prepare_write(input: WritePreparation<'_, '_>) -> Result<PreparedWrite, MsTra
             has_operation: operation.is_some(),
             has_continuum: continuum.is_some(),
             has_polarization: polarization.is_some(),
-            has_correlations: correlations.is_some(),
             has_input_view,
             float_convolution,
             read_spectral_weights,
             flag_category_defined,
-            spectra_source_empty: spectra.source.is_empty(),
-            spectra_output_empty: spectra.output.is_empty(),
+            spectra_source: spectra.source.clone(),
+            spectra_output: spectra.output.clone(),
+            fill_standard: spectra.fill_standard,
             propagate_weights: spectra.propagate_weights,
             task_average,
             legacy_channel_averaging,

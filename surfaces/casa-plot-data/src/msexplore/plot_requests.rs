@@ -509,6 +509,11 @@ fn build_plotms_figure(
     {
         return Ok(data);
     }
+    if let Some(arrays) = arrays
+        && let Some(data) = raw_stream::stream(ms, spec, input, arrays, reference)?
+    {
+        return Ok(data);
+    }
     Ok(PlotMsFigureData::inline(
         build_msexplore_payload_internal(ms, spec, true, Some(input))?,
         reference,

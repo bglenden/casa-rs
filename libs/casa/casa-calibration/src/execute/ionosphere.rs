@@ -133,19 +133,118 @@ impl Ionosphere {
             .transpose()?;
         let sign = if forward { 1. } else { -1. };
         let write_flags = output.propagate_flags;
+        let nchan = context
+            .data_channels
+            .frequencies_hz
+            .len()
+            .min(output.corrected.shape()[1]);
+        let ncorr = output.correlation_types.len();
+        let mut build_spec =
+            |side: usize| -> Result<Arc<IonosphereAntennaSpectrum>, ApplyExecutionError> {
+                let antenna = [row.antenna1, row.antenna2][side];
+                let tec = values[side];
+                let rot = rotation[side];
+                let is_missing = missing[side];
+                let compute = || {
+                    let mut delay_cs = Vec::with_capacity(nchan);
+                    let mut rot_sc = Vec::with_capacity(nchan);
+                    for &freq in context.data_channels.frequencies_hz.iter().take(nchan) {
+                        let (s, c) = if is_missing {
+                            (0.0, 1.0)
+                        } else {
+                            (sign * -8.4483e-7 * tec / freq).sin_cos()
+                        };
+                        delay_cs.push((c, s));
+                        let sc = if is_missing {
+                            (0.0_f32, 1.0_f32)
+                        } else {
+                            ((sign * rot / freq / freq) as f32).sin_cos()
+                        };
+                        rot_sc.push(sc);
+                    }
+                    Ok(IonosphereAntennaSpectrum { delay_cs, rot_sc })
+                };
+                if let Some(cache) = geometry_cache.as_deref_mut() {
+                    let key = (
+                        self as *const _ as usize,
+                        row.data_spw_id,
+                        row.field_id,
+                        antenna,
+                        row.time_seconds.to_bits(),
+                        forward,
+                        tec.to_bits(),
+                        self.height_m.to_bits(),
+                    );
+                    cache.ionosphere_spectrum(key, compute)
+                } else {
+                    compute().map(Arc::new)
+                }
+            };
+        let specs = if let Some(order) = linear_order {
+            let s0 = build_spec(0)?;
+            let s1 = build_spec(1)?;
+            let any_missing = missing[0] || missing[1];
+            let is_fortran = output.corrected.ndim() == 2
+                && output.corrected.strides()[0] == 1
+                && (!write_flags || (output.flags.ndim() == 2 && output.flags.strides()[0] == 1));
+            if is_fortran
+                && let Some(data_slice) = output.corrected.as_slice_memory_order_mut()
+                && (!write_flags || output.flags.as_slice_memory_order().is_some())
+            {
+                let mut flag_slice = write_flags
+                    .then(|| output.flags.as_slice_memory_order_mut())
+                    .flatten();
+                for channel in 0..nchan {
+                    let base = channel * ncorr;
+                    let (c0, s0_d) = s0.delay_cs[channel];
+                    let (c1, s1_d) = s1.delay_cs[channel];
+                    let dispersion = Complex32::new(
+                        (c0 * c1 + s0_d * s1_d) as f32,
+                        (s0_d * c1 - c0 * s1_d) as f32,
+                    );
+                    let rotations = [s0.rot_sc[channel], s1.rot_sc[channel]];
+                    let samples = order.map(|index| data_slice[base + index]);
+                    let mut invalid = any_missing;
+                    for (index, value) in order
+                        .into_iter()
+                        .zip(parang::rotate_linear(samples, rotations))
+                    {
+                        if let Some(flags) = flag_slice.as_deref() {
+                            invalid |= flags[base + index];
+                        }
+                        data_slice[base + index] = dispersion * value;
+                    }
+                    if invalid && let Some(flags) = flag_slice.as_deref_mut() {
+                        for index in 0..ncorr {
+                            if !flags[base + index] {
+                                flags[base + index] = true;
+                                *output.newly_flagged_samples += 1;
+                            }
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            Some((s0, s1, order))
+        } else {
+            None
+        };
         for (channel, &frequency) in context
             .data_channels
             .frequencies_hz
             .iter()
             .enumerate()
-            .take(output.corrected.shape()[1])
+            .take(nchan)
         {
-            let delay = values.map(|tec| -8.4483e-7 * tec / frequency);
-            let angle = rotation.map(|term| term / frequency / frequency);
             let mut invalid = missing.into_iter().any(|flag| flag);
-            if let Some(order) = linear_order {
-                let dispersion = unit_phase(sign * (delay[0] - delay[1]));
-                let rotations = angle.map(|r| (sign * r) as f32).map(f32::sin_cos);
+            if let Some((ref s0, ref s1, order)) = specs {
+                let (c0, s0_d) = s0.delay_cs[channel];
+                let (c1, s1_d) = s1.delay_cs[channel];
+                let dispersion = Complex32::new(
+                    (c0 * c1 + s0_d * s1_d) as f32,
+                    (s0_d * c1 - c0 * s1_d) as f32,
+                );
+                let rotations = [s0.rot_sc[channel], s1.rot_sc[channel]];
                 let samples = order.map(|index| output.corrected[[index, channel]]);
                 for (index, value) in order
                     .into_iter()
@@ -155,17 +254,34 @@ impl Ionosphere {
                     output.corrected[[index, channel]] = dispersion * value;
                 }
             } else {
+                let delay = values.map(|tec| -8.4483e-7 * tec / frequency);
+                let angle = rotation.map(|term| term / frequency / frequency);
                 let phases = std::array::from_fn::<_, 2, _>(|side| {
                     [delay[side] + angle[side], delay[side] - angle[side]]
                 });
-                for (index, &code) in output.correlation_types.iter().enumerate() {
-                    let (a, b) = correlation_receptors(code).expect("circular correlation");
-                    output.corrected[[index, channel]] *=
-                        unit_phase(sign * (phases[0][a] - phases[1][b]));
+                let is_fortran = output.corrected.ndim() == 2
+                    && output.corrected.strides()[0] == 1
+                    && output.corrected.as_slice_memory_order().is_some();
+                if is_fortran {
+                    let slice = output
+                        .corrected
+                        .as_slice_memory_order_mut()
+                        .expect("checked fortran layout");
+                    let base = channel * ncorr;
+                    for (index, &code) in output.correlation_types.iter().enumerate() {
+                        let (a, b) = correlation_receptors(code).expect("circular correlation");
+                        slice[base + index] *= unit_phase(sign * (phases[0][a] - phases[1][b]));
+                    }
+                } else {
+                    for (index, &code) in output.correlation_types.iter().enumerate() {
+                        let (a, b) = correlation_receptors(code).expect("circular correlation");
+                        output.corrected[[index, channel]] *=
+                            unit_phase(sign * (phases[0][a] - phases[1][b]));
+                    }
                 }
             }
             if invalid && write_flags {
-                for index in 0..output.correlation_types.len() {
+                for index in 0..ncorr {
                     if !output.flags[[index, channel]] {
                         output.flags[[index, channel]] = true;
                         *output.newly_flagged_samples += 1;
@@ -200,5 +316,113 @@ fn invalid(path: &Path, message: &str) -> ApplyExecutionError {
     ApplyExecutionError::UnsupportedCalibrationTable {
         path: path.display().to_string(),
         reason: message.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_fortran_ionosphere_matches_uncached_generic() {
+        let freqs = [3.0e8, 3.3e8, 3.6e8, 3.9e8];
+        let tec_grid = |tec: f32, flagged: bool| {
+            CalibrationGrid::Complex(GainGrid {
+                receptor_count: 1,
+                channel_count: 1,
+                values: ArrayD::from_shape_vec(IxDyn(&[1, 1]), vec![Complex32::new(tec, 0.0)])
+                    .unwrap(),
+                flags: ArrayD::from_elem(IxDyn(&[1, 1]), flagged),
+            })
+        };
+        let row = ApplyRowPlan {
+            row_index: 0,
+            data_desc_id: 0,
+            data_spw_id: 0,
+            field_id: 0,
+            observation_id: 0,
+            calibration_observation_id: 0,
+            scan_number: 1,
+            polarization_id: 0,
+            antenna1: 0,
+            antenna2: 1,
+            feed1: 0,
+            feed2: 0,
+            time_seconds: 100.0,
+            interval_seconds: 1.0,
+        };
+        let sampling = CalibrationSamplingContext {
+            data_channels: DataChannelGrid::all(&freqs),
+            cal_frequencies_hz: &freqs,
+            cal_ref_frequency_hz: freqs[0],
+            interp: ApplyInterpolationMode::Nearest,
+            path: Path::new("/tmp/tec.im"),
+            engine: None,
+            antpos_tropo: None,
+        };
+        let iono = Ionosphere {
+            height_m: 350_000.0,
+            field_cache: Mutex::default(),
+        };
+        // Pre-populate both shared and thread-local field cache so no MS engine is needed.
+        let mut cache = RowGeometryCache::default();
+        for ant in [0, 1] {
+            let key = (
+                row.time_seconds.to_bits(),
+                row.field_id,
+                ant,
+                iono.height_m.to_bits(),
+            );
+            cache
+                .ionosphere_field(key, || {
+                    Ok::<_, ApplyExecutionError>(0.35 + ant as f64 * 0.1)
+                })
+                .unwrap();
+        }
+        let g0 = tec_grid(12.5, false);
+        let g1 = tec_grid(8.25, false);
+        let g1_flag = tec_grid(8.25, true);
+        for (corrs, grids) in [
+            (&[9, 10, 11, 12][..], [&g0, &g1]),
+            (&[9, 10, 11, 12][..], [&g0, &g1_flag]),
+            (&[5, 6, 7, 8][..], [&g0, &g1]),
+        ] {
+            let vals: Vec<Complex32> = (0..16)
+                .map(|i| Complex32::new(1.0 + i as f32 * 0.2, -0.3 + i as f32 * 0.1))
+                .collect();
+            let mut df = ArrayD::from_shape_vec(IxDyn(&[4, 4]).f(), vals).unwrap();
+            let mut dc = ArrayD::from_elem(IxDyn(&[4, 4]), Complex32::default());
+            dc.assign(&df);
+            let mut ff = ArrayD::from_elem(IxDyn(&[4, 4]).f(), false);
+            let mut fc = ArrayD::from_elem(IxDyn(&[4, 4]), false);
+            ff[[2, 1]] = true;
+            fc[[2, 1]] = true;
+            let (mut nf, mut nc) = (0, 0);
+            // Warm cache and compare against generic non-Fortran layout.
+            for (d, f, n) in [(&mut df, &mut ff, &mut nf), (&mut dc, &mut fc, &mut nc)] {
+                iono.apply(
+                    &row,
+                    grids,
+                    &sampling,
+                    &mut ApplyBuffer {
+                        data_desc_id: 0,
+                        correlation_types: corrs,
+                        data_channels: DataChannelGrid::all(&freqs),
+                        corrected: d,
+                        flags: f,
+                        propagate_flags: true,
+                        newly_flagged_samples: n,
+                    },
+                    false,
+                    Some(&mut cache),
+                )
+                .unwrap();
+            }
+            for (a, b) in df.iter().zip(dc.iter()) {
+                assert!((*a - *b).norm() < 1e-6, "got {a:?} vs {b:?}");
+            }
+            assert_eq!(ff, fc);
+            assert_eq!(nf, nc);
+        }
     }
 }

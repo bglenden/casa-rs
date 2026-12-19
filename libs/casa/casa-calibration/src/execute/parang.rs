@@ -11,14 +11,37 @@ pub(crate) fn apply(
     corrected: &mut ArrayD<Complex32>,
 ) -> Result<(), ApplyExecutionError> {
     if correlations.iter().all(|code| matches!(code, 5..=8)) {
-        for (corr, &code) in correlations.iter().enumerate() {
-            let gain = parallactic_angle_gain(
+        let mut stack_gains = [Complex32::ONE; 4];
+        let mut heap_gains = Vec::new();
+        let gains: &mut [Complex32] = if correlations.len() <= stack_gains.len() {
+            &mut stack_gains[..correlations.len()]
+        } else {
+            heap_gains.resize(correlations.len(), Complex32::ONE);
+            &mut heap_gains
+        };
+        for (dst, &code) in gains.iter_mut().zip(correlations) {
+            *dst = parallactic_angle_gain(
                 code,
                 data_desc_id,
                 correlations,
                 first_angle,
                 second_angle,
             )?;
+        }
+        let ncorr = correlations.len();
+        if corrected.ndim() == 2
+            && corrected.strides()[0] == 1
+            && corrected.shape()[0] == ncorr
+            && let Some(slice) = corrected.as_slice_memory_order_mut()
+        {
+            for chunk in slice.chunks_exact_mut(ncorr) {
+                for (value, &gain) in chunk.iter_mut().zip(gains.iter()) {
+                    *value /= gain;
+                }
+            }
+            return Ok(());
+        }
+        for (corr, &gain) in gains.iter().enumerate() {
             corrected
                 .index_axis_mut(ndarray::Axis(0), corr)
                 .mapv_inplace(|value| value / gain);
@@ -45,8 +68,22 @@ pub(crate) fn apply(
         let (sin, cos) = f64::from(angle as f32).sin_cos();
         (sin as f32).atan2(cos as f32).sin_cos()
     });
+    let indices = [xx, xy, yx, yy];
+    if corrected.ndim() == 2
+        && corrected.strides()[0] == 1
+        && corrected.shape()[0] == 4
+        && let Some(slice) = corrected.as_slice_memory_order_mut()
+    {
+        for chunk in slice.as_chunks_mut::<4>().0 {
+            let data = indices.map(|index| chunk[index]);
+            let rotated = rotate_linear(data, rotations);
+            for (index, value) in indices.into_iter().zip(rotated) {
+                chunk[index] = value;
+            }
+        }
+        return Ok(());
+    }
     for channel in 0..corrected.shape()[1] {
-        let indices = [xx, xy, yx, yy];
         let data = indices.map(|index| corrected[[index, channel]]);
         let rotated = rotate_linear(data, rotations);
         for (index, value) in indices.into_iter().zip(rotated) {
@@ -116,6 +153,23 @@ pub(super) fn propagate_flags(correlations: &[i32], flags: &mut ArrayD<bool>) ->
         return 0;
     }
     let mut added = 0;
+    if flags.ndim() == 2
+        && flags.strides()[0] == 1
+        && flags.shape()[0] == 4
+        && let Some(slice) = flags.as_slice_memory_order_mut()
+    {
+        for chunk in slice.as_chunks_mut::<4>().0 {
+            if chunk[0] || chunk[1] || chunk[2] || chunk[3] {
+                for flag in chunk {
+                    if !*flag {
+                        added += 1;
+                        *flag = true;
+                    }
+                }
+            }
+        }
+        return added;
+    }
     for mut channel in flags.axis_iter_mut(ndarray::Axis(1)) {
         if channel.iter().any(|flag| *flag) {
             for flag in &mut channel {

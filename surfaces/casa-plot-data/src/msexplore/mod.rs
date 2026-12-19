@@ -59,6 +59,7 @@ mod raw_output;
 mod raw_scatter;
 mod raw_scatter_run;
 mod raw_scatter_types;
+mod raw_stream;
 mod scatter_metadata;
 mod selected_columns;
 mod specification;

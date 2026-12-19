@@ -86,6 +86,11 @@ impl VisibilityColumns {
         &self.0
     }
 
+    #[cfg(test)]
+    pub(super) fn from_copies(copies: Vec<VisibilityCopy>) -> Self {
+        Self(copies)
+    }
+
     pub(super) fn promote_singleton_visibility(&mut self) {
         use OptionalMainColumn::{CorrectedData, Data, ModelData};
         if let [copy] = self.0.as_mut_slice()

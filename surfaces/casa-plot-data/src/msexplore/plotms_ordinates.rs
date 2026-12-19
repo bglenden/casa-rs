@@ -342,7 +342,11 @@ fn channel_averaged_operands<const N: usize>(
     }))
 }
 
-fn channel_visibility_mean(sum: Complex32, normalization: f32, weighted: bool) -> Complex64 {
+pub(super) fn channel_visibility_mean(
+    sum: Complex32,
+    normalization: f32,
+    weighted: bool,
+) -> Complex64 {
     let valid_weight = has_channel_weight(normalization);
     let mut mean = if valid_weight {
         sum / normalization

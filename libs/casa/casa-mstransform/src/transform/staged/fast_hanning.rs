@@ -1,0 +1,801 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! Parallel packed-strip kernels for direct gather, unaveraged noise spectra,
+//! and Hanning smoothing matching the fallback row path bit-for-bit.
+
+use std::ops::{Add, Mul};
+
+use rayon::prelude::*;
+
+use super::channel_average::{sigma_from_weight, weight_from_sigma};
+
+pub(super) const PARALLEL_ROWS: usize = 64;
+pub(super) const HANNING_PARALLEL_ROWS: usize = 32;
+const HANNING_COEFFS: [f32; 3] = [0.25, 0.5, 0.25];
+
+#[derive(Clone, Copy)]
+pub(super) struct StripDims {
+    pub(super) n: usize,
+    pub(super) span_start: usize,
+    pub(super) span_len: usize,
+    pub(super) in_corr: usize,
+    pub(super) out_corr: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum HanningNoiseSource {
+    CalibratedAndObserved,
+    CalibratedOnly,
+    ObservedOnly,
+    Unit,
+}
+
+pub(super) fn gather_2d_strip<T>(
+    input: &[T],
+    output: &mut Vec<T>,
+    bins: &[Vec<usize>],
+    corr_axes: Option<&[usize]>,
+    dims: StripDims,
+    zero: T,
+) where
+    T: Copy + Send + Sync,
+{
+    let out_chans = bins.len();
+    let out_corr = dims.out_corr;
+    let in_row_len = dims.span_len * dims.in_corr;
+    let out_row_len = out_chans * out_corr;
+    output.resize(dims.n * out_row_len, zero);
+    let run_row = |in_row: &[T], out_row: &mut [T]| {
+        if let Some(axes) = corr_axes {
+            for (out_c, bin) in bins.iter().enumerate() {
+                let src_base = (bin[0] - dims.span_start) * dims.in_corr;
+                let dst_base = out_c * out_corr;
+                for (c, &in_c) in axes.iter().enumerate() {
+                    out_row[dst_base + c] = in_row[src_base + in_c];
+                }
+            }
+        } else {
+            for (out_c, bin) in bins.iter().enumerate() {
+                let src = (bin[0] - dims.span_start) * dims.in_corr;
+                let dst = out_c * out_corr;
+                out_row[dst..dst + out_corr].copy_from_slice(&in_row[src..src + out_corr]);
+            }
+        }
+    };
+    if dims.n >= PARALLEL_ROWS {
+        input
+            .par_chunks_exact(in_row_len)
+            .zip(output.par_chunks_exact_mut(out_row_len))
+            .for_each(|(in_row, out_row)| run_row(in_row, out_row));
+    } else {
+        input
+            .chunks_exact(in_row_len)
+            .zip(output.chunks_exact_mut(out_row_len))
+            .for_each(|(in_row, out_row)| run_row(in_row, out_row));
+    }
+}
+
+pub(super) fn gather_1d_strip<T: Copy>(
+    input: &[T],
+    output: &mut Vec<T>,
+    corr_axes: &[usize],
+    n: usize,
+    in_corr: usize,
+    zero: T,
+) {
+    let out_corr = corr_axes.len();
+    output.resize(n * out_corr, zero);
+    for (in_row, out_row) in input
+        .chunks_exact(in_corr)
+        .zip(output.chunks_exact_mut(out_corr))
+    {
+        for (c, &in_c) in corr_axes.iter().enumerate() {
+            out_row[c] = in_row[in_c];
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_unaveraged_spectra(
+    scalar_weight: &[f32],
+    scalar_sigma: &[f32],
+    in_weight_spec: Option<&[f32]>,
+    in_sigma_spec: Option<&[f32]>,
+    bins: &[Vec<usize>],
+    corr_axes: Option<&[usize]>,
+    dims: StripDims,
+    corrected_becomes_data: bool,
+    out_weight_spec: &mut Vec<f32>,
+    out_sigma_spec: &mut Vec<f32>,
+) {
+    let out_chans = bins.len();
+    let out_corr = dims.out_corr;
+    let out_row_len = out_chans * out_corr;
+    out_weight_spec.resize(dims.n * out_row_len, 0.0);
+    out_sigma_spec.resize(dims.n * out_row_len, 0.0);
+    let in_row_len = dims.span_len * dims.in_corr;
+    let run_row = |(row, (w_out, s_out)): (usize, (&mut [f32], &mut [f32]))| {
+        let sw_row = &scalar_weight[row * out_corr..(row + 1) * out_corr];
+        let ss_row = &scalar_sigma[row * out_corr..(row + 1) * out_corr];
+        let ws_in = in_weight_spec.map(|buf| &buf[row * in_row_len..(row + 1) * in_row_len]);
+        let si_in = in_sigma_spec.map(|buf| &buf[row * in_row_len..(row + 1) * in_row_len]);
+        for (out_c, bin) in bins.iter().enumerate() {
+            let chan = bin[0] - dims.span_start;
+            let dst = out_c * out_corr;
+            let src = chan * dims.in_corr;
+            for c in 0..out_corr {
+                let in_c = corr_axes.map_or(c, |axes| axes[c]);
+                let w = ws_in.map_or(sw_row[c], |buf| buf[src + in_c]);
+                let s = if corrected_becomes_data {
+                    sigma_from_weight(w)
+                } else {
+                    si_in.map_or(ss_row[c], |buf| buf[src + in_c])
+                };
+                w_out[dst + c] = w;
+                s_out[dst + c] = s;
+            }
+        }
+    };
+    if dims.n >= PARALLEL_ROWS {
+        out_weight_spec
+            .par_chunks_exact_mut(out_row_len)
+            .zip(out_sigma_spec.par_chunks_exact_mut(out_row_len))
+            .enumerate()
+            .for_each(run_row);
+    } else {
+        out_weight_spec
+            .chunks_exact_mut(out_row_len)
+            .zip(out_sigma_spec.chunks_exact_mut(out_row_len))
+            .enumerate()
+            .for_each(run_row);
+    }
+}
+
+pub(super) fn hanning_smooth_strip<T>(
+    input: &[T],
+    output: &mut Vec<T>,
+    bins: &[Vec<usize>],
+    corr_axes: Option<&[usize]>,
+    dims: StripDims,
+    zero: T,
+) where
+    T: Copy + Default + Add<Output = T> + Mul<f32, Output = T> + Send + Sync,
+{
+    let out_chans = bins.len();
+    let out_corr = dims.out_corr;
+    let in_row_len = dims.span_len * dims.in_corr;
+    let out_row_len = out_chans * out_corr;
+    output.resize(dims.n * out_row_len, zero);
+    let run_row = |(in_row, out_row): (&[T], &mut [T])| {
+        if out_chans < 3 {
+            for (out_c, bin) in bins.iter().enumerate() {
+                let src = (bin[0] - dims.span_start) * dims.in_corr;
+                let dst = out_c * out_corr;
+                for c in 0..out_corr {
+                    let in_c = corr_axes.map_or(c, |axes| axes[c]);
+                    out_row[dst + c] = in_row[src + in_c];
+                }
+            }
+            return;
+        }
+        let first_src = (bins[0][0] - dims.span_start) * dims.in_corr;
+        let last_src = (bins[out_chans - 1][0] - dims.span_start) * dims.in_corr;
+        let last_dst = (out_chans - 1) * out_corr;
+        for c in 0..out_corr {
+            let in_c = corr_axes.map_or(c, |axes| axes[c]);
+            out_row[c] = in_row[first_src + in_c];
+            out_row[last_dst + c] = in_row[last_src + in_c];
+        }
+        for out_c in 1..out_chans - 1 {
+            let l_src = (bins[out_c - 1][0] - dims.span_start) * dims.in_corr;
+            let c_src = (bins[out_c][0] - dims.span_start) * dims.in_corr;
+            let r_src = (bins[out_c + 1][0] - dims.span_start) * dims.in_corr;
+            let dst = out_c * out_corr;
+            for c in 0..out_corr {
+                let in_c = corr_axes.map_or(c, |axes| axes[c]);
+                out_row[dst + c] = in_row[l_src + in_c] * HANNING_COEFFS[0]
+                    + in_row[c_src + in_c] * HANNING_COEFFS[1]
+                    + in_row[r_src + in_c] * HANNING_COEFFS[2];
+            }
+        }
+    };
+    if dims.n >= HANNING_PARALLEL_ROWS {
+        input
+            .par_chunks_exact(in_row_len)
+            .zip(output.par_chunks_exact_mut(out_row_len))
+            .for_each(run_row);
+    } else {
+        input
+            .chunks_exact(in_row_len)
+            .zip(output.chunks_exact_mut(out_row_len))
+            .for_each(run_row);
+    }
+}
+
+pub(super) fn hanning_flag_strip(
+    flag_in: &[bool],
+    flag_out: &mut Vec<bool>,
+    bins: &[Vec<usize>],
+    corr_axes: Option<&[usize]>,
+    dims: StripDims,
+) {
+    let out_chans = bins.len();
+    let out_corr = dims.out_corr;
+    let in_row_len = dims.span_len * dims.in_corr;
+    let out_row_len = out_chans * out_corr;
+    flag_out.resize(dims.n * out_row_len, false);
+    let run_row = |(in_row, out_row): (&[bool], &mut [bool])| {
+        if out_chans == 0 {
+            return;
+        }
+        if out_chans < 3 {
+            // Matches hanning::flag: apply_interior returns early, then edges are set true.
+            out_row[..out_corr].fill(true);
+            out_row[(out_chans - 1) * out_corr..out_row_len].fill(true);
+            return;
+        }
+        out_row[..out_corr].fill(true);
+        out_row[(out_chans - 1) * out_corr..out_row_len].fill(true);
+        for out_c in 1..out_chans - 1 {
+            let l_src = (bins[out_c - 1][0] - dims.span_start) * dims.in_corr;
+            let c_src = (bins[out_c][0] - dims.span_start) * dims.in_corr;
+            let r_src = (bins[out_c + 1][0] - dims.span_start) * dims.in_corr;
+            let dst = out_c * out_corr;
+            for c in 0..out_corr {
+                let in_c = corr_axes.map_or(c, |axes| axes[c]);
+                out_row[dst + c] =
+                    in_row[l_src + in_c] || in_row[c_src + in_c] || in_row[r_src + in_c];
+            }
+        }
+    };
+    if dims.n >= HANNING_PARALLEL_ROWS {
+        flag_in
+            .par_chunks_exact(in_row_len)
+            .zip(flag_out.par_chunks_exact_mut(out_row_len))
+            .for_each(run_row);
+    } else {
+        flag_in
+            .chunks_exact(in_row_len)
+            .zip(flag_out.chunks_exact_mut(out_row_len))
+            .for_each(run_row);
+    }
+}
+
+pub(super) struct HanningNoiseInputs<'a> {
+    pub(super) scalar_weight: &'a [f32],
+    pub(super) scalar_sigma: &'a [f32],
+    pub(super) weight_spec: Option<&'a [f32]>,
+    pub(super) sigma_spec: Option<&'a [f32]>,
+    pub(super) flags: &'a [bool],
+    pub(super) bins: &'a [Vec<usize>],
+    pub(super) corr_axes: Option<&'a [usize]>,
+    pub(super) dims: StripDims,
+    pub(super) source: HanningNoiseSource,
+}
+
+pub(super) struct HanningNoiseOutputs<'a> {
+    pub(super) weight: &'a mut Vec<f32>,
+    pub(super) sigma: &'a mut Vec<f32>,
+    pub(super) weight_spec: &'a mut Vec<f32>,
+    pub(super) sigma_spec: &'a mut Vec<f32>,
+}
+
+/// Filter calibrated weight and observed sigma per row matching `hanning::statistics` bit-for-bit.
+pub(super) fn hanning_filter_noise_strip(
+    inputs: &HanningNoiseInputs<'_>,
+    outputs: &mut HanningNoiseOutputs<'_>,
+) {
+    let out_chans = inputs.bins.len();
+    let out_corr = inputs.dims.out_corr;
+    let out_row_len = out_chans * out_corr;
+    outputs.weight.resize(inputs.dims.n * out_corr, 0.0);
+    outputs.sigma.resize(inputs.dims.n * out_corr, 0.0);
+    outputs.weight_spec.resize(inputs.dims.n * out_row_len, 0.0);
+    outputs.sigma_spec.resize(inputs.dims.n * out_row_len, 0.0);
+
+    type HanningRow<'a> = (
+        ((&'a mut [f32], &'a mut [f32]), &'a mut [f32]),
+        &'a mut [f32],
+    );
+    let run_row = |(row, (((w_s, s_s), ws), ss)): (usize, HanningRow<'_>)| {
+        filter_row_pair(inputs, row, w_s, s_s, ws, ss);
+    };
+
+    if inputs.dims.n >= HANNING_PARALLEL_ROWS {
+        outputs
+            .weight
+            .par_chunks_exact_mut(out_corr)
+            .zip(outputs.sigma.par_chunks_exact_mut(out_corr))
+            .zip(outputs.weight_spec.par_chunks_exact_mut(out_row_len))
+            .zip(outputs.sigma_spec.par_chunks_exact_mut(out_row_len))
+            .enumerate()
+            .for_each(run_row);
+    } else {
+        outputs
+            .weight
+            .chunks_exact_mut(out_corr)
+            .zip(outputs.sigma.chunks_exact_mut(out_corr))
+            .zip(outputs.weight_spec.chunks_exact_mut(out_row_len))
+            .zip(outputs.sigma_spec.chunks_exact_mut(out_row_len))
+            .enumerate()
+            .for_each(run_row);
+    }
+}
+
+fn filter_row_pair(
+    inputs: &HanningNoiseInputs<'_>,
+    row: usize,
+    out_w_scalar: &mut [f32],
+    out_s_scalar: &mut [f32],
+    out_w_spec: &mut [f32],
+    out_s_spec: &mut [f32],
+) {
+    let dims = inputs.dims;
+    let out_chans = inputs.bins.len();
+    let out_corr = dims.out_corr;
+    if out_chans == 0 {
+        out_w_scalar.fill(0.0);
+        out_s_scalar.fill(0.0);
+        return;
+    }
+    let in_row_len = dims.span_len * dims.in_corr;
+    let flag_row = &inputs.flags[row * in_row_len..(row + 1) * in_row_len];
+    let sw_row = &inputs.scalar_weight[row * out_corr..(row + 1) * out_corr];
+    let ss_row = &inputs.scalar_sigma[row * out_corr..(row + 1) * out_corr];
+    let ws_in = inputs
+        .weight_spec
+        .map(|buf| &buf[row * in_row_len..(row + 1) * in_row_len]);
+    let si_in = inputs
+        .sigma_spec
+        .map(|buf| &buf[row * in_row_len..(row + 1) * in_row_len]);
+
+    let sample_pair = |chan_idx: usize, c: usize, in_c: usize| -> (f32, f32, bool) {
+        let off = (inputs.bins[chan_idx][0] - dims.span_start) * dims.in_corr + in_c;
+        let flagged = flag_row[off];
+        let cal = || ws_in.map_or(sw_row[c], |buf| buf[off]);
+        let obs = || weight_from_sigma(si_in.map_or(ss_row[c], |buf| buf[off]));
+        let (w, o) = match inputs.source {
+            HanningNoiseSource::CalibratedAndObserved => (cal(), obs()),
+            HanningNoiseSource::CalibratedOnly => {
+                let v = cal();
+                (v, v)
+            }
+            HanningNoiseSource::ObservedOnly => {
+                let v = obs();
+                (v, v)
+            }
+            HanningNoiseSource::Unit => (1.0, 1.0),
+        };
+        (w, o, flagged)
+    };
+
+    for c in 0..out_corr {
+        let in_c = inputs.corr_axes.map_or(c, |axes| axes[c]);
+        let (mut w_sum, mut w_usum, mut w_ucnt) = (0.0_f32, 0.0_f32, 0_usize);
+        let (mut s_sum, mut s_usum, mut s_ucnt) = (0.0_f32, 0.0_f32, 0_usize);
+        let (mut wl, mut ol) = (0.0_f32, 0.0_f32);
+        let (mut wc, mut oc, mut fc) = sample_pair(0, c, in_c);
+        let mut fl = false;
+        for ch in 0..out_chans {
+            let (mut w_out, mut o_out) = (wc, oc);
+            let (wn, on, fn_flag) = if ch + 1 < out_chans {
+                sample_pair(ch + 1, c, in_c)
+            } else {
+                (0.0, 0.0, false)
+            };
+            if ch > 0 && ch + 1 < out_chans {
+                let (wf, w_var) = filter_triplet([wl, wc, wn], [fl, fc, fn_flag]);
+                let (of, o_var) = filter_triplet([ol, oc, on], [fl, fc, fn_flag]);
+                w_out = w_var;
+                o_out = o_var;
+                if !wf {
+                    w_usum += w_out;
+                    w_ucnt += 1;
+                }
+                if !of {
+                    s_usum += sigma_from_weight(o_out);
+                    s_ucnt += 1;
+                }
+            }
+            let s_out = sigma_from_weight(o_out);
+            let dst = ch * out_corr + c;
+            out_w_spec[dst] = w_out;
+            out_s_spec[dst] = s_out;
+            w_sum += w_out;
+            s_sum += s_out;
+            wl = wc;
+            ol = oc;
+            fl = fc;
+            wc = wn;
+            oc = on;
+            fc = fn_flag;
+        }
+        out_w_scalar[c] = if w_ucnt == 0 {
+            w_sum / out_chans as f32
+        } else {
+            w_usum / w_ucnt as f32
+        };
+        out_s_scalar[c] = if s_ucnt == 0 {
+            s_sum / out_chans as f32
+        } else {
+            s_usum / s_ucnt as f32
+        };
+    }
+}
+
+#[inline]
+fn filter_triplet(inputs: [f32; 3], masks: [bool; 3]) -> (bool, f32) {
+    let mut variance = 0.0_f32;
+    let mut flagged = false;
+    for ((weight, coeff), mask) in inputs.into_iter().zip(HANNING_COEFFS).zip(masks) {
+        if weight <= f32::MIN_POSITIVE {
+            flagged = true;
+        } else {
+            variance += coeff * coeff / weight;
+        }
+        flagged |= mask;
+    }
+    let output = if variance > f32::MIN_POSITIVE {
+        variance.recip()
+    } else {
+        variance
+    };
+    (flagged, output)
+}
+
+#[cfg(test)]
+mod tests {
+    use casa_core::ArrayValue;
+    use casa_ms::schema::main_table::OptionalMainColumn;
+    use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+    use num_complex::Complex32;
+
+    use super::*;
+    use crate::transform::channel_average::SpectrumCells;
+    use crate::transform::hanning;
+    use crate::transform::visibility_columns::{VisibilityColumns, VisibilityCopy};
+
+    #[test]
+    fn fast_hanning_matches_fallback_bit_for_bit() {
+        let n = 40_usize; // Exercises rayon parallel path (>= 32).
+        let in_corr = 4_usize;
+        let nchan = 8_usize;
+        let bins: Vec<Vec<usize>> = (0..nchan).map(|c| vec![c]).collect();
+
+        let vis_in: Vec<Complex32> = (0..n * nchan * in_corr)
+            .map(|i| Complex32::new((i as f32) * 0.125 - 2.0, ((i * 7) % 19) as f32 * 0.25))
+            .collect();
+        let flag_in: Vec<bool> = (0..n * nchan * in_corr)
+            .map(|i| i % 11 == 0 || i % 29 == 3)
+            .collect();
+        let weight_in: Vec<f32> = (0..n * in_corr)
+            .map(|i| {
+                if i % 9 == 0 {
+                    0.0
+                } else {
+                    1.0 + (i % 5) as f32 * 0.5
+                }
+            })
+            .collect();
+        let sigma_in: Vec<f32> = (0..n * in_corr)
+            .map(|i| {
+                if i % 7 == 0 {
+                    0.0
+                } else {
+                    0.5 + (i % 4) as f32 * 0.25
+                }
+            })
+            .collect();
+        let weight_spec_in: Vec<f32> = (0..n * nchan * in_corr)
+            .map(|i| {
+                if i % 13 == 0 {
+                    0.0
+                } else {
+                    0.25 + (i % 6) as f32 * 0.5
+                }
+            })
+            .collect();
+        let sigma_spec_in: Vec<f32> = (0..n * nchan * in_corr)
+            .map(|i| {
+                if i % 17 == 0 {
+                    0.0
+                } else {
+                    0.4 + (i % 5) as f32 * 0.3
+                }
+            })
+            .collect();
+
+        let cases = [
+            (
+                vec![OptionalMainColumn::Data],
+                HanningNoiseSource::ObservedOnly,
+                false,
+                None,
+            ),
+            (
+                vec![OptionalMainColumn::CorrectedData],
+                HanningNoiseSource::CalibratedOnly,
+                true,
+                None,
+            ),
+            (
+                vec![OptionalMainColumn::Data, OptionalMainColumn::CorrectedData],
+                HanningNoiseSource::CalibratedAndObserved,
+                true,
+                Some(&[0_usize, 3][..]),
+            ),
+            (
+                vec![OptionalMainColumn::ModelData],
+                HanningNoiseSource::Unit,
+                false,
+                Some(&[1_usize, 2][..]),
+            ),
+        ];
+
+        for (cols, source, with_spectra, corr_axes) in cases {
+            let out_corr = corr_axes.map_or(in_corr, <[usize]>::len);
+            let dims = StripDims {
+                n,
+                span_start: 0,
+                span_len: nchan,
+                in_corr,
+                out_corr,
+            };
+            let sw_sel = if let Some(axes) = corr_axes {
+                let mut out = Vec::new();
+                gather_1d_strip(&weight_in, &mut out, axes, n, in_corr, 0.0);
+                out
+            } else {
+                weight_in.clone()
+            };
+            let ss_sel = if let Some(axes) = corr_axes {
+                let mut out = Vec::new();
+                gather_1d_strip(&sigma_in, &mut out, axes, n, in_corr, 0.0);
+                out
+            } else {
+                sigma_in.clone()
+            };
+            let (mut w_out, mut s_out, mut ws_out, mut ss_out) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            hanning_filter_noise_strip(
+                &HanningNoiseInputs {
+                    scalar_weight: &sw_sel,
+                    scalar_sigma: &ss_sel,
+                    weight_spec: with_spectra.then_some(weight_spec_in.as_slice()),
+                    sigma_spec: with_spectra.then_some(sigma_spec_in.as_slice()),
+                    flags: &flag_in,
+                    bins: &bins,
+                    corr_axes,
+                    dims,
+                    source,
+                },
+                &mut HanningNoiseOutputs {
+                    weight: &mut w_out,
+                    sigma: &mut s_out,
+                    weight_spec: &mut ws_out,
+                    sigma_spec: &mut ss_out,
+                },
+            );
+            let mut vis_out = Vec::new();
+            hanning_smooth_strip(
+                &vis_in,
+                &mut vis_out,
+                &bins,
+                corr_axes,
+                dims,
+                Complex32::default(),
+            );
+            let mut flag_out = Vec::new();
+            hanning_flag_strip(&flag_in, &mut flag_out, &bins, corr_axes, dims);
+
+            let visibility = VisibilityColumns::from_copies(
+                cols.into_iter()
+                    .map(|c| VisibilityCopy {
+                        source: c,
+                        output: c,
+                    })
+                    .collect(),
+            );
+            assert_rows_match_hanning_ref(
+                &vis_in,
+                &flag_in,
+                (&weight_spec_in, &sigma_spec_in),
+                (&sw_sel, &ss_sel),
+                (&w_out, &s_out, &ws_out, &ss_out),
+                (&vis_out, &flag_out),
+                (&bins, corr_axes, dims, with_spectra, &visibility),
+            );
+        }
+    }
+
+    type RowHanningInputs<'a> = (&'a [f32], &'a [f32]);
+    type RowHanningOutputs<'a> = (&'a [f32], &'a [f32], &'a [f32], &'a [f32]);
+    type RowHanningSpec<'a> = (
+        &'a [Vec<usize>],
+        Option<&'a [usize]>,
+        StripDims,
+        bool,
+        &'a VisibilityColumns,
+    );
+
+    fn assert_rows_match_hanning_ref(
+        vis_in: &[Complex32],
+        flag_in: &[bool],
+        (weight_spec_in, sigma_spec_in): RowHanningInputs<'_>,
+        (sw_sel, ss_sel): RowHanningInputs<'_>,
+        (w_out, s_out, ws_out, ss_out): RowHanningOutputs<'_>,
+        (vis_out, flag_out): (&[Complex32], &[bool]),
+        (bins, corr_axes, dims, with_spectra, visibility): RowHanningSpec<'_>,
+    ) {
+        let (n, in_corr, out_corr, nchan) = (dims.n, dims.in_corr, dims.out_corr, bins.len());
+        let in_row_len = nchan * in_corr;
+        let out_row_len = nchan * out_corr;
+        for r in 0..n {
+            let mut row_v = Vec::with_capacity(out_row_len);
+            let mut row_f = Vec::with_capacity(out_row_len);
+            let mut row_ws = Vec::with_capacity(out_row_len);
+            let mut row_ss = Vec::with_capacity(out_row_len);
+            for ch in 0..nchan {
+                for c in 0..out_corr {
+                    let ic = corr_axes.map_or(c, |a| a[c]);
+                    let idx = r * in_row_len + ch * in_corr + ic;
+                    row_v.push(vis_in[idx]);
+                    row_f.push(flag_in[idx]);
+                    row_ws.push(weight_spec_in[idx]);
+                    row_ss.push(sigma_spec_in[idx]);
+                }
+            }
+            let shape = IxDyn(&[out_corr, nchan]).f();
+            let mut ref_v =
+                ArrayValue::Complex32(ArrayD::from_shape_vec(shape.clone(), row_v).unwrap());
+            let mut ref_f = ArrayValue::Bool(ArrayD::from_shape_vec(shape.clone(), row_f).unwrap());
+            let ref_sw = ArrayValue::Float32(
+                ArrayD::from_shape_vec(
+                    IxDyn(&[out_corr]),
+                    sw_sel[r * out_corr..(r + 1) * out_corr].to_vec(),
+                )
+                .unwrap(),
+            );
+            let ref_ss = ArrayValue::Float32(
+                ArrayD::from_shape_vec(
+                    IxDyn(&[out_corr]),
+                    ss_sel[r * out_corr..(r + 1) * out_corr].to_vec(),
+                )
+                .unwrap(),
+            );
+            let ref_ws_cell = with_spectra.then(|| {
+                ArrayValue::Float32(ArrayD::from_shape_vec(shape.clone(), row_ws).unwrap())
+            });
+            let ref_ss_cell = with_spectra.then(|| {
+                ArrayValue::Float32(ArrayD::from_shape_vec(shape.clone(), row_ss).unwrap())
+            });
+            let stats = hanning::statistics(
+                &(ref_sw, ref_ss),
+                SpectrumCells {
+                    weight: ref_ws_cell.as_ref(),
+                    sigma: ref_ss_cell.as_ref(),
+                },
+                &ref_f,
+                bins,
+                None,
+                visibility,
+                false,
+            )
+            .unwrap();
+            hanning::flag(&mut ref_f);
+            hanning::smooth(&mut ref_v, &[out_corr, nchan]).unwrap();
+
+            let got_w = &w_out[r * out_corr..(r + 1) * out_corr];
+            let got_s = &s_out[r * out_corr..(r + 1) * out_corr];
+            let got_ws = &ws_out[r * out_row_len..(r + 1) * out_row_len];
+            let got_ss = &ss_out[r * out_row_len..(r + 1) * out_row_len];
+            let got_v = &vis_out[r * out_row_len..(r + 1) * out_row_len];
+            let got_f = &flag_out[r * out_row_len..(r + 1) * out_row_len];
+
+            let ArrayValue::Float32(rw) = stats.weight else {
+                panic!()
+            };
+            let ArrayValue::Float32(rs) = stats.sigma else {
+                panic!()
+            };
+            let ArrayValue::Float32(rws) = stats.weight_spectrum else {
+                panic!()
+            };
+            let ArrayValue::Float32(rss) = stats.sigma_spectrum else {
+                panic!()
+            };
+            let ArrayValue::Complex32(rv) = ref_v else {
+                panic!()
+            };
+            let ArrayValue::Bool(rf) = ref_f else {
+                panic!()
+            };
+
+            for c in 0..out_corr {
+                assert_eq!(got_w[c].to_bits(), rw[[c]].to_bits());
+                assert_eq!(got_s[c].to_bits(), rs[[c]].to_bits());
+            }
+            for ch in 0..nchan {
+                for c in 0..out_corr {
+                    let idx = ch * out_corr + c;
+                    assert_eq!(got_ws[idx].to_bits(), rws[[c, ch]].to_bits());
+                    assert_eq!(got_ss[idx].to_bits(), rss[[c, ch]].to_bits());
+                    assert_eq!(got_v[idx].re.to_bits(), rv[[c, ch]].re.to_bits());
+                    assert_eq!(got_v[idx].im.to_bits(), rv[[c, ch]].im.to_bits());
+                    assert_eq!(got_f[idx], rf[[c, ch]]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_gather_and_unaveraged_spectra_match_fallback_bit_for_bit() {
+        let n = 72_usize; // Exercises rayon parallel path (>= 64).
+        let in_corr = 4_usize;
+        let span_len = 6_usize;
+        let bins = vec![vec![1_usize], vec![3], vec![5]];
+        let corr_axes = [0_usize, 3];
+        let out_corr = corr_axes.len();
+        let dims = StripDims {
+            n,
+            span_start: 1,
+            span_len,
+            in_corr,
+            out_corr,
+        };
+        let vis_in: Vec<Complex32> = (0..n * span_len * in_corr)
+            .map(|i| Complex32::new(i as f32 * 0.25, -(i as f32) * 0.125))
+            .collect();
+        let sw_in: Vec<f32> = (0..n * in_corr).map(|i| 1.0 + i as f32 * 0.5).collect();
+        let ss_in: Vec<f32> = (0..n * in_corr).map(|i| 0.5 + i as f32 * 0.25).collect();
+        let ws_in: Vec<f32> = (0..n * span_len * in_corr)
+            .map(|i| {
+                if i % 11 == 0 {
+                    0.0
+                } else {
+                    2.0 + i as f32 * 0.1
+                }
+            })
+            .collect();
+
+        let (mut vis_out, mut sw_out, mut ss_out, mut ws_out, mut ss_spec_out) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        gather_2d_strip(
+            &vis_in,
+            &mut vis_out,
+            &bins,
+            Some(&corr_axes),
+            dims,
+            Complex32::default(),
+        );
+        gather_1d_strip(&sw_in, &mut sw_out, &corr_axes, n, in_corr, 0.0);
+        gather_1d_strip(&ss_in, &mut ss_out, &corr_axes, n, in_corr, 0.0);
+        build_unaveraged_spectra(
+            &sw_out,
+            &ss_out,
+            Some(&ws_in),
+            None,
+            &bins,
+            Some(&corr_axes),
+            dims,
+            true,
+            &mut ws_out,
+            &mut ss_spec_out,
+        );
+        let out_chans = bins.len();
+        for r in 0..n {
+            for (oc, bin) in bins.iter().enumerate() {
+                for (c, &ic) in corr_axes.iter().enumerate() {
+                    let src = (r * span_len + (bin[0] - dims.span_start)) * in_corr + ic;
+                    let dst = (r * out_chans + oc) * out_corr + c;
+                    assert_eq!(vis_out[dst].re.to_bits(), vis_in[src].re.to_bits());
+                    assert_eq!(vis_out[dst].im.to_bits(), vis_in[src].im.to_bits());
+                    assert_eq!(ws_out[dst].to_bits(), ws_in[src].to_bits());
+                    assert_eq!(
+                        ss_spec_out[dst].to_bits(),
+                        sigma_from_weight(ws_in[src]).to_bits()
+                    );
+                }
+            }
+        }
+    }
+}

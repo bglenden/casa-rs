@@ -173,7 +173,7 @@ pub(super) fn run_visibility_batches<'op, 'lock>(
                         &context.output_input_ddids[batch_start..batch_end],
                     ),
                     (context.ddid_to_spw, context.channel_bins),
-                    context.visibility,
+                    (context.correlations, context.visibility),
                     &mut touched_spws,
                     (write_session, &context.request.output_ms),
                 )

@@ -410,17 +410,6 @@ fn feed_parallactic_angle_adds_receptor0_angle() {
 #[test]
 fn row_geometry_cache_reuses_row_dependent_grids_and_fast_terms() {
     let mut cache = RowGeometryCache::default();
-    let offset_a = [1_u64, 2, 3];
-    let offset_b = [4_u64, 5, 6];
-    cache.ensure_fast_term_context(12.5, 3);
-
-    assert_eq!(cache.cached_fast_antpos_delay(0, 2, offset_a), None);
-    cache.remember_fast_antpos_delay(0, 2, offset_a, 4.25);
-    assert_eq!(cache.cached_fast_antpos_delay(0, 2, offset_a), Some(4.25));
-    assert_eq!(cache.cached_fast_antpos_delay(0, 2, offset_b), None);
-
-    cache.ensure_fast_term_context(12.5, 4);
-    assert_eq!(cache.cached_fast_antpos_delay(0, 2, offset_a), None);
 
     let antpos = Arc::new(CalibrationGrid::Antpos(AntposGrid {
         offsets_m: [1.0, 2.0, 3.0],
@@ -805,31 +794,6 @@ fn fast_gain_pair_application_covers_layouts_flags_and_frequency_errors() {
         1.0e-6,
     );
     assert_eq!(fortran_new_flags, 0);
-
-    let mut antpos_corrected =
-        ArrayD::from_shape_vec(IxDyn(&[1, 2]), vec![Complex32::new(1.0, 0.0); 2]).unwrap();
-    let mut antpos_flags = ArrayD::from_shape_vec(IxDyn(&[1, 2]), vec![false; 2]).unwrap();
-    let mut antpos_new_flags = 0;
-    assert!(matches!(
-        apply_complex_gain_pairs_fast(
-            &[FastGainPair::Antpos {
-                delay_delta_ns: 1.0,
-                flagged: false,
-            }],
-            false,
-            &mut ApplyBuffer {
-                data_desc_id: 0,
-                correlation_types: &[5],
-                data_channels: DataChannelGrid::all(&[1.0e9]),
-                corrected: &mut antpos_corrected,
-                flags: &mut antpos_flags,
-                propagate_flags: false,
-                newly_flagged_samples: &mut antpos_new_flags,
-            },
-        )
-        .unwrap_err(),
-        ApplyExecutionError::UnsupportedInterpolation { .. }
-    ));
 
     assert!(matches!(
         fast_pair_receptors(9, &[42], 1).unwrap_err(),
@@ -1341,4 +1305,182 @@ fn staged_single_ms_spool_round_trips_large_arrays_bit_for_bit() {
     for (got, exp) in got_flags.iter().zip(&expected_flags) {
         assert_eq!(got, &ArrayValue::Bool(exp.clone()));
     }
+}
+
+#[test]
+fn fast_fortran_kernels_match_generic_fallbacks() {
+    let freqs = [3.0e8, 3.2e8, 3.4e8, 3.6e8];
+    let make_data = |fortran: bool| {
+        let vals: Vec<Complex32> = (0..16)
+            .map(|i| Complex32::new(1.0 + i as f32 * 0.25, -0.5 + i as f32 * 0.1))
+            .collect();
+        let f = ArrayD::from_shape_vec(IxDyn(&[4, 4]).f(), vals).unwrap();
+        if fortran {
+            f
+        } else {
+            let mut c = ArrayD::from_elem(IxDyn(&[4, 4]), Complex32::default());
+            c.assign(&f);
+            c
+        }
+    };
+    let make_flags = |fortran: bool| {
+        let mut arr = if fortran {
+            ArrayD::from_elem(IxDyn(&[4, 4]).f(), false)
+        } else {
+            ArrayD::from_elem(IxDyn(&[4, 4]), false)
+        };
+        arr[[1, 0]] = true;
+        arr[[3, 2]] = true;
+        arr
+    };
+
+    // 1. parang::apply + propagate_flags (circular and linear)
+    for corrs in [&[5, 6, 7, 8][..], &[9, 10, 11, 12][..]] {
+        let (mut df, mut dc) = (make_data(true), make_data(false));
+        let (mut ff, mut fc) = (make_flags(true), make_flags(false));
+        parang::apply(0, corrs, 0.37, -0.81, &mut df).unwrap();
+        parang::apply(0, corrs, 0.37, -0.81, &mut dc).unwrap();
+        assert_eq!(df, dc);
+        assert_eq!(
+            parang::propagate_flags(corrs, &mut ff),
+            parang::propagate_flags(corrs, &mut fc)
+        );
+        assert_eq!(ff, fc);
+    }
+
+    // 2. polarization::JonesMatrix (all 3 variants)
+    let make_grid = |rc: usize| {
+        let vals: Vec<Complex32> = (0..rc * 4)
+            .map(|i| Complex32::new(0.05 + i as f32 * 0.01, -0.02 + i as f32 * 0.005))
+            .collect();
+        let mut flags = vec![false; rc * 4];
+        flags[rc + 1] = true;
+        CalibrationGrid::Complex(GainGrid {
+            receptor_count: rc,
+            channel_count: 4,
+            values: ArrayD::from_shape_vec(IxDyn(&[rc, 4]).f(), vals).unwrap(),
+            flags: ArrayD::from_shape_vec(IxDyn(&[rc, 4]).f(), flags).unwrap(),
+        })
+    };
+    let row = ApplyRowPlan {
+        row_index: 0,
+        data_desc_id: 0,
+        data_spw_id: 0,
+        field_id: 0,
+        observation_id: 0,
+        calibration_observation_id: 0,
+        scan_number: 1,
+        polarization_id: 0,
+        antenna1: 0,
+        antenna2: 1,
+        feed1: 0,
+        feed2: 0,
+        time_seconds: 100.0,
+        interval_seconds: 1.0,
+    };
+    let sampling = CalibrationSamplingContext {
+        data_channels: DataChannelGrid::all(&freqs),
+        cal_frequencies_hz: &freqs,
+        cal_ref_frequency_hz: freqs[0],
+        interp: ApplyInterpolationMode::Nearest,
+        path: Path::new("/tmp/pol.cal"),
+        engine: None,
+        antpos_tropo: None,
+    };
+    for (mat, rc) in [
+        (polarization::JonesMatrix::LinearizedLeakage, 2),
+        (polarization::JonesMatrix::FullLeakage, 2),
+        (polarization::JonesMatrix::General, 4),
+    ] {
+        let (g0, g1) = (make_grid(rc), make_grid(rc));
+        let (mut df, mut dc) = (make_data(true), make_data(false));
+        let (mut ff, mut fc) = (make_flags(true), make_flags(false));
+        let (mut nf, mut nc) = (0, 0);
+        for (d, f, n) in [(&mut df, &mut ff, &mut nf), (&mut dc, &mut fc, &mut nc)] {
+            mat.apply(
+                &row,
+                [&g0, &g1],
+                &sampling,
+                &mut ApplyBuffer {
+                    data_desc_id: 0,
+                    correlation_types: &[9, 10, 11, 12],
+                    data_channels: DataChannelGrid::all(&freqs),
+                    corrected: d,
+                    flags: f,
+                    propagate_flags: true,
+                    newly_flagged_samples: n,
+                },
+                false,
+            )
+            .unwrap();
+        }
+        assert_eq!(df, dc);
+        assert_eq!(ff, fc);
+        assert_eq!(nf, nc);
+    }
+
+    // 3. SwitchedPower fast pair + ImplicitWeights::Uniform parity
+    let sw1 = switched_power::SwitchedPowerGrid::from_grid(
+        Path::new("/tmp/rq"),
+        &GainGrid {
+            receptor_count: 4,
+            channel_count: 1,
+            values: ArrayD::from_shape_vec(
+                IxDyn(&[4, 1]).f(),
+                vec![
+                    Complex32::new(2.0, 0.5),
+                    Complex32::new(40.0, 0.0),
+                    Complex32::new(1.5, -0.25),
+                    Complex32::new(50.0, 0.0),
+                ],
+            )
+            .unwrap(),
+            flags: ArrayD::from_elem(IxDyn(&[4, 1]).f(), false),
+        },
+    )
+    .unwrap();
+    let mut implicit = weights::ImplicitWeights::new_uniform(4);
+    let pair = FastGainPair::SwitchedPower {
+        ant1: [sw1.sample(0), sw1.sample(1)],
+        ant2: [sw1.sample(0), sw1.sample(1)],
+    };
+    weights::apply_fast_pair_weights(
+        &pair,
+        Some(&sw1),
+        Some(&sw1),
+        &[5, 6, 7, 8],
+        0,
+        None,
+        &mut implicit,
+    )
+    .unwrap();
+    let weights::ImplicitWeights::Uniform(got_w) = implicit else {
+        panic!("expected scalar uniform weights");
+    };
+    for (c, &code) in [5, 6, 7, 8].iter().enumerate() {
+        let (r0, r1) = correlation_receptors(code).unwrap();
+        assert!((got_w[c] - sw1.weight_scale(r0) * sw1.weight_scale(r1)).abs() < 1e-6);
+    }
+    let mut d_sw = make_data(true);
+    let mut f_sw = make_flags(true);
+    let mut n_sw = 0;
+    apply_complex_gain_pairs_fast(
+        &[pair],
+        false,
+        &mut ApplyBuffer {
+            data_desc_id: 0,
+            correlation_types: &[5, 6, 7, 8],
+            data_channels: DataChannelGrid::all(&freqs),
+            corrected: &mut d_sw,
+            flags: &mut f_sw,
+            propagate_flags: true,
+            newly_flagged_samples: &mut n_sw,
+        },
+    )
+    .unwrap();
+    assert_eq!(n_sw, 0);
+    let expected0 = make_data(true)[[0, 0]]
+        / (correcting_gain(sw1.sample(0).value, false).0
+            * correcting_gain(sw1.sample(0).value, false).0.conj());
+    assert_complex_close(d_sw[[0, 0]], expected0, 1e-6);
 }

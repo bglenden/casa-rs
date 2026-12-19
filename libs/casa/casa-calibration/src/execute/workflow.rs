@@ -480,6 +480,7 @@ struct ApplyBatches<'a> {
     has_sigma_spectrum: bool,
     created_corrected_data_column: bool,
     geometry_cache: RowGeometryCache,
+    geometry_cache_pool: GeometryCachePool,
     row_compute_profile: Option<ApplyRowComputeProfile>,
     trace: ExecuteApplyPlanTraceSummary,
 }
@@ -773,26 +774,30 @@ impl ApplyBatches<'_> {
             }
             chunks_in.reverse();
             type RowChunkOutput = Vec<(ExecutionRowResult, Option<ArrayValue>)>;
+            let pool = &self.geometry_cache_pool;
             let chunks: Result<Vec<RowChunkOutput>, ApplyExecutionError> = chunks_in
                 .into_par_iter()
-                .map_init(RowGeometryCache::default, |cache, chunk| {
-                    chunk
-                        .into_iter()
-                        .map(|(row, corr_types, prefetched)| {
-                            apply_row_prefetched_owned(
-                                row,
-                                corr_types,
-                                prefetched,
-                                has_ws,
-                                plan,
-                                chain,
-                                Some(cache),
-                                None,
-                                None,
-                            )
-                        })
-                        .collect()
-                })
+                .map_init(
+                    || pool.checkout(),
+                    |cache, chunk| {
+                        chunk
+                            .into_iter()
+                            .map(|(row, corr_types, prefetched)| {
+                                apply_row_prefetched_owned(
+                                    row,
+                                    corr_types,
+                                    prefetched,
+                                    has_ws,
+                                    plan,
+                                    chain,
+                                    Some(&mut **cache),
+                                    None,
+                                    None,
+                                )
+                            })
+                            .collect()
+                    },
+                )
                 .collect();
             return Ok(chunks?.into_iter().flatten().collect());
         }
@@ -907,6 +912,7 @@ pub(super) fn execute_apply_available(
         has_sigma_spectrum,
         created_corrected_data_column,
         geometry_cache: RowGeometryCache::default(),
+        geometry_cache_pool: GeometryCachePool::default(),
         row_compute_profile: calibration_profile_enabled().then(ApplyRowComputeProfile::default),
         trace: Default::default(),
     };
