@@ -1223,5 +1223,111 @@
       ]
     ],
     "raw_comparison_sha256": "5b43daeb6f531dbd6e92b41d185f7a6b80444edbce1b8b61a220d2880a60b393"
+  },
+  "vla_self_calibration": {
+    "verdict": "Accepted diff",
+    "analysis": "Both MeasurementSets, all eight calibration tables and the signal-to-noise statistics pass. Both runs have the same overlay times for 174 short-interval and six long-interval samples. The largest gain parameter NRMS is `1.54e-6`. The only four image differences are the paired spectral-index and error masks at the two stages.",
+    "controls": [
+      "The [independent mask check](selfcal-controls.py) reproduces each engine’s complete mask from the principal residual peak and the restored image. At the four differing pixels, the intensity lies within `0.000271 µJy/beam` of the cutoff. NRMS on the common support stays below `1.01e-5`, matching the [earlier control](../../vla-self-calibration.md) (#176).",
+      "The native environment initially lacked SciPy. Installing SciPy 1.18.1 allowed the native script to run on the original staged data. The times include the one successful run of each engine."
+    ],
+    "reviewed_products": [
+      [
+        "images",
+        "obj.prelim_clean.3arcmin.alpha"
+      ],
+      [
+        "images",
+        "obj.prelim_clean.3arcmin.alpha.error"
+      ],
+      [
+        "images",
+        "obj.selfcal1_clean.3arcmin.alpha"
+      ],
+      [
+        "images",
+        "obj.selfcal1_clean.3arcmin.alpha.error"
+      ]
+    ],
+    "raw_comparison_sha256": "43cd182f2b418ebf77546dd24ba85a84cfad0e377b65eda37cbd78d01abd2825",
+    "mask_diagnostics": {
+      "casa/obj.selfcal1_clean.3arcmin": {
+        "peak": 6.281341484282166e-05,
+        "hessian": [
+          [
+            1.0,
+            -0.00038523293915204704
+          ],
+          [
+            -0.00038523293915204704,
+            0.010455403476953506
+          ]
+        ],
+        "min_valid": 6.28134876023978e-06,
+        "valid": 183600,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0,
+        "different": 3,
+        "furthest_jy": 3.865352482534945e-11
+      },
+      "casa/obj.prelim_clean.3arcmin": {
+        "peak": 0.0001238558324985206,
+        "hessian": [
+          [
+            1.0,
+            0.0027031328063458204
+          ],
+          [
+            0.0027031328063458204,
+            0.010543959215283394
+          ]
+        ],
+        "min_valid": 1.2385619811539073e-05,
+        "valid": 165210,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0,
+        "different": 1,
+        "furthest_jy": 3.656168701059409e-11
+      },
+      "native/obj.selfcal1_clean.3arcmin": {
+        "peak": 6.28134366706945e-05,
+        "hessian": [
+          [
+            1.0,
+            -0.0003853141679428518
+          ],
+          [
+            -0.0003853141679428518,
+            0.010455404408276081
+          ]
+        ],
+        "min_valid": 6.281351943471236e-06,
+        "valid": 183599,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0,
+        "different": 3,
+        "furthest_jy": 1.6516423784162495e-10
+      },
+      "native/obj.prelim_clean.3arcmin": {
+        "peak": 0.00012385625450406224,
+        "hessian": [
+          [
+            1.0,
+            0.002703060396015644
+          ],
+          [
+            0.002703060396015644,
+            0.010543959215283394
+          ]
+        ],
+        "min_valid": 1.2385667105263565e-05,
+        "valid": 165209,
+        "alpha_mismatches": 0,
+        "error_mismatches": 0,
+        "different": 1,
+        "furthest_jy": 2.703018253679307e-10
+      }
+    },
+    "diagnostics_script_sha256": "ac76f19417ffbce2b0c2e81089637c13d7391ddf3c49be4fdecd670c437667b5"
   }
 }
