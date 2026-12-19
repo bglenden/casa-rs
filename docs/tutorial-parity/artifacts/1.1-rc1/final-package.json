@@ -906,28 +906,27 @@
   "tutorials": {
     "executable": 27,
     "carried_forward": 15,
-    "fresh_pairs": 7,
+    "fresh_pairs": 8,
     "fresh_native_with_preserved_casa": 0,
     "pending": [
       "vla_self_calibration",
       "vla_3c75_polarization",
-      "vla_g55_flagging",
       "vla_3c129_pband_continuum",
       "vla_mg0414_pband_line"
     ],
     "verdicts": {
       "Pass": 10,
       "CASA bug": 6,
-      "Accepted diff": 5,
+      "Accepted diff": 6,
       "Deferred": 1,
       "Fail": 0
     },
     "registry_sha256": "0e818be52ef61d16a2c241a06bebe6db81817435deb5638e260f767acac64101",
     "reference_evidence": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
-    "guide_records_sha256": "de605c37780c94ec1e9144c6c4ca5f4db6447aae3a4ae5a18e15d9139299c7ca",
+    "guide_records_sha256": "9753a466c96e386baeff68b8469030b3954705ef8a645bc59d3aef8808d4a01e",
     "oracle_archives_sha256": "8fbf96d8695d5721e5b87e333d23c8ccc162923b123b9afd00fb202e4f7ec3b4",
-    "comparison_sha256": "4526581ed749b95c4e5be3f2426dbf34f4099b36ba2006c4f7728ccd0baac420",
-    "plot_count": 172,
+    "comparison_sha256": "e8f715b93241ebd97b437656b9640bb8b8bc38f1ce82773e540013e895130574",
+    "plot_count": 182,
     "python": "3.12.12",
     "wheel": "1.1.0rc1",
     "casa": "6.7.6-14",
@@ -941,6 +940,7 @@
       "alma_antennae_band7_imaging",
       "alma_iras16293_band9_imaging",
       "alma_3c286_band6_polarization",
+      "vla_g55_flagging",
       "vla_irc10216_spectral_line",
       "vla_g55_imaging",
       "vla_sgra_source_subtraction"
@@ -958,6 +958,7 @@
       "guides": [
         "alma_antennae_band7_imaging",
         "alma_3c286_band6_polarization",
+        "vla_g55_flagging",
         "vla_irc10216_spectral_line",
         "vla_g55_imaging"
       ],

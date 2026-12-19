@@ -1208,5 +1208,20 @@
       }
     },
     "diagnostics_script_sha256": "f545158c54514007b3719b8ada738da82527fa8289117667e855b797ea018f85"
+  },
+  "vla_g55_flagging": {
+    "verdict": "Accepted diff",
+    "analysis": "The original MeasurementSets match across 699,494,400 samples. After Hanning smoothing, both calibration tables pass. The corrected visibilities differ by `3.29e-6` NRMS. The final 2,452 differing flags reproduce the earlier sensitivity to tiny changes in calibrated input. The earlier 937 row-flag disagreements are gone.",
+    "controls": [
+      "The [common-input control](../../1.1-rc1.md) found no flag or row-flag differences when the nine flagging and extension steps used the same calibrated data from either engine. The independent runs again agree on the summary after TFCrop and on the final summary.",
+      "The time and elevation plot (#2808) has the same three tracks in both engines. Both summaries report zero PlotMS errors. The eleventh RC3 comparison slot was an optional `flagcmd` figure. Both scripts defer that plot and the associated application step by default (#2699)."
+    ],
+    "reviewed_products": [
+      [
+        "measurement_sets",
+        "SNR_G55_10s-hanning.ms"
+      ]
+    ],
+    "raw_comparison_sha256": "5b43daeb6f531dbd6e92b41d185f7a6b80444edbce1b8b61a220d2880a60b393"
   }
 }

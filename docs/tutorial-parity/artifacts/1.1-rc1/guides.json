@@ -9762,6 +9762,308 @@
       "verdict": "CASA bug"
     },
     {
+      "id": "vla_g55_flagging",
+      "guide_oldid": 42307,
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_CASA_Flagging",
+      "candidate_script_sha256": "8e518be99dbad7fb95aab9e931c8f684d127515fb151179f9fc723565b2e384d",
+      "rc1_script_sha256": "8e518be99dbad7fb95aab9e931c8f684d127515fb151179f9fc723565b2e384d",
+      "casa_script_sha256": "8e518be99dbad7fb95aab9e931c8f684d127515fb151179f9fc723565b2e384d",
+      "phase": "1.0",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/SNRG55/SNR_G55_10s.tar.gz",
+          "filename": "SNR_G55_10s.tar.gz",
+          "sha256": "936f641ec2aae8d932326a11e64a37cc38d28f798b9adacaa6898697e9af4ac6",
+          "extract": true,
+          "requires": [
+            "SNR_G55_10s.ms"
+          ],
+          "bytes": 5293196015
+        }
+      ],
+      "state": "failed",
+      "runs": [
+        {
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 794.837,
+          "native_seconds": 770.463,
+          "casa_log_sha256": "80a314bc8ac9d15582fd06a5b5c68d8f8097d2a03ddfab0a2e36e8f33b6c54ec",
+          "native_log_sha256": "fb3cfdd56c6a52c864e65117499ee8221845578a4ea3185b6bf4d31446ef44a1",
+          "compare_log_sha256": "e615421cf71e50260b5fc939002409ff4eb046babfd7255b5f1748487c8a38b8",
+          "original_comparison_sha256": "5b43daeb6f531dbd6e92b41d185f7a6b80444edbce1b8b61a220d2880a60b393",
+          "casa_summary_sha256": "e9d9f38a6a2c0472666e9818cf8b83b4da9235c6f715d39d46c8cc6eeb9b68cb",
+          "native_summary_sha256": "78c759de104148ae306bf49f660992e14cba21e6fa63a75b2e3d82959cc2aedf",
+          "state": "failed",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "passed": false,
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 3,
+                  "scans": 300,
+                  "rows": 2732400
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 3,
+                  "scans": 300,
+                  "rows": 2732400
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "SNR_G55_10s.ms": {
+                "rows": 2732400,
+                "native_rows": 2732400,
+                "samples": 699494400,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 619307006,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": true
+              },
+              "SNR_G55_10s-hanning.ms": {
+                "rows": 2732400,
+                "native_rows": 2732400,
+                "samples": 699494400,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 2452,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 395129232,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "CORRECTED_DATA": 3.2868949868859194e-06,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": false
+              }
+            },
+            "caltables": {
+              "SNR_G55_10s-hanning.initPh": {
+                "rows": 31648,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 60097,
+                "cparam_nrms": 1.2443227844683944e-05,
+                "passed": true,
+                "snr_nrms": 2.972520591783242e-06
+              },
+              "SNR_G55_10s-hanning.initBP": {
+                "rows": 92,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 11289,
+                "cparam_nrms": 2.3840432052153813e-06,
+                "passed": true,
+                "snr_nrms": 2.713059912109517e-06
+              }
+            },
+            "imstat": {
+              "flag_summary_after_tfcrop": {
+                "passed": true,
+                "diffs": {}
+              },
+              "flag_summary_final": {
+                "passed": true,
+                "diffs": {}
+              }
+            },
+            "pngs": {
+              "Elevation_vs_Time.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_g55_flagging/Elevation_vs_Time.side_by_side.png"
+              },
+              "SNR_G55_10s_spw0_scan190.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_g55_flagging/SNR_G55_10s_spw0_scan190.side_by_side.png"
+              },
+              "SNR_G55_initBP.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_g55_flagging/SNR_G55_initBP.side_by_side.png"
+              },
+              "SNR_G55_uvdist_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_g55_flagging/SNR_G55_uvdist_amp.side_by_side.png"
+              },
+              "amp_v_freq.afterHanning.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_g55_flagging/amp_v_freq.afterHanning.side_by_side.png"
+              },
+              "amp_v_freq.afterRFlag.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_g55_flagging/amp_v_freq.afterRFlag.side_by_side.png"
+              },
+              "amp_v_freq.beforeHanning.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_g55_flagging/amp_v_freq.beforeHanning.side_by_side.png"
+              },
+              "amp_v_freq.beforeRFlag.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_g55_flagging/amp_v_freq.beforeRFlag.side_by_side.png"
+              },
+              "amp_v_freq_after_tfcrop.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_g55_flagging/amp_v_freq_after_tfcrop.side_by_side.png"
+              },
+              "amp_v_freq_before_tfcrop.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_g55_flagging/amp_v_freq_before_tfcrop.side_by_side.png"
+              }
+            }
+          },
+          "plot_sha256": {
+            "Elevation_vs_Time.side_by_side.png": "0f95152e2537b19d9d0e1c11c93b99d2872497776f2de26c3031da12797dcec2",
+            "SNR_G55_10s_spw0_scan190.side_by_side.png": "ef10ad2cd7016e75739847150e7bd2100327254a0ce4c761f0e317bc1a663a62",
+            "SNR_G55_initBP.side_by_side.png": "b648c9987c331658aaa5596b7f92b0e2a191c76b8147772a20a072da3841a422",
+            "SNR_G55_uvdist_amp.side_by_side.png": "647ee78fce074d4f2ddbd17da34230d807f5e7da3135b08a5fa4b50f93d88d4e",
+            "amp_v_freq.afterHanning.side_by_side.png": "dca17a809defeb5dcef4ca2d0f12494ce3b37e076d7f40f958e1b5af991d7e90",
+            "amp_v_freq.afterRFlag.side_by_side.png": "726ccf2663b21560b89d500a2123f765fffdab3011e178dbb6bfdc2cfb166b7c",
+            "amp_v_freq.beforeHanning.side_by_side.png": "7bf4b1f5f3005fd6eed785a5a60a04a1385ff115f7a4349011774c3df8d354e8",
+            "amp_v_freq.beforeRFlag.side_by_side.png": "e60be6aafcd833c776d8d2070cef5a6b662798fb00076387fa00106d221478ec",
+            "amp_v_freq_after_tfcrop.side_by_side.png": "a83c7b96f7b98911a25ece2d96ffacf36821c9cd371cfbd2bfcac885c2e5d5ef",
+            "amp_v_freq_before_tfcrop.side_by_side.png": "3231973de41e05c5e7554de1d38e366c530257277307e096fd174f6ba898ada9"
+          }
+        }
+      ],
+      "provenance": "RC1 paired with fresh CASA",
+      "verdict": "Accepted diff",
+      "measures": "Private trimmed snapshot copy supplemented with nrao/VLA from the Mac CASA runtime."
+    },
+    {
       "id": "vla_g192_bandpass_slope",
       "guide_oldid": 42408,
       "guide_url": "https://casaguides.nrao.edu/index.php/VLA_CASA_Bandpass_Slope",
