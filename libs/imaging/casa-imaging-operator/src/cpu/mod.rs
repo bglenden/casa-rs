@@ -736,7 +736,9 @@ fn gather_mueller_terms<T: dense::DenseGridScalar>(
                 );
                 return (if ctx.reflect { sum.conj() } else { sum }, norm);
             }
-            TapLayout::SeparableReal { rows, support, .. } if support == 7 => {
+            TapLayout::SeparableReal {
+                rows, support: 7, ..
+            } => {
                 sum = kernel::gather_separable_pair_prepared::<T>(
                     &ctx.cells[off0..off0 + block_cells],
                     &ctx.cells[off1..off1 + block_cells],
@@ -751,32 +753,32 @@ fn gather_mueller_terms<T: dense::DenseGridScalar>(
         }
     }
     for (power, term) in ctx.powers.iter().zip(ctx.terms.clone()) {
-            let offset = ctx.layout.block_offset(ctx.plane, ctx.gpol, term);
-            let grid = &ctx.cells[offset..offset + block_cells];
-            if let Some(rotation) = ctx.rotated_pointing {
-                let (value, kernel_sum) = kernel::gather_rotated_pointing::<T>(
-                    grid,
-                    ctx.layout.tile(),
-                    ctx.location,
-                    ctx.taps,
-                    ctx.mueller,
-                    ctx.conjugate,
-                    (ctx.gradient, rotation),
-                );
-                sum += value * *power;
-                norm = kernel_sum;
-            } else {
-                sum += kernel::gather_prepared::<T>(
-                    grid,
-                    ctx.layout.tile(),
-                    ctx.loc_use,
-                    ctx.taps,
-                    ctx.mueller,
-                    ctx.conj_use,
-                    ctx.ramp,
-                ) * *power;
-            }
+        let offset = ctx.layout.block_offset(ctx.plane, ctx.gpol, term);
+        let grid = &ctx.cells[offset..offset + block_cells];
+        if let Some(rotation) = ctx.rotated_pointing {
+            let (value, kernel_sum) = kernel::gather_rotated_pointing::<T>(
+                grid,
+                ctx.layout.tile(),
+                ctx.location,
+                ctx.taps,
+                ctx.mueller,
+                ctx.conjugate,
+                (ctx.gradient, rotation),
+            );
+            sum += value * *power;
+            norm = kernel_sum;
+        } else {
+            sum += kernel::gather_prepared::<T>(
+                grid,
+                ctx.layout.tile(),
+                ctx.loc_use,
+                ctx.taps,
+                ctx.mueller,
+                ctx.conj_use,
+                ctx.ramp,
+            ) * *power;
         }
+    }
     if ctx.reflect {
         sum = sum.conj();
     }
@@ -951,124 +953,10 @@ fn spread_mueller_terms<T: dense::DenseGridScalar, const COMPENSATED: bool>(
 ) {
     let block_cells = layout.block_cells();
     if reverse_general {
-        let TapLayout::Dense {
-            data,
-            support,
-            oversampling,
-            mueller_planes,
-            ..
-        } = *taps
-        else {
-            unreachable!("general Hermitian symmetry uses dense taps");
-        };
-        let raw = dense::dense_tile(
-            data,
-            support,
-            oversampling,
-            mueller_planes,
-            location,
-            mueller,
+        spread_mueller_terms_reversed::<T, COMPENSATED>(
+            layout, cells, correction, plane, gpol, terms, powers, location, loc_use, taps,
+            mueller, conj_use, ramp, base_use, clip, max_taps, rev_taps,
         );
-        let mut inline = [Complex32::default(); kernel::REV_TAP_INLINE];
-        let rev = kernel::reverse_taps(raw, max_taps, &mut inline, rev_taps);
-        if clip.is_none()
-            && !COMPENSATED
-            && terms.len() == 2
-            && powers.len() == 2
-            && powers[0] == 1.0
-        {
-            let off0 = layout.block_offset(plane, gpol, terms.start);
-            debug_assert_eq!(
-                layout.block_offset(plane, gpol, terms.start + 1),
-                off0 + block_cells
-            );
-            let (grid0, grid1) = cells[off0..off0 + 2 * block_cells].split_at_mut(block_cells);
-            kernel::spread_dense_taps_pair_prepared::<T>(
-                grid0,
-                grid1,
-                layout.tile(),
-                loc_use,
-                rev,
-                support,
-                conj_use,
-                ramp,
-                base_use,
-                powers[1],
-            );
-            return;
-        }
-        if clip.is_none()
-            && !COMPENSATED
-            && terms.len() == 3
-            && powers.len() == 3
-            && powers[0] == 1.0
-        {
-            let off0 = layout.block_offset(plane, gpol, terms.start);
-            debug_assert_eq!(
-                layout.block_offset(plane, gpol, terms.start + 1),
-                off0 + block_cells
-            );
-            debug_assert_eq!(
-                layout.block_offset(plane, gpol, terms.start + 2),
-                off0 + 2 * block_cells
-            );
-            let (grid0, rest) = cells[off0..off0 + 3 * block_cells].split_at_mut(block_cells);
-            let (grid1, grid2) = rest.split_at_mut(block_cells);
-            kernel::spread_dense_taps_triple_prepared::<T>(
-                grid0,
-                grid1,
-                grid2,
-                layout.tile(),
-                loc_use,
-                rev,
-                support,
-                conj_use,
-                ramp,
-                base_use,
-                [powers[1], powers[2]],
-            );
-            return;
-        }
-        for (power, term) in powers.iter().zip(terms.clone()) {
-            let value = Complex::new(
-                T::from_f64(base_use.re * power),
-                T::from_f64(base_use.im * power),
-            );
-            let offset = layout.block_offset(plane, gpol, term);
-            let grid = &mut cells[offset..offset + block_cells];
-            let correction = if COMPENSATED {
-                &mut correction[offset..offset + block_cells]
-            } else {
-                &mut []
-            };
-            match clip.as_deref_mut() {
-                None => kernel::spread_dense_taps_prepared::<T, COMPENSATED>(
-                    grid,
-                    correction,
-                    layout.tile(),
-                    loc_use,
-                    rev,
-                    support,
-                    conj_use,
-                    ramp,
-                    value,
-                ),
-                Some((scratch, box_cells)) => {
-                    kernel::spread_clipped_dense_taps_prepared::<T, COMPENSATED>(
-                        grid,
-                        correction,
-                        (layout.tile(), *box_cells),
-                        loc_use,
-                        rev,
-                        support,
-                        conj_use,
-                        ramp,
-                        value,
-                        scratch,
-                    );
-                }
-            }
-        }
         return;
     }
 
@@ -1121,7 +1009,13 @@ fn spread_mueller_terms<T: dense::DenseGridScalar, const COMPENSATED: bool>(
                 );
                 return;
             }
-            (2, 2, TapLayout::SeparableReal { rows, support, .. }) if support == 7 => {
+            (
+                2,
+                2,
+                TapLayout::SeparableReal {
+                    rows, support: 7, ..
+                },
+            ) => {
                 debug_assert_eq!(
                     layout.block_offset(plane, gpol, terms.start + 1),
                     off0 + block_cells
@@ -1138,9 +1032,13 @@ fn spread_mueller_terms<T: dense::DenseGridScalar, const COMPENSATED: bool>(
                 );
                 return;
             }
-            (3, 3, TapLayout::SeparableReal { rows, support, .. })
-                if support == 7 && base_use.im == 0.0 =>
-            {
+            (
+                3,
+                3,
+                TapLayout::SeparableReal {
+                    rows, support: 7, ..
+                },
+            ) if base_use.im == 0.0 => {
                 debug_assert_eq!(
                     layout.block_offset(plane, gpol, terms.start + 1),
                     off0 + block_cells
@@ -1201,6 +1099,137 @@ fn spread_mueller_terms<T: dense::DenseGridScalar, const COMPENSATED: bool>(
                 value,
                 scratch,
             ),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spread_mueller_terms_reversed<T: dense::DenseGridScalar, const COMPENSATED: bool>(
+    layout: &AccumulatorLayout,
+    cells: &mut [Complex<T>],
+    correction: &mut [Complex32],
+    plane: usize,
+    gpol: usize,
+    terms: &std::ops::Range<usize>,
+    powers: &[f64],
+    location: CellLocation,
+    loc_use: CellLocation,
+    taps: &TapLayout<'_>,
+    mueller: u8,
+    conj_use: bool,
+    ramp: Option<dense::PreparedRamp<'_>>,
+    base_use: Complex64,
+    mut clip: Option<&mut Clip<'_, T>>,
+    max_taps: usize,
+    rev_taps: &mut Vec<Complex32>,
+) {
+    let block_cells = layout.block_cells();
+    let TapLayout::Dense {
+        data,
+        support,
+        oversampling,
+        mueller_planes,
+        ..
+    } = *taps
+    else {
+        unreachable!("general Hermitian symmetry uses dense taps");
+    };
+    let raw = dense::dense_tile(
+        data,
+        support,
+        oversampling,
+        mueller_planes,
+        location,
+        mueller,
+    );
+    let mut inline = [Complex32::default(); kernel::REV_TAP_INLINE];
+    let rev = kernel::reverse_taps(raw, max_taps, &mut inline, rev_taps);
+    if clip.is_none() && !COMPENSATED && terms.len() == 2 && powers.len() == 2 && powers[0] == 1.0 {
+        let off0 = layout.block_offset(plane, gpol, terms.start);
+        debug_assert_eq!(
+            layout.block_offset(plane, gpol, terms.start + 1),
+            off0 + block_cells
+        );
+        let (grid0, grid1) = cells[off0..off0 + 2 * block_cells].split_at_mut(block_cells);
+        kernel::spread_dense_taps_pair_prepared::<T>(
+            grid0,
+            grid1,
+            layout.tile(),
+            loc_use,
+            rev,
+            support,
+            conj_use,
+            ramp,
+            base_use,
+            powers[1],
+        );
+        return;
+    }
+    if clip.is_none() && !COMPENSATED && terms.len() == 3 && powers.len() == 3 && powers[0] == 1.0 {
+        let off0 = layout.block_offset(plane, gpol, terms.start);
+        debug_assert_eq!(
+            layout.block_offset(plane, gpol, terms.start + 1),
+            off0 + block_cells
+        );
+        debug_assert_eq!(
+            layout.block_offset(plane, gpol, terms.start + 2),
+            off0 + 2 * block_cells
+        );
+        let (grid0, rest) = cells[off0..off0 + 3 * block_cells].split_at_mut(block_cells);
+        let (grid1, grid2) = rest.split_at_mut(block_cells);
+        kernel::spread_dense_taps_triple_prepared::<T>(
+            grid0,
+            grid1,
+            grid2,
+            layout.tile(),
+            loc_use,
+            rev,
+            support,
+            conj_use,
+            ramp,
+            base_use,
+            [powers[1], powers[2]],
+        );
+        return;
+    }
+    for (power, term) in powers.iter().zip(terms.clone()) {
+        let value = Complex::new(
+            T::from_f64(base_use.re * power),
+            T::from_f64(base_use.im * power),
+        );
+        let offset = layout.block_offset(plane, gpol, term);
+        let grid = &mut cells[offset..offset + block_cells];
+        let correction = if COMPENSATED {
+            &mut correction[offset..offset + block_cells]
+        } else {
+            &mut []
+        };
+        match clip.as_deref_mut() {
+            None => kernel::spread_dense_taps_prepared::<T, COMPENSATED>(
+                grid,
+                correction,
+                layout.tile(),
+                loc_use,
+                rev,
+                support,
+                conj_use,
+                ramp,
+                value,
+            ),
+            Some((scratch, box_cells)) => {
+                kernel::spread_clipped_dense_taps_prepared::<T, COMPENSATED>(
+                    grid,
+                    correction,
+                    (layout.tile(), *box_cells),
+                    loc_use,
+                    rev,
+                    support,
+                    conj_use,
+                    ramp,
+                    value,
+                    scratch,
+                );
+            }
         }
     }
 }

@@ -184,8 +184,7 @@ fn gpu_checked(problem: &CompiledProblem) -> bool {
     let faceted = problem
         .required_capabilities()
         .contains(&RequiredCapability::FacetedGeometry);
-    let only_model_write =
-        matches!(writes, [access] if access.column() == MsColumnKind::ModelData);
+    let only_model_write = matches!(writes, [access] if access.column() == MsColumnKind::ModelData);
     if domains == 1
         && !faceted
         && coordinates == [StokesI]

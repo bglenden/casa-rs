@@ -23,8 +23,8 @@ use casa_imaging_products::{
 };
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, MajorCyclePass,
-    MeasuredRowWork, ModelPreparation, PassError, PassSummary, Residency,
-    VisibilitySink, WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
+    MeasuredRowWork, ModelPreparation, PassError, PassSummary, Residency, VisibilitySink,
+    WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
     row_work_pass_bytes, run_major_cycle, run_row_work_pass,
 };
 use casa_imaging_runtime::{

@@ -462,9 +462,7 @@ fn spread_triple_segment_ramped<const CONJ: bool>(
     [scale1, scale2]: [f64; 2],
 ) {
     let len = row0.len();
-    assert!(
-        row1.len() == len && row2.len() == len && taps.len() == len && factors.len() == len
-    );
+    assert!(row1.len() == len && row2.len() == len && taps.len() == len && factors.len() == len);
     let hi_mask = hi_sign_mask();
     let lo_mask = lo_sign_mask();
     let s_re = vdupq_n_f64(start.re);

@@ -435,8 +435,14 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
             .visibility_columns()
             .is_empty()
     );
-    assert_eq!(resolve(&model_write, BackendRequest::Auto, None, true), Metal);
-    assert_eq!(resolve(&model_write, BackendRequest::Auto, None, false), Cpu);
+    assert_eq!(
+        resolve(&model_write, BackendRequest::Auto, None, true),
+        Metal
+    );
+    assert_eq!(
+        resolve(&model_write, BackendRequest::Auto, None, false),
+        Cpu
+    );
     let combined = ProblemFixture {
         algorithm: ReconstructionAlgorithm::Hogbom,
         polarizations: vec![

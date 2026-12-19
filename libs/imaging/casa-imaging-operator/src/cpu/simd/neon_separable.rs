@@ -319,7 +319,17 @@ mod tests {
         let (mut p0_r, mut p1_r) = (base.clone(), base.clone());
         unsafe { spread_7_pair_f64(&mut p0_n, &mut p1_n, nx, x0, y0, &rx, &ry, v, p1) };
         unsafe { spread_7_f64(&mut p0_r, nx, x0, y0, &rx, &ry, v) };
-        unsafe { spread_7_f64(&mut p1_r, nx, x0, y0, &rx, &ry, Complex64::new(v.re * p1, v.im * p1)) };
+        unsafe {
+            spread_7_f64(
+                &mut p1_r,
+                nx,
+                x0,
+                y0,
+                &rx,
+                &ry,
+                Complex64::new(v.re * p1, v.im * p1),
+            )
+        };
         assert!(max_diff(&p0_n, &p0_r) <= 1e-15);
         assert!(max_diff(&p1_n, &p1_r) <= 1e-15);
 

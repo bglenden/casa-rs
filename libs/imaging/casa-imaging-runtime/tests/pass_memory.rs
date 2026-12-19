@@ -1105,84 +1105,107 @@ fn per_field_cube_weight_counting_law(axis: SpectralAxis, padding: u32) {
             );
 
             for residency in [Residency::All, Residency::Waves { planes_per_wave: 2 }] {
-                let demand = WaveDemand {
-                    domains: &domains,
-                    modes: ModeSet::DATA_PSF,
-                    with_model: false,
-                    native_spacing_hz: 1.0e4,
-                    workers,
-                    backend: BackendChoice::Cpu,
-                    block,
-                    chunk_placements: CHUNK_PLACEMENTS,
-                    chunk_sets: 1,
-                    writes_predictions: false,
-                    stitched_bytes_per_channel: 0,
-                };
-                let planes_held = match residency {
-                    Residency::All => demand.planes(),
-                    Residency::Waves { planes_per_wave } => planes_per_wave,
-                };
-                let wave_admitted = demand.bytes(planes_held)
-                    + store.wave_bytes(block, workers)
-                    + source_block_bytes(block);
-                let pass = casa_imaging_runtime::pass::MajorCyclePass {
-                    domains: &domains,
-                    weighting: &WeightingGeneration::StoredCube,
-                    modes: ModeSet::DATA_PSF,
-                    refill_scalar_sum_weight: false,
-                    model: None,
+                verify_stored_cube_wave(
+                    &domains,
+                    &store,
                     residency,
-                    native_spacing_hz: 1.0e4,
-                    backend: BackendChoice::Cpu,
-                    metal_stage_timing: false,
-                    weights: None,
-                    cube_weights: Some(&store),
-                    chunk_placements: CHUNK_PLACEMENTS,
-                    chunk_sets: 1,
-                };
-                let mut seen_planes = 0usize;
-                let mut diffs = (0.0_f64, 0.0_f64, 0.0_f64, true);
-                let wave_base = LIVE.load(Ordering::Relaxed);
-                PEAK.store(wave_base, Ordering::Relaxed);
-                MEASURING.store(true, Ordering::Relaxed);
-                casa_imaging_runtime::pass::run_major_cycle(
-                    &pass,
                     &mut rows,
                     team,
-                    &Cancel::new(),
-                    &mut |_, images| {
-                        verify_wave_slice(&images, &ref_images, &mut diffs);
-                        seen_planes += images.planes.len();
-                        Ok(())
-                    },
-                    None,
-                )
-                .expect("stored pass");
-                MEASURING.store(false, Ordering::Relaxed);
-                let wave_held = PEAK.load(Ordering::Relaxed) - wave_base;
-                let (max_sw_diff, max_data_diff, max_psf_diff, exact) = diffs;
-                eprintln!(
-                    "{workers}w in_memory={in_memory} {residency:?}: wave peak {wave_held} / \
-                     {wave_admitted} B"
+                    &ref_images,
+                    workers,
+                    in_memory,
                 );
-                assert!(
-                    wave_held <= wave_admitted,
-                    "{workers}w in_memory={in_memory} {residency:?}: wave held {wave_held} > \
-                     {wave_admitted}"
-                );
-                assert_eq!(seen_planes, ref_images.planes.len());
-                assert!(max_sw_diff <= 1.0e-12, "sumwt mismatch: {max_sw_diff}");
-                if workers == 1 {
-                    assert!(
-                        exact,
-                        "single-worker stored cube pass must match bit-for-bit"
-                    );
-                } else {
-                    assert!(max_data_diff <= 1.0e-10, "data diff: {max_data_diff}");
-                    assert!(max_psf_diff <= 1.0e-10, "psf diff: {max_psf_diff}");
-                }
             }
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_stored_cube_wave(
+    domains: &[PassDomain<'_>],
+    store: &casa_imaging_runtime::pass::CubeWeightStore,
+    residency: Residency,
+    rows: &mut Rows,
+    team: &WorkerTeam,
+    ref_images: &casa_imaging_operator::NormalImages,
+    workers: usize,
+    in_memory: bool,
+) {
+    let block = rows.maximum_block();
+    let demand = WaveDemand {
+        domains,
+        modes: ModeSet::DATA_PSF,
+        with_model: false,
+        native_spacing_hz: 1.0e4,
+        workers,
+        backend: BackendChoice::Cpu,
+        block,
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+        writes_predictions: false,
+        stitched_bytes_per_channel: 0,
+    };
+    let planes_held = match residency {
+        Residency::All => demand.planes(),
+        Residency::Waves { planes_per_wave } => planes_per_wave,
+    };
+    let wave_admitted =
+        demand.bytes(planes_held) + store.wave_bytes(block, workers) + source_block_bytes(block);
+    let pass = casa_imaging_runtime::pass::MajorCyclePass {
+        domains,
+        weighting: &WeightingGeneration::StoredCube,
+        modes: ModeSet::DATA_PSF,
+        refill_scalar_sum_weight: false,
+        model: None,
+        residency,
+        native_spacing_hz: 1.0e4,
+        backend: BackendChoice::Cpu,
+        metal_stage_timing: false,
+        weights: None,
+        cube_weights: Some(store),
+        chunk_placements: CHUNK_PLACEMENTS,
+        chunk_sets: 1,
+    };
+    let mut seen_planes = 0usize;
+    let mut diffs = (0.0_f64, 0.0_f64, 0.0_f64, true);
+    let wave_base = LIVE.load(Ordering::Relaxed);
+    PEAK.store(wave_base, Ordering::Relaxed);
+    MEASURING.store(true, Ordering::Relaxed);
+    casa_imaging_runtime::pass::run_major_cycle(
+        &pass,
+        rows,
+        team,
+        &Cancel::new(),
+        &mut |_, images| {
+            verify_wave_slice(&images, ref_images, &mut diffs);
+            seen_planes += images.planes.len();
+            Ok(())
+        },
+        None,
+    )
+    .expect("stored pass");
+    MEASURING.store(false, Ordering::Relaxed);
+    let wave_held = PEAK.load(Ordering::Relaxed) - wave_base;
+    let (max_sw_diff, max_data_diff, max_psf_diff, exact) = diffs;
+    eprintln!(
+        "{workers}w in_memory={in_memory} {residency:?}: wave peak {wave_held} / \
+         {wave_admitted} B"
+    );
+    assert!(
+        wave_held <= wave_admitted,
+        "{workers}w in_memory={in_memory} {residency:?}: wave held {wave_held} > \
+         {wave_admitted}"
+    );
+    assert_eq!(seen_planes, ref_images.planes.len());
+    assert!(max_sw_diff <= 1.0e-12, "sumwt mismatch: {max_sw_diff}");
+    if workers == 1 {
+        assert!(
+            exact,
+            "single-worker stored cube pass must match bit-for-bit"
+        );
+    } else {
+        assert!(max_data_diff <= 1.0e-10, "data diff: {max_data_diff}");
+        assert!(max_psf_diff <= 1.0e-10, "psf diff: {max_psf_diff}");
     }
 }
 

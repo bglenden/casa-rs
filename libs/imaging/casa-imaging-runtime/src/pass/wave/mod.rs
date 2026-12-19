@@ -607,6 +607,7 @@ pub(super) const fn chunks(workers: usize) -> usize {
 /// its batch when the pass forms residuals at native channels: the residual
 /// values of a chunk's placements ([`CpuBackend::batch_bytes`]).
 /// They grow with the source's block only up to `placements` a chunk.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn chunk_bytes(
     domains: &[PassDomain<'_>],
     backend: BackendChoice,
@@ -618,7 +619,8 @@ pub(super) fn chunk_bytes(
     placements: usize,
 ) -> u64 {
     let count = chunks(workers);
-    let sourced = super::native_residuals(domains, with_model) || (with_model && writes_predictions);
+    let sourced =
+        super::native_residuals(domains, with_model) || (with_model && writes_predictions);
     let shape = ChunkShape::new(domains, block, weight, sourced, count, placements);
     let owners = match backend {
         BackendChoice::Cpu if with_model && sourced => domains
@@ -1000,7 +1002,7 @@ where
             ..
         } = self;
         let mut ctx = PlaceContext {
-            pass: *pass,
+            pass,
             planes: *planes,
             native_residuals: *native_residuals,
             shape: *shape,

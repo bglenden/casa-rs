@@ -280,17 +280,7 @@ pub(super) fn spread_triple_prepared<T: DenseGridScalar>(
         mueller,
     );
     spread_dense_taps_triple_prepared::<T>(
-        grid0,
-        grid1,
-        grid2,
-        tile,
-        location,
-        tile_taps,
-        support,
-        conjugate,
-        ramp,
-        value0,
-        scales,
+        grid0, grid1, grid2, tile, location, tile_taps, support, conjugate, ramp, value0, scales,
     );
 }
 
