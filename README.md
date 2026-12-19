@@ -2,7 +2,7 @@
 
 <!-- Truth class: current descriptive -->
 
-Last updated: 2026-12-16 · [Changelog](CHANGELOG.md)
+Last updated: 2026-12-19 · [Changelog](CHANGELOG.md)
 
 ![casa-rs observatory assistant header](branding/headers/casa-rs-header.png)
 
@@ -37,7 +37,7 @@ might be of interest if:
    told the agent to assume CASA was correct, sometimes a difference was
    ascribed to a bug in CASA.
 
-## 1.0 release goals
+## 1.0 release
 
 1. **CASA Python task and tool compatibility with good performance.** Match
    the signatures and scientific behavior of the most recent public CASA
@@ -89,6 +89,13 @@ install Jupytext and use `jupytext --to ipynb --output "$work/disk.ipynb" "$guid
 in the same shell. Start the notebook in `$work` with the same Python
 environment so it can find the model and antenna configuration.
 
+### Multi-beam image statistics
+
+For cubes with a different restoring beam per plane, `imstat` can omit
+the `flux` field in 1.0.0. Check for that field before using it. A missing
+value does not mean zero flux. The [1.1 fix](https://github.com/bglenden/casa-rs/pull/2820)
+integrates the planes using their individual beam areas.
+
 ### Deliberate limits
 
 - The 1.0 surface is Python and headless tasks. Use Python to render or
@@ -110,11 +117,11 @@ environment so it can find the model and antenna configuration.
 
 ## Installation
 
-Prebuilt Python wheels target macOS on Apple silicon and Linux x86_64. See
-[Install](docs/install.md) for Python wheels, Rust library usage, source
-builds, and runtime data. Published wheels are attached to
-[GitHub releases](https://github.com/bglenden/casa-rs/releases), and recent
-release highlights are summarized in the [changelog](CHANGELOG.md).
+[Version 1.0.0](https://github.com/bglenden/casa-rs/releases/tag/v1.0.0)
+provides Python wheels for Apple silicon and Linux x86_64. See the
+[install guide](docs/install.md) for wheel installation, Rust library usage,
+source builds and runtime data. The [changelog](CHANGELOG.md) summarizes
+the release.
 
 The entire casa-rs Python runtime ships as a single self-contained wheel with
 only `numpy` as a required dependency — tens of megabytes instead of CASA's

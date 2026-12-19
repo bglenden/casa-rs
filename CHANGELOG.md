@@ -2,6 +2,18 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
+## [1.0.0] — first stable release
+
+- [Install 1.0.0](https://github.com/bglenden/casa-rs/blob/v1.0.0/docs/install.md)
+  on Apple silicon or Linux x86-64 with CPython 3.10–3.12. This release
+  uses the same implementation and dependencies as `v1.0.0-rc3`. The wheels
+  and source distribution carry the final version.
+- The [20-guide comparison](https://github.com/bglenden/casa-rs/blob/codex/1.0-rc3-evidence/docs/tutorial-parity/artifacts/rc3/comparison.md)
+  records the CASA 6.7.6.14 results, timings and known differences.
+- On cubes with per-plane restoring beams, `imstat` can omit `flux`.
+  The [correction](https://github.com/bglenden/casa-rs/pull/2820) is in
+  the 1.1 series. Treat a missing value as unavailable.
+
 ## [1.0.0-rc3] — since `v1.0.0-rc2`
 
 - Added [20 CASA Guide scripts](tutorials/README.md) and a paired comparison
