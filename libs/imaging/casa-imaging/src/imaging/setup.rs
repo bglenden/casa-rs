@@ -235,18 +235,21 @@ impl RefreshDemand {
         let limit = controls.maximum_major_cycles();
         let cycles = limit.unwrap_or(maximum).min(maximum).max(1) as u64;
         let dynamic = masks.automatic();
-        let payload = |count| {
+        let single_detail = layout.run_record_detail_bytes(setup, iterations, maximum, 1);
+        let detail_cap = super::cycle::RECORD_DETAIL_RAM_CAP.max(single_detail);
+        let payload = |count, cap: Option<u64>| {
             let supports = if dynamic { count } else { 1 };
-            layout
-                .run_record_detail_bytes(setup, iterations, maximum, count)
-                .saturating_add(layout.record_support_bytes().saturating_mul(supports))
+            let detail = layout.run_record_detail_bytes(setup, iterations, maximum, count);
+            let detail = cap.map_or(detail, |limit| detail.min(limit));
+            detail.saturating_add(layout.record_support_bytes().saturating_mul(supports))
         };
-        let records = payload(cycles);
-        // Keep the full record bound for worker selection. Without an
-        // explicit major-cycle limit, the threshold can end CLEAN before
-        // even the first minor cycle. Check one cycle up front for either
-        // mask kind and admit each retained record as it is produced.
-        let preflight_records = if limit.is_none() { payload(1) } else { records };
+        let records = payload(cycles, Some(detail_cap));
+        // Keep the spilled bound for worker selection during cleaning, where
+        // `CleanRecordSpool` caps retained detail records in RAM. Preflight
+        // products with the unspilled bound because `finish_clean` restores
+        // spilled detail records before publication; without an explicit
+        // major-cycle limit, the threshold can end CLEAN before cycle 1.
+        let preflight_records = payload(if limit.is_none() { 1 } else { cycles }, None);
         Self {
             masks: 2 * layout.mask_bytes(masks) + layout.psf_cache_bytes(),
             results: layout.result_bytes(setup, masks, iterations),

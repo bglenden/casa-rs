@@ -1027,11 +1027,28 @@ impl SpectralResampler {
             if weight <= 0.0 {
                 return;
             }
-            let phasor = Complex64::from_polar(f64::from(weight), placement.phase);
-            let scale = Complex32::new(phasor.re as f32, phasor.im as f32);
+            let (phasor, scale) = if placement.phase == 0.0 {
+                (
+                    Complex64::new(f64::from(weight), 0.0),
+                    Complex32::new(weight, 0.0),
+                )
+            } else {
+                let phasor = Complex64::from_polar(f64::from(weight), placement.phase);
+                (phasor, Complex32::new(phasor.re as f32, phasor.im as f32))
+            };
             for pol in 0..npol {
                 let value = self.value(row, npol, source, pol);
-                values[pol] = if narrow_scale {
+                values[pol] = if placement.phase == 0.0 {
+                    if narrow_scale {
+                        Complex32::new(value.re * weight, value.im * weight)
+                    } else {
+                        let w = f64::from(weight);
+                        Complex32::new(
+                            (f64::from(value.re) * w) as f32,
+                            (f64::from(value.im) * w) as f32,
+                        )
+                    }
+                } else if narrow_scale {
                     value * scale
                 } else {
                     let scaled = Complex64::new(f64::from(value.re), f64::from(value.im)) * phasor;

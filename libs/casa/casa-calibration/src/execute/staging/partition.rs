@@ -124,30 +124,66 @@ pub(super) fn check_payload(
     batch: &MeasurementSetMutationBatch,
 ) -> Result<(), ApplyExecutionError> {
     for column in &batch.columns {
-        let MeasurementSetMutationColumnValues::Arrays(values) = &column.values else {
-            return Err(scratch_error("Multi-MS applycal expected staged arrays"));
-        };
         let declared = plan
             .columns()
             .iter()
             .find(|planned| planned.name == column.name)
             .expect("staged column was in the write plan");
-        for array in values {
-            let width = array
-                .primitive_type()
-                .fixed_width_bytes()
-                .unwrap_or(usize::MAX);
-            let bytes = array
-                .shape()
-                .iter()
-                .copied()
-                .product::<usize>()
-                .saturating_mul(width);
-            if array.shape().len() > 2 || bytes > declared.bytes_per_row {
+        let check_cell_bytes = |bytes: usize| {
+            if bytes > declared.bytes_per_row {
                 return Err(scratch_error(format!(
                     "Multi-MS applycal staged {} requires {bytes} bytes per cell; {} were admitted",
                     column.name, declared.bytes_per_row,
                 )));
+            }
+            Ok(())
+        };
+        match &column.values {
+            MeasurementSetMutationColumnValues::Arrays(values) => {
+                for array in values {
+                    let width = array
+                        .primitive_type()
+                        .fixed_width_bytes()
+                        .unwrap_or(usize::MAX);
+                    let bytes = array
+                        .shape()
+                        .iter()
+                        .copied()
+                        .product::<usize>()
+                        .saturating_mul(width);
+                    if array.shape().len() > 2 {
+                        return Err(scratch_error(format!(
+                            "Multi-MS applycal staged {} has rank {} > 2",
+                            column.name,
+                            array.shape().len()
+                        )));
+                    }
+                    check_cell_bytes(bytes)?;
+                }
+            }
+            MeasurementSetMutationColumnValues::Complex32Grid { cell_shape, .. }
+            | MeasurementSetMutationColumnValues::Complex32Constant { cell_shape, .. } => {
+                check_cell_bytes(
+                    cell_shape[0]
+                        .saturating_mul(cell_shape[1])
+                        .saturating_mul(size_of::<Complex32>()),
+                )?;
+            }
+            MeasurementSetMutationColumnValues::Float32Grid { cell_shape, .. } => {
+                check_cell_bytes(
+                    cell_shape[0]
+                        .saturating_mul(cell_shape[1])
+                        .saturating_mul(size_of::<f32>()),
+                )?;
+            }
+            MeasurementSetMutationColumnValues::BoolGrid { cell_shape, .. } => {
+                check_cell_bytes(cell_shape[0].saturating_mul(cell_shape[1]))?;
+            }
+            MeasurementSetMutationColumnValues::Float32Vec1D { cell_len, .. } => {
+                check_cell_bytes(cell_len.saturating_mul(size_of::<f32>()))?;
+            }
+            MeasurementSetMutationColumnValues::Scalars(_) => {
+                return Err(scratch_error("Multi-MS applycal expected staged arrays"));
             }
         }
     }

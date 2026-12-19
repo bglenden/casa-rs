@@ -299,6 +299,45 @@ impl TimeSelection {
         self.terms.is_empty()
     }
 
+    /// Conservative inclusive `(min_s, max_s)` envelope covering every term, or
+    /// `None` if unbounded or non-finite. Used to skip non-overlapping row blocks.
+    #[must_use]
+    pub fn time_bounds(&self) -> Option<(f64, f64)> {
+        if self.terms.is_empty() {
+            return None;
+        }
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for term in &self.terms {
+            let (t_lo, t_hi) = match term.condition {
+                TimeCondition::Near {
+                    time_s,
+                    tolerance_s,
+                } => (time_s - tolerance_s, time_s + tolerance_s),
+                TimeCondition::AtOrAfter { time_s } => (time_s, f64::INFINITY),
+                TimeCondition::AtOrBefore { time_s } => (f64::NEG_INFINITY, time_s),
+                TimeCondition::Within { lower_s, upper_s } => (lower_s, upper_s),
+                TimeCondition::EdgeInclusive {
+                    lower_s,
+                    upper_s,
+                    edge_s,
+                } => {
+                    let edge = f64::from(edge_s);
+                    (lower_s - edge, upper_s + edge)
+                }
+            };
+            if t_lo.is_nan() || t_hi.is_nan() {
+                return None;
+            }
+            lo = lo.min(t_lo);
+            hi = hi.max(t_hi);
+        }
+        if lo.is_infinite() && hi.is_infinite() {
+            return None;
+        }
+        Some((lo - 1e-6, hi + 1e-6))
+    }
+
     /// Whether a row whose `TIME` is `time_s` is selected: any term holds,
     /// or the expression was empty.
     #[must_use]

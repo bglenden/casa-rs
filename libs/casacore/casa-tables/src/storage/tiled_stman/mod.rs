@@ -130,6 +130,7 @@ mod tile_bytes;
 mod typed_1d;
 mod typed_2d;
 mod typed_array;
+mod typed_patch;
 
 use assemble_tiles::*;
 pub use clone_filled::TiledComplex32Fill;
@@ -196,6 +197,9 @@ pub use typed_array::DEFAULT_TILED_ARRAY_CACHE_BYTES;
 pub use typed_array::TiledArrayStorage;
 pub use typed_array::TiledArrayStorageLayout;
 use typed_array::*;
+pub(crate) use typed_patch::prepare_tiled_column_bool_rows;
+pub(crate) use typed_patch::prepare_tiled_column_float32_rows;
+pub(crate) use typed_patch::prepare_tiled_column_float32_vec1d_rows;
 
 /// Pixel types supported by the generic tile I/O path.
 ///

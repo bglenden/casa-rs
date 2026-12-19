@@ -189,6 +189,7 @@ fn drain(pipeline: &Pipeline<'_>, lane: usize, work: Accumulation<'_>) {
                 (lane, work.weight_owner),
                 work.subtract,
                 &chunks[..filled],
+                None,
             )
         }))
         .unwrap_or(Err(PassError::OwnerPanicked));

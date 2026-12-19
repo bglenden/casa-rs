@@ -64,7 +64,7 @@ const _: () = {
     assert!(size_of::<SampleRecord>() == crate::SAMPLE_BYTES);
     assert!(size_of::<TableRecord>() == 16);
     assert!(size_of::<RouteTable>() == 52);
-    assert!(size_of::<Params>() == 304);
+    assert!(size_of::<Params>() == 312);
     assert!(size_of::<casa_imaging_operator::NativeTerm>() == crate::SOURCE_BYTES);
     assert!(size_of::<casa_imaging_operator::NativeSource>() == crate::SOURCE_BYTES);
 };
@@ -164,6 +164,10 @@ pub(crate) struct Params {
     pub compensation: u64,
     /// `float2` axis-ramp slots per SIMD group in `threadgroup(0)`.
     pub ramp_stride: u32,
+    /// First term of the PSF mode for a fused data+PSF spread.
+    pub psf_term_base: u32,
+    /// Term count of the PSF mode for a fused data+PSF spread (0 otherwise).
+    pub psf_term_count: u32,
     pub _pad: u32,
 }
 
@@ -309,6 +313,9 @@ pub(crate) struct Targets<'a> {
     pub mode: Mode,
     /// The accumulator the adjoint spreads into, with the mode's terms.
     pub adjoint: Option<(&'a AccumulatorLayout, Range<usize>)>,
+    /// Additional PSF term range accumulated alongside `adjoint` in a fused
+    /// data+PSF dispatch.
+    pub psf_terms: Option<Range<usize>>,
     /// The model grids the forward transform gathers from.
     pub model: Option<&'a AccumulatorLayout>,
 }
@@ -543,7 +550,10 @@ pub(crate) fn prepare(
         if let (Some((layout, terms)), Some(sumwt), true) =
             (&targets.adjoint, sumwt.as_deref_mut(), weighs)
         {
-            spectral_powers(&mut powers, placement.spectral, terms.len());
+            let max_terms = terms
+                .len()
+                .max(targets.psf_terms.as_ref().map_or(0, Range::len));
+            spectral_powers(&mut powers, placement.spectral, max_terms);
             let weights = block.weights_of(index);
             for &Route {
                 gpol,
@@ -573,6 +583,11 @@ pub(crate) fn prepare(
                 let first = layout.block_index(plane as usize, gpol, 0);
                 for (power, term) in powers.iter().zip(terms.clone()) {
                     sumwt[first + term] += f64::from(weight) * power * norm;
+                }
+                if let Some(psf_terms) = &targets.psf_terms {
+                    for (power, term) in powers.iter().zip(psf_terms.clone()) {
+                        sumwt[first + term] += f64::from(weight) * power * norm;
+                    }
                 }
             }
         }

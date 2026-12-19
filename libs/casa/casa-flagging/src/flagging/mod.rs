@@ -721,14 +721,26 @@ fn persist_changed_flags(
     // write lock. Finish both columns once the lock is held and cancellation
     // has been checked.
     let mut write_session = start_flag_mutation(ms, write_plan, ms_path, cancellation)?;
-    for rows in changes.changed_row_indices.chunks(batch_rows) {
+    let total_chunks = changes.changed_row_indices.chunks(batch_rows).len();
+    for (chunk_idx, rows) in changes.changed_row_indices.chunks(batch_rows).enumerate() {
         let flag_values = rows
             .iter()
             .map(|&row| clone_flag_matrix(ms, row).map(ArrayValue::Bool))
             .collect::<Result<Vec<_>, _>>()?;
+        let is_last_chunk = chunk_idx + 1 == total_chunks;
+        let flag_batch = if is_last_chunk && ms.path().is_some() {
+            let packed = pack_flag_batch(flag_values);
+            if matches!(packed, MeasurementSetMutationColumnValues::BoolGrid { .. }) {
+                ms.main_table_mut()
+                    .discard_persisted_cell_updates(&[FLAG_COLUMN], rows);
+            }
+            packed
+        } else {
+            MeasurementSetMutationColumnValues::Arrays(flag_values)
+        };
         let mut batch_columns = vec![MeasurementSetMutationColumnBatch {
             name: FLAG_COLUMN.to_string(),
-            values: MeasurementSetMutationColumnValues::Arrays(flag_values),
+            values: flag_batch,
         }];
         if include_flag_row {
             let values = load_bool_cells(ms.main_table(), rows, FLAG_ROW_COLUMN, ms_path)?
@@ -928,7 +940,7 @@ fn report_after(
             summarize_flags(ms, rows, cancellation)?
         }
         None => {
-            let summary_rows = selected_rows(ms, request, time_selection)?;
+            let summary_rows = selected_rows(ms, request, time_selection, None)?;
             summarize_flags(ms, &summary_rows.rows, cancellation)?
         }
     };
@@ -1090,6 +1102,42 @@ fn _complex_norm32(value: Complex32) -> f64 {
 #[allow(dead_code)]
 fn _complex_norm64(value: Complex64) -> f64 {
     value.norm()
+}
+
+fn pack_flag_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
+    let fortran_2d = |a: &ArrayD<bool>| -> Option<[usize; 2]> {
+        let &[c, ch] = a.shape() else {
+            return None;
+        };
+        if c == 0 || ch == 0 {
+            return None;
+        }
+        let strides = a.strides();
+        let f_order = (c == 1 || strides[0] == 1) && (ch == 1 || strides[1] == c as isize);
+        (f_order && a.as_slice_memory_order().is_some()).then_some([c, ch])
+    };
+    let Some(ArrayValue::Bool(first)) = values.first() else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    let Some(shape) = fortran_2d(first) else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    if !values
+        .iter()
+        .all(|v| matches!(v, ArrayValue::Bool(a) if fortran_2d(a) == Some(shape)))
+    {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    }
+    let mut packed = Vec::with_capacity(values.len() * shape[0] * shape[1]);
+    for value in values {
+        if let ArrayValue::Bool(array) = value {
+            packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
+        }
+    }
+    MeasurementSetMutationColumnValues::BoolGrid {
+        cell_shape: shape,
+        values: std::sync::Arc::new(packed),
+    }
 }
 
 #[cfg(test)]

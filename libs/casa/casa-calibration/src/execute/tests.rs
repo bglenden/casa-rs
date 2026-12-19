@@ -442,11 +442,15 @@ fn row_geometry_cache_reuses_row_dependent_grids_and_fast_terms() {
     assert_eq!(opacity_key.kind, 3);
     assert!(materialized_grid_key(&complex, 3, 2, 12.5, 7, 1.0e9).is_none());
 
-    assert!(cache.materialized_grid(antpos_key, false).is_none());
-    cache.insert_materialized_grid(antpos_key, antpos.clone(), false);
+    assert!(
+        cache
+            .materialized_grid(antpos_key, &antpos, false)
+            .is_none()
+    );
+    cache.insert_materialized_grid(antpos_key, antpos.clone(), antpos.clone(), false);
     assert!(Arc::ptr_eq(
         &cache
-            .materialized_grid(antpos_key, false)
+            .materialized_grid(antpos_key, &antpos, false)
             .expect("materialized grid"),
         &antpos
     ));

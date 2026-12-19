@@ -43,6 +43,16 @@ impl MetalBackend<'_> {
         assert!(x < end_x && end_x <= nx && y < end_y && end_y <= ny);
         // The accumulator constructor bounds its entire float span by u32::MAX.
         let block_stride = 2 * nx * ny;
+        let active_terms = if params.psf_term_count > 0 {
+            assert_eq!(
+                params.psf_term_base,
+                params.term_base + params.term_count,
+                "fused data+PSF fold requires contiguous data and PSF term ranges"
+            );
+            params.term_count + params.psf_term_count
+        } else {
+            params.term_count
+        };
         let fold = Fold {
             count: params.compensation,
             offset: 2 * (y * nx + x) + params.term_base * block_stride,
@@ -50,7 +60,7 @@ impl MetalBackend<'_> {
             row_stride: 2 * nx,
             block_stride,
             terms: params.terms,
-            active_terms: params.term_count,
+            active_terms,
         };
         let rows = (end_y - y) as usize;
         let blocks = fold.count as usize / block_stride as usize / fold.terms as usize

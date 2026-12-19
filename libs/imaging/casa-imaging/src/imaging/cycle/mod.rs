@@ -43,6 +43,7 @@ use super::setup::{self, MinorDemand, RefreshDemand, SetupDemand, WorkerChoice};
 use super::visibility_write::{VisibilityWriteTarget, VisibilityWriter};
 use super::{ImagingError, trace};
 use crate::compile::StartModel;
+pub(in crate::imaging) use clean::RECORD_DETAIL_RAM_CAP;
 
 mod clean;
 mod continuation;
@@ -184,6 +185,7 @@ struct Run<'a> {
     cancel: Cancel,
     host: HostResources,
     policy: ResourcePolicy,
+    spill_directory: &'a Path,
     cube: Option<CubeState>,
     /// The run's model lifecycle: its generations are paged with the cube
     /// state, or resident.
@@ -454,9 +456,8 @@ fn refresh_demand(
 /// Predict the final model once more to write the model column: the pass
 /// that ended the run was not known to be the last when it ran, or the run
 /// formed no residual with its model (CASA's `predictModel` after
-/// `calcres=False` with no iterations). That run's residual stands as the
-/// earlier run left it: it is read again over the one the prediction's pass
-/// formed.
+/// `calcres=False` with no iterations). Predicts and writes without
+/// overwriting the existing residual.
 fn predict_final_model(
     run: &mut Run<'_>,
     mut outcome: ImagingOutcome,
@@ -480,21 +481,12 @@ fn predict_final_model(
         outcome.visibility_products = Some(VisibilityProductCompletion::new(corrected + model));
         return Ok(outcome);
     }
-    let mut major = run.refresh(
-        outcome.scientific,
-        (Vec::new(), Vec::new(), Reservation::none()),
-        true,
-        outcome.major_cycle_count == 0,
-    )?;
-    if outcome.major_cycle_count == 0 {
-        let visibility = major.visibility.take();
-        major = run.reread_residual(major.completion)?;
-        major.visibility = visibility;
-    } else {
+    let plan = prediction::admit_model(run)?;
+    let written = prediction::write_tuned(run, outcome.scientific.final_model(), plan)?;
+    if outcome.major_cycle_count > 0 {
         outcome.major_cycle_count += 1;
     }
-    outcome.scientific = major.completion;
-    outcome.visibility_products = major.visibility;
+    outcome.visibility_products = Some(VisibilityProductCompletion::new(written));
     Ok(outcome)
 }
 
@@ -722,6 +714,7 @@ impl<'a> Run<'a> {
             cancel,
             host,
             policy,
+            spill_directory: inputs.spill_directory,
             cube,
             lifecycle,
             start_model: inputs.start_model,

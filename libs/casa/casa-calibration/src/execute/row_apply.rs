@@ -310,7 +310,7 @@ struct RowCalibration<'a, 'b> {
 struct AntennaGains<'a> {
     grids: [Arc<CalibrationGrid>; 2],
     sampling: CalibrationSamplingContext<'a>,
-    raw_jones: Option<[(*const CalibrationGrid, bool); 2]>,
+    raw_jones: Option<[(Arc<CalibrationGrid>, bool); 2]>,
     bandpass_weights: Option<Vec<f32>>,
     first_receptor_only: bool,
     is_bandpass: bool,
@@ -695,10 +695,12 @@ impl RowCalibration<'_, '_> {
             || (!self.forward_model
                 && table_plan.spec.callibrary.is_some()
                 && matches!(subtype, "B Jones" | "G Jones" | "T Jones"));
-        let raw_jones = ordered_gains.then_some([
-            (Arc::as_ptr(&ant1.grid), !ant1.interpolated),
-            (Arc::as_ptr(&ant2.grid), !ant2.interpolated),
-        ]);
+        let raw_jones = ordered_gains.then(|| {
+            [
+                (Arc::clone(&ant1.grid), !ant1.interpolated),
+                (Arc::clone(&ant2.grid), !ant2.interpolated),
+            ]
+        });
         let (ant1, ant2) = (ant1.grid, ant2.grid);
         let bandpass_weights = if is_bandpass && !is_tsys && calibrate_weights {
             let mut scratch = bandpass::PowerCache::default();
@@ -951,7 +953,7 @@ impl RowCalibration<'_, '_> {
             profile.row_dependent_materialized_pairs += 1;
         }
 
-        if let Some([raw_first, raw_second]) = raw_jones
+        if let Some([ref raw_first, ref raw_second]) = raw_jones
             && matches!(ant1.as_ref(), CalibrationGrid::Complex(_))
             && matches!(ant2.as_ref(), CalibrationGrid::Complex(_))
         {
@@ -970,12 +972,12 @@ impl RowCalibration<'_, '_> {
                 ordered_gain::Antenna {
                     id: row.antenna1,
                     grid: &ant1,
-                    form: form(raw_first.1 && raw_first.0 == Arc::as_ptr(&ant1)),
+                    form: form(raw_first.1 && Arc::ptr_eq(&raw_first.0, &ant1)),
                 },
                 ordered_gain::Antenna {
                     id: row.antenna2,
                     grid: &ant2,
-                    form: form(raw_second.1 && raw_second.0 == Arc::as_ptr(&ant2)),
+                    form: form(raw_second.1 && Arc::ptr_eq(&raw_second.0, &ant2)),
                 },
             ];
             if ordered_gain::apply(
@@ -1316,7 +1318,7 @@ pub(super) fn materialize_row_dependent_grid(
         cal_ref_frequency_hz,
     );
     if let (Some(cache), Some(key)) = (&geometry_cache, cache_key)
-        && let Some(grid) = cache.materialized_grid(key, transient)
+        && let Some(grid) = cache.materialized_grid(key, &grid, transient)
     {
         return Ok(grid);
     }
@@ -1457,7 +1459,7 @@ pub(super) fn materialize_row_dependent_grid(
     if let (Some(cache), Some(key), Ok(materialized)) =
         (&mut geometry_cache, cache_key, result.as_ref())
     {
-        cache.insert_materialized_grid(key, Arc::clone(materialized), transient);
+        cache.insert_materialized_grid(key, Arc::clone(&grid), Arc::clone(materialized), transient);
     }
     result
 }

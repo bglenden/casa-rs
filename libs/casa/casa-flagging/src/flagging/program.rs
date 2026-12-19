@@ -139,7 +139,7 @@ pub(super) fn run_ms_single(
         .transpose()?;
     request.check_cancelled()?;
     let time_selection = FlagTimeSelection::Global;
-    let selection = selected_rows(ms, request, time_selection)?;
+    let selection = selected_rows(ms, request, time_selection, None)?;
     let selected = selection.rows;
     if selected.is_empty() {
         tracing::warn!(path = %ms_path, mode = ?request.mode, "flagdata selected no rows");
@@ -281,6 +281,8 @@ pub fn flagdata_ms_program(
                 .then(|| plan_antint(&ms, request, &ms_path, time_selection)))
         })
         .collect::<Result<_, FlaggingError>>()?;
+    let mut selection_cache =
+        (requests.len() > 1).then(|| casa_ms::selection::MsRowSelectionCache::new(ms.row_count()));
     let mut reports = Vec::with_capacity(requests.len());
     let mut touched = BTreeSet::new();
     let mut changed_flag_row_rows = 0usize;
@@ -297,6 +299,7 @@ pub fn flagdata_ms_program(
             },
             antint_plan,
             shared.as_mut(),
+            selection_cache.as_mut(),
         ) {
             Ok(Some((report, changed_rows, changed_flag_rows))) => {
                 touched.extend(changed_rows);
@@ -339,7 +342,7 @@ fn plan_antint(
     path: &str,
     time_selection: FlagTimeSelection,
 ) -> Result<Option<AntintPlan>, FlaggingError> {
-    let Some(selection) = select_agent(ms, request, true, time_selection, false)? else {
+    let Some(selection) = select_agent(ms, request, true, time_selection, false, None)? else {
         return Ok(None);
     };
     if selection
@@ -368,6 +371,7 @@ fn select_agent(
     local_selection: bool,
     time_selection: FlagTimeSelection,
     shared_time: bool,
+    selection_cache: Option<&mut casa_ms::selection::MsRowSelectionCache>,
 ) -> Result<Option<AgentSelection>, FlaggingError> {
     let averages_time = shared_time
         || request.clip_time_bin.is_some()
@@ -430,7 +434,7 @@ fn select_agent(
     } else {
         time_selection
     };
-    let selection = match selected_rows(ms, &input, input_time_selection) {
+    let selection = match selected_rows(ms, &input, input_time_selection, selection_cache) {
         Ok(selection) => selection,
         Err(_) if local_selection => return Ok(None),
         Err(error) => return Err(error),
@@ -466,6 +470,7 @@ fn stage_ms_program_request(
     context: ProgramAgentContext,
     antint_plan: Option<Result<Option<AntintPlan>, FlaggingError>>,
     mut shared: Option<&mut SharedFlagView>,
+    selection_cache: Option<&mut casa_ms::selection::MsRowSelectionCache>,
 ) -> Result<Option<(FlagDataReport, Vec<usize>, usize)>, FlaggingError> {
     let ProgramAgentContext {
         local_selection,
@@ -485,6 +490,7 @@ fn stage_ms_program_request(
             local_selection,
             time_selection,
             shared.as_ref().is_some_and(|view| view.averaged_in_time()),
+            selection_cache,
         )?
         else {
             return Ok(None);

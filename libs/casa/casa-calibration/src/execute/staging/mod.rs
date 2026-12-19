@@ -300,6 +300,10 @@ impl BatchOutput<'_, '_> {
     }
 }
 
+/// Cap per-write replay batch size during publish so `TileRunWriter` still
+/// coalesces full contiguous runs (8 MiB) without holding gigabytes in RAM.
+const MAX_PUBLISH_BATCH_BYTES: usize = 128 * 1024 * 1024;
+
 impl StagedMutation {
     fn publish(
         self,
@@ -311,6 +315,13 @@ impl StagedMutation {
             batch_rows,
             mut rows,
         } = self;
+        let bytes_per_row = plan
+            .columns()
+            .iter()
+            .map(|c| c.bytes_per_row)
+            .sum::<usize>()
+            .max(1);
+        let max_publish_rows = (MAX_PUBLISH_BATCH_BYTES / bytes_per_row).max(batch_rows);
         let path = lock.path().to_path_buf();
         let write_error = |source| mutation_error(&path, source);
         MeasurementSetWriteSession::mutate_selected_rows(
@@ -324,12 +335,12 @@ impl StagedMutation {
                     if planned_rows.is_empty() {
                         return Ok(());
                     }
-                    // Use the writer's resource bound and keep whole staging
-                    // batches together. Repeated small table writes would
-                    // otherwise repatch many of the same storage tiles.
-                    let complete_batches = planned_rows.len() / batch_rows;
+                    // Keep whole staging batches together while bounding
+                    // publish RAM well below the write session's ceiling.
+                    let limit = planned_rows.len().min(max_publish_rows);
+                    let complete_batches = limit / batch_rows;
                     let count = if complete_batches == 0 {
-                        planned_rows.len()
+                        limit
                     } else {
                         complete_batches * batch_rows
                     };

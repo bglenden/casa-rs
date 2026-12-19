@@ -41,11 +41,11 @@ mod unavailable;
 use casa_imaging_operator::ConvolutionFunctionSet;
 
 #[cfg(all(target_os = "macos", not(coverage)))]
-pub use backend::{DeviceKernels, MetalBackend};
+pub use backend::{DeviceKernels, MetalBackend, ParallelFor};
 /// The rows and noise terms [`MetalBackend::add_cell_noise`] reads.
 pub use casa_numerics::cell_noise::{MetalNoiseRow, MetalNoiseTerm};
 #[cfg(not(all(target_os = "macos", not(coverage))))]
-pub use unavailable::{DeviceKernels, MetalBackend};
+pub use unavailable::{DeviceKernels, MetalBackend, ParallelFor};
 
 /// The `tracing` target of the event a backend made with stage timing logs
 /// when it drops: its dispatches, samples and sub-blocks, the kernel cells

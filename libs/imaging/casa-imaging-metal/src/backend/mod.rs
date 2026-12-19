@@ -5,13 +5,14 @@
 use std::ops::Range;
 
 mod compensation;
+mod fill;
 mod kernels;
 mod state;
 
 use casa_imaging_operator::{
     AccumulatorLayout, ConvolutionFunctionSet, DeviceCells, DeviceFailure, DeviceNativeCells,
-    GridAccumulator, GridBackend, GridScalar, GridStorage, Mode, NativeModel, NativeSource,
-    NativeTarget, NativeTerm, OperatorError, PreparedModelGrids, SampleBlock, Tile, Work,
+    GridAccumulator, GridBackend, GridScalar, GridStorage, Mode, NativeModel, NativeTarget,
+    NativeTerm, OperatorError, PreparedModelGrids, SampleBlock, Tile, Work,
 };
 use casa_numerics::cell_noise::{MetalNoiseParams, MetalNoiseRow, MetalNoiseTerm};
 use num_complex::{Complex32, Complex64};
@@ -25,9 +26,7 @@ pub(super) use self::state::{Command, ring_host_bytes};
 use self::state::{Slot, Usage};
 
 use crate::device::{Buffer, Device, Pipeline};
-use crate::records::{
-    Footprint, MAX_POLS, MAX_TERMS, Params, SampleRecord, Targets, permutation_stride, prepare,
-};
+use crate::records::{Footprint, MAX_POLS, MAX_TERMS, Params, Targets, permutation_stride};
 use crate::{MAX_SUB, RING, SPLIT};
 
 /// The fewest samples in one sub-block: an `apply` is cut into at least
@@ -84,9 +83,14 @@ pub struct MetalBackend<'cf> {
     noise_command: Option<Command>,
 }
 
+/// Host parallel loop callback: invokes `body(index)` for each `0..count`.
+pub type ParallelFor<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kernel {
     Spread,
+    /// Fused separable single-lane spread of Data and PSF weight terms.
+    SpreadDataPsf,
     Predict,
     Residual,
     /// [`Kernel::Predict`] into the backend's batch buffer, phasor applied.
@@ -430,6 +434,8 @@ impl<'cf> MetalBackend<'cf> {
                 .as_ref()
                 .map_or(0, |(layout, _)| 2 * layout.cells() as u64),
             ramp_stride: 0,
+            psf_term_base: 0,
+            psf_term_count: 0,
             _pad: 0,
         }
     }
@@ -453,6 +459,7 @@ impl<'cf> MetalBackend<'cf> {
         mut readback: Readback<'_>,
         leave_running: bool,
         params: Params,
+        parallel: Option<ParallelFor<'_>>,
     ) -> Result<(), OperatorError> {
         let grid = cells.map(|cells| {
             cells
@@ -512,6 +519,7 @@ impl<'cf> MetalBackend<'cf> {
                     &segments,
                     targets,
                     sumwt.as_deref_mut(),
+                    parallel,
                 );
                 self.usage.prepare += started.elapsed();
                 footprint.merge(filled?);
@@ -570,91 +578,6 @@ impl<'cf> MetalBackend<'cf> {
         result
     }
 
-    /// Write the records, values, weights and inverse norms of the samples
-    /// of `segments` (each a range of one of `parts`), in order, into ring
-    /// slot `slot`.
-    fn fill(
-        &mut self,
-        slot: usize,
-        kernel: Kernel,
-        parts: &[SampleBlock<'_>],
-        segments: &[(usize, Range<usize>)],
-        targets: &Targets<'_>,
-        mut sumwt: Option<&mut [f64]>,
-    ) -> Result<Footprint, OperatorError> {
-        let mut footprint = Footprint::EMPTY;
-        let npol = parts[0].npol;
-        let count = segments.iter().map(|(_, range)| range.len()).sum::<usize>();
-        let slot = &mut self.ring[slot];
-        if slot.capacity < count || slot.npol != npol {
-            let capacity = count.max(slot.capacity);
-            let device = self.device;
-            slot.records = device.buffer(capacity * size_of::<SampleRecord>())?;
-            slot.values = device.buffer(capacity * npol * size_of::<Complex32>())?;
-            slot.weights = device.buffer(capacity * npol * size_of::<f32>())?;
-            slot.norms = device.buffer(capacity * npol * size_of::<Complex32>())?;
-            slot.out = device.buffer(capacity * npol * size_of::<Complex32>())?;
-            slot.sources = device.buffer(capacity * size_of::<NativeSource>())?;
-            slot.capacity = capacity;
-            slot.npol = npol;
-        }
-        let forward = matches!(
-            kernel,
-            Kernel::Predict | Kernel::PredictNative | Kernel::Residual
-        );
-        let records = slot.records.slice_mut::<SampleRecord>(count);
-        let mut norms = forward.then(|| slot.norms.slice_mut::<Complex32>(count * npol));
-        let values = slot.values.slice_mut::<Complex32>(count * npol);
-        let weights = slot.weights.slice_mut::<f32>(count * npol);
-        let sources = slot.sources.slice_mut::<NativeSource>(count);
-        let kernel_cf = self.kernels.cf();
-        self.kernels.with_known(|known| {
-            let mut at = 0;
-            for (part, range) in segments {
-                let block = &parts[*part];
-                let (here, cells) = (at..at + range.len(), at * npol..(at + range.len()) * npol);
-                footprint.merge(prepare(
-                    kernel_cf,
-                    known,
-                    block,
-                    range.clone(),
-                    targets,
-                    sumwt.as_deref_mut(),
-                    &mut records[here.clone()],
-                    norms.as_deref_mut().map(|norms| &mut norms[cells.clone()]),
-                ));
-                match kernel {
-                    Kernel::Predict | Kernel::NativeModel => {}
-                    Kernel::PredictNative => {
-                        // The phase-centre phasor of each prediction, `e^{−iφ}`,
-                        // taken in f64 on the host.
-                        for (phasor, placement) in values[here.clone()]
-                            .iter_mut()
-                            .zip(&block.placements[range.clone()])
-                        {
-                            let value = Complex64::from_polar(1.0, -placement.phase);
-                            *phasor = Complex32::new(value.re as f32, value.im as f32);
-                        }
-                    }
-                    Kernel::Spread | Kernel::Residual | Kernel::NativeResidual => {
-                        let start = self.stage_timing.then(std::time::Instant::now);
-                        let source = range.start * npol..range.end * npol;
-                        values[cells.clone()].copy_from_slice(&block.values[source.clone()]);
-                        weights[cells].copy_from_slice(&block.weights[source]);
-                        if kernel == Kernel::NativeResidual {
-                            sources[here].copy_from_slice(&block.sources[range.clone()]);
-                        }
-                        if let Some(t) = start {
-                            self.usage.copy += t.elapsed();
-                        }
-                    }
-                }
-                at += range.len();
-            }
-        });
-        Ok(footprint)
-    }
-
     /// Encode and commit `kernel` over the samples (or, for
     /// [`Kernel::NativeModel`], the native terms) in slot `slot`.
     #[allow(clippy::too_many_arguments)]
@@ -671,10 +594,12 @@ impl<'cf> MetalBackend<'cf> {
         let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
         let device = self.device;
         let kernel_state = self.kernels.read_state();
-        let single = kernel_state.widest <= THREAD_TAPS || kernel == Kernel::NativeModel;
+        let single = kernel_state.widest <= THREAD_TAPS
+            || matches!(kernel, Kernel::NativeModel | Kernel::SpreadDataPsf);
         let pipeline: &Pipeline = match (kernel, single) {
             (Kernel::Spread | Kernel::NativeResidual, true) => &device.spread_single,
             (Kernel::Spread | Kernel::NativeResidual, false) => &device.spread,
+            (Kernel::SpreadDataPsf, _) => &device.spread_single_data_psf,
             (Kernel::Predict | Kernel::PredictNative, true) => &device.predict_single,
             (Kernel::Predict | Kernel::PredictNative, false) => &device.predict,
             (Kernel::Residual, true) => &device.residual_single,
@@ -689,7 +614,7 @@ impl<'cf> MetalBackend<'cf> {
         // Kernels that add into the grid serve samples in a spread order
         // (`permutation_stride`); predictions read the model in sample order.
         params.stride = match kernel {
-            Kernel::Spread | Kernel::NativeResidual | Kernel::Residual => {
+            Kernel::Spread | Kernel::SpreadDataPsf | Kernel::NativeResidual | Kernel::Residual => {
                 permutation_stride(range.len())
             }
             Kernel::Predict | Kernel::PredictNative | Kernel::NativeModel => 0,
@@ -751,7 +676,7 @@ impl<'cf> MetalBackend<'cf> {
             bind(&kernel_state.rows.buffer, 4);
             bind(&kernel_state.dense.buffer, 5);
             match kernel {
-                Kernel::Spread | Kernel::NativeResidual => {
+                Kernel::Spread | Kernel::SpreadDataPsf | Kernel::NativeResidual => {
                     bind(&slot.records, 0);
                     bind(&slot.values, 1);
                     bind(&slot.weights, 2);
@@ -873,10 +798,16 @@ impl<'cf> MetalBackend<'cf> {
             Readback::Residual(out) => (out, true),
         };
         for (local, index) in range.enumerate() {
-            let phasor = Complex64::from_polar(1.0, -block.placements[index].phase);
+            let phase = block.placements[index].phase;
+            let phasor = if phase == 0.0 {
+                Complex64::new(1.0, 0.0)
+            } else {
+                Complex64::from_polar(1.0, -phase)
+            };
             for vpol in 0..npol {
                 let value = device[local * npol + vpol];
-                let value = Complex64::new(f64::from(value.re), f64::from(value.im)) * phasor;
+                let value = Complex64::new(f64::from(value.re), f64::from(value.im));
+                let value = if phase == 0.0 { value } else { value * phasor };
                 let value = if residual {
                     let weight = f64::from(block.weights[index * npol + vpol]);
                     if weight == 0.0 {
@@ -970,6 +901,22 @@ impl MetalBackend<'_> {
         cf: &dyn ConvolutionFunctionSet,
         work: Work<'_>,
     ) -> Result<(), OperatorError> {
+        self.apply_parts_parallel(parts, cf, work, None)
+    }
+
+    /// As [`Self::apply_parts`], optionally fanning host-side record
+    /// preparation across `parallel`.
+    ///
+    /// # Errors
+    ///
+    /// As [`GridBackend::apply`].
+    pub fn apply_parts_parallel(
+        &mut self,
+        parts: &[SampleBlock<'_>],
+        cf: &dyn ConvolutionFunctionSet,
+        work: Work<'_>,
+        parallel: Option<ParallelFor<'_>>,
+    ) -> Result<(), OperatorError> {
         assert!(
             std::ptr::addr_eq(cf, self.kernels.cf()),
             "a Metal backend serves the kernel set it was made for"
@@ -997,31 +944,31 @@ impl MetalBackend<'_> {
                     "the Metal backend forms the model in cells from MetalBackend::native_cells"
                 );
             };
-            return self.predict_native(block, grids, terms, cells, add);
+            return self.predict_native(block, grids, terms, cells, add, parallel);
         }
         if parts.iter().all(SampleBlock::is_empty) {
             return Ok(());
         }
         match work {
-            Work::Grid { mode, acc } => self.grid(parts, mode, acc),
+            Work::Grid { mode, acc } => self.grid(parts, mode, acc, parallel),
             Work::Predict { model, out } => {
                 let [block] = parts else {
                     panic!("a prediction read back is one block");
                 };
-                self.predict(block, model, out)
+                self.predict(block, model, out, parallel)
             }
             Work::ResidualGrid {
                 model,
                 acc,
                 residual_out,
-            } => self.residual(parts, model, acc, residual_out),
+            } => self.residual(parts, model, acc, residual_out, parallel),
             Work::NativeResidualGrid { model, acc } => {
                 let NativeModel::Device(cells) = model else {
                     panic!(
                         "the Metal backend reads the model from cells from MetalBackend::native_cells"
                     );
                 };
-                self.native_residual(parts, cells, acc)
+                self.native_residual(parts, cells, acc, parallel)
             }
             Work::PredictNative { .. } => unreachable!("dispatched above"),
         }
@@ -1033,6 +980,7 @@ impl MetalBackend<'_> {
         parts: &[SampleBlock<'_>],
         mode: Mode,
         acc: &mut GridAccumulator,
+        parallel: Option<ParallelFor<'_>>,
     ) -> Result<(), OperatorError> {
         let (layout, storage, sumwt) = acc.backend_parts();
         let terms = layout
@@ -1041,6 +989,7 @@ impl MetalBackend<'_> {
         let targets = Targets {
             mode,
             adjoint: Some((layout, terms)),
+            psf_terms: None,
             model: None,
         };
         let params = self.params(&parts[0], &targets, mode != Mode::Data);
@@ -1055,6 +1004,7 @@ impl MetalBackend<'_> {
             Readback::None,
             false,
             params,
+            parallel,
         )
     }
 
@@ -1064,6 +1014,7 @@ impl MetalBackend<'_> {
         block: &SampleBlock<'_>,
         model: &PreparedModelGrids,
         out: &mut [Complex32],
+        parallel: Option<ParallelFor<'_>>,
     ) -> Result<(), OperatorError> {
         assert_eq!(
             out.len(),
@@ -1074,6 +1025,7 @@ impl MetalBackend<'_> {
         let targets = Targets {
             mode: Mode::Data,
             adjoint: None,
+            psf_terms: None,
             model: Some(model.layout()),
         };
         let params = self.params(block, &targets, false);
@@ -1088,6 +1040,7 @@ impl MetalBackend<'_> {
             Readback::Prediction(out),
             false,
             params,
+            parallel,
         )
     }
 
@@ -1103,6 +1056,7 @@ impl MetalBackend<'_> {
         terms: &[NativeTerm],
         cells: &DeviceNativeCells,
         add: bool,
+        parallel: Option<ParallelFor<'_>>,
     ) -> Result<(), OperatorError> {
         let native = cells
             .owner()
@@ -1118,6 +1072,7 @@ impl MetalBackend<'_> {
         let targets = Targets {
             mode: Mode::Data,
             adjoint: None,
+            psf_terms: None,
             model: Some(grids.layout()),
         };
         let mut params = self.params(block, &targets, false);
@@ -1134,6 +1089,7 @@ impl MetalBackend<'_> {
                 Readback::None,
                 true,
                 params,
+                parallel,
             )?;
         }
         params.add = u32::from(add);
@@ -1173,6 +1129,7 @@ impl MetalBackend<'_> {
         parts: &[SampleBlock<'_>],
         cells: &DeviceNativeCells,
         acc: &mut GridAccumulator,
+        parallel: Option<ParallelFor<'_>>,
     ) -> Result<(), OperatorError> {
         assert!(
             parts.iter().all(|part| part.sources.len() == part.len()),
@@ -1189,6 +1146,7 @@ impl MetalBackend<'_> {
         let targets = Targets {
             mode: Mode::Data,
             adjoint: Some((layout, terms)),
+            psf_terms: None,
             model: None,
         };
         let params = self.params(&parts[0], &targets, false);
@@ -1203,6 +1161,7 @@ impl MetalBackend<'_> {
             Readback::None,
             false,
             params,
+            parallel,
         )
     }
 
@@ -1214,6 +1173,7 @@ impl MetalBackend<'_> {
         model: &PreparedModelGrids,
         acc: &mut GridAccumulator,
         residual_out: Option<&mut [Complex32]>,
+        parallel: Option<ParallelFor<'_>>,
     ) -> Result<(), OperatorError> {
         let buffer = self.model_copy(model)?;
         let (layout, storage, sumwt) = acc.backend_parts();
@@ -1223,6 +1183,7 @@ impl MetalBackend<'_> {
         let targets = Targets {
             mode: Mode::Data,
             adjoint: Some((layout, terms)),
+            psf_terms: None,
             model: Some(model.layout()),
         };
         let mut params = self.params(&parts[0], &targets, false);
@@ -1252,6 +1213,7 @@ impl MetalBackend<'_> {
             readback,
             false,
             params,
+            parallel,
         )
     }
 }

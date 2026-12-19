@@ -1105,6 +1105,102 @@ fn write_direct_tiled_mutation_columns(
                     });
                 }
             }
+            MeasurementSetMutationColumnValues::Float32Grid { cell_shape, values } => {
+                let applied = measurement_set
+                    .main_table_mut()
+                    .prepare_patch()
+                    .and_then(|patch| {
+                        patch
+                            .using_write_lock(Some(guard))
+                            .patch_tiled_float32_rows(
+                                &column.name,
+                                row_indices,
+                                cell_shape,
+                                &values,
+                            )
+                    })
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                if !applied {
+                    let samples = cell_shape[0] * cell_shape[1];
+                    let shape = IxDyn(&cell_shape).f();
+                    let arrays = values
+                        .chunks_exact(samples)
+                        .map(|row| {
+                            ArrayValue::Float32(
+                                ArrayD::from_shape_vec(shape.clone(), row.to_vec())
+                                    .expect("validated Float32Grid row length"),
+                            )
+                        })
+                        .collect();
+                    fallback.push(MeasurementSetMutationColumnBatch {
+                        name: column.name,
+                        values: MeasurementSetMutationColumnValues::Arrays(arrays),
+                    });
+                }
+            }
+            MeasurementSetMutationColumnValues::BoolGrid { cell_shape, values } => {
+                let applied = measurement_set
+                    .main_table_mut()
+                    .prepare_patch()
+                    .and_then(|patch| {
+                        patch.using_write_lock(Some(guard)).patch_tiled_bool_rows(
+                            &column.name,
+                            row_indices,
+                            cell_shape,
+                            &values,
+                        )
+                    })
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                if !applied {
+                    let samples = cell_shape[0] * cell_shape[1];
+                    let shape = IxDyn(&cell_shape).f();
+                    let arrays = values
+                        .chunks_exact(samples)
+                        .map(|row| {
+                            ArrayValue::Bool(
+                                ArrayD::from_shape_vec(shape.clone(), row.to_vec())
+                                    .expect("validated BoolGrid row length"),
+                            )
+                        })
+                        .collect();
+                    fallback.push(MeasurementSetMutationColumnBatch {
+                        name: column.name,
+                        values: MeasurementSetMutationColumnValues::Arrays(arrays),
+                    });
+                }
+            }
+            MeasurementSetMutationColumnValues::Float32Vec1D { cell_len, values } => {
+                let applied = measurement_set
+                    .main_table_mut()
+                    .prepare_patch()
+                    .and_then(|patch| {
+                        patch
+                            .using_write_lock(Some(guard))
+                            .patch_tiled_float32_vec1d_rows(
+                                &column.name,
+                                row_indices,
+                                cell_len,
+                                &values,
+                            )
+                    })
+                    .map_err(|error| MeasurementSetWriteError::Column(error.to_string()))?;
+                if !applied {
+                    let shape = IxDyn(&[cell_len]).f();
+                    let arrays = values
+                        .chunks_exact(cell_len)
+                        .map(|row| {
+                            ArrayValue::Float32(
+                                ArrayD::from_shape_vec(shape.clone(), row.to_vec())
+                                    .expect("validated Float32Vec1D row length"),
+                            )
+                        })
+                        .collect();
+                    fallback.push(MeasurementSetMutationColumnBatch {
+                        name: column.name,
+                        values: MeasurementSetMutationColumnValues::Arrays(arrays),
+                    });
+                }
+            }
             other => fallback.push(MeasurementSetMutationColumnBatch {
                 name: column.name,
                 values: other,
@@ -1160,8 +1256,11 @@ fn write_fallback_mutation_columns(
                 }
             }
             MeasurementSetMutationColumnValues::Complex32Grid { .. }
-            | MeasurementSetMutationColumnValues::Complex32Constant { .. } => {
-                unreachable!("direct Complex32 columns already resolved")
+            | MeasurementSetMutationColumnValues::Complex32Constant { .. }
+            | MeasurementSetMutationColumnValues::Float32Grid { .. }
+            | MeasurementSetMutationColumnValues::BoolGrid { .. }
+            | MeasurementSetMutationColumnValues::Float32Vec1D { .. } => {
+                unreachable!("direct packed tiled columns already resolved")
             }
         }
     }

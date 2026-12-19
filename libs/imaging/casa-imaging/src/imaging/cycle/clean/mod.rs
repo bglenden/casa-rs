@@ -10,6 +10,9 @@ use crate::NativeMinorCycleStopReason;
 
 mod mvc;
 pub(super) use mvc::MvcState;
+mod record_spool;
+use record_spool::CleanRecordSpool;
+pub(in crate::imaging) use record_spool::RECORD_DETAIL_RAM_CAP;
 
 pub(super) struct CleanInputs<'a> {
     pub(super) run: Run<'a>,
@@ -55,6 +58,8 @@ pub(super) fn run(
     // the prepared solver PSF products kept in `cache` (charged separately in
     // `solver_cache_charge` and dropped before products).
     let mut held = Reservation::none();
+    let mut detail_held = Reservation::none();
+    let mut record_spool = CleanRecordSpool::new(run.spill_directory);
     let mut solver_cache_charge = Reservation::none();
     // tclean skips the major cycle after a minor cycle that cleans nothing,
     // updates the mask and still asks `hasConverged` for the stop it reports.
@@ -172,20 +177,13 @@ pub(super) fn run(
         let global_threshold = controls
             .threshold_jy_per_beam()
             .max(statistics.nsigma_threshold);
-        let support = primary_plane(&minor);
-        let shared = outcome.minor_cycles.last().and_then(|prior| {
-            (prior.mask_support.as_ref() == support).then(|| Arc::clone(&prior.mask_support))
-        });
-        held.join(run.admit("minor-cycle record", record_bytes(&minor, shared.is_none()))?);
-        let cycle = account_minor_cycle(
+        let cycle = record_minor_cycle(
+            &run,
             &mut outcome,
             &mut controller,
-            &minor,
-            &cycle_controls,
-            global_threshold,
-            started,
-            shared.unwrap_or_else(|| Arc::from(support)),
-        );
+            (&mut held, &mut detail_held, &mut record_spool),
+            (&minor, &cycle_controls, global_threshold, started),
+        )?;
         summary.minor_cycles = cycle;
         summary.minor_iterations = outcome.total_minor_iterations;
         if diagnostics.science_trace {
@@ -226,7 +224,46 @@ pub(super) fn run(
         outcome.major_cycle_count += 1;
     }
     drop((cache, solver_cache_charge));
-    finish_clean(&mut run, outcome, mvc, held, &cancel, diagnostics, summary)
+    finish_clean(
+        &mut run,
+        outcome,
+        mvc,
+        (held, detail_held, record_spool),
+        &cancel,
+        diagnostics,
+        summary,
+    )
+}
+
+fn record_minor_cycle(
+    run: &Run<'_>,
+    outcome: &mut ImagingOutcome,
+    controller: &mut Controller,
+    (held, detail_held, record_spool): (&mut Reservation, &mut Reservation, &mut CleanRecordSpool),
+    (minor, cycle_controls, global_threshold, started): (
+        &MinorCycleOutcome,
+        &CycleControls,
+        f64,
+        Instant,
+    ),
+) -> Result<usize, ImagingError> {
+    let support = primary_plane(minor);
+    let shared = outcome.minor_cycles.last().and_then(|prior| {
+        (prior.mask_support.as_ref() == support).then(|| Arc::clone(&prior.mask_support))
+    });
+    let (support_bytes, detail_bytes) = record_bytes(minor, shared.is_none());
+    record_spool.spill_if_needed(outcome, detail_held, detail_bytes)?;
+    held.join(run.admit("minor-cycle mask record", support_bytes)?);
+    detail_held.join(run.admit("minor-cycle detail record", detail_bytes)?);
+    Ok(account_minor_cycle(
+        outcome,
+        controller,
+        minor,
+        cycle_controls,
+        global_threshold,
+        started,
+        shared.unwrap_or_else(|| Arc::from(support)),
+    ))
 }
 
 fn reconcile_solver_cache(
@@ -247,7 +284,7 @@ fn finish_clean(
     run: &mut Run<'_>,
     mut outcome: ImagingOutcome,
     mvc: Option<MvcState>,
-    held: Reservation,
+    (mut held, detail_held, record_spool): (Reservation, Reservation, CleanRecordSpool),
     cancel: &Cancel,
     diagnostics: Diagnostics,
     summary: &mut RunSummary,
@@ -263,9 +300,14 @@ fn finish_clean(
             predict_final_model(run, outcome)
         })?;
     }
+    if record_spool.spilled_bytes() > 0 {
+        held.join(run.admit("spilled minor-cycle records", record_spool.spilled_bytes())?);
+        record_spool.restore(&mut outcome)?;
+    }
     outcome.planes_per_wave = run.planes_per_wave;
     outcome.retained = std::mem::replace(&mut run.retained, Reservation::none());
     outcome.retained.join(held);
+    outcome.retained.join(detail_held);
     Ok(outcome)
 }
 
@@ -457,17 +499,16 @@ fn account_minor_cycle(
     cycle
 }
 
-/// Bytes the run keeps for this cycle: its mask if distinct from the prior
-/// cycle's, plus its traced components and individual plane rows.
-fn record_bytes(outcome: &MinorCycleOutcome, new_support: bool) -> u64 {
+/// Bytes the run keeps for this cycle as `(mask_support_bytes, detail_bytes)`.
+fn record_bytes(outcome: &MinorCycleOutcome, new_support: bool) -> (u64, u64) {
     let mask = if new_support {
         std::mem::size_of_val(primary_plane(outcome)) + 2 * size_of::<usize>()
     } else {
         0
     };
-    (mask
-        + std::mem::size_of_val(outcome.summary.trace.as_slice())
-        + std::mem::size_of_val(outcome.summary.planes.as_slice())) as u64
+    let detail = std::mem::size_of_val(outcome.summary.trace.as_slice())
+        + std::mem::size_of_val(outcome.summary.planes.as_slice());
+    (mask as u64, detail as u64)
 }
 
 /// The support of the primary mask's first plane (the first channel and

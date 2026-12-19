@@ -692,6 +692,16 @@ fn encode_sparse_tiled_cell<'a>(
     Ok(encoded)
 }
 
+struct SparseColumnPatch<'a> {
+    col_data_type: CasacoreDataType,
+    elem_size: usize,
+    expected_row_bytes: usize,
+    row_block_bytes: usize,
+    tile_storage_len: usize,
+    col_offset: usize,
+    encoded_rows: std::collections::HashMap<usize, Cow<'a, [u8]>>,
+}
+
 /// Patch the changed rows of one hypercube in place.
 ///
 /// `col_data_types` lists the tile columns in tile order. `roles` classifies
@@ -717,16 +727,6 @@ pub(super) fn patch_tiled_cube_sparse_rows(
         return Err(StorageError::FormatMismatch(
             "tiled sparse save requires array-valued cells".to_string(),
         ));
-    }
-
-    struct SparseColumnPatch<'a> {
-        col_data_type: CasacoreDataType,
-        elem_size: usize,
-        expected_row_bytes: usize,
-        row_block_bytes: usize,
-        tile_storage_len: usize,
-        col_offset: usize,
-        encoded_rows: std::collections::HashMap<usize, Cow<'a, [u8]>>,
     }
 
     let cell_shape = &cube.cube_shape[..row_axis];
@@ -818,18 +818,75 @@ pub(super) fn patch_tiled_cube_sparse_rows(
     }
 
     let tsm_path = tsm_data_path(table_path, dm_seq_nr, cube.file_seq_nr as u32);
-    let mut file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
+    let file = OpenOptions::new().read(true).write(true).open(&tsm_path)?;
     let file_len = file.metadata()?.len();
-    let mut packed_bucket = vec![0u8; bucket_size];
-    let writes_all_numeric_columns = column_patches.len() == col_data_types.len()
-        && column_patches
-            .iter()
-            .all(|column| column.col_data_type != CasacoreDataType::TpBool);
-    for (row_tile_idx, row_tile_patches) in patches_by_row_tile {
+    let has_bool_column = column_patches
+        .iter()
+        .any(|column| column.col_data_type == CasacoreDataType::TpBool);
+    let writes_all_columns = column_patches.len() == col_data_types.len()
+        && (!has_bool_column || nrpixels.is_multiple_of(8));
+    let row_tile_groups: Vec<(usize, Vec<SparseTiledCubeRowPatch>)> =
+        patches_by_row_tile.into_iter().collect();
+    let mut unpacked_bool = if has_bool_column {
+        vec![0u8; nrpixels]
+    } else {
+        Vec::new()
+    };
+    let mut writer =
+        super::typed_patch::TileRunWriter::new(file, cube.file_offset as u64, bucket_size);
+    let mut apply_tile = |(group_idx, cell_tile_linear): (usize, usize),
+                          skip_read: bool,
+                          packed_bucket: &mut [u8]| {
+        let (_, ref row_tile_patches) = row_tile_groups[group_idx];
+        let cell_tile_pos = linear_to_nd(cell_tile_linear, cell_tiles_per_dim);
+        let cell_cube_start: Vec<usize> = (0..row_axis)
+            .map(|dim| cell_tile_pos.get(dim).copied().unwrap_or(0) * cube.tile_shape[dim])
+            .collect();
+        let actual_cell_extent: Vec<usize> = (0..row_axis)
+            .map(|dim| std::cmp::min(cube.tile_shape[dim], cell_shape[dim] - cell_cube_start[dim]))
+            .collect();
+        for column_patch in &column_patches {
+            let src_start = column_patch.col_offset;
+            let src_end = src_start + column_patch.tile_storage_len;
+            let patch_tile = |tile: &mut [u8]| {
+                for patch in row_tile_patches {
+                    let Some(encoded_row) = column_patch.encoded_rows.get(&patch.global_row_idx)
+                    else {
+                        continue;
+                    };
+                    debug_assert_eq!(encoded_row.len(), column_patch.expected_row_bytes);
+                    let local_row = patch.pos_in_cube % row_tile_len;
+                    let row_start = local_row * column_patch.row_block_bytes;
+                    let row = &mut tile[row_start..row_start + column_patch.row_block_bytes];
+                    copy_cube_to_tile(
+                        encoded_row,
+                        cell_shape,
+                        row,
+                        tile_cell_shape,
+                        &cell_cube_start,
+                        &actual_cell_extent,
+                        column_patch.elem_size,
+                    );
+                }
+            };
+            let stored = &mut packed_bucket[src_start..src_end];
+            if column_patch.col_data_type == CasacoreDataType::TpBool {
+                if !skip_read {
+                    unpack_bool_bits(stored, &mut unpacked_bool);
+                }
+                patch_tile(&mut unpacked_bool);
+                write_tile_storage(stored, CasacoreDataType::TpBool, &unpacked_bool, nrpixels);
+            } else {
+                patch_tile(stored);
+            }
+        }
+    };
+
+    for (group_idx, &(row_tile_idx, ref row_tile_patches)) in row_tile_groups.iter().enumerate() {
         if row_tile_idx >= tiles_per_dim[row_axis] {
             continue;
         }
-        let covers_row_tile = writes_all_numeric_columns
+        let covers_row_tile = writes_all_columns
             && cube.cube_shape[row_axis] - row_tile_idx * row_tile_len >= row_tile_len
             && row_tile_patches.len() == row_tile_len
             && row_tile_patches.iter().enumerate().all(|(local, patch)| {
@@ -843,7 +900,7 @@ pub(super) fn patch_tiled_cube_sparse_rows(
             let mut tile_pos = cell_tile_pos.clone();
             tile_pos.push(row_tile_idx);
             let tile_idx = nd_to_linear(&tile_pos, &tiles_per_dim);
-            let tile_start = cube.file_offset as usize + tile_idx * bucket_size;
+            let tile_start = cube.file_offset as u64 + (tile_idx * bucket_size) as u64;
             let cell_cube_start: Vec<usize> = (0..row_axis)
                 .map(|dim| cell_tile_pos.get(dim).copied().unwrap_or(0) * cube.tile_shape[dim])
                 .collect();
@@ -852,59 +909,21 @@ pub(super) fn patch_tiled_cube_sparse_rows(
                     std::cmp::min(cube.tile_shape[dim], cell_shape[dim] - cell_cube_start[dim])
                 })
                 .collect();
-            // A complete numeric tile can be replaced from the selected cells.
-            // Keep existing padding, packed bits and unassigned columns for
-            // partial tiles. A truncated file still takes the checking read.
-            if !covers_row_tile
-                || actual_cell_extent != tile_cell_shape
-                || file_len.saturating_sub(tile_start as u64) < bucket_size as u64
-            {
-                file.seek(SeekFrom::Start(tile_start as u64))?;
-                file.read_exact(&mut packed_bucket)?;
-            }
-
-            for column_patch in &column_patches {
-                let src_start = column_patch.col_offset;
-                let src_end = src_start + column_patch.tile_storage_len;
-                let patch_tile = |tile: &mut [u8]| {
-                    for patch in &row_tile_patches {
-                        let Some(encoded_row) =
-                            column_patch.encoded_rows.get(&patch.global_row_idx)
-                        else {
-                            continue;
-                        };
-                        debug_assert_eq!(encoded_row.len(), column_patch.expected_row_bytes);
-                        let local_row = patch.pos_in_cube % row_tile_len;
-                        let row_start = local_row * column_patch.row_block_bytes;
-                        let row = &mut tile[row_start..row_start + column_patch.row_block_bytes];
-                        copy_cube_to_tile(
-                            encoded_row,
-                            cell_shape,
-                            row,
-                            tile_cell_shape,
-                            &cell_cube_start,
-                            &actual_cell_extent,
-                            column_patch.elem_size,
-                        );
-                    }
-                };
-                let stored = &mut packed_bucket[src_start..src_end];
-                if column_patch.col_data_type == CasacoreDataType::TpBool {
-                    let mut unpacked =
-                        read_tile_storage(stored, CasacoreDataType::TpBool, nrpixels);
-                    patch_tile(&mut unpacked);
-                    write_tile_storage(stored, CasacoreDataType::TpBool, &unpacked, nrpixels);
-                } else {
-                    patch_tile(stored);
-                }
-            }
-
-            file.seek(SeekFrom::Start(tile_start as u64))?;
-            file.write_all(&packed_bucket)?;
+            // A complete numeric tile (or byte-aligned TpBool tile) can be
+            // replaced from the selected cells without reading the old bucket.
+            let can_skip_read = covers_row_tile
+                && actual_cell_extent == tile_cell_shape
+                && file_len.saturating_sub(tile_start) >= bucket_size as u64;
+            writer.push(
+                tile_idx,
+                can_skip_read,
+                (group_idx, cell_tile_linear),
+                &mut apply_tile,
+            )?;
         }
     }
 
-    Ok(())
+    writer.finish(&mut apply_tile)
 }
 
 pub(super) fn format_shape(shape: &[usize]) -> String {

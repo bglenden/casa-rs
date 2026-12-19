@@ -80,6 +80,8 @@ struct Params {
     RouteTable forward[2];
     ulong compensation;
     uint ramp_stride;       // float2 slots per SIMD group in threadgroup(0)
+    uint psf_term_base;     // first PSF term for a fused data+PSF spread
+    uint psf_term_count;    // PSF term count for a fused data+PSF spread (0 otherwise)
     uint _pad;
 };
 
@@ -742,6 +744,103 @@ kernel void spread_single(device const Sample *samples [[buffer(0)]],
     Table t = tables[s.table];
     SingleRamp ramp = init_single_ramp(s, t);
     spread_single_values(s, t, spread_vals, weights, index, rows, dense, grid, p, ramp);
+}
+
+// Fused separable single-lane spread for initial Data + PSF passes: reads each
+// sample's separable taps once and accumulates both complex data terms and
+// real-only PSF weight terms.
+kernel void spread_single_data_psf(device const Sample *samples [[buffer(0)]],
+                                   device const float2 *values [[buffer(1)]],
+                                   device const float *weights [[buffer(2)]],
+                                   device const Table *tables [[buffer(3)]],
+                                   device const float *rows [[buffer(4)]],
+                                   device const float2 *dense [[buffer(5)]],
+                                   device atomic_float *grid [[buffer(6)]],
+                                   constant Params &p [[buffer(7)]],
+                                   device const NativeSource *sources [[buffer(8)]],
+                                   device const float2 *native_model [[buffer(9)]],
+                                   uint position [[thread_position_in_grid]]) {
+    (void)dense;
+    (void)sources;
+    (void)native_model;
+    uint index = permuted_index(p, position);
+    if (index >= p.samples) {
+        return;
+    }
+    Sample s = samples[index];
+    Table t = tables[s.table];
+    uint sx = t.support.x;
+    uint sy = support_y(t);
+    int y0 = max(0, s.clip_low.y - s.origin.y);
+    int y1 = min(int(sy), s.clip_high.y - s.origin.y);
+    int x0 = max(0, s.clip_low.x - s.origin.x);
+    int x1 = min(int(sx), s.clip_high.x - s.origin.x);
+    if (t.dense != 0u || sx > 16u || y0 >= y1 || x0 >= x1) {
+        return;
+    }
+    uint w_positive = s.flags & 1u;
+    constant RouteTable &routes = p.adjoint[w_positive];
+    float2 carried_data[MAX_ROUTES];
+    float carried_psf[MAX_ROUTES];
+    uchar gpols[MAX_ROUTES];
+    uint used = 0;
+    for (uint r = 0; r < routes.count; ++r) {
+        float2 data_sum = float2(0.0f);
+        float psf_sum = 0.0f;
+        bool any = false;
+        uchar mask = routes.vpols[r];
+        for (uint vpol = 0; vpol < p.npol; ++vpol) {
+            float weight = weights[index * p.npol + vpol];
+            if (((mask >> vpol) & 1u) != 0u && weight != 0.0f) {
+                data_sum += values[index * p.npol + vpol];
+                psf_sum += weight;
+                any = true;
+            }
+        }
+        if (any) {
+            carried_data[used] = data_sum;
+            carried_psf[used] = psf_sum;
+            gpols[used] = routes.gpol[r];
+            used += 1;
+        }
+    }
+    if (used == 0u) {
+        return;
+    }
+    float powers[MAX_TERMS];
+    spectral_powers(s.spectral, max(p.term_count, p.psf_term_count), powers);
+    ulong tile_cells = ulong(p.tile_shape.x) * ulong(p.tile_shape.y);
+    float rx[16];
+    ulong ox_base = ulong(t.offset) + ulong(s.fine.x) * ulong(sx);
+    ulong oy_base = ulong(t.offset) + ulong(s.fine.y) * ulong(sx);
+    for (int ix = x0; ix < x1; ++ix) {
+        rx[ix] = rows[ox_base + ulong(ix)];
+    }
+    for (int iy = y0; iy < y1; ++iy) {
+        float wy = rows[oy_base + ulong(iy)];
+        ulong row_cell = ulong(s.origin.y + iy) * ulong(p.tile_shape.x) + ulong(s.origin.x);
+        for (int ix = x0; ix < x1; ++ix) {
+            float tap = rx[ix] * wy;
+            ulong cell = row_cell + ulong(ix);
+            for (uint r = 0; r < used; ++r) {
+                ulong pol_base = ulong(s.plane * p.gpols + uint(gpols[r])) * ulong(p.terms);
+                float2 contribution = carried_data[r] * tap;
+                ulong at = 2 * ((pol_base + ulong(p.term_base)) * tile_cells + cell);
+                for (uint term = 0; term < p.term_count; ++term) {
+                    float2 value = contribution * powers[term];
+                    accumulate(grid, at, value.x, p.compensation);
+                    accumulate(grid, at + 1, value.y, p.compensation);
+                    at += 2 * tile_cells;
+                }
+                float psf_base = carried_psf[r] * tap;
+                ulong pat = 2 * ((pol_base + ulong(p.psf_term_base)) * tile_cells + cell);
+                for (uint term = 0; term < p.psf_term_count; ++term) {
+                    accumulate(grid, pat, psf_base * powers[term], p.compensation);
+                    pat += 2 * tile_cells;
+                }
+            }
+        }
+    }
 }
 
 // One thread per native term: the model at its cell from the batch's

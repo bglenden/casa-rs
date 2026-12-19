@@ -85,21 +85,18 @@ pub(super) fn prepare(
             shape: gain.values.shape().to_vec(),
         });
     }
+    let source = Arc::clone(&grid);
     let key = MaterializedGridKey {
         row: RowGeometryKey::new(0., -1, -1),
         kind: 4,
         data_spw_id: output.spw_id,
         grid_id: Arc::as_ptr(&grid) as usize,
     };
-    let cache = cache.map(|cache| {
-        if transient_grid {
-            &mut cache.transient_frequency_grids
-        } else {
-            &mut cache.materialized_grids
-        }
-    });
-    if let Some(prepared) = cache.as_ref().and_then(|grids| grids.get(&key)) {
-        return Ok(prepared.clone());
+    if let Some(prepared) = cache
+        .as_deref()
+        .and_then(|c| c.materialized_grid(key, &grid, transient_grid))
+    {
+        return Ok(prepared);
     }
     // A scalar is broadcast during application. On an aligned, unflagged
     // axis CASA copies the time interpolation result without reconstructing
@@ -143,7 +140,7 @@ pub(super) fn prepare(
         })
     };
     if let Some(cache) = cache {
-        cache.insert(key, prepared.clone());
+        cache.insert_materialized_grid(key, source, prepared.clone(), transient_grid);
     }
     Ok(prepared)
 }

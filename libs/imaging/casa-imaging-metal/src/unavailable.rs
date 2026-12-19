@@ -32,6 +32,9 @@ impl<'cf> DeviceKernels<'cf> {
     }
 }
 
+/// Host parallel loop callback: invokes `body(index)` for each `0..count`.
+pub type ParallelFor<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
+
 /// The Metal gridding backend; this host has no Metal, so
 /// [`MetalBackend::new`] always fails with [`DeviceFailure::Unavailable`].
 pub struct MetalBackend<'cf> {
@@ -112,6 +115,36 @@ impl<'cf> MetalBackend<'cf> {
         _parts: &[SampleBlock<'_>],
         _cf: &dyn ConvolutionFunctionSet,
         _work: Work<'_>,
+    ) -> Result<(), OperatorError> {
+        match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
+    ///
+    /// # Errors
+    ///
+    /// None; no backend exists on this host.
+    pub fn apply_parts_parallel(
+        &mut self,
+        _parts: &[SampleBlock<'_>],
+        _cf: &dyn ConvolutionFunctionSet,
+        _work: Work<'_>,
+        _parallel: Option<ParallelFor<'_>>,
+    ) -> Result<(), OperatorError> {
+        match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
+    ///
+    /// # Errors
+    ///
+    /// None; no backend exists on this host.
+    pub fn apply_data_and_psf_parts(
+        &mut self,
+        _parts: &[SampleBlock<'_>],
+        _cf: &dyn ConvolutionFunctionSet,
+        _acc: &mut GridAccumulator,
+        _parallel: Option<ParallelFor<'_>>,
     ) -> Result<(), OperatorError> {
         match self.never {}
     }

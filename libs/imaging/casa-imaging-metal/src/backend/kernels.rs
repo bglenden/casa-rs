@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use casa_imaging_operator::{
-    CellHold, ConvolutionFunctionSet, OperatorError, SampleBlock, TapLayout, TapUse,
+    CellHold, ConvolutionFunctionSet, Mode, OperatorError, SampleBlock, TapLayout, TapUse,
 };
 
 use crate::device::{Buffer, Device};
@@ -272,6 +272,46 @@ impl<'cf> DeviceKernels<'cf> {
             state.table_buffer.slice_mut::<TableRecord>(len)[from..].copy_from_slice(new_records);
         }
         Ok(uploaded)
+    }
+
+    /// Learn every cell referenced by `parts` for `targets` and report whether
+    /// every distinct cell can run through `spread_single_data_psf`.
+    pub(super) fn can_fuse_data_and_psf(
+        &self,
+        parts: &[SampleBlock<'_>],
+        targets: &Targets<'_>,
+    ) -> Result<(bool, u64), OperatorError> {
+        let mut uploaded = 0_u64;
+        for block in parts {
+            if !block.is_empty() {
+                uploaded += self.learn(block, 0..block.len(), targets)?;
+            }
+        }
+        let cf = self.cf();
+        let state = self.read_state();
+        let mut last = None;
+        for block in parts {
+            for placement in block.placements {
+                let key = placement.cf;
+                if last == Some(key) {
+                    continue;
+                }
+                last = Some(key);
+                let data_id = cf.tap_id(key, TapUse::Grid(Mode::Data));
+                if data_id != cf.tap_id(key, TapUse::Grid(Mode::Psf)) {
+                    return Ok((false, uploaded));
+                }
+                let Some(known) = state.known.get(&data_id) else {
+                    return Ok((false, uploaded));
+                };
+                let table = state.tables[known.index as usize];
+                let taps = usize::from(table.support[0]) * usize::from(table.support[1]);
+                if table.dense != 0 || table.support[0] > 16 || taps > super::THREAD_TAPS {
+                    return Ok((false, uploaded));
+                }
+            }
+        }
+        Ok((true, uploaded))
     }
 }
 

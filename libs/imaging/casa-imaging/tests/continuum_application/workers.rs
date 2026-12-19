@@ -121,7 +121,9 @@ fn an_uncapped_cube_can_stop_before_spending_its_iteration_budget() {
         )
     };
     let outcome = run(&cube("uncapped", -1), 4, 64 << 20).expect("initial threshold fits");
-    assert_eq!(outcome.workers, 1);
+    // Bounded detail-record spill keeps full worker concurrency for uncapped
+    // static-mask cubes instead of shrinking to one worker.
+    assert_eq!(outcome.workers, 4);
     assert_eq!(outcome.stop, Some(CleanStop::Threshold));
     assert!(outcome.minor_cycles.is_empty());
 
@@ -339,6 +341,33 @@ fn automatic_mask_fit_uses_the_iteration_limit_without_nmajor() {
     let outcome = run(&early, 4, 64 << 20).expect("early stop fits");
     assert_eq!(outcome.workers, 1);
     assert!(outcome.minor_cycles.is_empty());
+}
+
+#[test]
+fn static_mask_cube_with_huge_niter_without_nmajor_keeps_multiple_workers() {
+    let _guard = EXECUTION_LOCK.lock().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ms = synthetic_observation::observation(root.path(), 4);
+    let request = synthetic_clean(
+        &ms,
+        &root.path().join("static-cube-workers"),
+        json!({
+            "specmode": "cube",
+            "imsize": 256,
+            "nchan": 466,
+            "niter": 10_000_000,
+            "nmajor": -1,
+            "usemask": "user",
+            "threshold": "1000Jy",
+            "savemodel": "none"
+        }),
+    );
+    let outcome = run(&request, 4, 4 << 30).expect("static-mask cube fits");
+    assert!(
+        outcome.workers > 1,
+        "expected >1 worker with bounded record spill, got {}",
+        outcome.workers
+    );
 }
 
 /// [`fit_run`] of `request` at each of `budgets`, its images named `label`

@@ -724,7 +724,7 @@ impl ApplyBatches<'_> {
         let mut columns = if plan.apply_mode.writes_corrected_data() {
             vec![MeasurementSetMutationColumnBatch {
                 name: VisibilityDataColumn::CorrectedData.name().to_string(),
-                values: MeasurementSetMutationColumnValues::Arrays(corrected_batch),
+                values: pack_complex32_batch(corrected_batch),
             }]
         } else {
             Vec::new()
@@ -732,18 +732,18 @@ impl ApplyBatches<'_> {
         if plan.apply_mode.writes_flags() {
             columns.push(MeasurementSetMutationColumnBatch {
                 name: "FLAG".to_string(),
-                values: MeasurementSetMutationColumnValues::Arrays(flag_batch),
+                values: pack_bool_batch(flag_batch),
             });
         }
         if any_calwt {
             columns.push(MeasurementSetMutationColumnBatch {
                 name: "WEIGHT".to_string(),
-                values: MeasurementSetMutationColumnValues::Arrays(weight_batch),
+                values: pack_float32_vec1d_batch(weight_batch),
             });
             if has_weight_spectrum {
                 columns.push(MeasurementSetMutationColumnBatch {
                     name: "WEIGHT_SPECTRUM".to_string(),
-                    values: MeasurementSetMutationColumnValues::Arrays(weight_spectrum_batch),
+                    values: pack_float32_grid_batch(weight_spectrum_batch),
                 });
             }
         }
@@ -818,6 +818,119 @@ impl ApplyBatches<'_> {
         Ok(results)
     }
 }
+pub(crate) fn fortran_2d_shape<T>(array: &ArrayD<T>) -> Option<[usize; 2]> {
+    let &[c, ch] = array.shape() else {
+        return None;
+    };
+    if c == 0 || ch == 0 {
+        return None;
+    }
+    let strides = array.strides();
+    let f_order = (c == 1 || strides[0] == 1) && (ch == 1 || strides[1] == c as isize);
+    (f_order && array.as_slice_memory_order().is_some()).then_some([c, ch])
+}
+
+fn pack_complex32_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
+    let Some(ArrayValue::Complex32(first)) = values.first() else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    let Some(shape) = fortran_2d_shape(first) else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    if !values
+        .iter()
+        .all(|v| matches!(v, ArrayValue::Complex32(a) if fortran_2d_shape(a) == Some(shape)))
+    {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    }
+    let mut packed = Vec::with_capacity(values.len() * shape[0] * shape[1]);
+    for value in values {
+        if let ArrayValue::Complex32(array) = value {
+            packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
+        }
+    }
+    MeasurementSetMutationColumnValues::Complex32Grid {
+        cell_shape: shape,
+        values: Arc::new(packed),
+    }
+}
+
+fn pack_bool_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
+    let Some(ArrayValue::Bool(first)) = values.first() else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    let Some(shape) = fortran_2d_shape(first) else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    if !values
+        .iter()
+        .all(|v| matches!(v, ArrayValue::Bool(a) if fortran_2d_shape(a) == Some(shape)))
+    {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    }
+    let mut packed = Vec::with_capacity(values.len() * shape[0] * shape[1]);
+    for value in values {
+        if let ArrayValue::Bool(array) = value {
+            packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
+        }
+    }
+    MeasurementSetMutationColumnValues::BoolGrid {
+        cell_shape: shape,
+        values: Arc::new(packed),
+    }
+}
+
+fn pack_float32_grid_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
+    let Some(ArrayValue::Float32(first)) = values.first() else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    let Some(shape) = fortran_2d_shape(first) else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    if !values
+        .iter()
+        .all(|v| matches!(v, ArrayValue::Float32(a) if fortran_2d_shape(a) == Some(shape)))
+    {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    }
+    let mut packed = Vec::with_capacity(values.len() * shape[0] * shape[1]);
+    for value in values {
+        if let ArrayValue::Float32(array) = value {
+            packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
+        }
+    }
+    MeasurementSetMutationColumnValues::Float32Grid {
+        cell_shape: shape,
+        values: Arc::new(packed),
+    }
+}
+
+fn pack_float32_vec1d_batch(values: Vec<ArrayValue>) -> MeasurementSetMutationColumnValues {
+    let Some(ArrayValue::Float32(first)) = values.first() else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    let &[len] = first.shape() else {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    };
+    if len == 0
+        || !values.iter().all(|v| {
+            matches!(v, ArrayValue::Float32(a) if a.shape() == [len] && a.as_slice_memory_order().is_some())
+        })
+    {
+        return MeasurementSetMutationColumnValues::Arrays(values);
+    }
+    let mut packed = Vec::with_capacity(values.len() * len);
+    for value in values {
+        if let ArrayValue::Float32(array) = value {
+            packed.extend_from_slice(array.as_slice_memory_order().expect("checked slice"));
+        }
+    }
+    MeasurementSetMutationColumnValues::Float32Vec1D {
+        cell_len: len,
+        values: Arc::new(packed),
+    }
+}
+
 pub(super) fn execute_apply_available(
     ms: &mut MeasurementSet,
     plan: ApplyPlan,

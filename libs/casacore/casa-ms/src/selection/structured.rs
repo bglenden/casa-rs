@@ -142,11 +142,403 @@ pub(super) fn apply_structured_selection(
     Ok(rows)
 }
 
+const CACHE_BLOCK_ROWS: usize = 4_096;
+const CACHE_LOAD_CHUNK_ROWS: usize = 262_144;
+const CACHE_PARALLEL_THRESHOLD_ROWS: usize = 65_536;
+
+/// Lazily populated MAIN-table scalar/UVW column cache shared across repeated
+/// structured selections (such as `flagdata(mode='list')`).
+#[derive(Debug, Default)]
+pub struct MsRowSelectionCache {
+    row_count: usize,
+    field: Option<Vec<i32>>,
+    data_desc: Option<Vec<i32>>,
+    antenna1: Option<Vec<i32>>,
+    antenna2: Option<Vec<i32>>,
+    time: Option<Vec<f64>>,
+    time_block_bounds: Option<Vec<(f64, f64)>>,
+    scan: Option<Vec<i32>>,
+    state: Option<Vec<i32>>,
+    observation: Option<Vec<i32>>,
+    array: Option<Vec<i32>>,
+    feed: Option<(Vec<i32>, Vec<i32>)>,
+    uvw: Option<Vec<[f64; 3]>>,
+}
+
+impl MsRowSelectionCache {
+    /// Create an empty lazy cache for a table with `row_count` rows.
+    #[must_use]
+    pub fn new(row_count: usize) -> Self {
+        Self {
+            row_count,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_column_count(&self) -> usize {
+        usize::from(self.field.is_some())
+            + usize::from(self.data_desc.is_some())
+            + usize::from(self.antenna1.is_some())
+            + usize::from(self.antenna2.is_some())
+            + usize::from(self.time.is_some())
+            + usize::from(self.scan.is_some())
+            + usize::from(self.state.is_some())
+            + usize::from(self.observation.is_some())
+            + usize::from(self.array.is_some())
+            + usize::from(self.feed.is_some())
+            + usize::from(self.uvw.is_some())
+    }
+
+    fn ensure_columns(
+        &mut self,
+        table: &Table,
+        request: StructuredSelectionColumnRequest,
+    ) -> MsResult<()> {
+        let missing = StructuredSelectionColumnRequest {
+            field: request.field && self.field.is_none(),
+            data_desc: request.data_desc && self.data_desc.is_none(),
+            antenna1: request.antenna1 && self.antenna1.is_none(),
+            antenna2: request.antenna2 && self.antenna2.is_none(),
+            time: request.time && self.time.is_none(),
+            scan: request.scan && self.scan.is_none(),
+            state: request.state && self.state.is_none(),
+            observation: request.observation && self.observation.is_none(),
+            array: request.array && self.array.is_none(),
+            feed: request.feed && self.feed.is_none(),
+            uvw: request.uvw && self.uvw.is_none(),
+        };
+        if !(missing.field
+            || missing.data_desc
+            || missing.antenna1
+            || missing.antenna2
+            || missing.time
+            || missing.scan
+            || missing.state
+            || missing.observation
+            || missing.array
+            || missing.feed
+            || missing.uvw)
+        {
+            return Ok(());
+        }
+        let n = self.row_count;
+        if missing.field {
+            self.field = Some(load_all_rows(table, n, load_field_ids)?);
+        }
+        if missing.data_desc {
+            self.data_desc = Some(load_all_rows(table, n, |t, r| {
+                load_i32_column(t, "DATA_DESC_ID", r)
+            })?);
+        }
+        if missing.antenna1 {
+            self.antenna1 = Some(load_all_rows(table, n, |t, r| {
+                load_i32_column(t, "ANTENNA1", r)
+            })?);
+        }
+        if missing.antenna2 {
+            self.antenna2 = Some(load_all_rows(table, n, |t, r| {
+                load_i32_column(t, "ANTENNA2", r)
+            })?);
+        }
+        if missing.time {
+            let times = load_all_rows(table, n, load_f64_column_time)?;
+            let mut bounds = Vec::with_capacity(n.div_ceil(CACHE_BLOCK_ROWS));
+            for block in times.chunks(CACHE_BLOCK_ROWS) {
+                let mut lo = f64::INFINITY;
+                let mut hi = f64::NEG_INFINITY;
+                for &t in block {
+                    if t.is_nan() {
+                        lo = f64::NEG_INFINITY;
+                        hi = f64::INFINITY;
+                        break;
+                    }
+                    lo = lo.min(t);
+                    hi = hi.max(t);
+                }
+                bounds.push((lo, hi));
+            }
+            self.time = Some(times);
+            self.time_block_bounds = Some(bounds);
+        }
+        if missing.scan {
+            self.scan = Some(load_all_rows(table, n, |t, r| {
+                load_i32_column(t, "SCAN_NUMBER", r)
+            })?);
+        }
+        if missing.state {
+            self.state = Some(load_all_rows(table, n, |t, r| {
+                load_i32_column(t, "STATE_ID", r)
+            })?);
+        }
+        if missing.observation {
+            self.observation = Some(load_all_rows(table, n, |t, r| {
+                load_i32_column(t, "OBSERVATION_ID", r)
+            })?);
+        }
+        if missing.array {
+            self.array = Some(load_all_rows(table, n, |t, r| {
+                load_i32_column(t, "ARRAY_ID", r)
+            })?);
+        }
+        if missing.feed {
+            let f1 = load_all_rows(table, n, |t, r| load_i32_column(t, "FEED1", r))?;
+            let f2 = load_all_rows(table, n, |t, r| load_i32_column(t, "FEED2", r))?;
+            self.feed = Some((f1, f2));
+        }
+        if missing.uvw {
+            self.uvw = Some(load_all_rows(table, n, load_uvw_column)?);
+        }
+        Ok(())
+    }
+}
+
+fn load_f64_column_time(table: &Table, rows: &[usize]) -> MsResult<Vec<f64>> {
+    load_f64_column(table, "TIME", rows)
+}
+
+fn load_all_rows<T>(
+    table: &Table,
+    row_count: usize,
+    load: impl Fn(&Table, &[usize]) -> MsResult<Vec<T>>,
+) -> MsResult<Vec<T>> {
+    let mut out = Vec::with_capacity(row_count);
+    let mut block_rows = Vec::with_capacity(row_count.min(CACHE_LOAD_CHUNK_ROWS));
+    for start in (0..row_count).step_by(CACHE_LOAD_CHUNK_ROWS) {
+        let end = start.saturating_add(CACHE_LOAD_CHUNK_ROWS).min(row_count);
+        block_rows.clear();
+        block_rows.extend(start..end);
+        out.extend(load(table, &block_rows)?);
+    }
+    Ok(out)
+}
+
+struct SelectionColumnViews<'a> {
+    field: Option<&'a [i32]>,
+    data_desc: Option<&'a [i32]>,
+    antenna1: Option<&'a [i32]>,
+    antenna2: Option<&'a [i32]>,
+    time: Option<&'a [f64]>,
+    scan: Option<&'a [i32]>,
+    state: Option<&'a [i32]>,
+    observation: Option<&'a [i32]>,
+    array: Option<&'a [i32]>,
+    feed: Option<(&'a [i32], &'a [i32])>,
+    uvw: Option<&'a [[f64; 3]]>,
+}
+
+pub(super) fn apply_structured_selection_cached(
+    sel: &CompiledMsSelection,
+    ms: &MeasurementSet,
+    cache: &mut MsRowSelectionCache,
+) -> MsResult<Vec<usize>> {
+    if sel.field_ids.as_ref().is_some_and(Vec::is_empty)
+        || sel.state_ranges.as_ref().is_some_and(Vec::is_empty)
+        || sel.data_desc_ranges.as_ref().is_some_and(Vec::is_empty)
+    {
+        return Ok(Vec::new());
+    }
+    let field_ids: HashSet<i32> = sel.field_ids.iter().flatten().copied().collect();
+    let spw_ddids: HashSet<i32> = sel
+        .spw_data_desc_ids
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .collect();
+    if sel.spw_data_desc_ids.is_some() && spw_ddids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let antenna_ids: HashSet<i32> = sel.antenna_ids.iter().copied().collect();
+    let baselines: HashSet<(i32, i32)> = sel.baselines.iter().copied().collect();
+    let uv_lambda_by_ddid = if sel
+        .uv_ranges
+        .iter()
+        .any(|range| matches!(range.unit, UvUnit::Lambda(_)))
+    {
+        parser::ddid_to_lambda_map(ms)?
+            .into_iter()
+            .collect::<BTreeMap<_, _>>()
+    } else {
+        BTreeMap::new()
+    };
+    let needs_antennas = !antenna_ids.is_empty()
+        || !baselines.is_empty()
+        || !sel.baseline_groups.is_empty()
+        || sel.casa_baseline.is_some();
+    let column_request = StructuredSelectionColumnRequest {
+        field: !field_ids.is_empty(),
+        data_desc: !spw_ddids.is_empty()
+            || sel.data_desc_ranges.is_some()
+            || !uv_lambda_by_ddid.is_empty()
+            || sel
+                .casa_uv
+                .as_ref()
+                .is_some_and(|uv| uv.needs_data_desc_id()),
+        antenna1: needs_antennas,
+        antenna2: needs_antennas,
+        time: sel.time_range.is_some() || sel.casa_time.is_some(),
+        scan: sel.casa_scan_ranges.is_some(),
+        state: sel.state_ranges.is_some(),
+        observation: sel.casa_observation_ranges.is_some(),
+        array: sel.casa_array_ranges.is_some(),
+        feed: sel.casa_feed.is_some(),
+        uvw: !sel.uv_ranges.is_empty() || sel.casa_uv.is_some(),
+    };
+    let table = ms.main_table();
+    if cache.row_count != table.row_count() {
+        *cache = MsRowSelectionCache::new(table.row_count());
+    }
+    cache.ensure_columns(table, column_request)?;
+    let views = SelectionColumnViews {
+        field: column_request
+            .field
+            .then_some(cache.field.as_deref())
+            .flatten(),
+        data_desc: column_request
+            .data_desc
+            .then_some(cache.data_desc.as_deref())
+            .flatten(),
+        antenna1: column_request
+            .antenna1
+            .then_some(cache.antenna1.as_deref())
+            .flatten(),
+        antenna2: column_request
+            .antenna2
+            .then_some(cache.antenna2.as_deref())
+            .flatten(),
+        time: column_request
+            .time
+            .then_some(cache.time.as_deref())
+            .flatten(),
+        scan: column_request
+            .scan
+            .then_some(cache.scan.as_deref())
+            .flatten(),
+        state: column_request
+            .state
+            .then_some(cache.state.as_deref())
+            .flatten(),
+        observation: column_request
+            .observation
+            .then_some(cache.observation.as_deref())
+            .flatten(),
+        array: column_request
+            .array
+            .then_some(cache.array.as_deref())
+            .flatten(),
+        feed: column_request
+            .feed
+            .then(|| {
+                cache
+                    .feed
+                    .as_ref()
+                    .map(|(a, b)| (a.as_slice(), b.as_slice()))
+            })
+            .flatten(),
+        uvw: column_request.uvw.then_some(cache.uvw.as_deref()).flatten(),
+    };
+    let time_bounds = match (
+        sel.time_range,
+        sel.casa_time.as_ref().and_then(TimeSelection::time_bounds),
+    ) {
+        (Some((a_lo, a_hi)), Some((b_lo, b_hi))) => Some((a_lo.max(b_lo), a_hi.min(b_hi))),
+        (Some(bounds), None) | (None, Some(bounds)) => Some(bounds),
+        (None, None) => None,
+    };
+    let block_bounds = time_bounds
+        .filter(|_| column_request.time)
+        .and(cache.time_block_bounds.as_deref());
+    let row_count = cache.row_count;
+    let num_blocks = row_count.div_ceil(CACHE_BLOCK_ROWS);
+    let scan_block = |block_idx: usize| -> Vec<usize> {
+        if let (Some((t_lo, t_hi)), Some(bounds)) = (time_bounds, block_bounds) {
+            let (b_lo, b_hi) = bounds[block_idx];
+            if b_hi < t_lo || b_lo > t_hi {
+                return Vec::new();
+            }
+        }
+        let start = block_idx * CACHE_BLOCK_ROWS;
+        let end = (start + CACHE_BLOCK_ROWS).min(row_count);
+        let mut matched = Vec::new();
+        for row in start..end {
+            if views_row_matches(
+                row,
+                sel,
+                &views,
+                &field_ids,
+                &spw_ddids,
+                &antenna_ids,
+                &baselines,
+                &uv_lambda_by_ddid,
+            ) {
+                matched.push(row);
+            }
+        }
+        matched
+    };
+    if row_count >= CACHE_PARALLEL_THRESHOLD_ROWS {
+        use rayon::prelude::*;
+        let chunks: Vec<Vec<usize>> = (0..num_blocks).into_par_iter().map(scan_block).collect();
+        let total: usize = chunks.iter().map(Vec::len).sum();
+        let mut rows = Vec::with_capacity(total);
+        for chunk in chunks {
+            rows.extend(chunk);
+        }
+        Ok(rows)
+    } else {
+        let mut rows = Vec::new();
+        for block_idx in 0..num_blocks {
+            rows.extend(scan_block(block_idx));
+        }
+        Ok(rows)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn structured_row_matches(
     slot: usize,
     sel: &CompiledMsSelection,
     columns: &StructuredSelectionColumns,
+    field_ids: &HashSet<i32>,
+    spw_ddids: &HashSet<i32>,
+    antenna_ids: &HashSet<i32>,
+    baselines: &HashSet<(i32, i32)>,
+    uv_lambda_by_ddid: &BTreeMap<i32, f64>,
+) -> bool {
+    let views = SelectionColumnViews {
+        field: columns.field.as_deref(),
+        data_desc: columns.data_desc.as_deref(),
+        antenna1: columns.antenna1.as_deref(),
+        antenna2: columns.antenna2.as_deref(),
+        time: columns.time.as_deref(),
+        scan: columns.scan.as_deref(),
+        state: columns.state.as_deref(),
+        observation: columns.observation.as_deref(),
+        array: columns.array.as_deref(),
+        feed: columns
+            .feed
+            .as_ref()
+            .map(|(a, b)| (a.as_slice(), b.as_slice())),
+        uvw: columns.uvw.as_deref(),
+    };
+    views_row_matches(
+        slot,
+        sel,
+        &views,
+        field_ids,
+        spw_ddids,
+        antenna_ids,
+        baselines,
+        uv_lambda_by_ddid,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn views_row_matches(
+    slot: usize,
+    sel: &CompiledMsSelection,
+    columns: &SelectionColumnViews<'_>,
     field_ids: &HashSet<i32>,
     spw_ddids: &HashSet<i32>,
     antenna_ids: &HashSet<i32>,

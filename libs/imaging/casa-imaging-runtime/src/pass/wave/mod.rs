@@ -78,6 +78,7 @@ impl Owner<'_> {
         (index, weight_owner): (usize, Option<usize>),
         subtract: Subtract<'_>,
         chunks: &[Chunk],
+        parallel: Option<casa_imaging_metal::ParallelFor<'_>>,
     ) -> Result<(), PassError> {
         let started = std::time::Instant::now();
         let Self {
@@ -110,8 +111,17 @@ impl Owner<'_> {
                     .map(|chunk| chunk.owned[index].block())
                     .collect::<Vec<_>>();
                 if parts.iter().any(|part| !part.is_empty()) {
-                    let mut apply = |work: Work<'_>| metal.apply_parts(&parts, cf, work);
-                    accumulate(pass, &mut apply, subtract, acc)?;
+                    if pass.modes.data
+                        && pass.modes.psf
+                        && subtract.model.is_none()
+                        && subtract.native.is_none()
+                    {
+                        metal.apply_data_and_psf_parts(&parts, cf, acc, parallel)?;
+                    } else {
+                        let mut apply =
+                            |work: Work<'_>| metal.apply_parts_parallel(&parts, cf, work, parallel);
+                        accumulate(pass, &mut apply, subtract, acc)?;
+                    }
                 }
             }
         }
@@ -1131,10 +1141,40 @@ impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
         let model = domain.model.filter(|_| !self.native_residuals);
         let native = self.native_model;
         let weight_owner = domain.router.weight_owner();
-        team.for_each_mut(&mut domain.owners, |owner_index, owner| {
-            let subtract = Subtract { model, native };
-            owner.accumulate(pass, target, (owner_index, weight_owner), subtract, chunks)
-        })?;
+        let subtract = Subtract { model, native };
+        if let [owner] = domain.owners.as_mut_slice()
+            && matches!(owner.backend, OwnerBackend::Metal(_))
+        {
+            if team.workers() > 1 && team.waits_off_team() {
+                let parallel = |count: usize, body: &(dyn Fn(usize) + Sync)| {
+                    let _ = team.run_indexed_bounded(count, team.workers(), |idx| {
+                        body(idx);
+                        Ok::<_, ()>(())
+                    });
+                };
+                owner.accumulate(
+                    pass,
+                    target,
+                    (0, weight_owner),
+                    subtract,
+                    chunks,
+                    Some(&parallel),
+                )?;
+            } else {
+                owner.accumulate(pass, target, (0, weight_owner), subtract, chunks, None)?;
+            }
+        } else {
+            team.for_each_mut(&mut domain.owners, |owner_index, owner| {
+                owner.accumulate(
+                    pass,
+                    target,
+                    (owner_index, weight_owner),
+                    subtract,
+                    chunks,
+                    None,
+                )
+            })?;
+        }
         self.stages.accumulating += accumulating.elapsed();
         Ok(chunks.iter().map(|chunk| chunk.placed).sum())
     }

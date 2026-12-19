@@ -77,6 +77,43 @@ pub(super) fn write_model(
     _plan: Admitted<PassPlan>,
 ) -> Result<u64, ImagingError> {
     let target = run.visibility_write.expect("a split write has a target");
+    let writer = target
+        .begin_prediction(run.problem.visibility_transform())
+        .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))?;
+    write_prediction_stream(run, model, writer, SampleContent::Prediction)
+}
+
+/// Predict and write the final model (and optionally continuum-corrected
+/// visibilities) on the tuned selection without re-gridding the residual or
+/// PSF.
+pub(super) fn write_tuned(
+    run: &mut Run<'_>,
+    model: &ModelGeneration,
+    _plan: Admitted<PassPlan>,
+) -> Result<u64, ImagingError> {
+    let target = run.visibility_write.expect("a tuned write has a target");
+    if !target.writes_model() && target.writes_corrected() {
+        return write_corrected(run);
+    }
+    let writer = target
+        .begin(run.problem.visibility_transform())
+        .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))?;
+    let content = if target.writes_corrected() {
+        SampleContent::Visibilities
+    } else {
+        SampleContent::Prediction
+    };
+    write_prediction_stream(run, model, writer, content)
+}
+
+/// Overlap source filling with prediction and disk writeback across the
+/// admitted two-slot block stream.
+fn write_prediction_stream(
+    run: &mut Run<'_>,
+    model: &ModelGeneration,
+    mut writer: super::VisibilityWriter<'_>,
+    content: SampleContent,
+) -> Result<u64, ImagingError> {
     let team = run.teams.streaming();
     let shape = run.source.maximum_block();
     let planes = PlaneRange::new(0, run.domains[0].operator.basis().planes());
@@ -112,29 +149,74 @@ pub(super) fn write_model(
         team.workers(),
         run.metal_stage_timing,
     )?;
-    let mut writer = target
-        .begin_prediction(run.problem.visibility_transform())
-        .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))?;
     run.source
-        .begin(planes, false, SampleContent::Prediction)
+        .begin(planes, false, content)
         .map_err(|error| ImagingError::Pass(PassError::Source(error)))?;
-    let mut block = NativeBlock::with_capacity(shape);
     let mut values = vec![Complex32::default(); shape.rows * shape.channels() * shape.correlations];
-    while run
-        .source
-        .fill(&mut block)
-        .map_err(|error| ImagingError::Pass(PassError::Source(error)))?
-    {
-        if run.cancel.is_cancelled() {
-            return Err(ImagingError::Pass(PassError::Cancelled));
+    let cancel = &run.cancel;
+    let source = &mut run.source;
+    std::thread::scope(|scope| {
+        let (full_tx, full_rx) = std::sync::mpsc::sync_channel::<
+            Result<NativeBlock, casa_imaging_runtime::pass::SourceError>,
+        >(2);
+        let (free_tx, free_rx) = std::sync::mpsc::sync_channel::<NativeBlock>(2);
+        for _ in 0..2 {
+            free_tx
+                .send(NativeBlock::with_capacity(shape))
+                .expect("free queue holds both slots");
         }
-        let cells = block.len() * block.channels() * block.correlations();
-        predictor.predict_into(&block, team, &mut values[..cells])?;
+        let producer = scope.spawn(move || {
+            while let Ok(mut block) = free_rx.recv() {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                match source.fill_with(&mut block, Some(team)) {
+                    Ok(true) => {
+                        if full_tx.send(Ok(block)).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(false) => return,
+                    Err(error) => {
+                        let _ = full_tx.send(Err(error));
+                        return;
+                    }
+                }
+            }
+        });
+        let mut loop_error: Option<ImagingError> = None;
+        for message in full_rx {
+            let block = match message {
+                Ok(block) => block,
+                Err(error) => {
+                    loop_error = Some(ImagingError::Pass(PassError::Source(error)));
+                    break;
+                }
+            };
+            if cancel.is_cancelled() {
+                loop_error = Some(ImagingError::Pass(PassError::Cancelled));
+                break;
+            }
+            let cells = block.len() * block.channels() * block.correlations();
+            if let Err(error) = predictor.predict_into(&block, team, &mut values[..cells]) {
+                loop_error = Some(ImagingError::Pass(error));
+                break;
+            }
+            if let Err(error) = writer.write(&block, &values[..cells]) {
+                loop_error = Some(ImagingError::Pass(PassError::VisibilityWrite(error)));
+                break;
+            }
+            let _ = free_tx.send(block);
+        }
+        drop(free_tx);
+        if producer.join().is_err() && loop_error.is_none() {
+            loop_error = Some(ImagingError::Pass(PassError::ProducerPanicked));
+        }
+        if let Some(error) = loop_error {
+            return Err(error);
+        }
         writer
-            .write(&block, &values[..cells])
-            .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))?;
-    }
-    writer
-        .complete()
-        .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))
+            .complete()
+            .map_err(|error| ImagingError::Pass(PassError::VisibilityWrite(error)))
+    })
 }

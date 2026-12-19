@@ -392,6 +392,97 @@ fn batch_len(
     Ok(count)
 }
 
+fn try_patch_float32_column(
+    table: &mut Table,
+    column: &str,
+    rows: &[usize],
+    pending: &[RowUpdate],
+    slot: usize,
+    lock: &mut TableWriteLock,
+) -> MsResult<bool> {
+    let Some(ArrayValue::Float32(first)) = pending.first().map(|u| &u.values[slot]) else {
+        return Ok(false);
+    };
+    if let Some(shape) = crate::execute::fortran_2d_shape(first) {
+        if !pending.iter().all(|u| {
+            matches!(&u.values[slot], ArrayValue::Float32(a) if crate::execute::fortran_2d_shape(a) == Some(shape))
+        }) {
+            return Ok(false);
+        }
+        let mut packed = Vec::with_capacity(pending.len() * shape[0] * shape[1]);
+        for update in pending {
+            if let ArrayValue::Float32(a) = &update.values[slot] {
+                packed.extend_from_slice(a.as_slice_memory_order().expect("checked slice"));
+            }
+        }
+        let applied = table
+            .prepare_patch()?
+            .using_write_lock(Some(lock))
+            .patch_tiled_float32_rows(column, rows, shape, &packed)?;
+        if applied {
+            lock.record_write();
+        }
+        return Ok(applied);
+    }
+    if let &[len] = first.shape()
+        && len > 0
+        && pending.iter().all(|u| {
+            matches!(&u.values[slot], ArrayValue::Float32(a) if a.shape() == [len] && a.as_slice_memory_order().is_some())
+        })
+    {
+        let mut packed = Vec::with_capacity(pending.len() * len);
+        for update in pending {
+            if let ArrayValue::Float32(a) = &update.values[slot] {
+                packed.extend_from_slice(a.as_slice_memory_order().expect("checked slice"));
+            }
+        }
+        let applied = table
+            .prepare_patch()?
+            .using_write_lock(Some(lock))
+            .patch_tiled_float32_vec1d_rows(column, rows, len, &packed)?;
+        if applied {
+            lock.record_write();
+        }
+        return Ok(applied);
+    }
+    Ok(false)
+}
+
+fn try_patch_bool_column<'a>(
+    table: &mut Table,
+    column: &str,
+    rows: &[usize],
+    values: impl Iterator<Item = &'a ArrayValue> + Clone,
+    count: usize,
+    lock: &mut TableWriteLock,
+) -> MsResult<bool> {
+    let Some(ArrayValue::Bool(first)) = values.clone().next() else {
+        return Ok(false);
+    };
+    let Some(shape) = crate::execute::fortran_2d_shape(first) else {
+        return Ok(false);
+    };
+    if !values.clone().all(
+        |v| matches!(v, ArrayValue::Bool(a) if crate::execute::fortran_2d_shape(a) == Some(shape)),
+    ) {
+        return Ok(false);
+    }
+    let mut packed = Vec::with_capacity(count * shape[0] * shape[1]);
+    for value in values {
+        if let ArrayValue::Bool(a) = value {
+            packed.extend_from_slice(a.as_slice_memory_order().expect("checked slice"));
+        }
+    }
+    let applied = table
+        .prepare_patch()?
+        .using_write_lock(Some(lock))
+        .patch_tiled_bool_rows(column, rows, shape, &packed)?;
+    if applied {
+        lock.record_write();
+    }
+    Ok(applied)
+}
+
 fn persist_updates(
     table: &mut Table,
     weight_columns: &[&str],
@@ -406,50 +497,100 @@ fn persist_updates(
     let flag_row_count = pending.iter().filter(|u| u.row_flagged.is_some()).count();
     let inline_flag = flag_count == total;
     let inline_flag_row = flag_row_count == total;
+    let rows: Vec<_> = pending.iter().map(|update| update.row).collect();
 
-    let mut main_columns = weight_columns.to_vec();
+    let mut fallback_weight_slots = Vec::new();
+    for (slot, &column) in weight_columns.iter().enumerate() {
+        if !try_patch_float32_column(table, column, &rows, pending, slot, lock)? {
+            fallback_weight_slots.push((slot, column));
+        }
+    }
+    let mut patched_inline_flag = false;
     if inline_flag {
+        patched_inline_flag = try_patch_bool_column(
+            table,
+            "FLAG",
+            &rows,
+            pending.iter().filter_map(|u| u.flags.as_ref()),
+            total,
+            lock,
+        )?;
+    }
+
+    let write_fallback_flag = inline_flag && !patched_inline_flag;
+    let mut main_columns: Vec<&str> = fallback_weight_slots.iter().map(|&(_, c)| c).collect();
+    if write_fallback_flag {
         main_columns.push("FLAG");
     }
     if inline_flag_row {
         main_columns.push("FLAG_ROW");
     }
-    for &column in weight_columns {
-        table.reserve_array_cell_updates(column, total);
-    }
-    if inline_flag {
-        table.reserve_array_cell_updates("FLAG", total);
-    }
 
-    let rows: Vec<_> = pending.iter().map(|update| update.row).collect();
     let mut extra_flags = Vec::with_capacity(if inline_flag { 0 } else { flag_count });
     let mut extra_flag_rows = Vec::with_capacity(if inline_flag_row { 0 } else { flag_row_count });
-    let mut writer = table.row_accessor_mut().prepare(&main_columns)?;
-    let flag_slot = inline_flag.then_some(weight_columns.len());
-    let flag_row_slot = inline_flag_row.then_some(weight_columns.len() + usize::from(inline_flag));
-    for update in pending.drain(..) {
-        writer.seek(update.row)?;
-        for (index, value) in update.values.into_iter().enumerate() {
-            writer.set_value_at(index, Value::Array(value))?;
+    if !main_columns.is_empty() {
+        for &(_, column) in &fallback_weight_slots {
+            table.reserve_array_cell_updates(column, total);
         }
-        if let Some(flags) = update.flags {
-            if let Some(slot) = flag_slot {
-                writer.set_value_at(slot, Value::Array(flags))?;
-            } else {
-                extra_flags.push((update.row, flags));
+        if write_fallback_flag {
+            table.reserve_array_cell_updates("FLAG", total);
+        }
+        let mut writer = table.row_accessor_mut().prepare(&main_columns)?;
+        let flag_slot = write_fallback_flag.then_some(fallback_weight_slots.len());
+        let flag_row_slot = inline_flag_row
+            .then_some(fallback_weight_slots.len() + usize::from(write_fallback_flag));
+        for update in pending.drain(..) {
+            writer.seek(update.row)?;
+            let mut vals = update.values;
+            for (dst_slot, &(src_slot, _)) in fallback_weight_slots.iter().enumerate() {
+                let value = std::mem::replace(
+                    &mut vals[src_slot],
+                    ArrayValue::Bool(ndarray::ArrayD::from_elem(ndarray::IxDyn(&[0]), false)),
+                );
+                writer.set_value_at(dst_slot, Value::Array(value))?;
+            }
+            if let Some(flags) = update.flags {
+                if let Some(slot) = flag_slot {
+                    writer.set_value_at(slot, Value::Array(flags))?;
+                } else if !patched_inline_flag {
+                    extra_flags.push((update.row, flags));
+                }
+            }
+            if let Some(row_flagged) = update.row_flagged {
+                if let Some(slot) = flag_row_slot {
+                    writer.set_value_at(slot, Value::Scalar(ScalarValue::Bool(row_flagged)))?;
+                } else {
+                    extra_flag_rows.push((update.row, row_flagged));
+                }
             }
         }
-        if let Some(row_flagged) = update.row_flagged {
-            if let Some(slot) = flag_row_slot {
-                writer.set_value_at(slot, Value::Scalar(ScalarValue::Bool(row_flagged)))?;
-            } else {
+        writer.flush()?;
+        drop(writer);
+        save_and_discard(table, &main_columns, &rows, lock)?;
+    } else {
+        for update in pending.drain(..) {
+            if !patched_inline_flag && let Some(flags) = update.flags {
+                extra_flags.push((update.row, flags));
+            }
+            if let Some(row_flagged) = update.row_flagged {
                 extra_flag_rows.push((update.row, row_flagged));
             }
         }
     }
-    writer.flush()?;
-    drop(writer);
-    save_and_discard(table, &main_columns, &rows, lock)?;
+
+    if !extra_flags.is_empty() {
+        let flag_rows: Vec<_> = extra_flags.iter().map(|(row, _)| *row).collect();
+        if try_patch_bool_column(
+            table,
+            "FLAG",
+            &flag_rows,
+            extra_flags.iter().map(|(_, v)| v),
+            extra_flags.len(),
+            lock,
+        )? {
+            extra_flags.clear();
+        }
+    }
 
     if !extra_flags.is_empty()
         && extra_flags.len() == extra_flag_rows.len()

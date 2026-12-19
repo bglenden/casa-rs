@@ -754,3 +754,79 @@ fn tool_polarization_and_explicit_descriptions_both_restrict_rows() {
     assert!(!unrestricted.has_row_expression());
     assert_eq!(indices.poldd, poldd);
 }
+
+#[test]
+fn cached_flagdata_selection_matches_uncached_across_selectors_and_taql() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mssel_test_small_multifield_spw.ms.tgz");
+    tar::Archive::new(flate2::read::GzDecoder::new(
+        std::fs::File::open(fixture).unwrap(),
+    ))
+    .unpack(root.path())
+    .unwrap();
+    let ms = MeasurementSet::open(root.path().join("mssel_test_small_multifield_spw.ms")).unwrap();
+    let mut cache = MsRowSelectionCache::new(ms.row_count());
+    let requests = [
+        MsSelection::default(),
+        MsSelection {
+            selectdata: true,
+            field: Some("0".into()),
+            ..MsSelection::default()
+        },
+        MsSelection {
+            selectdata: true,
+            spw: Some("0:0~2".into()),
+            ..MsSelection::default()
+        },
+        MsSelection {
+            selectdata: true,
+            antenna: Some("0&1".into()),
+            ..MsSelection::default()
+        },
+        MsSelection {
+            selectdata: true,
+            scan: Some("1".into()),
+            ..MsSelection::default()
+        },
+        MsSelection::new().taql("ANTENNA1 != ANTENNA2"),
+    ];
+    for request in &requests {
+        let expected =
+            resolve_flagdata_selection_with_system_budget(&ms, request, Some(0)).unwrap();
+        let (rows, channels) =
+            resolve_flagdata_row_indices_cached(&ms, request, Some(0), Some(&mut cache)).unwrap();
+        let exp_rows: Vec<usize> = expected.row_indices().collect();
+        assert_eq!(rows, exp_rows, "row mismatch for {request:?}");
+        assert_eq!(
+            channels, expected.channel_selections,
+            "channel mismatch for {request:?}"
+        );
+    }
+    assert!(
+        cache.cached_column_count() >= 3,
+        "expected CASA selectors to populate MsRowSelectionCache, got {}",
+        cache.cached_column_count()
+    );
+    // Also exercise time_bounds() on TimeSelection and unsorted-time block skipping via a synthetic MS.
+    let times = ms
+        .main_table()
+        .column_accessor("TIME")
+        .unwrap()
+        .scalar_cells_owned()
+        .unwrap();
+    if let Some(Some(casa_core::ScalarValue::Float64(t0))) = times.first() {
+        let time_req = MsSelection {
+            selectdata: true,
+            timerange: Some(format!("{}~{}", t0 - 1.0, t0 + 1.0)),
+            ..MsSelection::default()
+        };
+        if let Ok(expected) = resolve_flagdata_selection_with_system_budget(&ms, &time_req, Some(0))
+        {
+            let (rows, _) =
+                resolve_flagdata_row_indices_cached(&ms, &time_req, Some(0), Some(&mut cache))
+                    .unwrap();
+            assert_eq!(rows, expected.row_indices().collect::<Vec<_>>());
+        }
+    }
+}

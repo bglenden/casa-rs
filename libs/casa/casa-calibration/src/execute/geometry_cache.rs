@@ -9,16 +9,21 @@ pub(super) struct IonosphereAntennaSpectrum {
 
 type IonosphereSpectrumKey = (usize, i32, i32, i32, u64, bool, u64, u64);
 
+pub(super) struct CachedMaterializedGrid {
+    source: Arc<CalibrationGrid>,
+    materialized: Arc<CalibrationGrid>,
+}
+
 #[derive(Default)]
 pub(crate) struct RowGeometryCache {
     pub(super) elevations: HashMap<RowGeometryKey, f64>,
     pub(super) projected_offsets: HashMap<ProjectedOffsetKey, [f64; 3]>,
-    pub(super) materialized_grids: HashMap<MaterializedGridKey, Arc<CalibrationGrid>>,
+    pub(super) materialized_grids: HashMap<MaterializedGridKey, CachedMaterializedGrid>,
     pub(super) bandpass_power: bandpass::PowerCache,
     pub(super) ordered_gains: ordered_gain::Cache,
     pub(super) calibration_lookups: HashMap<CalibrationLookupKey, Option<fields::GridAtTime>>,
     pub(super) transient_lookups: HashMap<CalibrationLookupKey, Option<fields::GridAtTime>>,
-    pub(super) transient_frequency_grids: HashMap<MaterializedGridKey, Arc<CalibrationGrid>>,
+    pub(super) transient_frequency_grids: HashMap<MaterializedGridKey, CachedMaterializedGrid>,
     pub(super) transient_time: Option<u64>,
     pub(super) additive_matrices: HashMap<(usize, i32), additive::CachedMatrix>,
     pub(super) last_elevation_context: Option<RowGeometryContextKey>,
@@ -34,7 +39,7 @@ pub(crate) struct RowGeometryCache {
 // spectral windows while keeping pooled memory to a few tens of MB even on
 // wide spectral-line datasets.
 const BOUNDED_GEOMETRY_CACHE_CAP: usize = 16_384;
-const BOUNDED_GRID_CACHE_CAP: usize = 512;
+const BOUNDED_GRID_CACHE_CAP: usize = 2_048;
 const BOUNDED_IONOSPHERE_SPECTRUM_CAP: usize = 256;
 
 #[derive(Default)]
@@ -247,21 +252,24 @@ impl RowGeometryCache {
     pub(super) fn materialized_grid(
         &self,
         key: MaterializedGridKey,
+        source: &Arc<CalibrationGrid>,
         transient: bool,
     ) -> Option<Arc<CalibrationGrid>> {
-        if transient {
+        let map = if transient {
             &self.transient_frequency_grids
         } else {
             &self.materialized_grids
-        }
-        .get(&key)
-        .cloned()
+        };
+        map.get(&key)
+            .filter(|entry| Arc::ptr_eq(&entry.source, source))
+            .map(|entry| Arc::clone(&entry.materialized))
     }
 
     pub(super) fn insert_materialized_grid(
         &mut self,
         key: MaterializedGridKey,
-        grid: Arc<CalibrationGrid>,
+        source: Arc<CalibrationGrid>,
+        materialized: Arc<CalibrationGrid>,
         transient: bool,
     ) {
         let map = if transient {
@@ -272,7 +280,13 @@ impl RowGeometryCache {
         if map.len() >= BOUNDED_GRID_CACHE_CAP {
             map.clear();
         }
-        map.insert(key, grid);
+        map.insert(
+            key,
+            CachedMaterializedGrid {
+                source,
+                materialized,
+            },
+        );
     }
 
     pub(super) fn calibration_lookup<F>(
@@ -392,10 +406,10 @@ pub(super) fn materialized_grid_key(
             Some((3, RowGeometryKey::new(time_seconds, field_id, antenna_id)))
         }
         // A K grid's materialization depends only on the grid, the data
-        // window and the reference frequency, not on the row. The key uses
-        // the grid's address, which stays unique because the source Arc
-        // lives in this cache's `calibration_lookups` for as long as the
-        // materialized entry does (K grids are not frequency-bounded).
+        // window and the reference frequency, not on the row.
+        // `CachedMaterializedGrid` retains the source `Arc` so `grid_id`
+        // cannot alias a freed allocation even when `calibration_lookups`
+        // clears.
         CalibrationGrid::Delay(_) => Some((5, RowGeometryKey::new(cal_ref_frequency_hz, -1, -1))),
         _ => None,
     }
@@ -431,5 +445,87 @@ pub(super) fn calibration_lookup_key(
             ApplyInterpolationMode::Casa { .. } => 4,
             ApplyInterpolationMode::Invalid => 0,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn delay_grid(delay_ns: f32) -> Arc<CalibrationGrid> {
+        Arc::new(CalibrationGrid::Delay(DelayGrid {
+            receptor_count: 1,
+            channel_count: 1,
+            values_ns: ArrayD::from_shape_vec(IxDyn(&[1, 1]).f(), vec![delay_ns]).unwrap(),
+            flags: ArrayD::from_shape_vec(IxDyn(&[1, 1]).f(), vec![false]).unwrap(),
+        }))
+    }
+
+    #[test]
+    fn materialized_grid_cache_prevents_pointer_reuse_after_lookup_clear() {
+        let mut cache = RowGeometryCache::default();
+        let original = delay_grid(1.5);
+        let weak_original = Arc::downgrade(&original);
+        let materialized = delay_grid(99.0);
+        let orig_key =
+            materialized_grid_key(&original, -1, -1, 0.0, 0, 1.0e9).expect("delay cache key");
+        let lookup_key = calibration_lookup_key(0, 0, 0, 0, 0.0, ApplyInterpolationMode::Nearest);
+        cache
+            .calibration_lookup(lookup_key, None, || {
+                Ok(Some(fields::GridAtTime {
+                    grid: Arc::clone(&original),
+                    interpolated: false,
+                }))
+            })
+            .unwrap();
+        cache.insert_materialized_grid(
+            orig_key,
+            Arc::clone(&original),
+            Arc::clone(&materialized),
+            false,
+        );
+        // Drop the local caller handle, then force `calibration_lookups` to clear.
+        let original_addr = Arc::as_ptr(&original);
+        drop(original);
+        for i in 1..=(BOUNDED_GRID_CACHE_CAP + 8) {
+            let key = calibration_lookup_key(
+                0,
+                0,
+                0,
+                i as i32,
+                i as f64,
+                ApplyInterpolationMode::Nearest,
+            );
+            let filler = delay_grid(i as f32);
+            cache
+                .calibration_lookup(key, None, || {
+                    Ok(Some(fields::GridAtTime {
+                        grid: filler,
+                        interpolated: false,
+                    }))
+                })
+                .unwrap();
+        }
+        // `CachedMaterializedGrid` keeps the original source `Arc` alive so no
+        // new allocation can reuse its address and hit the stale entry.
+        let pinned = weak_original
+            .upgrade()
+            .expect("source Arc must stay pinned by CachedMaterializedGrid");
+        assert_eq!(Arc::as_ptr(&pinned), original_addr);
+        assert!(Arc::ptr_eq(
+            &cache
+                .materialized_grid(orig_key, &pinned, false)
+                .expect("original entry remains valid"),
+            &materialized,
+        ));
+        for i in 0..64 {
+            let fresh = delay_grid(100.0 + i as f32);
+            let fresh_key =
+                materialized_grid_key(&fresh, -1, -1, 0.0, 0, 1.0e9).expect("fresh delay key");
+            assert!(
+                cache.materialized_grid(fresh_key, &fresh, false).is_none(),
+                "distinct source Arc must never alias cached materialized entry"
+            );
+        }
     }
 }
