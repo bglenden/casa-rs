@@ -836,38 +836,49 @@ pub(crate) fn parse_box_region(
     Ok(PixelRegion::Boxes(boxes))
 }
 
-/// CASA imstat's `flux` over the selection, as casacore's
-/// `ImageStatistics::_flux` computes it: a brightness in kelvin times the
-/// pixel area in square arcseconds; a brightness per beam divided by the
-/// beam's area in pixels (one beam; per-plane beams are not computed). Over
-/// a selection of more than one channel the flux is integrated along the
-/// spectral axis: times the channel width in km/s (radio, casacore's default
-/// velocity) when the axis has a rest frequency, else its frequency
-/// increment in Hz.
+/// Resolve a plane in the original image, including the offsets of
+/// selections and the absolute positions of non-contiguous channels.
 pub(super) fn image_flux<T: ImagePixel>(
     image: &PagedImage<T>,
     sum: f64,
     selection: &Selection,
+    beams: Option<&ImageBeamSet>,
+    display_axes: &[usize],
+    display_positions: &[Vec<usize>],
+    mut plane: usize,
 ) -> Option<f64> {
-    image_flux_with_integration(image, sum, selection, true)
-}
-
-pub(super) fn image_flux_with_integration<T: ImagePixel>(
-    image: &PagedImage<T>,
-    sum: f64,
-    selection: &Selection,
-    spectral_axis_collapsed: bool,
-) -> Option<f64> {
-    let spectral_axis = spectral_axis_collapsed
-        .then(|| image.find_axis(CoordinateType::Spectral))
-        .flatten()
-        .filter(|&axis| selection.shape[axis] > 1);
-    let channels = spectral_axis.map(|axis| [selection.start[axis], selection.start[axis] + 1]);
-    let beam = image
-        .units()
-        .contains("/beam")
-        .then(|| image.image_info().ok()?.beam_set.single_beam())
-        .flatten();
+    let spectral = image.find_axis(CoordinateType::Spectral);
+    let integrated =
+        spectral.filter(|axis| !display_axes.contains(axis) && selection.shape[*axis] > 1);
+    let channels = integrated.map(|axis| [selection.start[axis], selection.start[axis] + 1]);
+    let beam = if let Some(beams) = beams.filter(|set| set.is_multi()) {
+        let stokes = image.find_axis(CoordinateType::Stokes);
+        if integrated.is_some()
+            || stokes.is_some_and(|axis| !display_axes.contains(&axis) && selection.shape[axis] > 1)
+        {
+            // A single scale cannot represent a sum across different beams.
+            return None;
+        }
+        let mut channel = spectral.map_or(0, |axis| selection.start[axis]);
+        let mut pol = stokes.map_or(0, |axis| selection.start[axis]);
+        for (&axis, positions) in display_axes.iter().zip(display_positions) {
+            let position = positions[plane % positions.len()];
+            plane /= positions.len();
+            if Some(axis) == spectral {
+                channel = position;
+            } else if Some(axis) == stokes {
+                pol = position;
+            }
+        }
+        if (beams.n_channels() > 1 && channel >= beams.n_channels())
+            || (beams.n_stokes() > 1 && pol >= beams.n_stokes())
+        {
+            return None;
+        }
+        Some(*beams.beam(channel, pol))
+    } else {
+        beams.and_then(ImageBeamSet::single_beam)
+    };
     statistics_flux_scale(image.coordinates(), image.units(), beam, channels)
         .map(|factor| sum * factor)
 }

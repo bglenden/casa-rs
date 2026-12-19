@@ -109,6 +109,13 @@ where
     Ok(outcome)
 }
 
+fn flux_beams<T: ImagePixel>(image: &PagedImage<T>) -> Option<ImageBeamSet> {
+    if !image.units().contains("/beam") {
+        return None;
+    }
+    Some(image.image_info().ok()?.beam_set)
+}
+
 /// The whole selection's statistics, as `imstat` reports them with every
 /// axis collapsed.
 #[allow(clippy::too_many_arguments)]
@@ -131,6 +138,11 @@ where
 {
     // The statistics the algorithm reports, with the extremum positions
     // relative to the original image.
+    let beams = flux_beams(image);
+    let integrate = image.find_axis(CoordinateType::Spectral).filter(|&axis| {
+        selection.shape[axis] > 1 && beams.as_ref().is_some_and(ImageBeamSet::is_multi)
+    });
+    let mut channel_sums = None;
     let computed = match algorithm {
         StatisticsAlgorithm::Classic
             if !selection.stokes_has_gaps() && !selection.channels_have_gaps() =>
@@ -147,7 +159,7 @@ where
                 stats.set_pixel_mask(mask);
             }
             let (minpos, maxpos) = stats.get_min_max_pos()?;
-            ComputedStats {
+            let result = ComputedStats {
                 npts: scalar_stat(&stats, Statistic::Npts)?,
                 sum: scalar_stat(&stats, Statistic::Sum)?,
                 min: scalar_stat(&stats, Statistic::Min)?,
@@ -163,7 +175,14 @@ where
                 quartile: scalar_stat(&stats, Statistic::Quartile)?,
                 minpos: minpos.map(|pos| offset_pos(&selection.start, pos)),
                 maxpos: maxpos.map(|pos| offset_pos(&selection.start, pos)),
+            };
+            if let Some(axis) = integrate {
+                // As in ImageStatistics::_flux, retain the original mask and
+                // range while recomputing sums with the spectral axis free.
+                stats.set_axes((0..image.ndim()).filter(|&i| i != axis).collect());
+                channel_sums = Some(stats.get_statistic(Statistic::Sum)?);
             }
+            result
         }
         robust => {
             let pixels = image.get_slice(&selection.start, &selection.shape)?;
@@ -243,8 +262,48 @@ where
     };
     let flux = if algorithm.kind() == StatisticsAlgorithmKind::Biweight {
         None
+    } else if let Some(axis) = integrate {
+        let densities = if let Some(sums) = channel_sums {
+            let positions = [selection.axis_positions(axis)];
+            sums.iter()
+                .enumerate()
+                .map(|(index, &sum)| {
+                    image_flux(
+                        image,
+                        sum,
+                        selection,
+                        beams.as_ref(),
+                        &[axis],
+                        &positions,
+                        index,
+                    )
+                })
+                .sum::<Option<f64>>()
+        } else {
+            // Gapped selections and robust algorithms use the same samples
+            // as an explicit per-channel imstat request.
+            let planes = imstat_planes_summary(
+                path,
+                image,
+                request,
+                algorithm,
+                selection,
+                pixel_mask,
+                &[axis],
+                blc.clone(),
+                trc.clone(),
+                blcf.clone(),
+                trcf.clone(),
+                cancellation,
+            )?;
+            planes.flux.map(|values| values.into_iter().sum::<f64>())
+        };
+        let first = selection.start[axis];
+        densities.map(|sum| {
+            sum * spectral_integration(image.coordinates(), [first, first + 1]).unwrap_or(1.0)
+        })
     } else {
-        image_flux(image, computed.sum, selection)
+        image_flux(image, computed.sum, selection, beams.as_ref(), &[], &[], 0)
     };
     Ok(ImageStatisticsSummary {
         blcf,
@@ -377,9 +436,7 @@ where
     }
 
     let biweight = algorithm.kind() == StatisticsAlgorithmKind::Biweight;
-    let spectral_collapsed = image
-        .find_axis(CoordinateType::Spectral)
-        .is_some_and(|axis| display_axes.iter().all(|&display| display != axis));
+    let beams = flux_beams(image);
     // CASA's flux density exists per plane only when the direction plane
     // is at least partly collapsed, as casacore beam-integrates the sky
     // it sums: a plane that still varies over the whole sky has none.
@@ -410,7 +467,7 @@ where
         biweight,
     };
     let mut iterations = Vec::new();
-    for mut sample in buckets {
+    for (index, mut sample) in buckets.into_iter().enumerate() {
         check_imstat_cancelled(cancellation)?;
         #[cfg(feature = "imstat-test-hooks")]
         observe(Checkpoint::PlaneStarted);
@@ -432,7 +489,15 @@ where
                 planes.q3.push(stats.q3);
                 planes.quartile.push(stats.quartile);
                 let flux = if flux_over_sky {
-                    image_flux_with_integration(image, stats.sum, selection, spectral_collapsed)
+                    image_flux(
+                        image,
+                        stats.sum,
+                        selection,
+                        beams.as_ref(),
+                        display_axes,
+                        &display_positions,
+                        index,
+                    )
                 } else {
                     None
                 };
@@ -464,7 +529,12 @@ where
         #[cfg(feature = "imstat-test-hooks")]
         observe(Checkpoint::PlaneFinished);
     }
-    if biweight {
+    if biweight
+        || planes
+            .flux
+            .as_ref()
+            .is_some_and(|values| values.len() != plane_count)
+    {
         planes.flux = None;
     }
     if request.listit
