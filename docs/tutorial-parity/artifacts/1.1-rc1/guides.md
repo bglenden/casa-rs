@@ -4,7 +4,7 @@ Truth class: current descriptive
 Last reality check: 2026-12-18
 Verification: just docs-check
 
-**Qualification blocked.** [IRC+10216](irc10216.md) exposed a missing `imstat` flux on cubes with per-channel beams. The [reproducer](imstat-control.py) fails on the installed RC1 and RC3 wheels. The 18 previously reviewed guides are shown separately below. Eight guides have yet to run. No tag has been created.
+**Qualification blocked pending installed-wheel verification.** The [IRC+10216 correction](irc10216.md) is in `8f60772129`. These 18 reviewed comparisons retain their original builds. Eight guides remain to run.
 
 [Detailed side-by-side report and plot gallery](comparison.md) · [Measurements](guides.json) · [Controls](guide-controls.json)
 

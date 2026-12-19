@@ -4,13 +4,13 @@ Truth class: current descriptive
 Last reality check: 2026-12-18
 Verification: just docs-check
 
-**Qualification blocked.** [IRC+10216](irc10216.md) exposed a missing `imstat` flux on cubes with per-channel beams. The [reproducer](imstat-control.py) fails on the installed RC1 and RC3 wheels. The 18 previously reviewed guides are shown separately below. Eight guides have yet to run. No tag has been created.
+**Qualification blocked pending installed-wheel verification.** The [IRC+10216 correction](irc10216.md) is in `8f60772129`. These 18 reviewed comparisons retain their original builds. Eight guides remain to run.
 
 [RC1 Qualification Record](README.md) · [Guides Table](guides.md) · [Measurements JSON](guides.json) · [Guide Controls](guide-controls.json) · [Oracle Archives](oracle-archives.json) · [Imaging](imaging.md) · [Parity Overview](../../1.1-rc1.md)
 
 ## Overview & Verdict Key
 
-This report covers **18 executable CASA Guides** on macOS 27.2.1 arm64 with CASA 6.7.6-14. The [candidate](https://github.com/bglenden/casa-rs/commit/7c333f5e85b7838c899d66bbcab7f084a4c03660) at `7c333f5e85` uses the installed `1.1.0rc1` CPython 3.12 wheel. The registry SHA-256 starts with `0e818be52ef6`.
+This report covers **18 executable CASA Guides** on macOS 27.2.1 arm64 with CASA 6.7.6-14. The [first rehearsal](https://github.com/bglenden/casa-rs/commit/7c333f5e85b7838c899d66bbcab7f084a4c03660) at `7c333f5e85` uses the installed `1.1.0rc1` CPython 3.12 wheel. The registry SHA-256 starts with `0e818be52ef6`.
 
 3 native runs use RC1. We ran one guide at a time on the Mac mini. These three pairs use fresh runs of both engines. The 15 rows marked **RC3** carry forward unaffected paths from the [1.0 RC3 evidence](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3). Their script hashes still match and their timings reflect a shared host. The original record names some builds only as `development`.
 
@@ -26,7 +26,7 @@ This report covers **18 executable CASA Guides** on macOS 27.2.1 arm64 with CASA
 
 Across 17 paired runs, CASA took **13,656.83 s** and casa-rs took **7,731.65 s**. Overall speedup was **1.77x**. The deferred script exited in 1.56 s and has no CASA timing.
 
-The [installed wheel](imaging.md) passed 14/14 numerical, mask and beam checks and all three MT-MFS primary-beam controls. The [package record](final-package.json) lists all nine artifacts and verification results.
+The [first rehearsal wheel](imaging.md) passed 14/14 numerical, mask and beam checks and all three MT-MFS primary-beam controls. The [package record](final-package.json) lists all nine artifacts and verification results.
 
 <a id="summary--timing"></a>
 

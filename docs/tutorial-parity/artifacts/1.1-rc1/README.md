@@ -4,34 +4,13 @@ Truth class: current descriptive
 Last reality check: 2026-12-18
 Verification: just docs-check
 
-**Qualification blocked.** [IRC+10216](irc10216.md) exposed a missing `imstat` flux on cubes with per-channel beams. The [reproducer](imstat-control.py) fails on the installed RC1 and RC3 wheels. The 18 previously reviewed guides are shown separately below. Eight guides have yet to run. No tag has been created.
-
-This branch collects
-evidence for [#2818](https://github.com/bglenden/casa-rs/issues/2818)
-at [7c333f5e85](https://github.com/bglenden/casa-rs/commit/7c333f5e85b7838c899d66bbcab7f084a4c03660)
-on `release/1.1`. Publication requires owner approval.
-
-A [separate fix and rerun plan](irc10216.md#separate-flux-correction) has [passing local controls](imstat-fix.json). The rehearsal artifacts below still exhibit the defect.
+**Qualification in progress.** The [reviewed correction](irc10216.md#independent-review-and-regression-checks) for the IRC+10216 multi-beam flux issue merged in [#2820](https://github.com/bglenden/casa-rs/pull/2820) and [#2821](https://github.com/bglenden/casa-rs/pull/2821). The [new candidate](https://github.com/bglenden/casa-rs/commit/8f60772129785081eec1a142be7dca28cba6457f) at `8f60772129` is untagged. The guide review is paused until the rebuilt wheel passes the controls on the saved cubes. See [#2818](https://github.com/bglenden/casa-rs/issues/2818).
 
 ## Rehearsal
 
-[Release CI](https://github.com/bglenden/casa-rs/actions/runs/50354230336)
-passed all eight jobs. [Python Release](https://github.com/bglenden/casa-rs/actions/runs/50354234277)
-built six wheels, a source distribution and two FFTW files. Publication was skipped.
-The [package record](final-package.json) contains the nine sizes and SHA-256
-digests, the three archive digests, the workflow job IDs and the receipt.
+[Release CI](https://github.com/bglenden/casa-rs/actions/runs/50429168436) and [Python Release](https://github.com/bglenden/casa-rs/actions/runs/50429171296) were dispatched on the new SHA. The [package record](final-package.json) preserves the [earlier rehearsal](https://github.com/bglenden/casa-rs/blob/3404c0b3ad4664e960caeb0730e489454444fb2a/docs/tutorial-parity/artifacts/1.1-rc1/final-package.json) at `7c333f5e85`. Its receipt cannot authorize this candidate.
 
-All three GitHub Actions ZIP files matched their reported lengths and SHA-256
-digests. Both copies of each FFTW file matched byte for byte. The six wheels and
-source distribution each contained version `1.1.0rc1` and the required license
-and third-party notices. The release helper verified the same bundle on
-Linux x86-64 and Apple silicon.
-
-```text
-8563a743529a8ccb9922c2d0fbbbcf9de55e7b4974c1c8a6978c417329b7efbb
-```
-
-## Installed packages
+## Original package checks at `7c333f5e85`
 
 Each wheel passed `pip check`, version and import-path checks, and isolated
 CPU `tclean` with a separately installed measures snapshot. The Mac source
@@ -63,7 +42,7 @@ in the standalone run.
 
 ## Imaging and tutorial scope
 
-The installed Mac wheel passed the numerical, mask and beam comparisons on
+The first rehearsal Mac wheel passed the numerical, mask and beam comparisons on
 all 14 T1.5 CPU and Metal rows. The raw inventory passed 12. CASA kept an
 extra `.gridwt` directory for both global-density cubes
 ([#980](https://github.com/bglenden/casa-rs/issues/980)).
