@@ -835,40 +835,4 @@
 <a href=#835 id=835 data-nosnippet>835</a>    }
 <a href=#836 id=836 data-nosnippet>836</a>    <span class="prelude-val">Ok</span>(PixelRegion::Boxes(boxes))
 <a href=#837 id=837 data-nosnippet>837</a>}
-<a href=#838 id=838 data-nosnippet>838</a>
-<a href=#839 id=839 data-nosnippet>839</a><span class="doccomment">/// CASA imstat's `flux` over the selection, as casacore's
-<a href=#840 id=840 data-nosnippet>840</a>/// `ImageStatistics::_flux` computes it: a brightness in kelvin times the
-<a href=#841 id=841 data-nosnippet>841</a>/// pixel area in square arcseconds; a brightness per beam divided by the
-<a href=#842 id=842 data-nosnippet>842</a>/// beam's area in pixels (one beam; per-plane beams are not computed). Over
-<a href=#843 id=843 data-nosnippet>843</a>/// a selection of more than one channel the flux is integrated along the
-<a href=#844 id=844 data-nosnippet>844</a>/// spectral axis: times the channel width in km/s (radio, casacore's default
-<a href=#845 id=845 data-nosnippet>845</a>/// velocity) when the axis has a rest frequency, else its frequency
-<a href=#846 id=846 data-nosnippet>846</a>/// increment in Hz.
-<a href=#847 id=847 data-nosnippet>847</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>image_flux&lt;T: ImagePixel&gt;(
-<a href=#848 id=848 data-nosnippet>848</a>    image: <span class="kw-2">&amp;</span>PagedImage&lt;T&gt;,
-<a href=#849 id=849 data-nosnippet>849</a>    sum: f64,
-<a href=#850 id=850 data-nosnippet>850</a>    selection: <span class="kw-2">&amp;</span>Selection,
-<a href=#851 id=851 data-nosnippet>851</a>) -&gt; <span class="prelude-ty">Option</span>&lt;f64&gt; {
-<a href=#852 id=852 data-nosnippet>852</a>    image_flux_with_integration(image, sum, selection, <span class="bool-val">true</span>)
-<a href=#853 id=853 data-nosnippet>853</a>}
-<a href=#854 id=854 data-nosnippet>854</a>
-<a href=#855 id=855 data-nosnippet>855</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>image_flux_with_integration&lt;T: ImagePixel&gt;(
-<a href=#856 id=856 data-nosnippet>856</a>    image: <span class="kw-2">&amp;</span>PagedImage&lt;T&gt;,
-<a href=#857 id=857 data-nosnippet>857</a>    sum: f64,
-<a href=#858 id=858 data-nosnippet>858</a>    selection: <span class="kw-2">&amp;</span>Selection,
-<a href=#859 id=859 data-nosnippet>859</a>    spectral_axis_collapsed: bool,
-<a href=#860 id=860 data-nosnippet>860</a>) -&gt; <span class="prelude-ty">Option</span>&lt;f64&gt; {
-<a href=#861 id=861 data-nosnippet>861</a>    <span class="kw">let </span>spectral_axis = spectral_axis_collapsed
-<a href=#862 id=862 data-nosnippet>862</a>        .then(|| image.find_axis(CoordinateType::Spectral))
-<a href=#863 id=863 data-nosnippet>863</a>        .flatten()
-<a href=#864 id=864 data-nosnippet>864</a>        .filter(|<span class="kw-2">&amp;</span>axis| selection.shape[axis] &gt; <span class="number">1</span>);
-<a href=#865 id=865 data-nosnippet>865</a>    <span class="kw">let </span>channels = spectral_axis.map(|axis| [selection.start[axis], selection.start[axis] + <span class="number">1</span>]);
-<a href=#866 id=866 data-nosnippet>866</a>    <span class="kw">let </span>beam = image
-<a href=#867 id=867 data-nosnippet>867</a>        .units()
-<a href=#868 id=868 data-nosnippet>868</a>        .contains(<span class="string">"/beam"</span>)
-<a href=#869 id=869 data-nosnippet>869</a>        .then(|| image.image_info().ok()<span class="question-mark">?</span>.beam_set.single_beam())
-<a href=#870 id=870 data-nosnippet>870</a>        .flatten();
-<a href=#871 id=871 data-nosnippet>871</a>    statistics_flux_scale(image.coordinates(), image.units(), beam, channels)
-<a href=#872 id=872 data-nosnippet>872</a>        .map(|factor| sum * factor)
-<a href=#873 id=873 data-nosnippet>873</a>}
 </code></pre></div></section></main></body></html>
