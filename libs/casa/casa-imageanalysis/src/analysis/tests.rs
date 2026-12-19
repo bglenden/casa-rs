@@ -1198,12 +1198,9 @@ fn read_fits_key_as_f64(path: &Path, key: &str) -> f64 {
     hdu.read_key::<f64>(&mut fits, key).unwrap()
 }
 
-#[test]
-fn imstat_integrates_channel_fluxes_with_their_own_restoring_beams() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("multibeam.image");
-    create_spectral_test_image(&path);
-    let mut image = PagedImage::<f32>::open(&path).unwrap();
+fn multibeam_cube(path: &Path) -> (PagedImage<f32>, ImageInfo) {
+    create_spectral_test_image(path);
+    let mut image = PagedImage::<f32>::open(path).unwrap();
     let mut info = image.image_info().unwrap();
     info.beam_set = ImageBeamSet::from_grid(
         [2e-5, 3e-5, 4e-5]
@@ -1212,6 +1209,14 @@ fn imstat_integrates_channel_fluxes_with_their_own_restoring_beams() {
             .collect(),
     );
     image.set_image_info(&info).unwrap();
+    (image, info)
+}
+
+#[test]
+fn imstat_integrates_channel_fluxes_with_their_own_restoring_beams() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("multibeam.image");
+    let (mut image, info) = multibeam_cube(&path);
     image.save().unwrap();
     drop(image);
 
@@ -1228,8 +1233,26 @@ fn imstat_integrates_channel_fluxes_with_their_own_restoring_beams() {
     let global = imstat_global(&request);
     assert_eq!(global.sum, 78.0);
     close(global.flux.unwrap(), width * densities.iter().sum::<f64>());
+    request.includepix = Some([5.0, 12.0]);
+    close(
+        imstat_global(&request).flux.unwrap(),
+        width * (densities[1] + densities[2]),
+    );
+    request.algorithm = "fit-half".into();
+    let filtered = imstat_global(&request).flux.unwrap();
+    request.includepix = None;
+    request.chans = Some("1~2".into());
+    close(filtered, imstat_global(&request).flux.unwrap());
+    request.algorithm = "classic".into();
+    request.chans = Some("0,2".into());
+    close(
+        imstat_global(&request).flux.unwrap(),
+        width * (densities[0] + densities[2]),
+    );
     request.chans = Some("2".into());
     close(imstat_global(&request).flux.unwrap(), densities[2]);
+    request.axes = Some(vec![0, 1, 2]);
+    assert!(imstat_global(&request).flux.is_none());
     request.chans = Some("1~2".into());
     request.axes = Some(vec![0, 1]);
     let ImstatOutcome::Planes(planes) = imstat(&request).unwrap() else {
@@ -1239,4 +1262,104 @@ fn imstat_integrates_channel_fluxes_with_their_own_restoring_beams() {
     assert_eq!(flux.len(), 2);
     close(flux[0], densities[1]);
     close(flux[1], densities[2]);
+}
+
+#[test]
+fn imstat_does_not_integrate_tabular_or_incompatible_multibeam_data() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("nonlinear.image");
+    let (mut image, _) = multibeam_cube(&path);
+    let mut coordinates = image.coordinates().clone();
+    let spectral = SpectralCoordinate::from_tabular(
+        FrequencyRef::LSRK,
+        vec![0.0, 1.0, 2.0],
+        vec![372e9, 372e9 + 2e6, 372e9 + 5e6],
+        372e9,
+        2e6,
+        0.0,
+        372e9,
+    )
+    .unwrap();
+    coordinates.replace_coordinate(1, spectral);
+    image.set_coordinates(coordinates).unwrap();
+    image.save().unwrap();
+    drop(image);
+    let mut request = imstat_request(&path, None, None);
+    assert!(imstat_global(&request).flux.is_none());
+    request.chans = Some("1".into());
+    assert!(imstat_global(&request).flux.is_some());
+    for unit in ["W/beam", "K/beam", "Jy/beam.km/s"] {
+        let mut image = PagedImage::<f32>::open(&path).unwrap();
+        image.set_units(unit).unwrap();
+        image.save().unwrap();
+        drop(image);
+        assert_eq!(
+            imstat_global(&request).flux.is_some(),
+            unit.starts_with("Jy")
+        );
+    }
+}
+
+#[test]
+fn imstat_uses_the_original_stokes_and_channel_for_selected_planes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("polarized.image");
+    let mut coordinates = CoordinateSystem::new();
+    coordinates.add_coordinate(DirectionCoordinate::new(
+        DirectionRef::J2000,
+        Projection::new(ProjectionType::SIN),
+        [1.2, -0.4],
+        [-2e-6, 3e-6],
+        [0.0, 0.0],
+    ));
+    coordinates.add_coordinate(StokesCoordinate::new(vec![StokesType::I, StokesType::Q]));
+    coordinates.add_coordinate(SpectralCoordinate::new(
+        FrequencyRef::LSRK,
+        372e9,
+        2e6,
+        0.0,
+        372e9,
+    ));
+    let shape = vec![2, 2, 2, 3];
+    let mut image = PagedImage::<f32>::create(shape.clone(), coordinates, &path).unwrap();
+    image
+        .put_slice(&ArrayD::from_elem(IxDyn(&shape), 1.0), &[0; 4])
+        .unwrap();
+    image.set_units("Jy/beam").unwrap();
+    let beams = ImageBeamSet::from_grid(
+        (0..3)
+            .map(|c| {
+                (0..2)
+                    .map(|s| GaussianBeam::new((2 + 2 * c + s) as f64 * 1e-5, 1e-5, 0.0))
+                    .collect()
+            })
+            .collect(),
+    );
+    image
+        .set_image_info(&ImageInfo {
+            beam_set: beams.clone(),
+            ..ImageInfo::default()
+        })
+        .unwrap();
+    image.save().unwrap();
+    drop(image);
+    let mut request = imstat_request(&path, None, None);
+    assert!(imstat_global(&request).flux.is_none());
+    request.chans = Some("1~2".into());
+    request.axes = Some(vec![0, 1]);
+    let ImstatOutcome::Planes(planes) = imstat(&request).unwrap() else {
+        panic!("expected per-plane statistics");
+    };
+    let flux = planes.flux.unwrap();
+    assert_eq!(flux.len(), 4);
+    for (index, value) in flux.iter().enumerate() {
+        let expected = 4.0 * 6e-12 / beams.beam(1 + index / 2, index % 2).area();
+        assert!((value - expected).abs() < 1e-9);
+    }
+    request.axes = Some(vec![0, 1, 2]);
+    request.stokes = Some("Q".into());
+    let ImstatOutcome::Planes(planes) = imstat(&request).unwrap() else {
+        panic!("expected per-channel statistics");
+    };
+    assert!(planes.flux.is_none());
 }

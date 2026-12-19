@@ -73,6 +73,11 @@ where
             .filter(|axis| !collapse.contains(axis))
             .collect(),
     };
+    let flux = if algorithm.kind() == StatisticsAlgorithmKind::Biweight {
+        None
+    } else {
+        ImstatFlux::new(image, &selection, &axes)
+    };
     let outcome = if display_axes.is_empty() {
         let summary = imstat_global_summary(
             path,
@@ -81,6 +86,7 @@ where
             &algorithm,
             &selection,
             pixel_mask.as_ref(),
+            flux.as_ref(),
             blc,
             trc,
             blcf,
@@ -97,6 +103,7 @@ where
             &algorithm,
             &selection,
             pixel_mask.as_ref(),
+            flux.as_ref(),
             &display_axes,
             blc,
             trc,
@@ -109,23 +116,17 @@ where
     Ok(outcome)
 }
 
-fn flux_beams<T: ImagePixel>(image: &PagedImage<T>) -> Option<ImageBeamSet> {
-    if !image.units().contains("/beam") {
-        return None;
-    }
-    Some(image.image_info().ok()?.beam_set)
-}
-
 /// The whole selection's statistics, as `imstat` reports them with every
 /// axis collapsed.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn imstat_global_summary<T>(
+fn imstat_global_summary<T>(
     path: &Path,
     image: &PagedImage<T>,
     request: &ImstatRequest,
     algorithm: &StatisticsAlgorithm,
     selection: &Selection,
     pixel_mask: Option<&ndarray::ArrayD<bool>>,
+    flux_plan: Option<&ImstatFlux>,
     blc: Vec<usize>,
     trc: Vec<usize>,
     blcf: String,
@@ -138,10 +139,7 @@ where
 {
     // The statistics the algorithm reports, with the extremum positions
     // relative to the original image.
-    let beams = flux_beams(image);
-    let integrate = image.find_axis(CoordinateType::Spectral).filter(|&axis| {
-        selection.shape[axis] > 1 && beams.as_ref().is_some_and(ImageBeamSet::is_multi)
-    });
+    let integrate = flux_plan.and_then(ImstatFlux::integration_axis);
     let mut channel_sums = None;
     let computed = match algorithm {
         StatisticsAlgorithm::Classic
@@ -180,13 +178,22 @@ where
                 // As in ImageStatistics::_flux, retain the original mask and
                 // range while recomputing sums with the spectral axis free.
                 stats.set_axes((0..image.ndim()).filter(|&i| i != axis).collect());
-                channel_sums = Some(stats.get_statistic(Statistic::Sum)?);
+                let mut sums = stats.get_statistic(Statistic::Sum)?;
+                let counts = stats.get_statistic(Statistic::Npts)?;
+                // Empty lattice cells store NaN for both sum and count.
+                // In ImageStatistics::_computeFlux they contribute zero.
+                Zip::from(&mut sums).and(&counts).for_each(|sum, &n| {
+                    if n.is_nan() || n == 0.0 {
+                        *sum = 0.0;
+                    }
+                });
+                channel_sums = Some(sums.into_iter().collect::<Vec<_>>());
             }
             result
         }
         robust => {
             let pixels = image.get_slice(&selection.start, &selection.shape)?;
-            let sample = sample_points(
+            let mut sample = sample_points(
                 &pixels,
                 pixel_mask,
                 request.includepix,
@@ -197,7 +204,17 @@ where
                 &selection.start,
                 cancellation,
             )?;
-            match compute_robust_stats_with_cancellation(&sample, robust, cancellation)? {
+            let result = compute_robust_stats_with_cancellation(&sample, robust, cancellation)?;
+            if let Some(axis) = integrate {
+                channel_sums = Some(sample_channel_sums(
+                    &mut sample,
+                    &selection.shape,
+                    axis,
+                    robust,
+                    cancellation,
+                )?);
+            }
+            match result {
                 RobustStats::Sample(stats) => ComputedStats {
                     npts: stats.npts,
                     sum: stats.sum,
@@ -260,51 +277,23 @@ where
         Some(position) => Some(world_text(position)?),
         None => None,
     };
-    let flux = if algorithm.kind() == StatisticsAlgorithmKind::Biweight {
-        None
-    } else if let Some(axis) = integrate {
-        let densities = if let Some(sums) = channel_sums {
-            let positions = [selection.axis_positions(axis)];
-            sums.iter()
-                .enumerate()
-                .map(|(index, &sum)| {
-                    image_flux(
-                        image,
-                        sum,
-                        selection,
-                        beams.as_ref(),
-                        &[axis],
-                        &positions,
-                        index,
-                    )
-                })
-                .sum::<Option<f64>>()
+    let flux = flux_plan.and_then(|plan| {
+        let mut position = selection.start.clone();
+        if let (Some(axis), Some(sums)) = (integrate, channel_sums) {
+            let first = selection.start[axis];
+            let width = spectral_integration(image.coordinates(), [first, first + 1])?;
+            let mut density = 0.0;
+            for (offset, sum) in sums.into_iter().enumerate() {
+                if sum != 0.0 {
+                    position[axis] = first + offset;
+                    density += sum * plan.scale(image, &position)?;
+                }
+            }
+            Some(density * width)
         } else {
-            // Gapped selections and robust algorithms use the same samples
-            // as an explicit per-channel imstat request.
-            let planes = imstat_planes_summary(
-                path,
-                image,
-                request,
-                algorithm,
-                selection,
-                pixel_mask,
-                &[axis],
-                blc.clone(),
-                trc.clone(),
-                blcf.clone(),
-                trcf.clone(),
-                cancellation,
-            )?;
-            planes.flux.map(|values| values.into_iter().sum::<f64>())
-        };
-        let first = selection.start[axis];
-        densities.map(|sum| {
-            sum * spectral_integration(image.coordinates(), [first, first + 1]).unwrap_or(1.0)
-        })
-    } else {
-        image_flux(image, computed.sum, selection, beams.as_ref(), &[], &[], 0)
-    };
+            Some(computed.sum * plan.scale(image, &position)?)
+        }
+    });
     Ok(ImageStatisticsSummary {
         blcf,
         trcf,
@@ -338,13 +327,14 @@ where
 /// order, with CASA's degenerate display axes dropped from the record's
 /// shape.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn imstat_planes_summary<T>(
+fn imstat_planes_summary<T>(
     path: &Path,
     image: &PagedImage<T>,
     request: &ImstatRequest,
     algorithm: &StatisticsAlgorithm,
     selection: &Selection,
     pixel_mask: Option<&ndarray::ArrayD<bool>>,
+    flux_plan: Option<&ImstatFlux>,
     display_axes: &[usize],
     blc: Vec<usize>,
     trc: Vec<usize>,
@@ -436,12 +426,7 @@ where
     }
 
     let biweight = algorithm.kind() == StatisticsAlgorithmKind::Biweight;
-    let beams = flux_beams(image);
-    // CASA's flux density exists per plane only when the direction plane
-    // is at least partly collapsed, as casacore beam-integrates the sky
-    // it sums: a plane that still varies over the whole sky has none.
-    let [plane_x, plane_y] = selection.plane;
-    let flux_over_sky = !display_axes.contains(&plane_x) || !display_axes.contains(&plane_y);
+    let mut position = selection.start.clone();
     let mut planes = ImstatPlanesSummary {
         imagename: path.display().to_string(),
         blc,
@@ -488,19 +473,14 @@ where
                 planes.q1.push(stats.q1);
                 planes.q3.push(stats.q3);
                 planes.quartile.push(stats.quartile);
-                let flux = if flux_over_sky {
-                    image_flux(
-                        image,
-                        stats.sum,
-                        selection,
-                        beams.as_ref(),
-                        display_axes,
-                        &display_positions,
-                        index,
-                    )
-                } else {
-                    None
-                };
+                let flux = flux_plan.and_then(|plan| {
+                    let mut slot = index;
+                    for (&axis, positions) in display_axes.iter().zip(&display_positions) {
+                        position[axis] = positions[slot % positions.len()];
+                        slot /= positions.len();
+                    }
+                    Some(stats.sum * plan.scale(image, &position)?)
+                });
                 if let Some(flux) = flux {
                     planes
                         .flux

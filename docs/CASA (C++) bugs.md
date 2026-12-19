@@ -9264,6 +9264,27 @@ error while formatting the selected coordinates. The same region is
 readable with `getregion`. Casa-rs returns the pixel statistics, including
 the analytic sample count of 8 and sum of 192.
 
+## Multi-beam imstat can reject a valid masked cube or report flux in incompatible units (#2818)
+
+On CASA 6.7.6.14, create a 2 × 2 × 1 × 3 Jy/beam cube with values
+1 through 12 in Fortran order. Give the three channels beams with major
+axes of 180, 210 and 240 arcsec and minor axes of 120 arcsec. Mask values
+below 5. The first channel is empty. Global `imstat(algorithm="fit-half")`
+reports no valid data. Selecting only channels 1 and 2 instead gives
+the valid integrated flux. For the global integral casa-rs skips empty
+channels and obtains the same result as that explicit selection. This
+also agrees with CASA's zero contribution for an empty channel in
+classical statistics.
+
+On a 9 × 9 × 1 × 4 cube with one central pixel per channel set to 1,
+2, 3 and 4, extend the beam sequence to 270 arcsec. Set the unit to
+`W/beam` or `K/beam`. With a single channel selected, CASA omits flux.
+Across the four channels it reports zero for `W/beam` or treats
+`K/beam` as plain kelvin. Neither is a valid conversion to flux.
+For multi-beam images casa-rs omits flux for these incompatible
+brightness units, consistent with its image tool. Plain `K`, `Jy/beam`
+and scaled units such as `mJy/beam` remain supported.
+
 ## Image statistics can use the wrong beam for a selected channel
 
 On a direction, Stokes and spectral cube with distinct beams for I and Q,
