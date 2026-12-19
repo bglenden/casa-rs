@@ -1043,3 +1043,48 @@ fn parallel_streaming_priors_separate_data_and_model_caches() {
         assert_gain_close(row.gains[0], base[row.antenna as usize], "solved gain");
     }
 }
+
+#[test]
+fn channel_selected_solve_prior_with_calwt_uses_unit_weight_factors() {
+    // Regression test for VLA 3C391 G1 (introduced in 8fcc704fed): streaming
+    // SolvePriorApply sets weight_factors_only=true and passes
+    // original_weight=None, so a channel subset selection (channels.rs) must
+    // scatter into a unit-weight base instead of failing with
+    // UnsupportedParameterShape for WEIGHT.
+    let base = [
+        Complex32::new(1.0, 0.0),
+        Complex32::from_polar(1.0, 0.3),
+        Complex32::from_polar(1.0, -0.2),
+    ];
+    let expected_time = (100.0 + 101.0 + 16.0 * 102.0) / 18.0;
+    let dir = TempDir::new().expect("tempdir");
+    let clusters = [(100.0, 1.0), (101.0, 1.0), (102.0, 2.0)]
+        .map(|(time, scale)| cluster(time, base.map(|gain| gain * scale)));
+    let ms_path = common::create_gain_solve_fixture_ms_from_clusters(dir.path(), &clusters);
+    let prior_rows = [(100.0, 1.0), (101.0, 1.0), (102.0, 2.0)]
+        .into_iter()
+        .flat_map(|(time, scale)| {
+            (0..3).map(move |antenna| prior_row(time, antenna, [Complex32::new(scale, 0.0); 2]))
+        })
+        .collect::<Vec<_>>();
+    let prior_g = calwt_prior(&dir.path().join("prior.gcal"), &prior_rows);
+
+    let caltable = dir.path().join("solved_chan_subset.tcal");
+    let mut request = gain_request(
+        caltable.clone(),
+        GainType::T,
+        GainSolveMode::AmplitudePhase,
+        GainSolveInterval::Infinite,
+    );
+    request.selection = MsSelection::new().spw_selector("0:0").expect("spw 0:0");
+    request.prior_calibration_tables = vec![prior_g];
+
+    run_gain_solve(&ms_path, &request).expect("solve T with channel subset and G calwt prior");
+
+    let rows = read_cal_rows(&caltable);
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert_close(row.time, expected_time, "channel-selected calwt TIME");
+        assert_gain_close(row.gains[0], base[row.antenna as usize], "solved gain");
+    }
+}

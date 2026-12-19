@@ -259,6 +259,10 @@ pub(super) fn apply_row(
             .or(input.original_weight_spectrum)
         {
             value
+        } else if input.weight_factors_only {
+            expanded =
+                ArrayValue::Float32(ArrayD::from_elem(IxDyn(input.data.shape()).f(), 1.0_f32));
+            &expanded
         } else {
             let Some(ArrayValue::Float32(weight)) = input.original_weight else {
                 return Err(ApplyExecutionError::UnsupportedParameterShape {
