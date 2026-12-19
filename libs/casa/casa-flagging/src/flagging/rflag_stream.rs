@@ -18,11 +18,40 @@ pub(super) fn stream_rflag_batches(
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     request: &FlagDataRequest,
     calculate: bool,
+    columns: Option<&mut ClipColumns>,
+    correlations: Option<&correlation::RflagCorrelations>,
+    active: bool,
+    widths: Option<&[u32]>,
+    averaged_time: Option<&TimeSelection>,
+) -> Result<ChangeSet, FlaggingError> {
+    stream_rflag_batches_impl(
+        ms,
+        selected_rows,
+        channel_selections,
+        request,
+        calculate,
+        columns,
+        correlations,
+        active,
+        widths,
+        averaged_time,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stream_rflag_batches_impl(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    request: &FlagDataRequest,
+    calculate: bool,
     mut columns: Option<&mut ClipColumns>,
     correlations: Option<&correlation::RflagCorrelations>,
     active: bool,
     widths: Option<&[u32]>,
     averaged_time: Option<&TimeSelection>,
+    use_tile_scan: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     let path = display_ms_path(ms);
     let timed = clip_time::ordered_baseline_chunks(
@@ -34,6 +63,26 @@ pub(super) fn stream_rflag_batches(
         request.cancellation.as_ref(),
     )?;
     if calculate {
+        if use_tile_scan
+            && widths.is_none()
+            && averaged_time.is_none()
+            && active
+            && request.rflag_window.is_some()
+            && let Some(data_col) = columns
+                .as_deref()
+                .and_then(ClipColumns::direct_stored_column)
+            && let Some(done) = super::rflag_tile_scan::try_rflag_tile_scan(
+                ms,
+                data_col,
+                &timed,
+                channel_selections,
+                request,
+                true,
+                correlations,
+            )?
+        {
+            return Ok(done);
+        }
         return calculate_streamed_rflag(
             ms,
             &timed,
@@ -57,6 +106,26 @@ pub(super) fn stream_rflag_batches(
             widths,
             request,
         )?;
+        if use_tile_scan
+            && widths.is_none()
+            && request.action.value()
+            && averaged_time.is_none()
+            && request.rflag_window.is_some()
+            && let Some(data_col) = columns
+                .as_deref()
+                .and_then(ClipColumns::direct_stored_column)
+            && let Some(done) = super::rflag_tile_scan::try_rflag_tile_scan(
+                ms,
+                data_col,
+                &timed,
+                channel_selections,
+                request,
+                false,
+                correlations,
+            )?
+        {
+            return Ok(done);
+        }
     }
 
     let batch_rows_limit = autoflag_batch_rows(ms, timed.first().map(|row| row.row));

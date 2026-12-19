@@ -114,10 +114,15 @@ mod dense_extend;
 pub(crate) mod rflag;
 mod rflag_fast;
 mod rflag_stream;
+mod rflag_tile_scan;
 mod samples;
 mod selection;
 pub(crate) mod tfcrop;
 mod tfcrop_stream;
+mod tfcrop_tile_scan;
+mod tile_scan;
+#[cfg(test)]
+mod tile_scan_tests;
 mod versions;
 mod write_flags;
 
@@ -1070,7 +1075,7 @@ struct ChangeSet {
     agent_skipped: bool,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FlagSummary {
     flagged_samples: usize,
     total_samples: usize,

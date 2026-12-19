@@ -43,12 +43,44 @@ pub(super) fn compute_tile_layout(
     (offset, offsets)
 }
 
+const BOOL_UNPACK_LUT: [[u8; 8]; 256] = {
+    let mut table = [[0u8; 8]; 256];
+    let mut byte = 0usize;
+    while byte < 256 {
+        let mut bit = 0usize;
+        while bit < 8 {
+            table[byte][bit] = ((byte >> bit) & 1) as u8;
+            bit += 1;
+        }
+        byte += 1;
+    }
+    table
+};
+
+/// Unpack LSB-first packed `TpBool` bits into `0u8`/`1u8` bytes without allocation.
+pub(super) fn unpack_bool_bits(packed: &[u8], dst: &mut [u8]) {
+    let full = dst.len() / 8;
+    let (chunks, tail) = dst.split_at_mut(full * 8);
+    for (out, &byte) in chunks
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(&packed[..full])
+    {
+        *out = BOOL_UNPACK_LUT[byte as usize];
+    }
+    if !tail.is_empty() {
+        tail.copy_from_slice(&BOOL_UNPACK_LUT[packed[full] as usize][..tail.len()]);
+    }
+}
+
 pub(super) fn read_tile_storage(src: &[u8], dt: CasacoreDataType, nrpixels: usize) -> Vec<u8> {
     match dt {
-        CasacoreDataType::TpBool => read_bool_bits(src, 0, nrpixels)
-            .into_iter()
-            .map(|value| if value { 1 } else { 0 })
-            .collect(),
+        CasacoreDataType::TpBool => {
+            let mut dst = vec![0u8; nrpixels];
+            unpack_bool_bits(src, &mut dst);
+            dst
+        }
         _ => src.to_vec(),
     }
 }
@@ -573,5 +605,31 @@ pub(super) fn array_memory_order_values<T: Clone>(array: &ArrayD<T>) -> Cow<'_, 
                 .expect("contiguous after as_standard_layout")
                 .to_vec(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpack_bool_bits_matches_bit_reference() {
+        for len in [0usize, 1, 7, 8, 9, 15, 16, 17, 1023, 1024, 1025] {
+            let byte_len = len.div_ceil(8);
+            let packed: Vec<u8> = (0..byte_len)
+                .map(|i| (i.wrapping_mul(73) ^ 0xA5) as u8)
+                .collect();
+            let mut actual = vec![9u8; len];
+            unpack_bool_bits(&packed, &mut actual);
+            let expected: Vec<u8> = (0..len)
+                .map(|pixel| u8::from((packed[pixel / 8] & (1 << (pixel % 8))) != 0))
+                .collect();
+            assert_eq!(actual, expected, "mismatch for len={len}");
+            assert_eq!(
+                read_tile_storage(&packed, CasacoreDataType::TpBool, len),
+                expected,
+                "read_tile_storage mismatch for len={len}"
+            );
+        }
     }
 }

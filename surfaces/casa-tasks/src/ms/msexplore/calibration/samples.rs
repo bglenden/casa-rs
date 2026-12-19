@@ -117,7 +117,7 @@ pub(super) fn points(
 
 fn append_points(
     table: &CalibrationTable,
-    (input, averaged_frequencies): (&[Solution<'_>], &[f64]),
+    (input, averaged_frequencies): (&[Solution], &[f64]),
     row: SampleCoordinates,
     selection: &Selection,
     request: &SeriesRequest<'_>,
@@ -347,7 +347,7 @@ impl Component {
 
     fn project(
         self,
-        input: &[Solution<'_>],
+        input: &[Solution],
         polarization: Polarization,
         channels: &[usize],
         coordinates: &SampleCoordinates,
@@ -387,7 +387,7 @@ impl Component {
 }
 
 fn average_cell(
-    input: &[Solution<'_>],
+    input: &[Solution],
     receptor: usize,
     channels: &[usize],
     average: &MsAverageSpec,

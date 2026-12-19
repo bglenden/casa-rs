@@ -14,11 +14,38 @@ pub(super) fn stream_tfcrop_batches(
     selected_rows: &[usize],
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     request: &FlagDataRequest,
+    columns: Option<&mut ClipColumns>,
+    correlations: Option<&TfcropCorrelations>,
+    options: Option<TfcropOptions>,
+    widths: Option<&[u32]>,
+    averaged_time: Option<&TimeSelection>,
+) -> Result<ChangeSet, FlaggingError> {
+    stream_tfcrop_batches_impl(
+        ms,
+        selected_rows,
+        channel_selections,
+        request,
+        columns,
+        correlations,
+        options,
+        widths,
+        averaged_time,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stream_tfcrop_batches_impl(
+    ms: &mut MeasurementSet,
+    selected_rows: &[usize],
+    channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
+    request: &FlagDataRequest,
     mut columns: Option<&mut ClipColumns>,
     correlations: Option<&TfcropCorrelations>,
     options: Option<TfcropOptions>,
     widths: Option<&[u32]>,
     averaged_time: Option<&TimeSelection>,
+    use_tile_scan: bool,
 ) -> Result<ChangeSet, FlaggingError> {
     let path = display_ms_path(ms);
     let timed = clip_time::ordered_baseline_chunks(
@@ -31,6 +58,27 @@ pub(super) fn stream_tfcrop_batches(
     )?;
     let mut changes = ChangeSet::default();
     let corr_admitted = correlations.is_none_or(TfcropCorrelations::has_setup);
+    if use_tile_scan
+        && widths.is_none()
+        && request.action.value()
+        && averaged_time.is_none()
+        && corr_admitted
+        && let Some(opts) = options.as_ref()
+        && let Some(data_col) = columns
+            .as_deref()
+            .and_then(ClipColumns::direct_stored_column)
+        && let Some(done) = super::tfcrop_tile_scan::try_tfcrop_tile_scan(
+            ms,
+            data_col,
+            &timed,
+            channel_selections,
+            request,
+            opts,
+            correlations,
+        )?
+    {
+        return Ok(done);
+    }
     let batch_rows_limit = autoflag_batch_rows(ms, selected_rows.first().copied());
     for batch in pack_baseline_batches(&timed, batch_rows_limit) {
         request.check_cancelled()?;

@@ -1,0 +1,758 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! Equivalence tests comparing ascending-row packed tile-scan `rflag`/`tfcrop`
+//! against the reference baseline-batch path.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use casa_core::{ArrayValue, Complex32, RecordField, RecordValue, ScalarValue, Value};
+use casa_ms::schema::main_table::OptionalMainColumn;
+use casa_ms::schema::{self, SubtableId};
+use casa_ms::{ColumnDef, MeasurementSet, MeasurementSetBuilder};
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
+use tempfile::TempDir;
+
+use super::clip_columns::ClipColumns;
+use super::correlation::{RflagCorrelations, TfcropCorrelations};
+use super::rflag_stream::stream_rflag_batches_impl;
+use super::tfcrop_stream::stream_tfcrop_batches_impl;
+use super::tfcrop_tile_scan::try_tfcrop_tile_scan_with_budget;
+use super::tile_scan::probe_packed_complex32;
+use super::{
+    ChangeSet, ChannelSelection, FlagDataColumn, FlagDataMode, FlagDataRequest, TfcropOptions,
+    parse_spw_selector,
+};
+
+const N_CORR: usize = 4;
+const SPW_CHANS: [usize; 2] = [16, 24];
+const TIME_BASE: f64 = 59_000.0 * 86_400.0;
+
+fn subtable_row(columns: &[ColumnDef], overrides: &[(&str, Value)]) -> RecordValue {
+    let mut fields = Vec::new();
+    for col in columns {
+        let value = overrides
+            .iter()
+            .find(|(name, _)| *name == col.name)
+            .map(|(_, val)| val.clone())
+            .unwrap_or(Value::Scalar(ScalarValue::Int32(0)));
+        fields.push(RecordField::new(col.name, value));
+    }
+    RecordValue::new(fields)
+}
+
+fn channel_map(spw: Option<&str>) -> Option<BTreeMap<i32, ChannelSelection>> {
+    spw.map(|expr| {
+        parse_spw_selector(expr)
+            .unwrap()
+            .into_iter()
+            .filter_map(|sel| sel.channels.map(|ch| (sel.spw_id, ch)))
+            .collect()
+    })
+}
+
+fn build_fixture_ms(root: &Path, name: &str, reverse_disk_order: bool) -> PathBuf {
+    let ms_path = root.join(name);
+    let mut ms = MeasurementSet::create(
+        &ms_path,
+        MeasurementSetBuilder::new().with_main_column(OptionalMainColumn::Data),
+    )
+    .expect("create fixture MS");
+    populate_fixture_subtables(&mut ms);
+    populate_fixture_rows(&mut ms, reverse_disk_order);
+    ms.save().expect("save MS");
+    ms_path
+}
+
+fn populate_fixture_subtables(ms: &mut MeasurementSet) {
+    // 3 antennas (baselines (0,1), (0,2), (1,2)).
+    for ant in 0..3 {
+        let row = subtable_row(
+            schema::antenna::REQUIRED_COLUMNS,
+            &[
+                (
+                    "NAME",
+                    Value::Scalar(ScalarValue::String(format!("ea0{ant}"))),
+                ),
+                (
+                    "STATION",
+                    Value::Scalar(ScalarValue::String(format!("S{ant}"))),
+                ),
+                (
+                    "TYPE",
+                    Value::Scalar(ScalarValue::String("GROUND-BASED".into())),
+                ),
+                ("MOUNT", Value::Scalar(ScalarValue::String("ALT-AZ".into()))),
+                (
+                    "POSITION",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(vec![3], vec![ant as f64 * 100.0, 0.0, 0.0])
+                            .unwrap(),
+                    )),
+                ),
+                (
+                    "OFFSET",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(vec![3], vec![0.0; 3]).unwrap(),
+                    )),
+                ),
+                ("DISH_DIAMETER", Value::Scalar(ScalarValue::Float64(25.0))),
+                ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ],
+        );
+        ms.subtable_mut(SubtableId::Antenna)
+            .unwrap()
+            .add_row(row)
+            .unwrap();
+    }
+
+    // 1 field.
+    let field_row = subtable_row(
+        schema::field::REQUIRED_COLUMNS,
+        &[
+            ("NAME", Value::Scalar(ScalarValue::String("TEST".into()))),
+            ("CODE", Value::Scalar(ScalarValue::String("".into()))),
+            ("TIME", Value::Scalar(ScalarValue::Float64(TIME_BASE))),
+            ("NUM_POLY", Value::Scalar(ScalarValue::Int32(0))),
+            (
+                "DELAY_DIR",
+                Value::Array(ArrayValue::Float64(
+                    ArrayD::from_shape_vec(vec![2, 1], vec![0.0, 0.0]).unwrap(),
+                )),
+            ),
+            (
+                "PHASE_DIR",
+                Value::Array(ArrayValue::Float64(
+                    ArrayD::from_shape_vec(vec![2, 1], vec![0.0, 0.0]).unwrap(),
+                )),
+            ),
+            (
+                "REFERENCE_DIR",
+                Value::Array(ArrayValue::Float64(
+                    ArrayD::from_shape_vec(vec![2, 1], vec![0.0, 0.0]).unwrap(),
+                )),
+            ),
+            ("SOURCE_ID", Value::Scalar(ScalarValue::Int32(0))),
+            ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+        ],
+    );
+    ms.subtable_mut(SubtableId::Field)
+        .unwrap()
+        .add_row(field_row)
+        .unwrap();
+
+    // 1 polarization: RR, RL, LR, LL (codes 5, 6, 7, 8).
+    let pol_row = subtable_row(
+        schema::polarization::REQUIRED_COLUMNS,
+        &[
+            ("NUM_CORR", Value::Scalar(ScalarValue::Int32(N_CORR as i32))),
+            (
+                "CORR_TYPE",
+                Value::Array(ArrayValue::Int32(
+                    ArrayD::from_shape_vec(vec![N_CORR], vec![5, 6, 7, 8]).unwrap(),
+                )),
+            ),
+            (
+                "CORR_PRODUCT",
+                Value::Array(ArrayValue::Int32(
+                    ArrayD::from_shape_vec(vec![2, 4], vec![0, 0, 1, 1, 0, 1, 0, 1]).unwrap(),
+                )),
+            ),
+            ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+        ],
+    );
+    ms.subtable_mut(SubtableId::Polarization)
+        .unwrap()
+        .add_row(pol_row)
+        .unwrap();
+
+    // 2 SPWs with distinct channel counts to exercise mixed-shape DDID splitting.
+    for (spw, &n_chan) in SPW_CHANS.iter().enumerate() {
+        let freqs: Vec<f64> = (0..n_chan)
+            .map(|k| 1.0e9 + spw as f64 * 1.0e8 + k as f64 * 1.0e6)
+            .collect();
+        let widths = vec![1.0e6; n_chan];
+        let spw_row = subtable_row(
+            schema::spectral_window::REQUIRED_COLUMNS,
+            &[
+                ("NUM_CHAN", Value::Scalar(ScalarValue::Int32(n_chan as i32))),
+                (
+                    "NAME",
+                    Value::Scalar(ScalarValue::String(format!("SPW{spw}"))),
+                ),
+                (
+                    "REF_FREQUENCY",
+                    Value::Scalar(ScalarValue::Float64(freqs[0])),
+                ),
+                (
+                    "CHAN_FREQ",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(vec![n_chan], freqs).unwrap(),
+                    )),
+                ),
+                (
+                    "CHAN_WIDTH",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(vec![n_chan], widths.clone()).unwrap(),
+                    )),
+                ),
+                (
+                    "EFFECTIVE_BW",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(vec![n_chan], widths.clone()).unwrap(),
+                    )),
+                ),
+                (
+                    "RESOLUTION",
+                    Value::Array(ArrayValue::Float64(
+                        ArrayD::from_shape_vec(vec![n_chan], widths).unwrap(),
+                    )),
+                ),
+                (
+                    "TOTAL_BANDWIDTH",
+                    Value::Scalar(ScalarValue::Float64(n_chan as f64 * 1.0e6)),
+                ),
+                ("MEAS_FREQ_REF", Value::Scalar(ScalarValue::Int32(5))),
+                ("NET_SIDEBAND", Value::Scalar(ScalarValue::Int32(2))),
+                ("IF_CONV_CHAIN", Value::Scalar(ScalarValue::Int32(0))),
+                ("FREQ_GROUP", Value::Scalar(ScalarValue::Int32(0))),
+                (
+                    "FREQ_GROUP_NAME",
+                    Value::Scalar(ScalarValue::String("".into())),
+                ),
+                ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ],
+        );
+        ms.subtable_mut(SubtableId::SpectralWindow)
+            .unwrap()
+            .add_row(spw_row)
+            .unwrap();
+        let dd_row = subtable_row(
+            schema::data_description::REQUIRED_COLUMNS,
+            &[
+                (
+                    "SPECTRAL_WINDOW_ID",
+                    Value::Scalar(ScalarValue::Int32(spw as i32)),
+                ),
+                ("POLARIZATION_ID", Value::Scalar(ScalarValue::Int32(0))),
+                ("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            ],
+        );
+        ms.subtable_mut(SubtableId::DataDescription)
+            .unwrap()
+            .add_row(dd_row)
+            .unwrap();
+    }
+}
+
+fn populate_fixture_rows(ms: &mut MeasurementSet, reverse_disk_order: bool) {
+    // Build rows: (0,1) has 12 times (>winsize=7), (0,2) has 2 times (<winsize=7),
+    // (1,2) has 10 times; spread across 2 scans and both SPWs.
+    let mut specs = Vec::new();
+    for spw in 0..2i32 {
+        for (bl, count) in [([0, 1], 12usize), ([0, 2], 2usize), ([1, 2], 10usize)] {
+            for t in 0..count {
+                let scan = if t < count / 2 { 1 } else { 2 };
+                specs.push((spw, bl, t, scan));
+            }
+        }
+    }
+    if reverse_disk_order {
+        specs.reverse();
+    }
+
+    for (spw, [a1, a2], t, scan) in specs {
+        let n_chan = SPW_CHANS[spw as usize];
+        let mut vis = Vec::with_capacity(N_CORR * n_chan);
+        let mut flags = Vec::with_capacity(N_CORR * n_chan);
+        for k in 0..n_chan {
+            for c in 0..N_CORR {
+                let seed =
+                    ((spw as usize * 17 + a1 as usize * 7 + a2 as usize * 13 + t * 5 + k * 3 + c)
+                        % 19) as f32;
+                let mut re = 1.0 + 0.03 * (seed - 9.0) + 0.01 * k as f32;
+                let mut im = 0.02 * (seed - 9.0) - 0.005 * t as f32;
+                // Narrowband RFI spike.
+                if (t == 3 || t == 4) && k == 5 && c == 0 {
+                    re += 40.0;
+                    im += 15.0;
+                }
+                // Cross-hand RFI spike on RL/LR.
+                if t == 7 && k == 11 && (c == 1 || c == 2) {
+                    re += 35.0;
+                    im -= 20.0;
+                }
+                // Broadband time spike to trigger extendflags across channels/pols.
+                if t == 8 && k < (n_chan * 9) / 10 && c == 3 {
+                    re += 50.0;
+                    im += 30.0;
+                }
+                // Asymmetric pre-existing flags (important for Stokes I!).
+                let flagged = (t == 2 && k == 4 && c == 0)
+                    || (t == 6 && k == 8 && c == 3)
+                    || (t == 1 && k == 2 && c == 1);
+                vis.push(Complex32::new(re, im));
+                flags.push(flagged);
+            }
+        }
+        let time = TIME_BASE + (t as f64) * 10.0 + (scan as f64) * 100.0;
+        let row_record = RecordValue::new(vec![
+            RecordField::new("ANTENNA1", Value::Scalar(ScalarValue::Int32(a1))),
+            RecordField::new("ANTENNA2", Value::Scalar(ScalarValue::Int32(a2))),
+            RecordField::new("ARRAY_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(spw))),
+            RecordField::new("EXPOSURE", Value::Scalar(ScalarValue::Float64(10.0))),
+            RecordField::new("FEED1", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("FEED2", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("FIELD_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            RecordField::new("INTERVAL", Value::Scalar(ScalarValue::Float64(10.0))),
+            RecordField::new("OBSERVATION_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("PROCESSOR_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("SCAN_NUMBER", Value::Scalar(ScalarValue::Int32(scan))),
+            RecordField::new("STATE_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
+            RecordField::new("TIME_CENTROID", Value::Scalar(ScalarValue::Float64(time))),
+            RecordField::new(
+                "UVW",
+                Value::Array(ArrayValue::Float64(
+                    ArrayD::from_shape_vec(vec![3], vec![10.0 + t as f64, 20.0, 0.0]).unwrap(),
+                )),
+            ),
+            RecordField::new(
+                "WEIGHT",
+                Value::Array(ArrayValue::Float32(
+                    ArrayD::from_shape_vec(vec![N_CORR], vec![1.0; N_CORR]).unwrap(),
+                )),
+            ),
+            RecordField::new(
+                "SIGMA",
+                Value::Array(ArrayValue::Float32(
+                    ArrayD::from_shape_vec(vec![N_CORR], vec![1.0; N_CORR]).unwrap(),
+                )),
+            ),
+            RecordField::new(
+                "DATA",
+                Value::Array(ArrayValue::Complex32(
+                    ArrayD::from_shape_vec(IxDyn(&[N_CORR, n_chan]).f(), vis).unwrap(),
+                )),
+            ),
+            RecordField::new(
+                "FLAG",
+                Value::Array(ArrayValue::Bool(
+                    ArrayD::from_shape_vec(IxDyn(&[N_CORR, n_chan]).f(), flags).unwrap(),
+                )),
+            ),
+        ]);
+        ms.main_table_mut().add_row(row_record).unwrap();
+    }
+}
+
+fn read_all_flags(path: &Path) -> (Vec<ArrayD<bool>>, Vec<bool>) {
+    let ms = MeasurementSet::open(path).unwrap();
+    let table = ms.main_table();
+    let rows: Vec<usize> = (0..table.row_count()).collect();
+    let flags = table
+        .column_accessor("FLAG")
+        .unwrap()
+        .array_cells_owned_uncached(&rows)
+        .unwrap()
+        .into_iter()
+        .map(|cell| match cell.unwrap() {
+            ArrayValue::Bool(arr) => arr,
+            other => panic!("expected Bool FLAG, found {other:?}"),
+        })
+        .collect();
+    let flag_rows = table
+        .column_accessor("FLAG_ROW")
+        .unwrap()
+        .scalar_cells_owned_for_rows(&rows)
+        .unwrap()
+        .into_iter()
+        .map(|cell| match cell.unwrap() {
+            ScalarValue::Bool(v) => v,
+            other => panic!("expected Bool FLAG_ROW, found {other:?}"),
+        })
+        .collect();
+    (flags, flag_rows)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let target = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_recursive(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn compare_rflag(
+    base: &Path,
+    label: &str,
+    corr: Option<&str>,
+    spw: Option<&str>,
+    extendflags: bool,
+    combinescans: bool,
+    calculate: bool,
+) {
+    let tmp = TempDir::new().unwrap();
+    let path_fast = tmp.path().join("fast.ms");
+    let path_ref = tmp.path().join("ref.ms");
+    copy_dir_recursive(base, &path_fast);
+    copy_dir_recursive(base, &path_ref);
+
+    let channel_selections = channel_map(spw);
+    let mut request = FlagDataRequest {
+        casa_row_selection: true,
+        mode: FlagDataMode::Rflag,
+        data_column: FlagDataColumn::Data,
+        correlation: corr.map(str::to_string),
+        extendflags,
+        combinescans,
+        rflag_window: Some(7),
+        timedevscale: 3.0,
+        freqdevscale: 3.0,
+        ..FlagDataRequest::default()
+    };
+    if calculate {
+        request.rflag_calculate = Some(true);
+    }
+
+    let run = |path: &Path, use_tile_scan: bool| -> ChangeSet {
+        let mut ms = MeasurementSet::open(path).unwrap();
+        let rows: Vec<usize> = (0..ms.main_table().row_count()).collect();
+        if use_tile_scan {
+            assert!(
+                probe_packed_complex32(&ms, "DATA", 0, "fixture").unwrap(),
+                "{label}: fixture must support packed Complex32 tile scan"
+            );
+        }
+        let corrs =
+            RflagCorrelations::read(&ms, request.correlation.as_deref(), FlagDataColumn::Data)
+                .unwrap();
+        let mut cols = ClipColumns::bind(ms.main_table(), FlagDataColumn::Data, false, None)
+            .unwrap()
+            .unwrap();
+        stream_rflag_batches_impl(
+            &mut ms,
+            &rows,
+            channel_selections.as_ref(),
+            &request,
+            calculate,
+            Some(&mut cols),
+            Some(&corrs),
+            true,
+            None,
+            None,
+            use_tile_scan,
+        )
+        .unwrap()
+    };
+
+    let fast = run(&path_fast, true);
+    let reference = run(&path_ref, false);
+    assert_eq!(
+        fast.changed_samples, reference.changed_samples,
+        "{label}: changed_samples"
+    );
+    match (fast.thresholds, reference.thresholds) {
+        (Some((ft, ff)), Some((rt, rf))) => {
+            assert!(
+                (ft - rt).abs() <= 1e-13 * rt.abs().max(1.0),
+                "{label}: timedev {ft} vs {rt}"
+            );
+            assert!(
+                (ff - rf).abs() <= 1e-13 * rf.abs().max(1.0),
+                "{label}: freqdev {ff} vs {rf}"
+            );
+        }
+        (a, b) => assert_eq!(a, b, "{label}: thresholds"),
+    }
+    match (&fast.rflag_report, &reference.rflag_report) {
+        (Some(fr), Some(rr)) => {
+            assert_eq!(fr.timedev.len(), rr.timedev.len(), "{label}: timedev len");
+            for (a, b) in fr.timedev.iter().zip(&rr.timedev) {
+                assert_eq!(a[0], b[0]);
+                assert_eq!(a[1], b[1]);
+                assert!(
+                    (a[2] - b[2]).abs() <= 1e-13 * b[2].abs().max(1.0),
+                    "{label}: timedev {a:?} vs {b:?}"
+                );
+            }
+            assert_eq!(fr.freqdev.len(), rr.freqdev.len(), "{label}: freqdev len");
+            for (a, b) in fr.freqdev.iter().zip(&rr.freqdev) {
+                assert_eq!(a[0], b[0]);
+                assert_eq!(a[1], b[1]);
+                assert!(
+                    (a[2] - b[2]).abs() <= 1e-13 * b[2].abs().max(1.0),
+                    "{label}: freqdev {a:?} vs {b:?}"
+                );
+            }
+        }
+        (a, b) => assert_eq!(a, b, "{label}: rflag_report"),
+    }
+    if !calculate {
+        assert_eq!(fast.summary, reference.summary, "{label}: summary");
+        let (ff, ffr) = read_all_flags(&path_fast);
+        let (rf, rfr) = read_all_flags(&path_ref);
+        assert_eq!(ff, rf, "{label}: FLAG mismatch");
+        assert_eq!(ffr, rfr, "{label}: FLAG_ROW mismatch");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_tfcrop(
+    base: &Path,
+    label: &str,
+    corr: Option<&str>,
+    spw: Option<&str>,
+    max_pieces: usize,
+    extendflags: bool,
+    combinescans: bool,
+    force_multipass_budget: Option<usize>,
+) {
+    let tmp = TempDir::new().unwrap();
+    let path_fast = tmp.path().join("fast.ms");
+    let path_ref = tmp.path().join("ref.ms");
+    copy_dir_recursive(base, &path_fast);
+    copy_dir_recursive(base, &path_ref);
+
+    let channel_selections = channel_map(spw);
+    let options = TfcropOptions {
+        max_pieces,
+        ..TfcropOptions::default()
+    };
+    let request = FlagDataRequest {
+        casa_row_selection: true,
+        mode: FlagDataMode::Tfcrop,
+        data_column: FlagDataColumn::Data,
+        correlation: corr.map(str::to_string),
+        extendflags,
+        combinescans,
+        timecutoff: 3.0,
+        freqcutoff: 3.0,
+        tfcrop: Some(options),
+        ..FlagDataRequest::default()
+    };
+
+    let fast = {
+        let mut ms = MeasurementSet::open(&path_fast).unwrap();
+        let rows: Vec<usize> = (0..ms.main_table().row_count()).collect();
+        assert!(
+            probe_packed_complex32(&ms, "DATA", 0, "fixture").unwrap(),
+            "{label}: fixture must support packed Complex32 tile scan"
+        );
+        let corrs =
+            TfcropCorrelations::read(&ms, request.correlation.as_deref(), FlagDataColumn::Data)
+                .unwrap();
+        if let Some(budget) = force_multipass_budget {
+            let timed = super::clip_time::ordered_baseline_chunks(
+                &ms,
+                &rows,
+                request.time_chunk,
+                request.combinescans,
+                "fixture",
+                None,
+            )
+            .unwrap();
+            try_tfcrop_tile_scan_with_budget(
+                &mut ms,
+                "DATA",
+                &timed,
+                channel_selections.as_ref(),
+                &request,
+                &options,
+                Some(&corrs),
+                budget,
+            )
+            .unwrap()
+            .expect("multipass tile scan must run")
+        } else {
+            let mut cols = ClipColumns::bind(ms.main_table(), FlagDataColumn::Data, false, None)
+                .unwrap()
+                .unwrap();
+            stream_tfcrop_batches_impl(
+                &mut ms,
+                &rows,
+                channel_selections.as_ref(),
+                &request,
+                Some(&mut cols),
+                Some(&corrs),
+                Some(options),
+                None,
+                None,
+                true,
+            )
+            .unwrap()
+        }
+    };
+    let reference = {
+        let mut ms = MeasurementSet::open(&path_ref).unwrap();
+        let rows: Vec<usize> = (0..ms.main_table().row_count()).collect();
+        let corrs =
+            TfcropCorrelations::read(&ms, request.correlation.as_deref(), FlagDataColumn::Data)
+                .unwrap();
+        let mut cols = ClipColumns::bind(ms.main_table(), FlagDataColumn::Data, false, None)
+            .unwrap()
+            .unwrap();
+        stream_tfcrop_batches_impl(
+            &mut ms,
+            &rows,
+            channel_selections.as_ref(),
+            &request,
+            Some(&mut cols),
+            Some(&corrs),
+            Some(options),
+            None,
+            None,
+            false,
+        )
+        .unwrap()
+    };
+
+    assert_eq!(
+        fast.changed_samples, reference.changed_samples,
+        "{label}: changed_samples"
+    );
+    assert_eq!(fast.summary, reference.summary, "{label}: summary");
+    let (ff, ffr) = read_all_flags(&path_fast);
+    let (rf, rfr) = read_all_flags(&path_ref);
+    assert_eq!(ff, rf, "{label}: FLAG mismatch");
+    assert_eq!(ffr, rfr, "{label}: FLAG_ROW mismatch");
+}
+
+#[test]
+fn rflag_tile_scan_matches_reference_across_modes() {
+    let tmp = TempDir::new().unwrap();
+    let ordered = build_fixture_ms(tmp.path(), "ordered.ms", false);
+    let reversed = build_fixture_ms(tmp.path(), "reversed.ms", true);
+
+    for (name, base) in [("ordered", &ordered), ("reversed", &reversed)] {
+        compare_rflag(
+            base,
+            &format!("{name}_calc_scans"),
+            None,
+            None,
+            false,
+            false,
+            true,
+        );
+        compare_rflag(
+            base,
+            &format!("{name}_calc_comb"),
+            None,
+            None,
+            false,
+            true,
+            true,
+        );
+        compare_rflag(
+            base,
+            &format!("{name}_all_noext"),
+            Some("ABS_ALL"),
+            None,
+            false,
+            false,
+            false,
+        );
+        compare_rflag(
+            base,
+            &format!("{name}_all_ext"),
+            Some("ABS_ALL"),
+            None,
+            true,
+            true,
+            false,
+        );
+        compare_rflag(
+            base,
+            &format!("{name}_rrll_ext"),
+            Some("ABS_RR,ABS_LL"),
+            None,
+            true,
+            false,
+            false,
+        );
+        compare_rflag(
+            base,
+            &format!("{name}_rllr_noext"),
+            Some("ABS_RL,ABS_LR"),
+            None,
+            false,
+            true,
+            false,
+        );
+        compare_rflag(
+            base,
+            &format!("{name}_spw_chan_ext"),
+            Some("ABS_ALL"),
+            Some("0:2~12"),
+            true,
+            false,
+            false,
+        );
+    }
+}
+
+#[test]
+fn tfcrop_tile_scan_matches_reference_across_modes() {
+    let tmp = TempDir::new().unwrap();
+    let ordered = build_fixture_ms(tmp.path(), "ordered.ms", false);
+    let reversed = build_fixture_ms(tmp.path(), "reversed.ms", true);
+
+    for (name, base) in [("ordered", &ordered), ("reversed", &reversed)] {
+        compare_tfcrop(
+            base,
+            &format!("{name}_p5_rllr_noext"),
+            Some("ABS_RL,ABS_LR"),
+            None,
+            5,
+            false,
+            true,
+            None,
+        );
+        compare_tfcrop(
+            base,
+            &format!("{name}_p2_rrll_ext"),
+            Some("ABS_RR,ABS_LL"),
+            None,
+            2,
+            true,
+            false,
+            None,
+        );
+        compare_tfcrop(
+            base,
+            &format!("{name}_stokes_i_ext"),
+            Some("ABS_I"),
+            None,
+            5,
+            true,
+            true,
+            None,
+        );
+        compare_tfcrop(
+            base,
+            &format!("{name}_spw_chan_ext"),
+            Some("ABS_ALL"),
+            Some("0:2~12"),
+            3,
+            true,
+            false,
+            None,
+        );
+        compare_tfcrop(
+            base,
+            &format!("{name}_multipass"),
+            Some("ABS_ALL"),
+            None,
+            5,
+            true,
+            true,
+            Some(4096),
+        );
+    }
+}
