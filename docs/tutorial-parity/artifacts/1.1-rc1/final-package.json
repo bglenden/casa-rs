@@ -857,7 +857,7 @@
   "tutorials": {
     "executable": 27,
     "carried_forward": 15,
-    "fresh_pairs": 2,
+    "fresh_pairs": 3,
     "fresh_native_with_preserved_casa": 0,
     "pending": [
       "alma_antennae_band7_imaging",
@@ -868,22 +868,21 @@
       "vla_3c129_pband_continuum",
       "vla_mg0414_pband_line",
       "vla_irc10216_spectral_line",
-      "vla_g55_imaging",
-      "vla_sgra_source_subtraction"
+      "vla_g55_imaging"
     ],
     "verdicts": {
       "Pass": 9,
       "CASA bug": 4,
-      "Accepted diff": 3,
+      "Accepted diff": 4,
       "Deferred": 1,
       "Fail": 0
     },
     "registry_sha256": "0e818be52ef61d16a2c241a06bebe6db81817435deb5638e260f767acac64101",
     "reference_evidence": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
-    "guide_records_sha256": "9f3d9589f4d144ed18ca50b0575afae4b8211d1cad5639ffa66c3a72cbc0b5c9",
+    "guide_records_sha256": "39952a1b15ca5056a6eaa934b888b623fcbf1ba10f333331214212ef108c618e",
     "oracle_archives_sha256": "d3ba4d3f59a0bcc7a7257b73678a85059c980e2904989e4ece19be9e8bc43210",
-    "comparison_sha256": "692512cb85330cfd07dc4f5614d5eee6a06b4846d651858b528e6549f293a9b4",
-    "plot_count": 132,
+    "comparison_sha256": "65030beee4cfaefa4a40f84cc6dfbb869d4abf7003e1dea29b0db981a0a4b4ec",
+    "plot_count": 135,
     "python": "3.12.12",
     "wheel": "1.1.0rc1",
     "casa": "6.7.6-14",
@@ -894,7 +893,36 @@
     "sequence": "One guide at a time, CASA first for paired runs. Original CASA timings for the archived references.",
     "fresh_native": [
       "alma_first_look_line_imaging",
-      "alma_iras16293_band9_imaging"
-    ]
+      "alma_iras16293_band9_imaging",
+      "vla_sgra_source_subtraction"
+    ],
+    "time_reference": {
+      "matches_full_casa": true,
+      "rows": 41,
+      "last": {
+        "MJD": 57754.0,
+        "dUTC": 37.0,
+        "Offset": 41317.0,
+        "Multiplier": 0.0
+      },
+      "provenance": {
+        "generated_at_utc": "2026-04-09T16:32:00Z",
+        "casarundata_version": "casarundata-2026.02.19-1.tar.gz",
+        "measures_version": "WSRT_Measures_20260408-160001.ztar",
+        "measures_site": "https://www.astron.nl/iers/",
+        "included_paths": [
+          "readme.txt",
+          "geodetic",
+          "ephemerides/DE200",
+          "ephemerides/DE405",
+          "ephemerides/VGEO",
+          "ephemerides/VTOP",
+          "ephemerides/JPL-Horizons",
+          "ephemerides/Sources",
+          "ephemerides/Lines"
+        ]
+      },
+      "warning": "CASA reported the age of the snapshot TAI_UTC table. All 41 rows and four columns match the full Mac CASA table exactly."
+    }
   }
 }

@@ -213,5 +213,309 @@
       ]
     ],
     "raw_comparison_sha256": "5f8bce3c022ea87965bb3e1a7c8399434d3b4a6e04eddb4f3c5dd012e483081e"
+  },
+  "vla_sgra_source_subtraction": {
+    "verdict": "Accepted diff",
+    "analysis": "All 371,851,520 sample flags agree. For 315,852,252 commonly unflagged samples the largest column NRMS is `5.80e-8` or less. The fit, all plots and 53 of 63 images pass. The ten differences follow the [reviewed Högbom near-ties](../../vla-source-subtraction.md) in initial C, the subtracted C model and B and C after insertion. The restored subtracted C image passes at `2.25e-4`. No pixel masks differ.",
+    "controls": [
+      "In this run the B and C inserted images differ by `0.00622` and `0.01717` NRMS, above the registry observations of `0.00533` and `0.00939`. We repeated each 5,000-iteration call on independent copies of the same CASA insertion MS. RC1 and published RC3 returned identical restored, residual, model and PSF arrays and masks. Both took four major cycles. Before CLEAN both wheels agree with CASA to within `9.38e-5` residual NRMS.",
+      "For each inserted configuration we copied each independent final model to fresh prefixes and ran `niter=0` on the shared data. Every input model remained pixel-identical. The [four paired controls](guide-controls.json) give maximum restored NRMS `7.94e-6`, residual NRMS `8.32e-5` and zero mask differences. Holding the component choices fixed removes the excess differences.",
+      "The model choice still affects peak measurements. In C, CASA evaluated its own model at 19.645 mJy/beam peak absolute residual and the native model at 21.010 mJy/beam, up 6.95% compared with 6.2% in the earlier control. Residual RMS fell 0.46%. These effects remain visible in the independent scores."
+    ],
+    "reviewed_products": [
+      [
+        "images",
+        "GC-addPNT-B.image"
+      ],
+      [
+        "images",
+        "GC-addPNT-B.model"
+      ],
+      [
+        "images",
+        "GC-addPNT-B.residual"
+      ],
+      [
+        "images",
+        "GC-addPNT-C.image"
+      ],
+      [
+        "images",
+        "GC-addPNT-C.model"
+      ],
+      [
+        "images",
+        "GC-addPNT-C.residual"
+      ],
+      [
+        "images",
+        "SgrA-Conly-noPNT.model"
+      ],
+      [
+        "images",
+        "SgrA-Conly.image"
+      ],
+      [
+        "images",
+        "SgrA-Conly.model"
+      ],
+      [
+        "images",
+        "SgrA-Conly.residual"
+      ]
+    ],
+    "raw_comparison_sha256": "9ebcd35df3cebfc9e0dda835c8884090bfa948a707273096e1c598a3af092a68",
+    "shared_casa_insertion_measurement_sets": {
+      "B-0-rc1-rc3": {
+        "psf": {
+          "nrms": 0.0,
+          "masks": 0
+        },
+        "sumwt": {
+          "nrms": 0.0,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 0.0,
+          "masks": 0
+        }
+      },
+      "B-0-rc1-casa": {
+        "psf": {
+          "nrms": 7.919550139725765e-06,
+          "masks": 0
+        },
+        "sumwt": {
+          "nrms": 9.44590559955706e-06,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 1.0211928463973796e-05,
+          "masks": 0
+        }
+      },
+      "B-0-rc3-casa": {
+        "psf": {
+          "nrms": 7.919550139725765e-06,
+          "masks": 0
+        },
+        "sumwt": {
+          "nrms": 9.44590559955706e-06,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 1.0211928463973796e-05,
+          "masks": 0
+        }
+      },
+      "B-5000-rc1-rc3": {
+        "psf": {
+          "nrms": 0.0,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 0.0,
+          "masks": 0
+        },
+        "model": {
+          "nrms": 0.0,
+          "masks": 0
+        },
+        "image": {
+          "nrms": 0.0,
+          "masks": 0
+        }
+      },
+      "B-5000-rc1-casa": {
+        "psf": {
+          "nrms": 7.919550139725765e-06,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 0.03300756460075519,
+          "masks": 0
+        },
+        "model": {
+          "nrms": 0.09273961735956474,
+          "masks": 0
+        },
+        "image": {
+          "nrms": 0.0053441376034279705,
+          "masks": 0
+        }
+      },
+      "B-5000-rc3-casa": {
+        "psf": {
+          "nrms": 7.919550139725765e-06,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 0.03300756460075519,
+          "masks": 0
+        },
+        "model": {
+          "nrms": 0.09273961735956474,
+          "masks": 0
+        },
+        "image": {
+          "nrms": 0.0053441376034279705,
+          "masks": 0
+        }
+      },
+      "C-0-rc1-rc3": {
+        "psf": {
+          "nrms": 4.914922893494201e-08,
+          "masks": 0
+        },
+        "sumwt": {
+          "nrms": 0.0,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 0.0,
+          "masks": 0
+        }
+      },
+      "C-0-rc1-casa": {
+        "psf": {
+          "nrms": 2.7734992245161912e-05,
+          "masks": 0
+        },
+        "sumwt": {
+          "nrms": 9.52010868491374e-06,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 9.376599884908734e-05,
+          "masks": 0
+        }
+      },
+      "C-0-rc3-casa": {
+        "psf": {
+          "nrms": 2.7734754128561575e-05,
+          "masks": 0
+        },
+        "sumwt": {
+          "nrms": 9.52010868491374e-06,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 9.376599884908734e-05,
+          "masks": 0
+        }
+      },
+      "C-5000-rc1-rc3": {
+        "psf": {
+          "nrms": 0.0,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 0.0,
+          "masks": 0
+        },
+        "model": {
+          "nrms": 0.0,
+          "masks": 0
+        },
+        "image": {
+          "nrms": 0.0,
+          "masks": 0
+        }
+      },
+      "C-5000-rc1-casa": {
+        "psf": {
+          "nrms": 2.7734992245161912e-05,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 0.08839901924739453,
+          "masks": 0
+        },
+        "model": {
+          "nrms": 0.8482987964002686,
+          "masks": 0
+        },
+        "image": {
+          "nrms": 0.01137533716636251,
+          "masks": 0
+        }
+      },
+      "C-5000-rc3-casa": {
+        "psf": {
+          "nrms": 2.7734992245161912e-05,
+          "masks": 0
+        },
+        "residual": {
+          "nrms": 0.08839901924739453,
+          "masks": 0
+        },
+        "model": {
+          "nrms": 0.8482987964002686,
+          "masks": 0
+        },
+        "image": {
+          "nrms": 0.01137533716636251,
+          "masks": 0
+        }
+      }
+    },
+    "fixed_models": {
+      "B-casa": {
+        "image": {
+          "nrms": 2.7265264694327583e-06,
+          "mask_differences": 0,
+          "casa_rms": 0.017802384656442342,
+          "casa_abs_peak": 1.0105746984481812
+        },
+        "residual": {
+          "nrms": 1.3913920681946357e-05,
+          "mask_differences": 0,
+          "casa_rms": 0.0034183119102979844,
+          "casa_abs_peak": 0.007310520391911268
+        }
+      },
+      "B-native": {
+        "image": {
+          "nrms": 2.7291426439795136e-06,
+          "mask_differences": 0,
+          "casa_rms": 0.017798055087300292,
+          "casa_abs_peak": 1.0099947452545166
+        },
+        "residual": {
+          "nrms": 1.392418879034078e-05,
+          "mask_differences": 0,
+          "casa_rms": 0.0034171096200740023,
+          "casa_abs_peak": 0.007498296909034252
+        }
+      },
+      "C-casa": {
+        "image": {
+          "nrms": 7.93740968321142e-06,
+          "mask_differences": 0,
+          "casa_rms": 0.11114861035810561,
+          "casa_abs_peak": 1.1115728616714478
+        },
+        "residual": {
+          "nrms": 8.31584992045312e-05,
+          "mask_differences": 0,
+          "casa_rms": 0.008610229673318995,
+          "casa_abs_peak": 0.019644994288682938
+        }
+      },
+      "C-native": {
+        "image": {
+          "nrms": 7.900763147185508e-06,
+          "mask_differences": 0,
+          "casa_rms": 0.11114256574199298,
+          "casa_abs_peak": 1.1029980182647705
+        },
+        "residual": {
+          "nrms": 8.308884646656561e-05,
+          "mask_differences": 0,
+          "casa_rms": 0.008570471076235955,
+          "casa_abs_peak": 0.02100951597094536
+        }
+      }
+    }
   }
 }

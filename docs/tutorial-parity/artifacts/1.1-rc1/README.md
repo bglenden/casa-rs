@@ -82,9 +82,13 @@ identifiers, timings and 122 paired plots remain attached to those runs.
 
 ### Tutorial progress
 
-We reviewed 2 of 12 planned RC1 runs, including 2 fresh pairs
+We reviewed 3 of 12 planned RC1 runs, including 3 fresh pairs
 and 0 native runs against archived CASA products.
 The [oracle inventory](oracle-archives.json) preserves reference hashes.
+
+CASA warned that its leap-second table was old. All 41 rows and four
+columns of the trimmed snapshot’s `TAI_UTC` table matched the full CASA
+runtime table on this Mac. Both end at 37 s on MJD 57754.
 
 ## Reproducing Antennae Band 7
 

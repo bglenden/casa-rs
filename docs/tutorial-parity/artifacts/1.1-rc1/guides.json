@@ -8590,6 +8590,806 @@
       "verdict": "Pass"
     },
     {
+      "id": "vla_sgra_source_subtraction",
+      "guide_oldid": 42447,
+      "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Source_Subtraction_Topical_Guide",
+      "candidate_script_sha256": "664eee740bd23d5f122f69e55589ea838ee9bdf0ffb758888afeba6e6cc4c96c",
+      "rc1_script_sha256": "664eee740bd23d5f122f69e55589ea838ee9bdf0ffb758888afeba6e6cc4c96c",
+      "casa_script_sha256": "664eee740bd23d5f122f69e55589ea838ee9bdf0ffb758888afeba6e6cc4c96c",
+      "phase": "1.1",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://casa.nrao.edu/Data/EVLA/SgrA/VLA-combination-SgrA-files.tar.gz",
+          "filename": "VLA-combination-SgrA-files.tar.gz",
+          "sha256": "cba1b12fe3be37280c8c690c37864ccba607d7184e4cca665ed7ae499ef6bb66",
+          "extract": true,
+          "requires": [
+            "VLA-SgrA-Sband-Aconfig.ms",
+            "VLA-SgrA-Sband-Bconfig.ms",
+            "VLA-SgrA-Sband-Cconfig.ms"
+          ],
+          "bytes": 1457454057
+        }
+      ],
+      "state": "failed",
+      "runs": [
+        {
+          "native_build": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 454.293,
+          "native_seconds": 212.384,
+          "casa_log_sha256": "013657c7ef91385387e42e2a05fd30e27ed084871bbbebdade76880657b0ec6c",
+          "native_log_sha256": "d6c590e919d9b4115c8b3f9019a1283884848d949d95ac0ce47c4c184970c3fb",
+          "compare_log_sha256": "dd3776409122a27bffcc31820487fcf51314b7ea75b2cdfc14eae408e671f720",
+          "original_comparison_sha256": "9ebcd35df3cebfc9e0dda835c8884090bfa948a707273096e1c598a3af092a68",
+          "casa_summary_sha256": "5b2d2783d0edf069a0424c4786bad8b91afd361d7aa7525528e918940d9a16fa",
+          "native_summary_sha256": "bdc78fed0287a84631ccc9c8022f165ceefccc581b22465fcef18d558189a82b",
+          "state": "failed",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "vla_sgra_source_subtraction",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 1,
+                  "scans": 1,
+                  "rows": 528000
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 1,
+                  "scans": 1,
+                  "rows": 528000
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "VLA-SgrA-Sband-Aconfig-sub.ms": {
+                "rows": 528000,
+                "native_rows": 528000,
+                "samples": 67584000,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 58319860,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 3.520380010880734e-08,
+                  "CORRECTED_DATA": 5.792286030726617e-08,
+                  "WEIGHT": 0.0
+                },
+                "passed": true
+              },
+              "VLA-SgrA-Sband-Aconfig-addPNT.ms": {
+                "rows": 528000,
+                "native_rows": 528000,
+                "samples": 67584000,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 58319860,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 4.537001848057829e-10,
+                  "CORRECTED_DATA": 2.8618610785675215e-08,
+                  "WEIGHT": 0.0
+                },
+                "passed": true
+              },
+              "VLA-SgrA-Sband-Bconfig-sub.ms": {
+                "rows": 498499,
+                "native_rows": 498499,
+                "samples": 63807872,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 54466530,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 4.462796980442357e-08,
+                  "CORRECTED_DATA": 2.119343537019107e-08,
+                  "WEIGHT": 0.0
+                },
+                "passed": true
+              },
+              "VLA-SgrA-Sband-Bconfig-addPNT.ms": {
+                "rows": 498499,
+                "native_rows": 498499,
+                "samples": 63807872,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 54466530,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 1.3952166660901927e-10,
+                  "CORRECTED_DATA": 2.0805386054557012e-08,
+                  "WEIGHT": 0.0
+                },
+                "passed": true
+              },
+              "VLA-SgrA-Sband-Cconfig-sub.ms": {
+                "rows": 426046,
+                "native_rows": 426046,
+                "samples": 54533888,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 45139736,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 3.6910911633772445e-08,
+                  "CORRECTED_DATA": 6.90994812483153e-09,
+                  "WEIGHT": 0.0
+                },
+                "passed": true
+              },
+              "VLA-SgrA-Sband-Cconfig-addPNT.ms": {
+                "rows": 426046,
+                "native_rows": 426046,
+                "samples": 54533888,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 45139736,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 4.8026601293398026e-11,
+                  "CORRECTED_DATA": 7.469809217703581e-09,
+                  "WEIGHT": 0.0
+                },
+                "passed": true
+              }
+            },
+            "images": {
+              "GC-addPNT-A.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.150191366734974e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-A.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-A.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.18109561120672e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-A.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-A.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.6282980932752584e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-A.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.373528636419422e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-A.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.6712678062094785e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-B.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.006220005165522971,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "GC-addPNT-B.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-B.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.12361557121089681,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "GC-addPNT-B.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-B.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.919550139725484e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-B.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.03481174392646858,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "GC-addPNT-B.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.44590559955706e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-C.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.017173009681080525,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "GC-addPNT-C.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-C.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.8622657484985132,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "GC-addPNT-C.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-C.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.7734992245160974e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "GC-addPNT-C.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.10866465395154237,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "GC-addPNT-C.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.52010868491374e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly-noPNT.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.2405768743640915e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly-noPNT.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly-noPNT.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.1490974925928015e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly-noPNT.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly-noPNT.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.6282980932752584e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly-noPNT.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.695911549455943e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly-noPNT.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.6712678062094785e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.454055272907082e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.998658578660316e-08,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.6282980932752584e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.700425520796983e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Aonly.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.6712678062094785e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly-noPNT.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 8.855959631022538e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly-noPNT.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly-noPNT.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.628711337511797e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly-noPNT.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly-noPNT.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.919550139725484e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly-noPNT.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.3248443061982498e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly-noPNT.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.44590559955706e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.137268190764756e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.052533690195643e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.919550139725484e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.298887462677323e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Bonly.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.44590559955706e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Conly-noPNT.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.00022506370731152224,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Conly-noPNT.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Conly-noPNT.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.08377034868394573,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SgrA-Conly-noPNT.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Conly-noPNT.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.7734992245160974e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Conly-noPNT.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0006298972923401903,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Conly-noPNT.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.52010868491374e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Conly.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.006317381314227814,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SgrA-Conly.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Conly.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.42546002025392565,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SgrA-Conly.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Conly.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.7734992245160974e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "SgrA-Conly.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.031620777270044705,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": false
+              },
+              "SgrA-Conly.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.52010868491374e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              }
+            },
+            "summary_diffs": [],
+            "pngs": {
+              "SgrA_A_uvwave.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  623,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_sgra_source_subtraction/SgrA_A_uvwave.side_by_side.png"
+              },
+              "SgrA_B_uvwave.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  623,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_sgra_source_subtraction/SgrA_B_uvwave.side_by_side.png"
+              },
+              "SgrA_C_uvwave.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  623,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/vla_sgra_source_subtraction/SgrA_C_uvwave.side_by_side.png"
+              }
+            },
+            "passed": false
+          },
+          "plot_sha256": {
+            "SgrA_A_uvwave.side_by_side.png": "4d3da946344b30d1a375034f50bf181d2ce10caeb242f6bb452a32f4b98878da",
+            "SgrA_B_uvwave.side_by_side.png": "9bdf84885d83bf9f0cc275e0f1a3896836572f2b3367013bf826c3265502e465",
+            "SgrA_C_uvwave.side_by_side.png": "7ca41ea2e9a0e55063207b5b7dfc88d52eb7f5f988f05b6bb7bfac208bde5542"
+          }
+        }
+      ],
+      "provenance": "RC1 paired with fresh CASA",
+      "verdict": "Accepted diff"
+    },
+    {
       "id": "sim_alma_ppdisk",
       "guide_oldid": 41893,
       "guide_url": "https://casaguides.nrao.edu/index.php/Protoplanetary_Disk_Simulation_CASA_6.6.6",
