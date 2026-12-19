@@ -4,7 +4,7 @@ Truth class: current descriptive
 Last reality check: 2026-12-18
 Verification: just docs-check
 
-**Qualification in progress.** This checkpoint covers 18 of 27 guides. The remaining runs are pending.
+**Qualification blocked.** [IRC+10216](irc10216.md) exposed a missing `imstat` flux on cubes with per-channel beams. The [reproducer](imstat-control.py) fails on the installed RC1 and RC3 wheels. The 18 previously reviewed guides are shown separately below. Eight guides have yet to run. No tag has been created.
 
 [RC1 Qualification Record](README.md) · [Guides Table](guides.md) · [Measurements JSON](guides.json) · [Guide Controls](guide-controls.json) · [Oracle Archives](oracle-archives.json) · [Imaging](imaging.md) · [Parity Overview](../../1.1-rc1.md)
 
@@ -12,7 +12,7 @@ Verification: just docs-check
 
 This report covers **18 executable CASA Guides** on macOS 27.2.1 arm64 with CASA 6.7.6-14. The [candidate](https://github.com/bglenden/casa-rs/commit/7c333f5e85b7838c899d66bbcab7f084a4c03660) at `7c333f5e85` uses the installed `1.1.0rc1` CPython 3.12 wheel. The registry SHA-256 starts with `0e818be52ef6`.
 
-3 native runs use RC1. We ran one guide at a time on the Mac mini. 0 of these comparisons reuse preserved CASA products and original CASA times. The other 3 pair fresh runs of both engines. The 15 rows marked **RC3** carry forward unaffected paths from the [1.0 RC3 evidence](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3). Their script hashes still match and their timings reflect a shared host. The original record names some builds only as `development`.
+3 native runs use RC1. We ran one guide at a time on the Mac mini. These three pairs use fresh runs of both engines. The 15 rows marked **RC3** carry forward unaffected paths from the [1.0 RC3 evidence](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3). Their script hashes still match and their timings reflect a shared host. The original record names some builds only as `development`.
 
 > **Speedup (CASA/casa-rs)** divides CASA wall time by casa-rs wall time. Above `1.00x` means casa-rs finished faster. Times include work inside each script, including I/O. They exclude separate cache preparation, comparison and archiving. The total divides the sums for paired rows only. Treat the mixed timing total as descriptive.
 
@@ -22,7 +22,7 @@ This report covers **18 executable CASA Guides** on macOS 27.2.1 arm64 with CASA
 | `CASA bug` | 4 | A documented CASA error or crash affects the reference. The appendix shows the measured differences. |
 | `Accepted diff` | 4 | Controls or prior review establish that a numerical or algorithmic difference is scientifically acceptable. |
 | `Deferred` | 1 | The script reports a deliberately unsupported option and exits cleanly. |
-| `Fail` | 0 | An unresolved casa-rs bug blocks qualification. |
+| `Fail` | 1 outside table | An unresolved casa-rs bug blocks qualification. |
 
 Across 17 paired runs, CASA took **13,656.83 s** and casa-rs took **7,731.65 s**. Overall speedup was **1.77x**. The deferred script exited in 1.56 s and has no CASA timing.
 
@@ -52,7 +52,7 @@ The [installed wheel](imaging.md) passed 14/14 numerical, mask and beam checks a
 | 16 | [`sim_vla_ppdisk`](#sim_vla_ppdisk) | 1.0 | RC3 `fa950b4590` | `Pass` | 612.20 | 248.22 | **2.47x** | 14/14 | – | 134/134 | 29/29 | All 14 MSs, 134 images and 29 plots pass. |
 | 17 | [`sim_alma_simalma`](#sim_alma_simalma) | 1.0 | RC3 `fa950b4590` | `Pass` | 215.94 | 40.08 | **5.39x** | 5/5 | – | 55/55 | 14/14 | All five MSs, 55 images and 14 plots pass. |
 | 18 | [`sim_aca`](#sim_aca) | 1.0 | RC3 `fa950b4590` | `CASA bug` | 250.60 | 38.24 | **6.55x** | 6/6 | – | 34/38 | 8/8 | CASA crashed at `feather`. The independent control agrees to `1.81e-7`. |
-|  | **17 paired runs** |  |  | **0 Fail** | **13,656.83** | **7,731.65** | **1.77x** | **55/57** | **16/16** | **477/570** | **135/135** | **9 Pass, 4 CASA bug, 4 Accepted diff, 1 Deferred, 0 Fail** |
+|  | **17 paired runs** |  |  | **Partial** | **13,656.83** | **7,731.65** | **1.77x** | **55/57** | **16/16** | **477/570** | **135/135** | **9 Pass, 4 CASA bug, 4 Accepted diff, 1 Deferred** |
 
 - † RC1 native time paired with archived CASA time. The [oracle manifests](oracle-archives.json) retain the CASA script hashes. The [measurements](guides.json) give both script hashes where they differ.
 - * The ALMA disk simulation records one MS separately with 147,000 rows, `DATA` NRMS `2.31e-7` and exact flags, weights and sigma. As in RC3 the MS total counts only the standard per-MS tables.

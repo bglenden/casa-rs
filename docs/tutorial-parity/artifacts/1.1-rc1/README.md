@@ -4,7 +4,9 @@ Truth class: current descriptive
 Last reality check: 2026-12-18
 Verification: just docs-check
 
-**Qualification in progress.** The candidate is untagged. This branch collects
+**Qualification blocked.** [IRC+10216](irc10216.md) exposed a missing `imstat` flux on cubes with per-channel beams. The [reproducer](imstat-control.py) fails on the installed RC1 and RC3 wheels. The 18 previously reviewed guides are shown separately below. Eight guides have yet to run. No tag has been created.
+
+This branch collects
 evidence for [#2818](https://github.com/bglenden/casa-rs/issues/2818)
 at [7c333f5e85](https://github.com/bglenden/casa-rs/commit/7c333f5e85b7838c899d66bbcab7f084a4c03660)
 on `release/1.1`. Publication requires owner approval.
@@ -82,8 +84,13 @@ identifiers, timings and 122 paired plots remain attached to those runs.
 
 ### Tutorial progress
 
-We reviewed 3 of 12 planned RC1 runs, including 3 fresh pairs
-and 0 native runs against archived CASA products.
+IRC+10216 required a private copy of the measures bundle supplemented with
+`nrao/VLA` from the full Mac CASA runtime. The compact bundle lacks
+`GainCurves` and the `3C286_A.im` flux calibrator. The initial attempt
+stopped before the measurements and is excluded from timing.
+
+Three fresh pairs cleared review. The fourth is [blocked](irc10216.md).
+The remaining eight runs are on hold.
 The [oracle inventory](oracle-archives.json) preserves reference hashes.
 
 CASA warned that its leap-second table was old. All 41 rows and four

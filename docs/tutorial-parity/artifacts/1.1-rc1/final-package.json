@@ -150,7 +150,7 @@
       }
     ]
   },
-  "status": "Qualification in progress",
+  "status": "Blocked before tagging. IRC+10216 exposed missing imstat flux on multi-beam cubes.",
   "artifact_checks": {
     "zip_bytes_and_sha256": "3/3",
     "fftw_duplicates_identical": true,
@@ -867,22 +867,14 @@
       "vla_g55_flagging",
       "vla_3c129_pband_continuum",
       "vla_mg0414_pband_line",
-      "vla_irc10216_spectral_line",
       "vla_g55_imaging"
     ],
-    "verdicts": {
-      "Pass": 9,
-      "CASA bug": 4,
-      "Accepted diff": 4,
-      "Deferred": 1,
-      "Fail": 0
-    },
     "registry_sha256": "0e818be52ef61d16a2c241a06bebe6db81817435deb5638e260f767acac64101",
     "reference_evidence": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
     "guide_records_sha256": "39952a1b15ca5056a6eaa934b888b623fcbf1ba10f333331214212ef108c618e",
-    "oracle_archives_sha256": "d3ba4d3f59a0bcc7a7257b73678a85059c980e2904989e4ece19be9e8bc43210",
-    "comparison_sha256": "65030beee4cfaefa4a40f84cc6dfbb869d4abf7003e1dea29b0db981a0a4b4ec",
-    "plot_count": 135,
+    "oracle_archives_sha256": "0336319e47b2305af034e054581760dd00afde78c49b5469aa4528fe45f8e7e1",
+    "comparison_sha256": "fac69fa67669250d2f647ee93c18702e252a4bb7a47b023ceffcf553bee80c7f",
+    "plot_count": 157,
     "python": "3.12.12",
     "wheel": "1.1.0rc1",
     "casa": "6.7.6-14",
@@ -896,6 +888,21 @@
       "alma_iras16293_band9_imaging",
       "vla_sgra_source_subtraction"
     ],
+    "vla_supplement": {
+      "files": 438,
+      "sha256": "1bee9d17cd409858baa7b8e1b0b24f578a7ce70868aa967fc42bdeff2beafe35",
+      "excluded": "table.lock",
+      "encoding": "SHA-256 of sorted Python json.dumps map from relative filenames to file SHA-256",
+      "failed_logs": {
+        "native.log": "ecf7930f176efe78ae16579464865641573bff430f9a601f395e2cbe7e875c0b",
+        "casa.log": "f15627e23f8c28f1e21a5a11f7784b12600194d88f7d2f6620a155154763164f"
+      },
+      "source": "Full Mac CASA runtime nrao/VLA",
+      "guides": [
+        "vla_irc10216_spectral_line"
+      ],
+      "reason": "Both installations stopped at gencal(gc) on the trimmed snapshot because GainCurves was absent. Only the completed retry contributes timing. setjy also needs CalModels/3C286_A.im."
+    },
     "time_reference": {
       "matches_full_casa": true,
       "rows": 41,
@@ -923,6 +930,20 @@
         ]
       },
       "warning": "CASA reported the age of the snapshot TAI_UTC table. All 41 rows and four columns match the full Mac CASA table exactly."
-    }
+    },
+    "prior_reviewed": 18,
+    "prior_verdicts": {
+      "Pass": 9,
+      "CASA bug": 4,
+      "Accepted diff": 4,
+      "Deferred": 1,
+      "Fail": 0
+    },
+    "blocked": [
+      "vla_irc10216_spectral_line"
+    ],
+    "unresolved_casa_rs_bugs": 1,
+    "blocker_evidence_sha256": "e1105e5c1fb81b01f5a4083b2301678ad762a6f4b85573d178fea362fe3f282e",
+    "blocked_run_plots": 22
   }
 }
