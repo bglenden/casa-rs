@@ -1002,5 +1002,12 @@
       }
     },
     "diagnostics_script_sha256": "de78618a2aa89d1e6457ea41e8b0494e6a9a542543ab04e5e8741d0feb838d59"
+  },
+  "alma_3c286_band6_polarization": {
+    "verdict": "Pass",
+    "analysis": "The data, weights and uncertainties agree exactly. Corrected visibility NRMS is `3.81e-6`. All three calibration tables, both FITS exports, five plots and the source fit pass. The final restored image agrees to `4.97e-6` NRMS. The intermediate and final residuals agree to `7.45e-5` and `8.18e-4`, respectively. Both meet the original tolerance.",
+    "controls": [],
+    "reviewed_products": [],
+    "raw_comparison_sha256": "1a35df160341fcc9b0cce03b0a4eee69c9589b4039580d665ab298c0970725d0"
   }
 }

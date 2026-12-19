@@ -7647,6 +7647,668 @@
       "verdict": "CASA bug"
     },
     {
+      "id": "alma_3c286_band6_polarization",
+      "guide_oldid": 41655,
+      "guide_url": "https://casaguides.nrao.edu/index.php/3C286_Band6Pol_Imaging",
+      "candidate_script_sha256": "3baec142f8b8a5c53369047b19845df3efdef4e6c72f1469f10d00060475d8a7",
+      "rc1_script_sha256": "3baec142f8b8a5c53369047b19845df3efdef4e6c72f1469f10d00060475d8a7",
+      "casa_script_sha256": "3baec142f8b8a5c53369047b19845df3efdef4e6c72f1469f10d00060475d8a7",
+      "phase": "1.1",
+      "inputs": [
+        {
+          "kind": "tar",
+          "url": "https://bulk.cv.nrao.edu/almadata/public/casaguides/3C286_Band6Pol_6.6.6/3C286_Band6_CalibratedData.tgz",
+          "filename": "3C286_Band6_CalibratedData.tgz",
+          "sha256": "e35244fdf15c24e810aa90c5cfaa172326ae4cee620969d19db66dcbb5aae243",
+          "extract": true,
+          "requires": [
+            "3C286_Band6_CalibratedData/3c286_Band6.pol.cal.ms",
+            "3C286_Band6_CalibratedData/3c286_StokesIQUV_selfcal.mask"
+          ],
+          "bytes": 3317497204
+        }
+      ],
+      "state": "pass",
+      "runs": [
+        {
+          "native_build": "8f60772129785081eec1a142be7dca28cba6457f",
+          "casa_exit": 0,
+          "native_exit": 0,
+          "casa_seconds": 2046.203,
+          "native_seconds": 695.409,
+          "casa_log_sha256": "e0cb3774015dbb1613c6379cf30cc006fc90b41237b3cfb02159c1e748569d49",
+          "native_log_sha256": "fc5b222520363f2f200dd155f37bdea9237f54fecf46bddd55748f0a66dacb7e",
+          "compare_log_sha256": "f0def2bf836e385e45f20830830382e786b053bc55bec2e70d96d5f0d4f42a9d",
+          "original_comparison_sha256": "1a35df160341fcc9b0cce03b0a4eee69c9589b4039580d665ab298c0970725d0",
+          "casa_summary_sha256": "a8a70b1b35999e10dab421a1ac8265d8397212053398c5e3e94208ed8a5db71c",
+          "native_summary_sha256": "3969b499a3e7ce6c9c062a5a72ca93c2237ec7861446d30d2e82891c6a483d8f",
+          "state": "pass",
+          "comparison": {
+            "oracle": "CASA 6.7.6-14",
+            "tutorial": "alma_3c286_band6_polarization",
+            "listobs": {
+              "casa": {
+                "listobs": {
+                  "fields": 1,
+                  "scans": 18,
+                  "rows": 4374720
+                }
+              },
+              "native": {
+                "listobs": {
+                  "fields": 1,
+                  "scans": 18,
+                  "rows": 4374720
+                }
+              },
+              "passed": true
+            },
+            "measurement_sets": {
+              "3c286_Band6.pol.cal.ms": {
+                "rows": 4374720,
+                "native_rows": 4374720,
+                "samples": 139991040,
+                "checked_flagged_samples": false,
+                "flag_disagreements": 0,
+                "row_flag_disagreements": 0,
+                "common_unflagged_samples": 97231680,
+                "time_max_abs_s": 0.0,
+                "uvw_max_m": 0.0,
+                "nrms": {
+                  "DATA": 0.0,
+                  "MODEL_DATA": 1.8745433760235711e-07,
+                  "CORRECTED_DATA": 3.8101994780780223e-06,
+                  "WEIGHT": 0.0,
+                  "SIGMA": 0.0
+                },
+                "passed": true
+              }
+            },
+            "caltables": {
+              "3c286_IQUV.G1p": {
+                "rows": 2604,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 4494,
+                "cparam_nrms": 9.107524757164751e-07,
+                "passed": true,
+                "snr_nrms": 1.1323899552747763e-06
+              },
+              "3c286_IQUV.G2p": {
+                "rows": 18600,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 32100,
+                "cparam_nrms": 1.7677505082515185e-06,
+                "passed": true,
+                "snr_nrms": 2.3663732703452525e-06
+              },
+              "3c286_IQUV.Gap": {
+                "rows": 18600,
+                "flag_disagreements": 0,
+                "common_unflagged_samples": 32100,
+                "cparam_nrms": 3.37706614534188e-06,
+                "passed": true,
+                "snr_nrms": 3.748593614696364e-06
+              }
+            },
+            "images": {
+              "3c286_I.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.4537363785778622e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_dirty250.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.016260724954146e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_dirty250.image.pbcor": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.147272761582502e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_dirty250.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_dirty250.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_dirty250.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.003457604339833e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_dirty250.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.016260724954146e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_dirty250.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.526456490447579e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_final.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.972767682217857e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true,
+                "stokes_nrms": {
+                  "I": 1.4537363785778622e-06,
+                  "Q": 0.00039304572788014474,
+                  "U": 1.8385230167763562e-06,
+                  "V": 3.021808877907131e-05
+                }
+              },
+              "3c286_IQUV_final.image.pbcor": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.593524321935876e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_final.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_final.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.3670779274503516e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true,
+                "stokes_nrms": {
+                  "I": 3.867505913292115e-07,
+                  "Q": 0.0010279893426178514,
+                  "U": 3.0325401463652924e-07,
+                  "V": 3.141954194486204e-05
+                }
+              },
+              "3c286_IQUV_final.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_final.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.9886567492612104e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_final.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0008176057330967299,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true,
+                "stokes_nrms": {
+                  "I": 7.792686813905938e-05,
+                  "Q": 0.0020460375483209023,
+                  "U": 3.460950846059083e-05,
+                  "V": 3.3828267871711556e-05
+                }
+              },
+              "3c286_IQUV_final.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.6470752509669985e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p0.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.4640219909170555e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p0.image.pbcor": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.6782778327606559e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p0.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p0.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.24106399824605e-08,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p0.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p0.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.9886567492612104e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p0.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.5243222570211537e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p0.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.6470752509669985e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p1.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.486222891438937e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p1.image.pbcor": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.562852930086182e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p1.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p1.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 5.6417955766123e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p1.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p1.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.9886567492612104e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p1.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 7.452687528808756e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p1.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.6470752509669985e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p2.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 6.799182484563855e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p2.image.pbcor": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 9.850031331958004e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p2.mask": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p2.model": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.4391304547304334e-07,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p2.pb": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p2.psf": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.9886567492612104e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p2.residual": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.2201328460838665e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_IQUV_p2.sumwt": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 2.6470752509669985e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_Q.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 0.0003930457278801414,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_U.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.8385230167763547e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_V.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 3.021808877907107e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_pfrac.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 4.331391760810361e-06,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_pola.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 6.758844492076855e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              },
+              "3c286_poli.image": {
+                "shape_equal": true,
+                "mask_mismatch": 0,
+                "finite": true,
+                "nrms": 1.924275083617012e-05,
+                "unit_ok": true,
+                "coord_ok": true,
+                "passed": true
+              }
+            },
+            "fits": {
+              "3c286_I.fits": {
+                "shape": [
+                  248,
+                  248,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 0,
+                "unit_equal": true,
+                "nrms": 1.4537363785778622e-06,
+                "passed": true
+              },
+              "3c286_poli.fits": {
+                "shape": [
+                  248,
+                  248,
+                  1,
+                  1
+                ],
+                "mask_mismatch": 0,
+                "unit_equal": true,
+                "nrms": 1.924275083617012e-05,
+                "passed": true
+              }
+            },
+            "summary_diffs": [],
+            "pngs": {
+              "3c286_G1p_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_3c286_band6_polarization/3c286_G1p_phase.side_by_side.png"
+              },
+              "3c286_G2p_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_3c286_band6_polarization/3c286_G2p_phase.side_by_side.png"
+              },
+              "3c286_Gap_amp.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_3c286_band6_polarization/3c286_Gap_amp.side_by_side.png"
+              },
+              "3c286_Gap_phase.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  640,
+                  480
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_3c286_band6_polarization/3c286_Gap_phase.side_by_side.png"
+              },
+              "3c286_amp_uvwave.png": {
+                "passed": true,
+                "casa_exists": true,
+                "native_exists": true,
+                "casa_size": [
+                  751,
+                  567
+                ],
+                "native_size": [
+                  751,
+                  567
+                ],
+                "casa_non_blank": true,
+                "native_non_blank": true,
+                "side_by_side": "plots/alma_3c286_band6_polarization/3c286_amp_uvwave.side_by_side.png"
+              }
+            },
+            "passed": true
+          },
+          "plot_sha256": {
+            "3c286_G1p_phase.side_by_side.png": "1cbf86f37d765354bab05531129e40e304836b0d0ea02d4318d8bf4003b3b8ba",
+            "3c286_G2p_phase.side_by_side.png": "dd6ae8e7db28e7777f63a7e56db812805c19c3b61c2a8fc9e72c8c59aa181e13",
+            "3c286_Gap_amp.side_by_side.png": "f0d1b0ab684886e927aeb08c41d9cee97a168cbb189aec5514217926ddf65091",
+            "3c286_Gap_phase.side_by_side.png": "1e83a2b92c145dc30ba9b31cea8bdec358e41ee5f3c7e4dabc69afd32808a51b",
+            "3c286_amp_uvwave.side_by_side.png": "d63e593307ea592a9894eba1751a9c1c38a09c1190a4f6faa05d6203ec0b90cf"
+          }
+        }
+      ],
+      "provenance": "RC1 paired with fresh CASA",
+      "verdict": "Pass",
+      "measures": "Private trimmed snapshot copy supplemented with nrao/VLA from the Mac CASA runtime."
+    },
+    {
       "id": "vla_3c391_continuum_mosaic",
       "guide_oldid": 42338,
       "guide_url": "https://casaguides.nrao.edu/index.php/VLA_Continuum_Tutorial_3C391-CASA6.7.2",
