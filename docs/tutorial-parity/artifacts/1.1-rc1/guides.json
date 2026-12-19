@@ -10869,6 +10869,12 @@
         ],
         "timing_note": "Time Machine was active at 15 of 134 one-minute checks during the native run. Treat the time as observed wall time."
       },
+      "plot_completeness": {
+        "archived_casa": 31,
+        "paired": 31,
+        "native_deferred": [],
+        "missing_required": []
+      },
       "oracle_reuse": "The RC1 script changes plot-file handling. The archived script used the same CASA science calls. The owner approved reuse with separate plot checks."
     },
     {

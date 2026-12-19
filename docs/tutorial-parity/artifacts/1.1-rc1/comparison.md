@@ -12,9 +12,9 @@ Verification: just docs-check
 
 This report covers **26 executable CASA Guides** on macOS 27.2.1 arm64 with CASA 6.7.6-14. The [candidate](https://github.com/bglenden/casa-rs/commit/8f60772129785081eec1a142be7dca28cba6457f) at `8f60772129` uses the installed `1.1.0rc1` CPython 3.12 wheel. The build column identifies the timed binary for each row. The registry SHA-256 starts with `0e818be52ef6`.
 
-11 native runs use RC1. We ran one guide at a time on the Mac mini. 2 of these comparisons reuse preserved CASA products and original CASA times. The other 9 pair fresh runs of both engines. The 15 rows marked **RC3** carry forward unaffected paths from the [1.0 RC3 evidence](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3). Their script hashes still match and their timings reflect a shared host. The original record names some builds only as `development`. Four paired runs were timed on the first RC1 rehearsal at `7c333f5e85`. The only science change in the new candidate is the multi-beam `imstat` correction. The [IRC+10216 recheck](irc10216.md) updates that measurement on both saved cubes and leaves the original timings and files intact.
+11 native runs use RC1. We ran one guide at a time on the Mac mini. 2 of these comparisons reuse preserved CASA products and original CASA times. We ran both engines for the other 9 guides. The 15 rows marked **RC3** carry forward unaffected paths from the [1.0 RC3 evidence](https://github.com/bglenden/casa-rs/tree/c812e28920db7d2fddb425a9cbdf3826bd5929d3/docs/tutorial-parity/artifacts/rc3). Their script hashes still match. The earlier timings reflect a shared host. The original record names some builds only as `development`. Four paired runs were timed on the first RC1 rehearsal at `7c333f5e85`. The only science change in the new candidate is the multi-beam `imstat` correction. The [IRC+10216 recheck](irc10216.md) updates that measurement on both saved cubes and leaves the original timings and files intact.
 
-> **Speedup (CASA/casa-rs)** divides CASA wall time by casa-rs wall time. Above `1.00x` means casa-rs finished faster. Times include work inside each script, including I/O. They exclude separate cache preparation, comparison and archiving. The total divides the sums for paired rows only. Treat the mixed timing total as descriptive.
+> **Speedup (CASA/casa-rs)** divides CASA wall time by casa-rs wall time. Above `1.00x` means casa-rs finished faster. Times include work inside each script, including I/O. They exclude separate cache preparation, comparison and archiving. The total divides the sums for paired rows only. The total combines different builds and host conditions. Each long native run began on an idle Mac. The guide notes record scheduled backups during measurement.
 
 | Verdict | Count | Definition |
 | --- | --- | --- |
@@ -414,7 +414,7 @@ This run has no paired PNG exports.
 
 [CASA Guide (`oldid=41508`)](https://casaguides.nrao.edu/index.php/Sunspot_Band6_Feathering) · [Sunspot Band 6 parity note](../../sunspot-band6.md) · [Sunspot Band 6 images note](../../sunspot-band6-images.md) · [Sunspot paired image figure](../../sunspot-band6/paired-images.png) · [Back to summary table](#summary--timing)
 
-- **Verdict** `Accepted diff` | **Phase** 1.0 | **Carried forward from 1.0 RC3** | **Native build** `developme` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `1,907.06 s` vs casa-rs `390.76 s` (**Speedup `4.88x`**) | **Recorded runs** `1`
+- **Verdict** `Accepted diff` | **Phase** 1.0 | **Carried forward from 1.0 RC3** | **Native build** `development` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `1,907.06 s` vs casa-rs `390.76 s` (**Speedup `4.88x`**) | **Recorded runs** `1`
 - **Inputs (1)** `Sunspot_Band6_CalibratedData.tgz` (`Sunspot_Band6_CalibratedData/uid___A002_Xae00c5_X2a8d.ms.split.cal`, `Sunspot_Band6_CalibratedData/uid___A002_Xae00c5_X2e6b.ms.split.cal`)
 
 #### Verdict & Analysis
@@ -652,7 +652,7 @@ Passes `listobs`, all 7 keyed MS comparisons (`0` flag/UVW diffs; physical row o
 
 [CASA Guide (`oldid=42118`)](https://casaguides.nrao.edu/index.php/M100_Band3_Combine) · [Back to summary table](#summary--timing)
 
-- **Verdict** `CASA bug` | **Phase** 1.0 | **Carried forward from 1.0 RC3** | **Native build** `developme` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `1,045.16 s` vs casa-rs `1,320.38 s` (**Speedup `0.79x`**) | **Recorded runs** `1`
+- **Verdict** `CASA bug` | **Phase** 1.0 | **Carried forward from 1.0 RC3** | **Native build** `development` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `1,045.16 s` vs casa-rs `1,320.38 s` (**Speedup `0.79x`**) | **Recorded runs** `1`
 - **Inputs (3)** `M100_Band3_12m_CalibratedData.tgz` (`M100_Band3_12m_CalibratedData/M100_Band3_12m_CalibratedData.ms`), `M100_Band3_7m_CalibratedData.tgz` (`M100_Band3_7m_CalibratedData/M100_Band3_7m_CalibratedData.ms`), `M100_Band3_ACA_ReferenceImages_5.1.tgz` (`M100_Band3_ACA_ReferenceImages_5.1/M100_TP_CO_cube.spw3.image.bl`)
 
 #### Verdict & Analysis
@@ -1345,7 +1345,7 @@ The data, weights and uncertainties agree exactly. Corrected visibility NRMS is 
 
 [CASA Guide (`oldid=42338`)](https://casaguides.nrao.edu/index.php/VLA_Continuum_Tutorial_3C391-CASA6.7.2) · [3C391 mosaic writeup](../../vla-3c391.md) · [Back to summary table](#summary--timing)
 
-- **Verdict** `Accepted diff` | **Phase** 1.0 | **Carried forward from 1.0 RC3** | **Native build** `developme` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `1,043.56 s` vs casa-rs `816.00 s` (**Speedup `1.28x`**) | **Recorded runs** `1`
+- **Verdict** `Accepted diff` | **Phase** 1.0 | **Carried forward from 1.0 RC3** | **Native build** `development` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `1,043.56 s` vs casa-rs `816.00 s` (**Speedup `1.28x`**) | **Recorded runs** `1`
 - **Inputs (2)** `3c391_ctm_mosaic_10s_spw0.ms.tgz` (`3c391_ctm_mosaic_10s_spw0.ms`), `3C391_tutorial_script.tgz` (`tclean-1.mask`)
 
 #### Verdict & Analysis
@@ -1626,7 +1626,7 @@ The parent MeasurementSet and seven calibration tables pass. The target has 29,0
 - The unmasked angles cross the ±90° boundary in 988 pixels. The formula `atan2(U,Q)/2` agrees to `8.35e-6°` in both engines. Six pixels change sides at the 0.5 mJy/beam intensity cutoff. Each Q and U mask reproduces its own cutoff exactly. Among the 4,563 shared pixels, there are no wraps, angle NRMS is `0.000745` and the median absolute difference is `0.01325°`.
 - The 31 plot pairs include both time-averaged RR and RL residual ratios. The optional `widebandpbcor` and `rmfit` sections remain outside the default guide run.
 - The Mac was idle at launch. No other tutorial ran concurrently. The comparison uses the archived CASA wall time. Time Machine was active at 15 of 134 one-minute checks during the native run. Treat the time as observed wall time.
-- The RC1 script changes plot-file handling. The archived script used the same CASA science calls. The owner approved reuse with separate plot checks. Both engines supplied all 31 nonblank plots.
+- The RC1 script changes plot-file handling. The archived script used the same CASA science calls. The owner approved reuse with separate plot checks. Both engines supplied all 31 required plots. Each pair is nonblank.
 
 <details>
 <summary>Plot Gallery (31 side-by-side PNGs)</summary>
@@ -1868,7 +1868,7 @@ The parent MeasurementSet and seven calibration tables pass. The target has 29,0
 
 [CASA Guide (`oldid=42192`)](https://casaguides.nrao.edu/index.php/VLA_Data_Combination) · [W49A combination writeup](../../w49a.md) · [W49A plotms writeup](../../w49a-plotms.md) · [W49A X-band primary beam figure](../../w49a/x-band-primary-beam.png) · [Back to summary table](#summary--timing)
 
-- **Verdict** `CASA bug` | **Phase** 1.0 | **Carried forward from 1.0 RC3** | **Native build** `developme` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `558.56 s` vs casa-rs `416.15 s` (**Speedup `1.34x`**) | **Recorded runs** `1`
+- **Verdict** `CASA bug` | **Phase** 1.0 | **Carried forward from 1.0 RC3** | **Native build** `development` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `558.56 s` vs casa-rs `416.15 s` (**Speedup `1.34x`**) | **Recorded runs** `1`
 - **Inputs (1)** `VLA-combination-W49A.tar.gz` (`A-W49A.ms`, `B-W49A.ms`, `C-W49A.ms`, …)
 
 #### Verdict & Analysis
@@ -2110,7 +2110,7 @@ The original MeasurementSets match across 699,494,400 samples. After Hanning smo
 
 [CASA Guide (`oldid=42408`)](https://casaguides.nrao.edu/index.php/VLA_CASA_Bandpass_Slope) · [Back to summary table](#summary--timing)
 
-- **Verdict** `Pass` | **Phase** 1.0 | **Carried forward from 1.0 RC3** | **Native build** `developme` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `625.24 s` vs casa-rs `623.70 s` (**Speedup `1.00x`**) | **Recorded runs** `1`
+- **Verdict** `Pass` | **Phase** 1.0 | **Carried forward from 1.0 RC3** | **Native build** `development` | **Exit codes** CASA `0`, casa-rs `0` | **Elapsed** CASA `625.24 s` vs casa-rs `623.70 s` (**Speedup `1.00x`**) | **Recorded runs** `1`
 - **Inputs (1)** `G192-BP.ms.tar.gz` (`G192-BP.ms`)
 
 #### Verdict & Analysis

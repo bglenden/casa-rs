@@ -101,6 +101,7 @@ The first four pairs retain their original build and times. The [IRC+10216 flux 
 
 We reviewed 11 of 12 planned RC1 runs, including 9 fresh pairs
 and 2 native runs against archived CASA products.
+All 12 native scripts have completed. The last comparison, 3C129, is under review. Its 112 online commands match the CASA file byte for byte.
 The [oracle inventory](oracle-archives.json) preserves reference hashes.
 
 CASA warned that its leap-second table was old. All 41 rows and four

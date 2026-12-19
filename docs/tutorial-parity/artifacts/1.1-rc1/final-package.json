@@ -920,9 +920,9 @@
     },
     "registry_sha256": "0e818be52ef61d16a2c241a06bebe6db81817435deb5638e260f767acac64101",
     "reference_evidence": "c812e28920db7d2fddb425a9cbdf3826bd5929d3",
-    "guide_records_sha256": "c156a8e64271e68a39207634ad590c0bc6a119b2a041eab6d28166fd4227929f",
+    "guide_records_sha256": "b331453926513315c55a77f0ee5feaeb8883a86ff3fa3911e768c050e159faf1",
     "oracle_archives_sha256": "8fbf96d8695d5721e5b87e333d23c8ccc162923b123b9afd00fb202e4f7ec3b4",
-    "comparison_sha256": "b5ae3cc6dc6ce60e7dc8f79dd74bc886602dec4ddb73bafec356f5e582696a73",
+    "comparison_sha256": "1bcddd6f87cf99eb2854cb0df8f36bb2b3cc43eff7f656e49056fde2b1e9b0dd",
     "plot_count": 251,
     "python": "3.12.12",
     "wheel": "1.1.0rc1",
@@ -1184,5 +1184,23 @@
       "upstream imaging and deconvolution",
       "first four paired guide runs"
     ]
+  },
+  "vla_3c129_native_run": {
+    "revision": "8f60772129785081eec1a142be7dca28cba6457f",
+    "native_exit": 0,
+    "native_seconds": 14843.996,
+    "script_sha256": "452e5769502ce6aa7e9d95d553677805ce253807ab8cbc356bbdb404a4e9b065",
+    "casa_script_sha256": "811f4adc48cd2aa32b83725fd67c0e0fd3abce5c7f14c48edd998d32afd3454f",
+    "native_log_sha256": "0cec72f29f6739bea8cb95774682e03ae92395e297f25f41c80a460461bde9ba",
+    "summary_sha256": "682cc02bff2464b891f3a5e3d40616818033702da5949bce749963f85e88031c",
+    "task_gaps": {},
+    "plot_errors": {},
+    "deferred_by_script": {
+      "plotants": "Deferred to Phase 1.1 (#2699)"
+    },
+    "native_plots": 22,
+    "online_flag_commands": 112,
+    "identical_online_files_sha256": "46af33aca13815e99ee79d86ab8f1dcedfce9528179585b6f920f828e711d2f5",
+    "flag_control_script_sha256": "37693cca4465b3780e8895f32d921af6249e9a75c8f24e737ebe1f665cffc738"
   }
 }
