@@ -2,7 +2,7 @@
 
 All notable high-level changes to `casa-rs` are summarized in this file.
 
-## Unreleased changes for 1.1
+## [1.1.0-rc1] — since `v1.0.0-rc2`
 
 Compared with 1.0 RC2, the Python package exposes 42 additional CASA tasks,
 13 additional top-level tool classes and the `casars.tools.msuvbinner`
@@ -12,9 +12,12 @@ modes and restrictions. This release targets headless use.
 - **Imaging.** Use `sdintimaging` to combine single-dish and interferometric
   data. The [synthesis example](frontends/casars-python/examples/synthesis_cycle.py)
   shows how to run a continuum CLEAN cycle with the individual imaging tools.
+  Restoring-beam fits retry singular orientations and match CASA on iteration
+  exhaustion, and uncapped CLEAN cubes use actual cycle admissions (#2811).
   Multi-term `.alpha` and `.alpha.error` threshold cutoffs now compute the
-  residual peak over the primary-beam-masked residual lattice when `pblimit >= 0`,
-  matching CASA's `SIImageStoreMultiTerm::calculateAlphaBeta`.
+  residual peak over the primary-beam-masked residual lattice when `pblimit >= 0`
+  on fresh and restarted runs, matching CASA's
+  `SIImageStoreMultiTerm::calculateAlphaBeta` (#2814).
 - **Calibration.** When one scan and field are selected,
   `solint='inf'` keeps early integrations in the same solution as the
   rest of their spectral window, even when windows start at different times.
@@ -43,6 +46,54 @@ modes and restrictions. This release targets headless use.
   each grid. The [512-channel comparison](suites/perf/imager/evidence/issue827-l1.md)
   reports timings and the accepted differences in CLEAN models, residuals
   and convergence. All 512 restored planes met the image tolerance.
+- **CASA Guide tutorials & parity fixes.** Added 27 executable Jupytext CASA
+  Guide scripts under [`tutorials/`](tutorials/README.md), a paired CASA
+  6.7.6.14 comparison runner with HTML summary reports, and shared imaging,
+  flagging, calibration, feathering, and PlotMS parity fixes (#2804, #2805,
+  #2806, #2807).
+- **Release tooling.** Added a GitHub tag-object API fallback in
+  `scripts/release_candidate.py` so rehearsal artifact reuse works even when
+  shallow or `--no-tags` checkouts overwrite the local annotated tag ref
+  (#2816).
+
+### Trying 1.1 RC1
+
+After publication, use CPython 3.10–3.12 on Linux x86-64 (glibc 2.17 or
+later) or Apple silicon. These commands install the wheel with plotting
+support and fetch the matching scripts. The scripts live in the checkout.
+
+```sh
+python3.12 -m venv "$HOME/venvs/casars-1.1-rc1"
+source "$HOME/venvs/casars-1.1-rc1/bin/activate"
+python -m pip install --prefer-binary --only-binary=casa-rs-python \
+  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.1.0-rc1 \
+  'casa-rs-python[plot]==1.1.0rc1'
+python -c 'import casars; print(casars.__version__)'
+export CASA_RS_MEASURESPATH="$HOME/.casa-rs/1.1-rc1-data"
+casars-update-measures --data-dir "$CASA_RS_MEASURESPATH"
+git clone --depth 1 --branch v1.1.0-rc1 https://github.com/bglenden/casa-rs.git casa-rs-1.1-rc1
+cd casa-rs-1.1-rc1
+```
+
+Start with the [disk simulation](https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/tutorials/README.md).
+It uses the included FITS input and produces images and plots. Then try
+the TW Hya automask restart or line imaging guide, or check flags,
+calibrated visibilities and restored images on a disposable copy of your
+own MS. Keep your original observations separate. Use `deactivate` and
+reactivate the previous environment to
+[roll back](https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/docs/install.md).
+
+The [comparison notes](https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/docs/tutorial-parity/1.1-rc1.md)
+and the [1.1 RC1 tutorial comparison report](https://github.com/bglenden/casa-rs/blob/codex/1.1-rc1-evidence/docs/tutorial-parity/artifacts/1.1-rc1/comparison.md)
+cover differences in long CLEAN runs, mask boundaries and data selection.
+Headless workflows exclude interactive GUIs, MPI and HPG; the raw M100
+single-dish import requires unsupported ASDM options, `vla_leda44055_hi21cm_line`
+(#173) remains pending, and `alma_renormalization` (#166) and
+`sim_corruptions_tool` are reference-only. Please
+[report problems](https://github.com/bglenden/casa-rs/issues/new) with the
+OS, Python and package versions, guide or minimal reproducer, input
+identifier, CPU or Metal backend, expected result and observed result.
+Include a sanitized log and the CASA version when comparing.
 
 ## [1.0.0-rc2] — since `v1.0.0-rc1`
 

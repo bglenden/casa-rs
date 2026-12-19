@@ -23,16 +23,15 @@ Tasks that perform astronomical conversions also need a measures data tree; see
 ## Install a Python wheel
 
 These commands install the published
-[1.0 RC2](https://github.com/bglenden/casa-rs/releases/tag/v1.0.0-rc2)
-wheel in a new environment. For the additional tasks and tools on the
-1.1 development branch, [build from source](#build-from-source).
+[1.1 RC1](https://github.com/bglenden/casa-rs/releases/tag/v1.1.0-rc1)
+wheel in a new environment.
 
 ```bash
-python3.12 -m venv ~/venvs/casars-1.0-rc2
-source ~/venvs/casars-1.0-rc2/bin/activate
+python3.12 -m venv ~/venvs/casars-1.1-rc1
+source ~/venvs/casars-1.1-rc1/bin/activate
 python -m pip install --prefer-binary --only-binary=casa-rs-python \
-  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.0.0-rc2 \
-  'casa-rs-python==1.0.0rc2'
+  --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.1.0-rc1 \
+  'casa-rs-python==1.1.0rc1'
 python -c 'import casars; print(casars.__version__)'
 ```
 
@@ -57,12 +56,12 @@ Best if you are writing your own Rust programs against the `casa-*` crates
 `casa-imaging`).
 
 The crates are not published on crates.io yet. Use Git dependencies pinned to
-a tag or commit, or `path` dependencies against a local checkout. For RC2, you
-can pin to its tag in `Cargo.toml`.
+a tag or commit, or `path` dependencies against a local checkout. For 1.1 RC1,
+you can pin to its tag in `Cargo.toml`.
 
 ```toml
 [dependencies]
-casa-tables = { git = "https://github.com/bglenden/casa-rs", tag = "v1.0.0-rc2" }
+casa-tables = { git = "https://github.com/bglenden/casa-rs", tag = "v1.1.0-rc1" }
 ```
 
 Use [Rust](https://rustup.rs/) at least as recent as the workspace
