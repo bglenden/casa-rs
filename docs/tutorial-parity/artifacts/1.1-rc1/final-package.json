@@ -4,7 +4,7 @@
   "main_revision": "3926909449efb5e0c11e9f6e5791e137098039ee",
   "pr": 2821,
   "main_pr": 2820,
-  "tag_created": false,
+  "tag_created": true,
   "planned_tag": "v1.1.0-rc1",
   "ci": {
     "id": 50429168436,
@@ -217,7 +217,7 @@
     "bytes": 912711095,
     "source": "https://bulk.cv.nrao.edu/almadata/public/casaguides/Antennae_Band7_6.6.6/Antennae_Band7_CalibratedData.tgz"
   },
-  "status": "Pre-tag checks complete, awaiting owner approval",
+  "status": "Published GitHub prerelease and verified public assets and installs",
   "original_checks": {
     "revision": "7c333f5e85b7838c899d66bbcab7f084a4c03660",
     "installed": {
@@ -1203,5 +1203,121 @@
     "online_flag_commands": 112,
     "identical_online_files_sha256": "46af33aca13815e99ee79d86ab8f1dcedfce9528179585b6f920f828e711d2f5",
     "flag_control_script_sha256": "707c8bd32f6d47c60fb62b7f607d8e09d59111f92bc921bb3e186d140ae4d6c0"
+  },
+  "published_release": {
+    "tag": "v1.1.0-rc1",
+    "tag_object_sha": "8d033236d890ae840a3e991a25ffa26a6edaab21",
+    "commit": "8f60772129785081eec1a142be7dca28cba6457f",
+    "url": "https://github.com/bglenden/casa-rs/releases/tag/v1.1.0-rc1",
+    "id": 489372831,
+    "published_at": "2026-12-19T19:15:54Z",
+    "is_prerelease": true,
+    "draft": false,
+    "tag_workflow_run_id": 50528349258,
+    "tag_workflow_url": "https://github.com/bglenden/casa-rs/actions/runs/50528349258",
+    "tag_workflow_mode": "reuse",
+    "resolve_job_id": 155908982491,
+    "publish_job_id": 155909603753,
+    "tag_workflow_note": "The hosted resolver selected the approved rehearsal. The publication job verified its digest, skipped the builds and uploaded all nine files to the GitHub prerelease.",
+    "resolver_outputs": {
+      "version": "1.1.0-rc1",
+      "python_version": "1.1.0rc1",
+      "mode": "reuse",
+      "run": "50429171296",
+      "digest": "2015c55903ebe14ac0eceb04251a3aabd2644e0643fef44793d8ce5b99da6ca7",
+      "channel": "github"
+    },
+    "conclusion": "success",
+    "pypi": "skipped",
+    "public_bundle_sha256": "2015c55903ebe14ac0eceb04251a3aabd2644e0643fef44793d8ce5b99da6ca7",
+    "public_assets": {
+      "build-fftw.sh": {
+        "sha256": "067289a9ff360a1b59b91cb1747baf95f4b960f5ab3323c0d4b06f49439ab9f6",
+        "bytes": 1980
+      },
+      "casa_rs_python-1.1.0rc1-cp310-cp310-macosx_11_0_arm64.whl": {
+        "sha256": "0107a80ff6722875597a97e3e27f80ea093609e29ff37c2d103d835b890e5ac8",
+        "bytes": 39292314
+      },
+      "casa_rs_python-1.1.0rc1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+        "sha256": "c68dfd980a74e95a50aabd3df50daf0134f984272422c9ae22d99c80fd6e1fda",
+        "bytes": 45003803
+      },
+      "casa_rs_python-1.1.0rc1-cp311-cp311-macosx_11_0_arm64.whl": {
+        "sha256": "8dfc135745d46f1545a87998fadf0bd4e6753bffcf8b3dd0a0103c8769d3a6bb",
+        "bytes": 39292472
+      },
+      "casa_rs_python-1.1.0rc1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+        "sha256": "2f6e104cd09adb33fa8305138b7e5d67aee2903e56aff3e1275037e0f814f871",
+        "bytes": 45004497
+      },
+      "casa_rs_python-1.1.0rc1-cp312-cp312-macosx_11_0_arm64.whl": {
+        "sha256": "bb7ff0c64a3c7310c94fc6e06b8a7d73d8540feebf4b7b8e6fcb5b0e63095632",
+        "bytes": 39268920
+      },
+      "casa_rs_python-1.1.0rc1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": {
+        "sha256": "a3920771828f2fff98e5b320c5cf3fb4a680594584b7746431c175fd5e03bebd",
+        "bytes": 45003844
+      },
+      "casa_rs_python-1.1.0rc1.tar.gz": {
+        "sha256": "e6926bf0197a9cea08f8f0f578b35578208b5cd2af65753d807df9b7497f109c",
+        "bytes": 35753021
+      },
+      "fftw-3.3.11.tar.gz": {
+        "sha256": "5630c24cdeb33b131612f7eb4b1a9934234754f9f388ff8617458d0be6f239a1",
+        "bytes": 4310712
+      }
+    },
+    "public_bundle_digest_verified": true,
+    "linux_public_install_verified": true,
+    "mac_public_install_verified": true,
+    "public_install_command": "python -m pip install -vv --prefer-binary --only-binary=casa-rs-python --find-links https://github.com/bglenden/casa-rs/releases/expanded_assets/v1.1.0-rc1 'casa-rs-python==1.1.0rc1'",
+    "public_installs": {
+      "linux": {
+        "os": "Linux",
+        "architecture": "x86_64",
+        "python": "3.12.14",
+        "pip": "25.0.1",
+        "version": "1.1.0rc1",
+        "wheel_url": "https://github.com/bglenden/casa-rs/releases/download/v1.1.0-rc1/casa_rs_python-1.1.0rc1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+        "sha256": "a3920771828f2fff98e5b320c5cf3fb4a680594584b7746431c175fd5e03bebd",
+        "verbose_log_sha256": "acee234ee98df1b742d332e8a1a3db4aa6b7681db4b846cc70230466864aef98",
+        "venv": "fresh",
+        "pip_cache": false,
+        "pip_check": "passed",
+        "isolated_import": "passed",
+        "isolated_cpu_tclean": "passed",
+        "fixture": "mssel_test_small.ms",
+        "major_cycles": 1,
+        "products": [
+          "smoke.psf",
+          "smoke.residual"
+        ]
+      },
+      "mac": {
+        "os": "Darwin",
+        "architecture": "arm64",
+        "python": "3.12.12",
+        "pip": "25.0.1",
+        "version": "1.1.0rc1",
+        "wheel_url": "https://github.com/bglenden/casa-rs/releases/download/v1.1.0-rc1/casa_rs_python-1.1.0rc1-cp312-cp312-macosx_11_0_arm64.whl",
+        "sha256": "bb7ff0c64a3c7310c94fc6e06b8a7d73d8540feebf4b7b8e6fcb5b0e63095632",
+        "verbose_log_sha256": "3fbfae33db6016595e65f535bc7115448ce0a253b74f2eb732a50646f036f0d0",
+        "venv": "fresh",
+        "pip_cache": false,
+        "pip_check": "passed",
+        "isolated_import": "passed",
+        "isolated_cpu_tclean": "passed",
+        "fixture": "mssel_test_small.ms",
+        "major_cycles": 1,
+        "products": [
+          "smoke.psf",
+          "smoke.residual"
+        ],
+        "gatekeeper": "assessments enabled",
+        "environment_note": "The uv launcher failed during venv creation before pip could run. Its child Python could not find encodings. A clean venv with the resolved CPython 3.12.12 executable succeeded."
+      }
+    },
+    "release_notes_sha256": "91e7af220668f71546f478370371e4e17aff73c967b0a721d5530702b1271cea"
   }
 }

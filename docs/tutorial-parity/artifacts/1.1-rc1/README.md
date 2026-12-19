@@ -4,11 +4,38 @@ Truth class: current descriptive
 Last reality check: 2026-12-18
 Verification: just docs-check
 
-**Pre-tag qualification complete.** The candidate is untagged.
+**[v1.1.0-rc1](https://github.com/bglenden/casa-rs/releases/tag/v1.1.0-rc1) is published as a GitHub prerelease.**
 The [reviewed multi-beam flux correction](irc10216.md#independent-review-and-regression-checks)
 merged via [#2820](https://github.com/bglenden/casa-rs/pull/2820) and
 [#2821](https://github.com/bglenden/casa-rs/pull/2821). See the
 [release checkpoint](https://github.com/bglenden/casa-rs/issues/2818).
+
+## Public release verification
+
+The annotated tag points to `8f60772129785081eec1a142be7dca28cba6457f`.
+The [tag workflow](https://github.com/bglenden/casa-rs/actions/runs/50528349258)
+selected `mode=reuse` for rehearsal `50429171296` and verified its digest.
+GitHub published nine files. The build jobs and PyPI upload were skipped.
+
+We downloaded all nine files from the public release. Each size and
+SHA-256 matched the rehearsal, and `release_candidate.py assets --digest`
+verified the bundle. See [the checksums and install results](final-package.json).
+
+Using the [published install command](https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/docs/install.md#install-a-python-wheel)
+with verbose logging and the pip cache disabled, we verified the download
+URL and wheel digest in fresh environments. Both installed `1.1.0rc1`,
+passed `pip check` and ran CPU `tclean` from the installed wheel with a
+private measures snapshot and no external commands on PATH. One major
+cycle wrote the PSF and residual images on each host.
+
+| Host | CPython | pip | Public wheel |
+| --- | --- | --- | --- |
+| Apple silicon | 3.12.12 | 25.0.1 | `macosx_11_0_arm64` |
+| Linux x86-64 | 3.12.14 | 25.0.1 | `manylinux2014_x86_64` |
+
+On the Mac the first virtual environment failed during `ensurepip` because
+the uv launcher could not locate Python’s `encodings` module. We created a
+fresh environment with the resolved CPython executable. Gatekeeper was enabled.
 
 ## Rehearsal at `8f60772129`
 
