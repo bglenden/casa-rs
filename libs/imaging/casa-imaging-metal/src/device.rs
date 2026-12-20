@@ -2,10 +2,11 @@
 //! The process's Metal device, command queue and compiled kernels, and the
 //! shared-memory buffers the host and device both address.
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use casa_imaging_operator::{DeviceFailure, OperatorError};
 use casa_numerics::cell_noise;
@@ -14,8 +15,8 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBuffer, MTLCommandQueue, MTLCompileOptions, MTLComputePipelineState,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily, MTLLanguageVersion, MTLLibrary,
-    MTLResourceOptions,
+    MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLFunctionConstantValues, MTLGPUFamily,
+    MTLLanguageVersion, MTLLibrary, MTLResourceOptions,
 };
 
 const SOURCE: &str = include_str!("kernels.metal");
@@ -23,6 +24,86 @@ const SOURCE: &str = include_str!("kernels.metal");
 /// Threads per threadgroup; each serves one sample, or each SIMD group of it
 /// does.
 const THREADGROUP_THREADS: usize = 128;
+
+/// Specialized kernel entry point name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum KernelKind {
+    Spread,
+    SpreadSingle,
+    SpreadSingleDataPsf,
+    SpreadSingleDenseDataPsf,
+    SpreadSimdDataPsf,
+    Predict,
+    PredictSingle,
+    Residual,
+    ResidualSingle,
+    PredictAndGridResidual,
+    PredictAndGridResidualSingle,
+}
+
+impl KernelKind {
+    const fn function_name(self) -> &'static str {
+        match self {
+            Self::Spread => "spread",
+            Self::SpreadSingle => "spread_single",
+            Self::SpreadSingleDataPsf => "spread_single_data_psf",
+            Self::SpreadSingleDenseDataPsf => "spread_single_dense_data_psf",
+            Self::SpreadSimdDataPsf => "spread_simd_data_psf",
+            Self::Predict => "predict",
+            Self::PredictSingle => "predict_single",
+            Self::Residual => "residual",
+            Self::ResidualSingle => "residual_single",
+            Self::PredictAndGridResidual => "predict_and_grid_residual",
+            Self::PredictAndGridResidualSingle => "predict_and_grid_residual_single",
+        }
+    }
+}
+
+/// Specialization key for MSL `[[function_constant]]` pipelines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PsoKey {
+    pub kind: KernelKind,
+    /// `1`, `4`, or `0` (dynamic `p.gpols`).
+    pub gpols: u32,
+    /// `1`, `2`, or `0` (dynamic `p.term_count`).
+    pub nterms: u32,
+    pub ramped: bool,
+    pub half_plane: bool,
+    /// True when `gpols == 1` and every Mueller table has at most one route,
+    /// allowing SIMD-group spread kernels to use `simd_broadcast` registers
+    /// without threadgroup `SimdSpreadState`.
+    pub single_route: bool,
+}
+
+impl PsoKey {
+    pub(crate) const fn new(
+        kind: KernelKind,
+        gpols: u32,
+        nterms: u32,
+        ramped: bool,
+        half_plane: bool,
+        single_route: bool,
+    ) -> Self {
+        let fc_gpols = match gpols {
+            1 => 1,
+            4 => 4,
+            _ => 0,
+        };
+        let fc_nterms = match nterms {
+            1 => 1,
+            2 => 2,
+            _ => 0,
+        };
+        Self {
+            kind,
+            gpols: fc_gpols,
+            nterms: fc_nterms,
+            ramped,
+            half_plane,
+            single_route: fc_gpols == 1 && single_route,
+        }
+    }
+}
 
 /// One compiled kernel, its threadgroup size and SIMD width, and how many
 /// samples a threadgroup serves when each SIMD group serves one.
@@ -33,18 +114,19 @@ pub(crate) struct Pipeline {
     pub samples_per_group: usize,
 }
 
-/// The device, its queue and the kernels of the contract.
+// SAFETY: `MTLComputePipelineState` is documented thread-safe by Metal.
+unsafe impl Send for Pipeline {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for Pipeline {}
+
+/// The device, its queue, compiled library, specialized PSO cache, and fixed
+/// kernels of the contract.
 pub(crate) struct Device {
     pub device: Retained<ProtocolObject<dyn MTLDevice>>,
     pub queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
+    pipelines: RwLock<HashMap<PsoKey, Arc<Pipeline>>>,
     pub max_tg_bytes: usize,
-    pub spread: Pipeline,
-    pub spread_single: Pipeline,
-    pub spread_single_data_psf: Pipeline,
-    pub predict: Pipeline,
-    pub predict_single: Pipeline,
-    pub residual: Pipeline,
-    pub residual_single: Pipeline,
     pub native: Pipeline,
     /// The cell noise (`casa_numerics::cell_noise`).
     pub noise: Pipeline,
@@ -108,39 +190,83 @@ impl Device {
             let function = library
                 .newFunctionWithName(&NSString::from_str(name))
                 .unwrap_or_else(|| panic!("the bundled Metal kernels define {name}"));
-            let state = device
-                .newComputePipelineStateWithFunction_error(&function)
-                .unwrap_or_else(|error| panic!("Metal pipeline {name}: {error}"));
-            let width = state.threadExecutionWidth();
-            let threads =
-                THREADGROUP_THREADS.min(state.maxTotalThreadsPerThreadgroup()) / width * width;
-            assert!(
-                threads >= width,
-                "a threadgroup holds at least one SIMD group"
-            );
-            Pipeline {
-                samples_per_group: threads / width,
-                threads,
-                width,
-                state,
-            }
+            build_pipeline(&device, name, &function)
         };
         let max_tg_bytes = device.maxThreadgroupMemoryLength();
         Some(Self {
             max_tg_bytes,
-            spread: pipeline("spread"),
-            spread_single: pipeline("spread_single"),
-            spread_single_data_psf: pipeline("spread_single_data_psf"),
-            predict: pipeline("predict"),
-            predict_single: pipeline("predict_single"),
-            residual: pipeline("residual"),
-            residual_single: pipeline("residual_single"),
             native: pipeline("native_model"),
             noise: pipeline(cell_noise::METAL_KERNEL),
-            fold: pipeline("fold_grid"),
+            fold: pipeline("fold_grid_tiles"),
+            library,
+            pipelines: RwLock::new(HashMap::new()),
             device,
             queue,
         })
+    }
+
+    /// Return (compiling and caching on first use) the specialized PSO for
+    /// `key`.
+    pub(crate) fn pipeline(&self, key: PsoKey) -> Arc<Pipeline> {
+        if let Some(cached) = self
+            .pipelines
+            .read()
+            .expect("metal pipeline cache poisoned")
+            .get(&key)
+        {
+            return Arc::clone(cached);
+        }
+        let compiled = objc2::rc::autoreleasepool(|_| self.compile_specialized(key));
+        let mut cache = self
+            .pipelines
+            .write()
+            .expect("metal pipeline cache poisoned");
+        Arc::clone(cache.entry(key).or_insert_with(|| Arc::new(compiled)))
+    }
+
+    fn compile_specialized(&self, key: PsoKey) -> Pipeline {
+        let constants = MTLFunctionConstantValues::new();
+        let gpols = key.gpols;
+        let nterms = key.nterms;
+        let ramped = key.ramped;
+        let half_plane = key.half_plane;
+        let single_route = key.single_route;
+        // SAFETY: each pointer refers to a stack value of the exact Metal type
+        // matching `[[function_constant(0..=4)]]` in `kernels.metal`; Metal
+        // copies the value during the call.
+        unsafe {
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&gpols).cast(),
+                MTLDataType::UInt,
+                0,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&nterms).cast(),
+                MTLDataType::UInt,
+                1,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&ramped).cast(),
+                MTLDataType::Bool,
+                2,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&half_plane).cast(),
+                MTLDataType::Bool,
+                3,
+            );
+            constants.setConstantValue_type_atIndex(
+                NonNull::from(&single_route).cast(),
+                MTLDataType::Bool,
+                4,
+            );
+        }
+        let name = key.kind.function_name();
+        let function = self
+            .library
+            .newFunctionWithName_constantValues_error(&NSString::from_str(name), &constants)
+            .unwrap_or_else(|error| panic!("Metal specialized function {name} ({key:?}): {error}"));
+        build_pipeline(&self.device, name, &function)
     }
 
     /// A zeroed buffer of at least `bytes` (never empty) in memory the host
@@ -162,6 +288,30 @@ impl Device {
         unsafe { raw.contents().cast::<u8>().as_ptr().write_bytes(0, length) };
         LIVE_BYTES.fetch_add(length as u64, Ordering::Relaxed);
         Ok(Buffer { raw, bytes: length })
+    }
+}
+
+/// Compile a compute pipeline state from an `MTLFunction` and query its
+/// threadgroup geometry.
+fn build_pipeline(
+    device: &ProtocolObject<dyn MTLDevice>,
+    name: &str,
+    function: &ProtocolObject<dyn objc2_metal::MTLFunction>,
+) -> Pipeline {
+    let state = device
+        .newComputePipelineStateWithFunction_error(function)
+        .unwrap_or_else(|error| panic!("Metal pipeline {name}: {error}"));
+    let width = state.threadExecutionWidth();
+    let threads = THREADGROUP_THREADS.min(state.maxTotalThreadsPerThreadgroup()) / width * width;
+    assert!(
+        threads >= width,
+        "a threadgroup holds at least one SIMD group"
+    );
+    Pipeline {
+        samples_per_group: threads / width,
+        threads,
+        width,
+        state,
     }
 }
 

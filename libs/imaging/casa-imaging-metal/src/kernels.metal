@@ -3,29 +3,44 @@
 // The operator's kernel contract on the device. The host has
 // already located every sample (GridGeometry::locate), checked its support
 // against the tile, and computed each visibility polarization's inverse
-// kernel norm and sumwt; the kernels spread, gather and form residuals.
+// kernel norm and sumwt; the kernels spread, gather, form residuals, and
+// write native predictions.
 //
-// Kernels come in SIMD-group (`spread`, `predict`, `residual`) and single-lane
-// (`spread_single`, `predict_single`, `residual_single`) entry points. SIMD
-// kernels collaborate across a SIMD group to tabulate separable pointing-ramp
-// factors per axis in threadgroup(0) before entering tap loops; spread and
-// residual also hold per-sample route/power state in threadgroup(1) to keep
-// thread register pressure low. Single-lane kernels walk small supports row by
-// row with complex recurrence. Grids are interleaved complex f32 in
-// [plane][pol][term][y][x], updated with relaxed atomic adds.
+// Kernels are specialized via MSL [[function_constant]] values for:
+//   - FC_GPOLS (1, 4, or 0 = dynamic)
+//   - FC_NTERMS (1, 2, or 0 = dynamic)
+//   - FC_RAMPED (false = zero pointing ramp / no tg_ramp)
+//   - FC_HALF_PLANE (false = full-plane fast path; true = Even+General reflection)
+//   - FC_SINGLE_ROUTE (true when FC_GPOLS == 1 and <= 1 route: simd_broadcast
+//     register state without threadgroup(1) SimdSpreadState).
+//
+// Grids are interleaved complex f32 in [plane][pol][term][y][x], updated with
+// relaxed atomic adds and TwoSum compensated accumulation (#991), folded per
+// dirty 128x128 tile via `fold_grid_tiles`.
 
 #include <metal_stdlib>
 using namespace metal;
+
+constant uint FC_GPOLS [[function_constant(0)]];
+constant uint FC_NTERMS [[function_constant(1)]];
+constant bool FC_RAMPED [[function_constant(2)]];
+constant bool FC_HALF_PLANE [[function_constant(3)]];
+constant bool FC_SINGLE_ROUTE [[function_constant(4)]];
 
 #define MAX_TERMS 16
 #define MAX_POLS 4
 #define MAX_ROUTES 16
 
-// Sample::flags bit 2: the support lies wholly on the grid, so a prediction
-// gathers it; a mosaic predicts zero for a support that overruns the grid.
+// Sample::flags bit definitions (matching src/records.rs).
 #define PREDICTS 4u
+#define SHIFT_POINTING_ORIGIN 8u
 #define CONJUGATE_ADJOINT 16u
 #define CONJUGATE_FORWARD 32u
+#define CONJUGATE_VALUE 64u
+#define REVERSE_TAPS_ADJOINT 128u
+#define CONJUGATE_PREDICTED 256u
+#define REVERSE_TAPS_FORWARD 512u
+#define REFLECT_PREDICTION_ANCHOR 1024u
 
 struct Sample {
     int2 origin;       // first tap, relative to the accumulator tile
@@ -34,7 +49,7 @@ struct Sample {
     uint model_plane;  // model-local plane
     uint table;        // kernel table
     float spectral;    // Taylor variable
-    uint flags;        // bit 0: gridding w > 0; bit 1: prediction w > 0; bit 2: PREDICTS
+    uint flags;        // routing, conjugation, reflection, and pointing flags
     float2 gradient;   // pointing phase gradient, radians per cell
     int2 clip_low;     // first tile cell a spread writes
     int2 clip_high;    // one past the last
@@ -72,16 +87,20 @@ struct Params {
     uint batch_offset;      // batch index of a native prediction's first sample
     uint native;            // 1: predict into the batch / subtract the native model
     uint add;               // 1: the native model adds to the cells
-    uint stride;            // thread t serves sample t * stride mod samples; 0: sample t
+    uint stride;            // slot k serves k * stride mod samples; 0: slot k
     uint2 tile_shape;
     uint2 tile_origin;
     uint2 grid_shape;
+    uint2 model_shape;
+    uint2 model_origin;
     RouteTable adjoint[2];  // [w > 0]
     RouteTable forward[2];
     ulong compensation;
     uint ramp_stride;       // float2 slots per SIMD group in threadgroup(0)
     uint psf_term_base;     // first PSF term for a fused data+PSF spread
     uint psf_term_count;    // PSF term count for a fused data+PSF spread (0 otherwise)
+    uint bucket_offset;     // starting offset into `order` for the active bucket
+    uint use_order;         // 1: indirect sample index through `order[bucket_offset + pos]`
     uint _pad;
 };
 
@@ -104,6 +123,14 @@ struct NativeSource {
     float2 scale;           // W·e^{iφ}
 };
 
+// Target native cell and de-phasing phasor e^{-iφ} for single-pass
+// `predict_and_grid_residual` (16 bytes, stored inside `slot.sources`).
+struct PredictOutRecord {
+    uint cell;
+    uint _pad;
+    float2 phasor;
+};
+
 // Per-SIMD-group spread route & Taylor-power state in threadgroup(1) (240 B).
 struct SimdSpreadState {
     float2 carried[MAX_ROUTES];
@@ -113,6 +140,25 @@ struct SimdSpreadState {
     uint used;
     uint _pad[3];
 };
+
+// Per-SIMD-group fused Data+PSF state in threadgroup(1) (304 B).
+struct SimdSpreadDataPsfState {
+    float2 carried_data[MAX_ROUTES];
+    float carried_psf[MAX_ROUTES];
+    float powers[MAX_TERMS];
+    uchar gpol[MAX_ROUTES];
+    uchar mueller[MAX_ROUTES];
+    uint used;
+    uint _pad[3];
+};
+
+static inline uint eff_gpols(constant Params &p) {
+    return FC_GPOLS != 0u ? FC_GPOLS : p.gpols;
+}
+
+static inline uint eff_term_count(constant Params &p) {
+    return FC_NTERMS != 0u ? FC_NTERMS : p.term_count;
+}
 
 static inline float2 cmul(float2 a, float2 b) {
     return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
@@ -129,22 +175,29 @@ static inline float2 cis(float phase) {
 }
 
 static inline bool has_ramp(Sample s, Table t) {
+    if (!FC_RAMPED) {
+        return false;
+    }
     return (t.dense != 0u) && (s.gradient.x != 0.0f || s.gradient.y != 0.0f);
 }
 
 // Evaluate `e^{i k_x g_x}` (`0..sx`) and `e^{i k_y g_y}` (`sx..sx + sy`)
 // collaboratively across the sample's SIMD group into `tg_rx` without barrier.
 static inline bool fill_axis_ramp_entries(Sample s, Table t, uint lane, uint width,
-                                          threadgroup float2 *tg_rx) {
-    if (!has_ramp(s, t)) {
+                                          threadgroup float2 *tg_rx, bool reverse_taps) {
+    if (!FC_RAMPED || !has_ramp(s, t)) {
         return false;
     }
     uint sx = t.support.x;
     uint sy = t.support.y;
     float mid = float((uint(t.oversampling) + 1u) / 2u);
-    float shift = (s.flags & (1u << 3)) != 0u ? 1.0f : 0.0f;
+    float shift = (s.flags & SHIFT_POINTING_ORIGIN) != 0u ? 1.0f : 0.0f;
     float off_x = (float(s.fine.x) - mid - shift) / float(t.oversampling);
     float off_y = (float(s.fine.y) - mid - shift) / float(t.oversampling);
+    if (FC_HALF_PLANE && reverse_taps) {
+        off_x = -off_x;
+        off_y = -off_y;
+    }
     uint total = sx + sy;
     for (uint i = lane; i < total; i += width) {
         bool is_y = i >= sx;
@@ -156,8 +209,11 @@ static inline bool fill_axis_ramp_entries(Sample s, Table t, uint lane, uint wid
 }
 
 static inline bool fill_axis_ramp(Sample s, Table t, uint lane, uint width,
-                                  threadgroup float2 *tg_rx) {
-    bool ramped = fill_axis_ramp_entries(s, t, lane, width, tg_rx);
+                                  threadgroup float2 *tg_rx, bool reverse_taps) {
+    if (!FC_RAMPED) {
+        return false;
+    }
+    bool ramped = fill_axis_ramp_entries(s, t, lane, width, tg_rx, reverse_taps);
     if (ramped) {
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -171,21 +227,27 @@ struct SingleRamp {
     float2 step_y;
 };
 
-static inline SingleRamp init_single_ramp(Sample s, Table t) {
+static inline SingleRamp init_single_ramp(Sample s, Table t, bool reverse_taps) {
     SingleRamp r;
     r.active = has_ramp(s, t);
     r.row = float2(1.0f, 0.0f);
     r.step_x = float2(1.0f, 0.0f);
     r.step_y = float2(1.0f, 0.0f);
-    if (!r.active) {
+    if (!FC_RAMPED || !r.active) {
         return r;
     }
     uint sx = t.support.x;
     uint sy = t.support.y;
     float mid = float((uint(t.oversampling) + 1u) / 2u);
-    float shift = (s.flags & (1u << 3)) != 0u ? 1.0f : 0.0f;
-    float kx0 = -float(int(sx / 2u)) + (float(s.fine.x) - mid - shift) / float(t.oversampling);
-    float ky0 = -float(int(sy / 2u)) + (float(s.fine.y) - mid - shift) / float(t.oversampling);
+    float shift = (s.flags & SHIFT_POINTING_ORIGIN) != 0u ? 1.0f : 0.0f;
+    float off_x = (float(s.fine.x) - mid - shift) / float(t.oversampling);
+    float off_y = (float(s.fine.y) - mid - shift) / float(t.oversampling);
+    if (FC_HALF_PLANE && reverse_taps) {
+        off_x = -off_x;
+        off_y = -off_y;
+    }
+    float kx0 = -float(int(sx / 2u)) + off_x;
+    float ky0 = -float(int(sy / 2u)) + off_y;
     r.row = cis(kx0 * s.gradient.x + ky0 * s.gradient.y);
     r.step_x = sx > 1u ? cis(s.gradient.x) : float2(1.0f, 0.0f);
     r.step_y = sy > 1u ? cis(s.gradient.y) : float2(1.0f, 0.0f);
@@ -193,8 +255,11 @@ static inline SingleRamp init_single_ramp(Sample s, Table t) {
 }
 
 // The kernel set chooses conjugation independently of Mueller routing.
+// For half-plane General symmetry (`reverse_taps`), tap `(ix, iy)` reads
+// `(sx - 1 - ix, sy - 1 - iy)` of the dense tile.
 static inline float2 tap_value_base(Table t, device const float *rows, device const float2 *dense,
-                                    Sample s, uint mueller, uint ix, uint iy, bool conjugate) {
+                                    Sample s, uint mueller, uint ix, uint iy,
+                                    bool conjugate, bool reverse_taps) {
     if (t.dense == 0u) {
         uint support = t.support.x;
         float wx = rows[t.offset + uint(s.fine.x) * support + ix];
@@ -203,11 +268,13 @@ static inline float2 tap_value_base(Table t, device const float *rows, device co
     }
     uint sx = t.support.x;
     uint sy = t.support.y;
+    uint rx = (FC_HALF_PLANE && reverse_taps) ? (sx - 1u - ix) : ix;
+    uint ry = (FC_HALF_PLANE && reverse_taps) ? (sy - 1u - iy) : iy;
     uint fine_centre = (uint(t.oversampling) + 1u) / 2u;
     uint fine_rows = 2u * fine_centre + 1u;
     ulong tile = (ulong(s.fine.y) * ulong(fine_rows) + ulong(s.fine.x))
                      * ulong(t.mueller_planes) + ulong(mueller);
-    float2 tap = dense[ulong(t.offset) + tile * ulong(sx * sy) + ulong(iy * sx + ix)];
+    float2 tap = dense[ulong(t.offset) + tile * ulong(sx * sy) + ulong(ry * sx + rx)];
     if (conjugate) {
         tap = cconj(tap);
     }
@@ -250,38 +317,106 @@ static inline void accumulate(device atomic_float *grid, ulong at, float value, 
     }
 }
 
-// Matches Fold in backend/compensation.rs. One z slice per active
-// [plane, polarization, term]. Correction grids keep their full stride.
-struct Fold {
-    ulong count;
-    uint offset, width, row_stride, block_stride, terms, active_terms;
+// Matches FoldTile / FoldParams in backend/compensation.rs.
+// Each tile covers a clipped sub-box of one 128x128 tile on one dirty plane.
+struct FoldTile {
+    uint plane;
+    uint x0;      // tile start x in complex cells
+    uint y0;      // tile start y in rows
+    uint wh;      // low 16 bits: width in floats (<= 256); high 16 bits: height in rows (<= 128)
 };
 
-kernel void fold_grid(device float *grid [[buffer(0)]], constant Fold &f [[buffer(1)]],
-                      uint3 pos [[thread_position_in_grid]]) {
+struct FoldParams {
+    ulong count;
+    uint row_stride;
+    uint block_stride;
+    uint gpols;
+    uint terms;
+    uint term_base;
+    uint active_terms;
+    uint tile_count;
+    uint _pad;
+};
+
+kernel void fold_grid_tiles(device float *grid [[buffer(0)]],
+                            constant FoldParams &f [[buffer(1)]],
+                            constant FoldTile *tiles [[buffer(2)]],
+                            uint3 pos [[thread_position_in_grid]]) {
 #pragma clang fp contract(off)
 #pragma clang fp reassociate(off)
-    if (pos.x < f.width) {
-        uint block = (pos.z / f.active_terms) * f.terms + pos.z % f.active_terms;
-        uint index = f.offset + block * f.block_stride + pos.y * f.row_stride + pos.x;
-        ulong count = f.count;
-        float high = grid[index];
-        float low = grid[count + index];
-        float tail = grid[2 * count + index];
-        float sum = high + low;
-        float part = sum - high;
-        float error = (high - (sum - part)) + (low - part);
-        float total = sum + tail;
-        float tail_part = total - sum;
-        float tail_error = (sum - (total - tail_part)) + (tail - tail_part);
-        float remainder = error + tail_error;
-        float remainder_part = remainder - error;
-        float remainder_error = (error - (remainder - remainder_part)) + (tail_error - remainder_part);
-        grid[index] = total;
-        // Preserve the fold's loss across applies. Clearing it here makes the
-        // result depend on row/chunk boundaries even with exact inner sums.
-        grid[count + index] = isfinite(total) ? remainder : 0.0f;
-        grid[2 * count + index] = isfinite(total) ? remainder_error : 0.0f;
+    uint slices_per_tile = f.gpols * f.active_terms;
+    uint tile_idx = pos.z / slices_per_tile;
+    if (tile_idx >= f.tile_count) {
+        return;
+    }
+    FoldTile t = tiles[tile_idx];
+    uint width = t.wh & 0xffffu;
+    uint height = t.wh >> 16u;
+    if (pos.x >= width || pos.y >= height) {
+        return;
+    }
+    uint rem = pos.z % slices_per_tile;
+    uint gpol = rem / f.active_terms;
+    uint term = f.term_base + (rem % f.active_terms);
+    uint block = (t.plane * f.gpols + gpol) * f.terms + term;
+    ulong index = ulong(block) * ulong(f.block_stride)
+                + ulong(t.y0 + pos.y) * ulong(f.row_stride)
+                + ulong(2u * t.x0 + pos.x);
+    ulong count = f.count;
+    float high = grid[index];
+    float low = grid[count + index];
+    float tail = grid[2 * count + index];
+    float sum = high + low;
+    float part = sum - high;
+    float error = (high - (sum - part)) + (low - part);
+    float total = sum + tail;
+    float tail_part = total - sum;
+    float tail_error = (sum - (total - tail_part)) + (tail - tail_part);
+    float remainder = error + tail_error;
+    float remainder_part = remainder - error;
+    float remainder_error = (error - (remainder - remainder_part)) + (tail_error - remainder_part);
+    grid[index] = total;
+    // Preserve the fold's loss across applies. Clearing it here makes the
+    // result depend on row/chunk boundaries even with exact inner sums.
+    grid[count + index] = isfinite(total) ? remainder : 0.0f;
+    grid[2 * count + index] = isfinite(total) ? remainder_error : 0.0f;
+}
+
+static inline void accumulate_terms_real(device atomic_float *grid, ulong at, ulong tile_cells,
+                                         float base, float spectral, uint nterms,
+                                         thread const float *powers, ulong compensation) {
+    if (FC_NTERMS == 1u) {
+        accumulate(grid, at, base, compensation);
+    } else if (FC_NTERMS == 2u) {
+        accumulate(grid, at, base, compensation);
+        accumulate(grid, at + 2 * tile_cells, base * spectral, compensation);
+    } else {
+        for (uint term = 0; term < nterms; ++term) {
+            accumulate(grid, at, base * powers[term], compensation);
+            at += 2 * tile_cells;
+        }
+    }
+}
+
+static inline void accumulate_terms_complex(device atomic_float *grid, ulong at, ulong tile_cells,
+                                            float2 contribution, float spectral, uint nterms,
+                                            thread const float *powers, ulong compensation) {
+    if (FC_NTERMS == 1u) {
+        accumulate(grid, at, contribution.x, compensation);
+        accumulate(grid, at + 1, contribution.y, compensation);
+    } else if (FC_NTERMS == 2u) {
+        accumulate(grid, at, contribution.x, compensation);
+        accumulate(grid, at + 1, contribution.y, compensation);
+        float2 v1 = contribution * spectral;
+        accumulate(grid, at + 2 * tile_cells, v1.x, compensation);
+        accumulate(grid, at + 2 * tile_cells + 1, v1.y, compensation);
+    } else {
+        for (uint term = 0; term < nterms; ++term) {
+            float2 value = contribution * powers[term];
+            accumulate(grid, at, value.x, compensation);
+            accumulate(grid, at + 1, value.y, compensation);
+            at += 2 * tile_cells;
+        }
     }
 }
 
@@ -290,6 +425,7 @@ static inline void build_spread_state(Sample s, thread const float2 *values,
                                       constant Params &p,
                                       threadgroup SimdSpreadState &st) {
     uint w_positive = s.flags & 1u;
+    bool conj_val = FC_HALF_PLANE && ((s.flags & CONJUGATE_VALUE) != 0u);
     constant RouteTable &routes = p.adjoint[w_positive];
     uint used = 0;
     for (uint r = 0; r < routes.count; ++r) {
@@ -303,17 +439,66 @@ static inline void build_spread_state(Sample s, thread const float2 *values,
             }
         }
         if (any) {
-            st.carried[used] = sum;
+            st.carried[used] = conj_val ? cconj(sum) : sum;
             st.gpol[used] = routes.gpol[r];
             st.mueller[used] = routes.mueller[r];
             used += 1;
         }
     }
     st.used = used;
+    uint nterms = eff_term_count(p);
     float power = 1.0f;
-    for (uint term = 0; term < p.term_count; ++term) {
+    for (uint term = 0; term < nterms; ++term) {
         st.powers[term] = power;
         power *= s.spectral;
+    }
+}
+
+// Register-only SIMD-group spread when FC_SINGLE_ROUTE (gpols == 1, <= 1 route).
+static inline void spread_simd_single_route(Sample s, Table t,
+                                            device const float *rows, device const float2 *dense,
+                                            device atomic_float *grid, constant Params &p,
+                                            uint lane, uint width,
+                                            threadgroup const float2 *tg_rx, bool ramped,
+                                            float2 carried0, uint mueller0) {
+    uint sx = t.support.x;
+    uint sy = support_y(t);
+    ushort4 clip = ushort4(
+        ushort(clamp(s.clip_low.x - s.origin.x, 0, int(sx))),
+        ushort(clamp(s.clip_high.x - s.origin.x, 0, int(sx))),
+        ushort(clamp(s.clip_low.y - s.origin.y, 0, int(sy))),
+        ushort(clamp(s.clip_high.y - s.origin.y, 0, int(sy))));
+    uint taps = sx * sy;
+    ulong tile_cells = ulong(p.tile_shape.x) * ulong(p.tile_shape.y);
+    bool conjugate = (s.flags & CONJUGATE_ADJOINT) != 0u;
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
+    bool real_only = (p.weighted != 0u) && (t.dense == 0u);
+    uint nterms = eff_term_count(p);
+    float powers[MAX_TERMS];
+    if (FC_NTERMS == 0u) {
+        spectral_powers(s.spectral, nterms, powers);
+    }
+    ulong base_block = ulong(s.plane * p.terms + p.term_base) * tile_cells;
+    for (uint k = lane; k < taps; k += width) {
+        uint ix = k % sx;
+        uint iy = k / sx;
+        if (ix < clip.x || ix >= clip.y || iy < clip.z || iy >= clip.w) {
+            continue;
+        }
+        ulong cell = ulong(s.origin.y + int(iy)) * ulong(p.tile_shape.x) + ulong(s.origin.x + int(ix));
+        float2 tap = tap_value_base(t, rows, dense, s, mueller0, ix, iy, conjugate, reverse_taps);
+        if (FC_RAMPED && ramped) {
+            tap = cmul(tap, cmul(tg_rx[ix], tg_rx[sx + iy]));
+        }
+        ulong at = 2 * (base_block + cell);
+        if (real_only) {
+            accumulate_terms_real(grid, at, tile_cells, carried0.x * tap.x, s.spectral, nterms,
+                                  powers, p.compensation);
+        } else {
+            float2 contribution = cmul(carried0, tap);
+            accumulate_terms_complex(grid, at, tile_cells, contribution, s.spectral, nterms,
+                                     powers, p.compensation);
+        }
     }
 }
 
@@ -337,7 +522,10 @@ static inline void spread_simd_from_state(Sample s, Table t,
     uint taps = sx * sy;
     ulong tile_cells = ulong(p.tile_shape.x) * ulong(p.tile_shape.y);
     bool conjugate = (s.flags & CONJUGATE_ADJOINT) != 0u;
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
     bool real_only = (p.weighted != 0u) && (t.dense == 0u);
+    uint gpols = eff_gpols(p);
+    uint nterms = eff_term_count(p);
     for (uint k = lane; k < taps; k += width) {
         uint ix = k % sx;
         uint iy = k / sx;
@@ -345,32 +533,50 @@ static inline void spread_simd_from_state(Sample s, Table t,
             continue;
         }
         ulong cell = ulong(s.origin.y + int(iy)) * ulong(p.tile_shape.x) + ulong(s.origin.x + int(ix));
-        float2 ramp = ramped ? cmul(tg_rx[ix], tg_rx[sx + iy]) : float2(1.0f, 0.0f);
+        float2 ramp = (FC_RAMPED && ramped) ? cmul(tg_rx[ix], tg_rx[sx + iy]) : float2(1.0f, 0.0f);
         uint last_m = 0xffffffffu;
         float2 cached_tap = float2(0.0f);
         for (uint r = 0; r < used; ++r) {
             uint m = uint(st.mueller[r]);
             if (m != last_m) {
-                cached_tap = tap_value_base(t, rows, dense, s, m, ix, iy, conjugate);
-                if (ramped) {
+                cached_tap = tap_value_base(t, rows, dense, s, m, ix, iy, conjugate, reverse_taps);
+                if (FC_RAMPED && ramped) {
                     cached_tap = cmul(cached_tap, ramp);
                 }
                 last_m = m;
             }
-            ulong at = 2 * (ulong((s.plane * p.gpols + uint(st.gpol[r])) * p.terms + p.term_base) * tile_cells + cell);
+            ulong at = 2 * (ulong((s.plane * gpols + uint(st.gpol[r])) * p.terms + p.term_base) * tile_cells + cell);
             if (real_only) {
                 float base = st.carried[r].x * cached_tap.x;
-                for (uint term = 0; term < p.term_count; ++term) {
-                    accumulate(grid, at, base * st.powers[term], p.compensation);
-                    at += 2 * tile_cells;
+                if (FC_NTERMS == 1u) {
+                    accumulate(grid, at, base, p.compensation);
+                } else if (FC_NTERMS == 2u) {
+                    accumulate(grid, at, base, p.compensation);
+                    accumulate(grid, at + 2 * tile_cells, base * s.spectral, p.compensation);
+                } else {
+                    for (uint term = 0; term < nterms; ++term) {
+                        accumulate(grid, at, base * st.powers[term], p.compensation);
+                        at += 2 * tile_cells;
+                    }
                 }
             } else {
                 float2 contribution = cmul(st.carried[r], cached_tap);
-                for (uint term = 0; term < p.term_count; ++term) {
-                    float2 value = contribution * st.powers[term];
-                    accumulate(grid, at, value.x, p.compensation);
-                    accumulate(grid, at + 1, value.y, p.compensation);
-                    at += 2 * tile_cells;
+                if (FC_NTERMS == 1u) {
+                    accumulate(grid, at, contribution.x, p.compensation);
+                    accumulate(grid, at + 1, contribution.y, p.compensation);
+                } else if (FC_NTERMS == 2u) {
+                    accumulate(grid, at, contribution.x, p.compensation);
+                    accumulate(grid, at + 1, contribution.y, p.compensation);
+                    float2 v1 = contribution * s.spectral;
+                    accumulate(grid, at + 2 * tile_cells, v1.x, p.compensation);
+                    accumulate(grid, at + 2 * tile_cells + 1, v1.y, p.compensation);
+                } else {
+                    for (uint term = 0; term < nterms; ++term) {
+                        float2 value = contribution * st.powers[term];
+                        accumulate(grid, at, value.x, p.compensation);
+                        accumulate(grid, at + 1, value.y, p.compensation);
+                        at += 2 * tile_cells;
+                    }
                 }
             }
         }
@@ -383,9 +589,10 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
                                         device atomic_float *grid, constant Params &p,
                                         SingleRamp ramp) {
     uint w_positive = s.flags & 1u;
+    bool conj_val = FC_HALF_PLANE && ((s.flags & CONJUGATE_VALUE) != 0u);
     constant RouteTable &routes = p.adjoint[w_positive];
     float2 carried[MAX_ROUTES];
-    uchar gpols[MAX_ROUTES];
+    uchar gpols_arr[MAX_ROUTES];
     uchar muellers[MAX_ROUTES];
     uint used = 0;
     for (uint r = 0; r < routes.count; ++r) {
@@ -399,8 +606,8 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
             }
         }
         if (any) {
-            carried[used] = sum;
-            gpols[used] = routes.gpol[r];
+            carried[used] = conj_val ? cconj(sum) : sum;
+            gpols_arr[used] = routes.gpol[r];
             muellers[used] = routes.mueller[r];
             used += 1;
         }
@@ -408,8 +615,12 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
     if (used == 0u) {
         return;
     }
+    uint gpols = eff_gpols(p);
+    uint nterms = eff_term_count(p);
     float powers[MAX_TERMS];
-    spectral_powers(s.spectral, p.term_count, powers);
+    if (FC_NTERMS == 0u) {
+        spectral_powers(s.spectral, nterms, powers);
+    }
     uint sx = t.support.x;
     uint sy = support_y(t);
     ulong tile_cells = ulong(p.tile_shape.x) * ulong(p.tile_shape.y);
@@ -435,12 +646,9 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
                     float tap = rx[ix] * wy;
                     ulong cell = row_cell + ulong(ix);
                     for (uint r = 0; r < used; ++r) {
-                        float base = carried[r].x * tap;
-                        ulong at = 2 * (ulong((s.plane * p.gpols + uint(gpols[r])) * p.terms + p.term_base) * tile_cells + cell);
-                        for (uint term = 0; term < p.term_count; ++term) {
-                            accumulate(grid, at, base * powers[term], p.compensation);
-                            at += 2 * tile_cells;
-                        }
+                        ulong at = 2 * (ulong((s.plane * gpols + uint(gpols_arr[r])) * p.terms + p.term_base) * tile_cells + cell);
+                        accumulate_terms_real(grid, at, tile_cells, carried[r].x * tap,
+                                              s.spectral, nterms, powers, p.compensation);
                     }
                 }
             }
@@ -452,14 +660,9 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
                     float tap = rx[ix] * wy;
                     ulong cell = row_cell + ulong(ix);
                     for (uint r = 0; r < used; ++r) {
-                        float2 contribution = carried[r] * tap;
-                        ulong at = 2 * (ulong((s.plane * p.gpols + uint(gpols[r])) * p.terms + p.term_base) * tile_cells + cell);
-                        for (uint term = 0; term < p.term_count; ++term) {
-                            float2 value = contribution * powers[term];
-                            accumulate(grid, at, value.x, p.compensation);
-                            accumulate(grid, at + 1, value.y, p.compensation);
-                            at += 2 * tile_cells;
-                        }
+                        ulong at = 2 * (ulong((s.plane * gpols + uint(gpols_arr[r])) * p.terms + p.term_base) * tile_cells + cell);
+                        accumulate_terms_complex(grid, at, tile_cells, carried[r] * tap,
+                                                 s.spectral, nterms, powers, p.compensation);
                     }
                 }
             }
@@ -467,6 +670,7 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
         return;
     }
     bool conjugate = (s.flags & CONJUGATE_ADJOINT) != 0u;
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
     for (uint iy = 0; iy < sy; ++iy) {
         int y = s.origin.y + int(iy);
         if (y >= s.clip_low.y && y < s.clip_high.y) {
@@ -481,53 +685,63 @@ static inline void spread_single_values(Sample s, Table t, thread const float2 *
                     for (uint r = 0; r < used; ++r) {
                         uint m = uint(muellers[r]);
                         if (m != last_m) {
-                            cached_tap = tap_value_base(t, rows, dense, s, m, ix, iy, conjugate);
-                            if (ramp.active) {
+                            cached_tap = tap_value_base(t, rows, dense, s, m, ix, iy, conjugate, reverse_taps);
+                            if (FC_RAMPED && ramp.active) {
                                 cached_tap = cmul(cached_tap, cur);
                             }
                             last_m = m;
                         }
                         float2 contribution = cmul(carried[r], cached_tap);
-                        ulong at = 2 * (ulong((s.plane * p.gpols + uint(gpols[r])) * p.terms + p.term_base) * tile_cells + cell);
-                        for (uint term = 0; term < p.term_count; ++term) {
-                            float2 value = contribution * powers[term];
-                            accumulate(grid, at, value.x, p.compensation);
-                            accumulate(grid, at + 1, value.y, p.compensation);
-                            at += 2 * tile_cells;
-                        }
+                        ulong at = 2 * (ulong((s.plane * gpols + uint(gpols_arr[r])) * p.terms + p.term_base) * tile_cells + cell);
+                        accumulate_terms_complex(grid, at, tile_cells, contribution,
+                                                 s.spectral, nterms, powers, p.compensation);
                     }
                 }
-                if (ramp.active) {
+                if (FC_RAMPED && ramp.active) {
                     cur = cmul(cur, ramp.step_x);
                 }
             }
         }
-        if (ramp.active) {
+        if (FC_RAMPED && ramp.active) {
             ramp.row = cmul(ramp.row, ramp.step_y);
         }
     }
 }
 
+// Hoisted nterms sum before `cmul(tap, m_sum)` + per-Mueller tap caching.
 static inline void gather_tap_ramped(Sample s, Table t, device const float *rows,
                                      device const float2 *dense, device const float2 *model,
                                      constant Params &p, constant RouteTable &routes,
                                      thread const ulong *bases, ulong grid_cells,
                                      uint ix, uint iy, ulong cell, bool conjugate,
-                                     bool apply_ramp, float2 ramp, thread float2 *sums) {
+                                     bool reverse_taps, bool apply_ramp, float2 ramp,
+                                     thread float2 *sums) {
+    uint nterms = eff_term_count(p);
+    uint last_m = 0xffffffffu;
+    float2 cached_tap = float2(0.0f);
     for (uint r = 0; r < routes.count; ++r) {
-        float2 tap = tap_value_base(t, rows, dense, s, uint(routes.mueller[r]), ix, iy, conjugate);
-        if (apply_ramp) {
-            tap = cmul(tap, ramp);
+        uint m = uint(routes.mueller[r]);
+        if (m != last_m) {
+            cached_tap = tap_value_base(t, rows, dense, s, m, ix, iy, conjugate, reverse_taps);
+            if (FC_RAMPED && apply_ramp) {
+                cached_tap = cmul(cached_tap, ramp);
+            }
+            cached_tap = cconj(cached_tap);
+            last_m = m;
         }
-        tap = cconj(tap);
-        float2 gathered = float2(0.0f);
         ulong at = bases[r] + cell;
-        float power = 1.0f;
-        for (uint term = 0; term < p.term_count; ++term) {
-            gathered += cmul(tap, model[at]) * power;
-            at += grid_cells;
-            power *= s.spectral;
+        float2 m_sum = model[at];
+        if (FC_NTERMS == 2u) {
+            m_sum += model[at + grid_cells] * s.spectral;
+        } else if (FC_NTERMS == 0u && nterms > 1u) {
+            float power = s.spectral;
+            for (uint term = 1u; term < nterms; ++term) {
+                at += grid_cells;
+                m_sum += model[at] * power;
+                power *= s.spectral;
+            }
         }
+        float2 gathered = cmul(cached_tap, m_sum);
         uchar mask = routes.vpols[r];
         for (uint vpol = 0; vpol < p.npol; ++vpol) {
             if ((mask >> vpol) & 1u) {
@@ -553,24 +767,31 @@ static inline void gather_simd(Sample s, Table t, device const float2 *inverse_n
     uint sx = t.support.x;
     uint sy = support_y(t);
     uint w_positive = (s.flags >> 1u) & 1u;
-    uint2 origin = uint2(s.origin);
+    int2 model_origin = s.origin + int2(p.tile_origin) - int2(p.model_origin);
     constant RouteTable &routes = p.forward[w_positive];
-    ulong grid_cells = ulong(p.grid_shape.x) * ulong(p.grid_shape.y);
+    ulong grid_cells = ulong(p.model_shape.x) * ulong(p.model_shape.y);
+    uint gpols = eff_gpols(p);
     ulong bases[MAX_ROUTES];
     for (uint r = 0; r < routes.count; ++r) {
-        bases[r] = ulong((s.model_plane * p.gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
+        bases[r] = ulong((s.model_plane * gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
     }
+    bool conjugate = (s.flags & CONJUGATE_FORWARD) != 0u;
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
     for (uint k = lane; k < sx * sy; k += width) {
         uint ix = k % sx;
         uint iy = k / sx;
-        ulong cell = ulong(origin.y + p.tile_origin.y + iy) * ulong(p.grid_shape.x)
-                     + ulong(origin.x + p.tile_origin.x + ix);
-        float2 ramp = ramped ? cmul(tg_rx[ix], tg_rx[sx + iy]) : float2(1.0f, 0.0f);
+        ulong cell = ulong(model_origin.y + int(iy)) * ulong(p.model_shape.x)
+                     + ulong(model_origin.x + int(ix));
+        float2 ramp = (FC_RAMPED && ramped) ? cmul(tg_rx[ix], tg_rx[sx + iy]) : float2(1.0f, 0.0f);
         gather_tap_ramped(s, t, rows, dense, model, p, routes, bases, grid_cells,
-                          ix, iy, cell, (s.flags & CONJUGATE_FORWARD) != 0u, ramped, ramp, sums);
+                          ix, iy, cell, conjugate, reverse_taps, ramped, ramp, sums);
     }
+    bool conj_pred = FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u);
     for (uint vpol = 0; vpol < p.npol; ++vpol) {
         float2 sum = simd_sum(sums[vpol]);
+        if (conj_pred) {
+            sum = cconj(sum);
+        }
         predicted[vpol] = cmul(sum, inverse_norms[index * p.npol + vpol]);
     }
 }
@@ -589,13 +810,16 @@ static inline void gather_single(Sample s, Table t, device const float2 *inverse
     uint sx = t.support.x;
     uint sy = support_y(t);
     uint w_positive = (s.flags >> 1u) & 1u;
-    uint2 origin = uint2(s.origin);
+    int2 model_origin = s.origin + int2(p.tile_origin) - int2(p.model_origin);
     constant RouteTable &routes = p.forward[w_positive];
-    ulong grid_cells = ulong(p.grid_shape.x) * ulong(p.grid_shape.y);
+    ulong grid_cells = ulong(p.model_shape.x) * ulong(p.model_shape.y);
+    uint gpols = eff_gpols(p);
+    uint nterms = eff_term_count(p);
     ulong bases[MAX_ROUTES];
     for (uint r = 0; r < routes.count; ++r) {
-        bases[r] = ulong((s.model_plane * p.gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
+        bases[r] = ulong((s.model_plane * gpols + uint(routes.gpol[r])) * p.model_terms) * grid_cells;
     }
+    bool conj_pred = FC_HALF_PLANE && ((s.flags & CONJUGATE_PREDICTED) != 0u);
     if (t.dense == 0u && sx <= 16u) {
         float rx[16];
         ulong ox_base = ulong(t.offset) + ulong(s.fine.x) * ulong(sx);
@@ -604,21 +828,28 @@ static inline void gather_single(Sample s, Table t, device const float2 *inverse
             rx[ix] = rows[ox_base + ulong(ix)];
         }
         float powers[MAX_TERMS];
-        spectral_powers(s.spectral, p.term_count, powers);
+        if (FC_NTERMS == 0u) {
+            spectral_powers(s.spectral, nterms, powers);
+        }
         for (uint iy = 0; iy < sy; ++iy) {
             float wy = rows[oy_base + ulong(iy)];
-            ulong row = ulong(origin.y + p.tile_origin.y + iy) * ulong(p.grid_shape.x)
-                        + ulong(origin.x + p.tile_origin.x);
+            ulong row = ulong(model_origin.y + int(iy)) * ulong(p.model_shape.x)
+                        + ulong(model_origin.x);
             for (uint ix = 0; ix < sx; ++ix) {
                 float tap = rx[ix] * wy;
                 ulong cell = row + ix;
                 for (uint r = 0; r < routes.count; ++r) {
-                    float2 gathered = float2(0.0f);
                     ulong at = bases[r] + cell;
-                    for (uint term = 0; term < p.term_count; ++term) {
-                        gathered += model[at] * (tap * powers[term]);
-                        at += grid_cells;
+                    float2 m_sum = model[at];
+                    if (FC_NTERMS == 2u) {
+                        m_sum += model[at + grid_cells] * s.spectral;
+                    } else if (FC_NTERMS == 0u && nterms > 1u) {
+                        for (uint term = 1u; term < nterms; ++term) {
+                            at += grid_cells;
+                            m_sum += model[at] * powers[term];
+                        }
                     }
+                    float2 gathered = m_sum * tap;
                     uchar mask = routes.vpols[r];
                     for (uint vpol = 0; vpol < p.npol; ++vpol) {
                         if ((mask >> vpol) & 1u) {
@@ -629,38 +860,42 @@ static inline void gather_single(Sample s, Table t, device const float2 *inverse
             }
         }
         for (uint vpol = 0; vpol < p.npol; ++vpol) {
-            predicted[vpol] = cmul(sums[vpol], inverse_norms[index * p.npol + vpol]);
+            float2 sum = conj_pred ? cconj(sums[vpol]) : sums[vpol];
+            predicted[vpol] = cmul(sum, inverse_norms[index * p.npol + vpol]);
         }
         return;
     }
+    bool conjugate = (s.flags & CONJUGATE_FORWARD) != 0u;
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
     for (uint iy = 0; iy < sy; ++iy) {
-        ulong row = ulong(origin.y + p.tile_origin.y + iy) * ulong(p.grid_shape.x)
-                    + ulong(origin.x + p.tile_origin.x);
+        ulong row = ulong(model_origin.y + int(iy)) * ulong(p.model_shape.x)
+                    + ulong(model_origin.x);
         float2 cur = ramp.row;
         for (uint ix = 0; ix < sx; ++ix) {
             gather_tap_ramped(s, t, rows, dense, model, p, routes, bases, grid_cells,
-                              ix, iy, row + ix, (s.flags & CONJUGATE_FORWARD) != 0u, ramp.active, cur, sums);
-            if (ramp.active) {
+                              ix, iy, row + ix, conjugate, reverse_taps, ramp.active, cur, sums);
+            if (FC_RAMPED && ramp.active) {
                 cur = cmul(cur, ramp.step_x);
             }
         }
-        if (ramp.active) {
+        if (FC_RAMPED && ramp.active) {
             ramp.row = cmul(ramp.row, ramp.step_y);
         }
     }
     for (uint vpol = 0; vpol < p.npol; ++vpol) {
-        predicted[vpol] = cmul(sums[vpol], inverse_norms[index * p.npol + vpol]);
+        float2 sum = conj_pred ? cconj(sums[vpol]) : sums[vpol];
+        predicted[vpol] = cmul(sum, inverse_norms[index * p.npol + vpol]);
     }
 }
 
 // With `p.stride` (coprime to `p.samples`), the k-th sample slot serves
-// sample k * stride mod samples, a bijection that sends neighbouring slots to
-// samples far apart (#716).
-static inline uint permuted_index(constant Params &p, uint slot) {
-    if (p.stride != 0u && slot < p.samples) {
-        return uint((ulong(slot) * ulong(p.stride)) % ulong(p.samples));
-    }
-    return slot;
+// sample k * stride mod samples, optionally indirected through `order`
+// within a W-plane support bucket (#716).
+static inline uint sample_index(constant Params &p, device const uint *order, uint slot) {
+    uint pos = (p.stride != 0u && slot < p.samples)
+                   ? uint((ulong(slot) * ulong(p.stride)) % ulong(p.samples))
+                   : slot;
+    return p.use_order != 0u ? order[p.bucket_offset + pos] : pos;
 }
 
 static inline void load_spread_values(uint index, constant Params &p,
@@ -687,6 +922,33 @@ static inline void load_spread_values(uint index, constant Params &p,
     }
 }
 
+// Compute the single route's carried value on lane 0 when FC_SINGLE_ROUTE.
+static inline void single_route_carried(Sample s, thread const float2 *values,
+                                        device const float *weights, uint index,
+                                        constant Params &p,
+                                        thread float2 &carried0, thread uint &any0,
+                                        thread uint &mueller0) {
+    uint w_positive = s.flags & 1u;
+    constant RouteTable &routes = p.adjoint[w_positive];
+    carried0 = float2(0.0f);
+    any0 = 0u;
+    mueller0 = 0u;
+    if (routes.count == 0u) {
+        return;
+    }
+    uchar mask = routes.vpols[0];
+    mueller0 = uint(routes.mueller[0]);
+    for (uint vpol = 0; vpol < p.npol; ++vpol) {
+        if (((mask >> vpol) & 1u) != 0u && weights[index * p.npol + vpol] != 0.0f) {
+            carried0 += values[vpol];
+            any0 = 1u;
+        }
+    }
+    if (FC_HALF_PLANE && ((s.flags & CONJUGATE_VALUE) != 0u)) {
+        carried0 = cconj(carried0);
+    }
+}
+
 kernel void spread(device const Sample *samples [[buffer(0)]],
                    device const float2 *values [[buffer(1)]],
                    device const float *weights [[buffer(2)]],
@@ -697,6 +959,7 @@ kernel void spread(device const Sample *samples [[buffer(0)]],
                    constant Params &p [[buffer(7)]],
                    device const NativeSource *sources [[buffer(8)]],
                    device const float2 *native_model [[buffer(9)]],
+                   device const uint *order [[buffer(11)]],
                    threadgroup float2 *tg_ramp [[threadgroup(0)]],
                    threadgroup SimdSpreadState *tg_state [[threadgroup(1)]],
                    uint group [[threadgroup_position_in_grid]],
@@ -704,23 +967,46 @@ kernel void spread(device const Sample *samples [[buffer(0)]],
                    uint simdgroups [[simdgroups_per_threadgroup]],
                    uint simd_lane [[thread_index_in_simdgroup]],
                    uint simd_width [[threads_per_simdgroup]]) {
-    uint index = permuted_index(p, group * simdgroups + simdgroup);
-    if (index >= p.samples) {
+    uint slot = group * simdgroups + simdgroup;
+    if (slot >= p.samples) {
         return;
     }
+    uint index = sample_index(p, order, slot);
     Sample s = samples[index];
     Table t = tables[s.table];
-    threadgroup float2 *tg_rx = tg_ramp + simdgroup * p.ramp_stride;
-    threadgroup SimdSpreadState *st = tg_state + simdgroup;
-    bool ramped = fill_axis_ramp_entries(s, t, simd_lane, simd_width, tg_rx);
-    if (simd_lane == 0u) {
-        float2 spread_vals[MAX_POLS];
-        load_spread_values(index, p, values, weights, sources, native_model, spread_vals);
-        build_spread_state(s, spread_vals, weights, index, p, *st);
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
+    threadgroup float2 *tg_rx = FC_RAMPED ? (tg_ramp + simdgroup * p.ramp_stride) : nullptr;
+    bool ramped = FC_RAMPED && fill_axis_ramp_entries(s, t, simd_lane, simd_width, tg_rx, reverse_taps);
+    if (FC_SINGLE_ROUTE) {
+        float2 carried0 = float2(0.0f);
+        uint any0 = 0u;
+        uint mueller0 = 0u;
+        if (simd_lane == 0u) {
+            float2 spread_vals[MAX_POLS];
+            load_spread_values(index, p, values, weights, sources, native_model, spread_vals);
+            single_route_carried(s, spread_vals, weights, index, p, carried0, any0, mueller0);
+        }
+        carried0 = simd_broadcast(carried0, 0u);
+        any0 = simd_broadcast(any0, 0u);
+        mueller0 = simd_broadcast(mueller0, 0u);
+        if (FC_RAMPED && ramped) {
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (any0 != 0u) {
+            spread_simd_single_route(s, t, rows, dense, grid, p,
+                                     simd_lane, simd_width, tg_rx, ramped, carried0, mueller0);
+        }
+    } else {
+        threadgroup SimdSpreadState *st = tg_state + simdgroup;
+        if (simd_lane == 0u) {
+            float2 spread_vals[MAX_POLS];
+            load_spread_values(index, p, values, weights, sources, native_model, spread_vals);
+            build_spread_state(s, spread_vals, weights, index, p, *st);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        spread_simd_from_state(s, t, rows, dense, grid, p,
+                               simd_lane, simd_width, tg_rx, ramped, *st);
     }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    spread_simd_from_state(s, t, rows, dense, grid, p,
-                           simd_lane, simd_width, tg_rx, ramped, *st);
 }
 
 kernel void spread_single(device const Sample *samples [[buffer(0)]],
@@ -733,22 +1019,22 @@ kernel void spread_single(device const Sample *samples [[buffer(0)]],
                           constant Params &p [[buffer(7)]],
                           device const NativeSource *sources [[buffer(8)]],
                           device const float2 *native_model [[buffer(9)]],
+                          device const uint *order [[buffer(11)]],
                           uint position [[thread_position_in_grid]]) {
-    uint index = permuted_index(p, position);
-    if (index >= p.samples) {
+    if (position >= p.samples) {
         return;
     }
+    uint index = sample_index(p, order, position);
     float2 spread_vals[MAX_POLS];
     load_spread_values(index, p, values, weights, sources, native_model, spread_vals);
     Sample s = samples[index];
     Table t = tables[s.table];
-    SingleRamp ramp = init_single_ramp(s, t);
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
+    SingleRamp ramp = init_single_ramp(s, t, reverse_taps);
     spread_single_values(s, t, spread_vals, weights, index, rows, dense, grid, p, ramp);
 }
 
-// Fused separable single-lane spread for initial Data + PSF passes: reads each
-// sample's separable taps once and accumulates both complex data terms and
-// real-only PSF weight terms.
+// Fused separable single-lane spread for initial Data + PSF passes.
 kernel void spread_single_data_psf(device const Sample *samples [[buffer(0)]],
                                    device const float2 *values [[buffer(1)]],
                                    device const float *weights [[buffer(2)]],
@@ -759,14 +1045,15 @@ kernel void spread_single_data_psf(device const Sample *samples [[buffer(0)]],
                                    constant Params &p [[buffer(7)]],
                                    device const NativeSource *sources [[buffer(8)]],
                                    device const float2 *native_model [[buffer(9)]],
+                                   device const uint *order [[buffer(11)]],
                                    uint position [[thread_position_in_grid]]) {
     (void)dense;
     (void)sources;
     (void)native_model;
-    uint index = permuted_index(p, position);
-    if (index >= p.samples) {
+    if (position >= p.samples) {
         return;
     }
+    uint index = sample_index(p, order, position);
     Sample s = samples[index];
     Table t = tables[s.table];
     uint sx = t.support.x;
@@ -779,10 +1066,11 @@ kernel void spread_single_data_psf(device const Sample *samples [[buffer(0)]],
         return;
     }
     uint w_positive = s.flags & 1u;
+    bool conj_val = FC_HALF_PLANE && ((s.flags & CONJUGATE_VALUE) != 0u);
     constant RouteTable &routes = p.adjoint[w_positive];
     float2 carried_data[MAX_ROUTES];
     float carried_psf[MAX_ROUTES];
-    uchar gpols[MAX_ROUTES];
+    uchar gpols_arr[MAX_ROUTES];
     uint used = 0;
     for (uint r = 0; r < routes.count; ++r) {
         float2 data_sum = float2(0.0f);
@@ -798,17 +1086,19 @@ kernel void spread_single_data_psf(device const Sample *samples [[buffer(0)]],
             }
         }
         if (any) {
-            carried_data[used] = data_sum;
+            carried_data[used] = conj_val ? cconj(data_sum) : data_sum;
             carried_psf[used] = psf_sum;
-            gpols[used] = routes.gpol[r];
+            gpols_arr[used] = routes.gpol[r];
             used += 1;
         }
     }
     if (used == 0u) {
         return;
     }
+    uint gpols = eff_gpols(p);
+    uint data_terms = eff_term_count(p);
     float powers[MAX_TERMS];
-    spectral_powers(s.spectral, max(p.term_count, p.psf_term_count), powers);
+    spectral_powers(s.spectral, max(data_terms, p.psf_term_count), powers);
     ulong tile_cells = ulong(p.tile_shape.x) * ulong(p.tile_shape.y);
     float rx[16];
     ulong ox_base = ulong(t.offset) + ulong(s.fine.x) * ulong(sx);
@@ -823,19 +1113,344 @@ kernel void spread_single_data_psf(device const Sample *samples [[buffer(0)]],
             float tap = rx[ix] * wy;
             ulong cell = row_cell + ulong(ix);
             for (uint r = 0; r < used; ++r) {
-                ulong pol_base = ulong(s.plane * p.gpols + uint(gpols[r])) * ulong(p.terms);
-                float2 contribution = carried_data[r] * tap;
+                ulong pol_base = ulong(s.plane * gpols + uint(gpols_arr[r])) * ulong(p.terms);
                 ulong at = 2 * ((pol_base + ulong(p.term_base)) * tile_cells + cell);
-                for (uint term = 0; term < p.term_count; ++term) {
-                    float2 value = contribution * powers[term];
-                    accumulate(grid, at, value.x, p.compensation);
-                    accumulate(grid, at + 1, value.y, p.compensation);
-                    at += 2 * tile_cells;
-                }
+                accumulate_terms_complex(grid, at, tile_cells, carried_data[r] * tap,
+                                         s.spectral, data_terms, powers, p.compensation);
                 float psf_base = carried_psf[r] * tap;
                 ulong pat = 2 * ((pol_base + ulong(p.psf_term_base)) * tile_cells + cell);
                 for (uint term = 0; term < p.psf_term_count; ++term) {
                     accumulate(grid, pat, psf_base * powers[term], p.compensation);
+                    pat += 2 * tile_cells;
+                }
+            }
+        }
+    }
+}
+
+// Fused dense (or wide-separable) single-lane Data + PSF spread for small
+// supports (taps <= 81), e.g., short-baseline wproject or compact mosaic/AW.
+kernel void spread_single_dense_data_psf(device const Sample *samples [[buffer(0)]],
+                                         device const float2 *values [[buffer(1)]],
+                                         device const float *weights [[buffer(2)]],
+                                         device const Table *tables [[buffer(3)]],
+                                         device const float *rows [[buffer(4)]],
+                                         device const float2 *dense [[buffer(5)]],
+                                         device atomic_float *grid [[buffer(6)]],
+                                         constant Params &p [[buffer(7)]],
+                                         device const NativeSource *sources [[buffer(8)]],
+                                         device const float2 *native_model [[buffer(9)]],
+                                         device const uint *order [[buffer(11)]],
+                                         uint position [[thread_position_in_grid]]) {
+    (void)sources;
+    (void)native_model;
+    if (position >= p.samples) {
+        return;
+    }
+    uint index = sample_index(p, order, position);
+    Sample s = samples[index];
+    Table t = tables[s.table];
+    uint sx = t.support.x;
+    uint sy = support_y(t);
+    int y0 = max(0, s.clip_low.y - s.origin.y);
+    int y1 = min(int(sy), s.clip_high.y - s.origin.y);
+    int x0 = max(0, s.clip_low.x - s.origin.x);
+    int x1 = min(int(sx), s.clip_high.x - s.origin.x);
+    if (y0 >= y1 || x0 >= x1) {
+        return;
+    }
+    uint w_positive = s.flags & 1u;
+    bool conj_val = FC_HALF_PLANE && ((s.flags & CONJUGATE_VALUE) != 0u);
+    constant RouteTable &routes = p.adjoint[w_positive];
+    float2 carried_data[MAX_ROUTES];
+    float carried_psf[MAX_ROUTES];
+    uchar gpols_arr[MAX_ROUTES];
+    uchar muellers[MAX_ROUTES];
+    uint used = 0;
+    for (uint r = 0; r < routes.count; ++r) {
+        float2 data_sum = float2(0.0f);
+        float psf_sum = 0.0f;
+        bool any = false;
+        uchar mask = routes.vpols[r];
+        for (uint vpol = 0; vpol < p.npol; ++vpol) {
+            float weight = weights[index * p.npol + vpol];
+            if (((mask >> vpol) & 1u) != 0u && weight != 0.0f) {
+                data_sum += values[index * p.npol + vpol];
+                psf_sum += weight;
+                any = true;
+            }
+        }
+        if (any) {
+            carried_data[used] = conj_val ? cconj(data_sum) : data_sum;
+            carried_psf[used] = psf_sum;
+            gpols_arr[used] = routes.gpol[r];
+            muellers[used] = routes.mueller[r];
+            used += 1;
+        }
+    }
+    if (used == 0u) {
+        return;
+    }
+    uint gpols = eff_gpols(p);
+    uint data_terms = eff_term_count(p);
+    float powers[MAX_TERMS];
+    spectral_powers(s.spectral, max(data_terms, p.psf_term_count), powers);
+    ulong tile_cells = ulong(p.tile_shape.x) * ulong(p.tile_shape.y);
+    bool conjugate = (s.flags & CONJUGATE_ADJOINT) != 0u;
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
+    bool real_psf = (t.dense == 0u);
+    SingleRamp ramp = init_single_ramp(s, t, reverse_taps);
+    for (uint iy = 0; iy < sy; ++iy) {
+        int y = s.origin.y + int(iy);
+        if (y >= s.clip_low.y && y < s.clip_high.y) {
+            float2 cur = ramp.row;
+            ulong row_cell = ulong(y) * ulong(p.tile_shape.x);
+            for (uint ix = 0; ix < sx; ++ix) {
+                int x = s.origin.x + int(ix);
+                if (x >= s.clip_low.x && x < s.clip_high.x) {
+                    ulong cell = row_cell + ulong(x);
+                    uint last_m = 0xffffffffu;
+                    float2 cached_tap = float2(0.0f);
+                    for (uint r = 0; r < used; ++r) {
+                        uint m = uint(muellers[r]);
+                        if (m != last_m) {
+                            cached_tap = tap_value_base(t, rows, dense, s, m, ix, iy, conjugate, reverse_taps);
+                            if (FC_RAMPED && ramp.active) {
+                                cached_tap = cmul(cached_tap, cur);
+                            }
+                            last_m = m;
+                        }
+                        ulong pol_base = ulong(s.plane * gpols + uint(gpols_arr[r])) * ulong(p.terms);
+                        ulong at = 2 * ((pol_base + ulong(p.term_base)) * tile_cells + cell);
+                        accumulate_terms_complex(grid, at, tile_cells, cmul(carried_data[r], cached_tap),
+                                                 s.spectral, data_terms, powers, p.compensation);
+                        ulong pat = 2 * ((pol_base + ulong(p.psf_term_base)) * tile_cells + cell);
+                        if (real_psf) {
+                            float psf_base = carried_psf[r] * cached_tap.x;
+                            for (uint term = 0; term < p.psf_term_count; ++term) {
+                                accumulate(grid, pat, psf_base * powers[term], p.compensation);
+                                pat += 2 * tile_cells;
+                            }
+                        } else {
+                            float2 psf_contrib = cached_tap * carried_psf[r];
+                            for (uint term = 0; term < p.psf_term_count; ++term) {
+                                float2 pv = psf_contrib * powers[term];
+                                accumulate(grid, pat, pv.x, p.compensation);
+                                accumulate(grid, pat + 1, pv.y, p.compensation);
+                                pat += 2 * tile_cells;
+                            }
+                        }
+                    }
+                }
+                if (FC_RAMPED && ramp.active) {
+                    cur = cmul(cur, ramp.step_x);
+                }
+            }
+        }
+        if (FC_RAMPED && ramp.active) {
+            ramp.row = cmul(ramp.row, ramp.step_y);
+        }
+    }
+}
+
+// Fused SIMD-group Data + PSF spread for large supports (wproject/mosaic/AW).
+kernel void spread_simd_data_psf(device const Sample *samples [[buffer(0)]],
+                                 device const float2 *values [[buffer(1)]],
+                                 device const float *weights [[buffer(2)]],
+                                 device const Table *tables [[buffer(3)]],
+                                 device const float *rows [[buffer(4)]],
+                                 device const float2 *dense [[buffer(5)]],
+                                 device atomic_float *grid [[buffer(6)]],
+                                 constant Params &p [[buffer(7)]],
+                                 device const NativeSource *sources [[buffer(8)]],
+                                 device const float2 *native_model [[buffer(9)]],
+                                 device const uint *order [[buffer(11)]],
+                                 threadgroup float2 *tg_ramp [[threadgroup(0)]],
+                                 threadgroup SimdSpreadDataPsfState *tg_state [[threadgroup(1)]],
+                                 uint group [[threadgroup_position_in_grid]],
+                                 uint simdgroup [[simdgroup_index_in_threadgroup]],
+                                 uint simdgroups [[simdgroups_per_threadgroup]],
+                                 uint simd_lane [[thread_index_in_simdgroup]],
+                                 uint simd_width [[threads_per_simdgroup]]) {
+    (void)sources;
+    (void)native_model;
+    uint slot = group * simdgroups + simdgroup;
+    if (slot >= p.samples) {
+        return;
+    }
+    uint index = sample_index(p, order, slot);
+    Sample s = samples[index];
+    Table t = tables[s.table];
+    uint sx = t.support.x;
+    uint sy = support_y(t);
+    bool conjugate = (s.flags & CONJUGATE_ADJOINT) != 0u;
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
+    threadgroup float2 *tg_rx = FC_RAMPED ? (tg_ramp + simdgroup * p.ramp_stride) : nullptr;
+    bool ramped = FC_RAMPED && fill_axis_ramp_entries(s, t, simd_lane, simd_width, tg_rx, reverse_taps);
+
+    ushort4 clip = ushort4(
+        ushort(clamp(s.clip_low.x - s.origin.x, 0, int(sx))),
+        ushort(clamp(s.clip_high.x - s.origin.x, 0, int(sx))),
+        ushort(clamp(s.clip_low.y - s.origin.y, 0, int(sy))),
+        ushort(clamp(s.clip_high.y - s.origin.y, 0, int(sy))));
+    uint taps = sx * sy;
+    ulong tile_cells = ulong(p.tile_shape.x) * ulong(p.tile_shape.y);
+    uint data_terms = eff_term_count(p);
+    bool real_psf = (t.dense == 0u);
+
+    if (FC_SINGLE_ROUTE) {
+        float2 data0 = float2(0.0f);
+        float psf0 = 0.0f;
+        uint any0 = 0u;
+        uint mueller0 = 0u;
+        if (simd_lane == 0u) {
+            uint w_positive = s.flags & 1u;
+            constant RouteTable &routes = p.adjoint[w_positive];
+            if (routes.count > 0u) {
+                uchar mask = routes.vpols[0];
+                mueller0 = uint(routes.mueller[0]);
+                for (uint vpol = 0; vpol < p.npol; ++vpol) {
+                    float weight = weights[index * p.npol + vpol];
+                    if (((mask >> vpol) & 1u) != 0u && weight != 0.0f) {
+                        data0 += values[index * p.npol + vpol];
+                        psf0 += weight;
+                        any0 = 1u;
+                    }
+                }
+                if (FC_HALF_PLANE && ((s.flags & CONJUGATE_VALUE) != 0u)) {
+                    data0 = cconj(data0);
+                }
+            }
+        }
+        data0 = simd_broadcast(data0, 0u);
+        psf0 = simd_broadcast(psf0, 0u);
+        any0 = simd_broadcast(any0, 0u);
+        mueller0 = simd_broadcast(mueller0, 0u);
+        if (FC_RAMPED && ramped) {
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (any0 == 0u) {
+            return;
+        }
+        float powers[MAX_TERMS];
+        spectral_powers(s.spectral, max(data_terms, p.psf_term_count), powers);
+        ulong pol_base = ulong(s.plane) * ulong(p.terms);
+        for (uint k = simd_lane; k < taps; k += simd_width) {
+            uint ix = k % sx;
+            uint iy = k / sx;
+            if (ix < clip.x || ix >= clip.y || iy < clip.z || iy >= clip.w) {
+                continue;
+            }
+            ulong cell = ulong(s.origin.y + int(iy)) * ulong(p.tile_shape.x) + ulong(s.origin.x + int(ix));
+            float2 tap = tap_value_base(t, rows, dense, s, mueller0, ix, iy, conjugate, reverse_taps);
+            if (FC_RAMPED && ramped) {
+                tap = cmul(tap, cmul(tg_rx[ix], tg_rx[sx + iy]));
+            }
+            ulong at = 2 * ((pol_base + ulong(p.term_base)) * tile_cells + cell);
+            accumulate_terms_complex(grid, at, tile_cells, cmul(data0, tap),
+                                     s.spectral, data_terms, powers, p.compensation);
+            ulong pat = 2 * ((pol_base + ulong(p.psf_term_base)) * tile_cells + cell);
+            if (real_psf) {
+                float psf_base = psf0 * tap.x;
+                for (uint term = 0; term < p.psf_term_count; ++term) {
+                    accumulate(grid, pat, psf_base * powers[term], p.compensation);
+                    pat += 2 * tile_cells;
+                }
+            } else {
+                float2 psf_contrib = tap * psf0;
+                for (uint term = 0; term < p.psf_term_count; ++term) {
+                    float2 pv = psf_contrib * powers[term];
+                    accumulate(grid, pat, pv.x, p.compensation);
+                    accumulate(grid, pat + 1, pv.y, p.compensation);
+                    pat += 2 * tile_cells;
+                }
+            }
+        }
+        return;
+    }
+
+    threadgroup SimdSpreadDataPsfState *st = tg_state + simdgroup;
+    if (simd_lane == 0u) {
+        uint w_positive = s.flags & 1u;
+        bool conj_val = FC_HALF_PLANE && ((s.flags & CONJUGATE_VALUE) != 0u);
+        constant RouteTable &routes = p.adjoint[w_positive];
+        uint used = 0;
+        for (uint r = 0; r < routes.count; ++r) {
+            float2 data_sum = float2(0.0f);
+            float psf_sum = 0.0f;
+            bool any = false;
+            uchar mask = routes.vpols[r];
+            for (uint vpol = 0; vpol < p.npol; ++vpol) {
+                float weight = weights[index * p.npol + vpol];
+                if (((mask >> vpol) & 1u) != 0u && weight != 0.0f) {
+                    data_sum += values[index * p.npol + vpol];
+                    psf_sum += weight;
+                    any = true;
+                }
+            }
+            if (any) {
+                st->carried_data[used] = conj_val ? cconj(data_sum) : data_sum;
+                st->carried_psf[used] = psf_sum;
+                st->gpol[used] = routes.gpol[r];
+                st->mueller[used] = routes.mueller[r];
+                used += 1;
+            }
+        }
+        st->used = used;
+        uint max_t = max(data_terms, p.psf_term_count);
+        float power = 1.0f;
+        for (uint term = 0; term < max_t; ++term) {
+            st->powers[term] = power;
+            power *= s.spectral;
+        }
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    uint used = st->used;
+    if (used == 0u) {
+        return;
+    }
+    uint gpols = eff_gpols(p);
+    for (uint k = simd_lane; k < taps; k += simd_width) {
+        uint ix = k % sx;
+        uint iy = k / sx;
+        if (ix < clip.x || ix >= clip.y || iy < clip.z || iy >= clip.w) {
+            continue;
+        }
+        ulong cell = ulong(s.origin.y + int(iy)) * ulong(p.tile_shape.x) + ulong(s.origin.x + int(ix));
+        float2 ramp = (FC_RAMPED && ramped) ? cmul(tg_rx[ix], tg_rx[sx + iy]) : float2(1.0f, 0.0f);
+        uint last_m = 0xffffffffu;
+        float2 cached_tap = float2(0.0f);
+        for (uint r = 0; r < used; ++r) {
+            uint m = uint(st->mueller[r]);
+            if (m != last_m) {
+                cached_tap = tap_value_base(t, rows, dense, s, m, ix, iy, conjugate, reverse_taps);
+                if (FC_RAMPED && ramped) {
+                    cached_tap = cmul(cached_tap, ramp);
+                }
+                last_m = m;
+            }
+            ulong pol_base = ulong(s.plane * gpols + uint(st->gpol[r])) * ulong(p.terms);
+            float2 data_contrib = cmul(st->carried_data[r], cached_tap);
+            ulong at = 2 * ((pol_base + ulong(p.term_base)) * tile_cells + cell);
+            for (uint term = 0; term < data_terms; ++term) {
+                float2 dv = data_contrib * st->powers[term];
+                accumulate(grid, at, dv.x, p.compensation);
+                accumulate(grid, at + 1, dv.y, p.compensation);
+                at += 2 * tile_cells;
+            }
+            ulong pat = 2 * ((pol_base + ulong(p.psf_term_base)) * tile_cells + cell);
+            if (real_psf) {
+                float psf_base = st->carried_psf[r] * cached_tap.x;
+                for (uint term = 0; term < p.psf_term_count; ++term) {
+                    accumulate(grid, pat, psf_base * st->powers[term], p.compensation);
+                    pat += 2 * tile_cells;
+                }
+            } else {
+                float2 psf_contrib = cached_tap * st->carried_psf[r];
+                for (uint term = 0; term < p.psf_term_count; ++term) {
+                    float2 pv = psf_contrib * st->powers[term];
+                    accumulate(grid, pat, pv.x, p.compensation);
+                    accumulate(grid, pat + 1, pv.y, p.compensation);
                     pat += 2 * tile_cells;
                 }
             }
@@ -892,6 +1507,7 @@ kernel void predict(device const Sample *samples [[buffer(0)]],
                     device const float2 *dense [[buffer(5)]],
                     device const float2 *model [[buffer(6)]],
                     device float2 *predicted [[buffer(8)]],
+                    device const uint *order [[buffer(11)]],
                     constant Params &p [[buffer(7)]],
                     threadgroup float2 *tg_ramp [[threadgroup(0)]],
                     uint group [[threadgroup_position_in_grid]],
@@ -899,10 +1515,11 @@ kernel void predict(device const Sample *samples [[buffer(0)]],
                     uint simdgroups [[simdgroups_per_threadgroup]],
                     uint simd_lane [[thread_index_in_simdgroup]],
                     uint simd_width [[threads_per_simdgroup]]) {
-    uint index = permuted_index(p, group * simdgroups + simdgroup);
-    if (index >= p.samples) {
+    uint slot = group * simdgroups + simdgroup;
+    if (slot >= p.samples) {
         return;
     }
+    uint index = sample_index(p, order, slot);
     Sample s = samples[index];
     if ((s.flags & PREDICTS) == 0u) {
         if (simd_lane == 0u) {
@@ -912,8 +1529,9 @@ kernel void predict(device const Sample *samples [[buffer(0)]],
         return;
     }
     Table t = tables[s.table];
-    threadgroup float2 *tg_rx = tg_ramp + simdgroup * p.ramp_stride;
-    bool ramped = fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx);
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
+    threadgroup float2 *tg_rx = FC_RAMPED ? (tg_ramp + simdgroup * p.ramp_stride) : nullptr;
+    bool ramped = FC_RAMPED && fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx, reverse_taps);
     float2 result[MAX_POLS];
     gather_simd(s, t, inverse_norms, index, rows, dense, model, p,
                 simd_lane, simd_width, tg_rx, ramped, result);
@@ -930,12 +1548,13 @@ kernel void predict_single(device const Sample *samples [[buffer(0)]],
                            device const float2 *dense [[buffer(5)]],
                            device const float2 *model [[buffer(6)]],
                            device float2 *predicted [[buffer(8)]],
+                           device const uint *order [[buffer(11)]],
                            constant Params &p [[buffer(7)]],
                            uint position [[thread_position_in_grid]]) {
-    uint index = permuted_index(p, position);
-    if (index >= p.samples) {
+    if (position >= p.samples) {
         return;
     }
+    uint index = sample_index(p, order, position);
     Sample s = samples[index];
     if ((s.flags & PREDICTS) == 0u) {
         float2 zeros[MAX_POLS] = {float2(0.0f), float2(0.0f), float2(0.0f), float2(0.0f)};
@@ -943,16 +1562,24 @@ kernel void predict_single(device const Sample *samples [[buffer(0)]],
         return;
     }
     Table t = tables[s.table];
-    SingleRamp ramp = init_single_ramp(s, t);
+    bool reverse_taps = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
+    SingleRamp ramp = init_single_ramp(s, t, reverse_taps);
     float2 result[MAX_POLS];
     gather_single(s, t, inverse_norms, index, rows, dense, model, p, ramp, result);
     write_prediction(p, index, phasors, result, predicted);
 }
 
 // A fused residual can gather a different support around the same uv
-// anchor. Both origins are relative to the accumulator tile.
-static inline Sample prediction_sample(Sample s, Table grid, Table forward) {
-    s.origin += int2(grid.support) / 2 - int2(forward.support) / 2;
+// anchor, and when adjoint/model differ in half-plane symmetry the anchor
+// reflects across `grid_shape`.
+static inline Sample prediction_sample(Sample s, Table grid, Table forward, constant Params &p) {
+    if (FC_HALF_PLANE && ((s.flags & REFLECT_PREDICTION_ANCHOR) != 0u)) {
+        int2 anchor = s.origin + int2(grid.support) / 2 + int2(p.tile_origin);
+        int2 reflected = int2(p.grid_shape) - anchor;
+        s.origin = reflected - int2(forward.support) / 2 - int2(p.tile_origin);
+    } else {
+        s.origin += int2(grid.support) / 2 - int2(forward.support) / 2;
+    }
     s.fine = s.prediction_fine;
     return s;
 }
@@ -968,6 +1595,7 @@ kernel void residual(device const Sample *samples [[buffer(0)]],
                      device float2 *residuals [[buffer(8)]],
                      device const float2 *model [[buffer(9)]],
                      device const float2 *inverse_norms [[buffer(10)]],
+                     device const uint *order [[buffer(11)]],
                      threadgroup float2 *tg_ramp [[threadgroup(0)]],
                      threadgroup SimdSpreadState *tg_state [[threadgroup(1)]],
                      uint group [[threadgroup_position_in_grid]],
@@ -975,37 +1603,67 @@ kernel void residual(device const Sample *samples [[buffer(0)]],
                      uint simdgroups [[simdgroups_per_threadgroup]],
                      uint simd_lane [[thread_index_in_simdgroup]],
                      uint simd_width [[threads_per_simdgroup]]) {
-    uint index = permuted_index(p, group * simdgroups + simdgroup);
-    if (index >= p.samples) {
+    uint slot = group * simdgroups + simdgroup;
+    if (slot >= p.samples) {
         return;
     }
+    uint index = sample_index(p, order, slot);
     Sample s = samples[index];
     Table t = tables[s.table];
-    threadgroup float2 *tg_rx = tg_ramp + simdgroup * p.ramp_stride;
-    threadgroup SimdSpreadState *st = tg_state + simdgroup;
     Table forward = tables[s.prediction_table];
-    Sample prediction = prediction_sample(s, t, forward);
-    bool ramped = fill_axis_ramp(prediction, forward, simd_lane, simd_width, tg_rx);
+    Sample prediction = prediction_sample(s, t, forward, p);
+    bool rev_fwd = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
+    bool rev_adj = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
+    threadgroup float2 *tg_rx = FC_RAMPED ? (tg_ramp + simdgroup * p.ramp_stride) : nullptr;
+    bool ramped = FC_RAMPED && fill_axis_ramp(prediction, forward, simd_lane, simd_width, tg_rx, rev_fwd);
     float2 res[MAX_POLS];
     gather_simd(prediction, forward, inverse_norms, index, rows, dense, model, p,
                 simd_lane, simd_width, tg_rx, ramped, res);
-    if (simd_lane == 0u) {
-        for (uint vpol = 0; vpol < p.npol; ++vpol) {
-            res[vpol] = values[index * p.npol + vpol] - res[vpol] * weights[index * p.npol + vpol];
-        }
-        if (p.write_residual != 0u) {
+    if (FC_SINGLE_ROUTE) {
+        float2 carried0 = float2(0.0f);
+        uint any0 = 0u;
+        uint mueller0 = 0u;
+        if (simd_lane == 0u) {
             for (uint vpol = 0; vpol < p.npol; ++vpol) {
-                residuals[index * p.npol + vpol] = res[vpol];
+                res[vpol] = values[index * p.npol + vpol] - res[vpol] * weights[index * p.npol + vpol];
             }
+            if (p.write_residual != 0u) {
+                for (uint vpol = 0; vpol < p.npol; ++vpol) {
+                    residuals[index * p.npol + vpol] = res[vpol];
+                }
+            }
+            single_route_carried(s, res, weights, index, p, carried0, any0, mueller0);
         }
-        build_spread_state(s, res, weights, index, p, *st);
+        carried0 = simd_broadcast(carried0, 0u);
+        any0 = simd_broadcast(any0, 0u);
+        mueller0 = simd_broadcast(mueller0, 0u);
+        if (FC_RAMPED && ramped && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+            ramped = fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx, rev_adj);
+        }
+        if (any0 != 0u) {
+            spread_simd_single_route(s, t, rows, dense, grid, p,
+                                     simd_lane, simd_width, tg_rx, ramped, carried0, mueller0);
+        }
+    } else {
+        threadgroup SimdSpreadState *st = tg_state + simdgroup;
+        if (simd_lane == 0u) {
+            for (uint vpol = 0; vpol < p.npol; ++vpol) {
+                res[vpol] = values[index * p.npol + vpol] - res[vpol] * weights[index * p.npol + vpol];
+            }
+            if (p.write_residual != 0u) {
+                for (uint vpol = 0; vpol < p.npol; ++vpol) {
+                    residuals[index * p.npol + vpol] = res[vpol];
+                }
+            }
+            build_spread_state(s, res, weights, index, p, *st);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (FC_RAMPED && ramped && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+            ramped = fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx, rev_adj);
+        }
+        spread_simd_from_state(s, t, rows, dense, grid, p,
+                               simd_lane, simd_width, tg_rx, ramped, *st);
     }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    if (ramped && s.table != s.prediction_table) {
-        ramped = fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx);
-    }
-    spread_simd_from_state(s, t, rows, dense, grid, p,
-                           simd_lane, simd_width, tg_rx, ramped, *st);
 }
 
 kernel void residual_single(device const Sample *samples [[buffer(0)]],
@@ -1019,16 +1677,19 @@ kernel void residual_single(device const Sample *samples [[buffer(0)]],
                             device float2 *residuals [[buffer(8)]],
                             device const float2 *model [[buffer(9)]],
                             device const float2 *inverse_norms [[buffer(10)]],
+                            device const uint *order [[buffer(11)]],
                             uint position [[thread_position_in_grid]]) {
-    uint index = permuted_index(p, position);
-    if (index >= p.samples) {
+    if (position >= p.samples) {
         return;
     }
+    uint index = sample_index(p, order, position);
     Sample s = samples[index];
     Table t = tables[s.table];
     Table forward = tables[s.prediction_table];
-    Sample prediction = prediction_sample(s, t, forward);
-    SingleRamp ramp = init_single_ramp(prediction, forward);
+    Sample prediction = prediction_sample(s, t, forward, p);
+    bool rev_fwd = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
+    bool rev_adj = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
+    SingleRamp ramp = init_single_ramp(prediction, forward, rev_fwd);
     float2 res[MAX_POLS];
     gather_single(prediction, forward, inverse_norms, index, rows, dense, model, p, ramp, res);
     for (uint vpol = 0; vpol < p.npol; ++vpol) {
@@ -1039,8 +1700,142 @@ kernel void residual_single(device const Sample *samples [[buffer(0)]],
             residuals[index * p.npol + vpol] = res[vpol];
         }
     }
-    if (ramp.active && s.table != s.prediction_table) {
-        ramp = init_single_ramp(s, t);
+    if (FC_RAMPED && ramp.active && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+        ramp = init_single_ramp(s, t, rev_adj);
     }
     spread_single_values(s, t, res, weights, index, rows, dense, grid, p, ramp);
+}
+
+// Single-pass `predict_and_grid_residual` (SIMD-group): gathers `P_shifted`,
+// writes `P_shifted * e^{-iφ}` to `native_out` (even for zero-weight unflagged
+// samples when `cell != NO_CELL`), and spreads `values - P_shifted * weights`.
+kernel void predict_and_grid_residual(device const Sample *samples [[buffer(0)]],
+                                      device const float2 *values [[buffer(1)]],
+                                      device const float *weights [[buffer(2)]],
+                                      device const Table *tables [[buffer(3)]],
+                                      device const float *rows [[buffer(4)]],
+                                      device const float2 *dense [[buffer(5)]],
+                                      device atomic_float *grid [[buffer(6)]],
+                                      constant Params &p [[buffer(7)]],
+                                      device const PredictOutRecord *pred_out [[buffer(8)]],
+                                      device const float2 *model [[buffer(9)]],
+                                      device const float2 *inverse_norms [[buffer(10)]],
+                                      device const uint *order [[buffer(11)]],
+                                      device float2 *native_out [[buffer(12)]],
+                                      threadgroup float2 *tg_ramp [[threadgroup(0)]],
+                                      threadgroup SimdSpreadState *tg_state [[threadgroup(1)]],
+                                      uint group [[threadgroup_position_in_grid]],
+                                      uint simdgroup [[simdgroup_index_in_threadgroup]],
+                                      uint simdgroups [[simdgroups_per_threadgroup]],
+                                      uint simd_lane [[thread_index_in_simdgroup]],
+                                      uint simd_width [[threads_per_simdgroup]]) {
+    uint slot = group * simdgroups + simdgroup;
+    if (slot >= p.samples) {
+        return;
+    }
+    uint index = sample_index(p, order, slot);
+    Sample s = samples[index];
+    Table t = tables[s.table];
+    Table forward = tables[s.prediction_table];
+    Sample prediction = prediction_sample(s, t, forward, p);
+    bool rev_fwd = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
+    bool rev_adj = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
+    threadgroup float2 *tg_rx = FC_RAMPED ? (tg_ramp + simdgroup * p.ramp_stride) : nullptr;
+    bool ramped = FC_RAMPED && fill_axis_ramp(prediction, forward, simd_lane, simd_width, tg_rx, rev_fwd);
+    float2 pred[MAX_POLS];
+    gather_simd(prediction, forward, inverse_norms, index, rows, dense, model, p,
+                simd_lane, simd_width, tg_rx, ramped, pred);
+    if (FC_SINGLE_ROUTE) {
+        float2 carried0 = float2(0.0f);
+        uint any0 = 0u;
+        uint mueller0 = 0u;
+        if (simd_lane == 0u) {
+            PredictOutRecord po = pred_out[index];
+            if (po.cell != NO_CELL) {
+                ulong dst = ulong(po.cell) * p.npol;
+                for (uint vpol = 0; vpol < p.npol; ++vpol) {
+                    native_out[dst + vpol] = cmul(pred[vpol], po.phasor);
+                }
+            }
+            for (uint vpol = 0; vpol < p.npol; ++vpol) {
+                pred[vpol] = values[index * p.npol + vpol] - pred[vpol] * weights[index * p.npol + vpol];
+            }
+            single_route_carried(s, pred, weights, index, p, carried0, any0, mueller0);
+        }
+        carried0 = simd_broadcast(carried0, 0u);
+        any0 = simd_broadcast(any0, 0u);
+        mueller0 = simd_broadcast(mueller0, 0u);
+        if (FC_RAMPED && ramped && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+            ramped = fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx, rev_adj);
+        }
+        if (any0 != 0u) {
+            spread_simd_single_route(s, t, rows, dense, grid, p,
+                                     simd_lane, simd_width, tg_rx, ramped, carried0, mueller0);
+        }
+    } else {
+        threadgroup SimdSpreadState *st = tg_state + simdgroup;
+        if (simd_lane == 0u) {
+            PredictOutRecord po = pred_out[index];
+            if (po.cell != NO_CELL) {
+                ulong dst = ulong(po.cell) * p.npol;
+                for (uint vpol = 0; vpol < p.npol; ++vpol) {
+                    native_out[dst + vpol] = cmul(pred[vpol], po.phasor);
+                }
+            }
+            for (uint vpol = 0; vpol < p.npol; ++vpol) {
+                pred[vpol] = values[index * p.npol + vpol] - pred[vpol] * weights[index * p.npol + vpol];
+            }
+            build_spread_state(s, pred, weights, index, p, *st);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (FC_RAMPED && ramped && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+            ramped = fill_axis_ramp(s, t, simd_lane, simd_width, tg_rx, rev_adj);
+        }
+        spread_simd_from_state(s, t, rows, dense, grid, p,
+                               simd_lane, simd_width, tg_rx, ramped, *st);
+    }
+}
+
+// Single-pass `predict_and_grid_residual` (single-lane, taps <= 81).
+kernel void predict_and_grid_residual_single(device const Sample *samples [[buffer(0)]],
+                                             device const float2 *values [[buffer(1)]],
+                                             device const float *weights [[buffer(2)]],
+                                             device const Table *tables [[buffer(3)]],
+                                             device const float *rows [[buffer(4)]],
+                                             device const float2 *dense [[buffer(5)]],
+                                             device atomic_float *grid [[buffer(6)]],
+                                             constant Params &p [[buffer(7)]],
+                                             device const PredictOutRecord *pred_out [[buffer(8)]],
+                                             device const float2 *model [[buffer(9)]],
+                                             device const float2 *inverse_norms [[buffer(10)]],
+                                             device const uint *order [[buffer(11)]],
+                                             device float2 *native_out [[buffer(12)]],
+                                             uint position [[thread_position_in_grid]]) {
+    if (position >= p.samples) {
+        return;
+    }
+    uint index = sample_index(p, order, position);
+    Sample s = samples[index];
+    Table t = tables[s.table];
+    Table forward = tables[s.prediction_table];
+    Sample prediction = prediction_sample(s, t, forward, p);
+    bool rev_fwd = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_FORWARD) != 0u);
+    bool rev_adj = FC_HALF_PLANE && ((s.flags & REVERSE_TAPS_ADJOINT) != 0u);
+    SingleRamp ramp = init_single_ramp(prediction, forward, rev_fwd);
+    float2 pred[MAX_POLS];
+    gather_single(prediction, forward, inverse_norms, index, rows, dense, model, p, ramp, pred);
+    PredictOutRecord po = pred_out[index];
+    if (po.cell != NO_CELL) {
+        ulong dst = ulong(po.cell) * p.npol;
+        for (uint vpol = 0; vpol < p.npol; ++vpol) {
+            native_out[dst + vpol] = cmul(pred[vpol], po.phasor);
+        }
+    }
+    for (uint vpol = 0; vpol < p.npol; ++vpol) {
+        pred[vpol] = values[index * p.npol + vpol] - pred[vpol] * weights[index * p.npol + vpol];
+    }
+    if (FC_RAMPED && ramp.active && (s.table != s.prediction_table || rev_adj != rev_fwd)) {
+        ramp = init_single_ramp(s, t, rev_adj);
+    }
+    spread_single_values(s, t, pred, weights, index, rows, dense, grid, p, ramp);
 }

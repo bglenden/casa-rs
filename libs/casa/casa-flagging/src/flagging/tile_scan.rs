@@ -9,6 +9,7 @@ use casa_tables::Table;
 use ndarray::{ArrayD, IxDyn};
 
 use super::autoflag_stream::{WRITE_FLAG_BATCH_ROWS, merge_autoflag_changes};
+use super::clip_columns::PackedVisColumns;
 use super::{
     ChangeSet, ChannelSelection, FLAG_COLUMN, FlaggingError, check_cancelled, display_ms_path,
     write_touched_flag_updates,
@@ -54,11 +55,13 @@ pub(super) struct PackedBlockBuffers {
 
 impl PackedBlockBuffers {
     /// Attempt to read `rows` in packed Fortran order `[n_corr, n_chan, n_rows]`.
+    /// When `cols.subtract` is set, reads the model column via packed uncached I/O
+    /// and computes `primary - model` in place before reading `FLAG`.
     /// Returns `Ok(None)` when the layout is unsupported, non-`Complex32`, mixed-shape,
     /// or has pending table edits, signaling the caller to fall back cleanly.
     pub(super) fn read(
         table: &Table,
-        data_col: &str,
+        cols: PackedVisColumns,
         rows: &[usize],
         path: &str,
     ) -> Result<Option<Self>, FlaggingError> {
@@ -67,12 +70,42 @@ impl PackedBlockBuffers {
             reason,
         };
         let data_arr = table
-            .column_accessor(data_col)
+            .column_accessor(cols.primary)
             .and_then(|acc| acc.packed_2d_cells_uncached(rows))
-            .map_err(|e| fail(format!("read packed {data_col}: {e}")))?;
-        let Some(ArrayValue::Complex32(data)) = data_arr else {
+            .map_err(|e| fail(format!("read packed {}: {e}", cols.primary)))?;
+        let Some(ArrayValue::Complex32(mut data)) = data_arr else {
             return Ok(None);
         };
+        if data.ndim() != 3 || data.shape()[2] != rows.len() {
+            return Ok(None);
+        }
+        let n_corr = data.shape()[0];
+        let n_chan = data.shape()[1];
+        let expected_strides = [1isize, n_corr as isize, (n_corr * n_chan) as isize];
+        if data.strides() != expected_strides || data.as_slice_memory_order().is_none() {
+            return Ok(None);
+        }
+        if let Some(sub_col) = cols.subtract {
+            let model_arr = table
+                .column_accessor(sub_col)
+                .and_then(|acc| acc.packed_2d_cells_uncached(rows))
+                .map_err(|e| fail(format!("read packed {sub_col}: {e}")))?;
+            let Some(ArrayValue::Complex32(model)) = model_arr else {
+                return Ok(None);
+            };
+            if model.shape() != data.shape() || model.strides() != expected_strides {
+                return Ok(None);
+            }
+            let (Some(d_slice), Some(m_slice)) = (
+                data.as_slice_memory_order_mut(),
+                model.as_slice_memory_order(),
+            ) else {
+                return Ok(None);
+            };
+            for (d, &m) in d_slice.iter_mut().zip(m_slice) {
+                *d -= m;
+            }
+        }
         let flag_arr = table
             .column_accessor(FLAG_COLUMN)
             .and_then(|acc| acc.packed_2d_cells_uncached(rows))
@@ -80,15 +113,8 @@ impl PackedBlockBuffers {
         let Some(ArrayValue::Bool(flags)) = flag_arr else {
             return Ok(None);
         };
-        if data.ndim() != 3 || flags.shape() != data.shape() || data.shape()[2] != rows.len() {
-            return Ok(None);
-        }
-        let n_corr = data.shape()[0];
-        let n_chan = data.shape()[1];
-        let expected_strides = [1isize, n_corr as isize, (n_corr * n_chan) as isize];
-        if data.strides() != expected_strides
+        if flags.shape() != data.shape()
             || flags.strides() != expected_strides
-            || data.as_slice_memory_order().is_none()
             || flags.as_slice_memory_order().is_none()
         {
             return Ok(None);
@@ -107,14 +133,14 @@ impl PackedBlockBuffers {
     }
 }
 
-/// Probe whether `data_col` and `FLAG` on `probe_row` support packed `Complex32` tile scans.
+/// Probe whether `cols` and `FLAG` on `probe_row` support packed `Complex32` tile scans.
 pub(super) fn probe_packed_complex32(
     ms: &MeasurementSet,
-    data_col: &str,
+    cols: PackedVisColumns,
     probe_row: usize,
     path: &str,
 ) -> Result<bool, FlaggingError> {
-    Ok(PackedBlockBuffers::read(ms.main_table(), data_col, &[probe_row], path)?.is_some())
+    Ok(PackedBlockBuffers::read(ms.main_table(), cols, &[probe_row], path)?.is_some())
 }
 
 /// Resolve selected channels for `spw` (or `None` meaning all channels).
@@ -267,45 +293,10 @@ pub(super) fn extend_bitpacked_baseline(
     }
 }
 
-/// Write updated `FLAG` cells `(ms_row, full_flag_array)` in ascending batches.
-/// `update_flag_row` is `false` for CASA `action='apply'` flagging calls.
-pub(super) fn write_row_updates_batched(
-    ms: &mut MeasurementSet,
-    mut updates: Vec<(usize, ArrayD<bool>)>,
-    changed_samples: usize,
-    cancellation: Option<&Cancellation>,
-) -> Result<ChangeSet, FlaggingError> {
-    let mut total = ChangeSet {
-        changed_samples,
-        ..ChangeSet::default()
-    };
-    if updates.is_empty() {
-        return Ok(total);
-    }
-    updates.sort_unstable_by_key(|(row, _)| *row);
-    let mut iter = updates.into_iter().peekable();
-    while iter.peek().is_some() {
-        check_cancelled(cancellation)?;
-        let mut map = BTreeMap::new();
-        let mut touched = BTreeSet::new();
-        for _ in 0..WRITE_FLAG_BATCH_ROWS {
-            let Some((row, arr)) = iter.next() else {
-                break;
-            };
-            touched.insert(row);
-            map.insert(row, arr);
-        }
-        let mut part = ChangeSet::default();
-        write_touched_flag_updates(ms, map, touched, |_| false, &mut part)?;
-        merge_autoflag_changes(&mut total, part);
-    }
-    Ok(total)
-}
-
 /// Read an ascending block of events, splitting by `ddid` only if mixed shapes occur.
 pub(super) fn visit_packed_blocks<F>(
     ms: &MeasurementSet,
-    data_col: &str,
+    cols: PackedVisColumns,
     events: &[ScanEvent],
     group_ddid: &[i32],
     cancellation: Option<&Cancellation>,
@@ -332,7 +323,7 @@ where
             };
             mapped.push((slot, ev));
         }
-        if let Some(buf) = PackedBlockBuffers::read(table, data_col, &unique_rows, &path)? {
+        if let Some(buf) = PackedBlockBuffers::read(table, cols, &unique_rows, &path)? {
             on_subblock(&mapped, buf.view())?;
             continue;
         }
@@ -358,7 +349,7 @@ where
                 };
                 sub_mapped.push((slot, ev));
             }
-            let Some(buf) = PackedBlockBuffers::read(table, data_col, &sub_rows, &path)? else {
+            let Some(buf) = PackedBlockBuffers::read(table, cols, &sub_rows, &path)? else {
                 return Ok(false);
             };
             on_subblock(&sub_mapped, buf.view())?;
@@ -578,32 +569,4 @@ pub(super) fn build_compact_flag_update(
         },
         changed,
     ))
-}
-
-/// Build `(n_corr, n_chan)` `ArrayD<bool>` for `ms_row`, updating any newly flagged bits.
-pub(super) fn build_updated_flag_array(
-    n_corr: usize,
-    n_chan: usize,
-    orig: &BitGrid,
-    modified: &BitGrid,
-    base_bit: usize,
-) -> Option<(ArrayD<bool>, usize)> {
-    let mut changed = 0usize;
-    let total = n_corr * n_chan;
-    for i in 0..total {
-        if modified.get(base_bit + i) && !orig.get(base_bit + i) {
-            changed += 1;
-        }
-    }
-    if changed == 0 {
-        return None;
-    }
-    let mut arr = ArrayD::from_elem(IxDyn(&[n_corr, n_chan]), false);
-    for c in 0..n_corr {
-        for k in 0..n_chan {
-            let idx = base_bit + c * n_chan + k;
-            arr[[c, k]] = orig.get(idx) || modified.get(idx);
-        }
-    }
-    Some((arr, changed))
 }

@@ -656,7 +656,7 @@ pub(super) fn spectral_layout(
     contributing_points: usize,
 ) -> Result<MsPlotPayload, String> {
     AveragedScatterPayload {
-        labels: scatter_labels(spec, Some(input), false, false),
+        labels: scatter_labels(spec, Some(input), false, input.extended_derived),
         iteraxis: spec.iteration.iteraxis,
         paged_iteration: true,
         combined_vector_average: false,

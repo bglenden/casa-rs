@@ -6,7 +6,10 @@ use num_complex::Complex64;
 
 use crate::Error;
 use crate::patch::subtract_window_parallel;
-use crate::plane::{PlaneShape, Support, casacore_max_abs_parallel, peak_magnitude};
+use crate::plane::{
+    PlaneShape, Support, TileExtrema, casacore_max_abs_parallel, peak_magnitude,
+    subtract_window_bounds, tile_extrema_bytes,
+};
 use crate::scales::{
     LANE_OVERHEAD_BYTES, PlaneFft, ScaleBank, active_lanes, owned_plan_bytes, plane_bytes,
     planning_bytes, run_lanes, spectrum_bytes,
@@ -99,6 +102,8 @@ pub struct MultiscaleState {
     /// The step's residual convolved with each scale.
     dirty: Vec<Vec<f64>>,
     masks: Vec<Support>,
+    /// Tiled extrema cache per scale dirty plane.
+    dirty_extrema: Vec<TileExtrema>,
     /// The strength of the step's first component (`tmpMaximumResidual`).
     first: Option<f64>,
 }
@@ -257,11 +262,17 @@ impl Solver for Multiscale {
             false,
             self.convolution_lanes,
         )?;
+        let dirty_extrema = dirty
+            .iter()
+            .zip(&masks)
+            .map(|(plane, mask)| TileExtrema::new(plane, mask, self.convolution_lanes))
+            .collect();
         Ok(MultiscaleState {
             shape,
             threshold,
             dirty,
             masks,
+            dirty_extrema,
             first: None,
         })
     }
@@ -275,11 +286,7 @@ impl Solver for Multiscale {
     ) -> Result<Next, Error> {
         let mut best = (0.0_f64, 0_usize, 0_usize);
         for scale in 0..prepared.bank.len() {
-            let (index, value) = casacore_max_abs_parallel(
-                &state.dirty[scale],
-                &state.masks[scale],
-                self.convolution_lanes,
-            );
+            let (index, value) = state.dirty_extrema[scale].casacore_max_abs();
             // b·v²/P: the response at the peak selects the scale.
             let maximum = value / prepared.psf_scale_peak[scale]
                 * prepared.bank.bias[scale]
@@ -342,6 +349,7 @@ impl Solver for Multiscale {
                 delta.add(0, target, flux * value);
             }
         }
+        let updated = subtract_window_bounds(shape, shape, prepared.psf_peak, [x, y], half);
         let scales = prepared.bank.len();
         for (other, dirty) in state.dirty.iter_mut().enumerate() {
             let cross = &prepared.cross[cross_index(other.min(scale), other.max(scale), scales)];
@@ -356,6 +364,15 @@ impl Solver for Multiscale {
                 flux,
                 self.convolution_lanes,
             )?;
+            if let Some((low, high)) = updated {
+                state.dirty_extrema[other].update_window(
+                    dirty,
+                    &state.masks[other],
+                    low,
+                    high,
+                    self.convolution_lanes,
+                );
+            }
         }
         Ok(())
     }
@@ -422,14 +439,17 @@ impl Solver for Multiscale {
     }
 
     /// Peak per-step working state beyond an already-built `MultiscalePrepared`:
-    /// `S` dirty planes and masks beside their initialization transients, or
-    /// the terminal refresh's prediction plane and spectrum.
+    /// `S` dirty planes, masks and tiled extrema caches beside their
+    /// initialization transients, or the terminal refresh's prediction plane
+    /// and spectrum.
     fn working_bytes_prepared(&self, shape: PlaneShape, _terms: usize) -> u64 {
         let scales = self.scales.len() as u64;
         let (plane, spectrum) = (plane_bytes(shape), spectrum_bytes(shape));
         let dirty = scales * plane;
         let masks = scales * shape.len() as u64;
-        let meta = scales * (size_of::<Vec<f64>>() + size_of::<Support>()) as u64;
+        let extrema = scales * tile_extrema_bytes(shape);
+        let meta = scales
+            * (size_of::<Vec<f64>>() + size_of::<Support>() + size_of::<TileExtrema>()) as u64;
         let lanes = self.convolution_lanes.max(1);
         let active_scales = (lanes as u64).min(scales).max(1);
         let lane_extra = if lanes > 1 && scales > 1 {
@@ -439,6 +459,7 @@ impl Solver for Multiscale {
         };
         (dirty + (1 + active_scales) * spectrum + lane_extra)
             .max(dirty + masks + ScaleBank::masks_bytes(shape, self.scales.len(), lanes))
+            .max(dirty + masks + extrema + lane_extra)
             .max(plane + spectrum)
             + meta
     }

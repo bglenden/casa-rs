@@ -261,3 +261,131 @@ fn mosaic_weight_with_distinct_pointing_gradients_matches_f64() {
         );
     }
 }
+
+/// #991 + M9: multi-plane sample-budgeted (`262_144`) per-plane tile-dirty
+/// `fold_grid_tiles` and `reset_accumulators()` reuse across major cycles
+/// preserve `< 1e-5` NRMS vs `f64` CPU while keeping untouched planes zero.
+#[test]
+fn multi_plane_sample_budgeted_fold_and_reset_accumulators_match_f64() {
+    let basis = Basis::ChannelLocal { planes: 4 };
+    let mut rng = Rng::new(19);
+    let f64_op = operator_with_precision(Kernels::Spheroidal, basis, GridPrecision::F64, &mut rng);
+    let f32_op = operator_with_precision(Kernels::Spheroidal, basis, GridPrecision::F32, &mut rng);
+    let Some(backend) = metal(&f32_op) else {
+        return;
+    };
+    let mut backend = backend.with_deferred_grid_completion();
+    let planes = PlaneRange::new(0, 4);
+    let layout = f32_op.accumulator_layout(planes, None, ModeSet::DATA_PSF);
+    let mut reference = GridAccumulator::new(layout.clone(), GridPrecision::F64);
+    let mut actual = MetalBackend::accumulator(layout.clone()).unwrap();
+    let mut cpu = CpuBackend::new();
+
+    let make_plane_chunk = |plane: u32, count: usize, re: f32, im: f32| {
+        let mut buf = SampleBuffer::with_capacity(2, count);
+        for i in 0..count {
+            let phase = ((i % 13) as f64 - 6.0) * 0.05;
+            buf.push(
+                Placement {
+                    u: 0.0,
+                    v: 0.0,
+                    w: 0.0,
+                    phase,
+                    plane,
+                    spectral: 0.0,
+                    cf: CfKey::new(0, 0),
+                    gradient: [0.0; 2],
+                    prediction_w_positive: false,
+                },
+                &[Complex32::new(re, im); 2],
+                &[0.85, 0.65],
+            );
+        }
+        buf
+    };
+
+    // Cycle 0: touch planes 0 and 2 (crossing 262,144 budget on plane 0 in
+    // small applies), leave planes 1 and 3 untouched.
+    // Cycle 1: reset_accumulators() reuses backend + accumulator in place,
+    // touch planes 1 and 3, leave planes 0 and 2 untouched, with zero new
+    // device allocations once ring slots and kernels are warm.
+    let mut warm_bytes = None;
+    for (cycle, active_planes) in [[0_u32, 2_u32], [1_u32, 3_u32]].into_iter().enumerate() {
+        reference.reset();
+        backend
+            .reset_accumulators(std::slice::from_mut(&mut actual))
+            .unwrap();
+        if let Some(expected) = warm_bytes {
+            assert_eq!(
+                casa_imaging_metal::device_bytes(),
+                expected,
+                "cycle {cycle}: reset_accumulators must not allocate or leak device memory"
+            );
+        }
+        let chunk_a = make_plane_chunk(active_planes[0], 16_384, 1.25, -0.75);
+        let chunk_b = make_plane_chunk(active_planes[1], 8_192, -0.9, 1.1);
+        for _ in 0..18 {
+            for mode in [Mode::Data, Mode::Psf] {
+                for buf in [&chunk_a, &chunk_b] {
+                    cpu.apply(
+                        &buf.block(),
+                        f64_op.cf(),
+                        Work::Grid {
+                            mode,
+                            acc: &mut reference,
+                        },
+                    )
+                    .unwrap();
+                    backend
+                        .apply(
+                            &buf.block(),
+                            f32_op.cf(),
+                            Work::Grid {
+                                mode,
+                                acc: &mut actual,
+                            },
+                        )
+                        .unwrap();
+                }
+            }
+        }
+        backend.complete().unwrap();
+        let live_now = casa_imaging_metal::device_bytes();
+        if let Some(expected) = warm_bytes {
+            assert_eq!(
+                live_now, expected,
+                "cycle {cycle}: steady-state device_bytes must not grow across major cycles"
+            );
+        } else {
+            warm_bytes = Some(live_now);
+        }
+
+        let (rel_l2, max_peak) = common::comparison::grid_error_vs_f64(
+            f32::cells(actual.storage()),
+            f64::cells(reference.storage()),
+        );
+        assert!(
+            rel_l2 < 1.0e-5 && max_peak < 1.0e-4,
+            "cycle {cycle}: rel_l2={rel_l2:e} max_peak={max_peak:e}"
+        );
+        assert_eq!(actual.sumwt(), reference.sumwt());
+
+        // Untouched planes must be exact zero.
+        for plane in 0..4 {
+            if active_planes.contains(&(plane as u32)) {
+                continue;
+            }
+            for pol in 0..layout.pols() {
+                for term in 0..layout.terms() {
+                    assert!(
+                        actual
+                            .block::<f32>(plane, pol, term)
+                            .iter()
+                            .all(|&c| c == Complex32::default()),
+                        "cycle {cycle}: untouched plane {plane} pol {pol} term {term} must stay zero"
+                    );
+                }
+            }
+        }
+    }
+}

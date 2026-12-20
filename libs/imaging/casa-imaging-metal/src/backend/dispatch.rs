@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+//! Specialized PSO selection and single-encoder multi-bucket GPU command
+//! dispatch for [`MetalBackend`].
+
+use std::ops::Range;
+
+use casa_imaging_operator::{DeviceFailure, OperatorError};
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{
+    MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder, MTLSize,
+};
+
+use super::state::{Bucket, Command};
+use super::{Kernel, MetalBackend, SIMD_SPREAD_DATA_PSF_STATE_BYTES, SIMD_SPREAD_STATE_BYTES};
+use crate::device::{Buffer, KernelKind, PsoKey};
+use crate::records::{Params, permutation_stride};
+
+impl MetalBackend {
+    /// Encode and commit `kernel` over all W-plane support buckets (or native
+    /// terms for [`Kernel::NativeModel`]) in slot `slot_index` using a single
+    /// command buffer and compute encoder.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn commit(
+        &mut self,
+        slot_index: usize,
+        kernel: Kernel,
+        grid: Option<&Buffer>,
+        model: Option<&Buffer>,
+        native: Option<&Buffer>,
+        mut params: Params,
+        range: Range<usize>,
+        has_ramp: bool,
+        half_plane: bool,
+    ) -> Result<(), OperatorError> {
+        let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
+        let device = self.device;
+        let kernel_state = self.kernels.read_state();
+        params.native = u32::from(matches!(
+            kernel,
+            Kernel::PredictNative | Kernel::NativeResidual
+        ));
+        if kernel == Kernel::PredictNative {
+            params.batch_offset = u32::try_from(range.start).expect("a batch fits u32 indices");
+        }
+        let batch = &self.batch;
+        let slot = &mut self.ring[slot_index];
+
+        let result = objc2::rc::autoreleasepool(|_| {
+            let command = device.queue.commandBuffer().ok_or(failed.clone())?;
+            let encoder = command.computeCommandEncoder().ok_or(failed)?;
+
+            if kernel == Kernel::NativeModel {
+                let pipeline = &device.native;
+                params.samples = range.len() as u32;
+                params.lanes = 1;
+                params.stride = 0;
+                params.bucket_offset = 0;
+                params.use_order = 0;
+                encoder.setComputePipelineState(&pipeline.state);
+                bind_buffer(&encoder, &slot.sources, 0);
+                bind_buffer(&encoder, batch, 8);
+                bind_buffer(&encoder, native.expect("the native model has cells"), 9);
+                set_params(&encoder, &params);
+                encoder.dispatchThreadgroups_threadsPerThreadgroup(
+                    MTLSize {
+                        width: range.len().div_ceil(pipeline.threads),
+                        height: 1,
+                        depth: 1,
+                    },
+                    MTLSize {
+                        width: pipeline.threads,
+                        height: 1,
+                        depth: 1,
+                    },
+                );
+            } else {
+                bind_common_buffers(
+                    &encoder,
+                    kernel,
+                    slot,
+                    &kernel_state,
+                    grid,
+                    model,
+                    native,
+                    batch,
+                );
+                let single_route = params.gpols == 1
+                    && params.adjoint[0].count <= 1
+                    && params.adjoint[1].count <= 1;
+                let accumulating = matches!(
+                    kernel,
+                    Kernel::Spread
+                        | Kernel::SpreadDataPsf
+                        | Kernel::NativeResidual
+                        | Kernel::Residual
+                        | Kernel::PredictAndGridResidual
+                );
+                for &bucket in &slot.buckets {
+                    encode_bucket(
+                        device,
+                        &encoder,
+                        kernel,
+                        bucket,
+                        params,
+                        has_ramp,
+                        half_plane,
+                        single_route,
+                        accumulating,
+                    )?;
+                }
+            }
+
+            encoder.endEncoding();
+            command.commit();
+            let committed = Command(command);
+            slot.command = Some(committed.clone());
+            slot.range = range;
+            Ok::<_, OperatorError>(committed)
+        });
+        drop(kernel_state);
+        let committed = result?;
+        self.last_committed = Some(committed);
+        Ok(())
+    }
+}
+
+#[inline]
+fn bind_buffer(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    buffer: &Buffer,
+    index: usize,
+) {
+    // SAFETY: the command buffer retains every buffer it binds, so each
+    // outlives the command; the host reaches slot buffers only after `wait`,
+    // and grid cells only through their deferred wait. Indices match kernels.
+    unsafe { encoder.setBuffer_offset_atIndex(Some(&buffer.raw), 0, index) };
+}
+
+#[inline]
+fn set_params(encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>, params: &Params) {
+    let pointer = std::ptr::NonNull::from(params).cast();
+    // SAFETY: Metal copies the `Params` bytes during the call.
+    unsafe { encoder.setBytes_length_atIndex(pointer, size_of::<Params>(), 7) };
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bind_common_buffers(
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    kernel: Kernel,
+    slot: &super::state::Slot,
+    kernel_state: &super::kernels::KernelState,
+    grid: Option<&Buffer>,
+    model: Option<&Buffer>,
+    native: Option<&Buffer>,
+    batch: &Buffer,
+) {
+    bind_buffer(encoder, &kernel_state.table_buffer, 3);
+    bind_buffer(encoder, &kernel_state.rows.buffer, 4);
+    bind_buffer(encoder, &kernel_state.dense.buffer, 5);
+    bind_buffer(encoder, &slot.order, 11);
+    match kernel {
+        Kernel::Spread | Kernel::SpreadDataPsf | Kernel::NativeResidual => {
+            bind_buffer(encoder, &slot.records, 0);
+            bind_buffer(encoder, &slot.values, 1);
+            bind_buffer(encoder, &slot.weights, 2);
+            bind_buffer(encoder, grid.expect("spreading has a grid"), 6);
+            bind_buffer(encoder, &slot.sources, 8);
+            bind_buffer(encoder, native.unwrap_or(&slot.out), 9);
+        }
+        Kernel::Predict | Kernel::PredictNative => {
+            bind_buffer(encoder, &slot.records, 0);
+            bind_buffer(encoder, &slot.norms, 1);
+            bind_buffer(encoder, &slot.values, 2);
+            bind_buffer(encoder, model.expect("prediction has a model"), 6);
+            let out = if kernel == Kernel::Predict {
+                &slot.out
+            } else {
+                batch
+            };
+            bind_buffer(encoder, out, 8);
+        }
+        Kernel::Residual => {
+            bind_buffer(encoder, &slot.records, 0);
+            bind_buffer(encoder, &slot.values, 1);
+            bind_buffer(encoder, &slot.weights, 2);
+            bind_buffer(encoder, grid.expect("the residual has a grid"), 6);
+            bind_buffer(encoder, &slot.out, 8);
+            bind_buffer(encoder, model.expect("the residual has a model"), 9);
+            bind_buffer(encoder, &slot.norms, 10);
+        }
+        Kernel::PredictAndGridResidual => {
+            bind_buffer(encoder, &slot.records, 0);
+            bind_buffer(encoder, &slot.values, 1);
+            bind_buffer(encoder, &slot.weights, 2);
+            bind_buffer(encoder, grid.expect("predict+residual has a grid"), 6);
+            bind_buffer(encoder, &slot.sources, 8);
+            bind_buffer(encoder, model.expect("predict+residual has a model"), 9);
+            bind_buffer(encoder, &slot.norms, 10);
+            bind_buffer(
+                encoder,
+                native.expect("predict+residual has native output cells"),
+                12,
+            );
+        }
+        Kernel::NativeModel => unreachable!("handled by caller"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_bucket(
+    device: &crate::device::Device,
+    encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+    kernel: Kernel,
+    bucket: Bucket,
+    mut params: Params,
+    has_ramp: bool,
+    half_plane: bool,
+    single_route: bool,
+    accumulating: bool,
+) -> Result<(), OperatorError> {
+    let kind = match (kernel, bucket.single, bucket.separable) {
+        (Kernel::Spread | Kernel::NativeResidual, true, _) => KernelKind::SpreadSingle,
+        (Kernel::Spread | Kernel::NativeResidual, false, _) => KernelKind::Spread,
+        (Kernel::SpreadDataPsf, true, true) => KernelKind::SpreadSingleDataPsf,
+        (Kernel::SpreadDataPsf, true, false) => KernelKind::SpreadSingleDenseDataPsf,
+        (Kernel::SpreadDataPsf, false, _) => KernelKind::SpreadSimdDataPsf,
+        (Kernel::Predict | Kernel::PredictNative, true, _) => KernelKind::PredictSingle,
+        (Kernel::Predict | Kernel::PredictNative, false, _) => KernelKind::Predict,
+        (Kernel::Residual, true, _) => KernelKind::ResidualSingle,
+        (Kernel::Residual, false, _) => KernelKind::Residual,
+        (Kernel::PredictAndGridResidual, true, _) => KernelKind::PredictAndGridResidualSingle,
+        (Kernel::PredictAndGridResidual, false, _) => KernelKind::PredictAndGridResidual,
+        (Kernel::NativeModel, _, _) => unreachable!("handled by caller"),
+    };
+    let bucket_ramped = has_ramp && !bucket.separable;
+    let key = PsoKey::new(
+        kind,
+        params.gpols,
+        params.term_count,
+        bucket_ramped,
+        half_plane,
+        single_route,
+    );
+    let pipeline = device.pipeline(key);
+    params.samples = bucket.len as u32;
+    params.bucket_offset = bucket.offset as u32;
+    params.use_order = u32::from(bucket.use_order);
+    params.stride = if accumulating {
+        permutation_stride(bucket.len)
+    } else {
+        0
+    };
+
+    let (lanes, samples_per_group, threads, ramp_bytes, state_bytes) = if bucket.single {
+        params.ramp_stride = 0;
+        (1, pipeline.threads, pipeline.threads, None, None)
+    } else {
+        let stride = if bucket_ramped {
+            bucket.ramp_stride.max(1)
+        } else {
+            0
+        };
+        let state_per_sample = if key.single_route {
+            0
+        } else {
+            match kernel {
+                Kernel::Spread
+                | Kernel::NativeResidual
+                | Kernel::Residual
+                | Kernel::PredictAndGridResidual => SIMD_SPREAD_STATE_BYTES,
+                Kernel::SpreadDataPsf => SIMD_SPREAD_DATA_PSF_STATE_BYTES,
+                Kernel::Predict | Kernel::PredictNative | Kernel::NativeModel => 0,
+            }
+        };
+        let ramp_per_sample = stride * size_of::<[f32; 2]>();
+        let tg_pair = |n: usize| -> (Option<usize>, Option<usize>, usize) {
+            let ramp = bucket_ramped.then(|| (n * ramp_per_sample).max(16).next_multiple_of(16));
+            let state = (state_per_sample > 0).then(|| n * state_per_sample);
+            (ramp, state, ramp.unwrap_or(0) + state.unwrap_or(0))
+        };
+        let min_tg = tg_pair(1).2;
+        if min_tg > device.max_tg_bytes {
+            return Err(OperatorError::Device(DeviceFailure::Allocation {
+                bytes: min_tg as u64,
+            }));
+        }
+        let samples_per_group = (1..=pipeline.samples_per_group)
+            .rev()
+            .find(|&n| tg_pair(n).2 <= device.max_tg_bytes)
+            .unwrap_or(1);
+        let (ramp_bytes, state_bytes, _) = tg_pair(samples_per_group);
+        let threads = samples_per_group * pipeline.width;
+        params.ramp_stride = stride as u32;
+        (
+            pipeline.width,
+            samples_per_group,
+            threads,
+            ramp_bytes,
+            state_bytes,
+        )
+    };
+    params.lanes = lanes as u32;
+
+    encoder.setComputePipelineState(&pipeline.state);
+    set_params(encoder, &params);
+    if let Some(bytes) = ramp_bytes {
+        // SAFETY: multi-lane ramped PSOs use `[[threadgroup(0)]]`, and `bytes`
+        // is nonzero and 16-byte aligned.
+        unsafe { encoder.setThreadgroupMemoryLength_atIndex(bytes, 0) };
+    }
+    if let Some(bytes) = state_bytes {
+        // SAFETY: multi-lane multi-route spread PSOs use `[[threadgroup(1)]]`,
+        // and `bytes` is nonzero and 16-byte aligned.
+        unsafe { encoder.setThreadgroupMemoryLength_atIndex(bytes, 1) };
+    }
+    encoder.dispatchThreadgroups_threadsPerThreadgroup(
+        MTLSize {
+            width: bucket.len.div_ceil(samples_per_group),
+            height: 1,
+            depth: 1,
+        },
+        MTLSize {
+            width: threads,
+            height: 1,
+            depth: 1,
+        },
+    );
+    Ok(())
+}

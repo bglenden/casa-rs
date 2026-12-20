@@ -69,6 +69,13 @@ pub(crate) fn pass_domains<'d>(
             operator: &domain.operator,
             resampler: &domain.resampler,
             partition: match domain.operator.basis() {
+                Basis::ChannelLocal { .. } if backend == BackendChoice::Metal => {
+                    // One GPU owner enables `ParallelFor` host record fill,
+                    // avoids contending on the single Metal device queue, and
+                    // bounds ring memory to one owner while `finish_with` still
+                    // transforms planes in parallel across `workers` (#802).
+                    Partition::Planes { owners: 1 }
+                }
                 Basis::ChannelLocal { .. } => Partition::Planes { owners: workers },
                 Basis::Constant | Basis::Taylor { .. } if backend == BackendChoice::Metal => {
                     // One GPU owner avoids multiplying grid memory and

@@ -28,6 +28,9 @@ const SUPPORT_THRESHOLD: f64 = 1.0e-3;
 /// Per-lane thread spawn and scoped-handle bookkeeping when building planes
 /// across multiple lanes.
 const LANE_OVERHEAD_BYTES: usize = 4096;
+/// Minimum screen cell count before using FFTW's internal threading when fewer
+/// planes are transforming concurrently than available worker threads.
+const MIN_THREADED_FFT_CELLS: usize = 512 * 512;
 
 /// The most w-planes a set holds: a plane is keyed by a 16-bit index
 /// ([`CfKey::group`]).
@@ -313,7 +316,9 @@ impl WPlanes {
             taper: &taper,
         };
 
-        let mut fft0 = PlaneFft::<f64>::new([conv_size, conv_size], false)?;
+        let plane0_threads = fft_threads_for_screens(conv_size, workers, 1);
+        let mut fft0 =
+            PlaneFft::<f64>::with_threads([conv_size, conv_size], false, plane0_threads)?;
         let mut screen0 = vec![Complex64::default(); conv_size * conv_size];
         let (peak, scale, cell0) = build_plane_zero(&mut screen0, &mut fft0, &params, &admit_cell)?;
 
@@ -323,12 +328,18 @@ impl WPlanes {
 
         if planes > 1 {
             let lanes = layout.lanes(workers);
+            let lane_threads = fft_threads_for_screens(conv_size, workers, lanes);
+            if lane_threads != plane0_threads {
+                drop(fft0);
+                fft0 = PlaneFft::<f64>::with_threads([conv_size, conv_size], false, lane_threads)?;
+            }
             build_remaining_planes(
                 &mut screen0,
                 &mut fft0,
                 &params,
                 planes,
                 lanes,
+                lane_threads,
                 peak,
                 scale,
                 &mut slots,
@@ -475,6 +486,7 @@ fn build_remaining_planes<E>(
     params: &WPlaneParams<'_>,
     planes: usize,
     lanes: usize,
+    lane_threads: usize,
     peak: f64,
     scale: f32,
     slots: &mut [Option<DenseCell>],
@@ -521,7 +533,8 @@ where
             let dispatch = dispatch.clone();
             handles.push(scope.spawn(move || {
                 tracing::dispatcher::with_default(&dispatch, || {
-                    let mut fft = PlaneFft::<f64>::new([conv_size, conv_size], false)?;
+                    let mut fft =
+                        PlaneFft::<f64>::with_threads([conv_size, conv_size], false, lane_threads)?;
                     let mut screen = vec![Complex64::default(); conv_size * conv_size];
                     run_lane(&mut screen, &mut fft)
                 })
@@ -747,9 +760,27 @@ impl ConvolutionFunctionSet for WPlanes {
     }
 }
 
+fn fft_threads_for_screens(conv_size: usize, workers: usize, lanes: usize) -> usize {
+    if workers <= 1 || lanes == 0 || conv_size.saturating_mul(conv_size) < MIN_THREADED_FFT_CELLS {
+        return 1;
+    }
+    (workers / lanes).max(1)
+}
+
+#[inline]
+fn w_screen_value(r_sq: f64, mag: f64, two_pi_w: f64) -> Complex64 {
+    let phase = two_pi_w * ((1.0 - r_sq).sqrt() - 1.0);
+    Complex64::from_polar(mag, phase)
+}
+
 /// `WPConvFunc::makeGWplane`: the taper times the w-screen over the inner
 /// `inner × inner` pixels of a centred `conv_size × conv_size` plane, zero
 /// outside; `w` in wavelengths.
+///
+/// Exploits the exact 4-quadrant `(±l, ±m)` symmetry of the radially
+/// symmetric W-phase screen and even spheroidal taper, evaluating each
+/// interior `(sqrt, sin_cos)` once and writing all 4 symmetric pixels while
+/// handling the axes and asymmetric `-half` borders directly.
 fn make_w_plane(
     screen: &mut [Complex64],
     conv_size: usize,
@@ -759,21 +790,166 @@ fn make_w_plane(
     w: f64,
 ) {
     screen.fill(Complex64::default());
-    let centre = (conv_size / 2) as i64;
-    let half = (inner / 2) as i64;
+    let h = inner / 2;
+    if h == 0 {
+        return;
+    }
+    let c = conv_size / 2;
     let two_pi_w = std::f64::consts::TAU * w;
-    for iy in -half..half {
+    let taper_centre = taper[h];
+
+    // Origin (0, 0): r_sq = 0.
+    screen[c * conv_size + c] = w_screen_value(0.0, taper_centre * taper_centre, two_pi_w);
+
+    // Horizontal axis (iy = 0, ix = ±1..±(h-1)).
+    let row_centre = c * conv_size;
+    for ix in 1..h {
+        let l = increment[0] * ix as f64;
+        let r_sq = l * l;
+        if r_sq < 1.0 {
+            let val = w_screen_value(r_sq, taper[h + ix] * taper_centre, two_pi_w);
+            screen[row_centre + c + ix] = val;
+            screen[row_centre + c - ix] = val;
+        }
+    }
+
+    // Vertical axis (ix = 0, iy = ±1..±(h-1)).
+    for iy in 1..h {
+        let m = increment[1] * iy as f64;
+        let r_sq = m * m;
+        if r_sq < 1.0 {
+            let val = w_screen_value(r_sq, taper_centre * taper[h + iy], two_pi_w);
+            screen[(c + iy) * conv_size + c] = val;
+            screen[(c - iy) * conv_size + c] = val;
+        }
+    }
+
+    // Interior 4 quadrants (ix = ±1..±(h-1), iy = ±1..±(h-1)).
+    for iy in 1..h {
         let m = increment[1] * iy as f64;
         let m_sq = m * m;
-        let taper_y = taper[(iy + half) as usize];
-        for ix in -half..half {
+        let taper_y = taper[h + iy];
+        let row_pos = (c + iy) * conv_size;
+        let row_neg = (c - iy) * conv_size;
+        for ix in 1..h {
             let l = increment[0] * ix as f64;
             let r_sq = l * l + m_sq;
             if r_sq < 1.0 {
-                let phase = two_pi_w * ((1.0 - r_sq).sqrt() - 1.0);
-                let taper_x = taper[(ix + half) as usize];
-                screen[((iy + centre) * conv_size as i64 + ix + centre) as usize] =
-                    Complex64::from_polar(taper_x * taper_y, phase);
+                let val = w_screen_value(r_sq, taper[h + ix] * taper_y, two_pi_w);
+                screen[row_pos + c + ix] = val;
+                screen[row_pos + c - ix] = val;
+                screen[row_neg + c + ix] = val;
+                screen[row_neg + c - ix] = val;
+            }
+        }
+    }
+
+    // Asymmetric bottom row (iy = -h, ix in -h..h).
+    let m_edge = increment[1] * -(h as f64);
+    let m_edge_sq = m_edge * m_edge;
+    let taper_y_edge = taper[0];
+    let row_edge = (c - h) * conv_size;
+    let l_edge = increment[0] * -(h as f64);
+    let l_edge_sq = l_edge * l_edge;
+    let taper_x_edge = taper[0];
+    let r_sq_corner = l_edge_sq + m_edge_sq;
+    if r_sq_corner < 1.0 {
+        screen[row_edge + c - h] =
+            w_screen_value(r_sq_corner, taper_x_edge * taper_y_edge, two_pi_w);
+    }
+    if m_edge_sq < 1.0 {
+        screen[row_edge + c] = w_screen_value(m_edge_sq, taper_centre * taper_y_edge, two_pi_w);
+    }
+    for ix in 1..h {
+        let l = increment[0] * ix as f64;
+        let r_sq = l * l + m_edge_sq;
+        if r_sq < 1.0 {
+            let val = w_screen_value(r_sq, taper[h + ix] * taper_y_edge, two_pi_w);
+            screen[row_edge + c + ix] = val;
+            screen[row_edge + c - ix] = val;
+        }
+    }
+
+    // Asymmetric left column (ix = -h, iy in -(h-1)..h).
+    if l_edge_sq < 1.0 {
+        screen[row_centre + c - h] =
+            w_screen_value(l_edge_sq, taper_x_edge * taper_centre, two_pi_w);
+    }
+    for iy in 1..h {
+        let m = increment[1] * iy as f64;
+        let r_sq = l_edge_sq + m * m;
+        if r_sq < 1.0 {
+            let val = w_screen_value(r_sq, taper_x_edge * taper[h + iy], two_pi_w);
+            screen[(c + iy) * conv_size + c - h] = val;
+            screen[(c - iy) * conv_size + c - h] = val;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_w_plane_naive(
+        screen: &mut [Complex64],
+        conv_size: usize,
+        inner: usize,
+        increment: [f64; 2],
+        taper: &[f64],
+        w: f64,
+    ) {
+        screen.fill(Complex64::default());
+        let centre = (conv_size / 2) as i64;
+        let half = (inner / 2) as i64;
+        let two_pi_w = std::f64::consts::TAU * w;
+        for iy in -half..half {
+            let m = increment[1] * iy as f64;
+            let m_sq = m * m;
+            let taper_y = taper[(iy + half) as usize];
+            for ix in -half..half {
+                let l = increment[0] * ix as f64;
+                let r_sq = l * l + m_sq;
+                if r_sq < 1.0 {
+                    let phase = two_pi_w * ((1.0 - r_sq).sqrt() - 1.0);
+                    let taper_x = taper[(ix + half) as usize];
+                    screen[((iy + centre) * conv_size as i64 + ix + centre) as usize] =
+                        Complex64::from_polar(taper_x * taper_y, phase);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_quadrant_make_w_plane_is_bit_exact_with_naive_reference() {
+        for (conv_size, inner, increment, w) in [
+            (64, 16, [-1.0e-3, 1.0e-3], 0.0),
+            (64, 16, [-1.0e-3, 1.0e-3], 125.5),
+            (84, 21, [-2.5e-2, 3.1e-2], 42.25),
+            (40, 40, [-4.0e-2, 4.0e-2], 18.0),
+            (8, 2, [-0.3, 0.4], 7.0),
+            (8, 1, [-0.1, 0.1], 3.0),
+        ] {
+            let taper = (0..inner)
+                .map(|index| {
+                    let h = (inner / 2).max(1) as f64;
+                    grdsf((index as f64 - (inner / 2) as f64).abs() / h)
+                })
+                .collect::<Vec<_>>();
+            let mut fast = vec![Complex64::new(99.0, -99.0); conv_size * conv_size];
+            let mut naive = vec![Complex64::new(99.0, -99.0); conv_size * conv_size];
+            make_w_plane(&mut fast, conv_size, inner, increment, &taper, w);
+            make_w_plane_naive(&mut naive, conv_size, inner, increment, &taper, w);
+            assert_eq!(
+                fast.len(),
+                naive.len(),
+                "conv_size={conv_size} inner={inner} w={w}"
+            );
+            for (idx, (a, b)) in fast.iter().zip(&naive).enumerate() {
+                assert_eq!(
+                    (a.re.to_bits(), a.im.to_bits()),
+                    (b.re.to_bits(), b.im.to_bits()),
+                    "bit mismatch at idx={idx} (conv_size={conv_size}, inner={inner}, w={w}): fast={a:?} naive={b:?}"
+                );
             }
         }
     }

@@ -7,9 +7,13 @@
 
 use casa_imaging_operator::{
     AiryDish, Basis, CellHold, GridPrecision, ModeSet, MosaicPb, MosaicRules, MosaicWindow,
-    PlaneRange, SpectralResampler,
+    PlaneRange, SpectralResampler, WeightingGeneration,
 };
-use casa_imaging_runtime::pass::{BackendChoice, Partition, PassDomain, PassError, Residency};
+use casa_imaging_runtime::pass::{
+    BackendChoice, CHUNK_PLACEMENTS, Cancel, MajorCyclePass, MetalPassCache, Partition, PassDomain,
+    PassError, Residency, VisibilitySink, WorkerTeam, run_major_cycle_with_metal_cache,
+};
+use num_complex::Complex32;
 
 use super::fixture::{
     IMAGE, Rows, Run, SPEED_OF_LIGHT, TestKernels, context, nearest_cube, offset_linear_cube,
@@ -341,5 +345,171 @@ fn metal_edge_rows_match_the_cpu_through_the_pass_placement_filter() {
                 }
             }
         }
+    }
+}
+
+/// Single-pass Metal `predict_and_grid_residual` for direct single-domain
+/// `savemodel` matches CPU predictions and residual images (including partially
+/// flagged channels and zero-weight rows) without spawning `BlockPrediction`.
+#[test]
+fn metal_direct_savemodel_single_pass_matches_cpu_predictions_and_residuals() {
+    if !available() {
+        return;
+    }
+    let operator = operator(GridPrecision::F32, Basis::Constant);
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let model = sparse_model(IMAGE, 1, 71);
+    let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
+        Ok(window_of(&operator, &model, planes))
+    };
+    let mut rows = Rows::random(240, 73, operator.geometry());
+    // Inject a partially-flagged channel and a zero-weight row to exercise edge handling.
+    if let Some(row) = rows.rows.get_mut(5) {
+        row.flags[0] = true;
+    }
+    if let Some(row) = rows.rows.get_mut(11) {
+        row.weights.fill(0.0);
+    }
+    let domain = PassDomain {
+        operator: &operator,
+        resampler: &resampler,
+        partition: Partition::regions(&operator, 1),
+    };
+    let weighting = WeightingGeneration::Natural { taper: None };
+    let team = WorkerTeam::new(2).expect("team");
+    let mut run_writing = |backend| {
+        let pass = MajorCyclePass {
+            domains: std::slice::from_ref(&domain),
+            weighting: &weighting,
+            modes: ModeSet::DATA,
+            refill_scalar_sum_weight: false,
+            model: Some(&prepare),
+            residency: Residency::All,
+            native_spacing_hz: super::fixture::WIDTH_HZ,
+            backend,
+            metal_stage_timing: false,
+            weights: None,
+            cube_weights: None,
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+        };
+        let mut predicted = Vec::<Complex32>::new();
+        let mut write = |_block: &casa_imaging_runtime::pass::NativeBlock, preds: &[Complex32]| {
+            predicted.extend_from_slice(preds);
+            Ok::<_, casa_imaging_runtime::pass::SourceError>(())
+        };
+        let mut sink = VisibilitySink {
+            predictions: true,
+            write: &mut write,
+        };
+        let mut images = Vec::new();
+        let summary = run_major_cycle_with_metal_cache(
+            &pass,
+            &mut rows,
+            &team,
+            &Cancel::new(),
+            &mut |_, img| {
+                images.push(img);
+                Ok(())
+            },
+            Some(&mut sink),
+            None,
+        )
+        .expect("writing pass");
+        (images, predicted, summary)
+    };
+    let (cpu_img, cpu_pred, cpu_sum) = run_writing(BackendChoice::Cpu);
+    let (metal_img, metal_pred, metal_sum) = run_writing(BackendChoice::Metal);
+    assert_eq!(metal_sum.samples, cpu_sum.samples);
+    assert_eq!(metal_pred.len(), cpu_pred.len());
+    let peak_pred = cpu_pred.iter().map(|c| c.norm()).fold(0.0_f32, f32::max);
+    assert!(peak_pred > 0.0, "non-zero model predictions");
+    let worst_pred = metal_pred
+        .iter()
+        .zip(&cpu_pred)
+        .map(|(m, c)| (m - c).norm())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        f64::from(worst_pred / peak_pred) <= TOLERANCE,
+        "prediction relative diff {} > {TOLERANCE}",
+        worst_pred / peak_pred
+    );
+    let worst_img = worst_relative(&metal_img[0], &cpu_img[0]);
+    assert!(worst_img <= TOLERANCE, "residual image diff {worst_img}");
+}
+
+/// Reusing a [`MetalPassCache`] across initial and residual major cycles matches
+/// uncached passes while keeping cached device kernels and owner backends live.
+#[test]
+fn metal_pass_cache_reuses_backends_across_cycles_with_identical_results() {
+    if !available() {
+        return;
+    }
+    let operator = operator(GridPrecision::F32, Basis::Constant);
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let model = sparse_model(IMAGE, 1, 79);
+    let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
+        Ok(window_of(&operator, &model, planes))
+    };
+    let mut rows = Rows::random(240, 83, operator.geometry());
+    let domain = PassDomain {
+        operator: &operator,
+        resampler: &resampler,
+        partition: Partition::regions(&operator, 1),
+    };
+    let weighting = WeightingGeneration::Natural { taper: None };
+    let team = WorkerTeam::new(2).expect("team");
+    let mut cache = MetalPassCache::new();
+    for (modes, with_model) in [(ModeSet::DATA_PSF, false), (ModeSet::DATA, true)] {
+        let pass = MajorCyclePass {
+            domains: std::slice::from_ref(&domain),
+            weighting: &weighting,
+            modes,
+            refill_scalar_sum_weight: false,
+            model: with_model.then_some(&prepare as &_),
+            residency: Residency::All,
+            native_spacing_hz: super::fixture::WIDTH_HZ,
+            backend: BackendChoice::Metal,
+            metal_stage_timing: false,
+            weights: None,
+            cube_weights: None,
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+        };
+        let mut cached_img = Vec::new();
+        run_major_cycle_with_metal_cache(
+            &pass,
+            &mut rows,
+            &team,
+            &Cancel::new(),
+            &mut |_, img| {
+                cached_img.push(img);
+                Ok(())
+            },
+            None,
+            Some(&mut cache),
+        )
+        .expect("cached pass");
+        assert!(!cache.is_empty());
+        assert!(cache.admitted_bytes() > 0);
+        let mut fresh_img = Vec::new();
+        run_major_cycle_with_metal_cache(
+            &pass,
+            &mut rows,
+            &team,
+            &Cancel::new(),
+            &mut |_, img| {
+                fresh_img.push(img);
+                Ok(())
+            },
+            None,
+            None,
+        )
+        .expect("fresh pass");
+        let worst = worst_relative(&cached_img[0], &fresh_img[0]);
+        assert!(
+            worst <= TOLERANCE,
+            "cached vs fresh {modes:?}: worst={worst}"
+        );
     }
 }

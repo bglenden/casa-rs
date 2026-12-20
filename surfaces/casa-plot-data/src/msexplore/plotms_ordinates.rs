@@ -564,6 +564,20 @@ impl TimeProjection {
         }
     }
 
+    pub(super) fn from_operands(
+        projection: Option<VisibilityColumnProjection>,
+        value: Complex32,
+        weight: f32,
+        model: Complex32,
+        model_weight: f32,
+    ) -> Self {
+        Self {
+            projection,
+            weighted_sums: [value * weight, model * model_weight],
+            total_weights: [weight, model_weight],
+        }
+    }
+
     pub(super) fn accumulate(&mut self, sample: Self) {
         for (operand, value) in sample.weighted_sums.into_iter().enumerate() {
             self.weighted_sums[operand] += value;

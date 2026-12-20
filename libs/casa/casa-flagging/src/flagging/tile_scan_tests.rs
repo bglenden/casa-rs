@@ -12,10 +12,11 @@ use casa_ms::{ColumnDef, MeasurementSet, MeasurementSetBuilder};
 use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use tempfile::TempDir;
 
-use super::clip_columns::ClipColumns;
+use super::clip_columns::{ClipColumns, PackedVisColumns};
 use super::correlation::{RflagCorrelations, TfcropCorrelations};
 use super::extend_tile_scan::try_apply_extend_tile_scan_with_budget;
 use super::rflag_stream::stream_rflag_batches_impl;
+use super::tfcrop::{TfcropFit, TfcropPasses};
 use super::tfcrop_stream::stream_tfcrop_batches_impl;
 use super::tfcrop_tile_scan::try_tfcrop_tile_scan_with_budget;
 use super::tile_scan::probe_packed_complex32;
@@ -427,7 +428,8 @@ fn compare_rflag(
         let rows: Vec<usize> = (0..ms.main_table().row_count()).collect();
         if use_tile_scan {
             assert!(
-                probe_packed_complex32(&ms, "DATA", 0, "fixture").unwrap(),
+                probe_packed_complex32(&ms, PackedVisColumns::single("DATA"), 0, "fixture")
+                    .unwrap(),
                 "{label}: fixture must support packed Complex32 tile scan"
             );
         }
@@ -543,7 +545,7 @@ fn compare_tfcrop(
         let mut ms = MeasurementSet::open(&path_fast).unwrap();
         let rows: Vec<usize> = (0..ms.main_table().row_count()).collect();
         assert!(
-            probe_packed_complex32(&ms, "DATA", 0, "fixture").unwrap(),
+            probe_packed_complex32(&ms, PackedVisColumns::single("DATA"), 0, "fixture").unwrap(),
             "{label}: fixture must support packed Complex32 tile scan"
         );
         let corrs =
@@ -561,7 +563,7 @@ fn compare_tfcrop(
             .unwrap();
             try_tfcrop_tile_scan_with_budget(
                 &mut ms,
-                "DATA",
+                PackedVisColumns::single("DATA"),
                 &timed,
                 channel_selections.as_ref(),
                 &request,
@@ -934,5 +936,409 @@ fn extend_tile_scan_matches_reference_across_modes_and_layouts() {
             default_req.clone(),
             512,
         );
+    }
+}
+
+fn build_residual_fixture_ms(root: &Path, name: &str, reverse_disk_order: bool) -> PathBuf {
+    let ms_path = root.join(name);
+    let mut ms = MeasurementSet::create(
+        &ms_path,
+        MeasurementSetBuilder::new()
+            .with_main_column(OptionalMainColumn::Data)
+            .with_main_column(OptionalMainColumn::CorrectedData)
+            .with_main_column(OptionalMainColumn::ModelData),
+    )
+    .expect("create residual fixture MS");
+    populate_fixture_subtables(&mut ms);
+    let mut specs = Vec::new();
+    for spw in 0..2i32 {
+        for (bl, count) in [([0, 1], 12usize), ([0, 2], 2usize), ([1, 2], 10usize)] {
+            for t in 0..count {
+                let scan = if t < count / 2 { 1 } else { 2 };
+                specs.push((spw, bl, t, scan));
+            }
+        }
+    }
+    if reverse_disk_order {
+        specs.reverse();
+    }
+    for (spw, [a1, a2], t, scan) in specs {
+        let n_chan = SPW_CHANS[spw as usize];
+        let mut data = Vec::with_capacity(N_CORR * n_chan);
+        let mut corrected = Vec::with_capacity(N_CORR * n_chan);
+        let mut model = Vec::with_capacity(N_CORR * n_chan);
+        let mut flags = Vec::with_capacity(N_CORR * n_chan);
+        for k in 0..n_chan {
+            for c in 0..N_CORR {
+                let seed =
+                    ((spw as usize * 17 + a1 as usize * 7 + a2 as usize * 13 + t * 5 + k * 3 + c)
+                        % 19) as f32;
+                let m_re = 5.0 + 0.4 * k as f32 - 0.15 * t as f32 + 0.5 * c as f32;
+                let m_im = -2.0 + 0.2 * (k as f32).sin() + 0.1 * a2 as f32;
+                let m = Complex32::new(m_re, m_im);
+                let mut res_re = 0.03 * (seed - 9.0) + 0.005 * k as f32;
+                let mut res_im = 0.02 * (seed - 9.0) - 0.004 * t as f32;
+                if (t == 3 || t == 4) && k == 5 && (c == 0 || c == 3) {
+                    res_re += 18.0;
+                    res_im += 7.0;
+                }
+                if t == 7 && k == 11 && (c == 1 || c == 2) {
+                    res_re += 16.0;
+                    res_im -= 9.0;
+                }
+                if t == 8 && k < (n_chan * 9) / 10 && c == 3 {
+                    res_re += 25.0;
+                    res_im += 12.0;
+                }
+                let flagged = (t == 2 && k == 4 && c == 0) || (t == 6 && k == 8 && c == 3);
+                data.push(m + Complex32::new(res_re, res_im));
+                corrected.push(m + Complex32::new(res_re * 1.15, res_im * 0.9));
+                model.push(m);
+                flags.push(flagged);
+            }
+        }
+        let time = TIME_BASE + (t as f64) * 10.0 + (scan as f64) * 100.0;
+        let shape = IxDyn(&[N_CORR, n_chan]).f();
+        let row_record = RecordValue::new(vec![
+            RecordField::new("ANTENNA1", Value::Scalar(ScalarValue::Int32(a1))),
+            RecordField::new("ANTENNA2", Value::Scalar(ScalarValue::Int32(a2))),
+            RecordField::new("ARRAY_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("DATA_DESC_ID", Value::Scalar(ScalarValue::Int32(spw))),
+            RecordField::new("EXPOSURE", Value::Scalar(ScalarValue::Float64(10.0))),
+            RecordField::new("FEED1", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("FEED2", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("FIELD_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("FLAG_ROW", Value::Scalar(ScalarValue::Bool(false))),
+            RecordField::new("INTERVAL", Value::Scalar(ScalarValue::Float64(10.0))),
+            RecordField::new("OBSERVATION_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("PROCESSOR_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("SCAN_NUMBER", Value::Scalar(ScalarValue::Int32(scan))),
+            RecordField::new("STATE_ID", Value::Scalar(ScalarValue::Int32(0))),
+            RecordField::new("TIME", Value::Scalar(ScalarValue::Float64(time))),
+            RecordField::new("TIME_CENTROID", Value::Scalar(ScalarValue::Float64(time))),
+            RecordField::new(
+                "UVW",
+                Value::Array(ArrayValue::Float64(
+                    ArrayD::from_shape_vec(vec![3], vec![10.0 + t as f64, 20.0, 0.0]).unwrap(),
+                )),
+            ),
+            RecordField::new(
+                "WEIGHT",
+                Value::Array(ArrayValue::Float32(
+                    ArrayD::from_shape_vec(vec![N_CORR], vec![1.0; N_CORR]).unwrap(),
+                )),
+            ),
+            RecordField::new(
+                "SIGMA",
+                Value::Array(ArrayValue::Float32(
+                    ArrayD::from_shape_vec(vec![N_CORR], vec![1.0; N_CORR]).unwrap(),
+                )),
+            ),
+            RecordField::new(
+                "DATA",
+                Value::Array(ArrayValue::Complex32(
+                    ArrayD::from_shape_vec(shape.clone(), data).unwrap(),
+                )),
+            ),
+            RecordField::new(
+                "CORRECTED_DATA",
+                Value::Array(ArrayValue::Complex32(
+                    ArrayD::from_shape_vec(shape.clone(), corrected).unwrap(),
+                )),
+            ),
+            RecordField::new(
+                "MODEL_DATA",
+                Value::Array(ArrayValue::Complex32(
+                    ArrayD::from_shape_vec(shape.clone(), model).unwrap(),
+                )),
+            ),
+            RecordField::new(
+                "FLAG",
+                Value::Array(ArrayValue::Bool(
+                    ArrayD::from_shape_vec(shape, flags).unwrap(),
+                )),
+            ),
+        ]);
+        ms.main_table_mut().add_row(row_record).unwrap();
+    }
+    ms.save().expect("save residual fixture MS");
+    ms_path
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_residual_rflag(
+    base: &Path,
+    label: &str,
+    column: FlagDataColumn,
+    corr: Option<&str>,
+    extendflags: bool,
+    calculate: bool,
+) {
+    let tmp = TempDir::new().unwrap();
+    let path_fast = tmp.path().join("fast.ms");
+    let path_ref = tmp.path().join("ref.ms");
+    copy_dir_recursive(base, &path_fast);
+    copy_dir_recursive(base, &path_ref);
+
+    let mut request = FlagDataRequest {
+        casa_row_selection: true,
+        mode: FlagDataMode::Rflag,
+        data_column: column,
+        correlation: corr.map(str::to_string),
+        extendflags,
+        rflag_window: Some(7),
+        timedevscale: 3.0,
+        freqdevscale: 3.0,
+        ..FlagDataRequest::default()
+    };
+    if calculate {
+        request.rflag_calculate = Some(true);
+    }
+
+    let run = |path: &Path, use_tile_scan: bool| -> ChangeSet {
+        let mut ms = MeasurementSet::open(path).unwrap();
+        let rows: Vec<usize> = (0..ms.main_table().row_count()).collect();
+        let mut cols = ClipColumns::bind(ms.main_table(), column, false, None)
+            .unwrap()
+            .unwrap();
+        if use_tile_scan {
+            let packed = cols
+                .packed_vis_columns()
+                .expect("residual column must be eligible for packed tile scan");
+            assert!(
+                probe_packed_complex32(&ms, packed, 0, "fixture").unwrap(),
+                "{label}: residual fixture must probe packed Complex32"
+            );
+        }
+        let corrs = RflagCorrelations::read(&ms, request.correlation.as_deref(), column).unwrap();
+        stream_rflag_batches_impl(
+            &mut ms,
+            &rows,
+            None,
+            &request,
+            calculate,
+            Some(&mut cols),
+            Some(&corrs),
+            true,
+            None,
+            None,
+            use_tile_scan,
+        )
+        .unwrap()
+    };
+
+    let fast = run(&path_fast, true);
+    let reference = run(&path_ref, false);
+    assert_eq!(
+        fast.changed_samples, reference.changed_samples,
+        "{label}: changed_samples"
+    );
+    if !calculate {
+        assert!(
+            fast.changed_samples > 0,
+            "{label}: expected residual RFI flags to trigger"
+        );
+        assert_eq!(fast.summary, reference.summary, "{label}: summary");
+        let (ff, ffr) = read_all_flags(&path_fast);
+        let (rf, rfr) = read_all_flags(&path_ref);
+        assert_eq!(ff, rf, "{label}: FLAG mismatch");
+        assert_eq!(ffr, rfr, "{label}: FLAG_ROW mismatch");
+    } else {
+        assert!(fast.rflag_report.is_some());
+        assert_eq!(
+            fast.rflag_report.as_ref().unwrap().timedev.len(),
+            reference.rflag_report.as_ref().unwrap().timedev.len(),
+            "{label}: rflag_report timedev len"
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_residual_tfcrop(
+    base: &Path,
+    label: &str,
+    column: FlagDataColumn,
+    corr: Option<&str>,
+    options: TfcropOptions,
+    extendflags: bool,
+    force_multipass_budget: Option<usize>,
+) {
+    let tmp = TempDir::new().unwrap();
+    let path_fast = tmp.path().join("fast.ms");
+    let path_ref = tmp.path().join("ref.ms");
+    copy_dir_recursive(base, &path_fast);
+    copy_dir_recursive(base, &path_ref);
+
+    let request = FlagDataRequest {
+        casa_row_selection: true,
+        mode: FlagDataMode::Tfcrop,
+        data_column: column,
+        correlation: corr.map(str::to_string),
+        extendflags,
+        timecutoff: 3.0,
+        freqcutoff: 3.0,
+        tfcrop: Some(options),
+        ..FlagDataRequest::default()
+    };
+
+    let fast = {
+        let mut ms = MeasurementSet::open(&path_fast).unwrap();
+        let rows: Vec<usize> = (0..ms.main_table().row_count()).collect();
+        let mut cols = ClipColumns::bind(ms.main_table(), column, false, None)
+            .unwrap()
+            .unwrap();
+        let packed = cols
+            .packed_vis_columns()
+            .expect("residual column must be eligible for packed tile scan");
+        assert!(
+            probe_packed_complex32(&ms, packed, 0, "fixture").unwrap(),
+            "{label}: residual fixture must probe packed Complex32"
+        );
+        let corrs = TfcropCorrelations::read(&ms, request.correlation.as_deref(), column).unwrap();
+        if let Some(budget) = force_multipass_budget {
+            let timed = super::clip_time::ordered_baseline_chunks(
+                &ms,
+                &rows,
+                request.time_chunk,
+                request.combinescans,
+                "fixture",
+                None,
+            )
+            .unwrap();
+            try_tfcrop_tile_scan_with_budget(
+                &mut ms,
+                packed,
+                &timed,
+                None,
+                &request,
+                &options,
+                Some(&corrs),
+                budget,
+            )
+            .unwrap()
+            .expect("multipass residual tile scan must run")
+        } else {
+            stream_tfcrop_batches_impl(
+                &mut ms,
+                &rows,
+                None,
+                &request,
+                Some(&mut cols),
+                Some(&corrs),
+                Some(options),
+                None,
+                None,
+                true,
+            )
+            .unwrap()
+        }
+    };
+    let reference = {
+        let mut ms = MeasurementSet::open(&path_ref).unwrap();
+        let rows: Vec<usize> = (0..ms.main_table().row_count()).collect();
+        let corrs = TfcropCorrelations::read(&ms, request.correlation.as_deref(), column).unwrap();
+        let mut cols = ClipColumns::bind(ms.main_table(), column, false, None)
+            .unwrap()
+            .unwrap();
+        stream_tfcrop_batches_impl(
+            &mut ms,
+            &rows,
+            None,
+            &request,
+            Some(&mut cols),
+            Some(&corrs),
+            Some(options),
+            None,
+            None,
+            false,
+        )
+        .unwrap()
+    };
+
+    assert_eq!(
+        fast.changed_samples, reference.changed_samples,
+        "{label}: changed_samples"
+    );
+    assert!(
+        fast.changed_samples > 0,
+        "{label}: expected residual RFI flags to trigger"
+    );
+    assert_eq!(fast.summary, reference.summary, "{label}: summary");
+    let (ff, ffr) = read_all_flags(&path_fast);
+    let (rf, rfr) = read_all_flags(&path_ref);
+    assert_eq!(ff, rf, "{label}: FLAG mismatch");
+    assert_eq!(ffr, rfr, "{label}: FLAG_ROW mismatch");
+}
+
+#[test]
+fn residual_rflag_and_tfcrop_tile_scan_zero_flag_diffs() {
+    let tmp = TempDir::new().unwrap();
+    let ordered = build_residual_fixture_ms(tmp.path(), "ordered.ms", false);
+    let reversed = build_residual_fixture_ms(tmp.path(), "reversed.ms", true);
+
+    let freq_line_opts = TfcropOptions {
+        passes: TfcropPasses::Frequency,
+        frequency_fit: TfcropFit::Line,
+        ..TfcropOptions::default()
+    };
+    let default_opts = TfcropOptions::default();
+
+    for (order, base) in [("ordered", &ordered), ("reversed", &reversed)] {
+        for (col_name, col) in [
+            ("residual_data", FlagDataColumn::ResidualData),
+            ("residual", FlagDataColumn::Residual),
+        ] {
+            compare_residual_rflag(
+                base,
+                &format!("{order}_{col_name}_rflag_rr_ll"),
+                col,
+                Some("RR,LL"),
+                false,
+                false,
+            );
+            compare_residual_rflag(
+                base,
+                &format!("{order}_{col_name}_rflag_rl_lr_extend"),
+                col,
+                Some("RL,LR"),
+                true,
+                false,
+            );
+            compare_residual_rflag(
+                base,
+                &format!("{order}_{col_name}_rflag_calc"),
+                col,
+                Some("RR,LL"),
+                false,
+                true,
+            );
+            compare_residual_tfcrop(
+                base,
+                &format!("{order}_{col_name}_tfcrop_freq_line_rr_ll"),
+                col,
+                Some("ABS_RR,ABS_LL"),
+                freq_line_opts,
+                false,
+                None,
+            );
+            compare_residual_tfcrop(
+                base,
+                &format!("{order}_{col_name}_tfcrop_freq_line_rl_lr"),
+                col,
+                Some("ABS_RL,ABS_LR"),
+                freq_line_opts,
+                false,
+                Some(256),
+            );
+            compare_residual_tfcrop(
+                base,
+                &format!("{order}_{col_name}_tfcrop_default_extend"),
+                col,
+                Some("ABS_RR,ABS_LL"),
+                default_opts,
+                true,
+                None,
+            );
+        }
     }
 }

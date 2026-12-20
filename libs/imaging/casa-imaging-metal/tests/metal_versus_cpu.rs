@@ -1185,9 +1185,9 @@ fn refused_before_the_device(defer: bool) {
     } else {
         metal
     };
-    // 3,001 samples are three ring sub-blocks of 1,001; the one misplaced
-    // sample (anchored left of the tile) sits in the third, so the panic
-    // comes after two sub-blocks are committed.
+    // 3,001 samples are two ring sub-blocks of 1,501 and 1,500 (`SPLIT = 2`);
+    // the one misplaced sample (anchored left of the tile) sits in the second,
+    // so the panic comes after the first sub-block is committed.
     let tile = region(&operator);
     let [nx, ny] = operator.geometry().grid_shape();
     let outside = Tile {
@@ -1230,7 +1230,7 @@ fn refused_before_the_device(defer: bool) {
     // the tile already holds exactly their samples.
     let mut committed = SampleBuffer::new(2);
     let whole = buffer.block();
-    for sample in 0..2_002 {
+    for sample in 0..1_501 {
         committed.push(
             whole.placements[sample],
             whole.values_of(sample),

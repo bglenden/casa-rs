@@ -12,6 +12,7 @@ use casa_core::Complex64;
 use casa_ms::MeasurementSet;
 use rayon::prelude::*;
 
+use super::clip_columns::PackedVisColumns;
 use super::clip_time::ClipTimedRow;
 use super::correlation::{ClipMetric, ClipProjection, TfcropCorrelations};
 use super::tfcrop::{
@@ -355,7 +356,7 @@ fn fit_direction(
 
 fn build_passes(
     ms: &MeasurementSet,
-    data_col: &str,
+    cols: PackedVisColumns,
     timed: &[ClipTimedRow],
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     correlations: Option<&TfcropCorrelations>,
@@ -379,7 +380,7 @@ fn build_passes(
             Some(&s) => s,
             None => {
                 let Some(buf) =
-                    PackedBlockBuffers::read(ms.main_table(), data_col, &[first.row], &path)?
+                    PackedBlockBuffers::read(ms.main_table(), cols, &[first.row], &path)?
                 else {
                     return Ok(None);
                 };
@@ -453,7 +454,7 @@ fn build_passes(
 /// Returns `Ok(None)` when the request is ineligible and the caller should fall back.
 pub(super) fn try_tfcrop_tile_scan(
     ms: &mut MeasurementSet,
-    data_col: &str,
+    cols: PackedVisColumns,
     timed: &[ClipTimedRow],
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     request: &FlagDataRequest,
@@ -462,7 +463,7 @@ pub(super) fn try_tfcrop_tile_scan(
 ) -> Result<Option<ChangeSet>, FlaggingError> {
     try_tfcrop_tile_scan_with_budget(
         ms,
-        data_col,
+        cols,
         timed,
         channel_selections,
         request,
@@ -475,7 +476,7 @@ pub(super) fn try_tfcrop_tile_scan(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_tfcrop_tile_scan_with_budget(
     ms: &mut MeasurementSet,
-    data_col: &str,
+    cols: PackedVisColumns,
     timed: &[ClipTimedRow],
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     request: &FlagDataRequest,
@@ -487,12 +488,12 @@ pub(super) fn try_tfcrop_tile_scan_with_budget(
         return Ok(None);
     }
     let path = display_ms_path(ms);
-    if !probe_packed_complex32(ms, data_col, timed[0].row, &path)? {
+    if !probe_packed_complex32(ms, cols, timed[0].row, &path)? {
         return Ok(None);
     }
     let Some(passes) = build_passes(
         ms,
-        data_col,
+        cols,
         timed,
         channel_selections,
         correlations,
@@ -526,7 +527,7 @@ pub(super) fn try_tfcrop_tile_scan_with_budget(
         let mut buckets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); groups.len()];
         let ok = visit_packed_blocks(
             ms,
-            data_col,
+            cols,
             &events,
             &group_ddids,
             request.cancellation.as_ref(),

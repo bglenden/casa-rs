@@ -38,7 +38,7 @@ mod records;
 #[cfg(not(all(target_os = "macos", not(coverage))))]
 mod unavailable;
 
-use casa_imaging_operator::ConvolutionFunctionSet;
+use casa_imaging_operator::{AccumulatorLayout, ConvolutionFunctionSet};
 
 #[cfg(all(target_os = "macos", not(coverage)))]
 pub use backend::{DeviceKernels, MetalBackend, ParallelFor};
@@ -66,16 +66,18 @@ pub const METAL_STAGE_TIMING: &str = "casa_imaging::metal_stage_timing";
 const RING: usize = 2 * SPLIT;
 /// Sub-blocks one apply is split into, so the host prepares one while the
 /// device runs another.
-const SPLIT: usize = 3;
+const SPLIT: usize = 2;
 /// The most samples in one ring sub-block.
-const MAX_SUB: usize = 32_768;
+const MAX_SUB: usize = 65_536;
 /// Device bytes per sample of a ring slot: the record, its native endpoints
-/// (or a native term), and per visibility polarization a value, a weight,
-/// an inverse norm and an output.
+/// (or a native term / prediction output record), its bucketed order index,
+/// and per visibility polarization a value, a weight, an inverse norm and an
+/// output.
 // The forward cell and its fine offsets share the grid anchor but
 // may differ from the adjoint. Both dispatches use one ring record.
 const SAMPLE_BYTES: usize = 64;
 const SOURCE_BYTES: usize = 40;
+const ORDER_BYTES: usize = 4;
 const POLARIZATION_BYTES: usize = 8 + 4 + 8 + 8;
 
 /// The most host/device memory one backend's ring holds for blocks of `npol`
@@ -88,7 +90,9 @@ pub const fn ring_bytes(npol: usize) -> u64 {
     let host = backend::ring_host_bytes();
     #[cfg(not(all(target_os = "macos", not(coverage))))]
     let host = 0;
-    (RING * MAX_SUB * (SAMPLE_BYTES + SOURCE_BYTES + npol * POLARIZATION_BYTES)) as u64 + host
+    (RING * MAX_SUB * (SAMPLE_BYTES + SOURCE_BYTES + ORDER_BYTES + npol * POLARIZATION_BYTES))
+        as u64
+        + host
 }
 
 /// Additional device-grid bytes for compensated f32 accumulation (#991).
@@ -96,6 +100,24 @@ pub const fn ring_bytes(npol: usize) -> u64 {
 #[must_use]
 pub const fn accumulator_extra_bytes(cells: u64) -> u64 {
     cells.saturating_mul(16)
+}
+
+/// Side length in cells of one dirty-tracking tile for compensated `fold_grid`.
+pub(crate) const FOLD_TILE_SIDE: usize = 128;
+
+/// Host bytes retained by one backend to track per-plane dirty bounds and
+/// `128×128` tile-dirty bitsets for `layout` (active tracker plus one in-flight
+/// preparation batch).
+#[must_use]
+pub const fn fold_state_bytes(layout: &AccumulatorLayout) -> u64 {
+    let planes = layout.planes().len();
+    let [nx, ny] = layout.tile().shape;
+    let tiles_x = nx.div_ceil(FOLD_TILE_SIDE);
+    let tiles_y = ny.div_ceil(FOLD_TILE_SIDE);
+    let words_per_plane = (tiles_x * tiles_y).div_ceil(64);
+    // Per-plane header (32 B: low, high, samples, touched index) + u64 tile
+    // bitset, doubled for the live tracker and the active preparation batch.
+    (2 * planes * (32 + words_per_plane * size_of::<u64>())) as u64
 }
 
 /// Device bytes of one kernel table record (`records::TableRecord`).

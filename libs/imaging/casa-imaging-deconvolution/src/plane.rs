@@ -136,7 +136,7 @@ pub fn first_peak(values: &[f64], support: &Support) -> Option<(usize, f64)> {
     let shape = support.shape();
     let mut best: Option<(usize, f64)> = None;
     for (index, (&value, &supported)) in values.iter().zip(support.as_slice()).enumerate() {
-        if !supported {
+        if !supported || value.is_nan() {
             continue;
         }
         let magnitude = value.abs();
@@ -247,6 +247,441 @@ pub(crate) fn casacore_max_abs_parallel(
         minimum
     } else {
         maximum
+    }
+}
+
+/// Side length (pixels) of one tile in [`TileExtrema`].
+pub(crate) const TILE_SIDE: usize = 64;
+
+/// Sentinel storage index marking a tile with no supported non-NaN pixel.
+const EMPTY_TILE_INDEX: usize = usize::MAX;
+
+/// Associative monoid summary of one `64×64` tile over supported non-NaN
+/// pixels, breaking ties in casacore's x-fastest (`scans_before`) order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TileSummary {
+    min_idx: usize,
+    min_val: f64,
+    max_idx: usize,
+    max_val: f64,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<TileSummary>() == 32);
+
+impl TileSummary {
+    const EMPTY: Self = Self {
+        min_idx: EMPTY_TILE_INDEX,
+        min_val: f64::INFINITY,
+        max_idx: EMPTY_TILE_INDEX,
+        max_val: f64::NEG_INFINITY,
+    };
+
+    const fn is_empty(self) -> bool {
+        self.max_idx == EMPTY_TILE_INDEX
+    }
+}
+
+/// Heap bytes retained by one [`TileExtrema`] cache for a plane of `shape`:
+/// `ceil(nx / 64) * ceil(ny / 64) * size_of::<TileSummary>()` (`32 B/tile` on
+/// 64-bit targets).
+#[must_use]
+pub(crate) fn tile_extrema_bytes(shape: PlaneShape) -> u64 {
+    let tiles_x = shape.nx.div_ceil(TILE_SIDE) as u64;
+    let tiles_y = shape.ny.div_ceil(TILE_SIDE) as u64;
+    tiles_x * tiles_y * size_of::<TileSummary>() as u64
+}
+
+/// Inclusive `[low, high]` target pixel bounds modified by
+/// `crate::patch::subtract_window` for `target_shape`, `source_shape`,
+/// `centre`, `at`, and `half`, or `None` when the clipped box is empty.
+#[must_use]
+pub(crate) fn subtract_window_bounds(
+    target_shape: PlaneShape,
+    source_shape: PlaneShape,
+    centre: [usize; 2],
+    at: [usize; 2],
+    half: [usize; 2],
+) -> Option<([usize; 2], [usize; 2])> {
+    let axis = |at: usize, centre: usize, half: usize, target: usize, source: usize| {
+        let low = at.min(half).min(centre);
+        let high = target
+            .saturating_sub(at)
+            .min(half)
+            .min(source.saturating_sub(centre));
+        if low == 0 && high == 0 {
+            None
+        } else {
+            Some((at - low, at + high - 1))
+        }
+    };
+    let (x0, x1) = axis(at[0], centre[0], half[0], target_shape.nx, source_shape.nx)?;
+    let (y0, y1) = axis(at[1], centre[1], half[1], target_shape.ny, source_shape.ny)?;
+    Some(([x0, y0], [x1, y1]))
+}
+
+/// Earliest unsupported pixel of `support` in casacore's x-fastest scan order,
+/// or `None` when every pixel is supported.
+fn first_unsupported_pixel(support: &Support) -> Option<usize> {
+    let shape = support.shape();
+    if support.count() == shape.len() {
+        return None;
+    }
+    let pixels = support.as_slice();
+    for y in 0..shape.ny {
+        for x in 0..shape.nx {
+            let index = shape.index(x, y);
+            if !pixels[index] {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+/// Scan one `64×64` tile when every pixel in the plane is supported.
+///
+/// Iterates `x` outer and `y` inner for contiguous memory access; because
+/// `x >= best_x` for every previously seen pixel, `scans_before((x, y),
+/// (best_x, best_y))` simplifies to `y < best_y` with zero integer divisions.
+fn scan_tile_unmasked(shape: PlaneShape, values: &[f64], tx: usize, ty: usize) -> TileSummary {
+    let x0 = tx * TILE_SIDE;
+    let x1 = (x0 + TILE_SIDE).min(shape.nx);
+    let y0 = ty * TILE_SIDE;
+    let y1 = (y0 + TILE_SIDE).min(shape.ny);
+    let ny = shape.ny;
+    let mut found = false;
+    let mut max_x = 0_usize;
+    let mut max_y = 0_usize;
+    let mut max_val = f64::NEG_INFINITY;
+    let mut min_x = 0_usize;
+    let mut min_y = 0_usize;
+    let mut min_val = f64::INFINITY;
+    for x in x0..x1 {
+        let row = &values[x * ny + y0..x * ny + y1];
+        for (dy, &value) in row.iter().enumerate() {
+            if value.is_nan() {
+                continue;
+            }
+            let y = y0 + dy;
+            if !found {
+                found = true;
+                max_x = x;
+                max_y = y;
+                max_val = value;
+                min_x = x;
+                min_y = y;
+                min_val = value;
+            } else {
+                if value > max_val || (value == max_val && y < max_y) {
+                    max_x = x;
+                    max_y = y;
+                    max_val = value;
+                }
+                if value < min_val || (value == min_val && y < min_y) {
+                    min_x = x;
+                    min_y = y;
+                    min_val = value;
+                }
+            }
+        }
+    }
+    if !found {
+        TileSummary::EMPTY
+    } else {
+        TileSummary {
+            min_idx: shape.index(min_x, min_y),
+            min_val,
+            max_idx: shape.index(max_x, max_y),
+            max_val,
+        }
+    }
+}
+
+/// Scan one `64×64` tile over supported non-NaN pixels.
+fn scan_tile_masked(
+    shape: PlaneShape,
+    values: &[f64],
+    support: &[bool],
+    tx: usize,
+    ty: usize,
+) -> TileSummary {
+    let x0 = tx * TILE_SIDE;
+    let x1 = (x0 + TILE_SIDE).min(shape.nx);
+    let y0 = ty * TILE_SIDE;
+    let y1 = (y0 + TILE_SIDE).min(shape.ny);
+    let ny = shape.ny;
+    let mut found = false;
+    let mut max_x = 0_usize;
+    let mut max_y = 0_usize;
+    let mut max_val = f64::NEG_INFINITY;
+    let mut min_x = 0_usize;
+    let mut min_y = 0_usize;
+    let mut min_val = f64::INFINITY;
+    for x in x0..x1 {
+        let base = x * ny;
+        let row_vals = &values[base + y0..base + y1];
+        let row_sup = &support[base + y0..base + y1];
+        for (dy, (&value, &supported)) in row_vals.iter().zip(row_sup).enumerate() {
+            if !supported || value.is_nan() {
+                continue;
+            }
+            let y = y0 + dy;
+            if !found {
+                found = true;
+                max_x = x;
+                max_y = y;
+                max_val = value;
+                min_x = x;
+                min_y = y;
+                min_val = value;
+            } else {
+                if value > max_val || (value == max_val && y < max_y) {
+                    max_x = x;
+                    max_y = y;
+                    max_val = value;
+                }
+                if value < min_val || (value == min_val && y < min_y) {
+                    min_x = x;
+                    min_y = y;
+                    min_val = value;
+                }
+            }
+        }
+    }
+    if !found {
+        TileSummary::EMPTY
+    } else {
+        TileSummary {
+            min_idx: shape.index(min_x, min_y),
+            min_val,
+            max_idx: shape.index(max_x, max_y),
+            max_val,
+        }
+    }
+}
+
+/// 2D `64×64` tiled extrema cache over one plane, maintaining an exact
+/// associative monoid under `PlaneShape::scans_before` that reproduces
+/// [`casacore_max_abs`] and [`first_peak`] bit-for-bit while rescanning only
+/// tiles overlapping each mutated patch window.
+pub(crate) struct TileExtrema {
+    shape: PlaneShape,
+    tiles_x: usize,
+    tiles_y: usize,
+    first_unsupported: Option<usize>,
+    tiles: Vec<TileSummary>,
+}
+
+impl TileExtrema {
+    /// Allocate an unpopulated cache sized for `shape` and `support`; callers
+    /// must populate it (e.g. via [`Self::update_window`] over the full plane)
+    /// before querying.
+    #[must_use]
+    pub(crate) fn unpopulated(shape: PlaneShape, support: &Support) -> Self {
+        assert_eq!(support.shape(), shape, "support covers plane");
+        let tiles_x = shape.nx.div_ceil(TILE_SIDE);
+        let tiles_y = shape.ny.div_ceil(TILE_SIDE);
+        Self {
+            shape,
+            tiles_x,
+            tiles_y,
+            first_unsupported: first_unsupported_pixel(support),
+            tiles: vec![TileSummary::EMPTY; tiles_x * tiles_y],
+        }
+    }
+
+    /// Build a populated cache over `values` and `support`, parallelizing
+    /// across up to `lanes` workers in the active rayon pool for large planes.
+    #[must_use]
+    pub(crate) fn new(values: &[f64], support: &Support, lanes: usize) -> Self {
+        let shape = support.shape();
+        let mut cache = Self::unpopulated(shape, support);
+        if !shape.is_empty() {
+            cache.update_window(values, support, [0, 0], [shape.nx - 1, shape.ny - 1], lanes);
+        }
+        cache
+    }
+
+    /// Rescan only the tiles overlapping the inclusive pixel window
+    /// `[low..=high]`, parallelizing across up to `lanes` workers when the
+    /// window spans at least 16 tiles.
+    pub(crate) fn update_window(
+        &mut self,
+        values: &[f64],
+        support: &Support,
+        low: [usize; 2],
+        high: [usize; 2],
+        lanes: usize,
+    ) {
+        let shape = self.shape;
+        debug_assert_eq!(values.len(), shape.len());
+        debug_assert_eq!(support.shape(), shape);
+        if shape.is_empty() || low[0] > high[0] || low[1] > high[1] {
+            return;
+        }
+        let tx0 = (low[0] / TILE_SIDE).min(self.tiles_x - 1);
+        let tx1 = (high[0].min(shape.nx - 1)) / TILE_SIDE;
+        let ty0 = (low[1] / TILE_SIDE).min(self.tiles_y - 1);
+        let ty1 = (high[1].min(shape.ny - 1)) / TILE_SIDE;
+        if support.is_empty() {
+            for tx in tx0..=tx1 {
+                let row = &mut self.tiles[tx * self.tiles_y..(tx + 1) * self.tiles_y];
+                row[ty0..=ty1].fill(TileSummary::EMPTY);
+            }
+            return;
+        }
+        let unmasked = support.count() == shape.len();
+        let support_slice = support.as_slice();
+        let tx_count = tx1 - tx0 + 1;
+        let ty_count = ty1 - ty0 + 1;
+        let active = crate::scales::active_lanes(lanes, tx_count);
+        if tx_count * ty_count >= 16 && active > 1 {
+            use rayon::prelude::*;
+            let strip_tx = tx_count.div_ceil(active);
+            let tiles_y = self.tiles_y;
+            self.tiles[tx0 * tiles_y..(tx1 + 1) * tiles_y]
+                .par_chunks_mut(strip_tx * tiles_y)
+                .enumerate()
+                .for_each(|(strip, chunk)| {
+                    let strip_start = tx0 + strip * strip_tx;
+                    let rows = chunk.len() / tiles_y;
+                    for row in 0..rows {
+                        let tx = strip_start + row;
+                        let row_tiles = &mut chunk[row * tiles_y..(row + 1) * tiles_y];
+                        for (offset, slot) in row_tiles[ty0..=ty1].iter_mut().enumerate() {
+                            let ty = ty0 + offset;
+                            *slot = if unmasked {
+                                scan_tile_unmasked(shape, values, tx, ty)
+                            } else {
+                                scan_tile_masked(shape, values, support_slice, tx, ty)
+                            };
+                        }
+                    }
+                });
+        } else {
+            for tx in tx0..=tx1 {
+                let row_tiles = &mut self.tiles[tx * self.tiles_y..(tx + 1) * self.tiles_y];
+                for (offset, slot) in row_tiles[ty0..=ty1].iter_mut().enumerate() {
+                    let ty = ty0 + offset;
+                    *slot = if unmasked {
+                        scan_tile_unmasked(shape, values, tx, ty)
+                    } else {
+                        scan_tile_masked(shape, values, support_slice, tx, ty)
+                    };
+                }
+            }
+        }
+    }
+
+    /// Refresh the cache after a mask change confined to `[low..=high]`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn update_support_window(
+        &mut self,
+        values: &[f64],
+        support: &Support,
+        low: [usize; 2],
+        high: [usize; 2],
+        lanes: usize,
+    ) {
+        assert_eq!(support.shape(), self.shape, "support covers plane");
+        self.first_unsupported = first_unsupported_pixel(support);
+        self.update_window(values, support, low, high, lanes);
+    }
+
+    /// Rebuild every tile after a global mask or plane change.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn rebuild(&mut self, values: &[f64], support: &Support, lanes: usize) {
+        assert_eq!(support.shape(), self.shape, "support covers plane");
+        self.first_unsupported = first_unsupported_pixel(support);
+        if !self.shape.is_empty() {
+            self.update_window(
+                values,
+                support,
+                [0, 0],
+                [self.shape.nx - 1, self.shape.ny - 1],
+                lanes,
+            );
+        }
+    }
+
+    fn reduce_all(&self) -> TileSummary {
+        let shape = self.shape;
+        let mut best = TileSummary::EMPTY;
+        for &tile in &self.tiles {
+            if tile.is_empty() {
+                continue;
+            }
+            if best.is_empty() {
+                best = tile;
+                continue;
+            }
+            if tile.max_val > best.max_val
+                || (tile.max_val == best.max_val && shape.scans_before(tile.max_idx, best.max_idx))
+            {
+                best.max_idx = tile.max_idx;
+                best.max_val = tile.max_val;
+            }
+            if tile.min_val < best.min_val
+                || (tile.min_val == best.min_val && shape.scans_before(tile.min_idx, best.min_idx))
+            {
+                best.min_idx = tile.min_idx;
+                best.min_val = tile.min_val;
+            }
+        }
+        best
+    }
+
+    /// Exact bit-for-bit equivalent of [`first_peak`].
+    #[must_use]
+    pub(crate) fn first_peak(&self) -> Option<(usize, f64)> {
+        let global = self.reduce_all();
+        if global.is_empty() {
+            return None;
+        }
+        let max_abs = global.max_val.abs();
+        let min_abs = global.min_val.abs();
+        if min_abs > max_abs
+            || (min_abs == max_abs && self.shape.scans_before(global.min_idx, global.max_idx))
+        {
+            Some((global.min_idx, global.min_val))
+        } else {
+            Some((global.max_idx, global.max_val))
+        }
+    }
+
+    /// Exact bit-for-bit equivalent of [`casacore_max_abs`].
+    #[must_use]
+    pub(crate) fn casacore_max_abs(&self) -> (usize, f64) {
+        let shape = self.shape;
+        let global = self.reduce_all();
+        let mut maximum = (0, f64::NEG_INFINITY);
+        let mut minimum = (0, f64::INFINITY);
+        if !global.is_empty() {
+            if global.max_val > maximum.1
+                || (global.max_val == maximum.1 && shape.scans_before(global.max_idx, maximum.0))
+            {
+                maximum = (global.max_idx, global.max_val);
+            }
+            if global.min_val < minimum.1
+                || (global.min_val == minimum.1 && shape.scans_before(global.min_idx, minimum.0))
+            {
+                minimum = (global.min_idx, global.min_val);
+            }
+        }
+        if let Some(unsupported) = self.first_unsupported {
+            if 0.0 > maximum.1 || (0.0 == maximum.1 && shape.scans_before(unsupported, maximum.0)) {
+                maximum = (unsupported, 0.0);
+            }
+            if 0.0 < minimum.1 || (0.0 == minimum.1 && shape.scans_before(unsupported, minimum.0)) {
+                minimum = (unsupported, 0.0);
+            }
+        }
+        if minimum.1.abs() > maximum.1.abs() {
+            minimum
+        } else {
+            maximum
+        }
     }
 }
 
@@ -450,5 +885,379 @@ mod tests {
             pool.install(|| casacore_max_abs_parallel(&values, &all_masked, 4)),
             casacore_max_abs(&values, &all_masked)
         );
+    }
+
+    fn next_u64(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
+    }
+
+    fn assert_extrema_bit_identical(
+        cache: &TileExtrema,
+        values: &[f64],
+        support: &Support,
+        label: &str,
+    ) {
+        let got_cc = cache.casacore_max_abs();
+        let exp_cc = casacore_max_abs(values, support);
+        assert_eq!(
+            (got_cc.0, got_cc.1.to_bits()),
+            (exp_cc.0, exp_cc.1.to_bits()),
+            "casacore_max_abs mismatch ({label}): got {got_cc:?}, expected {exp_cc:?}"
+        );
+        let got_fp = cache.first_peak();
+        let exp_fp = first_peak(values, support);
+        assert_eq!(
+            got_fp.map(|(i, v)| (i, v.to_bits())),
+            exp_fp.map(|(i, v)| (i, v.to_bits())),
+            "first_peak mismatch ({label}): got {got_fp:?}, expected {exp_fp:?}"
+        );
+    }
+
+    #[test]
+    fn tile_extrema_matches_exact_scans_across_dimensions_masks_ties_and_windows() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+
+        for shape in [
+            PlaneShape::new(0, 0),
+            PlaneShape::new(0, 5),
+            PlaneShape::new(5, 0),
+            PlaneShape::new(1, 1),
+            PlaneShape::new(1, 65),
+            PlaneShape::new(65, 1),
+            PlaneShape::new(64, 64),
+            PlaneShape::new(65, 65),
+            PlaneShape::new(127, 129),
+            PlaneShape::new(130, 63),
+            PlaneShape::new(193, 191),
+        ] {
+            let len = shape.len();
+            // Quantized values force frequent magnitude and signed ties across tiles.
+            let base_values: Vec<f64> = (0..len)
+                .map(|_| {
+                    let r = next_u64(&mut rng);
+                    match r % 37 {
+                        0 => 0.0,
+                        1 => -0.0,
+                        2 => 4.5,
+                        3 => -4.5,
+                        k => ((k as i64) - 18) as f64 * 0.25,
+                    }
+                })
+                .collect();
+
+            let supports = [
+                ("full", Support::full(shape)),
+                ("empty", Support::new(shape, vec![false; len])),
+                (
+                    "random",
+                    Support::new(
+                        shape,
+                        (0..len).map(|_| next_u64(&mut rng) & 1 == 0).collect(),
+                    ),
+                ),
+                (
+                    "edges_only",
+                    Support::new(
+                        shape,
+                        (0..len)
+                            .map(|idx| {
+                                let [x, y] = shape.pixel(idx);
+                                x == 0 || y == 0 || x + 1 == shape.nx || y + 1 == shape.ny
+                            })
+                            .collect(),
+                    ),
+                ),
+            ];
+
+            for (mask_label, support) in &supports {
+                let mut values = base_values.clone();
+                let mut serial = TileExtrema::new(&values, support, 1);
+                let mut parallel = pool.install(|| TileExtrema::new(&values, support, 4));
+                assert_extrema_bit_identical(&serial, &values, support, mask_label);
+                assert_extrema_bit_identical(&parallel, &values, support, mask_label);
+
+                if shape.is_empty() {
+                    continue;
+                }
+                let max_x = shape.nx - 1;
+                let max_y = shape.ny - 1;
+                let mut windows = vec![
+                    ([0, 0], [0, 0]),
+                    ([max_x, max_y], [max_x, max_y]),
+                    ([0, 0], [max_x.min(5), max_y.min(5)]),
+                    (
+                        [max_x.saturating_sub(5), max_y.saturating_sub(5)],
+                        [max_x, max_y],
+                    ),
+                    ([0, max_y.saturating_sub(5)], [max_x.min(5), max_y]),
+                    ([max_x.saturating_sub(5), 0], [max_x, max_y.min(5)]),
+                    ([0, 0], [max_x, max_y]),
+                ];
+                if shape.nx > 64 {
+                    windows.push(([62, 0], [66.min(max_x), max_y.min(66)]));
+                }
+                if shape.ny > 64 {
+                    windows.push(([0, 62], [max_x.min(66), 66.min(max_y)]));
+                }
+                if shape.nx > 128 && shape.ny > 128 {
+                    windows.push(([63, 63], [128, 128]));
+                }
+
+                for (step, &(low, high)) in windows.iter().enumerate() {
+                    // Mutate current peak down or raise ties inside the window.
+                    for x in low[0]..=high[0] {
+                        for y in low[1]..=high[1] {
+                            let r = next_u64(&mut rng);
+                            values[shape.index(x, y)] = match (step + (r as usize)) % 11 {
+                                0 => 0.0,
+                                1 => -0.0,
+                                2 => 5.0,
+                                3 => -5.0,
+                                _ => ((r % 19) as f64 - 9.0) * 0.5,
+                            };
+                        }
+                    }
+                    serial.update_window(&values, support, low, high, 1);
+                    pool.install(|| parallel.update_window(&values, support, low, high, 4));
+                    let tag = format!("{}x{} {mask_label} step={step}", shape.nx, shape.ny);
+                    assert_extrema_bit_identical(&serial, &values, support, &tag);
+                    assert_extrema_bit_identical(&parallel, &values, support, &tag);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tile_extrema_handles_nans_infinities_and_signed_zeros_bit_for_bit() {
+        let shape = PlaneShape::new(67, 65);
+        let full = Support::full(shape);
+        let empty = Support::new(shape, vec![false; shape.len()]);
+        let partial = Support::new(
+            shape,
+            (0..shape.len())
+                .map(|idx| {
+                    let [x, y] = shape.pixel(idx);
+                    (x + y) % 3 != 0
+                })
+                .collect(),
+        );
+
+        // 1. All-NaN plane across full, partial, and empty masks.
+        let all_nan = vec![f64::NAN; shape.len()];
+        for (label, sup) in [("full", &full), ("partial", &partial), ("empty", &empty)] {
+            let cache = TileExtrema::new(&all_nan, sup, 1);
+            assert_extrema_bit_identical(&cache, &all_nan, sup, &format!("all_nan/{label}"));
+        }
+
+        // 2. Leading NaN at (0, 0) followed by finite values across tile boundaries.
+        let mut leading_nan = vec![f64::NAN; shape.len()];
+        leading_nan[shape.index(64, 2)] = -3.0;
+        leading_nan[shape.index(1, 64)] = 3.0;
+        assert_eq!(
+            first_peak(&leading_nan, &full),
+            Some((shape.index(64, 2), -3.0))
+        );
+        let mut cache = TileExtrema::new(&leading_nan, &full, 1);
+        assert_extrema_bit_identical(&cache, &leading_nan, &full, "leading_nan");
+        // Mutating the finite peak to NaN promotes the remaining finite pixel.
+        leading_nan[shape.index(64, 2)] = f64::NAN;
+        cache.update_window(&leading_nan, &full, [64, 2], [64, 2], 1);
+        assert_extrema_bit_identical(&cache, &leading_nan, &full, "peak_to_nan");
+
+        // 3. Infinities: single -inf among NaNs, single +inf among NaNs, and +/-inf tie.
+        let mut only_neg_inf = vec![f64::NAN; shape.len()];
+        only_neg_inf[shape.index(65, 64)] = f64::NEG_INFINITY;
+        assert_extrema_bit_identical(
+            &TileExtrema::new(&only_neg_inf, &full, 1),
+            &only_neg_inf,
+            &full,
+            "only_neg_inf",
+        );
+
+        let mut only_pos_inf = vec![f64::NAN; shape.len()];
+        only_pos_inf[shape.index(65, 64)] = f64::INFINITY;
+        assert_extrema_bit_identical(
+            &TileExtrema::new(&only_pos_inf, &full, 1),
+            &only_pos_inf,
+            &full,
+            "only_pos_inf",
+        );
+
+        let mut inf_tie = vec![0.0; shape.len()];
+        inf_tie[shape.index(64, 1)] = f64::NEG_INFINITY;
+        inf_tie[shape.index(2, 64)] = f64::INFINITY;
+        assert_extrema_bit_identical(
+            &TileExtrema::new(&inf_tie, &full, 1),
+            &inf_tie,
+            &full,
+            "inf_tie",
+        );
+
+        // 4. Signed zeros vs masked zeros in both scan orders.
+        let mut zeros = vec![0.0; shape.len()];
+        zeros[shape.index(64, 0)] = -0.0;
+        let mut mask_flags = vec![true; shape.len()];
+        mask_flags[shape.index(0, 64)] = false;
+        let mask_later = Support::new(shape, mask_flags);
+        assert_extrema_bit_identical(
+            &TileExtrema::new(&zeros, &mask_later, 1),
+            &zeros,
+            &mask_later,
+            "signed_zero_before_masked",
+        );
+        let mut mask_earlier_flags = vec![true; shape.len()];
+        mask_earlier_flags[shape.index(0, 0)] = false;
+        let mask_earlier = Support::new(shape, mask_earlier_flags);
+        assert_extrema_bit_identical(
+            &TileExtrema::new(&zeros, &mask_earlier, 1),
+            &zeros,
+            &mask_earlier,
+            "masked_before_signed_zero",
+        );
+    }
+
+    #[test]
+    fn tile_extrema_handles_mask_updates_and_rebuilds() {
+        let shape = PlaneShape::new(129, 70);
+        let mut values = (0..shape.len())
+            .map(|i| ((i % 41) as f64 - 20.0) * 0.5)
+            .collect::<Vec<_>>();
+        values[shape.index(64, 64)] = -25.0;
+        values[shape.index(128, 69)] = 25.0;
+        values[shape.index(0, 0)] = -0.0;
+
+        let mut flags = vec![true; shape.len()];
+        let support = Support::new(shape, flags.clone());
+        let mut cache = TileExtrema::new(&values, &support, 1);
+        assert_extrema_bit_identical(&cache, &values, &support, "initial_full");
+
+        // Mask out both 25.0 peaks via update_support_window.
+        flags[shape.index(64, 64)] = false;
+        let sup1 = Support::new(shape, flags.clone());
+        cache.update_support_window(&values, &sup1, [64, 64], [64, 64], 1);
+        assert_extrema_bit_identical(&cache, &values, &sup1, "mask_peak_1");
+
+        flags[shape.index(128, 69)] = false;
+        let sup2 = Support::new(shape, flags.clone());
+        cache.update_support_window(&values, &sup2, [120, 60], [128, 69], 1);
+        assert_extrema_bit_identical(&cache, &values, &sup2, "mask_peak_2");
+
+        // Flip (0, 0) unsupported so first_unsupported moves to 0.
+        flags[shape.index(0, 0)] = false;
+        let sup3 = Support::new(shape, flags.clone());
+        cache.update_support_window(&values, &sup3, [0, 0], [0, 0], 1);
+        assert_extrema_bit_identical(&cache, &values, &sup3, "mask_origin");
+
+        // Rebuild to empty mask, then back to full mask.
+        let empty = Support::new(shape, vec![false; shape.len()]);
+        cache.rebuild(&values, &empty, 1);
+        assert_extrema_bit_identical(&cache, &values, &empty, "rebuild_empty");
+
+        let full = Support::full(shape);
+        cache.rebuild(&values, &full, 1);
+        assert_extrema_bit_identical(&cache, &values, &full, "rebuild_full");
+    }
+
+    #[test]
+    fn tile_extrema_handles_4860_dimension_and_adr0016_counting_law() {
+        use crate::{Hogbom, Multiscale, Solver, Taylor};
+
+        // 4860^2 counting law: ceil(4860/64)^2 * 32 B = 76^2 * 32 B = 184,832 B/plane.
+        let large = PlaneShape::new(4860, 4860);
+        assert_eq!(tile_extrema_bytes(large), 76 * 76 * 32);
+        // 3C129 MT-MFS (3 scales => 1 rhs0 + 3 work = 4 cached planes): < 750 KB total.
+        assert_eq!(4 * tile_extrema_bytes(large), 739_328);
+        assert!(4 * tile_extrema_bytes(large) < 750_000);
+        assert_eq!(
+            Hogbom::new(false).working_bytes_prepared(large, 1),
+            tile_extrema_bytes(large)
+        );
+        assert!(
+            Multiscale::new(vec![0.0, 20.0, 30.0], 0.6).working_bytes_prepared(large, 1)
+                >= 3 * tile_extrema_bytes(large)
+        );
+        assert!(
+            Taylor::new(2, vec![0.0, 20.0, 30.0], 0.6).working_bytes_prepared(large, 2)
+                >= 4 * tile_extrema_bytes(large)
+        );
+
+        // Non-multiple-of-64 strip with nx = 4860 exercising edge tiles [4800..4860].
+        let strip = PlaneShape::new(4860, 65);
+        let mut values = (0..strip.len())
+            .map(|i| ((i % 83) as f64 - 41.0) * 0.125)
+            .collect::<Vec<_>>();
+        values[strip.index(4859, 64)] = -12.5;
+        values[strip.index(63, 64)] = 12.5;
+        let support = Support::new(strip, (0..strip.len()).map(|i| i % 7 != 0).collect());
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let mut cache = pool.install(|| TileExtrema::new(&values, &support, 4));
+        assert_extrema_bit_identical(&cache, &values, &support, "4860x65_init");
+
+        // Update corner tile at far edge and tile-boundary patch.
+        values[strip.index(4859, 64)] = 0.0;
+        values[strip.index(4858, 63)] = -15.0;
+        pool.install(|| cache.update_window(&values, &support, [4855, 60], [4859, 64], 4));
+        assert_extrema_bit_identical(&cache, &values, &support, "4860x65_corner");
+
+        values[strip.index(64, 64)] = 15.0;
+        cache.update_window(&values, &support, [60, 60], [68, 64], 1);
+        assert_extrema_bit_identical(&cache, &values, &support, "4860x65_boundary");
+    }
+
+    #[test]
+    fn subtract_window_bounds_matches_mutated_pixels_exhaustively() {
+        for (target_shape, source_shape, centre, half) in [
+            (PlaneShape::new(1, 1), PlaneShape::new(1, 1), [0, 0], [0, 0]),
+            (PlaneShape::new(7, 5), PlaneShape::new(6, 9), [2, 5], [3, 2]),
+            (
+                PlaneShape::new(13, 9),
+                PlaneShape::new(13, 9),
+                [10, 1],
+                [6, 4],
+            ),
+        ] {
+            let source = vec![1.0; source_shape.len()];
+            for at in 0..target_shape.len() {
+                let at_px = target_shape.pixel(at);
+                let mut target = vec![0.0; target_shape.len()];
+                crate::patch::subtract_window(
+                    &mut target,
+                    target_shape,
+                    &source,
+                    source_shape,
+                    centre,
+                    at_px,
+                    half,
+                    1.0,
+                )
+                .unwrap();
+                let bounds =
+                    subtract_window_bounds(target_shape, source_shape, centre, at_px, half);
+                for x in 0..target_shape.nx {
+                    for y in 0..target_shape.ny {
+                        let changed = target[target_shape.index(x, y)] != 0.0;
+                        let inside = bounds.is_some_and(|(lo, hi)| {
+                            x >= lo[0] && x <= hi[0] && y >= lo[1] && y <= hi[1]
+                        });
+                        assert_eq!(
+                            changed, inside,
+                            "mismatch at ({x}, {y}) for target={target_shape:?} at={at_px:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

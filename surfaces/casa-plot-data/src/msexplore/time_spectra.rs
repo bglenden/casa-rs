@@ -17,13 +17,12 @@ use super::plotms_columns;
 use super::plotms_ordinates::TimeProjection;
 use super::plotms_time_baselines::{Integration, TimeBaselineRow, TimeBaselineStatistics};
 use super::time_spectra_columns::{
-    BlockColumns, BlockVis, FallbackReader, PackedVis, STREAM_BLOCK_ROWS, SeriesSink,
-    extract_weight_slice, physical_data_column, read_block_uvw, row_weight_kind,
-    spectrum_column_name,
+    BlockColumns, BlockVis, DerivedOp, FallbackReader, PackedVis, RowWeightBufs, STREAM_BLOCK_ROWS,
+    SeriesSink, is_streamable_column, physical_data_column, read_block_uvw,
 };
 use super::{
-    ChannelBin, FloatGrid, MsAxis, MsColorAxis, MsDataColumn, MsExploreSpec, MsIterationAxis,
-    MsPlotPayload, MsPlotSpec, MsScatterPanelPayload, MsScatterSeries, PlotMsInput,
+    ChannelBin, FloatGrid, MsAxis, MsColorAxis, MsExploreSpec, MsIterationAxis, MsPlotPayload,
+    MsPlotSpec, MsScatterPanelPayload, MsScatterSeries, PlotMsInput, VisibilityColumnProjection,
     apply_page_header_lines, iteration_group, metres_to_wavelengths, parse_correlation_selector,
     plot_channel_bins_for_window, plotms_page_headers, scatter_metadata, select_correlation_slots,
     selected_bool_values, selected_f64_values, selected_i32_values, spectral_layout,
@@ -53,11 +52,12 @@ impl PlotMsFigureData {
     }
 }
 
-fn eligible(plot: &MsPlotSpec, input: &PlotMsInput<'_>) -> bool {
+fn eligible(ms: &MeasurementSet, plot: &MsPlotSpec, input: &PlotMsInput<'_>) -> bool {
+    let derived = DerivedOp::from_column(plot.data_column);
     let common = plot.averaging.avgtime.is_some()
         && input.phasecenter.is_none()
         && input.pointing.is_none()
-        && !input.extended_derived
+        && (!input.extended_derived || (derived.is_some() && input.time_bins.is_some()))
         && input.additional_ordinates.is_empty()
         && input.secondary_y_data_column.is_none()
         && !input.prefer_float_data
@@ -67,10 +67,7 @@ fn eligible(plot: &MsPlotSpec, input: &PlotMsInput<'_>) -> bool {
             plot.y_axis(),
             MsAxis::Amplitude | MsAxis::Phase | MsAxis::Real | MsAxis::Imaginary
         )
-        && matches!(
-            plot.data_column,
-            MsDataColumn::Data | MsDataColumn::Corrected
-        )
+        && is_streamable_column(ms, plot.data_column, input)
         && plot
             .iteration
             .iteraxis
@@ -84,7 +81,8 @@ fn eligible(plot: &MsPlotSpec, input: &PlotMsInput<'_>) -> bool {
         return false;
     }
     if plot.averaging.avgbaseline {
-        return input.time_bins.is_some()
+        return !input.extended_derived
+            && input.time_bins.is_some()
             && matches!(plot.x_axis, MsAxis::Channel | MsAxis::Frequency)
             && matches!(
                 plot.color_by,
@@ -502,28 +500,44 @@ impl BatchSums {
         }
     }
 
-    fn push_sample(
-        &mut self,
-        offset: usize,
-        sample: casa_core::Complex32,
-        weight: f32,
-        unit: bool,
-    ) {
+    fn push_sample(&mut self, offset: usize, sample: Complex64, weight: f32, unit: bool) {
         match self {
             Self::Direct(sums) => {
-                let s = TimeProjection::from_sample(sample, weight);
+                let s = TimeProjection::from_sample(
+                    casa_core::Complex32::new(sample.re as f32, sample.im as f32),
+                    weight,
+                );
                 match &mut sums[offset] {
                     Some(total) => total.accumulate(s),
                     None => sums[offset] = Some(s),
                 }
             }
             Self::Weighted(sums) => {
+                if !sample.re.is_finite() || !sample.im.is_finite() {
+                    return;
+                }
                 let w = if unit { 1.0 } else { f64::from(weight) };
-                sums[offset].push(
-                    Complex64::new(f64::from(sample.re), f64::from(sample.im)),
-                    w,
-                );
+                sums[offset].push(sample, w);
             }
+        }
+    }
+
+    fn push_operands(
+        &mut self,
+        offset: usize,
+        projection: VisibilityColumnProjection,
+        data: casa_core::Complex32,
+        w_data: f32,
+        model: casa_core::Complex32,
+        w_model: f32,
+    ) {
+        let Self::Direct(sums) = self else {
+            unreachable!("extended derived averaging always uses Direct TimeProjection");
+        };
+        let s = TimeProjection::from_operands(Some(projection), data, w_data, model, w_model);
+        match &mut sums[offset] {
+            Some(total) => total.accumulate(s),
+            None => sums[offset] = Some(s),
         }
     }
 
@@ -543,10 +557,12 @@ struct StreamCtx<'a> {
     meta: &'a MetaColumns,
     field: &'a casa_ms::subtables::field::MsField<'a>,
     windows: &'a casa_ms::subtables::spectral_window::MsSpectralWindow<'a>,
-    data_col: &'static str,
     block_cols: BlockColumns,
-    observed: bool,
-    direct_time_projection: bool,
+    derived: Option<DerivedOp>,
+    extended_derived: bool,
+    data_weight_kind: WeightKind,
+    model_weight_kind: WeightKind,
+    use_time_projection: bool,
     zero_invalid_weight: bool,
     row_kind: WeightKind,
 }
@@ -596,7 +612,15 @@ impl StreamCtx<'_> {
         )
     }
 
-    fn uvw_weight(&self, shape: &Shape, row_w: &[f32]) -> f64 {
+    fn uvw_weight(&self, shape: &Shape, row_w: &RowWeightBufs) -> f64 {
+        shape
+            .correlations
+            .iter()
+            .map(|&c| f64::from(row_w.scalar_weight(self.row_kind, c)))
+            .sum()
+    }
+
+    fn uvw_weight_slice(&self, shape: &Shape, row_w: &[f32]) -> f64 {
         shape
             .correlations
             .iter()
@@ -615,24 +639,29 @@ fn accumulate_packed_block(
     chunk: &[(usize, usize)],
     vis: &PackedVis,
     block_uvw: Option<&[[f64; 3]]>,
-    row_w: &mut Vec<f32>,
+    row_w: &mut RowWeightBufs,
     sums: &mut BatchSums,
     uvws: &mut Option<Vec<TimeUvwAverage>>,
 ) -> Result<usize, String> {
     let width = shape.len();
     let n_sel_corr = shape.correlations.len();
-    let unit = ctx.row_kind == WeightKind::Unit;
+    let unit_data = ctx.data_weight_kind == WeightKind::Unit;
     let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
+    let m_slice = vis.model.as_ref().and_then(|m| m.as_slice_memory_order());
     let f_slice = vis.flags.as_slice_memory_order().expect("checked layout");
-    let s_slice = vis
-        .spectrum
+    let w_spec = vis
+        .weight_spectrum
         .as_ref()
         .and_then(|s| s.as_slice_memory_order());
-    let (n_corr, n_chan, observed) = (vis.n_corr, vis.n_chan, vis.observed);
+    let s_spec = vis
+        .sigma_spectrum
+        .as_ref()
+        .and_then(|s| s.as_slice_memory_order());
+    let (n_corr, n_chan) = (vis.n_corr, vis.n_chan);
     let row_stride = n_corr * n_chan;
     let mut rows_out = 0usize;
     for (r_idx, &(_, group)) in chunk.iter().enumerate() {
-        extract_weight_slice(vis.scalar_weights[r_idx].as_ref(), n_corr, observed, row_w)?;
+        row_w.load(vis, r_idx)?;
         let r_base = r_idx * row_stride;
         let g_base = group * width;
         let mut contributed = false;
@@ -644,15 +673,35 @@ fn accumulate_packed_block(
                     continue;
                 }
                 contributed = true;
-                let w = s_slice.map_or(row_w[corr], |spec| {
-                    let v = spec[idx];
-                    if observed {
-                        casa_mstransform::weight_from_sigma(v)
-                    } else {
-                        v
-                    }
-                });
-                sums.push_sample(c_base + ki, d_slice[idx], w, unit);
+                let w_data = row_w.sample_weight(ctx.data_weight_kind, w_spec, s_spec, idx, corr);
+                if ctx.extended_derived {
+                    let op = ctx.derived.expect("extended_derived requires DerivedOp");
+                    let m = m_slice.expect("derived packed block has model")[idx];
+                    let w_model =
+                        row_w.sample_weight(ctx.model_weight_kind, w_spec, s_spec, idx, corr);
+                    sums.push_operands(
+                        c_base + ki,
+                        op.to_projection(),
+                        d_slice[idx],
+                        w_data,
+                        m,
+                        w_model,
+                    );
+                } else {
+                    let v = d_slice[idx];
+                    let obs64 = Complex64::new(f64::from(v.re), f64::from(v.im));
+                    let sample = match ctx.derived {
+                        Some(op) => {
+                            let m = m_slice.expect("derived packed block has model")[idx];
+                            op.combine_pre_average(
+                                obs64,
+                                Complex64::new(f64::from(m.re), f64::from(m.im)),
+                            )
+                        }
+                        None => obs64,
+                    };
+                    sums.push_sample(c_base + ki, sample, w_data, unit_data);
+                }
             }
         }
         rows_out += 1;
@@ -676,8 +725,8 @@ fn accumulate_fallback_block(
 ) -> Result<usize, String> {
     let width = shape.len();
     let n_sel_corr = shape.correlations.len();
-    let unit = ctx.row_kind == WeightKind::Unit;
-    let fb = FallbackReader::new(ctx.ms, ctx.data_col, rows, ctx.input, ctx.observed)?;
+    let unit_data = ctx.data_weight_kind == WeightKind::Unit;
+    let fb = FallbackReader::new(ctx.ms, ctx.block_cols, rows, ctx.input)?;
     let mut rows_out = 0usize;
     for (r_idx, &(_, group)) in chunk.iter().enumerate() {
         let flag_cell = fb.flags.get(r_idx)?;
@@ -688,15 +737,18 @@ fn accumulate_fallback_block(
             .view()
             .into_dimensionality::<Ix2>()
             .map_err(|_| "PlotMS requires 2D flags")?;
-        let data_cell = fb.data.get(r_idx)?;
-        let ArrayValue::Complex32(d_arr) = &*data_cell else {
-            return Err("PlotMS requires Complex32 visibilities".into());
+        let d_grid = fb.row_data(r_idx)?;
+        let m_grid = fb.row_model(r_idx)?;
+        let data_w = fb.row_weights(r_idx, ctx.data_weight_kind, shape.ncorr, shape.nchan)?;
+        let model_w = if ctx.extended_derived {
+            if ctx.model_weight_kind == ctx.data_weight_kind {
+                None
+            } else {
+                fb.row_weights(r_idx, ctx.model_weight_kind, shape.ncorr, shape.nchan)?
+            }
+        } else {
+            None
         };
-        let d_view = d_arr
-            .view()
-            .into_dimensionality::<Ix2>()
-            .map_err(|_| "PlotMS requires 2D visibilities")?;
-        let weights = fb.row_weights(r_idx, shape.ncorr, shape.nchan)?;
         let g_base = group * width;
         let mut contributed = false;
         for (ci, &chan) in shape.channels.iter().enumerate() {
@@ -706,14 +758,46 @@ fn accumulate_fallback_block(
                     continue;
                 }
                 contributed = true;
-                let w = weights.values[corr * weights.chan_count + chan] as f32;
-                sums.push_sample(c_base + ki, d_view[[corr, chan]], w, unit);
+                let cell_idx = corr * d_grid.chan_count + chan;
+                let w_data = data_w
+                    .as_ref()
+                    .map_or(1.0_f32, |g| g.values[cell_idx] as f32);
+                let obs64 = d_grid.values[cell_idx];
+                if ctx.extended_derived {
+                    let op = ctx.derived.expect("extended_derived requires DerivedOp");
+                    let m64 = m_grid.as_ref().expect("derived fallback has model").values[cell_idx];
+                    let w_model = if ctx.model_weight_kind == ctx.data_weight_kind {
+                        w_data
+                    } else {
+                        model_w
+                            .as_ref()
+                            .map_or(1.0_f32, |g| g.values[cell_idx] as f32)
+                    };
+                    sums.push_operands(
+                        c_base + ki,
+                        op.to_projection(),
+                        casa_core::Complex32::new(obs64.re as f32, obs64.im as f32),
+                        w_data,
+                        casa_core::Complex32::new(m64.re as f32, m64.im as f32),
+                        w_model,
+                    );
+                } else {
+                    let sample = match ctx.derived {
+                        Some(op) => {
+                            let m64 = m_grid.as_ref().expect("derived fallback has model").values
+                                [cell_idx];
+                            op.combine_pre_average(obs64, m64)
+                        }
+                        None => obs64,
+                    };
+                    sums.push_sample(c_base + ki, sample, w_data, unit_data);
+                }
             }
         }
         rows_out += 1;
         if let (Some(u_avg), Some(bu)) = (uvws.as_mut(), block_uvw) {
-            fb.row_scalar_weights(r_idx, shape.ncorr, row_w)?;
-            let _ = u_avg[group].add(bu[r_idx], !contributed, ctx.uvw_weight(shape, row_w));
+            fb.row_scalar_weights(r_idx, ctx.row_kind, shape.ncorr, row_w)?;
+            let _ = u_avg[group].add(bu[r_idx], !contributed, ctx.uvw_weight_slice(shape, row_w));
         }
     }
     Ok(rows_out)
@@ -757,13 +841,14 @@ fn accumulate_direct_batch(
 ) -> Result<usize, String> {
     let shape = &plan.shapes[&batch.description];
     let need_uvw = matches!(ctx.plot.x_axis, MsAxis::UvWave | MsAxis::UvDistance);
-    let mut sums = BatchSums::new(ctx.direct_time_projection, batch.groups * shape.len());
+    let mut sums = BatchSums::new(ctx.use_time_projection, batch.groups * shape.len());
     let mut uvws = need_uvw.then(|| {
         (0..batch.groups)
             .map(|_| TimeUvwAverage::default())
             .collect::<Vec<_>>()
     });
-    let mut row_w = Vec::with_capacity(shape.ncorr);
+    let mut row_w = RowWeightBufs::default();
+    let mut fb_w = Vec::with_capacity(shape.ncorr);
     let mut rows_out = 0usize;
     let slice = &plan.slots[batch.range.clone()];
     let mut block_rows = Vec::with_capacity(STREAM_BLOCK_ROWS);
@@ -798,7 +883,7 @@ fn accumulate_direct_batch(
                 chunk,
                 &rows,
                 block_uvw.as_deref(),
-                &mut row_w,
+                &mut fb_w,
                 &mut sums,
                 &mut uvws,
             )?,
@@ -817,7 +902,7 @@ fn observe_baseline_packed(
     desc: usize,
     chunk: &[(usize, usize)],
     vis: &PackedVis,
-    row_w: &mut Vec<f32>,
+    row_w: &mut RowWeightBufs,
     grid_buf: &mut FloatGrid,
     stats: &mut TimeBaselineStatistics,
     per_group_sums: &mut HashMap<usize, (usize, Vec<WeightedSum>)>,
@@ -828,32 +913,30 @@ fn observe_baseline_packed(
     let times = ctx.meta.times.as_ref().expect("times loaded");
     let intervals = ctx.meta.intervals.as_ref().expect("intervals loaded");
     let width = shape.len();
-    let unit = ctx.row_kind == WeightKind::Unit;
     let d_slice = vis.data.as_slice_memory_order().expect("checked layout");
+    let m_slice = vis.model.as_ref().and_then(|m| m.as_slice_memory_order());
     let f_slice = vis.flags.as_slice_memory_order().expect("checked layout");
-    let s_slice = vis
-        .spectrum
+    let w_spec = vis
+        .weight_spectrum
         .as_ref()
         .and_then(|s| s.as_slice_memory_order());
-    let (n_corr, n_chan, observed) = (vis.n_corr, vis.n_chan, vis.observed);
+    let s_spec = vis
+        .sigma_spectrum
+        .as_ref()
+        .and_then(|s| s.as_slice_memory_order());
+    let (n_corr, n_chan) = (vis.n_corr, vis.n_chan);
     let row_stride = n_corr * n_chan;
     let mut rows_out = 0usize;
 
     for (r_idx, &(slot, _)) in chunk.iter().enumerate() {
         let time_group = bins.group(slot);
-        extract_weight_slice(vis.scalar_weights[r_idx].as_ref(), n_corr, observed, row_w)?;
+        row_w.load(vis, r_idx)?;
         let r_base = r_idx * row_stride;
         for c in 0..n_corr {
             let row_dst = &mut grid_buf.values[c * n_chan..(c + 1) * n_chan];
             for (k, dst) in row_dst.iter_mut().enumerate() {
-                *dst = f64::from(s_slice.map_or(row_w[c], |spec| {
-                    let v = spec[r_base + k * n_corr + c];
-                    if observed {
-                        casa_mstransform::weight_from_sigma(v)
-                    } else {
-                        v
-                    }
-                }));
+                let idx = r_base + k * n_corr + c;
+                *dst = f64::from(row_w.sample_weight(ctx.row_kind, w_spec, s_spec, idx, c));
             }
         }
         let entry = per_group_sums
@@ -872,12 +955,23 @@ fn observe_baseline_packed(
                 }
                 contributed = true;
                 let v = d_slice[idx];
-                let w = if unit {
-                    1.0
-                } else {
-                    grid_buf.values[corr * n_chan + chan]
+                let obs64 = Complex64::new(f64::from(v.re), f64::from(v.im));
+                let sample = match ctx.derived {
+                    Some(op) => {
+                        let m = m_slice.expect("derived packed block has model")[idx];
+                        op.combine_pre_average(
+                            obs64,
+                            Complex64::new(f64::from(m.re), f64::from(m.im)),
+                        )
+                    }
+                    None => obs64,
                 };
-                cell.push(Complex64::new(f64::from(v.re), f64::from(v.im)), w);
+                if !sample.re.is_finite() || !sample.im.is_finite() {
+                    continue;
+                }
+                let w =
+                    f64::from(row_w.sample_weight(ctx.data_weight_kind, w_spec, s_spec, idx, corr));
+                cell.push(sample, w);
             }
         }
         let f_arr = vis
@@ -896,7 +990,7 @@ fn observe_baseline_packed(
             visibility_shape: None,
             bins: &shape.bins,
             flags: &f_arr,
-            weights: Some(grid_buf),
+            weights: (ctx.row_kind != WeightKind::Unit).then_some(grid_buf),
             has_unflagged_visibility: contributed,
         });
         rows_out += 1;
@@ -921,8 +1015,7 @@ fn observe_baseline_fallback(
     let times = ctx.meta.times.as_ref().expect("times loaded");
     let intervals = ctx.meta.intervals.as_ref().expect("intervals loaded");
     let width = shape.len();
-    let unit = ctx.row_kind == WeightKind::Unit;
-    let fb = FallbackReader::new(ctx.ms, ctx.data_col, rows, ctx.input, ctx.observed)?;
+    let fb = FallbackReader::new(ctx.ms, ctx.block_cols, rows, ctx.input)?;
     let mut rows_out = 0usize;
 
     for (r_idx, &(slot, _)) in chunk.iter().enumerate() {
@@ -935,15 +1028,14 @@ fn observe_baseline_fallback(
             .view()
             .into_dimensionality::<Ix2>()
             .map_err(|_| "PlotMS requires 2D flags")?;
-        let data_cell = fb.data.get(r_idx)?;
-        let ArrayValue::Complex32(d_arr) = &*data_cell else {
-            return Err("PlotMS requires Complex32 visibilities".into());
+        let d_grid = fb.row_data(r_idx)?;
+        let m_grid = fb.row_model(r_idx)?;
+        let data_w = fb.row_weights(r_idx, ctx.data_weight_kind, shape.ncorr, shape.nchan)?;
+        let row_w = if ctx.row_kind == ctx.data_weight_kind {
+            None
+        } else {
+            fb.row_weights(r_idx, ctx.row_kind, shape.ncorr, shape.nchan)?
         };
-        let d_view = d_arr
-            .view()
-            .into_dimensionality::<Ix2>()
-            .map_err(|_| "PlotMS requires 2D visibilities")?;
-        let weights = fb.row_weights(r_idx, shape.ncorr, shape.nchan)?;
         let entry = per_group_sums
             .entry(time_group)
             .or_insert_with(|| (desc, vec![WeightedSum::default(); width]));
@@ -958,15 +1050,28 @@ fn observe_baseline_fallback(
                     continue;
                 }
                 contributed = true;
-                let v = d_view[[corr, chan]];
-                let w = if unit {
-                    1.0
-                } else {
-                    weights.values[corr * weights.chan_count + chan]
+                let cell_idx = corr * d_grid.chan_count + chan;
+                let obs64 = d_grid.values[cell_idx];
+                let sample = match ctx.derived {
+                    Some(op) => {
+                        let m64 =
+                            m_grid.as_ref().expect("derived fallback has model").values[cell_idx];
+                        op.combine_pre_average(obs64, m64)
+                    }
+                    None => obs64,
                 };
-                cell.push(Complex64::new(f64::from(v.re), f64::from(v.im)), w);
+                if !sample.re.is_finite() || !sample.im.is_finite() {
+                    continue;
+                }
+                let w = data_w.as_ref().map_or(1.0, |g| g.values[cell_idx]);
+                cell.push(sample, w);
             }
         }
+        let stats_weights = if ctx.row_kind == ctx.data_weight_kind {
+            data_w.as_ref()
+        } else {
+            row_w.as_ref()
+        };
         stats.observe(TimeBaselineRow {
             time_group,
             partition: [obs[slot], scans[slot], fields[slot], shape.window],
@@ -978,7 +1083,7 @@ fn observe_baseline_fallback(
             visibility_shape: None,
             bins: &shape.bins,
             flags: &f_view,
-            weights: Some(&weights),
+            weights: stats_weights,
             has_unflagged_visibility: contributed,
         });
         rows_out += 1;
@@ -996,7 +1101,7 @@ fn stream_baseline_averaged_window(
     let mut stats = TimeBaselineStatistics::default();
     let mut per_group_sums: HashMap<usize, (usize, Vec<WeightedSum>)> = HashMap::new();
     let mut rows_out = 0usize;
-    let mut row_w = Vec::new();
+    let mut row_w = RowWeightBufs::default();
     let mut block_rows = Vec::with_capacity(STREAM_BLOCK_ROWS);
 
     for batch in batches {
@@ -1109,7 +1214,7 @@ pub(super) fn stream(
     let [plot] = spec.plots.as_slice() else {
         return Ok(None);
     };
-    if spec.max_plot_points != usize::MAX || !eligible(plot, input) {
+    if spec.max_plot_points != usize::MAX || !eligible(ms, plot, input) {
         return Ok(None);
     }
     spec.validate_with_plotms(false, false, true)?;
@@ -1124,20 +1229,41 @@ pub(super) fn stream(
     if plot.x_axis == MsAxis::UvWave && !has_uniform_frequency_frame(ms, &plan.shapes) {
         return Ok(None);
     }
+    let derived = DerivedOp::from_column(plot.data_column);
     let direct_time_projection = input.time_bins.is_some()
         && !plot.averaging.avgbaseline
+        && !input.extended_derived
         && (plotms_columns::uses_averaged_geometry_coordinates(plot)
             || plotms_columns::uses_direct_vector_time_projection(
                 plot,
                 input.x_data_column,
                 input.prefer_float_data,
             ));
-    let observed = input.time_bins.is_some()
-        && plotms_columns::weight_kinds(ms, plot, input).axes[1] == WeightKind::Observed;
-    let row_kind = row_weight_kind(ms, plot, input);
+    let use_time_projection = input.extended_derived || direct_time_projection;
+    let (data_weight_kind, model_weight_kind, row_kind) = if input.time_bins.is_some() {
+        let kinds = plotms_columns::weight_kinds(ms, plot, input);
+        let model_kind = if input.extended_derived {
+            kinds.model.unwrap_or(WeightKind::Unit)
+        } else {
+            WeightKind::Unit
+        };
+        (kinds.axes[1], model_kind, kinds.row_weight)
+    } else {
+        (
+            WeightKind::Calibrated,
+            WeightKind::Unit,
+            WeightKind::Calibrated,
+        )
+    };
     let data_col = physical_data_column(ms, plot.data_column);
-    let weight_col = if observed { "SIGMA" } else { "WEIGHT" };
-    let spectrum_col = spectrum_column_name(ms, observed);
+    let model_col = derived.map(|_| "MODEL_DATA");
+    let block_cols = BlockColumns::new(
+        ms,
+        data_col,
+        model_col,
+        &[data_weight_kind, model_weight_kind, row_kind],
+        true,
+    );
     let field = ms.field().map_err(|e| e.to_string())?;
     let windows = ms.spectral_window().map_err(|e| e.to_string())?;
     let ctx = StreamCtx {
@@ -1148,15 +1274,12 @@ pub(super) fn stream(
         meta: &meta,
         field: &field,
         windows: &windows,
-        data_col,
-        block_cols: BlockColumns {
-            data: data_col,
-            weight: weight_col,
-            spectrum: spectrum_col,
-            observed,
-        },
-        observed,
-        direct_time_projection,
+        block_cols,
+        derived,
+        extended_derived: input.extended_derived,
+        data_weight_kind,
+        model_weight_kind,
+        use_time_projection,
         zero_invalid_weight: input.time_bins.is_some(),
         row_kind,
     };

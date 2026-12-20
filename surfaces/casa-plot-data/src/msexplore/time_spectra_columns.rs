@@ -5,14 +5,15 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 
-use casa_core::{ArrayValue, Complex32};
+use casa_core::{ArrayValue, Complex32, Complex64};
 use casa_ms::MeasurementSet;
 use ndarray::ArrayD;
 
 use super::plotms_columns;
 use super::{
-    FloatGrid, MsDataColumn, PlotMsInput, SelectedArrayColumn, SigmaSpectrumColumn,
-    float_axis_values, float_grid_from_array, scalar_values_to_grid, selected_plot_weight_spectrum,
+    ComplexGrid, FloatGrid, MsDataColumn, PlotMsInput, SelectedArrayColumn, SigmaSpectrumColumn,
+    VisibilityColumnProjection, WeightSpectrumColumn, complex_grid_from_array, float_axis_values,
+    float_grid_from_array, scalar_values_to_grid, selected_plot_weight_spectrum,
 };
 use crate::{PlotArrayDtype, PlotLayerData, PlotPayloadWriter, plot_array_view};
 use casa_mstransform::WeightKind;
@@ -20,27 +21,201 @@ use casa_mstransform::WeightKind;
 pub(super) const STREAM_BLOCK_ROWS: usize = 4_096;
 const SERIES_BUFFER_BYTES: usize = 256 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DerivedOp {
+    VectorResidual,
+    VectorRatio,
+}
+
+impl DerivedOp {
+    pub(super) fn from_column(col: MsDataColumn) -> Option<Self> {
+        match col {
+            MsDataColumn::DataMinusModel | MsDataColumn::CorrectedMinusModel => {
+                Some(Self::VectorResidual)
+            }
+            MsDataColumn::DataDivModel | MsDataColumn::CorrectedDivModel => Some(Self::VectorRatio),
+            _ => None,
+        }
+    }
+
+    pub(super) fn to_projection(self) -> VisibilityColumnProjection {
+        match self {
+            Self::VectorResidual => VisibilityColumnProjection::VectorResidual,
+            Self::VectorRatio => VisibilityColumnProjection::VectorRatio,
+        }
+    }
+
+    /// Combine `(obs, model)` before averaging (non-`extended_derived` path), matching
+    /// `PreparedSelectedDataSource::row(..., project_plotms_columns = false, ...)`.
+    #[inline]
+    pub(super) fn combine_pre_average(self, obs: Complex64, model: Complex64) -> Complex64 {
+        match self {
+            Self::VectorResidual => obs - model,
+            Self::VectorRatio => {
+                if model == Complex64::new(0.0, 0.0) {
+                    Complex64::new(f64::NAN, f64::NAN)
+                } else {
+                    obs / model
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn is_streamable_column(
+    ms: &MeasurementSet,
+    col: MsDataColumn,
+    input: &PlotMsInput<'_>,
+) -> bool {
+    let has = |name: &str| {
+        ms.main_table()
+            .schema()
+            .is_some_and(|s| s.contains_column(name))
+    };
+    match col {
+        MsDataColumn::Data | MsDataColumn::Corrected => true,
+        MsDataColumn::DataMinusModel | MsDataColumn::DataDivModel => {
+            input.models.is_none() && has("DATA") && has("MODEL_DATA")
+        }
+        MsDataColumn::CorrectedMinusModel | MsDataColumn::CorrectedDivModel => {
+            input.models.is_none() && has("CORRECTED_DATA") && has("MODEL_DATA")
+        }
+        _ => false,
+    }
+}
+
 pub(super) struct PackedVis {
     pub(super) data: ArrayD<Complex32>,
+    pub(super) model: Option<ArrayD<Complex32>>,
     pub(super) flags: ArrayD<bool>,
-    pub(super) spectrum: Option<ArrayD<f32>>,
-    pub(super) scalar_weights: Vec<Option<ArrayValue>>,
+    pub(super) weight_spectrum: Option<ArrayD<f32>>,
+    pub(super) sigma_spectrum: Option<ArrayD<f32>>,
+    pub(super) weights: Vec<Option<ArrayValue>>,
+    pub(super) sigmas: Vec<Option<ArrayValue>>,
     pub(super) n_corr: usize,
     pub(super) n_chan: usize,
-    pub(super) observed: bool,
+}
+
+#[derive(Default)]
+pub(super) struct RowWeightBufs {
+    pub(super) calibrated: Vec<f32>,
+    pub(super) observed: Vec<f32>,
+}
+
+impl RowWeightBufs {
+    pub(super) fn load(&mut self, vis: &PackedVis, r_idx: usize) -> Result<(), String> {
+        if !vis.weights.is_empty() {
+            extract_weight_slice(
+                vis.weights[r_idx].as_ref(),
+                vis.n_corr,
+                false,
+                &mut self.calibrated,
+            )?;
+        }
+        if !vis.sigmas.is_empty() {
+            extract_weight_slice(
+                vis.sigmas[r_idx].as_ref(),
+                vis.n_corr,
+                true,
+                &mut self.observed,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub(super) fn scalar_weight(&self, kind: WeightKind, corr: usize) -> f32 {
+        match kind {
+            WeightKind::Calibrated => self.calibrated[corr],
+            WeightKind::Observed => self.observed[corr],
+            WeightKind::Unit => 1.0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn sample_weight(
+        &self,
+        kind: WeightKind,
+        w_spec: Option<&[f32]>,
+        s_spec: Option<&[f32]>,
+        idx: usize,
+        corr: usize,
+    ) -> f32 {
+        match kind {
+            WeightKind::Unit => 1.0,
+            WeightKind::Calibrated => w_spec.map_or(self.calibrated[corr], |spec| spec[idx]),
+            WeightKind::Observed => s_spec.map_or(self.observed[corr], |spec| {
+                casa_mstransform::weight_from_sigma(spec[idx])
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct BlockColumns {
     pub(super) data: &'static str,
-    pub(super) weight: &'static str,
-    pub(super) spectrum: Option<&'static str>,
-    pub(super) observed: bool,
+    pub(super) model: Option<&'static str>,
+    pub(super) need_calibrated: bool,
+    pub(super) need_observed: bool,
+    pub(super) use_spectra: bool,
+    pub(super) has_weight_spectrum: bool,
+    pub(super) has_sigma_spectrum: bool,
+}
+
+impl BlockColumns {
+    pub(super) fn new(
+        ms: &MeasurementSet,
+        data: &'static str,
+        model: Option<&'static str>,
+        kinds: &[WeightKind],
+        use_spectra: bool,
+    ) -> Self {
+        let table = ms.main_table();
+        let need_calibrated = kinds.contains(&WeightKind::Calibrated);
+        let need_observed = kinds.contains(&WeightKind::Observed);
+        let has_weight_spectrum =
+            use_spectra && need_calibrated && WeightSpectrumColumn::new(table).is_ok();
+        let has_sigma_spectrum =
+            use_spectra && need_observed && SigmaSpectrumColumn::new(table).is_ok();
+        Self {
+            data,
+            model,
+            need_calibrated,
+            need_observed,
+            use_spectra,
+            has_weight_spectrum,
+            has_sigma_spectrum,
+        }
+    }
 }
 
 pub(super) enum BlockVis {
     Packed(Box<PackedVis>),
     Fallback { rows: Vec<usize> },
+}
+
+fn read_optional_packed_f32(
+    table: &casa_tables::Table,
+    col: &str,
+    rows: &[usize],
+    expected_shape: [usize; 3],
+    expected_strides: [isize; 3],
+) -> Result<Result<Option<ArrayD<f32>>, ()>, String> {
+    let arr = table
+        .column_accessor(col)
+        .and_then(|c| c.packed_2d_cells_uncached(rows))
+        .map_err(|e| e.to_string())?;
+    match arr {
+        None => Ok(Ok(None)),
+        Some(ArrayValue::Float32(spec))
+            if spec.shape() == expected_shape
+                && spec.strides() == expected_strides
+                && spec.as_slice_memory_order().is_some() =>
+        {
+            Ok(Ok(Some(spec)))
+        }
+        Some(_) => Ok(Err(())),
+    }
 }
 
 impl BlockVis {
@@ -52,6 +227,8 @@ impl BlockVis {
         n_chan: usize,
     ) -> Result<Self, String> {
         let table = ms.main_table();
+        let expected_shape = [n_corr, n_chan, rows.len()];
+        let expected_strides = [1isize, n_corr as isize, (n_corr * n_chan) as isize];
         let data_arr = table
             .column_accessor(cols.data)
             .and_then(|c| c.packed_2d_cells_uncached(rows))
@@ -67,8 +244,6 @@ impl BlockVis {
                 rows: rows.to_vec(),
             });
         };
-        let expected_shape = [n_corr, n_chan, rows.len()];
-        let expected_strides = [1isize, n_corr as isize, (n_corr * n_chan) as isize];
         let valid_layout = data.shape() == expected_shape
             && flags.shape() == expected_shape
             && data.strides() == expected_strides
@@ -80,37 +255,91 @@ impl BlockVis {
                 rows: rows.to_vec(),
             });
         }
-        let spectrum = match cols.spectrum {
+        let model = match cols.model {
             Some(col) => {
                 let arr = table
                     .column_accessor(col)
                     .and_then(|c| c.packed_2d_cells_uncached(rows))
                     .map_err(|e| e.to_string())?;
                 match arr {
-                    Some(ArrayValue::Float32(spec))
-                        if spec.shape() == expected_shape
-                            && spec.strides() == expected_strides
-                            && spec.as_slice_memory_order().is_some() =>
+                    Some(ArrayValue::Complex32(m))
+                        if m.shape() == expected_shape
+                            && m.strides() == expected_strides
+                            && m.as_slice_memory_order().is_some() =>
                     {
-                        Some(spec)
+                        Some(m)
                     }
-                    _ => None,
+                    _ => {
+                        return Ok(Self::Fallback {
+                            rows: rows.to_vec(),
+                        });
+                    }
                 }
             }
             None => None,
         };
-        let scalar_weights = table
-            .column_accessor(cols.weight)
-            .and_then(|c| c.array_cells_owned_uncached(rows))
-            .map_err(|e| e.to_string())?;
+        let weight_spectrum = if cols.has_weight_spectrum {
+            match read_optional_packed_f32(
+                table,
+                "WEIGHT_SPECTRUM",
+                rows,
+                expected_shape,
+                expected_strides,
+            )? {
+                Ok(spec) => spec,
+                Err(()) => {
+                    return Ok(Self::Fallback {
+                        rows: rows.to_vec(),
+                    });
+                }
+            }
+        } else {
+            None
+        };
+        let sigma_spectrum = if cols.has_sigma_spectrum {
+            match read_optional_packed_f32(
+                table,
+                "SIGMA_SPECTRUM",
+                rows,
+                expected_shape,
+                expected_strides,
+            )? {
+                Ok(spec) => spec,
+                Err(()) => {
+                    return Ok(Self::Fallback {
+                        rows: rows.to_vec(),
+                    });
+                }
+            }
+        } else {
+            None
+        };
+        let weights = if cols.need_calibrated {
+            table
+                .column_accessor("WEIGHT")
+                .and_then(|c| c.array_cells_owned_uncached(rows))
+                .map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
+        let sigmas = if cols.need_observed {
+            table
+                .column_accessor("SIGMA")
+                .and_then(|c| c.array_cells_owned_uncached(rows))
+                .map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
         Ok(Self::Packed(Box::new(PackedVis {
             data,
+            model,
             flags,
-            spectrum,
-            scalar_weights,
+            weight_spectrum,
+            sigma_spectrum,
+            weights,
+            sigmas,
             n_corr,
             n_chan,
-            observed: cols.observed,
         })))
     }
 }
@@ -164,6 +393,8 @@ pub(super) fn extract_weight_slice(
 pub(super) fn physical_data_column(ms: &MeasurementSet, col: MsDataColumn) -> &'static str {
     match col {
         MsDataColumn::Corrected
+        | MsDataColumn::CorrectedMinusModel
+        | MsDataColumn::CorrectedDivModel
             if ms
                 .main_table()
                 .schema()
@@ -175,100 +406,134 @@ pub(super) fn physical_data_column(ms: &MeasurementSet, col: MsDataColumn) -> &'
     }
 }
 
-pub(super) fn spectrum_column_name(ms: &MeasurementSet, observed: bool) -> Option<&'static str> {
-    let table = ms.main_table();
-    if observed {
-        SigmaSpectrumColumn::new(table)
-            .ok()
-            .map(|_| "SIGMA_SPECTRUM")
-    } else {
-        super::WeightSpectrumColumn::new(table)
-            .ok()
-            .map(|_| "WEIGHT_SPECTRUM")
-    }
-}
-
 pub(super) struct FallbackReader<'a> {
     pub(super) data: SelectedArrayColumn<'a>,
+    pub(super) model: Option<SelectedArrayColumn<'a>>,
     pub(super) flags: SelectedArrayColumn<'a>,
-    pub(super) weight: SelectedArrayColumn<'a>,
-    pub(super) spectrum: Option<SelectedArrayColumn<'a>>,
-    pub(super) observed: bool,
+    pub(super) weight: Option<SelectedArrayColumn<'a>>,
+    pub(super) sigma: Option<SelectedArrayColumn<'a>>,
+    pub(super) weight_spectrum: Option<SelectedArrayColumn<'a>>,
+    pub(super) sigma_spectrum: Option<SelectedArrayColumn<'a>>,
 }
 
 impl<'a> FallbackReader<'a> {
     pub(super) fn new(
         ms: &'a MeasurementSet,
-        data_col: &'static str,
+        cols: BlockColumns,
         rows: &[usize],
         input: &PlotMsInput<'a>,
-        observed: bool,
     ) -> Result<Self, String> {
         let table = ms.main_table();
-        let spectrum = if observed {
+        let model = cols
+            .model
+            .map(|name| SelectedArrayColumn::load(table, name, rows))
+            .transpose()?;
+        let weight = cols
+            .need_calibrated
+            .then(|| SelectedArrayColumn::load(table, "WEIGHT", rows))
+            .transpose()?;
+        let sigma = cols
+            .need_observed
+            .then(|| SelectedArrayColumn::load(table, "SIGMA", rows))
+            .transpose()?;
+        let weight_spectrum = if cols.use_spectra && cols.need_calibrated {
+            selected_plot_weight_spectrum(ms, rows, Some(input))?
+        } else {
+            None
+        };
+        let sigma_spectrum = if cols.use_spectra && cols.need_observed {
             SigmaSpectrumColumn::new(table)
                 .ok()
                 .map(|_| SelectedArrayColumn::load(table, "SIGMA_SPECTRUM", rows))
                 .transpose()?
         } else {
-            selected_plot_weight_spectrum(ms, rows, Some(input))?
+            None
         };
         Ok(Self {
-            data: SelectedArrayColumn::load(table, data_col, rows)?,
+            data: SelectedArrayColumn::load(table, cols.data, rows)?,
+            model,
             flags: SelectedArrayColumn::load(table, "FLAG", rows)?,
-            weight: SelectedArrayColumn::load(
-                table,
-                if observed { "SIGMA" } else { "WEIGHT" },
-                rows,
-            )?,
-            spectrum,
-            observed,
+            weight,
+            sigma,
+            weight_spectrum,
+            sigma_spectrum,
         })
+    }
+
+    pub(super) fn row_data(&self, slot: usize) -> Result<ComplexGrid, String> {
+        complex_grid_from_array(&*self.data.get(slot)?)
+    }
+
+    pub(super) fn row_model(&self, slot: usize) -> Result<Option<ComplexGrid>, String> {
+        self.model
+            .as_ref()
+            .map(|col| complex_grid_from_array(&*col.get(slot)?))
+            .transpose()
     }
 
     pub(super) fn row_weights(
         &self,
         slot: usize,
+        kind: WeightKind,
         n_corr: usize,
         n_chan: usize,
-    ) -> Result<FloatGrid, String> {
-        let grid = if let Some(column) = &self.spectrum {
+    ) -> Result<Option<FloatGrid>, String> {
+        let (spectrum, scalar, observed) = match kind {
+            WeightKind::Unit => return Ok(None),
+            WeightKind::Calibrated => (self.weight_spectrum.as_ref(), self.weight.as_ref(), false),
+            WeightKind::Observed => (self.sigma_spectrum.as_ref(), self.sigma.as_ref(), true),
+        };
+        let scalar = scalar.ok_or_else(|| "missing PlotMS scalar weight column".to_string())?;
+        let grid = if let Some(column) = spectrum {
             if let Ok(cell) = column.get(slot) {
                 float_grid_from_array(&cell, column.column)?
             } else {
-                let values =
-                    float_axis_values(&*self.weight.get(slot)?, n_corr, self.weight.column)?;
+                let values = float_axis_values(&*scalar.get(slot)?, n_corr, scalar.column)?;
                 scalar_values_to_grid(&values, n_chan)
             }
         } else {
-            let values = float_axis_values(&*self.weight.get(slot)?, n_corr, self.weight.column)?;
+            let values = float_axis_values(&*scalar.get(slot)?, n_corr, scalar.column)?;
             scalar_values_to_grid(&values, n_chan)
         };
         if grid.corr_count != n_corr || grid.chan_count != n_chan {
             return Err("PlotMS weight shape mismatch".into());
         }
-        Ok(if self.observed {
+        Ok(Some(if observed {
             plotms_columns::inverse_variance(&grid)
         } else {
             grid
-        })
+        }))
     }
+
     pub(super) fn row_scalar_weights(
         &self,
         slot: usize,
+        kind: WeightKind,
         n_corr: usize,
         out: &mut Vec<f32>,
     ) -> Result<(), String> {
-        extract_weight_slice(Some(&*self.weight.get(slot)?), n_corr, self.observed, out)
+        match kind {
+            WeightKind::Unit => {
+                out.clear();
+                out.resize(n_corr, 1.0);
+                Ok(())
+            }
+            WeightKind::Calibrated => {
+                let col = self
+                    .weight
+                    .as_ref()
+                    .ok_or_else(|| "missing PlotMS WEIGHT column".to_string())?;
+                extract_weight_slice(Some(&*col.get(slot)?), n_corr, false, out)
+            }
+            WeightKind::Observed => {
+                let col = self
+                    .sigma
+                    .as_ref()
+                    .ok_or_else(|| "missing PlotMS SIGMA column".to_string())?;
+                extract_weight_slice(Some(&*col.get(slot)?), n_corr, true, out)
+            }
+        }
     }
-}
-
-pub(super) fn row_weight_kind(
-    ms: &MeasurementSet,
-    plot: &super::MsPlotSpec,
-    input: &PlotMsInput<'_>,
-) -> WeightKind {
-    plotms_columns::weight_kinds(ms, plot, input).row_weight
 }
 
 pub(super) struct SeriesStats {

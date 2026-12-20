@@ -663,7 +663,7 @@ fn a_metal_spread_backend_holds_at_most_its_charged_scratch() {
         casa_imaging_metal::device_bytes() - before_grid,
         admitted_grid
     );
-    let apply = |backend: &mut casa_imaging_metal::MetalBackend<'_>, acc: &mut _| {
+    let apply = |backend: &mut casa_imaging_metal::MetalBackend, acc: &mut _| {
         backend
             .apply(
                 &buffer.block(),
@@ -681,8 +681,9 @@ fn a_metal_spread_backend_holds_at_most_its_charged_scratch() {
         let mut backend = casa_imaging_metal::MetalBackend::new(operator.cf(), false).unwrap();
         apply(&mut backend, &mut acc);
     }
-    let admitted =
-        casa_imaging_metal::ring_bytes(npol) + casa_imaging_metal::kernel_bytes(operator.cf());
+    let admitted = casa_imaging_metal::ring_bytes(npol)
+        + casa_imaging_metal::kernel_bytes(operator.cf())
+        + casa_imaging_metal::fold_state_bytes(acc.layout());
     let (heap, device) = held_in_a_clean_window("Metal spread scratch", || {
         acc.reset();
         let before = casa_imaging_metal::device_bytes();

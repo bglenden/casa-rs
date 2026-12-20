@@ -64,12 +64,10 @@ pub(super) fn stream_tfcrop_batches_impl(
         && averaged_time.is_none()
         && corr_admitted
         && let Some(opts) = options.as_ref()
-        && let Some(data_col) = columns
-            .as_deref()
-            .and_then(ClipColumns::direct_stored_column)
+        && let Some(cols) = columns.as_deref().and_then(ClipColumns::packed_vis_columns)
         && let Some(done) = super::tfcrop_tile_scan::try_tfcrop_tile_scan(
             ms,
-            data_col,
+            cols,
             &timed,
             channel_selections,
             request,

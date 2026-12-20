@@ -53,6 +53,7 @@ pub use row_work::{
     MeasuredRowWork, ModeWork, needs_row_work, row_work_pass_bytes, run_row_work_pass,
 };
 pub use team::{WORKER_STACK_BYTES, WorkerTeam, WorkerTeams};
+pub use wave::MetalPassCache;
 pub use weights::WeightCache;
 
 use stream::stream_blocks;
@@ -392,7 +393,21 @@ pub fn run_major_cycle(
     team: &WorkerTeam,
     cancel: &Cancel,
     images: &mut dyn FnMut(usize, NormalImages) -> Result<(), PassError>,
+    visibilities: Option<&mut VisibilitySink<'_>>,
+) -> Result<PassSummary, PassError> {
+    run_major_cycle_with_metal_cache(pass, source, team, cancel, images, visibilities, None)
+}
+
+/// As [`run_major_cycle`], reusing Metal kernels and backends in `metal_cache`
+/// across waves and across major cycles of one imaging run (#802).
+pub fn run_major_cycle_with_metal_cache(
+    pass: &MajorCyclePass<'_>,
+    source: &mut dyn BoundedSource,
+    team: &WorkerTeam,
+    cancel: &Cancel,
+    images: &mut dyn FnMut(usize, NormalImages) -> Result<(), PassError>,
     mut visibilities: Option<&mut VisibilitySink<'_>>,
+    mut metal_cache: Option<&mut MetalPassCache>,
 ) -> Result<PassSummary, PassError> {
     if visibilities.is_some() && pass.residency != Residency::All {
         return Err(PassError::VisibilityWriteWaves);
@@ -410,9 +425,18 @@ pub fn run_major_cycle(
     }
     let restrict = !pass.whole_rows();
     let sink_predictions = visibilities.as_ref().is_some_and(|sink| sink.predictions);
+    let direct_metal_savemodel = wave::uses_direct_metal_predict_and_residual(
+        pass.domains,
+        pass.backend,
+        pass.modes.data,
+        pass.model.is_some(),
+        sink_predictions,
+    );
     // Reuse native predictions already computed for `VisibilitySink` instead
-    // of degridding the model a second time in `Work::ResidualGrid`.
-    let native_residuals = pass.native_residuals() || (pass.model.is_some() && sink_predictions);
+    // of degridding the model a second time in `Work::ResidualGrid`, unless
+    // single-pass Metal `predict_and_grid_residual` handles it directly.
+    let native_residuals = !direct_metal_savemodel
+        && (pass.native_residuals() || (pass.model.is_some() && sink_predictions));
     let mut summary = PassSummary::default();
     for planes in pass.residency.waves(total) {
         source
@@ -440,6 +464,8 @@ pub fn run_major_cycle(
             planes,
             models.as_deref(),
             native_residuals,
+            direct_metal_savemodel,
+            metal_cache.as_deref_mut(),
             source.maximum_block(),
             team.workers(),
         )?
@@ -465,9 +491,13 @@ pub fn run_major_cycle(
                 }
             }
         }
-        let gridded = wave.finish_gridding(team)?;
+        let gridded = wave.finish_gridding(team, metal_cache.as_deref_mut())?;
         drop(models);
-        for (domain, domain_images) in gridded.finish(team)?.into_iter().enumerate() {
+        for (domain, domain_images) in gridded
+            .finish(team, metal_cache.as_deref_mut())?
+            .into_iter()
+            .enumerate()
+        {
             images(domain, domain_images)?;
         }
     }

@@ -67,9 +67,11 @@ pub(super) struct KernelState {
     pub(super) dense: Arena,
 }
 
-struct SharedKernels<'cf> {
+struct SharedKernels {
     device: &'static Device,
-    kernels: &'cf dyn ConvolutionFunctionSet,
+    /// Heap address of the [`ConvolutionFunctionSet`] this store was built
+    /// for, used to verify callers pass the same set across major cycles.
+    cf_addr: usize,
     reserve: Reserve,
     state: RwLock<KernelState>,
 }
@@ -77,16 +79,17 @@ struct SharedKernels<'cf> {
 /// Shared Metal device buffers and lookup tables for one
 /// [`ConvolutionFunctionSet`].
 ///
-/// Constructing one [`DeviceKernels`] per domain in a pass and passing it to
+/// Constructing one [`DeviceKernels`] per domain and passing it to
 /// [`super::MetalBackend::with_kernels`] lets every gridding owner and
 /// prediction backend share a single device copy of every uploaded kernel
-/// cell, bounded together by [`crate::kernel_bytes`] (#794).
+/// cell across passes and major cycles, bounded together by
+/// [`crate::kernel_bytes`] (#794).
 #[derive(Clone)]
-pub struct DeviceKernels<'cf> {
-    inner: Arc<SharedKernels<'cf>>,
+pub struct DeviceKernels {
+    inner: Arc<SharedKernels>,
 }
 
-impl<'cf> DeviceKernels<'cf> {
+impl DeviceKernels {
     /// Allocate an empty shared kernel store for `kernels` on the system
     /// Metal device.
     ///
@@ -94,8 +97,9 @@ impl<'cf> DeviceKernels<'cf> {
     ///
     /// [`OperatorError::Device`] when no qualifying Metal device is available
     /// or initial buffer allocation fails.
-    pub fn new(kernels: &'cf dyn ConvolutionFunctionSet) -> Result<Self, OperatorError> {
+    pub fn new(kernels: &dyn ConvolutionFunctionSet) -> Result<Self, OperatorError> {
         let device = Device::shared()?;
+        let cf_addr = std::ptr::from_ref(kernels).cast::<()>() as usize;
         let footprint = kernels.tap_footprint();
         let reserve = Reserve {
             taps: usize::try_from(footprint.tap_bytes).expect("a kernel set's taps fit usize"),
@@ -119,7 +123,7 @@ impl<'cf> DeviceKernels<'cf> {
         Ok(Self {
             inner: Arc::new(SharedKernels {
                 device,
-                kernels,
+                cf_addr,
                 reserve,
                 state: RwLock::new(state),
             }),
@@ -144,8 +148,8 @@ impl<'cf> DeviceKernels<'cf> {
         (device + norms + map + records) as u64
     }
 
-    pub(super) fn cf(&self) -> &'cf dyn ConvolutionFunctionSet {
-        self.inner.kernels
+    pub(super) fn matches_cf(&self, cf: &dyn ConvolutionFunctionSet) -> bool {
+        std::ptr::from_ref(cf).cast::<()>() as usize == self.inner.cf_addr
     }
 
     pub(super) fn device(&self) -> &'static Device {
@@ -169,6 +173,7 @@ impl<'cf> DeviceKernels<'cf> {
     /// uploaded.
     pub(super) fn learn(
         &self,
+        cf: &dyn ConvolutionFunctionSet,
         block: &SampleBlock<'_>,
         range: Range<usize>,
         targets: &Targets<'_>,
@@ -184,7 +189,7 @@ impl<'cf> DeviceKernels<'cf> {
                 last = Some(key);
                 targets
                     .uses()
-                    .any(|usage| !state.known.contains_key(&self.cf().tap_id(key, usage)))
+                    .any(|usage| !state.known.contains_key(&cf.tap_id(key, usage)))
             });
             if !missing {
                 return Ok(0);
@@ -207,13 +212,13 @@ impl<'cf> DeviceKernels<'cf> {
             }
             last = Some(key);
             for usage in targets.uses() {
-                let id = self.cf().tap_id(key, usage);
+                let id = cf.tap_id(key, usage);
                 if state.known.contains_key(&id) {
                     continue;
                 }
                 let mut hold = CellHold::new();
                 let taps = usage
-                    .taps(self.cf(), key, &mut hold)
+                    .taps(cf, key, &mut hold)
                     .ok_or(OperatorError::WeightKernelUnavailable { key })?;
                 let index = u32::try_from(state.tables.len()).expect("kernel tables fit u32");
                 let table = match taps {
@@ -275,19 +280,21 @@ impl<'cf> DeviceKernels<'cf> {
     }
 
     /// Learn every cell referenced by `parts` for `targets` and report whether
-    /// every distinct cell can run through `spread_single_data_psf`.
+    /// every distinct cell can run through fused Data+PSF kernels
+    /// (`spread_single_data_psf`, `spread_single_dense_data_psf`, or
+    /// `spread_simd_data_psf`).
     pub(super) fn can_fuse_data_and_psf(
         &self,
+        cf: &dyn ConvolutionFunctionSet,
         parts: &[SampleBlock<'_>],
         targets: &Targets<'_>,
     ) -> Result<(bool, u64), OperatorError> {
         let mut uploaded = 0_u64;
         for block in parts {
             if !block.is_empty() {
-                uploaded += self.learn(block, 0..block.len(), targets)?;
+                uploaded += self.learn(cf, block, 0..block.len(), targets)?;
             }
         }
-        let cf = self.cf();
         let state = self.read_state();
         let mut last = None;
         for block in parts {
@@ -301,12 +308,15 @@ impl<'cf> DeviceKernels<'cf> {
                 if data_id != cf.tap_id(key, TapUse::Grid(Mode::Psf)) {
                     return Ok((false, uploaded));
                 }
-                let Some(known) = state.known.get(&data_id) else {
+                if cf.adjoint_conjugates(key, Mode::Data, false)
+                    != cf.adjoint_conjugates(key, Mode::Psf, false)
+                    || cf.adjoint_conjugates(key, Mode::Data, true)
+                        != cf.adjoint_conjugates(key, Mode::Psf, true)
+                    || cf.pointing_origin_shift(key, false) != cf.pointing_origin_shift(key, true)
+                {
                     return Ok((false, uploaded));
-                };
-                let table = state.tables[known.index as usize];
-                let taps = usize::from(table.support[0]) * usize::from(table.support[1]);
-                if table.dense != 0 || table.support[0] > 16 || taps > super::THREAD_TAPS {
+                }
+                if !state.known.contains_key(&data_id) {
                     return Ok((false, uploaded));
                 }
             }
@@ -316,6 +326,6 @@ impl<'cf> DeviceKernels<'cf> {
 }
 
 const _: fn() = || {
-    fn assert_sync<T: Send + Sync>() {}
-    assert_sync::<DeviceKernels<'_>>();
+    fn assert_sync<T: Send + Sync + 'static>() {}
+    assert_sync::<DeviceKernels>();
 };

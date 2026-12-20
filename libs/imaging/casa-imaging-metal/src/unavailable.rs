@@ -2,32 +2,29 @@
 //! The backend on hosts without Metal: it cannot be constructed.
 
 use std::convert::Infallible;
-use std::marker::PhantomData;
 
 use casa_imaging_operator::{
     AccumulatorLayout, ConvolutionFunctionSet, DeviceFailure, DeviceNativeCells, GridAccumulator,
-    GridBackend, OperatorError, SampleBlock, Work,
+    GridBackend, OperatorError, PreparedModelGrids, SampleBlock, Work,
 };
 
 /// Shared Metal device buffers and lookup tables for one kernel set; this
 /// host has no Metal, so [`DeviceKernels::new`] always fails with
 /// [`DeviceFailure::Unavailable`].
 #[derive(Clone)]
-pub struct DeviceKernels<'cf> {
+pub struct DeviceKernels {
     never: Infallible,
-    kernels: PhantomData<&'cf ()>,
 }
 
-impl<'cf> DeviceKernels<'cf> {
+impl DeviceKernels {
     /// Always [`DeviceFailure::Unavailable`] on this host.
-    pub fn new(_kernels: &'cf dyn ConvolutionFunctionSet) -> Result<Self, OperatorError> {
+    pub fn new(_kernels: &dyn ConvolutionFunctionSet) -> Result<Self, OperatorError> {
         Err(OperatorError::Device(DeviceFailure::Unavailable))
     }
 
     /// Unreachable: no kernel store exists on this host.
     #[must_use]
     pub fn bytes_held(&self) -> u64 {
-        let _ = self.kernels;
         match self.never {}
     }
 }
@@ -37,15 +34,14 @@ pub type ParallelFor<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
 
 /// The Metal gridding backend; this host has no Metal, so
 /// [`MetalBackend::new`] always fails with [`DeviceFailure::Unavailable`].
-pub struct MetalBackend<'cf> {
+pub struct MetalBackend {
     never: Infallible,
-    kernels: PhantomData<&'cf ()>,
 }
 
-impl<'cf> MetalBackend<'cf> {
+impl MetalBackend {
     /// Always [`DeviceFailure::Unavailable`] on this host.
     pub fn new(
-        _kernels: &'cf dyn ConvolutionFunctionSet,
+        _kernels: &dyn ConvolutionFunctionSet,
         _stage_timing: bool,
     ) -> Result<Self, OperatorError> {
         Err(OperatorError::Device(DeviceFailure::Unavailable))
@@ -53,10 +49,20 @@ impl<'cf> MetalBackend<'cf> {
 
     /// Always [`DeviceFailure::Unavailable`] on this host.
     pub fn with_kernels(
-        _kernels: &DeviceKernels<'cf>,
+        _kernels: &DeviceKernels,
         _stage_timing: bool,
     ) -> Result<Self, OperatorError> {
         Err(OperatorError::Device(DeviceFailure::Unavailable))
+    }
+
+    /// Total device bytes of an accumulator for `layout`: primary `Complex32`
+    /// grid plus compensated rounding-loss grids (full-plane or half-plane).
+    #[must_use]
+    pub const fn grid_bytes(layout: &AccumulatorLayout) -> u64 {
+        let cells = layout.cells() as u64;
+        cells
+            .saturating_mul(size_of::<num_complex::Complex32>() as u64)
+            .saturating_add(crate::accumulator_extra_bytes(cells))
     }
 
     /// Always [`DeviceFailure::Unavailable`] on this host.
@@ -67,6 +73,31 @@ impl<'cf> MetalBackend<'cf> {
     /// Always [`DeviceFailure::Unavailable`] on this host.
     pub fn native_cells(_len: usize) -> Result<DeviceNativeCells, OperatorError> {
         Err(OperatorError::Device(DeviceFailure::Unavailable))
+    }
+
+    /// Unreachable: no backend exists on this host.
+    ///
+    /// # Errors
+    ///
+    /// None; no backend exists on this host.
+    pub fn reset_accumulators(
+        &mut self,
+        _accumulators: &mut [GridAccumulator],
+    ) -> Result<(), OperatorError> {
+        match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
+    ///
+    /// # Errors
+    ///
+    /// None; no backend exists on this host.
+    pub fn zero_native_cells(
+        &mut self,
+        _cells: &DeviceNativeCells,
+        _len: usize,
+    ) -> Result<(), OperatorError> {
+        match self.never {}
     }
 
     /// Unreachable: no backend exists on this host.
@@ -148,16 +179,34 @@ impl<'cf> MetalBackend<'cf> {
     ) -> Result<(), OperatorError> {
         match self.never {}
     }
+
+    /// Unreachable: no backend exists on this host.
+    ///
+    /// # Errors
+    ///
+    /// None; no backend exists on this host.
+    #[allow(clippy::too_many_arguments)]
+    pub fn predict_and_grid_residual(
+        &mut self,
+        _parts: &[SampleBlock<'_>],
+        _cell_indices: &[&[u32]],
+        _cf: &dyn ConvolutionFunctionSet,
+        _model: &PreparedModelGrids,
+        _acc: &mut GridAccumulator,
+        _predicted_out: &DeviceNativeCells,
+        _parallel: Option<ParallelFor<'_>>,
+    ) -> Result<(), OperatorError> {
+        match self.never {}
+    }
 }
 
-impl GridBackend for MetalBackend<'_> {
+impl GridBackend for MetalBackend {
     fn apply(
         &mut self,
         _block: &SampleBlock<'_>,
         _cf: &dyn ConvolutionFunctionSet,
         _work: Work<'_>,
     ) -> Result<(), OperatorError> {
-        let _ = self.kernels;
         match self.never {}
     }
 }

@@ -5,28 +5,31 @@
 use std::ops::Range;
 
 mod compensation;
+mod dispatch;
 mod fill;
 mod kernels;
 mod state;
 
 use casa_imaging_operator::{
     AccumulatorLayout, ConvolutionFunctionSet, DeviceCells, DeviceFailure, DeviceNativeCells,
-    GridAccumulator, GridBackend, GridScalar, GridStorage, Mode, NativeModel, NativeTarget,
-    NativeTerm, OperatorError, PreparedModelGrids, SampleBlock, Tile, Work,
+    GridAccumulator, GridBackend, GridScalar, GridStorage, HermitianSymmetry, Mode, NativeModel,
+    NativeTarget, NativeTerm, OperatorError, PreparedModelGrids, SampleBlock, Work,
 };
 use casa_numerics::cell_noise::{MetalNoiseParams, MetalNoiseRow, MetalNoiseTerm};
 use num_complex::{Complex32, Complex64};
+use objc2_foundation::NSRange;
 use objc2_metal::{
-    MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
-    MTLComputeCommandEncoder, MTLSize,
+    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
+    MTLCommandQueue, MTLComputeCommandEncoder, MTLSize,
 };
 
+use self::compensation::FoldTracker;
 pub use self::kernels::DeviceKernels;
 pub(super) use self::state::{Command, ring_host_bytes};
 use self::state::{Slot, Usage};
 
-use crate::device::{Buffer, Device, Pipeline};
-use crate::records::{Footprint, MAX_POLS, MAX_TERMS, Params, Targets, permutation_stride};
+use crate::device::{Buffer, Device};
+use crate::records::{MAX_POLS, MAX_TERMS, Params, Targets};
 use crate::{MAX_SUB, RING, SPLIT};
 
 /// The fewest samples in one sub-block: an `apply` is cut into at least
@@ -34,13 +37,15 @@ use crate::{MAX_SUB, RING, SPLIT};
 const MIN_SUB: usize = 512;
 
 /// The most taps per kernel cell for which one thread serves a whole
-/// sample, as the pre-refactor cube kernels did for their 7 × 7 taps;
-/// wider supports give each sample a SIMD group, whose lanes share its
-/// taps.
-const THREAD_TAPS: usize = 81;
+/// sample; wider supports give each sample a SIMD group, bucketed by W-plane
+/// table.
+pub(super) const THREAD_TAPS: usize = 81;
 
 /// Per-SIMD-group `SimdSpreadState` byte size in `threadgroup(1)`.
-const SIMD_SPREAD_STATE_BYTES: usize = 240;
+pub(super) const SIMD_SPREAD_STATE_BYTES: usize = 240;
+
+/// Per-SIMD-group `SimdSpreadDataPsfState` byte size in `threadgroup(1)`.
+pub(super) const SIMD_SPREAD_DATA_PSF_STATE_BYTES: usize = 304;
 
 /// The Metal implementation of [`GridBackend`] for one kernel set.
 ///
@@ -50,21 +55,17 @@ const SIMD_SPREAD_STATE_BYTES: usize = 240;
 /// Inside one `apply` the block is cut into sub-blocks over a ring of
 /// slots, so the host locates the samples of one sub-block while the
 /// device grids the previous ones. Accumulators must come from
-/// [`MetalBackend::accumulator`] (their cells live in memory the device
-/// addresses); model grids are copied to the device once and the copy is
-/// kept in the grids. Grids are `f32` (ADR-0016 decision 6): an `f64` accumulator or model
-/// is a programmer error and panics.
+/// [`MetalBackend::accumulator`] (full-plane or Hermitian half-plane);
+/// model grids are copied to the device once and the copy is kept in the
+/// grids. Grids are `f32` (ADR-0016 decision 6): an `f64` accumulator or
+/// model is a programmer error and panics.
 ///
 /// The backend uploads each kernel cell it meets once (sharing uploaded
 /// cells across every backend constructed from the same [`DeviceKernels`])
-/// and serves only the kernel set it was made for, which outlives it. The
-/// store's arena is reserved whole from the set's declared footprint
-/// ([`ConvolutionFunctionSet::tap_footprint`]) at its first upload, so it
-/// holds at most [`crate::kernel_bytes`] for an honest set and never
-/// grows while commands run.
-pub struct MetalBackend<'cf> {
+/// and serves only the kernel set it was made for, which outlives it.
+pub struct MetalBackend {
     device: &'static Device,
-    kernels: DeviceKernels<'cf>,
+    kernels: DeviceKernels,
     ring: Vec<Slot>,
     next: usize,
     usage: Usage,
@@ -74,6 +75,16 @@ pub struct MetalBackend<'cf> {
     /// The predictions of a [`Work::PredictNative`] batch, which stay on
     /// the device for the native model.
     batch: Buffer,
+    /// Per-plane dirty rectangles and `128×128` tile bitsets for deferred
+    /// compensated folds (#991).
+    fold_tracker: FoldTracker,
+    /// Committed `fold_grid_tiles` commands pending completion/timing.
+    fold_commands: Vec<Command>,
+    /// Chronologically latest grid-writing command committed to the shared
+    /// queue (spread or fold), used by `DeviceCells::defer`.
+    last_committed: Option<Command>,
+    /// Last auxiliary command (e.g., `zero_native_cells` blit).
+    aux_command: Option<Command>,
     /// The rows and terms of the last cell noise added
     /// ([`Self::add_cell_noise`]), made at the first and grown to the
     /// largest ([`crate::noise_bytes`]), and its command: the buffers are
@@ -87,12 +98,15 @@ pub struct MetalBackend<'cf> {
 pub type ParallelFor<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kernel {
+pub(super) enum Kernel {
     Spread,
-    /// Fused separable single-lane spread of Data and PSF weight terms.
+    /// Fused Data and PSF weight spread (separable single-lane, dense
+    /// single-lane, or dense/wide SIMD-group).
     SpreadDataPsf,
     Predict,
     Residual,
+    /// Single-pass gather -> `DeviceNativeCells` + residual spread.
+    PredictAndGridResidual,
     /// [`Kernel::Predict`] into the backend's batch buffer, phasor applied.
     PredictNative,
     /// The model at native cells from the batch buffer.
@@ -102,7 +116,7 @@ enum Kernel {
 }
 
 /// What the host does with a slot's output once its command completes.
-enum Readback<'o> {
+pub(super) enum Readback<'o> {
     None,
     /// `out = P · e^{−iφ}`.
     Prediction(&'o mut [Complex32]),
@@ -110,12 +124,12 @@ enum Readback<'o> {
     Residual(&'o mut [Complex32]),
 }
 
-impl<'cf> MetalBackend<'cf> {
+impl MetalBackend {
     /// A backend on the system's Metal device with its own kernel copy for
     /// `kernels`; with `stage_timing` it logs its usage when it drops
     /// ([`crate::METAL_STAGE_TIMING`]).
     pub fn new(
-        kernels: &'cf dyn ConvolutionFunctionSet,
+        kernels: &dyn ConvolutionFunctionSet,
         stage_timing: bool,
     ) -> Result<Self, OperatorError> {
         let shared = DeviceKernels::new(kernels)?;
@@ -126,7 +140,7 @@ impl<'cf> MetalBackend<'cf> {
     /// owners and predictors in a pass (#794); with `stage_timing` it logs
     /// its usage when it drops ([`crate::METAL_STAGE_TIMING`]).
     pub fn with_kernels(
-        kernels: &DeviceKernels<'cf>,
+        kernels: &DeviceKernels,
         stage_timing: bool,
     ) -> Result<Self, OperatorError> {
         let device = kernels.device();
@@ -145,6 +159,8 @@ impl<'cf> MetalBackend<'cf> {
                 norms: device.buffer(0)?,
                 out: device.buffer(0)?,
                 sources: device.buffer(0)?,
+                order: device.buffer(0)?,
+                buckets: Vec::new(),
             });
         }
         Ok(Self {
@@ -156,48 +172,191 @@ impl<'cf> MetalBackend<'cf> {
             stage_timing,
             defer_grid: false,
             batch: device.buffer(0)?,
+            fold_tracker: FoldTracker::new(),
+            fold_commands: Vec::new(),
+            last_committed: None,
+            aux_command: None,
             noise_rows: None,
             noise_terms: None,
             noise_command: None,
         })
     }
 
-    /// This backend, leaving grid-only work ([`Work::Grid`], and
-    /// [`Work::ResidualGrid`] without residual samples) running on the
-    /// device when `apply` returns, so the host can prepare the next work
-    /// meanwhile. The accumulator's cells wait for it before the host next
-    /// reaches them ([`DeviceCells::defer`]).
-    ///
-    /// Only [`Self::complete`], or a later `apply` that reuses the work's
-    /// slot, reports a deferred dispatch that failed; reading the cells or
-    /// dropping the backend does not, so a caller calls `complete` before
-    /// it trusts the grids.
+    /// Total device bytes of an accumulator for `layout`: primary `Complex32`
+    /// grid plus two compensated rounding-loss grids (full-plane or
+    /// Hermitian half-plane).
+    #[must_use]
+    pub const fn grid_bytes(layout: &AccumulatorLayout) -> u64 {
+        let cells = layout.cells() as u64;
+        cells
+            .saturating_mul(size_of::<Complex32>() as u64)
+            .saturating_add(crate::accumulator_extra_bytes(cells))
+    }
+
+    /// This backend, leaving grid-only work ([`Work::Grid`],
+    /// [`Work::ResidualGrid`] without residual samples, and
+    /// [`Self::predict_and_grid_residual`]) running on the device when
+    /// `apply` returns, so the host can prepare the next work meanwhile.
     #[must_use]
     pub fn with_deferred_grid_completion(mut self) -> Self {
         self.defer_grid = true;
         self
     }
 
-    /// Wait for every dispatch still running, and report the first that
-    /// failed.
+    /// Flush any deferred compensated folds, wait for every dispatch still
+    /// running, and report the first that failed.
     ///
     /// # Errors
     ///
     /// [`OperatorError::Device`] when a dispatch failed on the device.
     pub fn complete(&mut self) -> Result<(), OperatorError> {
-        let mut result = Ok(());
+        let mut result = self.flush_folds(true).map(|_| ());
         for slot in 0..RING {
             let waited = self.wait(slot).map(|_| ());
             if result.is_ok() {
                 result = waited;
             }
         }
+        let folds = self.wait_folds();
+        if result.is_ok() {
+            result = folds;
+        }
+        let aux = self.wait_aux();
+        if result.is_ok() {
+            result = aux;
+        }
         let noise = self.wait_noise();
         if result.is_ok() {
             result = noise;
         }
+        self.last_committed = None;
         self.usage.failed |= result.is_err();
         result
+    }
+
+    /// Drain pending GPU work, clear deferred fold-tracking state (skipping
+    /// redundant final folds on grids being zeroed), and zero every
+    /// accumulator in `accumulators` (cells, compensation tails, and `sumwt`)
+    /// so this backend and its accumulators can be reused across major cycles
+    /// without buffer reallocation churn.
+    ///
+    /// Passing an empty slice drains pending work and clears deferred fold
+    /// state.
+    ///
+    /// # Errors
+    ///
+    /// [`OperatorError::Device`] when an earlier deferred dispatch failed.
+    pub fn reset_accumulators(
+        &mut self,
+        accumulators: &mut [GridAccumulator],
+    ) -> Result<(), OperatorError> {
+        let tracked_ptr = self.fold_tracker.tracked_grid_ptr();
+        let clearing_tracked = accumulators.is_empty()
+            || tracked_ptr.is_some_and(|ptr| {
+                accumulators.iter().any(|acc| {
+                    acc.storage()
+                        .device()
+                        .and_then(|c| c.owner().downcast_ref::<Buffer>())
+                        .is_some_and(|b| b.contents().as_ptr() as usize == ptr)
+                })
+            });
+        let mut result = if clearing_tracked {
+            self.fold_tracker.clear();
+            Ok(())
+        } else {
+            self.flush_folds(true).map(|_| ())
+        };
+        for slot in 0..RING {
+            let waited = self.wait(slot).map(|_| ());
+            if result.is_ok() {
+                result = waited;
+            }
+        }
+        let folds = self.wait_folds();
+        if result.is_ok() {
+            result = folds;
+        }
+        let aux = self.wait_aux();
+        if result.is_ok() {
+            result = aux;
+        }
+        let noise = self.wait_noise();
+        if result.is_ok() {
+            result = noise;
+        }
+        for acc in accumulators {
+            acc.reset();
+        }
+        self.last_committed = None;
+        self.usage.failed |= result.is_err();
+        result
+    }
+
+    /// Zero the first `len` `Complex32` elements of `cells` on the GPU using
+    /// a blit command on the shared queue (no host sync; ordered before later
+    /// compute commands).
+    ///
+    /// # Errors
+    ///
+    /// [`OperatorError::Device`] if command encoding fails.
+    ///
+    /// # Panics
+    ///
+    /// When `cells` are not from [`Self::native_cells`] or `len > cells.len()`.
+    pub fn zero_native_cells(
+        &mut self,
+        cells: &DeviceNativeCells,
+        len: usize,
+    ) -> Result<(), OperatorError> {
+        assert!(
+            len <= cells.len(),
+            "zero_native_cells length exceeds buffer"
+        );
+        if len == 0 {
+            return Ok(());
+        }
+        let native = cells
+            .owner()
+            .downcast_ref::<Buffer>()
+            .expect("zero_native_cells requires cells from MetalBackend::native_cells");
+        let bytes = len * size_of::<Complex32>();
+        let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
+        let device = self.device;
+        let command = objc2::rc::autoreleasepool(|_| {
+            let command = device.queue.commandBuffer().ok_or(failed.clone())?;
+            let encoder = command.blitCommandEncoder().ok_or(failed)?;
+            encoder.fillBuffer_range_value(&native.raw, NSRange::new(0, bytes), 0);
+            encoder.endEncoding();
+            command.commit();
+            Ok::<_, OperatorError>(Command(command))
+        })?;
+        // Retire a previous aux command if already done; wait only if needed
+        // in complete().
+        if let Some(prev) = self.aux_command.replace(command) {
+            let status = prev.0.status();
+            if status == MTLCommandBufferStatus::Error {
+                let code = prev.0.error().map_or(-1, |e| e.code() as i64);
+                return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+            }
+        }
+        Ok(())
+    }
+
+    fn wait_aux(&mut self) -> Result<(), OperatorError> {
+        let Some(Command(command)) = self.aux_command.take() else {
+            return Ok(());
+        };
+        let started = std::time::Instant::now();
+        command.waitUntilCompleted();
+        self.usage.wait += started.elapsed();
+        if self.stage_timing {
+            self.usage.completed(&command, false);
+        }
+        if command.status() == MTLCommandBufferStatus::Error {
+            let code = command.error().map_or(-1, |error| error.code() as i64);
+            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+        }
+        Ok(())
     }
 
     /// Wait for the last cell noise's command, if any.
@@ -220,12 +379,7 @@ impl<'cf> MetalBackend<'cf> {
 
     /// Add the noise of `terms`, in order, to every sample of the first
     /// `rows.len()` rows of `cells`, `channels × correlations` complex
-    /// samples a row, on the device: the draws of
-    /// `casa_numerics::cell_noise::CellNoise::add_to_row` for each row's
-    /// number and autocorrelation flag, from the same source run on the
-    /// device. The work runs after the work already committed that writes
-    /// the cells (one queue, tracked buffers) and is left running;
-    /// [`Self::complete`] waits for it.
+    /// samples a row, on the device.
     ///
     /// # Errors
     ///
@@ -307,8 +461,8 @@ impl<'cf> MetalBackend<'cf> {
     }
 
     /// `len` zeroed model values at native cells (`npol` per cell) in memory
-    /// the device addresses, for [`Work::PredictNative`] to form and
-    /// [`Work::NativeResidualGrid`] to read on any backend of this device.
+    /// the device addresses, for [`Work::PredictNative`],
+    /// [`Work::NativeResidualGrid`], or [`Self::predict_and_grid_residual`].
     pub fn native_cells(len: usize) -> Result<DeviceNativeCells, OperatorError> {
         let device = Device::shared()?;
         let buffer = device.buffer(len * size_of::<Complex32>())?;
@@ -319,30 +473,22 @@ impl<'cf> MetalBackend<'cf> {
         Ok(unsafe { DeviceNativeCells::new(pointer, len, Box::new(buffer)) })
     }
 
-    /// A zeroed accumulator for `layout` whose cells live in memory the
-    /// device addresses ([`GridStorage::Device`]).
+    /// A zeroed accumulator for `layout` (full-plane or Hermitian half-plane)
+    /// whose cells live in memory the device addresses ([`GridStorage::Device`]).
     pub fn accumulator(layout: AccumulatorLayout) -> Result<GridAccumulator, OperatorError> {
-        assert!(
-            !layout.is_half_plane(),
-            "Metal accumulators require full-plane layouts"
-        );
         let device = Device::shared()?;
         let cells = layout.cells();
         let extra = crate::accumulator_extra_bytes(cells as u64) as usize;
         if cells > u32::MAX as usize / 2 {
             return Err(OperatorError::Device(DeviceFailure::Allocation {
-                bytes: cells as u64 * size_of::<Complex32>() as u64 + extra as u64,
+                bytes: Self::grid_bytes(&layout),
             }));
         }
         let buffer = device.buffer(cells * size_of::<Complex32>() + extra)?;
         let pointer = buffer.contents().cast::<Complex32>();
         // SAFETY: the buffer holds `cells` zeroed, 16-byte aligned complex
-        // values and lives as long as its owner box (and as long as any
-        // command that binds it, which Metal retains). The host reaches it
-        // only through these cells. The device writes it inside `apply`,
-        // which holds `&mut` to the accumulator, and afterwards only while
-        // work recorded with `DeviceCells::defer` runs, which the cells wait
-        // for before the host reaches them.
+        // values plus `extra` bytes of zeroed compensation scratch and lives
+        // as long as its owner box.
         let clear_len = cells + extra / size_of::<Complex32>();
         let cells = unsafe { DeviceCells::new(pointer, cells, clear_len, Box::new(buffer)) };
         Ok(GridAccumulator::with_storage(
@@ -351,11 +497,7 @@ impl<'cf> MetalBackend<'cf> {
         ))
     }
 
-    /// Bytes the shared kernel store holds for uploaded kernel copies: the
-    /// device arenas and table buffer, and the host's table records, norm
-    /// tables and their map. At most [`crate::kernel_bytes`] of its set, whose
-    /// declared footprint the arena and table buffer were reserved from
-    /// (#793 review).
+    /// Bytes the shared kernel store holds for uploaded kernel copies.
     #[must_use]
     pub fn kernel_bytes_held(&self) -> u64 {
         self.kernels.bytes_held()
@@ -363,12 +505,27 @@ impl<'cf> MetalBackend<'cf> {
 
     /// The constants of one dispatch over `targets`; `weighted` spreads the
     /// weights (PSF and weight image) instead of the values.
-    fn params(&self, block: &SampleBlock<'_>, targets: &Targets<'_>, weighted: bool) -> Params {
-        let mueller = self.kernels.cf().mueller();
+    pub(super) fn params(
+        &self,
+        cf: &dyn ConvolutionFunctionSet,
+        block: &SampleBlock<'_>,
+        targets: &Targets<'_>,
+        weighted: bool,
+    ) -> Params {
+        let mueller = cf.mueller();
         let gpols = mueller.grid_pols();
         assert!(
             gpols <= MAX_POLS && block.npol <= MAX_POLS,
             "the Metal kernels serve at most {MAX_POLS} polarizations"
+        );
+        let adjoint_hp = targets
+            .adjoint
+            .as_ref()
+            .is_some_and(|(layout, _)| layout.is_half_plane());
+        let model_hp = targets.model.is_some_and(AccumulatorLayout::is_half_plane);
+        assert!(
+            !(adjoint_hp || model_hp) || cf.hermitian_symmetry() != HermitianSymmetry::None,
+            "half-plane Metal grids require Hermitian symmetry"
         );
         let table = |forward: bool| {
             [false, true].map(|w_positive| {
@@ -377,31 +534,19 @@ impl<'cf> MetalBackend<'cf> {
         };
         let shape =
             |extent: [usize; 2]| extent.map(|n| u32::try_from(n).expect("grid extent fits u32"));
-        if let Some(model) = targets.model {
-            assert!(
-                !model.is_half_plane(),
-                "Metal kernels require full-plane model grids"
-            );
-        }
         let model_terms = targets.model.map_or(0, AccumulatorLayout::terms);
         let (terms, term_base, term_count, tile) = match &targets.adjoint {
-            Some((layout, range)) => {
-                assert!(
-                    !layout.is_half_plane(),
-                    "Metal kernels require full-plane accumulators"
-                );
-                (layout.terms(), range.start, range.len(), layout.tile())
-            }
+            Some((layout, range)) => (layout.terms(), range.start, range.len(), layout.tile()),
             None => {
                 let model = targets.model.expect("a prediction has model grids");
-                (
-                    model_terms,
-                    0,
-                    model_terms,
-                    Tile::full(model.geometry().grid_shape()),
-                )
+                (model_terms, 0, model_terms, model.tile())
             }
         };
+        let model_tile = targets.model.map_or(tile, AccumulatorLayout::tile);
+        let grid_shape = targets.adjoint.as_ref().map_or_else(
+            || targets.model.expect("a target").geometry().grid_shape(),
+            |(layout, _)| layout.geometry().grid_shape(),
+        );
         assert!(
             term_count <= MAX_TERMS,
             "the Metal kernels serve at most {MAX_TERMS} terms"
@@ -423,10 +568,9 @@ impl<'cf> MetalBackend<'cf> {
             stride: 0,
             tile_shape: shape(tile.shape),
             tile_origin: shape(tile.origin),
-            grid_shape: shape(targets.adjoint.as_ref().map_or_else(
-                || targets.model.expect("a target").geometry().grid_shape(),
-                |(layout, _)| layout.geometry().grid_shape(),
-            )),
+            grid_shape: shape(grid_shape),
+            model_shape: shape(model_tile.shape),
+            model_origin: shape(model_tile.origin),
             adjoint: table(false),
             forward: table(true),
             compensation: targets
@@ -436,21 +580,20 @@ impl<'cf> MetalBackend<'cf> {
             ramp_stride: 0,
             psf_term_base: 0,
             psf_term_count: 0,
+            bucket_offset: 0,
+            use_order: 0,
             _pad: 0,
         }
     }
 
-    /// Prepare, commit and complete `kernel` over every sample of `block`.
-    /// Grid-only work into `cells` is left running when the backend defers
-    /// grid completion; the cells then wait for it. With `leave_running`
-    /// every sub-block is left running: work that writes only device
-    /// buffers later device work reads ([`Kernel::PredictNative`]), its
-    /// slots retired on reuse or by [`Self::complete`].
+    /// Prepare, commit and complete `kernel` over every sample of `parts`.
     #[allow(clippy::too_many_arguments)]
-    fn run(
+    pub(super) fn run(
         &mut self,
         kernel: Kernel,
+        cf: &dyn ConvolutionFunctionSet,
         parts: &[SampleBlock<'_>],
+        cell_indices: Option<&[&[u32]]>,
         targets: &Targets<'_>,
         mut sumwt: Option<&mut [f64]>,
         cells: Option<&DeviceCells>,
@@ -467,6 +610,15 @@ impl<'cf> MetalBackend<'cf> {
                 .downcast_ref::<Buffer>()
                 .expect("the Metal backend grids into accumulators from MetalBackend::accumulator")
         });
+        let half_plane = targets
+            .adjoint
+            .as_ref()
+            .is_some_and(|(l, _)| l.is_half_plane())
+            || targets.model.is_some_and(AccumulatorLayout::is_half_plane);
+        let plane_count = targets
+            .adjoint
+            .as_ref()
+            .map_or(0, |(layout, _)| layout.planes().len());
         let reads_back = !matches!(readback, Readback::None);
         assert!(
             !reads_back || parts.len() == 1,
@@ -477,17 +629,18 @@ impl<'cf> MetalBackend<'cf> {
         let sub = samples.div_ceil(SPLIT).clamp(MIN_SUB, MAX_SUB);
         self.usage.applies += 1;
         self.usage.samples += samples as u64;
-        if matches!(kernel, Kernel::Predict | Kernel::PredictNative) {
+        if matches!(
+            kernel,
+            Kernel::Predict | Kernel::PredictNative | Kernel::PredictAndGridResidual
+        ) {
             self.usage.predicted += samples as u64;
         }
         self.usage.sub_blocks += samples.div_ceil(sub) as u64;
-        // A misplaced sample panics in `prepare` after earlier sub-blocks are
-        // committed: drain the ring before the panic leaves `apply`, so the
-        // device never writes the accumulator once the caller holds it again.
+        if let Some(grid) = grid {
+            self.prepare_fold_target(grid, &params, plane_count)?;
+        }
+
         let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // Each sub-block takes up to `sub` samples from the parts in
-            // order: one or more (part, range) segments.
-            let mut footprint = Footprint::EMPTY;
             let mut segments = Vec::new();
             let (mut part, mut offset, mut start) = (0, 0, 0);
             while start < samples {
@@ -510,19 +663,22 @@ impl<'cf> MetalBackend<'cf> {
                 let started = std::time::Instant::now();
                 for (part, range) in &segments {
                     self.usage.uploaded_cells +=
-                        self.kernels.learn(&parts[*part], range.clone(), targets)?;
+                        self.kernels
+                            .learn(cf, &parts[*part], range.clone(), targets)?;
                 }
                 let filled = self.fill(
                     slot,
                     kernel,
+                    cf,
                     parts,
+                    cell_indices,
                     &segments,
                     targets,
                     sumwt.as_deref_mut(),
                     parallel,
                 );
                 self.usage.prepare += started.elapsed();
-                footprint.merge(filled?);
+                let dirty = filled?;
                 self.commit(
                     slot,
                     kernel,
@@ -531,12 +687,17 @@ impl<'cf> MetalBackend<'cf> {
                     native,
                     params,
                     start..start + count,
+                    dirty.has_ramp,
+                    half_plane,
                 )?;
                 self.ring[slot].reads_back = reads_back;
+                if grid.is_some() {
+                    self.record_and_maybe_fold(&dirty)?;
+                }
                 start += count;
             }
-            if let Some(grid) = grid {
-                self.finish_grid(grid, &params, footprint)?;
+            if grid.is_some() && !defer {
+                self.flush_folds(true)?;
             }
             Ok::<_, OperatorError>(())
         }));
@@ -544,21 +705,17 @@ impl<'cf> MetalBackend<'cf> {
             return Ok(());
         }
         if defer && matches!(dispatched, Ok(Ok(()))) {
-            let last = (self.next + RING - 1) % RING;
-            let pending = self.ring[last].command.clone();
-            let pending = self.ring[last].fold_command.clone().or(pending);
-            if let Some(command) = pending {
+            if let Some(command) = self.last_committed.clone() {
                 let cells = cells.expect("deferred work has cells");
-                // SAFETY: every command that writes these cells, from any
-                // backend, goes to the one process-wide queue
-                // (`Device::shared`), and the grid buffer is tracked, so
-                // the device runs them in commit order: once this apply's
-                // last command completes, every write issued so far has.
-                // Later device writes come only from later applies, which
-                // record their own wait.
+                // SAFETY: every command that writes these cells goes to the
+                // shared queue in commit order; waiting on the latest
+                // committed command ensures all prior writes completed.
                 unsafe { cells.defer(Box::new(move || command.wait_until_completed())) };
             }
             return Ok(());
+        }
+        if dispatched.is_err() {
+            self.fold_tracker.clear();
         }
         let mut drained = Ok(());
         for slot in 0..RING {
@@ -566,6 +723,10 @@ impl<'cf> MetalBackend<'cf> {
             if drained.is_ok() {
                 drained = retired;
             }
+        }
+        let folds = self.wait_folds();
+        if drained.is_ok() {
+            drained = folds;
         }
         let result = match dispatched {
             Ok(outcome) => outcome.and(drained),
@@ -575,176 +736,6 @@ impl<'cf> MetalBackend<'cf> {
             }
         };
         self.usage.failed |= result.is_err();
-        result
-    }
-
-    /// Encode and commit `kernel` over the samples (or, for
-    /// [`Kernel::NativeModel`], the native terms) in slot `slot`.
-    #[allow(clippy::too_many_arguments)]
-    fn commit(
-        &mut self,
-        slot_index: usize,
-        kernel: Kernel,
-        grid: Option<&Buffer>,
-        model: Option<&Buffer>,
-        native: Option<&Buffer>,
-        mut params: Params,
-        range: Range<usize>,
-    ) -> Result<(), OperatorError> {
-        let failed = OperatorError::Device(DeviceFailure::CommandFailed { code: -1 });
-        let device = self.device;
-        let kernel_state = self.kernels.read_state();
-        let single = kernel_state.widest <= THREAD_TAPS
-            || matches!(kernel, Kernel::NativeModel | Kernel::SpreadDataPsf);
-        let pipeline: &Pipeline = match (kernel, single) {
-            (Kernel::Spread | Kernel::NativeResidual, true) => &device.spread_single,
-            (Kernel::Spread | Kernel::NativeResidual, false) => &device.spread,
-            (Kernel::SpreadDataPsf, _) => &device.spread_single_data_psf,
-            (Kernel::Predict | Kernel::PredictNative, true) => &device.predict_single,
-            (Kernel::Predict | Kernel::PredictNative, false) => &device.predict,
-            (Kernel::Residual, true) => &device.residual_single,
-            (Kernel::Residual, false) => &device.residual,
-            (Kernel::NativeModel, _) => &device.native,
-        };
-        params.samples = range.len() as u32;
-        params.native = u32::from(matches!(
-            kernel,
-            Kernel::PredictNative | Kernel::NativeResidual
-        ));
-        // Kernels that add into the grid serve samples in a spread order
-        // (`permutation_stride`); predictions read the model in sample order.
-        params.stride = match kernel {
-            Kernel::Spread | Kernel::SpreadDataPsf | Kernel::NativeResidual | Kernel::Residual => {
-                permutation_stride(range.len())
-            }
-            Kernel::Predict | Kernel::PredictNative | Kernel::NativeModel => 0,
-        };
-        if kernel == Kernel::PredictNative {
-            params.batch_offset = u32::try_from(range.start).expect("a batch fits u32 indices");
-        }
-        let (lanes, samples_per_group, threads, ramp_bytes, state_bytes) = if single {
-            params.ramp_stride = 0;
-            (1, pipeline.threads, pipeline.threads, None, None)
-        } else {
-            let stride = kernel_state.ramp_stride;
-            let needs_state = matches!(
-                kernel,
-                Kernel::Spread | Kernel::NativeResidual | Kernel::Residual
-            );
-            let ramp_per_sample = stride * size_of::<[f32; 2]>();
-            let tg_pair = |n: usize| -> (usize, Option<usize>, usize) {
-                let ramp = (n * ramp_per_sample).max(16).next_multiple_of(16);
-                let state = needs_state.then_some(n * SIMD_SPREAD_STATE_BYTES);
-                (ramp, state, ramp + state.unwrap_or(0))
-            };
-            let min_tg = tg_pair(1).2;
-            if min_tg > device.max_tg_bytes {
-                return Err(OperatorError::Device(DeviceFailure::Allocation {
-                    bytes: min_tg as u64,
-                }));
-            }
-            let samples_per_group = (1..=pipeline.samples_per_group)
-                .rev()
-                .find(|&n| tg_pair(n).2 <= device.max_tg_bytes)
-                .unwrap_or(1);
-            let (ramp_bytes, state_bytes, _) = tg_pair(samples_per_group);
-            let threads = samples_per_group * pipeline.width;
-            params.ramp_stride = stride as u32;
-            (
-                pipeline.width,
-                samples_per_group,
-                threads,
-                Some(ramp_bytes),
-                state_bytes,
-            )
-        };
-        params.lanes = lanes as u32;
-        let batch = &self.batch;
-        let slot = &mut self.ring[slot_index];
-        let result = objc2::rc::autoreleasepool(|_| {
-            let command = device.queue.commandBuffer().ok_or(failed.clone())?;
-            let encoder = command.computeCommandEncoder().ok_or(failed)?;
-            encoder.setComputePipelineState(&pipeline.state);
-            let bind = |buffer: &Buffer, index: usize| {
-                // SAFETY: the command buffer retains every buffer it binds,
-                // so each outlives the command; the host reaches the slot
-                // buffers only after `wait`, and the grid's cells only
-                // through their deferred wait. Indices match the kernels.
-                unsafe { encoder.setBuffer_offset_atIndex(Some(&buffer.raw), 0, index) };
-            };
-            bind(&kernel_state.table_buffer, 3);
-            bind(&kernel_state.rows.buffer, 4);
-            bind(&kernel_state.dense.buffer, 5);
-            match kernel {
-                Kernel::Spread | Kernel::SpreadDataPsf | Kernel::NativeResidual => {
-                    bind(&slot.records, 0);
-                    bind(&slot.values, 1);
-                    bind(&slot.weights, 2);
-                    bind(grid.expect("spreading has a grid"), 6);
-                    // Read only for a residual at native channels.
-                    bind(&slot.sources, 8);
-                    bind(native.unwrap_or(&slot.out), 9);
-                }
-                Kernel::Predict | Kernel::PredictNative => {
-                    bind(&slot.records, 0);
-                    bind(&slot.norms, 1);
-                    // The phasors, read only for a native prediction.
-                    bind(&slot.values, 2);
-                    bind(model.expect("prediction has a model"), 6);
-                    let out = if kernel == Kernel::Predict {
-                        &slot.out
-                    } else {
-                        batch
-                    };
-                    bind(out, 8);
-                }
-                Kernel::NativeModel => {
-                    bind(&slot.sources, 0);
-                    bind(batch, 8);
-                    bind(native.expect("the native model has cells"), 9);
-                }
-                Kernel::Residual => {
-                    bind(&slot.records, 0);
-                    bind(&slot.values, 1);
-                    bind(&slot.weights, 2);
-                    bind(grid.expect("the residual has a grid"), 6);
-                    bind(&slot.out, 8);
-                    bind(model.expect("the residual has a model"), 9);
-                    bind(&slot.norms, 10);
-                }
-            }
-            let pointer = std::ptr::NonNull::from(&params).cast();
-            // SAFETY: Metal copies the `Params` bytes during the call.
-            unsafe { encoder.setBytes_length_atIndex(pointer, size_of::<Params>(), 7) };
-            if let Some(bytes) = ramp_bytes {
-                // SAFETY: multi-lane `spread`, `predict`, and `residual` declare
-                // `[[threadgroup(0)]]`, and `bytes` is nonzero and 16-byte aligned.
-                unsafe { encoder.setThreadgroupMemoryLength_atIndex(bytes, 0) };
-            }
-            if let Some(bytes) = state_bytes {
-                // SAFETY: multi-lane `spread` and `residual` declare
-                // `[[threadgroup(1)]]`, and `bytes` is nonzero and 16-byte aligned.
-                unsafe { encoder.setThreadgroupMemoryLength_atIndex(bytes, 1) };
-            }
-            encoder.dispatchThreadgroups_threadsPerThreadgroup(
-                MTLSize {
-                    width: range.len().div_ceil(samples_per_group),
-                    height: 1,
-                    depth: 1,
-                },
-                MTLSize {
-                    width: threads,
-                    height: 1,
-                    depth: 1,
-                },
-            );
-            encoder.endEncoding();
-            command.commit();
-            slot.command = Some(Command(command));
-            slot.range = range;
-            Ok(())
-        });
-        drop(kernel_state);
         result
     }
 
@@ -841,10 +832,8 @@ impl<'cf> MetalBackend<'cf> {
     }
 }
 
-impl Drop for MetalBackend<'_> {
+impl Drop for MetalBackend {
     fn drop(&mut self) {
-        // Deferred grid work may still run; a backend dropped without
-        // `complete` waits for it, and its usage says whether it failed.
         let _ = self.complete();
         if self.stage_timing {
             self.usage.log();
@@ -867,13 +856,13 @@ fn holding<'b>(
 }
 
 /// The device cells of an accumulator from [`MetalBackend::accumulator`].
-fn device_cells(storage: &GridStorage) -> &DeviceCells {
+pub(super) fn device_cells(storage: &GridStorage) -> &DeviceCells {
     storage
         .device()
         .expect("the Metal backend grids into accumulators from MetalBackend::accumulator")
 }
 
-impl GridBackend for MetalBackend<'_> {
+impl GridBackend for MetalBackend {
     fn apply(
         &mut self,
         block: &SampleBlock<'_>,
@@ -884,13 +873,8 @@ impl GridBackend for MetalBackend<'_> {
     }
 }
 
-impl MetalBackend<'_> {
-    /// [`GridBackend::apply`] over `parts` taken as one block in order, so
-    /// a caller whose samples sit in several buffers copies none of them
-    /// into one: each ring sub-block is filled from the parts directly.
-    /// Work read back ([`Work::Predict`], a [`Work::ResidualGrid`] that
-    /// hands back its residual samples) and [`Work::PredictNative`] take
-    /// one part.
+impl MetalBackend {
+    /// [`GridBackend::apply`] over `parts` taken as one block in order.
     ///
     /// # Errors
     ///
@@ -918,7 +902,7 @@ impl MetalBackend<'_> {
         parallel: Option<ParallelFor<'_>>,
     ) -> Result<(), OperatorError> {
         assert!(
-            std::ptr::addr_eq(cf, self.kernels.cf()),
+            self.kernels.matches_cf(cf),
             "a Metal backend serves the kernel set it was made for"
         );
         for part in parts {
@@ -938,45 +922,125 @@ impl MetalBackend<'_> {
             let [block] = parts else {
                 panic!("a native prediction is one block");
             };
-            // Rows that placed nothing still have their cells written.
             let NativeTarget::Device(cells) = model else {
                 panic!(
                     "the Metal backend forms the model in cells from MetalBackend::native_cells"
                 );
             };
-            return self.predict_native(block, grids, terms, cells, add, parallel);
+            return self.predict_native(cf, block, grids, terms, cells, add, parallel);
         }
         if parts.iter().all(SampleBlock::is_empty) {
             return Ok(());
         }
         match work {
-            Work::Grid { mode, acc } => self.grid(parts, mode, acc, parallel),
+            Work::Grid { mode, acc } => self.grid(cf, parts, mode, acc, parallel),
             Work::Predict { model, out } => {
                 let [block] = parts else {
                     panic!("a prediction read back is one block");
                 };
-                self.predict(block, model, out, parallel)
+                self.predict(cf, block, model, out, parallel)
             }
             Work::ResidualGrid {
                 model,
                 acc,
                 residual_out,
-            } => self.residual(parts, model, acc, residual_out, parallel),
+            } => self.residual(cf, parts, model, acc, residual_out, parallel),
             Work::NativeResidualGrid { model, acc } => {
                 let NativeModel::Device(cells) = model else {
                     panic!(
                         "the Metal backend reads the model from cells from MetalBackend::native_cells"
                     );
                 };
-                self.native_residual(parts, cells, acc, parallel)
+                self.native_residual(cf, parts, cells, acc, parallel)
             }
             Work::PredictNative { .. } => unreachable!("dispatched above"),
         }
     }
 
+    /// Single-pass predict-and-grid-residual for single-domain direct/nearest
+    /// `savemodel`: gathers `P_shifted` from `model`, writes
+    /// `P_shifted · e^{−iφ}` into `predicted_out` at `cell_indices[p][i]`
+    /// (skipping [`casa_imaging_operator::NO_CELL`], even when a sample's
+    /// imaging weight is zero), and spreads `values − P_shifted · weights`
+    /// into `acc` in one GPU pass.
+    ///
+    /// Call [`Self::complete`] before reading `predicted_out.host_cells()`.
+    ///
+    /// # Errors
+    ///
+    /// As [`GridBackend::apply`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn predict_and_grid_residual(
+        &mut self,
+        parts: &[SampleBlock<'_>],
+        cell_indices: &[&[u32]],
+        cf: &dyn ConvolutionFunctionSet,
+        model: &PreparedModelGrids,
+        acc: &mut GridAccumulator,
+        predicted_out: &DeviceNativeCells,
+        parallel: Option<ParallelFor<'_>>,
+    ) -> Result<(), OperatorError> {
+        assert!(
+            self.kernels.matches_cf(cf),
+            "a Metal backend serves the kernel set it was made for"
+        );
+        assert_eq!(
+            parts.len(),
+            cell_indices.len(),
+            "cell_indices must have one slice per SampleBlock"
+        );
+        for (part, indices) in parts.iter().zip(cell_indices) {
+            assert_eq!(
+                part.npol,
+                cf.mueller().visibility_pols(),
+                "block polarizations must match the kernel set routing"
+            );
+            assert_eq!(
+                part.len(),
+                indices.len(),
+                "cell_indices slice length must match SampleBlock length"
+            );
+        }
+        if parts.iter().all(SampleBlock::is_empty) {
+            return Ok(());
+        }
+        let native = predicted_out
+            .owner()
+            .downcast_ref::<Buffer>()
+            .expect("predict_and_grid_residual requires cells from MetalBackend::native_cells");
+        let model_buf = self.model_copy(model)?;
+        let (layout, storage, sumwt) = acc.backend_parts();
+        let terms = layout
+            .term_range(Mode::Data)
+            .expect("residual gridding needs the data terms");
+        let targets = Targets {
+            mode: Mode::Data,
+            adjoint: Some((layout, terms)),
+            psf_terms: None,
+            model: Some(model.layout()),
+        };
+        let params = self.params(cf, &parts[0], &targets, false);
+        self.run(
+            Kernel::PredictAndGridResidual,
+            cf,
+            parts,
+            Some(cell_indices),
+            &targets,
+            sumwt,
+            Some(device_cells(storage)),
+            Some(model_buf),
+            Some(native),
+            Readback::None,
+            false,
+            params,
+            parallel,
+        )
+    }
+
     /// [`Work::Grid`]: spread values (data) or weights (PSF, weight image).
     fn grid(
         &mut self,
+        cf: &dyn ConvolutionFunctionSet,
         parts: &[SampleBlock<'_>],
         mode: Mode,
         acc: &mut GridAccumulator,
@@ -992,10 +1056,12 @@ impl MetalBackend<'_> {
             psf_terms: None,
             model: None,
         };
-        let params = self.params(&parts[0], &targets, mode != Mode::Data);
+        let params = self.params(cf, &parts[0], &targets, mode != Mode::Data);
         self.run(
             Kernel::Spread,
+            cf,
             parts,
+            None,
             &targets,
             sumwt,
             Some(device_cells(storage)),
@@ -1011,6 +1077,7 @@ impl MetalBackend<'_> {
     /// [`Work::Predict`]: gather and normalise, phasor applied on read-back.
     fn predict(
         &mut self,
+        cf: &dyn ConvolutionFunctionSet,
         block: &SampleBlock<'_>,
         model: &PreparedModelGrids,
         out: &mut [Complex32],
@@ -1028,10 +1095,12 @@ impl MetalBackend<'_> {
             psf_terms: None,
             model: Some(model.layout()),
         };
-        let params = self.params(block, &targets, false);
+        let params = self.params(cf, block, &targets, false);
         self.run(
             Kernel::Predict,
+            cf,
             std::slice::from_ref(block),
+            None,
             &targets,
             None,
             None,
@@ -1045,12 +1114,11 @@ impl MetalBackend<'_> {
     }
 
     /// [`Work::PredictNative`]: predict the batch into the backend's batch
-    /// buffer, then form the model at each term's cell, leaving both
-    /// running: device work that reads the cells later runs after them
-    /// (one queue, tracked buffers), and their slots are retired on reuse
-    /// or by [`Self::complete`].
+    /// buffer, then form the model at each term's cell, leaving both running.
+    #[allow(clippy::too_many_arguments)]
     fn predict_native(
         &mut self,
+        cf: &dyn ConvolutionFunctionSet,
         block: &SampleBlock<'_>,
         grids: &PreparedModelGrids,
         terms: &[NativeTerm],
@@ -1064,9 +1132,6 @@ impl MetalBackend<'_> {
             .expect("the Metal backend forms the model in cells from MetalBackend::native_cells");
         let bytes = block.len() * block.npol * size_of::<Complex32>();
         if self.batch.bytes < bytes {
-            // Exactly the block, so the batch stays within its charge
-            // (`batch_bytes` of the largest block); commands still running
-            // keep the old buffer.
             self.batch = self.device.buffer(bytes)?;
         }
         let targets = Targets {
@@ -1075,12 +1140,14 @@ impl MetalBackend<'_> {
             psf_terms: None,
             model: Some(grids.layout()),
         };
-        let mut params = self.params(block, &targets, false);
+        let mut params = self.params(cf, block, &targets, false);
         if !block.is_empty() {
             let buffer = self.model_copy(grids)?;
             self.run(
                 Kernel::PredictNative,
+                cf,
                 std::slice::from_ref(block),
+                None,
                 &targets,
                 None,
                 None,
@@ -1116,6 +1183,8 @@ impl MetalBackend<'_> {
                 Some(native),
                 params,
                 0..part.len(),
+                false,
+                false,
             )?;
             self.ring[slot].reads_back = false;
         }
@@ -1126,6 +1195,7 @@ impl MetalBackend<'_> {
     /// model at its native endpoints.
     fn native_residual(
         &mut self,
+        cf: &dyn ConvolutionFunctionSet,
         parts: &[SampleBlock<'_>],
         cells: &DeviceNativeCells,
         acc: &mut GridAccumulator,
@@ -1149,10 +1219,12 @@ impl MetalBackend<'_> {
             psf_terms: None,
             model: None,
         };
-        let params = self.params(&parts[0], &targets, false);
+        let params = self.params(cf, &parts[0], &targets, false);
         self.run(
             Kernel::NativeResidual,
+            cf,
             parts,
+            None,
             &targets,
             sumwt,
             Some(device_cells(storage)),
@@ -1169,6 +1241,7 @@ impl MetalBackend<'_> {
     /// one dispatch, handing the residual samples back when asked.
     fn residual(
         &mut self,
+        cf: &dyn ConvolutionFunctionSet,
         parts: &[SampleBlock<'_>],
         model: &PreparedModelGrids,
         acc: &mut GridAccumulator,
@@ -1186,7 +1259,7 @@ impl MetalBackend<'_> {
             psf_terms: None,
             model: Some(model.layout()),
         };
-        let mut params = self.params(&parts[0], &targets, false);
+        let mut params = self.params(cf, &parts[0], &targets, false);
         let readback = match residual_out {
             Some(out) => {
                 let [block] = parts else {
@@ -1204,7 +1277,9 @@ impl MetalBackend<'_> {
         };
         self.run(
             Kernel::Residual,
+            cf,
             parts,
+            None,
             &targets,
             sumwt,
             Some(device_cells(storage)),

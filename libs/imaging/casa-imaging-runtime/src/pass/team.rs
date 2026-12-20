@@ -54,6 +54,17 @@ impl WorkerTeam {
                         thread = thread.stack_size(stack);
                     }
                     let handle = thread.spawn(move || {
+                        #[cfg(target_vendor = "apple")]
+                        // SAFETY: `pthread_set_qos_class_self_np` sets the QoS
+                        // class of the calling thread only, guiding macOS to
+                        // keep imaging workers on performance cores under
+                        // concurrent Metal execution.
+                        unsafe {
+                            let _ = libc::pthread_set_qos_class_self_np(
+                                libc::qos_class_t::QOS_CLASS_USER_INITIATED,
+                                0,
+                            );
+                        }
                         tracing::dispatcher::with_default(&dispatch, || worker.run());
                     })?;
                     handles.push(handle);

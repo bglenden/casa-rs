@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use casa_core::Complex32;
 use casa_ms::MeasurementSet;
-use ndarray::{ArrayD, IxDyn};
 use rayon::prelude::*;
 
+use super::clip_columns::PackedVisColumns;
 use super::clip_time::ClipTimedRow;
 use super::correlation::{ClipProjection, RflagCorrelations};
 use super::rflag::{
@@ -21,8 +21,9 @@ use super::rflag::{
 use super::rflag_fast::merge_rflag_histograms;
 use super::tfcrop::median_in_place;
 use super::tile_scan::{
-    BitGrid, PackedBlock, ScanEvent, build_updated_flag_array, extend_bitpacked_baseline,
-    probe_packed_complex32, resolve_spw_channels, visit_packed_blocks, write_row_updates_batched,
+    BitGrid, CompactFlagUpdate, PackedBlock, ScanEvent, build_compact_flag_update,
+    extend_bitpacked_baseline, probe_packed_complex32, resolve_spw_channels, visit_packed_blocks,
+    write_compact_updates_batched,
 };
 use super::{
     ChangeSet, ChannelSelection, FieldSpwKey, FlagDataRequest, FlagSummary, FlaggingError,
@@ -256,7 +257,7 @@ struct Pass2GroupState {
     mod_grid: BitGrid,
     ms_rows: Vec<usize>,
     /// Finalized row updates emitted when `!extendflags`.
-    updates: Vec<(usize, ArrayD<bool>)>,
+    updates: Vec<CompactFlagUpdate>,
     changed_samples: usize,
     total_samples: usize,
     orig_flagged_samples: usize,
@@ -569,7 +570,8 @@ impl Pass2GroupState {
         let row_stride = self.n_corr * self.n_chan;
         for t in 0..self.meta.n_times {
             let base = t * row_stride;
-            if let Some((arr, changed)) = build_updated_flag_array(
+            if let Some((update, changed)) = build_compact_flag_update(
+                self.ms_rows[t],
                 self.n_corr,
                 self.n_chan,
                 &self.orig_grid,
@@ -577,7 +579,7 @@ impl Pass2GroupState {
                 base,
             ) {
                 self.changed_samples += changed;
-                self.updates.push((self.ms_rows[t], arr));
+                self.updates.push(update);
             }
         }
     }
@@ -603,26 +605,33 @@ impl Pass2GroupState {
             return;
         }
         self.changed_samples += changed;
-        let mut arr = ArrayD::from_elem(IxDyn(&[self.n_corr, self.n_chan]), false);
+        let total = self.n_corr * self.n_chan;
+        let mut bits = vec![0u64; total.div_ceil(64)];
         if let Some(chans) = &self.meta.selected_chans {
             // Unselected channels retain their original flags. We only reach here
             // when `!extendflags` and `selected_chans` is `None` (guarded in caller).
             for c in 0..self.n_corr {
                 for (ki, &k) in chans.iter().enumerate() {
                     let idx = base + c * n_sel_chan + ki;
-                    arr[[c, k]] = self.ring_orig[idx] || self.ring_mod[idx];
+                    if self.ring_orig[idx] || self.ring_mod[idx] {
+                        let bit = c * self.n_chan + k;
+                        bits[bit >> 6] |= 1u64 << (bit & 63);
+                    }
                 }
             }
         } else {
-            for c in 0..self.n_corr {
-                for k in 0..self.n_chan {
-                    let idx = base + c * n_sel_chan + k;
-                    arr[[c, k]] = self.ring_orig[idx] || self.ring_mod[idx];
+            for i in 0..total {
+                if self.ring_orig[base + i] || self.ring_mod[base + i] {
+                    bits[i >> 6] |= 1u64 << (i & 63);
                 }
             }
         }
-        self.updates
-            .push((self.ring_ms_row[t % self.ring_cap], arr));
+        self.updates.push(CompactFlagUpdate {
+            ms_row: self.ring_ms_row[t % self.ring_cap],
+            n_corr: self.n_corr,
+            n_chan: self.n_chan,
+            bits,
+        });
     }
 }
 
@@ -708,7 +717,7 @@ struct RflagPlan {
 
 fn build_plan(
     ms: &MeasurementSet,
-    data_col: &str,
+    cols: PackedVisColumns,
     timed: &[ClipTimedRow],
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     correlations: Option<&RflagCorrelations>,
@@ -785,7 +794,7 @@ fn build_plan(
                     // Probe row determines stored correlation count.
                     let Some(buf) = super::tile_scan::PackedBlockBuffers::read(
                         ms.main_table(),
-                        data_col,
+                        cols,
                         &[first.row],
                         &path,
                     )?
@@ -834,7 +843,7 @@ fn build_plan(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_rflag_tile_scan(
     ms: &mut MeasurementSet,
-    data_col: &str,
+    cols: PackedVisColumns,
     timed: &[ClipTimedRow],
     channel_selections: Option<&BTreeMap<i32, ChannelSelection>>,
     request: &FlagDataRequest,
@@ -853,7 +862,7 @@ pub(super) fn try_rflag_tile_scan(
         return Ok(None);
     }
     let path = display_ms_path(ms);
-    if !probe_packed_complex32(ms, data_col, timed[0].row, &path)? {
+    if !probe_packed_complex32(ms, cols, timed[0].row, &path)? {
         return Ok(None);
     }
     let Some(RflagPlan {
@@ -861,7 +870,7 @@ pub(super) fn try_rflag_tile_scan(
         events,
         group_ddids,
         n_chunks,
-    }) = build_plan(ms, data_col, timed, channel_selections, correlations)?
+    }) = build_plan(ms, cols, timed, channel_selections, correlations)?
     else {
         return Ok(None);
     };
@@ -887,7 +896,7 @@ pub(super) fn try_rflag_tile_scan(
     let mut buckets: Vec<Vec<(usize, usize)>> = vec![Vec::new(); pass1_states.len()];
     let ok = visit_packed_blocks(
         ms,
-        data_col,
+        cols,
         &events,
         &group_ddids,
         request.cancellation.as_ref(),
@@ -959,7 +968,7 @@ pub(super) fn try_rflag_tile_scan(
     let mut buckets2: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); pass2_states.len()];
     let ok = visit_packed_blocks(
         ms,
-        data_col,
+        cols,
         &events,
         &group_ddids,
         request.cancellation.as_ref(),
@@ -999,10 +1008,11 @@ pub(super) fn try_rflag_tile_scan(
         orig_flagged_samples += state.orig_flagged_samples;
         all_updates.extend(state.updates);
     }
-    let mut changes = write_row_updates_batched(
+    let mut changes = write_compact_updates_batched(
         ms,
         all_updates,
         changed_samples,
+        false,
         request.cancellation.as_ref(),
     )?;
     changes.summary = Some(FlagSummary {

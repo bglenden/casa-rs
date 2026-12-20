@@ -68,12 +68,10 @@ pub(super) fn stream_rflag_batches_impl(
             && averaged_time.is_none()
             && active
             && request.rflag_window.is_some()
-            && let Some(data_col) = columns
-                .as_deref()
-                .and_then(ClipColumns::direct_stored_column)
+            && let Some(cols) = columns.as_deref().and_then(ClipColumns::packed_vis_columns)
             && let Some(done) = super::rflag_tile_scan::try_rflag_tile_scan(
                 ms,
-                data_col,
+                cols,
                 &timed,
                 channel_selections,
                 request,
@@ -111,12 +109,10 @@ pub(super) fn stream_rflag_batches_impl(
             && request.action.value()
             && averaged_time.is_none()
             && request.rflag_window.is_some()
-            && let Some(data_col) = columns
-                .as_deref()
-                .and_then(ClipColumns::direct_stored_column)
+            && let Some(cols) = columns.as_deref().and_then(ClipColumns::packed_vis_columns)
             && let Some(done) = super::rflag_tile_scan::try_rflag_tile_scan(
                 ms,
-                data_col,
+                cols,
                 &timed,
                 channel_selections,
                 request,

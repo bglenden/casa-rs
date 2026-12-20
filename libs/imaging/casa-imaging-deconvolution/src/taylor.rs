@@ -7,7 +7,9 @@ use casa_numerics::invert_symmetric_positive_definite;
 
 use crate::Error;
 use crate::patch::subtract_window;
-use crate::plane::{PlaneShape, Support, beam_patch, casacore_max_abs_parallel};
+use crate::plane::{
+    PlaneShape, Support, TileExtrema, beam_patch, subtract_window_bounds, tile_extrema_bytes,
+};
 use crate::scales::{
     LANE_OVERHEAD_BYTES, PlaneFft, ScaleBank, active_lanes, owned_plan_bytes, plane_bytes,
     planning_bytes, run_lanes, spectrum_bytes,
@@ -161,16 +163,19 @@ pub struct TaylorState {
     /// `Σ_t c_t R_t` per scale.
     work: Vec<Vec<f64>>,
     masks: Vec<Support>,
-    /// The region whose right-hand sides changed in the last update.
+    /// Tiled extrema cache for `rhs[0]` under `masks[0]` (`principal_peak`).
+    rhs0_extrema: TileExtrema,
+    /// Tiled extrema cache for each `work[scale]` under `masks[scale]`.
+    work_extrema: Vec<TileExtrema>,
+    /// The region whose right-hand sides changed since `work` was last solved.
     window: Option<([usize; 2], [usize; 2])>,
 }
 
 impl TaylorState {
     /// `checkConvergence`'s principal residual: the point-scale residual's
     /// masked peak over the Hessian's first entry.
-    fn principal_peak(&self, prepared: &TaylorPrepared, lanes: usize) -> f64 {
-        (casacore_max_abs_parallel(&self.rhs[0], &self.masks[0], lanes).1 / prepared.principal)
-            .abs()
+    fn principal_peak(&self, prepared: &TaylorPrepared) -> f64 {
+        (self.rhs0_extrema.casacore_max_abs().1 / prepared.principal).abs()
     }
 
     /// Recompute coefficients and work over `[low, high]` (inclusive).
@@ -484,6 +489,12 @@ impl Solver for Taylor {
             true,
             self.convolution_lanes,
         )?;
+        let rhs0_extrema = TileExtrema::new(&rhs[0], &masks[0], self.convolution_lanes);
+        let work_extrema = masks
+            .iter()
+            .map(|mask| TileExtrema::unpopulated(shape, mask))
+            .collect();
+        let window = (!shape.is_empty()).then_some(([0, 0], [shape.nx - 1, shape.ny - 1]));
         Ok(TaylorState {
             shape,
             terms,
@@ -492,7 +503,9 @@ impl Solver for Taylor {
             coefficients: vec![vec![0.0; shape.len()]; terms * scales],
             work: vec![vec![0.0; shape.len()]; scales],
             masks,
-            window: None,
+            rhs0_extrema,
+            work_extrema,
+            window,
         })
     }
 
@@ -503,25 +516,28 @@ impl Solver for Taylor {
         _: &MinorCycleView<'_>,
         _: &mut [Vec<f64>],
     ) -> Result<Next, Error> {
-        let peak = state.principal_peak(prepared, self.convolution_lanes);
+        let peak = state.principal_peak(prepared);
         if !peak.is_finite() {
             return Err(Error::NonFinite);
         }
         if peak < state.threshold {
             return Ok(Next::Stop);
         }
-        let shape = state.shape;
-        let (low, high) = state
-            .window
-            .unwrap_or(([0, 0], [shape.nx - 1, shape.ny - 1]));
-        state.solve_window(prepared, low, high, self.convolution_lanes);
+        if let Some((low, high)) = state.window.take() {
+            state.solve_window(prepared, low, high, self.convolution_lanes);
+            for scale in 0..prepared.scales() {
+                state.work_extrema[scale].update_window(
+                    &state.work[scale],
+                    &state.masks[scale],
+                    low,
+                    high,
+                    self.convolution_lanes,
+                );
+            }
+        }
         let mut best = (-1.0e10_f64, 0_usize, 0_usize);
         for scale in 0..prepared.scales() {
-            let (index, value) = casacore_max_abs_parallel(
-                &state.work[scale],
-                &state.masks[scale],
-                self.convolution_lanes,
-            );
+            let (index, value) = state.work_extrema[scale].casacore_max_abs();
             if value * prepared.bank.bias[scale] > best.0 {
                 best = (value * prepared.bank.bias[scale], scale, index);
             }
@@ -602,12 +618,18 @@ impl Solver for Taylor {
                 }
             }
         }
-        let low = [x.saturating_sub(half), y.saturating_sub(half)];
-        let high = [
-            (x + half).saturating_sub(1).min(shape.nx - 1),
-            (y + half).saturating_sub(1).min(shape.ny - 1),
-        ];
-        state.window = Some((low, high));
+        if let Some((low, high)) =
+            subtract_window_bounds(shape, patch_shape, [half, half], [x, y], [half, half])
+        {
+            state.rhs0_extrema.update_window(
+                &state.rhs[0],
+                &state.masks[0],
+                low,
+                high,
+                self.convolution_lanes,
+            );
+            state.window = Some((low, high));
+        }
         Ok(())
     }
 
@@ -619,7 +641,7 @@ impl Solver for Taylor {
         residual: &mut [Vec<f64>],
         _: &Delta,
     ) -> Result<StepEnd, Error> {
-        let peak = state.principal_peak(prepared, self.convolution_lanes);
+        let peak = state.principal_peak(prepared);
         let scales = prepared.scales();
         // The point-scale right-hand sides are the residuals the cleaner
         // leaves (`mtclean` copies them back).
@@ -667,14 +689,16 @@ impl Solver for Taylor {
     ///   lane product spectra;
     /// - building `S` masks beside the right-hand sides;
     /// - the step: masks plus `2·T·S + S` right-hand-side, coefficient and
-    ///   work planes.
+    ///   work planes, plus `1 + S` tiled extrema caches.
     fn working_bytes_prepared(&self, shape: PlaneShape, terms: usize) -> u64 {
         let sizes = self.sizes(shape);
         let (scales, terms_u64) = (sizes.len() as u64, terms as u64);
         let (plane, spectrum) = (plane_bytes(shape), spectrum_bytes(shape));
         let masks = scales * shape.len() as u64;
+        let extrema = (1 + scales) * tile_extrema_bytes(shape);
         let vec_headers = 2 * terms_u64 * scales * size_of::<Vec<f64>>() as u64
-            + scales * (size_of::<Vec<f64>>() + size_of::<Support>()) as u64;
+            + scales
+                * (size_of::<Vec<f64>>() + size_of::<Support>() + size_of::<TileExtrema>()) as u64;
         let lanes = self.convolution_lanes.max(1);
         let rhs_jobs = terms_u64 * scales;
         let active_rhs = (lanes as u64).min(rhs_jobs).max(1);
@@ -691,7 +715,7 @@ impl Solver for Taylor {
         [
             terms_u64 * scales * plane + rhs_spectra * spectrum + lane_extra,
             terms_u64 * scales * plane + ScaleBank::masks_bytes(shape, sizes.len(), lanes) + masks,
-            masks + (2 * terms_u64 * scales + scales) * plane + lane_extra,
+            masks + (2 * terms_u64 * scales + scales) * plane + extrema + lane_extra,
         ]
         .into_iter()
         .max()

@@ -23,9 +23,9 @@ use casa_imaging_products::{
 };
 use casa_imaging_runtime::pass::{
     BackendChoice, BoundedSource, CHUNK_PLACEMENTS, Cancel, CubeWeightStore, MajorCyclePass,
-    MeasuredRowWork, ModelPreparation, PassError, PassSummary, Residency, VisibilitySink,
-    WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
-    row_work_pass_bytes, run_major_cycle, run_row_work_pass,
+    MeasuredRowWork, MetalPassCache, ModelPreparation, PassError, PassSummary, Residency,
+    VisibilitySink, WaveDemand, WeightCache, WorkerTeams, model_uses_half_plane, needs_row_work,
+    row_work_pass_bytes, run_major_cycle_with_metal_cache, run_row_work_pass,
 };
 use casa_imaging_runtime::{
     Admitted, CubeState, Demand, Diagnostics, HostResources, MinorCycleOutcome, MinorCycleSetup,
@@ -229,6 +229,13 @@ struct Run<'a> {
     /// (#736), a pass that grids the weight image with its work on the
     /// centre row ([`casa_imaging_runtime::pass::ModeWork::weighed`]).
     row_work: Option<(MeasuredRowWork, Reservation)>,
+    /// Persistent Metal kernels and backends kept across major cycles of one
+    /// run with their admission charge (`MetalPassCache` drops before
+    /// `Reservation` by tuple drop order, #802).
+    metal_cache: Option<(MetalPassCache, Reservation)>,
+    /// Whether the pass just reconciled should keep [`Self::metal_cache`]
+    /// alive into the next cycle (true on non-final Metal passes).
+    keep_metal_cache: bool,
 }
 
 /// What a pass's admission planned ([`Run::admit_pass`]): the waves it
@@ -734,6 +741,8 @@ impl<'a> Run<'a> {
             retained: facet_weights,
             kept_weights: None,
             row_work: None,
+            metal_cache: None,
+            keep_metal_cache: false,
         };
         run.refuse_a_waved_write()?;
         Ok(run)
@@ -859,8 +868,29 @@ impl<'a> Run<'a> {
 
     /// Hand the pass's charge on to what `major` holds resident: join it to
     /// the retained charge and keep only the completion's resident bytes.
-    fn retain(&mut self, major: &Major, pass: Reservation) -> Result<(), ImagingError> {
+    fn retain(&mut self, major: &Major, mut pass: Reservation) -> Result<(), ImagingError> {
         let resident = major.completion.resident_bytes()? + self.stitch.weight_bytes();
+        if let Some((cache, old_charge)) = self.metal_cache.take() {
+            pass.join(old_charge);
+            let needed = cache.admitted_bytes();
+            if self.keep_metal_cache && !cache.is_empty() && needed > 0 {
+                let total_held = self.retained.memory() + pass.memory();
+                let headroom = free_memory(&self.host, &self.policy)
+                    .saturating_add(total_held.saturating_sub(resident));
+                if needed <= headroom / 4 && pass.memory() >= needed {
+                    let mut metal_charge = pass.split(needed);
+                    metal_charge.reassign(casa_imaging_runtime::OwnerBytes {
+                        workers: needed,
+                        ..Default::default()
+                    });
+                    self.metal_cache = Some((cache, metal_charge));
+                } else {
+                    drop(cache);
+                }
+            } else {
+                drop(cache);
+            }
+        }
         self.retained.join(pass);
         debug_assert!(
             resident <= self.retained.memory(),
@@ -922,6 +952,7 @@ impl<'a> Run<'a> {
             );
         }
         let started = Instant::now();
+        self.keep_metal_cache = !last && self.backend == BackendChoice::Metal;
         let (model, state) = cycle.parts();
         let summary = self.pass(
             modes,
@@ -1005,7 +1036,13 @@ impl<'a> Run<'a> {
             writes_predictions: writes && with_model,
             stitched_bytes_per_channel,
         };
-        let free = free_memory(&self.host, &self.policy).saturating_sub(besides);
+        let cached_metal = self
+            .metal_cache
+            .as_ref()
+            .map_or(0, |(_, charge)| charge.memory());
+        let free = free_memory(&self.host, &self.policy)
+            .saturating_add(cached_metal)
+            .saturating_sub(besides);
         let residency = Residency::plan(&demand, free);
         let planes = match residency {
             Residency::All => demand.planes(),
@@ -1019,14 +1056,25 @@ impl<'a> Run<'a> {
         let mut owners = demand.owners(planes);
         let wave = owners.total();
         owners.scratch += besides;
+        let total_demand = wave + besides;
+        let additional = total_demand.saturating_sub(cached_metal);
+        if cached_metal > 0 {
+            let from_workers = cached_metal.min(owners.workers);
+            owners.workers -= from_workers;
+            let rem = cached_metal - from_workers;
+            let from_vis = rem.min(owners.visibilities);
+            owners.visibilities -= from_vis;
+            let rem = rem - from_vis;
+            owners.scratch = owners.scratch.saturating_sub(rem);
+        }
         let reservation = admit_owned(
             &self.host,
             &self.policy,
             &Demand {
                 phase: "major-cycle pass",
-                memory: wave + besides,
+                memory: additional,
             },
-            wave.saturating_sub(minimum),
+            wave.saturating_sub(minimum).min(additional),
             owners,
         )?;
         Ok(Admitted {
@@ -1228,7 +1276,11 @@ impl<'a> Run<'a> {
             write: &mut write,
         });
         let compute_team = self.teams.compute();
-        Ok(run_major_cycle(
+        if self.backend == BackendChoice::Metal && self.metal_cache.is_none() {
+            self.metal_cache = Some((MetalPassCache::new(), Reservation::none()));
+        }
+        let mut metal_cache_slot = self.metal_cache.take();
+        let result = run_major_cycle_with_metal_cache(
             &pass,
             self.source.as_mut(),
             team,
@@ -1279,6 +1331,9 @@ impl<'a> Run<'a> {
                 }
             },
             sink.as_mut(),
-        )?)
+            metal_cache_slot.as_mut().map(|(cache, _)| cache),
+        );
+        self.metal_cache = metal_cache_slot;
+        Ok(result?)
     }
 }

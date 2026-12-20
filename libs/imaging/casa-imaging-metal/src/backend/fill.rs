@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Host-side ring-slot preparation (sequential and parallel) and fused
-//! separable data+PSF dispatch helpers for [`MetalBackend`].
+//! Host-side ring-slot preparation (sequential and parallel), W-plane support
+//! bucketing, and fused data+PSF dispatch helpers for [`MetalBackend`].
 
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use casa_imaging_operator::{
-    ConvolutionFunctionSet, GridAccumulator, Mode, NativeSource, OperatorError, SampleBlock, Work,
+    ConvolutionFunctionSet, GridAccumulator, Mode, NO_CELL, NativeSource, OperatorError,
+    SampleBlock, Work,
 };
 use num_complex::{Complex32, Complex64};
 
-use super::{Kernel, MetalBackend, ParallelFor, Readback, device_cells};
-use crate::records::{Footprint, MAX_TERMS, SampleRecord, Targets, prepare};
+use super::state::Bucket;
+use super::{Kernel, MetalBackend, ParallelFor, Readback, THREAD_TAPS, device_cells};
+use crate::records::{
+    DirtyBatch, MAX_TERMS, PredictOutRecord, SampleRecord, TableRecord, Targets, prepare,
+};
 
 /// Minimum sample count in a ring sub-block before fanning out `prepare`
 /// across the caller's worker pool.
@@ -28,59 +32,77 @@ struct ChunkBuffers<'a> {
     norms: Option<&'a mut [Complex32]>,
     values: &'a mut [Complex32],
     weights: &'a mut [f32],
-    sources: &'a mut [NativeSource],
+    sources: Option<&'a mut [NativeSource]>,
+    pred_out: Option<&'a mut [PredictOutRecord]>,
     segments: Vec<(usize, Range<usize>)>,
 }
 
 struct ChunkOutcome {
-    footprint: Footprint,
+    dirty: DirtyBatch,
     sumwt: Option<Vec<f64>>,
     copy: Duration,
 }
 
-impl MetalBackend<'_> {
-    /// Write the records, values, weights and inverse norms of the samples
-    /// of `segments` (each a range of one of `parts`), in order, into ring
-    /// slot `slot`, optionally fanning chunks across `parallel`.
+impl MetalBackend {
+    /// Write the records, values, weights, inverse norms, and optional native
+    /// sources or prediction output records of `segments` into ring slot
+    /// `slot`, optionally fanning chunks across `parallel`, and build the
+    /// sub-block's W-plane support buckets.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn fill(
         &mut self,
         slot: usize,
         kernel: Kernel,
+        cf: &dyn ConvolutionFunctionSet,
         parts: &[SampleBlock<'_>],
+        cell_indices: Option<&[&[u32]]>,
         segments: &[(usize, Range<usize>)],
         targets: &Targets<'_>,
         mut sumwt: Option<&mut [f64]>,
         parallel: Option<ParallelFor<'_>>,
-    ) -> Result<Footprint, OperatorError> {
+    ) -> Result<DirtyBatch, OperatorError> {
         let npol = parts[0].npol;
         let count = segments.iter().map(|(_, range)| range.len()).sum::<usize>();
-        let slot = &mut self.ring[slot];
-        if slot.capacity < count || slot.npol != npol {
-            let capacity = count.max(slot.capacity);
+        let slot_ref = &mut self.ring[slot];
+        if slot_ref.capacity < count || slot_ref.npol != npol {
+            let capacity = count.max(slot_ref.capacity);
             let device = self.device;
-            slot.records = device.buffer(capacity * size_of::<SampleRecord>())?;
-            slot.values = device.buffer(capacity * npol * size_of::<Complex32>())?;
-            slot.weights = device.buffer(capacity * npol * size_of::<f32>())?;
-            slot.norms = device.buffer(capacity * npol * size_of::<Complex32>())?;
-            slot.out = device.buffer(capacity * npol * size_of::<Complex32>())?;
-            slot.sources = device.buffer(capacity * size_of::<NativeSource>())?;
-            slot.capacity = capacity;
-            slot.npol = npol;
+            slot_ref.records = device.buffer(capacity * size_of::<SampleRecord>())?;
+            slot_ref.values = device.buffer(capacity * npol * size_of::<Complex32>())?;
+            slot_ref.weights = device.buffer(capacity * npol * size_of::<f32>())?;
+            slot_ref.norms = device.buffer(capacity * npol * size_of::<Complex32>())?;
+            slot_ref.out = device.buffer(capacity * npol * size_of::<Complex32>())?;
+            slot_ref.sources = device.buffer(capacity * size_of::<NativeSource>())?;
+            slot_ref.order = device.buffer(capacity * size_of::<u32>())?;
+            slot_ref.capacity = capacity;
+            slot_ref.npol = npol;
         }
         let forward = matches!(
             kernel,
-            Kernel::Predict | Kernel::PredictNative | Kernel::Residual
+            Kernel::Predict
+                | Kernel::PredictNative
+                | Kernel::Residual
+                | Kernel::PredictAndGridResidual
         );
-        let records = slot.records.slice_mut::<SampleRecord>(count);
-        let mut norms = forward.then(|| slot.norms.slice_mut::<Complex32>(count * npol));
-        let values = slot.values.slice_mut::<Complex32>(count * npol);
-        let weights = slot.weights.slice_mut::<f32>(count * npol);
-        let sources = slot.sources.slice_mut::<NativeSource>(count);
-        let kernel_cf = self.kernels.cf();
+        let records = slot_ref.records.slice_mut::<SampleRecord>(count);
+        let mut norms = forward.then(|| slot_ref.norms.slice_mut::<Complex32>(count * npol));
+        let values = slot_ref.values.slice_mut::<Complex32>(count * npol);
+        let weights = slot_ref.weights.slice_mut::<f32>(count * npol);
+        let (mut sources, mut pred_out) = match kernel {
+            Kernel::NativeResidual => (
+                Some(slot_ref.sources.slice_mut::<NativeSource>(count)),
+                None,
+            ),
+            Kernel::PredictAndGridResidual => (
+                None,
+                Some(slot_ref.sources.slice_mut::<PredictOutRecord>(count)),
+            ),
+            _ => (None, None),
+        };
+        let kernel_cf = cf;
         let stage_timing = self.stage_timing;
 
-        if let Some(parallel_for) = parallel
+        let dirty = if let Some(parallel_for) = parallel
             && count >= PARALLEL_FILL_MIN_SAMPLES
         {
             let sumwt_len = sumwt.as_ref().map_or(0, |s| s.len());
@@ -97,7 +119,8 @@ impl MetalBackend<'_> {
                     norms.as_deref_mut(),
                     values,
                     weights,
-                    sources,
+                    sources.as_deref_mut(),
+                    pred_out.as_deref_mut(),
                     npol,
                     values_per_sample,
                 );
@@ -113,11 +136,12 @@ impl MetalBackend<'_> {
                             .take()
                             .expect("each parallel fill chunk runs once");
                         let mut local_sumwt = (sumwt_len > 0).then(|| vec![0.0_f64; sumwt_len]);
-                        let (footprint, copy) = fill_chunk(
+                        let (dirty, copy) = fill_chunk(
                             kernel_cf,
                             known,
                             kernel,
                             parts,
+                            cell_indices,
                             &buf.segments,
                             targets,
                             local_sumwt.as_deref_mut(),
@@ -125,26 +149,27 @@ impl MetalBackend<'_> {
                             buf.norms.as_deref_mut(),
                             buf.values,
                             buf.weights,
-                            buf.sources,
+                            buf.sources.as_deref_mut(),
+                            buf.pred_out.as_deref_mut(),
                             npol,
                             stage_timing,
                         );
                         *outcomes[idx].lock().unwrap_or_else(PoisonError::into_inner) =
                             Some(ChunkOutcome {
-                                footprint,
+                                dirty,
                                 sumwt: local_sumwt,
                                 copy,
                             });
                     });
                 });
-                let mut footprint = Footprint::EMPTY;
+                let mut merged = DirtyBatch::empty();
                 let mut max_copy = Duration::ZERO;
                 for outcome in outcomes {
                     let outcome = outcome
                         .into_inner()
                         .unwrap_or_else(PoisonError::into_inner)
                         .expect("every parallel fill chunk completed");
-                    footprint.merge(outcome.footprint);
+                    merged.merge(&outcome.dirty);
                     max_copy = max_copy.max(outcome.copy);
                     if let (Some(dst), Some(src)) = (sumwt.as_deref_mut(), outcome.sumwt) {
                         for (acc, value) in dst.iter_mut().zip(src) {
@@ -155,42 +180,85 @@ impl MetalBackend<'_> {
                 if stage_timing {
                     self.usage.copy += max_copy;
                 }
-                return Ok(footprint);
+                merged
+            } else {
+                let (dirty, copy) = self.kernels.with_known(|known| {
+                    fill_chunk(
+                        kernel_cf,
+                        known,
+                        kernel,
+                        parts,
+                        cell_indices,
+                        segments,
+                        targets,
+                        sumwt,
+                        records,
+                        norms,
+                        values,
+                        weights,
+                        sources,
+                        pred_out,
+                        npol,
+                        stage_timing,
+                    )
+                });
+                if stage_timing {
+                    self.usage.copy += copy;
+                }
+                dirty
             }
-        }
+        } else {
+            let (dirty, copy) = self.kernels.with_known(|known| {
+                fill_chunk(
+                    kernel_cf,
+                    known,
+                    kernel,
+                    parts,
+                    cell_indices,
+                    segments,
+                    targets,
+                    sumwt,
+                    records,
+                    norms,
+                    values,
+                    weights,
+                    sources,
+                    pred_out,
+                    npol,
+                    stage_timing,
+                )
+            });
+            if stage_timing {
+                self.usage.copy += copy;
+            }
+            dirty
+        };
 
-        let (footprint, copy) = self.kernels.with_known(|known| {
-            fill_chunk(
-                kernel_cf,
-                known,
-                kernel,
-                parts,
-                segments,
-                targets,
-                sumwt,
-                records,
-                norms,
-                values,
-                weights,
-                sources,
-                npol,
-                stage_timing,
-            )
-        });
-        if stage_timing {
-            self.usage.copy += copy;
-        }
-        Ok(footprint)
+        let kernel_state = self.kernels.read_state();
+        let slot_ref = &mut self.ring[slot];
+        let records = slot_ref.records.slice::<SampleRecord>(count);
+        let order = slot_ref.order.slice_mut::<u32>(count);
+        build_buckets(
+            kernel,
+            records,
+            &kernel_state.tables,
+            kernel_state.widest,
+            kernel_state.ramp_stride,
+            order,
+            &mut slot_ref.buckets,
+        );
+        Ok(dirty)
     }
 
     /// Grid both `Mode::Data` and `Mode::Psf` from `parts` into `acc`, fusing
-    /// separable small-support kernels into a single `spread_single_data_psf`
+    /// separable or dense kernels (`spread_single_data_psf`,
+    /// `spread_single_dense_data_psf`, `spread_simd_data_psf`) into a single
     /// dispatch when all referenced cells qualify.
     ///
     /// Falls back to sequential `Data` then `Psf` dispatches via
-    /// [`Self::apply_parts_parallel`] when any cell is dense, oversized, or
-    /// uses distinct Data vs PSF taps, or when the term ranges are not
-    /// contiguous.
+    /// [`Self::apply_parts_parallel`] when any cell uses distinct Data vs PSF
+    /// taps, conjugation, or pointing origin shift, or when term ranges are
+    /// not contiguous.
     ///
     /// # Errors
     ///
@@ -203,7 +271,7 @@ impl MetalBackend<'_> {
         parallel: Option<ParallelFor<'_>>,
     ) -> Result<(), OperatorError> {
         assert!(
-            std::ptr::addr_eq(cf, self.kernels.cf()),
+            self.kernels.matches_cf(cf),
             "a Metal backend serves the kernel set it was made for"
         );
         for part in parts {
@@ -234,7 +302,9 @@ impl MetalBackend<'_> {
                     psf_terms: Some(psf_terms.clone()),
                     model: None,
                 };
-                let (ok, uploaded) = self.kernels.can_fuse_data_and_psf(parts, &probe_targets)?;
+                let (ok, uploaded) =
+                    self.kernels
+                        .can_fuse_data_and_psf(cf, parts, &probe_targets)?;
                 self.usage.uploaded_cells += uploaded;
                 ok.then_some((data_terms, psf_terms))
             } else {
@@ -249,12 +319,14 @@ impl MetalBackend<'_> {
                 psf_terms: Some(psf_terms.clone()),
                 model: None,
             };
-            let mut params = self.params(&parts[0], &targets, false);
+            let mut params = self.params(cf, &parts[0], &targets, false);
             params.psf_term_base = psf_terms.start as u32;
             params.psf_term_count = psf_terms.len() as u32;
             return self.run(
                 Kernel::SpreadDataPsf,
+                cf,
                 parts,
+                None,
                 &targets,
                 sumwt,
                 Some(device_cells(storage)),
@@ -284,6 +356,137 @@ impl MetalBackend<'_> {
             },
             parallel,
         )
+    }
+}
+
+/// Partition `records` into support buckets:
+/// - Fast path: if every uploaded table fits in single-lane (`widest <= THREAD_TAPS`)
+///   and (for `SpreadDataPsf`) all tables share the same separable/dense class,
+///   emit one direct bucket with `use_order = false` (zero sorting cost).
+/// - General path (e.g. W-projection with mixed `7×7`..`121×121` W-planes):
+///   counting-sort sample indices into `order` with:
+///   1. Small separable bucket (`dense == 0 && sx <= 16 && max_taps <= 81`, single-lane)
+///   2. Small dense bucket (`max_taps <= 81`, single-lane)
+///   3. One SIMD-group bucket per distinct large-support `table` (`max_taps > 81`)
+///      so every threadgroup runs homogeneous W-plane supports with hot L2 CF reuse
+///      and preserves golden-ratio `permutation_stride` within each bucket.
+fn build_buckets(
+    kernel: Kernel,
+    records: &[SampleRecord],
+    tables: &[TableRecord],
+    widest: usize,
+    global_ramp_stride: usize,
+    order: &mut [u32],
+    buckets: &mut Vec<Bucket>,
+) {
+    buckets.clear();
+    let count = records.len();
+    if count == 0 || kernel == Kernel::NativeModel {
+        return;
+    }
+    let is_separable_fast = |t: TableRecord| t.dense == 0 && t.support[0] <= 16;
+    let table_taps = |t: TableRecord| usize::from(t.support[0]) * usize::from(t.support[1]);
+    let table_ramp = |t: TableRecord| {
+        if t.dense != 0 {
+            usize::from(t.support[0]) + usize::from(t.support[1])
+        } else {
+            0
+        }
+    };
+
+    if widest <= THREAD_TAPS {
+        let uniform_sep = tables.iter().all(|&t| is_separable_fast(t));
+        let uniform_dense = tables.iter().all(|&t| !is_separable_fast(t));
+        if kernel != Kernel::SpreadDataPsf || uniform_sep || uniform_dense {
+            buckets.push(Bucket {
+                offset: 0,
+                len: count,
+                single: true,
+                separable: uniform_sep,
+                ramp_stride: 0,
+                use_order: false,
+            });
+            return;
+        }
+    }
+
+    let checks_pred = matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual);
+    let num_tables = tables.len();
+    // Bucket IDs: 0 = small separable, 1 = small dense, 2 + table_idx = large table bucket.
+    let total_bins = 2 + num_tables;
+    let mut counts = vec![0_usize; total_bins];
+    let mut ramp_max = vec![0_usize; num_tables];
+
+    let classify = |rec: &SampleRecord| -> (usize, usize) {
+        let t = tables[rec.table as usize];
+        let mut max_taps = table_taps(t);
+        let mut r_stride = table_ramp(t);
+        if checks_pred && rec.prediction_table != rec.table {
+            let fwd = tables[rec.prediction_table as usize];
+            max_taps = max_taps.max(table_taps(fwd));
+            r_stride = r_stride.max(table_ramp(fwd));
+        }
+        if max_taps <= THREAD_TAPS {
+            if is_separable_fast(t) { (0, 0) } else { (1, 0) }
+        } else {
+            (2 + rec.table as usize, r_stride)
+        }
+    };
+
+    for rec in records {
+        let (bin, r_stride) = classify(rec);
+        counts[bin] += 1;
+        if bin >= 2 {
+            let tidx = bin - 2;
+            ramp_max[tidx] = ramp_max[tidx].max(r_stride);
+        }
+    }
+
+    let mut offsets = vec![0_usize; total_bins];
+    let mut cursor = 0_usize;
+    for bin in 0..total_bins {
+        offsets[bin] = cursor;
+        cursor += counts[bin];
+    }
+    let mut write_pos = offsets.clone();
+    for (i, rec) in records.iter().enumerate() {
+        let (bin, _) = classify(rec);
+        order[write_pos[bin]] = i as u32;
+        write_pos[bin] += 1;
+    }
+
+    if counts[0] > 0 {
+        buckets.push(Bucket {
+            offset: offsets[0],
+            len: counts[0],
+            single: true,
+            separable: true,
+            ramp_stride: 0,
+            use_order: true,
+        });
+    }
+    if counts[1] > 0 {
+        buckets.push(Bucket {
+            offset: offsets[1],
+            len: counts[1],
+            single: true,
+            separable: false,
+            ramp_stride: 0,
+            use_order: true,
+        });
+    }
+    for tidx in 0..num_tables {
+        let len = counts[2 + tidx];
+        if len > 0 {
+            buckets.push(Bucket {
+                offset: offsets[2 + tidx],
+                len,
+                single: false,
+                separable: is_separable_fast(tables[tidx]),
+                ramp_stride: ramp_max[tidx].min(global_ramp_stride),
+                use_order: true,
+            });
+        }
     }
 }
 
@@ -328,7 +531,8 @@ fn carve_chunk_buffers<'a>(
     mut norms: Option<&'a mut [Complex32]>,
     mut values: &'a mut [Complex32],
     mut weights: &'a mut [f32],
-    mut sources: &'a mut [NativeSource],
+    mut sources: Option<&'a mut [NativeSource]>,
+    mut pred_out: Option<&'a mut [PredictOutRecord]>,
     npol: usize,
     values_per_sample: usize,
 ) -> Vec<ChunkBuffers<'a>> {
@@ -341,8 +545,16 @@ fn carve_chunk_buffers<'a>(
         values = rest_val;
         let (wt, rest_wt) = weights.split_at_mut(cells);
         weights = rest_wt;
-        let (src, rest_src) = sources.split_at_mut(*len);
-        sources = rest_src;
+        let src = sources.take().map(|slice| {
+            let (head, tail) = slice.split_at_mut(*len);
+            sources = Some(tail);
+            head
+        });
+        let po = pred_out.take().map(|slice| {
+            let (head, tail) = slice.split_at_mut(*len);
+            pred_out = Some(tail);
+            head
+        });
         let norm = norms.take().map(|slice| {
             let (head, tail) = slice.split_at_mut(cells);
             norms = Some(tail);
@@ -354,6 +566,7 @@ fn carve_chunk_buffers<'a>(
             values: val,
             weights: wt,
             sources: src,
+            pred_out: po,
             segments: segs.clone(),
         });
     }
@@ -366,6 +579,7 @@ fn fill_chunk(
     known: &crate::records::KnownTables,
     kernel: Kernel,
     parts: &[SampleBlock<'_>],
+    cell_indices: Option<&[&[u32]]>,
     segments: &[(usize, Range<usize>)],
     targets: &Targets<'_>,
     mut sumwt: Option<&mut [f64]>,
@@ -373,17 +587,18 @@ fn fill_chunk(
     mut norms: Option<&mut [Complex32]>,
     values: &mut [Complex32],
     weights: &mut [f32],
-    sources: &mut [NativeSource],
+    mut sources: Option<&mut [NativeSource]>,
+    mut pred_out: Option<&mut [PredictOutRecord]>,
     npol: usize,
     stage_timing: bool,
-) -> (Footprint, Duration) {
-    let mut footprint = Footprint::EMPTY;
+) -> (DirtyBatch, Duration) {
+    let mut dirty = DirtyBatch::empty();
     let mut copy = Duration::ZERO;
     let mut at = 0;
     for (part, range) in segments {
         let block = &parts[*part];
         let (here, cells) = (at..at + range.len(), at * npol..(at + range.len()) * npol);
-        footprint.merge(prepare(
+        let seg_dirty = prepare(
             kernel_cf,
             known,
             block,
@@ -392,12 +607,11 @@ fn fill_chunk(
             sumwt.as_deref_mut(),
             &mut records[here.clone()],
             norms.as_deref_mut().map(|norms| &mut norms[cells.clone()]),
-        ));
+        );
+        dirty.merge(&seg_dirty);
         match kernel {
             Kernel::Predict | Kernel::NativeModel => {}
             Kernel::PredictNative => {
-                // The phase-centre phasor of each prediction, `e^{−iφ}`,
-                // taken in f64 on the host (skipping trig when phase is 0).
                 for (phasor, placement) in values[here.clone()]
                     .iter_mut()
                     .zip(&block.placements[range.clone()])
@@ -410,13 +624,39 @@ fn fill_chunk(
                     }
                 }
             }
-            Kernel::Spread | Kernel::SpreadDataPsf | Kernel::Residual | Kernel::NativeResidual => {
+            Kernel::Spread
+            | Kernel::SpreadDataPsf
+            | Kernel::Residual
+            | Kernel::NativeResidual
+            | Kernel::PredictAndGridResidual => {
                 let start = stage_timing.then(std::time::Instant::now);
                 let source = range.start * npol..range.end * npol;
                 values[cells.clone()].copy_from_slice(&block.values[source.clone()]);
                 weights[cells].copy_from_slice(&block.weights[source]);
-                if kernel == Kernel::NativeResidual {
-                    sources[here].copy_from_slice(&block.sources[range.clone()]);
+                if kernel == Kernel::NativeResidual
+                    && let Some(dst) = sources.as_deref_mut()
+                {
+                    dst[here].copy_from_slice(&block.sources[range.clone()]);
+                } else if kernel == Kernel::PredictAndGridResidual
+                    && let (Some(dst), Some(indices)) = (pred_out.as_deref_mut(), cell_indices)
+                {
+                    for ((out_rec, placement), &cell) in dst[here]
+                        .iter_mut()
+                        .zip(&block.placements[range.clone()])
+                        .zip(&indices[*part][range.clone()])
+                    {
+                        let phasor = if cell == NO_CELL || placement.phase == 0.0 {
+                            [1.0_f32, 0.0_f32]
+                        } else {
+                            let value = Complex64::from_polar(1.0, -placement.phase);
+                            [value.re as f32, value.im as f32]
+                        };
+                        *out_rec = PredictOutRecord {
+                            cell,
+                            _pad: 0,
+                            phasor,
+                        };
+                    }
                 }
                 if let Some(t) = start {
                     copy += t.elapsed();
@@ -425,7 +665,7 @@ fn fill_chunk(
         }
         at += range.len();
     }
-    (footprint, copy)
+    (dirty, copy)
 }
 
 #[cfg(test)]
@@ -704,11 +944,15 @@ mod tests {
             model: Some(&layout),
         };
         let mut seq = MetalBackend::new(operator.cf(), false).unwrap();
-        seq.kernels.learn(&block, 0..count, &targets).unwrap();
+        seq.kernels
+            .learn(operator.cf(), &block, 0..count, &targets)
+            .unwrap();
         seq.fill(
             0,
             Kernel::PredictNative,
+            operator.cf(),
             &parts,
+            None,
             &segments,
             &targets,
             None,
@@ -728,11 +972,15 @@ mod tests {
             });
         };
         let mut par = MetalBackend::new(operator.cf(), false).unwrap();
-        par.kernels.learn(&block, 0..count, &targets).unwrap();
+        par.kernels
+            .learn(operator.cf(), &block, 0..count, &targets)
+            .unwrap();
         par.fill(
             0,
             Kernel::PredictNative,
+            operator.cf(),
             &parts,
+            None,
             &segments,
             &targets,
             None,
