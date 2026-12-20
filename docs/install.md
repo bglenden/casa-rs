@@ -37,6 +37,11 @@ python -c 'import casars; print(casars.__version__)'
 
 ### Switch versions and roll back
 
+GitHub removes superseded RC downloads when a newer candidate or the
+final release of the same version is published. Keep the wheel if you
+need that exact build. The original [Git tags](https://github.com/bglenden/casa-rs/tags)
+remain available for [source builds](#build-from-source).
+
 Keep your previous environment and data. Use a separate environment
 for each version and try tasks on copies of your data. To switch back,
 run `deactivate`, reactivate your previous environment and verify the
