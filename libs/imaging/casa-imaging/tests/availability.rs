@@ -408,27 +408,36 @@ fn mosaic_fixture() -> ProblemFixture {
 fn assert_auto_wide_field_and_mosaic_routes() {
     use BackendChoice::Metal;
 
-    assert_auto_metal(&with_w_projection(ProblemFixture::standard()).compile());
-    assert_auto_metal(
+    let w_constant = with_w_projection(ProblemFixture::standard()).compile();
+    assert_auto_cpu(&w_constant);
+    let asked_w = resolve_backend(&w_constant, BackendRequest::Gpu, None, &host(true));
+    assert_eq!(asked_w, Metal);
+    check(&w_constant, asked_w, None, &host(true)).expect("wproject constant on explicit Metal");
+
+    assert_auto_cpu(
         &with_w_projection(ProblemFixture {
             model_column_write: ModelColumnWrite::SelectedSamples,
             ..ProblemFixture::standard()
         })
         .compile(),
     );
-    assert_auto_metal(
-        &with_w_projection(ProblemFixture {
-            basis: ReconstructionBasis::Taylor { terms: 2 },
-            algorithm: ReconstructionAlgorithm::Mtmfs {
-                scales_px: vec![0.0],
-                small_scale_bias: 0.0,
-            },
-            weighting: WeightingScheme::Briggs { robust: 0.5 },
-            model_column_write: ModelColumnWrite::SelectedSamples,
-            ..ProblemFixture::standard()
-        })
-        .compile(),
-    );
+    let w_taylor_write = with_w_projection(ProblemFixture {
+        basis: ReconstructionBasis::Taylor { terms: 2 },
+        algorithm: ReconstructionAlgorithm::Mtmfs {
+            scales_px: vec![0.0],
+            small_scale_bias: 0.0,
+        },
+        weighting: WeightingScheme::Briggs { robust: 0.5 },
+        model_column_write: ModelColumnWrite::SelectedSamples,
+        ..ProblemFixture::standard()
+    })
+    .compile();
+    assert_auto_cpu(&w_taylor_write);
+    let asked_w_mtmfs = resolve_backend(&w_taylor_write, BackendRequest::Gpu, None, &host(true));
+    assert_eq!(asked_w_mtmfs, Metal);
+    check(&w_taylor_write, asked_w_mtmfs, None, &host(true))
+        .expect("wproject MT-MFS savemodel on explicit Metal");
+
     assert_auto_cpu(
         &with_w_projection(ProblemFixture {
             polarizations: full_stokes(),
@@ -592,11 +601,24 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
         &ProblemFixture {
             algorithm: ReconstructionAlgorithm::Hogbom,
             polarizations: full_stokes(),
-            model_column_write: ModelColumnWrite::SelectedSamples,
             ..ProblemFixture::standard()
         }
         .compile(),
     );
+    let iquv_hogbom_write = ProblemFixture {
+        algorithm: ReconstructionAlgorithm::Hogbom,
+        polarizations: full_stokes(),
+        model_column_write: ModelColumnWrite::SelectedSamples,
+        ..ProblemFixture::standard()
+    }
+    .compile();
+    assert_auto_cpu(&iquv_hogbom_write);
+    assert_eq!(
+        resolve(&iquv_hogbom_write, BackendRequest::Gpu, None, true),
+        Metal
+    );
+    check(&iquv_hogbom_write, Metal, None, &host(true))
+        .expect("IQUV Hogbom savemodel on explicit Metal");
     assert_auto_metal(
         &ProblemFixture {
             basis: ReconstructionBasis::ChannelLocal { channels: 1 },
@@ -611,20 +633,25 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
         }
         .compile(),
     );
-    assert_auto_metal(
-        &ProblemFixture {
-            basis: ReconstructionBasis::Taylor { terms: 2 },
-            algorithm: ReconstructionAlgorithm::Mtmfs {
-                scales_px: vec![0.0, 6.0],
-                small_scale_bias: 0.6,
-            },
-            weighting: WeightingScheme::Briggs { robust: 0.5 },
-            polarizations: full_stokes(),
-            model_column_write: ModelColumnWrite::SelectedSamples,
-            ..ProblemFixture::standard()
-        }
-        .compile(),
+    let iquv_taylor_write = ProblemFixture {
+        basis: ReconstructionBasis::Taylor { terms: 2 },
+        algorithm: ReconstructionAlgorithm::Mtmfs {
+            scales_px: vec![0.0, 6.0],
+            small_scale_bias: 0.6,
+        },
+        weighting: WeightingScheme::Briggs { robust: 0.5 },
+        polarizations: full_stokes(),
+        model_column_write: ModelColumnWrite::SelectedSamples,
+        ..ProblemFixture::standard()
+    }
+    .compile();
+    assert_auto_cpu(&iquv_taylor_write);
+    assert_eq!(
+        resolve(&iquv_taylor_write, BackendRequest::Gpu, None, true),
+        Metal
     );
+    check(&iquv_taylor_write, Metal, None, &host(true))
+        .expect("IQUV MT-MFS savemodel on explicit Metal");
     assert_auto_wide_field_and_mosaic_routes();
 }
 
