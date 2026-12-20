@@ -1,0 +1,1069 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Rust and Python APIs for CASA-compatible data and tasks">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Comparing the 1.1 guides with CASA - casa-rs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#comparing-the-11-guides-with-casa" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="casa-rs" class="md-header__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            casa-rs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Comparing the 1.1 guides with CASA
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="casa-rs" class="md-nav__button md-logo" aria-label="casa-rs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    casa-rs
+  </label>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Task Parameters
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Task Parameters
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/task-parameters/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Generated Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casa-coverage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Task and Tool Coverage
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/casa-compatibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CASA Compatibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../rust-api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rust API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Python
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/measurement-sets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    MeasurementSet Formats
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../python/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../casars-calibrate-user-guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Calibration Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#run-one-guide" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run one guide
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#qualify-the-set" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Qualify the set
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Qualify the set">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#preserving-golden-casa-oracle-caches" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Preserving golden CASA oracle caches
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-development-runs-establish" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the development runs establish
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="What the development runs establish">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#phase-10-guides-20-scripts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Phase 1.0 guides (20 scripts)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#phase-11-guides-7-scripts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Phase 1.1 guides (7 scripts)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#control-and-sensitivity-notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Control and sensitivity notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+
+<h1 id="comparing-the-11-guides-with-casa">Comparing the 1.1 guides with CASA<a class="headerlink" href="#comparing-the-11-guides-with-casa" title="Permanent link">&para;</a></h1>
+<p>Truth class: current descriptive
+Last reality check: 2026-12-18
+Verification: just docs-check</p>
+<p>The <a href="https://github.com/bglenden/casa-rs/tree/v1.1.0-rc1/tutorials">tutorial index</a>
+links all 27 executable scripts: the 20 Phase-1.0 scripts selected from
+<a href="https://github.com/bglenden/casa-rs/pull/2802">#2802</a> and refined in
+<a href="https://github.com/bglenden/casa-rs/pull/2805">#2805</a>, plus the 7
+Phase-1.1 scripts added under <a href="https://github.com/bglenden/casa-rs/issues/2769">#2769</a>.
+The 30-entry <a href="https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/tools/tutorial-parity/registry.json">registry</a>
+also records one pending guide (<code>vla_leda44055_hi21cm_line</code>, tracked in
+<a href="https://github.com/bglenden/casa-rs/issues/173">#173</a> and
+<a href="https://github.com/bglenden/casa-rs/issues/2769">#2769</a>, which requires an
+~85 GB interactive NRAO Archive SDM-BDF download and multi-day upstream
+runtime) and two <code>reference_only</code> entries with no executable dataset
+(<code>alma_renormalization</code>, tracked in
+<a href="https://github.com/bglenden/casa-rs/issues/166">#166</a> as an ALMA
+Pipeline-only procedure, and <code>sim_corruptions_tool</code>, conceptual
+simulator-tool pseudocode). The tests below consume a checkout at the
+candidate revision and an installed rehearsal or release package.</p>
+<h2 id="run-one-guide">Run one guide<a class="headerlink" href="#run-one-guide" title="Permanent link">&para;</a></h2>
+<p>Use a native Python environment with the wheel and plotting dependencies,
+a separate CASA 6.7.6.14 Python interpreter with <code>casatools</code> and
+<code>casaplotms</code>, and a local measures directory. The disk example stages its
+FITS model and antenna list from the checkout, so the compact measures
+tables suffice. Choose a fresh working directory on a filesystem that
+supports CASA table locking. Avoid spaces in the path for the external
+CASA tools. For macOS runs, use APFS for both products and scratch files.
+The TW Hya restart uses atomic file exchange, which failed on an HFSX test
+volume. Set <code>TMPDIR</code> in both shells before starting Python if the startup
+disk cannot hold the temporary MS copies. Set <code>NATIVE_PYTHON</code>,
+<code>CASA_PYTHON</code> and <code>CASA_RS_MEASURESPATH</code> to absolute paths. On macOS, if
+the soft file descriptor limit is 256, raise it in the test shell with
+<code>ulimit -Sn 8192</code> before running large mosaics. No system setting needs to
+change.</p>
+<p>From the root of the checkout, with Jupytext installed in the driver
+environment, run the following commands.</p>
+<div class="codehilite"><pre><span></span><code><span class="nv">runner</span><span class="o">=</span>tools/tutorial-parity/run_tutorial_parity.py
+python3<span class="w"> </span><span class="s2">"</span><span class="nv">$runner</span><span class="s2">"</span><span class="w"> </span>--list
+python3<span class="w"> </span><span class="s2">"</span><span class="nv">$runner</span><span class="s2">"</span><span class="w"> </span>--check<span class="w"> </span>--require-jupytext
+mkdir<span class="w"> </span>-p<span class="w"> </span>target
+<span class="nv">work</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>mktemp<span class="w"> </span>-d<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/target/paired.XXXXXXXX"</span><span class="k">)</span><span class="s2">"</span>
+python3<span class="w"> </span><span class="s2">"</span><span class="nv">$runner</span><span class="s2">"</span><span class="w"> </span>--run<span class="w"> </span>sim_alma_ppdisk<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--native-python<span class="w"> </span><span class="s2">"</span><span class="nv">$NATIVE_PYTHON</span><span class="s2">"</span><span class="w"> </span>--casa-python<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_PYTHON</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--measures-path<span class="w"> </span><span class="s2">"</span><span class="nv">$CASA_RS_MEASURESPATH</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--data-root<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/target/tutorial-data"</span><span class="w"> </span>--work-root<span class="w"> </span><span class="s2">"</span><span class="nv">$work</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--timeout<span class="w"> </span><span class="m">36000</span>
+</code></pre></div>
+
+<p>The disk simulation uses a repository fixture. For public archives, add
+<code>--download</code> on the first run. The
+<a href="https://github.com/bglenden/casa-rs/blob/v1.1.0-rc1/tools/tutorial-parity/registry.json">registry</a>
+gives the URL and expected content for each input. Keep the cache separate
+from the work directory. Reusing a work directory replaces that guide's
+previous products. Never supply an observation directory as workspace.</p>
+<h2 id="qualify-the-set">Qualify the set<a class="headerlink" href="#qualify-the-set" title="Permanent link">&para;</a></h2>
+<p>Replace <code>--run sim_alma_ppdisk</code> with <code>--all-implemented</code> (all 27
+executable scripts) or supply explicit IDs in batches. The larger VLA runs
+take hours and a single guide can require hundreds of GB including the
+cache and both output trees. The timeout applies to each engine. Copy the
+reports and logs before recycling scratch space. To rebuild the report
+from retained results, run</p>
+<div class="codehilite"><pre><span></span><code>python3<span class="w"> </span><span class="s2">"</span><span class="nv">$runner</span><span class="s2">"</span><span class="w"> </span>--report-only<span class="w"> </span>--work-root<span class="w"> </span><span class="s2">"</span><span class="nv">$work</span><span class="s2">"</span><span class="w"> </span>--embed-images
+</code></pre></div>
+
+<p>Read <code>summary.md</code> for the overall result, <code>summary.json</code> for the detailed
+scores, and <code>report.html</code> for plots and timings. Each guide has separate
+engine logs and a <code>comparison.json</code>. Check the candidate commit,
+interpreter and package versions, measures source, input digests, engine
+return codes and elapsed times in the release record. Timings include task
+setup and I/O. Use an idle machine for performance claims.</p>
+<p>A completed script can still fail comparison. The runner checks persisted
+products with C++ <code>casatools</code>. It reports missing products, task errors and
+plot failures, even if both interpreters encountered the same problem.
+Check discrete flags and masks as well as numerical arrays. The usual
+normalized RMS limit is 0.001. Product-specific checks include a tighter
+relative limit of 0.00005 for sum of weights. Noise simulations have
+separate statistical checks. Treat a task listed under <code>deferred</code> as
+outside the tested surface. A documented cause does not change a failed
+score. Retain the raw result and any independent control together.</p>
+<h3 id="preserving-golden-casa-oracle-caches">Preserving golden CASA oracle caches<a class="headerlink" href="#preserving-golden-casa-oracle-caches" title="Permanent link">&para;</a></h3>
+<p>Keep durable golden CASA 6.7.6-14 oracle directories outside ephemeral
+<code>target/</code> build directories (e.g., on portable external storage mirrored to
+long-term archive storage):</p>
+<ul>
+<li>Retain downloaded tutorial archives (<code>CASA_RS_TUTORIAL_DATA_ROOT</code>),
+  pinned CASA oracle outputs (<code>&lt;work-root&gt;/&lt;tutorial-id&gt;/casa/</code>,
+  <code>casa.log</code>, and <code>casa/summary.json</code>), and a machine-readable
+  <code>oracle_manifest.json</code> recording the CASA version (<code>6.7.6-14</code>),
+  <code>tutorials/&lt;id&gt;.py</code> SHA-256, and capture timestamp.</li>
+<li>Never delete preserved <code>&lt;tutorial-id&gt;/casa/</code> directories during routine
+  cleanup unless the pinned CASA version, input data, or tutorial task
+  sequence changes. Reuse validated oracle directories so subsequent RC
+  checks need only a native run and <code>compare_products.py</code> against the
+  preserved reference.</li>
+<li>Always run the paired runner in a fresh <code>--work-root</code> rather than
+  pointing it directly at the preserved oracle archive, because the runner
+  replaces files in its work directory.</li>
+</ul>
+<h2 id="what-the-development-runs-establish">What the development runs establish<a class="headerlink" href="#what-the-development-runs-establish" title="Permanent link">&para;</a></h2>
+<p>These observations summarize the paired development runs for the 27
+implemented scripts; see the
+<a href="https://github.com/bglenden/casa-rs/blob/codex/1.1-rc1-evidence/docs/tutorial-parity/artifacts/1.1-rc1/comparison.md">1.1 RC1 tutorial comparison report</a>
+and release PR for the candidate SHA, installed-wheel runs, and the
+decision on each remaining difference.</p>
+<h3 id="phase-10-guides-20-scripts">Phase 1.0 guides (20 scripts)<a class="headerlink" href="#phase-10-guides-20-scripts" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Guide</th>
+<th>Result or limitation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ALMA and VLA disk simulations</td>
+<td>Both paired runs passed. The model is shared with the FITS tests.</td>
+</tr>
+<tr>
+<td>First Look at Image Analysis, Imaging and Self-Calibration</td>
+<td>All three paired runs passed. The original TW Hya data have five fields, 17 scans and 68,335 rows. The smoothed selection has one field, six scans and 44,772 rows.</td>
+</tr>
+<tr>
+<td>TW Hya automasking</td>
+<td>All 62 products passed, including the restart. The largest normalized RMS error was below 0.000002. The mask grew from 39,015 to 40,887 pixels in the restart control.</td>
+</tr>
+<tr>
+<td>ACA simulation</td>
+<td>34 paired images passed. CASA failed during TP feathering. Four native feather products have no matching reference in this run.</td>
+</tr>
+<tr>
+<td>ALMA simalma</td>
+<td>51 of 53 image checks passed. Two TP analysis images differ. Comparing against the ACA model instead reproduces CASA's output within 0.00000018. The two TP comparisons still fail.</td>
+</tr>
+<tr>
+<td>VLA G192</td>
+<td>The 1,769,355-row MS, nine calibration tables and 22 plots passed. The model column error was below 0.00000068.</td>
+</tr>
+<tr>
+<td><a href="../w49a/">W49A</a></td>
+<td>The five MS comparisons and 13 plots passed. Compact-array density accumulation and long CLEAN still fail the strict image checks. The largest restored image difference is 0.0284.</td>
+</tr>
+<tr>
+<td><a href="../sunspot-band6-images/">Sunspot Band 6</a></td>
+<td>The field-versus-time text export matched all 1,788 CASA records. The 100,000-iteration Clark CLEAN and the single-dish flux conversion have distinct differences. See the controls below.</td>
+</tr>
+<tr>
+<td><a href="../m100-data-weights/">M100 data weights</a> and combination</td>
+<td>The full-resolution 12 m and 7 m inputs have different channel counts. Compare combined rows by key and report physical order separately. The combination uses the supplied TP cube from the ACA reference archive.</td>
+</tr>
+<tr>
+<td>M100 single dish</td>
+<td>The uncalibrated TP archive requires ASDM import options outside the supported profile. Testing the imaging task in isolation cannot establish an end-to-end pass.</td>
+</tr>
+<tr>
+<td><a href="../vla-3c391/">VLA 3C391</a></td>
+<td>All flags matched in both MeasurementSets. The first multiscale CLEAN failed the restored, PB-corrected and residual comparisons at 0.00107, 0.00209 and 0.02474. The self-calibrated images passed.</td>
+</tr>
+<tr>
+<td>VLA G55</td>
+<td>The flags agree after time and frequency cropping. A later calibration-sensitive difference affects 2,452 of 699,494,400 flags. See the controls below.</td>
+</tr>
+<tr>
+<td>VLA self-calibration</td>
+<td>Both MeasurementSets, eight calibration tables and the SNR comparison passed; <code>#2814</code> aligned fresh MT-MFS <code>.alpha</code>/<code>.alpha.error</code> peak masking with CASA's primary-beam residual mask.</td>
+</tr>
+<tr>
+<td><a href="../vla-3c75-polarization/#full-guide-replay">VLA 3C75</a></td>
+<td>All seven calibration tables passed. The guide reported two missing plots and later flag and image differences. Paired point-source and scan controls isolate a CASA per-channel Briggs normalization error in the dirty cube; <code>#2814</code> aligned fresh MT-MFS <code>.alpha</code> peak masking.</td>
+</tr>
+<tr>
+<td>VLA 3C129 and MG0414</td>
+<td>Check the individual engine and product records for each guide (<code>#2814</code> aligned fresh MT-MFS <code>.alpha</code> PB-mask cutoff in 3C129); deferred interactive/plotting sections do not contribute passes.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="phase-11-guides-7-scripts">Phase 1.1 guides (7 scripts)<a class="headerlink" href="#phase-11-guides-7-scripts" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Guide</th>
+<th>Result or limitation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>First Look at Line Imaging (<code>alma_first_look_line_imaging</code>)</td>
+<td>Exercises TW Hya spectral-line <code>uvcontsub</code>, cube <code>tclean</code>, <code>impbcor</code>, and <code>plotms</code>; see the 1.1 RC1 comparison report for full paired verdicts.</td>
+</tr>
+<tr>
+<td>Antennae Band 7 (<code>alma_antennae_band7_imaging</code>)</td>
+<td>All continuum mosaics and FITS pass strictly (<code>&lt;= 1.42e-6</code> NRMS). The 70-channel <code>briggsbwtaper</code> cubes reflect CASA's <code>BriggsCubeWeightor</code> two-frame UVW density mismatch (<code>#162</code>) and unmasked South ch38–39 divergence; post-selfcal <code>applycal</code> flags reflect CASA's <code>CTTimeInterp1</code> stale-exact cache bug.</td>
+</tr>
+<tr>
+<td><a href="../alma-iras16293/">ALMA IRAS 16293</a> (<code>alma_iras16293_band9_imaging</code>)</td>
+<td>All 24 pre-apcal continuum images (<code>&lt;= 1.01e-6</code>), 3 caltables, 8 plots, and <code>H13CN</code> masks pass strictly. Single-call CASA <code>applycal(cont_apcal)</code> triggers CASA's <code>CTTimeInterp1</code> scan-38 cache bug (controlled per-field passes at <code>3.60e-7</code>), and <code>H13CN</code> cube reflects <code>#162</code>. Full-SPW 8×950-channel cubes are gated behind <code>CASA_RS_TUTORIAL_RUN_FULL_SPWS=1</code>.</td>
+</tr>
+<tr>
+<td><a href="../alma-3c286/">ALMA 3C286</a> (<code>alma_3c286_band6_polarization</code>)</td>
+<td><code>final.image</code> (<code>9.42e-6</code>), 44 other images, MS (4.37M rows, 0 flag diffs), caltables, <code>imfit</code>, FITS, and plots pass strictly. The owner accepted independent self-cal Clark Stokes minor-cycle tie-breaks on <code>3c286_IQUV_p1.residual</code> (<code>1.293e-3</code>) and <code>3c286_IQUV_final.residual</code> (<code>Q</code> <code>1.595e-3</code>, <code>U</code> <code>2.864e-3</code>, <code>#164</code>).</td>
+</tr>
+<tr>
+<td><a href="../irc10216-calibration-transform/">VLA IRC+10216</a> (<code>vla_irc10216_spectral_line</code>)</td>
+<td>All 22 PNGs, <code>listobs</code>, <code>plotweather</code>, <code>fluxscale</code>, and 24/45 image products pass. End-to-end <code>cal.bp</code>/<code>cal.gn</code>/<code>TDRW0001_10s.ms.prior</code> differences stem from CASA's <code>CTTimeInterp1</code> stale-exact cache bug; isolated downstream <code>uvcontsub+statwt</code>, <code>cvel2</code>, <code>tclean</code> (<code>&lt;= 8.28e-6</code>), <code>immoments</code>, <code>impv</code>, and <code>specfit</code> pass strictly on identical CASA inputs.</td>
+</tr>
+<tr>
+<td>VLA G55 imaging (<code>vla_g55_imaging</code>)</td>
+<td>93/121 image products, <code>Outlier1/2.model</code>, <code>ms.MTMFS</code>, <code>listobs</code>, and <code>imstat_pbcorr</code> pass strictly. <code>ms.MTMFS.wProj.pbcor</code> reflects CASA's <code>widebandpbcor</code> non-regular <code>SpectralCoordinate</code> bug; <code>ms.MTMFS.alpha{,.error}</code> has a 3-pixel boundary diff (<code>&lt;= 3.14e-5</code>), and unmasked nonlinear CLEAN runs reflect minor-cycle tie-breaks. Experimental <code>deconvolver='asp'</code> (<code>#223</code>) is gated behind <code>CASA_RS_TUTORIAL_RUN_ASP=1</code>.</td>
+</tr>
+<tr>
+<td><a href="../vla-source-subtraction/">VLA Sgr A</a> (<code>vla_sgra_source_subtraction</code>)</td>
+<td>All 6 MSs (315.9M samples, 0 flag diffs, <code>&lt;= 5.79e-8</code> NRMS), <code>listobs</code>, <code>imfit</code>, 3 PNGs, and 53/63 images pass strictly. Owner-accepted Högbom near-tie minor-cycle bifurcations affect <code>SgrA-Conly</code>, <code>GC-addPNT-B</code>, <code>GC-addPNT-C</code>, and <code>SgrA-Conly-noPNT.model</code> (<code>#178</code>).</td>
+</tr>
+</tbody>
+</table>
+<p>See the <a href="../../CASA%20%28C%2B%2B%29%20bugs/">CASA behavior notes</a> for the restart,
+model metadata, <code>CTTimeInterp1</code>, <code>widebandpbcor</code>, and sky-model selection
+controls, as well as the parallel-hand flag gridding fix (which matched
+CASA's channel-level flag before interpolation and reduced the TW Hya
+sum-of-weights error from 0.01336 to below 0.00000007).</p>
+<h2 id="control-and-sensitivity-notes">Control and sensitivity notes<a class="headerlink" href="#control-and-sensitivity-notes" title="Permanent link">&para;</a></h2>
+<p>In the ALMA disk simulation, normalized RMS errors can be tiny on PSF
+(<code>0.00000126</code>) and restored image (<code>0.0000882</code>) while independent CLEAN runs
+exceed <code>0.001</code> on <code>.model</code>, <code>.residual</code>, difference, and fidelity when
+nearly equal minor-cycle components swap order across a cycle boundary.
+Diagnostic tie-break controls isolate this sensitivity without altering
+the normal selector.</p>
+<p>For Sunspot Band 6, using the same interferometer image separates the
+100,000-iteration Clark CLEAN sensitivity tracked in
+<a href="https://github.com/bglenden/casa-rs/issues/2777">#2777</a> from single-dish
+gridding and feathering. In the Linux PM03 comparison, converting Kelvin
+to Jy/beam amplifies the <code>26.740592</code> vs <code>26.722411</code> arcsec beam-model
+difference into a <code>0.001363</code> difference; fixing the interferometer, beam,
+and single-dish controls brings errors below <code>0.00002</code>, while the
+independent runs remain the release comparison.</p>
+<p>For M100 imaging, the 70-channel combination diverges on the dirty PSF
+(<code>0.0512</code>) and sum of weights (<code>0.00665</code>) due to CASA's two-frame cube
+density weighting described in <a href="../../CASA%20%28C%2B%2B%29%20bugs/">CASA behavior notes</a>.
+For M100 data weights, windows with different channel counts are sorted by
+time, field, and antenna IDs so row order differences (<a href="https://github.com/bglenden/casa-rs/issues/2782">#2782</a>)
+are reported separately from keyed column parity (<a href="https://github.com/bglenden/casa-rs/issues/168">#168</a>).</p>
+<p>For VLA flagging and self-calibration, replaying the nine G55 flagging
+steps on a common calibrated input yields identical flags on both engines,
+isolating the 2,452-flag sensitivity to calibrated input differences. On
+MT-MFS <code>.alpha</code> and <code>.alpha.error</code> cutoffs, <code>#2814</code> aligned fresh-run
+spectral-index peak searches with CASA's primary-beam residual validity
+mask (<code>SIImageStoreMultiTerm::calculateAlphaBeta</code>). For static PlotMS
+overlays, native scripts export each series and draw pairs with Matplotlib,
+matching CASA's exported reference series.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
