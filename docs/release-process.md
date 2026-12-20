@@ -1,7 +1,7 @@
 # Release process
 
 Truth class: normative
-Last reality check: 2026-12-16
+Last reality check: 2026-12-20
 Verification: just docs-check
 
 ## Define the release scope and milestone
@@ -359,6 +359,40 @@ and download source. If publishing to PyPI, also test a clean wheel-only
 install of the published release. Record the
 published checks in the release PR or milestone.
 
+## Retire superseded release candidates
+
+The GitHub Releases page lists stable releases and active candidates.
+Publishing `v1.2.3-rc10` retires RC1 through RC9 of **1.2.3**. Publishing
+`v1.2.3` retires every RC of that version. Other versions, stable releases,
+drafts and immutable releases stay in place. Update active installation
+examples and links to the replacement before retiring a candidate.
+
+The [retirement workflow](../.github/workflows/retire-rcs.yml) runs from
+the default branch after a successful Python Release tag run or a direct
+publication. It checks the replacement tag, release type, nine uploaded
+assets and GitHub’s SHA-256 values. For a receipt it also checks the commit,
+bundle digest and any pinned RC commit. A missing or inconsistent replacement
+stops cleanup. Before each deletion it rechecks the live replacement and
+the old release ID. It deletes only the superseded GitHub release and its
+assets, then verifies that the original Git tag still resolves.
+
+Use the following commands from `main` with an authenticated GitHub CLI
+to check a publication and preview cleanup. If publication was incomplete
+or automatic cleanup failed, resolve the cause and repeat the preview.
+Run the second command with `--apply` to finish pending deletions.
+
+```bash
+python3 scripts/release_candidate.py published v1.2.3
+python3 scripts/retire_release_candidates.py v1.2.3
+```
+
+The published check uses the preserved Git tags and GitHub asset metadata.
+It works after the RC downloads and rehearsal artifacts are gone. Keep the
+independent public download and install checks above. For historical links
+use the original source tag (`/tree/v1.2.3-rc1`), commit, or qualification
+record. Retired download URLs stop working. A source rebuild can produce
+different bytes.
+
 ## Promote the RC to final
 
 Use this path after the owner accepts a published RC and the
@@ -402,9 +436,11 @@ test inputs and configuration remain applicable.
    Reuse the qualifying RC's workspace tests, coverage, C++ interop,
    CASA, tutorial and performance evidence. Record any reruns.
 4. Follow [the same approval and publication steps](#tag-and-publish)
-   with `--rc "$RC"` and the tested final artifacts. Retain the published
-   RC unchanged. Close the milestone once its required issues and public
-   verification are complete.
+   with `--rc "$RC"` and the tested final artifacts. Keep the RC published
+   through final qualification. After final publication, follow
+   [RC retirement](#retire-superseded-release-candidates). Retain the tag,
+   receipt and qualification evidence. Close the milestone once its required
+   issues and public verification are complete.
 
 ## Respond to a broken public release
 
@@ -412,8 +448,9 @@ Stop promotion of an affected candidate. Record the affected versions and
 workflows, advise users which version to use, and give the rollback instructions
 in the release notes or an advisory. If the affected version is on PyPI, consider
 [yanking it](https://docs.pypi.org/project-management/yanking/) when it is broken,
-uninstallable, or unsafe. Treat published tags and assets as immutable. Publish
-the fix in a new candidate or patch and verify its published artifacts.
+uninstallable, or unsafe. Never move a published tag or replace
+an asset in place. Publish the fix in a new candidate or patch and verify
+its published artifacts.
 
 ## Maintain the release series
 

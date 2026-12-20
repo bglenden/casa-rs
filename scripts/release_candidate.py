@@ -106,13 +106,22 @@ def check_promotion(tag, prepare=False):
     return base
 
 
-def asset_digest(directory, version):
-    """Pin the precise filenames and contents, including the two FFTW assets."""
+def asset_names(version):
     prefix = f"casa_rs_python-{python_version(version)}"
     files = {f"{prefix}.tar.gz", "build-fftw.sh", "fftw-3.3.11.tar.gz"}
     for platform in ("macosx_11_0_arm64", "manylinux2014_x86_64.manylinux_2_17_x86_64"):
         for abi in ("cp310", "cp311", "cp312"):
             files.add(f"{prefix}-{abi}-{abi}-{platform}.whl")
+    return files
+
+
+def bundle_digest(digests):
+    return hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
+
+
+def asset_digest(directory, version):
+    """Pin the precise filenames and contents, including the two FFTW assets."""
+    files = asset_names(version)
     actual = {p.name for p in directory.iterdir()}
     require(actual == files, f"unexpected or missing release assets: {sorted(files ^ actual)}")
     digests = {}
@@ -125,11 +134,50 @@ def asset_digest(directory, version):
     recipe = git("show", "HEAD:scripts/build-fftw.sh")
     require((directory / "build-fftw.sh").read_bytes() == recipe, "wrong FFTW recipe")
     require(f'source_sha256={digests["fftw-3.3.11.tar.gz"]}'.encode() in recipe, "wrong FFTW source")
-    return hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()
+    return bundle_digest(digests)
 
 
 def api(path):
-    return json.loads(subprocess.check_output(["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"]))
+    repo = os.environ.get("GITHUB_REPOSITORY", "bglenden/casa-rs")
+    return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/{path}"]))
+
+
+def remote_tag(tag):
+    """Return the commit and annotation independently of checkout's local tag type."""
+    require(re.fullmatch("v" + RELEASE, tag), "expected a version tag")
+    obj = api(f"git/ref/tags/{tag}")["object"]
+    annotation = None
+    while obj["type"] == "tag":
+        annotation = api(f"git/tags/{obj['sha']}")
+        obj = annotation["object"]
+    require(obj["type"] == "commit", f"{tag} does not point to a commit")
+    return obj["sha"], annotation["message"].strip() if annotation else ""
+
+
+def published(tag):
+    """Audit a public bundle against enduring Git refs without replaying a publication."""
+    match = re.fullmatch("v" + RELEASE, tag)
+    require(match, "expected a version tag")
+    release = api(f"releases/tags/{tag}")
+    require(release["tag_name"] == tag and release["published_at"] and not release["draft"]
+            and release["prerelease"] == bool(match[2]), f"invalid publication for {tag}")
+    hashes = {}
+    for item in release["assets"]:
+        name = item["name"]
+        require(name not in hashes and item["state"] == "uploaded" and item["size"] > 0
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", item["digest"] or ""), f"bad asset {name}")
+        hashes[name] = item["digest"][7:]
+    require(hashes.keys() == asset_names(tag[1:]), f"incomplete or unexpected assets for {tag}")
+    digest = bundle_digest(hashes)
+    commit, message = remote_tag(tag)
+    if MAGIC in message:
+        magic, sha, _, qualification, expected, _ = message.split()
+        require(magic == MAGIC and sha == commit and expected == digest, "published receipt mismatch")
+        if qualification.startswith("v"):
+            rc, _, pinned = qualification.partition("@")
+            require(not match[2] and re.fullmatch(RC, rc) and rc.startswith(tag + "-rc")
+                    and remote_tag(rc)[0] == pinned, "accepted RC tag mismatch")
+    return release["id"], commit, digest
 
 
 def check_run(run_id, workflow, sha):
@@ -181,15 +229,8 @@ def plan(version, ref):
         if git("cat-file", "-t", ref).strip() == b"tag":
             contents = git("for-each-ref", "--format=%(contents)", ref).decode().strip()
         else:
-            tag_ref = api(f"git/ref/tags/v{version}")
-            contents = ""
-            if tag_ref.get("object", {}).get("type") == "tag":
-                tag_obj = api(f"git/tags/{tag_ref['object']['sha']}")
-                while tag_obj.get("object", {}).get("type") == "tag":
-                    tag_obj = api(f"git/tags/{tag_obj['object']['sha']}")
-                require(tag_obj["object"]["type"] == "commit" and tag_obj["object"]["sha"] == revision("HEAD"),
-                        "tag object does not point to HEAD")
-                contents = tag_obj["message"].strip()
+            target, contents = remote_tag(f"v{version}")
+            require(target == revision("HEAD"), "tag object does not point to HEAD")
         if MAGIC in contents:
             magic, sha, run, qualification, digest, channel = contents.split()
             require(magic == MAGIC and sha == revision("HEAD"), "stale or malformed release receipt")
@@ -216,8 +257,13 @@ def main():
     evidence.add_argument("--rc", help="accepted RC tag for final promotion")
     evidence.add_argument("--ci", help="release-scope CI run ID for full qualification")
     bind.add_argument("--channel", choices=("github", "github+pypi"), default="github")
+    sub.add_parser("published", help="audit the release, asset hashes and retained tags").add_argument("tag")
     sub.add_parser("workflow")
     args = parser.parse_args()
+    if args.command == "published":
+        _, commit, digest = published(args.tag)
+        print(f"{args.tag} {commit} {digest}")
+        return
     if args.command in {"check", "prepare"}:
         base = check_promotion(args.rc, prepare=args.command == "prepare")
         print(f"{args.command} succeeded for {args.rc} ({base})")

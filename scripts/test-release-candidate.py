@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Exercise promotion and reuse with a disposable Git repository, offline."""
 
-from contextlib import chdir, redirect_stderr
+from contextlib import chdir, redirect_stderr, redirect_stdout
 import hashlib
 import io
 import os
@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import release_candidate as rc
+import retire_release_candidates as retire
 
 TAG = "v1.2.3-rc10"
 FINAL = "1.2.3"
@@ -258,6 +259,95 @@ class ReleaseTests(unittest.TestCase):
         source.unlink()
         with self.assertRaises(ValueError):
             rc.asset_digest(directory, FINAL)
+
+
+class RetirementTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(patch.dict(os.environ, GITHUB_REPOSITORY=retire.REPO))
+        self.old = self.row(TAG)
+        self.final = self.row("v" + FINAL, 2)
+        self.commit = "a" * 40
+        self.pinned = "b" * 40
+        self.ref = "c" * 40
+        files = {name: "1" * 64 for name in rc.asset_names(FINAL)}
+        self.final["assets"] = [dict(name=n, state="uploaded", size=1, digest=f"sha256:{d}")
+                                for n, d in files.items()]
+        self.message = f"{rc.MAGIC} {self.commit} 123 {TAG}@{self.pinned} {rc.bundle_digest(files)} github"
+        self.routes = {
+            "releases/tags/v" + FINAL: self.final,
+            "git/ref/tags/v" + FINAL: {"object": {"type": "tag", "sha": self.ref}},
+            "git/tags/" + self.ref: {"message": self.message, "object": {"type": "commit", "sha": self.commit}},
+            "git/ref/tags/" + TAG: {"object": {"type": "commit", "sha": self.pinned}},
+            "releases?per_page=100&page=1": [self.old, self.final],
+            "releases/1": dict(self.old),
+        }
+        for module in (rc, retire):
+            self.enterContext(patch.object(module, "api", side_effect=self.routes.__getitem__))
+        self.delete = self.enterContext(patch.object(retire.subprocess, "run"))
+
+    @staticmethod
+    def row(tag, number=1):
+        return dict(tag_name=tag, id=number, draft=False, prerelease="-rc" in tag,
+                    published_at="2026-12-20", immutable=False)
+
+    def test_exact_version_and_numeric_rc_order(self):
+        for tag in ["v1.2.3-rc1", "v1.2.3-rc9"]:
+            self.assertTrue(retire.superseded(self.row(tag), TAG))
+        for tag in [TAG, "v1.2.3-rc11", "v1.2.4-rc1", "v1.1.3-rc1", "v1.2.3", "v1.2.3-rc01", "test"]:
+            self.assertFalse(retire.superseded(self.row(tag), TAG))
+        self.assertTrue(retire.superseded(self.old, "v" + FINAL))
+        for field, value in [("draft", True), ("published_at", None), ("immutable", True), ("prerelease", False)]:
+            self.assertFalse(retire.superseded(dict(self.old, **{field: value}), "v" + FINAL))
+
+    def test_dry_run_and_paginated_delete_by_release_id_only(self):
+        self.routes["releases?per_page=100&page=1"] = [self.final] * 100
+        self.routes["releases?per_page=100&page=2"] = [self.old]
+        retire.retire("v" + FINAL)
+        self.delete.assert_not_called()
+        retire.retire("v" + FINAL, apply=True)
+        self.delete.assert_called_once_with(
+            ["gh", "api", "--method", "DELETE", f"repos/{retire.REPO}/releases/1"], check=True)
+        # The RC release can now be absent, while its Git tag remains mandatory.
+        rc.published("v" + FINAL)
+        self.routes["git/ref/tags/" + TAG]["object"]["sha"] = "d" * 40
+        with self.assertRaisesRegex(ValueError, "accepted RC tag mismatch"):
+            rc.published("v" + FINAL)
+
+    def test_new_rc_then_idempotent_retry(self):
+        next_rc = "v1.2.3-rc11"
+        assets = [dict(self.final["assets"][0], name=name) for name in rc.asset_names(next_rc[1:])]
+        successor = dict(self.row(next_rc, 3), assets=assets)
+        self.routes["releases/tags/" + next_rc] = successor
+        self.routes["git/ref/tags/" + next_rc] = {"object": {"type": "commit", "sha": self.commit}}
+        rows = [self.old, successor, self.row("v1.3.0-rc1", 4)]
+        self.routes["releases?per_page=100&page=1"] = rows
+        retire.retire(next_rc, apply=True)
+        rows.remove(self.old)
+        retire.retire(next_rc, apply=True)
+        self.delete.assert_called_once_with(
+            ["gh", "api", "--method", "DELETE", f"repos/{retire.REPO}/releases/1"], check=True)
+
+    def test_no_delete_if_replacement_changes_during_listing(self):
+        with patch.object(retire, "published", side_effect=[(2, "a", "b"), (3, "a", "b")]):
+            with self.assertRaisesRegex(ValueError, "replacement release changed"):
+                retire.retire("v" + FINAL, apply=True)
+        self.delete.assert_not_called()
+
+    def test_no_delete_on_bad_replacement_or_changed_candidate(self):
+        for field, value in [("draft", True), ("prerelease", True), ("assets", []),
+                             ("assets", self.final["assets"] * 2)]:
+            with patch.dict(self.final, {field: value}), self.assertRaises(ValueError):
+                retire.retire("v" + FINAL, apply=True)
+        with patch.dict(self.final["assets"][0], digest="sha256:" + "2" * 64), self.assertRaises(ValueError):
+            retire.retire("v" + FINAL, apply=True)
+        with patch.dict(self.routes["releases/1"], tag_name="v1.2.3-rc8"), self.assertRaises(ValueError):
+            retire.retire("v" + FINAL, apply=True)
+        with patch.dict(os.environ, GITHUB_REPOSITORY="other/repo"), self.assertRaises(ValueError):
+            retire.retire("v" + FINAL, apply=True)
+        with self.assertRaises(ValueError):
+            retire.retire("../../bad", apply=True)
+        self.delete.assert_not_called()
 
 
 if __name__ == "__main__":

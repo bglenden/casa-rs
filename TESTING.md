@@ -601,7 +601,7 @@ Use the [release process](docs/release-process.md) for the untagged candidate's
 required gates. An accepted RC can supply unchanged results for final
 promotion after `scripts/release_candidate.py check` and evidence review.
 Run `python3 -B scripts/test-release-candidate.py` to test the eligibility,
-workflow and artifact checks offline. Performance evidence is informational unless
+workflow, artifact and RC retirement checks offline. Performance evidence is informational unless
 `CASA_RS_ENFORCE_PERF=1` is set. The owner may waive named review or check
 gates. Record a waiver as a waiver and preserve behavioral and interop
 acceptance.
