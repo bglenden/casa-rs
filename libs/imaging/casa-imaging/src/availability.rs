@@ -135,7 +135,7 @@ impl Error for ImplementationUnavailable {}
 /// request the device cannot run). `auto` takes the GPU where [`check`]
 /// admits the problem there and the GPU route has been compared with the
 /// CPU's end to end (`gpu_checked`), and the CPU otherwise: off macOS,
-/// without a device, for the W and AW kernel sets, for an explicit
+/// without a device, for the AW and AWP2 kernel sets, for an explicit
 /// `gridprecision = f64`, and for combinations outside the T1 Metal laws.
 /// A mosaic goes to the GPU since its Metal laws landed (#787; the owner
 /// kept `auto`'s rule, 2026-10-19).
@@ -159,17 +159,23 @@ pub fn resolve_backend(
     }
 }
 
-/// Whether a T1 law compares this GPU route with the CPU. The existing
-/// single-domain Stokes I route covers all admitted bases; issue #822 adds
-/// separate standard MFS laws for full Stokes, one outlier and MODEL_DATA.
-/// Non-faceted Stokes I constant-basis MODEL_DATA writes (standard and
-/// non-conjugate mosaic) and standard full-Stokes cubes also route to Metal
-/// where benchmarks show Metal wins over balanced CPU execution.
+/// Whether a T1 law compares this GPU route with the CPU. Single-domain
+/// Stokes I without visibility writes covers all admitted bases (including
+/// faceted standard imaging); non-faceted single-domain runs also route to
+/// Metal for Stokes I `Constant`/`Taylor` with optional `MODEL_DATA` writes
+/// (standard, non-conjugate mosaic, and W-projection) and for standard
+/// full-Stokes (`IQUV`) `Constant`/`Taylor`/`ChannelLocal` with optional
+/// `MODEL_DATA` writes. A two-domain standard natural Stokes I Högbom MFS
+/// outlier run (#822) also routes to Metal; single-polarization non-I
+/// (`StokesQ`, `CircularRl`), other outlier runs, `AW`/`AWP2`, and conjugate
+/// mosaic beams stay on the CPU under `auto`.
 fn gpu_checked(problem: &CompiledProblem) -> bool {
     use PolarizationCoordinate::{StokesI, StokesQ, StokesU, StokesV};
+    use ReconstructionBasis::{ChannelLocal, Constant, Taylor};
 
     let domains = problem.geometry().domains().len();
     let coordinates = problem.reconstruction().polarization().coordinates();
+    let basis = problem.reconstruction().basis();
     let writes = problem
         .observation_transaction()
         .write_set()
@@ -185,47 +191,29 @@ fn gpu_checked(problem: &CompiledProblem) -> bool {
         .required_capabilities()
         .contains(&RequiredCapability::FacetedGeometry);
     let only_model_write = matches!(writes, [access] if access.column() == MsColumnKind::ModelData);
-    if domains == 1
-        && !faceted
-        && coordinates == [StokesI]
-        && only_model_write
-        && matches!(
-            problem.reconstruction().basis(),
-            ReconstructionBasis::Constant
-        )
-    {
-        return true;
-    }
-    if domains == 1
-        && !faceted
-        && coordinates == [StokesI, StokesQ, StokesU, StokesV]
-        && writes.is_empty()
-        && crate::imaging::standard_kernel_set(problem)
-        && matches!(
-            problem.reconstruction().basis(),
-            ReconstructionBasis::ChannelLocal { .. }
-        )
-    {
-        return true;
+    let allow_writes = writes.is_empty() || only_model_write;
+    if domains == 1 && !faceted && allow_writes {
+        if coordinates == [StokesI] && matches!(basis, Constant | Taylor { .. }) {
+            return true;
+        }
+        if coordinates == [StokesI, StokesQ, StokesU, StokesV]
+            && crate::imaging::standard_kernel_set(problem)
+            && matches!(basis, Constant | Taylor { .. } | ChannelLocal { .. })
+        {
+            return true;
+        }
     }
 
     let standard_hogbom_mfs = crate::imaging::standard_kernel_set(problem)
         && problem.observation().sources().len() == 1
         && problem.weighting().scheme() == WeightingScheme::Natural
-        && matches!(
-            problem.reconstruction().basis(),
-            ReconstructionBasis::Constant
-        )
+        && matches!(basis, Constant)
         && matches!(
             problem.reconstruction().algorithm(),
             ReconstructionAlgorithm::Hogbom
         )
         && !faceted;
-    standard_hogbom_mfs
-        && matches!(
-            (domains, coordinates, writes),
-            (1, [StokesI, StokesQ, StokesU, StokesV], []) | (2, [StokesI], [])
-        )
+    standard_hogbom_mfs && domains == 2 && coordinates == [StokesI] && writes.is_empty()
 }
 
 /// Require the installed implementation to run `problem` on `backend` at

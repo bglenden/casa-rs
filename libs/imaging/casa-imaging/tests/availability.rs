@@ -363,6 +363,125 @@ fn metal_needs_a_device_and_single_precision() {
     .expect("the CPU grids in either precision");
 }
 
+fn assert_auto_metal(problem: &CompiledProblem) {
+    assert_eq!(
+        resolve_backend(problem, BackendRequest::Auto, None, &host(true)),
+        BackendChoice::Metal
+    );
+    assert_eq!(
+        resolve_backend(problem, BackendRequest::Auto, None, &host(false)),
+        BackendChoice::Cpu
+    );
+}
+
+fn assert_auto_cpu(problem: &CompiledProblem) {
+    assert_eq!(
+        resolve_backend(problem, BackendRequest::Auto, None, &host(true)),
+        BackendChoice::Cpu
+    );
+}
+
+fn full_stokes() -> Vec<PolarizationCoordinate> {
+    vec![
+        PolarizationCoordinate::StokesI,
+        PolarizationCoordinate::StokesQ,
+        PolarizationCoordinate::StokesU,
+        PolarizationCoordinate::StokesV,
+    ]
+}
+
+fn with_w_projection(mut fixture: ProblemFixture) -> ProblemFixture {
+    fixture.measurement_equation = fixture
+        .measurement_equation
+        .with_w_projection(WProjectionContract::new(100.0, None).expect("W contract"));
+    fixture
+}
+
+fn mosaic_fixture() -> ProblemFixture {
+    let mut fixture = ProblemFixture::standard()
+        .with_primary_beam(InstrumentModel::CasaAlmaAcaHeterogeneousInterferometricResponseV1);
+    fixture.uvw = UvwCoordinateLaw::MosaicPhaseTrackingCentre;
+    fixture.products.push(ProductKind::Sensitivity);
+    fixture
+}
+
+fn assert_auto_wide_field_and_mosaic_routes() {
+    use BackendChoice::Metal;
+
+    assert_auto_metal(&with_w_projection(ProblemFixture::standard()).compile());
+    assert_auto_metal(
+        &with_w_projection(ProblemFixture {
+            model_column_write: ModelColumnWrite::SelectedSamples,
+            ..ProblemFixture::standard()
+        })
+        .compile(),
+    );
+    assert_auto_metal(
+        &with_w_projection(ProblemFixture {
+            basis: ReconstructionBasis::Taylor { terms: 2 },
+            algorithm: ReconstructionAlgorithm::Mtmfs {
+                scales_px: vec![0.0],
+                small_scale_bias: 0.0,
+            },
+            weighting: WeightingScheme::Briggs { robust: 0.5 },
+            model_column_write: ModelColumnWrite::SelectedSamples,
+            ..ProblemFixture::standard()
+        })
+        .compile(),
+    );
+    assert_auto_cpu(
+        &with_w_projection(ProblemFixture {
+            polarizations: full_stokes(),
+            ..ProblemFixture::standard()
+        })
+        .compile(),
+    );
+
+    let mosaic = mosaic_fixture().compile();
+    assert_auto_metal(&mosaic);
+    let asked = resolve_backend(&mosaic, BackendRequest::Gpu, None, &host(true));
+    assert_eq!(asked, Metal);
+    check(&mosaic, asked, None, &host(true)).expect("mosaic on Metal");
+    let mut conj_mosaic = mosaic_fixture();
+    conj_mosaic.measurement_equation = conj_mosaic
+        .measurement_equation
+        .with_mosaic_conjugate_beams();
+    assert_auto_cpu(&conj_mosaic.compile());
+    let mut mosaic_write = mosaic_fixture();
+    mosaic_write.weighting = WeightingScheme::Briggs { robust: 0.5 };
+    mosaic_write.algorithm = ReconstructionAlgorithm::Multiscale {
+        scales_px: vec![0.0, 5.0],
+        small_scale_bias: 0.9,
+    };
+    mosaic_write.model_column_write = ModelColumnWrite::SelectedSamples;
+    assert_auto_metal(&mosaic_write.compile());
+
+    let mut aw =
+        ProblemFixture::standard().with_primary_beam(InstrumentModel::CasaEvlaWidebandAwV1);
+    aw.measurement_equation = aw.measurement_equation.with_aw_projection(
+        AwProjectionContract::new(
+            12_500.0,
+            std::num::NonZeroUsize::new(32).expect("W planes"),
+            true,
+            false,
+            true,
+            true,
+            false,
+            [300.0, 30.0],
+            5.0,
+            5.0,
+        )
+        .expect("AW contract"),
+    );
+    aw.products.push(ProductKind::Weight);
+    assert_auto_cpu(&aw.compile());
+    assert_auto_cpu(
+        &ProblemFixture::standard()
+            .with_primary_beam(InstrumentModel::CasaVlaAwplpg)
+            .compile(),
+    );
+}
+
 /// `backend = auto` takes the GPU for what it runs and the T1 Metal laws
 /// compare with the CPU, and the CPU otherwise. `cpu` and `gpu` are
 /// taken as asked, and a `gpu`
@@ -373,13 +492,27 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
     let resolve = |problem: &CompiledProblem, requested, precision, metal| {
         resolve_backend(problem, requested, precision, &host(metal))
     };
+
     let standard = ProblemFixture::standard().compile();
-    assert_eq!(resolve(&standard, BackendRequest::Auto, None, true), Metal);
-    let f32 = Some(GridPrecision::F32);
-    assert_eq!(resolve(&standard, BackendRequest::Auto, f32, true), Metal);
-    assert_eq!(resolve(&standard, BackendRequest::Auto, None, false), Cpu);
-    let f64 = Some(GridPrecision::F64);
-    assert_eq!(resolve(&standard, BackendRequest::Auto, f64, true), Cpu);
+    assert_auto_metal(&standard);
+    assert_eq!(
+        resolve(
+            &standard,
+            BackendRequest::Auto,
+            Some(GridPrecision::F32),
+            true,
+        ),
+        Metal
+    );
+    assert_eq!(
+        resolve(
+            &standard,
+            BackendRequest::Auto,
+            Some(GridPrecision::F64),
+            true,
+        ),
+        Cpu
+    );
     assert_eq!(resolve(&standard, BackendRequest::Cpu, None, true), Cpu);
     assert_eq!(resolve(&standard, BackendRequest::Gpu, None, false), Metal);
 
@@ -390,27 +523,32 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
             small_scale_bias: 0.0,
         },
         ..ProblemFixture::standard()
-    }
-    .compile();
-    assert_eq!(resolve(&taylor, BackendRequest::Auto, None, true), Metal);
+    };
+    assert_auto_metal(&taylor.compile());
     let faceted = ProblemFixture {
         facets: FacetLayout::Regular {
             columns: 2,
             rows: 2,
         },
         ..ProblemFixture::standard()
-    }
-    .compile();
-    assert_eq!(resolve(&faceted, BackendRequest::Auto, None, true), Metal);
+    };
+    assert_auto_metal(&faceted.compile());
 
-    let outliers = ProblemFixture {
-        outlier: true,
-        ..ProblemFixture::standard()
-    }
-    .compile();
-    assert_eq!(resolve(&outliers, BackendRequest::Auto, None, true), Cpu);
-    // The additional automatic Metal cases cover dedicated Högbom MFS
-    // laws. These dirty cases keep their explicit backend controls.
+    assert_auto_cpu(
+        &ProblemFixture {
+            outlier: true,
+            ..ProblemFixture::standard()
+        }
+        .compile(),
+    );
+    assert_auto_metal(
+        &ProblemFixture {
+            outlier: true,
+            algorithm: ReconstructionAlgorithm::Hogbom,
+            ..ProblemFixture::standard()
+        }
+        .compile(),
+    );
     for coordinate in [
         PolarizationCoordinate::StokesQ,
         PolarizationCoordinate::CircularRl,
@@ -420,9 +558,10 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
             ..ProblemFixture::standard()
         }
         .compile();
-        assert_eq!(resolve(&polarized, BackendRequest::Auto, None, true), Cpu);
+        assert_auto_cpu(&polarized);
         assert_eq!(resolve(&polarized, BackendRequest::Gpu, None, true), Metal);
     }
+
     let model_write = ProblemFixture {
         model_column_write: ModelColumnWrite::SelectedSamples,
         ..ProblemFixture::standard()
@@ -435,107 +574,58 @@ fn auto_takes_the_gpu_where_it_runs_the_problem_and_the_cpu_otherwise() {
             .visibility_columns()
             .is_empty()
     );
-    assert_eq!(
-        resolve(&model_write, BackendRequest::Auto, None, true),
-        Metal
+    assert_auto_metal(&model_write);
+    assert_auto_metal(
+        &ProblemFixture {
+            basis: ReconstructionBasis::Taylor { terms: 2 },
+            algorithm: ReconstructionAlgorithm::Mtmfs {
+                scales_px: vec![0.0, 5.0],
+                small_scale_bias: 0.6,
+            },
+            weighting: WeightingScheme::Briggs { robust: 0.5 },
+            model_column_write: ModelColumnWrite::SelectedSamples,
+            ..ProblemFixture::standard()
+        }
+        .compile(),
     );
-    assert_eq!(
-        resolve(&model_write, BackendRequest::Auto, None, false),
-        Cpu
+    assert_auto_metal(
+        &ProblemFixture {
+            algorithm: ReconstructionAlgorithm::Hogbom,
+            polarizations: full_stokes(),
+            model_column_write: ModelColumnWrite::SelectedSamples,
+            ..ProblemFixture::standard()
+        }
+        .compile(),
     );
-    let combined = ProblemFixture {
-        algorithm: ReconstructionAlgorithm::Hogbom,
-        polarizations: vec![
-            PolarizationCoordinate::StokesI,
-            PolarizationCoordinate::StokesQ,
-            PolarizationCoordinate::StokesU,
-            PolarizationCoordinate::StokesV,
-        ],
-        model_column_write: ModelColumnWrite::SelectedSamples,
-        ..ProblemFixture::standard()
-    }
-    .compile();
-    assert_eq!(resolve(&combined, BackendRequest::Auto, None, true), Cpu);
-    let mut w = ProblemFixture::standard();
-    w.measurement_equation = w
-        .measurement_equation
-        .with_w_projection(WProjectionContract::new(100.0, None).expect("W contract"));
-    assert_eq!(resolve(&w.compile(), BackendRequest::Auto, None, true), Cpu);
-    let mut mosaic = ProblemFixture::standard()
-        .with_primary_beam(InstrumentModel::CasaAlmaAcaHeterogeneousInterferometricResponseV1);
-    mosaic.uvw = UvwCoordinateLaw::MosaicPhaseTrackingCentre;
-    mosaic.products.push(ProductKind::Sensitivity);
-    let mosaic = mosaic.compile();
-    // #787: a mosaic is eligible on Metal and covered by its Metal laws, so
-    // `auto` takes the GPU where there is one (the owner kept the rule,
-    // 2026-10-19), and the CPU otherwise.
-    assert_eq!(resolve(&mosaic, BackendRequest::Auto, None, true), Metal);
-    assert_eq!(resolve(&mosaic, BackendRequest::Auto, None, false), Cpu);
-    let asked = resolve(&mosaic, BackendRequest::Gpu, None, true);
-    assert_eq!(asked, Metal);
-    check(&mosaic, asked, None, &host(true)).expect("mosaic on Metal");
-
-    let mut mosaic_write = ProblemFixture::standard()
-        .with_primary_beam(InstrumentModel::CasaAlmaAcaHeterogeneousInterferometricResponseV1);
-    mosaic_write.uvw = UvwCoordinateLaw::MosaicPhaseTrackingCentre;
-    mosaic_write.products.push(ProductKind::Sensitivity);
-    mosaic_write.weighting = WeightingScheme::Briggs { robust: 0.5 };
-    mosaic_write.algorithm = ReconstructionAlgorithm::Multiscale {
-        scales_px: vec![0.0, 5.0],
-        small_scale_bias: 0.9,
-    };
-    mosaic_write.model_column_write = ModelColumnWrite::SelectedSamples;
-    let mosaic_write = mosaic_write.compile();
-    assert_eq!(
-        resolve(&mosaic_write, BackendRequest::Auto, None, true),
-        Metal
+    assert_auto_metal(
+        &ProblemFixture {
+            basis: ReconstructionBasis::ChannelLocal { channels: 1 },
+            sampling: SpectralSamplingLaw::NEAREST,
+            weighting: WeightingScheme::Briggs { robust: 0.5 },
+            algorithm: ReconstructionAlgorithm::Multiscale {
+                scales_px: vec![0.0, 6.0],
+                small_scale_bias: 0.6,
+            },
+            polarizations: full_stokes(),
+            ..ProblemFixture::standard()
+        }
+        .compile(),
     );
-    assert_eq!(
-        resolve(&mosaic_write, BackendRequest::Auto, None, false),
-        Cpu
+    assert_auto_metal(
+        &ProblemFixture {
+            basis: ReconstructionBasis::Taylor { terms: 2 },
+            algorithm: ReconstructionAlgorithm::Mtmfs {
+                scales_px: vec![0.0, 6.0],
+                small_scale_bias: 0.6,
+            },
+            weighting: WeightingScheme::Briggs { robust: 0.5 },
+            polarizations: full_stokes(),
+            model_column_write: ModelColumnWrite::SelectedSamples,
+            ..ProblemFixture::standard()
+        }
+        .compile(),
     );
-
-    let iquv_cube = ProblemFixture {
-        basis: ReconstructionBasis::ChannelLocal { channels: 1 },
-        sampling: SpectralSamplingLaw::NEAREST,
-        weighting: WeightingScheme::Briggs { robust: 0.5 },
-        algorithm: ReconstructionAlgorithm::Multiscale {
-            scales_px: vec![0.0, 6.0],
-            small_scale_bias: 0.6,
-        },
-        polarizations: vec![
-            PolarizationCoordinate::StokesI,
-            PolarizationCoordinate::StokesQ,
-            PolarizationCoordinate::StokesU,
-            PolarizationCoordinate::StokesV,
-        ],
-        ..ProblemFixture::standard()
-    }
-    .compile();
-    assert_eq!(resolve(&iquv_cube, BackendRequest::Auto, None, true), Metal);
-    assert_eq!(resolve(&iquv_cube, BackendRequest::Auto, None, false), Cpu);
-
-    let iquv_mtmfs_write = ProblemFixture {
-        basis: ReconstructionBasis::Taylor { terms: 2 },
-        algorithm: ReconstructionAlgorithm::Mtmfs {
-            scales_px: vec![0.0, 6.0],
-            small_scale_bias: 0.6,
-        },
-        weighting: WeightingScheme::Briggs { robust: 0.5 },
-        polarizations: vec![
-            PolarizationCoordinate::StokesI,
-            PolarizationCoordinate::StokesQ,
-            PolarizationCoordinate::StokesU,
-            PolarizationCoordinate::StokesV,
-        ],
-        model_column_write: ModelColumnWrite::SelectedSamples,
-        ..ProblemFixture::standard()
-    }
-    .compile();
-    assert_eq!(
-        resolve(&iquv_mtmfs_write, BackendRequest::Auto, None, true),
-        Cpu
-    );
+    assert_auto_wide_field_and_mosaic_routes();
 }
 
 /// Constant-basis facets run with the standard or W kernel set, and
