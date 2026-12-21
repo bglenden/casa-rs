@@ -12,10 +12,13 @@ use casa_imaging_operator::{
 };
 use num_complex::{Complex32, Complex64};
 
+use super::linear_cube::prepare_linear_cube;
 use super::state::Bucket;
 use super::{Kernel, MetalBackend, ParallelFor, Readback, THREAD_TAPS, device_cells};
+use crate::LinearCubePair;
 use crate::records::{
-    DirtyBatch, MAX_TERMS, PredictOutRecord, SampleRecord, TableRecord, Targets, prepare,
+    DirtyBatch, LinearPairRecord, MAX_TERMS, P1_PREDICTS, PREDICTS, PredictOutRecord, SampleRecord,
+    TableRecord, Targets, prepare,
 };
 
 /// Minimum sample count in a ring sub-block before fanning out `prepare`
@@ -34,6 +37,7 @@ struct ChunkBuffers<'a> {
     weights: &'a mut [f32],
     sources: Option<&'a mut [NativeSource]>,
     pred_out: Option<&'a mut [PredictOutRecord]>,
+    pair_out: Option<&'a mut [LinearPairRecord]>,
     segments: Vec<(usize, Range<usize>)>,
 }
 
@@ -56,6 +60,7 @@ impl MetalBackend {
         cf: &dyn ConvolutionFunctionSet,
         parts: &[SampleBlock<'_>],
         cell_indices: Option<&[&[u32]]>,
+        linear_pairs: Option<&[&[LinearCubePair]]>,
         segments: &[(usize, Range<usize>)],
         targets: &Targets<'_>,
         mut sumwt: Option<&mut [f64]>,
@@ -88,16 +93,23 @@ impl MetalBackend {
         let mut norms = forward.then(|| slot_ref.norms.slice_mut::<Complex32>(count * npol));
         let values = slot_ref.values.slice_mut::<Complex32>(count * npol);
         let weights = slot_ref.weights.slice_mut::<f32>(count * npol);
-        let (mut sources, mut pred_out) = match kernel {
+        let (mut sources, mut pred_out, mut pair_out) = match kernel {
             Kernel::NativeResidual => (
                 Some(slot_ref.sources.slice_mut::<NativeSource>(count)),
+                None,
                 None,
             ),
             Kernel::PredictAndGridResidual => (
                 None,
                 Some(slot_ref.sources.slice_mut::<PredictOutRecord>(count)),
+                None,
             ),
-            _ => (None, None),
+            Kernel::LinearCubeResidual => (
+                None,
+                None,
+                Some(slot_ref.sources.slice_mut::<LinearPairRecord>(count)),
+            ),
+            _ => (None, None, None),
         };
         let kernel_cf = cf;
         let stage_timing = self.stage_timing;
@@ -121,6 +133,7 @@ impl MetalBackend {
                     weights,
                     sources.as_deref_mut(),
                     pred_out.as_deref_mut(),
+                    pair_out.as_deref_mut(),
                     npol,
                     values_per_sample,
                 );
@@ -142,6 +155,7 @@ impl MetalBackend {
                             kernel,
                             parts,
                             cell_indices,
+                            linear_pairs,
                             &buf.segments,
                             targets,
                             local_sumwt.as_deref_mut(),
@@ -151,6 +165,7 @@ impl MetalBackend {
                             buf.weights,
                             buf.sources.as_deref_mut(),
                             buf.pred_out.as_deref_mut(),
+                            buf.pair_out.as_deref_mut(),
                             npol,
                             stage_timing,
                         );
@@ -189,6 +204,7 @@ impl MetalBackend {
                         kernel,
                         parts,
                         cell_indices,
+                        linear_pairs,
                         segments,
                         targets,
                         sumwt,
@@ -198,6 +214,7 @@ impl MetalBackend {
                         weights,
                         sources,
                         pred_out,
+                        pair_out,
                         npol,
                         stage_timing,
                     )
@@ -215,6 +232,7 @@ impl MetalBackend {
                     kernel,
                     parts,
                     cell_indices,
+                    linear_pairs,
                     segments,
                     targets,
                     sumwt,
@@ -224,6 +242,7 @@ impl MetalBackend {
                     weights,
                     sources,
                     pred_out,
+                    pair_out,
                     npol,
                     stage_timing,
                 )
@@ -327,6 +346,7 @@ impl MetalBackend {
                 cf,
                 parts,
                 None,
+                None,
                 &targets,
                 sumwt,
                 Some(device_cells(storage)),
@@ -410,7 +430,11 @@ fn build_buckets(
         }
     }
 
-    let checks_pred = matches!(kernel, Kernel::Residual | Kernel::PredictAndGridResidual);
+    let checks_pred = matches!(
+        kernel,
+        Kernel::Residual | Kernel::PredictAndGridResidual | Kernel::LinearCubeResidual
+    );
+    let checks_p1 = kernel == Kernel::LinearCubeResidual;
     let num_tables = tables.len();
     // Bucket IDs: 0 = small separable, 1 = small dense, 2 + table_idx = large table bucket.
     let total_bins = 2 + num_tables;
@@ -421,10 +445,21 @@ fn build_buckets(
         let t = tables[rec.table as usize];
         let mut max_taps = table_taps(t);
         let mut r_stride = table_ramp(t);
-        if checks_pred && rec.prediction_table != rec.table {
+        if checks_pred
+            && (!checks_p1 || (rec.flags & PREDICTS) != 0)
+            && rec.prediction_table != rec.table
+        {
             let fwd = tables[rec.prediction_table as usize];
             max_taps = max_taps.max(table_taps(fwd));
             r_stride = r_stride.max(table_ramp(fwd));
+        }
+        if checks_p1 && (rec.flags & P1_PREDICTS) != 0 {
+            let t1_idx = rec.spectral.to_bits();
+            if t1_idx != rec.table {
+                let fwd1 = tables[t1_idx as usize];
+                max_taps = max_taps.max(table_taps(fwd1));
+                r_stride = r_stride.max(table_ramp(fwd1));
+            }
         }
         if max_taps <= THREAD_TAPS {
             if is_separable_fast(t) { (0, 0) } else { (1, 0) }
@@ -482,7 +517,7 @@ fn build_buckets(
                 offset: offsets[2 + tidx],
                 len,
                 single: false,
-                separable: is_separable_fast(tables[tidx]),
+                separable: is_separable_fast(tables[tidx]) && ramp_max[tidx] == 0,
                 ramp_stride: ramp_max[tidx].min(global_ramp_stride),
                 use_order: true,
             });
@@ -533,6 +568,7 @@ fn carve_chunk_buffers<'a>(
     mut weights: &'a mut [f32],
     mut sources: Option<&'a mut [NativeSource]>,
     mut pred_out: Option<&'a mut [PredictOutRecord]>,
+    mut pair_out: Option<&'a mut [LinearPairRecord]>,
     npol: usize,
     values_per_sample: usize,
 ) -> Vec<ChunkBuffers<'a>> {
@@ -555,6 +591,11 @@ fn carve_chunk_buffers<'a>(
             pred_out = Some(tail);
             head
         });
+        let lp = pair_out.take().map(|slice| {
+            let (head, tail) = slice.split_at_mut(*len);
+            pair_out = Some(tail);
+            head
+        });
         let norm = norms.take().map(|slice| {
             let (head, tail) = slice.split_at_mut(cells);
             norms = Some(tail);
@@ -567,6 +608,7 @@ fn carve_chunk_buffers<'a>(
             weights: wt,
             sources: src,
             pred_out: po,
+            pair_out: lp,
             segments: segs.clone(),
         });
     }
@@ -580,6 +622,7 @@ fn fill_chunk(
     kernel: Kernel,
     parts: &[SampleBlock<'_>],
     cell_indices: Option<&[&[u32]]>,
+    linear_pairs: Option<&[&[LinearCubePair]]>,
     segments: &[(usize, Range<usize>)],
     targets: &Targets<'_>,
     mut sumwt: Option<&mut [f64]>,
@@ -589,6 +632,7 @@ fn fill_chunk(
     weights: &mut [f32],
     mut sources: Option<&mut [NativeSource]>,
     mut pred_out: Option<&mut [PredictOutRecord]>,
+    mut pair_out: Option<&mut [LinearPairRecord]>,
     npol: usize,
     stage_timing: bool,
 ) -> (DirtyBatch, Duration) {
@@ -598,16 +642,30 @@ fn fill_chunk(
     for (part, range) in segments {
         let block = &parts[*part];
         let (here, cells) = (at..at + range.len(), at * npol..(at + range.len()) * npol);
-        let seg_dirty = prepare(
-            kernel_cf,
-            known,
-            block,
-            range.clone(),
-            targets,
-            sumwt.as_deref_mut(),
-            &mut records[here.clone()],
-            norms.as_deref_mut().map(|norms| &mut norms[cells.clone()]),
-        );
+        let seg_dirty = if kernel == Kernel::LinearCubeResidual {
+            prepare_linear_cube(
+                kernel_cf,
+                known,
+                block,
+                linear_pairs.expect("linear cube residual provides pairs")[*part],
+                range.clone(),
+                targets,
+                sumwt.as_deref_mut(),
+                &mut records[here.clone()],
+                &mut pair_out.as_deref_mut().expect("linear cube pair buffer")[here.clone()],
+            )
+        } else {
+            prepare(
+                kernel_cf,
+                known,
+                block,
+                range.clone(),
+                targets,
+                sumwt.as_deref_mut(),
+                &mut records[here.clone()],
+                norms.as_deref_mut().map(|norms| &mut norms[cells.clone()]),
+            )
+        };
         dirty.merge(&seg_dirty);
         match kernel {
             Kernel::Predict | Kernel::NativeModel => {}
@@ -628,7 +686,8 @@ fn fill_chunk(
             | Kernel::SpreadDataPsf
             | Kernel::Residual
             | Kernel::NativeResidual
-            | Kernel::PredictAndGridResidual => {
+            | Kernel::PredictAndGridResidual
+            | Kernel::LinearCubeResidual => {
                 let start = stage_timing.then(std::time::Instant::now);
                 let source = range.start * npol..range.end * npol;
                 values[cells.clone()].copy_from_slice(&block.values[source.clone()]);
@@ -953,6 +1012,7 @@ mod tests {
             operator.cf(),
             &parts,
             None,
+            None,
             &segments,
             &targets,
             None,
@@ -980,6 +1040,7 @@ mod tests {
             Kernel::PredictNative,
             operator.cf(),
             &parts,
+            None,
             None,
             &segments,
             &targets,

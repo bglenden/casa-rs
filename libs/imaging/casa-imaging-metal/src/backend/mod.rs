@@ -8,6 +8,7 @@ mod compensation;
 mod dispatch;
 mod fill;
 mod kernels;
+mod linear_cube;
 mod state;
 
 use casa_imaging_operator::{
@@ -108,6 +109,8 @@ pub(super) enum Kernel {
     Residual,
     /// Single-pass gather -> `DeviceNativeCells` + residual spread.
     PredictAndGridResidual,
+    /// Fused 2-plane linear-cube residual spread (bypasses `BlockPrediction`).
+    LinearCubeResidual,
     /// [`Kernel::Predict`] into the backend's batch buffer, phasor applied.
     PredictNative,
     /// The model at native cells from the batch buffer.
@@ -604,6 +607,7 @@ impl MetalBackend {
         cf: &dyn ConvolutionFunctionSet,
         parts: &[SampleBlock<'_>],
         cell_indices: Option<&[&[u32]]>,
+        linear_pairs: Option<&[&[crate::LinearCubePair]]>,
         targets: &Targets<'_>,
         mut sumwt: Option<&mut [f64]>,
         cells: Option<&DeviceCells>,
@@ -641,7 +645,10 @@ impl MetalBackend {
         self.usage.samples += samples as u64;
         if matches!(
             kernel,
-            Kernel::Predict | Kernel::PredictNative | Kernel::PredictAndGridResidual
+            Kernel::Predict
+                | Kernel::PredictNative
+                | Kernel::PredictAndGridResidual
+                | Kernel::LinearCubeResidual
         ) {
             self.usage.predicted += samples as u64;
         }
@@ -675,6 +682,11 @@ impl MetalBackend {
                     self.usage.uploaded_cells +=
                         self.kernels
                             .learn(cf, &parts[*part], range.clone(), targets)?;
+                    if let Some(pairs) = linear_pairs {
+                        self.usage.uploaded_cells +=
+                            self.kernels
+                                .learn_linear_pairs(cf, pairs[*part], range.clone())?;
+                    }
                 }
                 let filled = self.fill(
                     slot,
@@ -682,6 +694,7 @@ impl MetalBackend {
                     cf,
                     parts,
                     cell_indices,
+                    linear_pairs,
                     &segments,
                     targets,
                     sumwt.as_deref_mut(),
@@ -1045,6 +1058,7 @@ impl MetalBackend {
             cf,
             parts,
             Some(cell_indices),
+            None,
             &targets,
             sumwt,
             Some(device_cells(storage)),
@@ -1081,6 +1095,7 @@ impl MetalBackend {
             Kernel::Spread,
             cf,
             parts,
+            None,
             None,
             &targets,
             sumwt,
@@ -1120,6 +1135,7 @@ impl MetalBackend {
             Kernel::Predict,
             cf,
             std::slice::from_ref(block),
+            None,
             None,
             &targets,
             None,
@@ -1167,6 +1183,7 @@ impl MetalBackend {
                 Kernel::PredictNative,
                 cf,
                 std::slice::from_ref(block),
+                None,
                 None,
                 &targets,
                 None,
@@ -1245,6 +1262,7 @@ impl MetalBackend {
             cf,
             parts,
             None,
+            None,
             &targets,
             sumwt,
             Some(device_cells(storage)),
@@ -1299,6 +1317,7 @@ impl MetalBackend {
             Kernel::Residual,
             cf,
             parts,
+            None,
             None,
             &targets,
             sumwt,

@@ -392,6 +392,63 @@ fn residual_shared_sample(
     if reach == Reach::Off {
         return;
     }
+    spread_residual_shared_sample(
+        acc_layout,
+        acc_cells,
+        correction,
+        sumwt,
+        cf,
+        rule,
+        placement,
+        shape,
+        reach,
+        reflect,
+        grid_w_pos,
+        grid_conj,
+        grid_conj_use,
+        reverse_general,
+        max_taps,
+        &taps,
+        loc,
+        loc_use,
+        ramp,
+        grid_terms,
+        grid_powers,
+        residual,
+        weights,
+        rev_buf,
+        scratch,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spread_residual_shared_sample(
+    acc_layout: &AccumulatorLayout,
+    acc_cells: &mut [Complex64],
+    correction: &mut [Complex32],
+    sumwt: Option<&mut [f64]>,
+    cf: &dyn ConvolutionFunctionSet,
+    rule: KernelNormalisation,
+    placement: &Placement,
+    shape: [usize; 2],
+    reach: Reach,
+    reflect: bool,
+    grid_w_pos: bool,
+    grid_conj: bool,
+    grid_conj_use: bool,
+    reverse_general: bool,
+    max_taps: usize,
+    taps: &TapLayout<'_>,
+    loc: CellLocation,
+    loc_use: CellLocation,
+    ramp: Option<PreparedRamp<'_>>,
+    grid_terms: &Range<usize>,
+    grid_powers: &[f64],
+    residual: &[Complex32],
+    weights: &[f32],
+    mut rev_buf: RevBuf<'_>,
+    scratch: &mut Vec<Complex64>,
+) {
     let (mut sumwt_opt, mut clip) = targets(reach, sumwt, scratch);
     let kept = match &clip {
         Some((_, b)) if cf.grid_edge() == GridEdge::Sectioned => Some(*b),
@@ -410,7 +467,7 @@ fn residual_shared_sample(
             rule,
             grid_plane,
             grid_table,
-            &taps,
+            taps,
             loc,
             loc_use,
             grid_conj,
@@ -445,7 +502,7 @@ fn residual_shared_sample(
                 }
             }
             if let Some(sumwt) = sumwt_opt.as_deref_mut() {
-                let norm = norm_factor(rule, kernel_norm(&taps, loc, kept, mueller, grid_conj));
+                let norm = norm_factor(rule, kernel_norm(taps, loc, kept, mueller, grid_conj));
                 for (t, &pow) in grid_powers.iter().enumerate() {
                     sumwt[acc_layout.block_index(grid_plane, gpol, grid_terms.start + t)] +=
                         f64::from(weight) * pow * norm;
@@ -458,7 +515,7 @@ fn residual_shared_sample(
                 RevBuf::Cached(rev, support) => {
                     debug_assert_eq!(mueller, 0);
                     if clip.is_none()
-                        && powers.first().copied() == Some(1.0)
+                        && grid_powers.first().copied() == Some(1.0)
                         && matches!(grid_terms.len(), 2 | 3)
                     {
                         let off = acc_layout.block_offset(grid_plane, gpol, grid_terms.start);
@@ -520,7 +577,7 @@ fn residual_shared_sample(
                         grid_powers,
                         loc,
                         loc_use,
-                        &taps,
+                        taps,
                         mueller,
                         grid_conj_use,
                         ramp,

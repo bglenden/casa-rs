@@ -198,6 +198,24 @@ impl MetalBackend {
     ) -> Result<(), OperatorError> {
         match self.never {}
     }
+
+    /// Unreachable: no backend exists on this host.
+    ///
+    /// # Errors
+    ///
+    /// None; no backend exists on this host.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_cube_residual(
+        &mut self,
+        _parts: &[SampleBlock<'_>],
+        _linear_pairs: &[&[crate::LinearCubePair]],
+        _cf: &dyn ConvolutionFunctionSet,
+        _model: &PreparedModelGrids,
+        _acc: &mut GridAccumulator,
+        _parallel: Option<ParallelFor<'_>>,
+    ) -> Result<(), OperatorError> {
+        match self.never {}
+    }
 }
 
 impl GridBackend for MetalBackend {

@@ -360,7 +360,8 @@ impl MajorCyclePass<'_> {
     /// Whether a wave must read whole rows: a native-channel prediction under
     /// linear interpolation depends on the whole row's channel map
     /// ([`SpectralResampler::predict_row`]), not only the channels that
-    /// reach the wave.
+    /// reach the wave. Eligible single-domain Metal linear-cube passes bypass
+    /// `BlockPrediction` and read restricted waves instead.
     fn whole_rows(&self) -> bool {
         self.model.is_some()
             && self
@@ -423,7 +424,6 @@ pub fn run_major_cycle_with_metal_cache(
     {
         return Err(PassError::PlaneAxes);
     }
-    let restrict = !pass.whole_rows();
     let sink_predictions = visibilities.as_ref().is_some_and(|sink| sink.predictions);
     let direct_metal_savemodel = wave::uses_direct_metal_predict_and_residual(
         pass.domains,
@@ -432,10 +432,21 @@ pub fn run_major_cycle_with_metal_cache(
         pass.model.is_some(),
         sink_predictions,
     );
+    let fused_linear_metal = wave::uses_fused_linear_metal_residual(
+        pass.domains,
+        pass.backend,
+        pass.modes.data,
+        pass.model.is_some(),
+        sink_predictions,
+        pass.native_spacing_hz,
+    );
+    let restrict = fused_linear_metal || !pass.whole_rows();
     // Reuse native predictions already computed for `VisibilitySink` instead
     // of degridding the model a second time in `Work::ResidualGrid`, unless
-    // single-pass Metal `predict_and_grid_residual` handles it directly.
+    // single-pass Metal `predict_and_grid_residual` or fused 2-plane Metal
+    // `linear_cube_residual` handles it directly.
     let native_residuals = !direct_metal_savemodel
+        && !fused_linear_metal
         && (pass.native_residuals() || (pass.model.is_some() && sink_predictions));
     let mut summary = PassSummary::default();
     for planes in pass.residency.waves(total) {
@@ -465,11 +476,12 @@ pub fn run_major_cycle_with_metal_cache(
             models.as_deref(),
             native_residuals,
             direct_metal_savemodel,
+            fused_linear_metal,
             metal_cache.as_deref_mut(),
             source.maximum_block(),
             team.workers(),
         )?
-        .checking_spacing(!restrict && pass.residency != Residency::All);
+        .checking_spacing((!restrict || fused_linear_metal) && pass.residency != Residency::All);
         let timing = pass.metal_stage_timing && pass.backend == BackendChoice::Metal;
         summary.blocks += if wave.pipelines(visibilities.is_some(), team) {
             wave.stream_pipelined(source, cancel, timing, team)?

@@ -28,14 +28,14 @@ use ndarray::Array2;
 use num_complex::{Complex32, Complex64};
 
 #[derive(Clone, Copy)]
-enum PolKind {
+pub(super) enum PolKind {
     StokesI,
     XxYy,
     Iquv,
 }
 
 impl PolKind {
-    fn routing(self) -> PolarizationRouting {
+    pub(super) fn routing(self) -> PolarizationRouting {
         match self {
             Self::StokesI => PolarizationRouting::compile(
                 &[Correlation::XX, Correlation::YY],
@@ -68,7 +68,7 @@ impl PolKind {
         }
     }
 
-    const fn npol(self) -> usize {
+    pub(super) const fn npol(self) -> usize {
         match self {
             Self::StokesI | Self::XxYy => 2,
             Self::Iquv => 4,
@@ -88,14 +88,18 @@ fn geom(side: usize, inc: f64) -> GridGeometry {
     .expect("valid geometry")
 }
 
-fn spheroidal_op(pol: PolKind, basis: Basis, precision: GridPrecision) -> MeasurementOperator {
+pub(super) fn spheroidal_op(
+    pol: PolKind,
+    basis: Basis,
+    precision: GridPrecision,
+) -> MeasurementOperator {
     let geometry = geom(IMAGE, 2.0e-5);
     let routing = pol.routing();
     let cf = Spheroidal::new(&geometry, &routing);
     MeasurementOperator::new(geometry, basis, routing, Box::new(cf), precision)
 }
 
-fn wplanes_op(
+pub(super) fn wplanes_op(
     pol: PolKind,
     basis: Basis,
     precision: GridPrecision,
@@ -108,7 +112,11 @@ fn wplanes_op(
     MeasurementOperator::new(geometry, basis, routing, Box::new(cf), precision)
 }
 
-fn mosaic_op(pol: PolKind, basis: Basis, precision: GridPrecision) -> MeasurementOperator {
+pub(super) fn mosaic_op(
+    pol: PolKind,
+    basis: Basis,
+    precision: GridPrecision,
+) -> MeasurementOperator {
     let geometry = geom(MOSAIC_IMAGE, 2.0e-5);
     let routing = pol.routing();
     let dishes = MOSAIC_DISHES_M.map(|d| PrimaryBeam::from(AiryDish::casa_alma(d, &geometry)));
@@ -135,7 +143,7 @@ fn mosaic_op(pol: PolKind, basis: Basis, precision: GridPrecision) -> Measuremen
     MeasurementOperator::new(geometry, basis, routing, Box::new(cf), precision)
 }
 
-fn mosaic_keys() -> Vec<CfKey> {
+pub(super) fn mosaic_keys() -> Vec<CfKey> {
     let dishes = MOSAIC_DISHES_M.len();
     let mut keys = Vec::new();
     for a in 0..dishes {
@@ -149,7 +157,7 @@ fn mosaic_keys() -> Vec<CfKey> {
     keys
 }
 
-fn wplane_keys(op: &MeasurementOperator, count: usize) -> (Vec<CfKey>, usize, usize) {
+pub(super) fn wplane_keys(op: &MeasurementOperator, count: usize) -> (Vec<CfKey>, usize, usize) {
     let context = RowContext {
         native_frequency_ratio: 1.0,
         original_uvw_m: None,
@@ -182,7 +190,7 @@ fn wplane_keys(op: &MeasurementOperator, count: usize) -> (Vec<CfKey>, usize, us
     (keys, small, large)
 }
 
-fn random_model(op: &MeasurementOperator, rng: &mut Rng) -> ModelImages {
+pub(super) fn random_model(op: &MeasurementOperator, rng: &mut Rng) -> ModelImages {
     let basis = op.basis();
     let gpols = op.polarization().requested().len();
     let images = basis.data_terms() * gpols;
@@ -199,7 +207,7 @@ fn random_model(op: &MeasurementOperator, rng: &mut Rng) -> ModelImages {
     }
 }
 
-fn make_placements(
+pub(super) fn make_placements(
     op: &MeasurementOperator,
     keys: &[CfKey],
     count: usize,
@@ -247,7 +255,7 @@ fn make_placements(
     out
 }
 
-fn make_block(placements: &[Placement], npol: usize, rng: &mut Rng) -> SampleBuffer {
+pub(super) fn make_block(placements: &[Placement], npol: usize, rng: &mut Rng) -> SampleBuffer {
     let mut buf = SampleBuffer::with_capacity(npol, placements.len());
     let mut values = vec![Complex32::default(); npol];
     let mut weights = vec![0.0_f32; npol];
@@ -264,7 +272,11 @@ fn make_block(placements: &[Placement], npol: usize, rng: &mut Rng) -> SampleBuf
     buf
 }
 
-fn assert_grid_vs_f64(actual: &GridAccumulator, reference: &GridAccumulator, label: &str) {
+pub(super) fn assert_grid_vs_f64(
+    actual: &GridAccumulator,
+    reference: &GridAccumulator,
+    label: &str,
+) {
     let (nrms, rel_peak) = common::comparison::grid_error_vs_f64(
         f32::cells(actual.storage()),
         f64::cells(reference.storage()),
@@ -281,7 +293,7 @@ fn assert_grid_vs_f64(actual: &GridAccumulator, reference: &GridAccumulator, lab
     }
 }
 
-fn assert_samples_close(actual: &[Complex32], expected: &[Complex32], label: &str) {
+pub(super) fn assert_samples_close(actual: &[Complex32], expected: &[Complex32], label: &str) {
     assert_eq!(actual.len(), expected.len(), "{label}: len");
     let mut err_sq = 0.0_f64;
     let mut ref_sq = 0.0_f64;

@@ -7,10 +7,13 @@
 
 use num_complex::Complex32;
 
+use super::fine_grid::IntegralWidths;
 use super::spline::SplineScratch;
 use super::stencil::Stencil;
 use super::{NativeRow, Order, Sampling, SpectralAxis, SpectralResampler, is_autocorrelation};
 use super::{RowPlacing, locate_sample};
+use super::{Source as SampleSource, WeightSlots};
+use crate::accumulator::PlaneRange;
 use crate::backend::{GridBackend, PreparedModelGrids, Work};
 use crate::convolution::ConvolutionFunctionSet;
 use crate::error::OperatorError;
@@ -18,6 +21,8 @@ use crate::geometry::CellLocation;
 use crate::native::{NO_CELL, NativeTarget, NativeTerm, STENCIL, interpolate_terms};
 use crate::operator::MeasurementOperator;
 use crate::sample::{CfKey, Placement, SampleBlock};
+use crate::weighting::{SPEED_OF_LIGHT_M_PER_S, WeightingGeneration};
+use num_complex::Complex64;
 
 /// Reusable buffers for predicting a batch of rows; one per row chunk.
 ///
@@ -1132,6 +1137,305 @@ impl SpectralResampler {
                 spline.evaluate(axis, frequency, value, flags, &mut out[start..start + npol]);
             }
         }
+    }
+
+    /// Whether this resampler is a uniform, non-tabular, non-converted
+    /// multi-channel linear cube whose adjacent native channels separated by
+    /// at most `native_spacing_hz` can reference at most two distinct output
+    /// planes per placed residual sample.
+    ///
+    /// Callers must still fall back to
+    /// [`Work::NativeResidualGrid`](crate::Work::NativeResidualGrid) for
+    /// multi-domain passes, `savemodel` prediction writers, or
+    /// `KernelNormalisation::KernelSum` sets.
+    #[must_use]
+    pub fn supports_fused_linear_residual(&self, native_spacing_hz: f64) -> bool {
+        let Sampling::Interpolated(axis, Order::Linear) = &self.sampling else {
+            return false;
+        };
+        if axis.channels <= 1
+            || self.legacy_prediction_map.is_some()
+            || self.omit_terminal_plane
+            || axis.reporting_axis.is_some()
+            || axis.tabular.is_some()
+            || !native_spacing_hz.is_finite()
+            || native_spacing_hz <= 0.0
+        {
+            return false;
+        }
+        let width = axis.increment_hz.abs() / native_spacing_hz.abs();
+        if !width.is_finite() {
+            return false;
+        }
+        // With `per_channel >= 2`, one output plane's fine points span
+        // `(per_channel - 1) * |Δ_out| / per_channel >= |Δ_out| / 2`, which
+        // bounds `native_spacing_hz` so no adjacent native pair can straddle an
+        // entire output plane and touch three distinct planes.
+        // `IntegralWidths::FromBelow` lowers exact integer ratios by 1.
+        let min_width = match axis.integral_widths {
+            IntegralWidths::FromBelow => 3.0,
+            IntegralWidths::Floor | IntegralWidths::AtCoordinatePrecision => 2.0,
+        };
+        width >= min_width && width.floor() >= 2.0
+    }
+
+    /// Place `row` like [`Self::place_each`], also computing up to two
+    /// output-plane forward gathers for each emitted linear-cube residual
+    /// sample: each `Some((plane, freq_scale, alpha, cf, prediction_w_positive))`
+    /// gives `plane`, `ν_p / ν_sample`, `β_p · e^{i(φ_sample − φ_p)}`, the
+    /// forward CF cell key, and `prediction_w > 0` for planes in
+    /// `model_planes`.
+    ///
+    /// Returns `Ok(true)` when every emitted sample fits in at most two
+    /// distinct output planes. Returns `Ok(false)` (emitting no sample past
+    /// the offender) if the resampler is not an eligible uniform linear cube
+    /// or any placed sample requires more than two distinct output planes.
+    ///
+    /// # Errors
+    ///
+    /// Any row-validation or weighting error [`Self::place_each`] returns.
+    #[allow(clippy::type_complexity)]
+    pub fn place_each_linear_pair(
+        &self,
+        operator: &MeasurementOperator,
+        weighting: &WeightingGeneration,
+        row: &NativeRow<'_>,
+        model_planes: PlaneRange,
+        slots: Option<WeightSlots<'_>>,
+        mut sample: impl FnMut(
+            Placement,
+            &[Complex32],
+            &[f32],
+            [Option<(u32, f64, Complex32, CfKey, bool)>; 2],
+        ),
+    ) -> Result<bool, OperatorError> {
+        let Sampling::Interpolated(axis, Order::Linear) = &self.sampling else {
+            return Ok(false);
+        };
+        if axis.channels <= 1
+            || self.legacy_prediction_map.is_some()
+            || self.omit_terminal_plane
+            || axis.reporting_axis.is_some()
+            || axis.tabular.is_some()
+        {
+            return Ok(false);
+        }
+        let native = row.frequencies_hz;
+        let single_native = native.len() == 1;
+        let planner = if single_native {
+            None
+        } else {
+            let degridded =
+                self.interpolated_planes(axis, Order::Linear, native, row.selection_centres_hz);
+            let pair = self.prediction_pair(native, row.selection_centres_hz);
+            let native_width_hz = pair[1] - pair[0];
+            let width = (axis.increment_hz / native_width_hz).abs();
+            let per_channel = if width.is_finite() && native_width_hz != 0.0 {
+                axis.fine_samples_per_plane(width, native_width_hz, pair)
+            } else {
+                1
+            };
+            let fine_increment = axis.increment_hz / per_channel as f64;
+            let fine_start = if per_channel > 1 {
+                axis.first_hz - axis.increment_hz / 2.0 + fine_increment / 2.0
+            } else {
+                axis.first_hz
+            };
+            Some(LinearPairPlanner {
+                axis,
+                native_width_hz,
+                degridded,
+                per_channel,
+                fine_start,
+                fine_increment,
+                points: axis.channels as usize * per_channel,
+                model_planes,
+            })
+        };
+        let mut pred_placing = RowPlacing::new(operator.cf(), operator.geometry(), row)?;
+        let mut cache: [Option<(u32, Option<(f64, CfKey, bool, f64)>)>; 2] = [None, None];
+        let mut cache_next = 0usize;
+        let mut exceeded = false;
+        let cf = operator.cf();
+        let geometry = operator.geometry();
+        let basis = self.basis;
+        self.place_with(
+            operator,
+            weighting,
+            row,
+            (true, slots),
+            |placement, values, weights, source, _scale| {
+                if exceeded {
+                    return;
+                }
+                let Some(placing) = pred_placing.as_mut() else {
+                    sample(placement, values, weights, [None, None]);
+                    return;
+                };
+                if single_native {
+                    let freq_hz = native[0];
+                    let leg = model_planes
+                        .contains(placement.plane)
+                        .then(|| {
+                            locate_sample(
+                                cf,
+                                geometry,
+                                basis,
+                                row,
+                                placement.plane,
+                                (freq_hz, Some(0)),
+                                placing,
+                            )
+                            .map(|(pred, _)| {
+                                (
+                                    placement.plane,
+                                    1.0,
+                                    Complex32::new(1.0, 0.0),
+                                    pred.cf,
+                                    pred.prediction_w_positive,
+                                )
+                            })
+                        })
+                        .flatten();
+                    sample(placement, values, weights, [leg, None]);
+                    return;
+                }
+                let planner = planner.as_ref().expect("multi-channel row has planner");
+                let Some(merged) = planner.merge_source(self, native, source) else {
+                    exceeded = true;
+                    return;
+                };
+                let adj_hz = [
+                    (row.uvw_m[0], placement.u),
+                    (row.uvw_m[1], placement.v),
+                    (row.uvw_m[2], placement.w),
+                ]
+                .into_iter()
+                .max_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
+                .filter(|(m, _)| *m != 0.0)
+                .map_or_else(
+                    || axis.centre_hz(placement.plane),
+                    |(m, lam)| lam * SPEED_OF_LIGHT_M_PER_S / m,
+                );
+                let mut legs = [None, None];
+                let mut out_len = 0usize;
+                for (plane, beta) in merged.into_iter().flatten() {
+                    let located = cache
+                        .iter()
+                        .flatten()
+                        .find(|(cached_plane, _)| *cached_plane == plane)
+                        .map(|(_, entry)| *entry)
+                        .unwrap_or_else(|| {
+                            let plane_hz = axis.centre_hz(plane);
+                            let entry = locate_sample(
+                                cf,
+                                geometry,
+                                basis,
+                                row,
+                                plane,
+                                (plane_hz, None),
+                                placing,
+                            )
+                            .map(|(pred, _)| {
+                                (plane_hz, pred.cf, pred.prediction_w_positive, pred.phase)
+                            });
+                            cache[cache_next] = Some((plane, entry));
+                            cache_next ^= 1;
+                            entry
+                        });
+                    let Some((plane_hz, pred_cf, pred_w_pos, pred_phase)) = located else {
+                        continue;
+                    };
+                    let freq_scale = plane_hz / adj_hz;
+                    let delta_phase = placement.phase - pred_phase;
+                    let alpha = if delta_phase == 0.0 {
+                        Complex32::new(beta as f32, 0.0)
+                    } else {
+                        let p = Complex64::from_polar(beta, delta_phase);
+                        Complex32::new(p.re as f32, p.im as f32)
+                    };
+                    legs[out_len] = Some((plane, freq_scale, alpha, pred_cf, pred_w_pos));
+                    out_len += 1;
+                }
+                sample(placement, values, weights, legs);
+            },
+        )?;
+        Ok(!exceeded)
+    }
+}
+
+struct LinearPairPlanner<'a> {
+    axis: &'a SpectralAxis,
+    native_width_hz: f64,
+    degridded: Option<std::ops::RangeInclusive<u32>>,
+    per_channel: usize,
+    fine_start: f64,
+    fine_increment: f64,
+    points: usize,
+    model_planes: PlaneRange,
+}
+
+impl LinearPairPlanner<'_> {
+    fn merge_source(
+        &self,
+        resampler: &SpectralResampler,
+        native: &[f64],
+        source: SampleSource,
+    ) -> Option<[Option<(u32, f64)>; 2]> {
+        let Some(degridded) = &self.degridded else {
+            return Some([None, None]);
+        };
+        let mut merged: [Option<(u32, f64)>; 2] = [None, None];
+        let mut add_plane = |plane: u32, weight: f64| -> bool {
+            if weight == 0.0 || !degridded.contains(&plane) || !self.model_planes.contains(plane) {
+                return true;
+            }
+            for slot in &mut merged {
+                match slot {
+                    Some((existing, acc)) if *existing == plane => {
+                        *acc += weight;
+                        return true;
+                    }
+                    None => {
+                        *slot = Some((plane, weight));
+                        return true;
+                    }
+                    Some(_) => {}
+                }
+            }
+            false
+        };
+        let mut add_native = |channel: usize, ch_weight: f64| -> bool {
+            let freq_hz = native[channel];
+            if resampler.prediction_channel(self.axis, Order::Linear, freq_hz, self.native_width_hz)
+                == -1
+            {
+                return true;
+            }
+            let position = (freq_hz - self.fine_start) / self.fine_increment;
+            let left = (position.floor().max(0.0) as usize).min(self.points - 2);
+            let p0_hz = self.fine_start + left as f64 * self.fine_increment;
+            let p1_hz = self.fine_start + (left + 1) as f64 * self.fine_increment;
+            let fraction = (freq_hz - p0_hz) / (p1_hz - p0_hz);
+            let plane0 = (left / self.per_channel) as u32;
+            let plane1 = ((left + 1) / self.per_channel) as u32;
+            add_plane(plane0, ch_weight * (1.0 - fraction))
+                && add_plane(plane1, ch_weight * fraction)
+        };
+        let ok = match source {
+            SampleSource::Channel(channel) => add_native(channel, 1.0),
+            SampleSource::Pair { left, right_factor } if right_factor <= f64::EPSILON => {
+                add_native(left, 1.0)
+            }
+            SampleSource::Pair { left, right_factor } if right_factor >= 1.0 - f64::EPSILON => {
+                add_native(left + 1, 1.0)
+            }
+            SampleSource::Pair { left, right_factor } => {
+                add_native(left, 1.0 - right_factor) && add_native(left + 1, right_factor)
+            }
+            SampleSource::Cubic { .. } => false,
+        };
+        ok.then_some(merged)
     }
 }
 

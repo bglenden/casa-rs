@@ -73,6 +73,20 @@ pub(crate) struct PredictOutRecord {
     pub phasor: [f32; 2],
 }
 
+/// Two output-plane forward gathers for `linear_cube_residual`, stored in
+/// `slot.sources`. Leg 1's table index rides in `SampleRecord::spectral` as
+/// raw bits, and its flags in bits 11..15 of `SampleRecord::flags`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LinearPairRecord {
+    pub p0_origin: [i32; 2],
+    pub p1_origin: [i32; 2],
+    pub p1_plane: u32,
+    pub p1_fine: [u16; 2],
+    pub p0_alpha: [f32; 2],
+    pub p1_alpha: [f32; 2],
+}
+
 // The host and kernel layouts must agree byte for byte.
 const _: () = {
     assert!(size_of::<SampleRecord>() == crate::SAMPLE_BYTES);
@@ -81,6 +95,7 @@ const _: () = {
     assert!(size_of::<Params>() == 336);
     assert!(size_of::<PredictOutRecord>() == 16);
     assert!(size_of::<PredictOutRecord>() <= crate::SOURCE_BYTES);
+    assert!(size_of::<LinearPairRecord>() == crate::SOURCE_BYTES);
     assert!(size_of::<casa_imaging_operator::NativeTerm>() == crate::SOURCE_BYTES);
     assert!(size_of::<casa_imaging_operator::NativeSource>() == crate::SOURCE_BYTES);
 };
@@ -125,8 +140,8 @@ pub(crate) struct SampleRecord {
 pub(crate) const PREDICTS: u32 = 1 << 2;
 /// CASA's odd AW phase-gradient array starts one fine pixel later.
 pub(crate) const SHIFT_POINTING_ORIGIN: u32 = 1 << 3;
-const CONJUGATE_ADJOINT: u32 = 1 << 4;
-const CONJUGATE_FORWARD: u32 = 1 << 5;
+pub(crate) const CONJUGATE_ADJOINT: u32 = 1 << 4;
+pub(crate) const CONJUGATE_FORWARD: u32 = 1 << 5;
 /// Adjoint half-plane reflection: conjugate the carried visibility value.
 pub(crate) const CONJUGATE_VALUE: u32 = 1 << 6;
 /// Adjoint half-plane `General` reflection: reverse dense taps & negate fine offset.
@@ -137,6 +152,12 @@ pub(crate) const CONJUGATE_PREDICTED: u32 = 1 << 8;
 pub(crate) const REVERSE_TAPS_FORWARD: u32 = 1 << 9;
 /// Fused residual where adjoint and model differ in half-plane reflection state.
 pub(crate) const REFLECT_PREDICTION_ANCHOR: u32 = 1 << 10;
+/// Leg-1 flags for `linear_cube_residual` (mirroring leg-0 bits 1, 2, 5, 8, 9).
+pub(crate) const P1_W_POSITIVE: u32 = 1 << 11;
+pub(crate) const P1_PREDICTS: u32 = 1 << 12;
+pub(crate) const P1_CONJUGATE_FORWARD: u32 = 1 << 13;
+pub(crate) const P1_CONJUGATE_PREDICTED: u32 = 1 << 14;
+pub(crate) const P1_REVERSE_TAPS_FORWARD: u32 = 1 << 15;
 
 /// Where one kernel cell's taps sit in the device arenas (`Table`);
 /// [`crate::kernel_bytes`] charges its size per cell.
@@ -301,22 +322,22 @@ const _: () = assert!(
 /// A Mueller route: the plane that joins a grid and a visibility
 /// polarization.
 #[derive(Clone, Copy, Default)]
-struct Route {
-    gpol: usize,
-    vpol: usize,
-    plane: u8,
+pub(crate) struct Route {
+    pub gpol: usize,
+    pub vpol: usize,
+    pub plane: u8,
 }
 
 /// The routes of one Mueller table in its order (grid polarization, then
 /// visibility polarization), flat, so record preparation walks them per
 /// sample without the table's nested vectors.
-struct Routes {
+pub(crate) struct Routes {
     routes: [Route; MAX_POLS * MAX_POLS],
     len: usize,
 }
 
 impl Routes {
-    fn of(table: &[Vec<Option<u8>>]) -> Self {
+    pub(crate) fn of(table: &[Vec<Option<u8>>]) -> Self {
         let mut routes = Self {
             routes: [Route::default(); MAX_POLS * MAX_POLS],
             len: 0,
@@ -332,7 +353,7 @@ impl Routes {
         routes
     }
 
-    fn iter(&self) -> std::slice::Iter<'_, Route> {
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, Route> {
         self.routes[..self.len].iter()
     }
 }
@@ -512,7 +533,7 @@ impl DirtyBatch {
 /// Half-plane reflection of an even-symmetric sample location `(x, y, ox, oy)`
 /// across `(nx / 2, ny / 2)`.
 #[inline]
-fn reflect_even_location(
+pub(crate) fn reflect_even_location(
     location: CellLocation,
     [nx, ny]: [usize; 2],
     oversampling: u16,
@@ -529,7 +550,7 @@ fn reflect_even_location(
 /// Reflect only the integer anchor `(x, y) -> (nx - x, ny - y)`, keeping `(ox, oy)`
 /// for asymmetric dense kernels (`HermitianSymmetry::General`).
 #[inline]
-const fn reflect_anchor(location: CellLocation, [nx, ny]: [usize; 2]) -> CellLocation {
+pub(crate) const fn reflect_anchor(location: CellLocation, [nx, ny]: [usize; 2]) -> CellLocation {
     CellLocation {
         x: nx as i64 - location.x,
         y: ny as i64 - location.y,
@@ -540,7 +561,7 @@ const fn reflect_anchor(location: CellLocation, [nx, ny]: [usize; 2]) -> CellLoc
 
 /// Reflect a clipped half-open cell box under `(x, y) -> (nx - x, ny - y)`.
 #[inline]
-const fn reflect_cell_box(cells: CellBox, [nx, ny]: [usize; 2]) -> CellBox {
+pub(crate) const fn reflect_cell_box(cells: CellBox, [nx, ny]: [usize; 2]) -> CellBox {
     let nx = nx as i64;
     let ny = ny as i64;
     [
@@ -552,7 +573,7 @@ const fn reflect_cell_box(cells: CellBox, [nx, ny]: [usize; 2]) -> CellBox {
 /// Inline equivalent of [`Reach::of`] using a hoisted [`GridEdge`], eliminating
 /// the virtual `cf.grid_edge()` call per sample.
 #[inline]
-fn reach_for_edge(
+pub(crate) fn reach_for_edge(
     edge: GridEdge,
     geometry: &GridGeometry,
     mode: Mode,
@@ -1161,7 +1182,7 @@ fn build_general_record(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accumulate_sumwt(
+pub(crate) fn accumulate_sumwt(
     cf: &dyn ConvolutionFunctionSet,
     placement: &Placement,
     mode: Mode,
@@ -1248,13 +1269,13 @@ fn spectral_powers(powers: &mut [f64; MAX_TERMS], spectral: f32, count: usize) {
 }
 
 /// A tile extent as the device's signed cell bounds.
-fn tile_extent(cells: usize) -> i32 {
+pub(crate) fn tile_extent(cells: usize) -> i32 {
     i32::try_from(cells).expect("a tile extent fits i32")
 }
 
 /// Tile-relative first tap of a support of `half` taps each side of
 /// `location`, which lies inside the tile when the support is `whole`.
-fn tile_origin(
+pub(crate) fn tile_origin(
     layout: &AccumulatorLayout,
     location: CellLocation,
     half: [u16; 2],

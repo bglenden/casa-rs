@@ -94,6 +94,7 @@ impl MetalBackend {
                         | Kernel::NativeResidual
                         | Kernel::Residual
                         | Kernel::PredictAndGridResidual
+                        | Kernel::LinearCubeResidual
                 );
                 for &bucket in &slot.buckets {
                     encode_bucket(
@@ -202,6 +203,14 @@ fn bind_common_buffers(
                 12,
             );
         }
+        Kernel::LinearCubeResidual => {
+            bind_buffer(encoder, &slot.records, 0);
+            bind_buffer(encoder, &slot.values, 1);
+            bind_buffer(encoder, &slot.weights, 2);
+            bind_buffer(encoder, grid.expect("linear cube residual has a grid"), 6);
+            bind_buffer(encoder, &slot.sources, 8);
+            bind_buffer(encoder, model.expect("linear cube residual has a model"), 9);
+        }
         Kernel::NativeModel => unreachable!("handled by caller"),
     }
 }
@@ -230,6 +239,8 @@ fn encode_bucket(
         (Kernel::Residual, false, _) => KernelKind::Residual,
         (Kernel::PredictAndGridResidual, true, _) => KernelKind::PredictAndGridResidualSingle,
         (Kernel::PredictAndGridResidual, false, _) => KernelKind::PredictAndGridResidual,
+        (Kernel::LinearCubeResidual, true, _) => KernelKind::LinearCubeResidualSingle,
+        (Kernel::LinearCubeResidual, false, _) => KernelKind::LinearCubeResidual,
         (Kernel::NativeModel, _, _) => unreachable!("handled by caller"),
     };
     let bucket_ramped = has_ramp && !bucket.separable;
@@ -267,7 +278,8 @@ fn encode_bucket(
                 Kernel::Spread
                 | Kernel::NativeResidual
                 | Kernel::Residual
-                | Kernel::PredictAndGridResidual => SIMD_SPREAD_STATE_BYTES,
+                | Kernel::PredictAndGridResidual
+                | Kernel::LinearCubeResidual => SIMD_SPREAD_STATE_BYTES,
                 Kernel::SpreadDataPsf => SIMD_SPREAD_DATA_PSF_STATE_BYTES,
                 Kernel::Predict | Kernel::PredictNative | Kernel::NativeModel => 0,
             }

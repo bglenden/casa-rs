@@ -256,6 +256,7 @@ impl Wave<'_, '_, '_> {
                 model: domain.model,
                 native: None,
                 direct_predictions: None,
+                fused_linear_metal: false,
             },
         };
         let mut sets = vec![std::mem::take(&mut self.chunks)];

@@ -312,7 +312,10 @@ impl WaveDemand<'_> {
     /// 2. **Gridding**: every domain's prepared model grids (and on Metal their
     ///    device copy), each owner's tiles, half-plane or Metal kernel/ring
     ///    scratch, weight-image tables, row-work histograms, and the row
-    ///    chunks and prediction scratch. `Wave::finish_gridding` completes
+    ///    chunks and prediction scratch (eligible single-domain Metal
+    ///    linear-cube passes bypass `BlockPrediction`, `NativeSource`, and
+    ///    `DeviceNativeCells`, charging their `LinearCubePair` chunk sidecar
+    ///    instead). `Wave::finish_gridding` completes
     ///    prediction and frees chunks, prediction scratch, weight tables, and
     ///    prepared model grids before finishing begins.
     /// 3. **Finishing** (domain by domain, releasing each domain's owners
@@ -380,6 +383,7 @@ impl WaveDemand<'_> {
                 self.modes.weight,
                 self.with_model,
                 self.writes_predictions,
+                self.native_spacing_hz,
                 self.chunk_placements,
             )
             + pipeline;

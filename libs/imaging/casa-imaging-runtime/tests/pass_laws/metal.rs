@@ -7,7 +7,7 @@
 
 use casa_imaging_operator::{
     AiryDish, Basis, CellHold, GridPrecision, ModeSet, MosaicPb, MosaicRules, MosaicWindow,
-    PlaneRange, SpectralResampler, WeightingGeneration,
+    PlaneRange, SpectralAxis, SpectralKernel, SpectralResampler, WeightingGeneration,
 };
 use casa_imaging_runtime::pass::{
     BackendChoice, CHUNK_PLACEMENTS, Cancel, MajorCyclePass, MetalPassCache, Partition, PassDomain,
@@ -511,5 +511,229 @@ fn metal_pass_cache_reuses_backends_across_cycles_with_identical_results() {
             worst <= TOLERANCE,
             "cached vs fresh {modes:?}: worst={worst}"
         );
+    }
+}
+
+/// Eligible single-domain Metal `width >= 2` linear-cube residual passes
+/// enable `restrict = true`, bypass `BlockPrediction` (0 retained predictors
+/// in `MetalPassCache`), and match CPU across `All` and windowed waves,
+/// plane and region partitions, and `DATA`/`DATA_PSF`.
+#[test]
+fn metal_fused_linear_cube_restricts_waves_and_matches_cpu() {
+    if !available() {
+        return;
+    }
+    let width_hz = super::fixture::WIDTH_HZ;
+    let first_hz = super::fixture::FIRST_HZ;
+    for (label, axis) in [
+        (
+            "width_2",
+            SpectralAxis::new(first_hz + 0.7 * width_hz, 2.0 * width_hz, 3).expect("axis"),
+        ),
+        (
+            "width_4",
+            SpectralAxis::new(first_hz + 1.5 * width_hz, 4.0 * width_hz, 2).expect("axis"),
+        ),
+    ] {
+        let resampler = SpectralResampler::channel_local(axis, SpectralKernel::Linear);
+        let basis = resampler.basis();
+        let operator = operator(GridPrecision::F32, basis);
+        let model = sparse_model(IMAGE, basis.planes() as usize, 101);
+        let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
+            Ok(window_of(&operator, &model, planes))
+        };
+        let mut rows = Rows::at(
+            240,
+            103,
+            operator.geometry(),
+            (0..10).map(|c| first_hz + c as f64 * width_hz).collect(),
+        );
+        for (modes, residency, regions) in [
+            (ModeSet::DATA, Residency::All, false),
+            (ModeSet::DATA_PSF, Residency::All, true),
+            (
+                ModeSet::DATA,
+                Residency::Waves { planes_per_wave: 1 },
+                false,
+            ),
+        ] {
+            let domain = PassDomain {
+                operator: &operator,
+                resampler: &resampler,
+                partition: if regions {
+                    Partition::regions(&operator, 2)
+                } else {
+                    Partition::Planes { owners: 2 }
+                },
+            };
+            let run_one = |backend, rows: &mut Rows, cache: Option<&mut MetalPassCache>| {
+                let pass = MajorCyclePass {
+                    domains: std::slice::from_ref(&domain),
+                    weighting: &WeightingGeneration::Natural { taper: None },
+                    modes,
+                    refill_scalar_sum_weight: false,
+                    model: Some(&prepare),
+                    residency,
+                    native_spacing_hz: width_hz,
+                    backend,
+                    metal_stage_timing: false,
+                    weights: None,
+                    cube_weights: None,
+                    chunk_placements: CHUNK_PLACEMENTS,
+                    chunk_sets: 1,
+                };
+                let mut joined: Option<casa_imaging_operator::NormalImages> = None;
+                rows.restricted.clear();
+                run_major_cycle_with_metal_cache(
+                    &pass,
+                    rows,
+                    &WorkerTeam::new(2).expect("team"),
+                    &Cancel::new(),
+                    &mut |_, img| {
+                        match &mut joined {
+                            Some(acc) => acc.planes.extend(img.planes),
+                            None => joined = Some(img),
+                        }
+                        Ok(())
+                    },
+                    None,
+                    cache,
+                )
+                .expect("linear cube pass");
+                (joined.expect("images"), rows.restricted.clone())
+            };
+            let (cpu_img, cpu_restrict) = run_one(BackendChoice::Cpu, &mut rows, None);
+            assert!(
+                cpu_restrict.iter().all(|&r| !r),
+                "{label} CPU native residual reads whole rows"
+            );
+            let mut cache = MetalPassCache::new();
+            let (metal_img, metal_restrict) =
+                run_one(BackendChoice::Metal, &mut rows, Some(&mut cache));
+            assert!(
+                !metal_restrict.is_empty() && metal_restrict.iter().all(|&r| r),
+                "{label} Metal fused linear cube must set restrict=true: {metal_restrict:?}"
+            );
+            let worst = worst_relative(&metal_img, &cpu_img);
+            assert!(
+                worst <= TOLERANCE,
+                "{label} {modes:?} {residency:?} regions={regions}: {worst}"
+            );
+        }
+    }
+}
+
+/// Non-eligible linear cubes (`width = 1.5`, `width = 1.0`, `width = 0.5`,
+/// `savemodel`, `tabular`) keep `restrict = false` and fall back cleanly to
+/// `NativeResidual` with exact CPU parity.
+#[test]
+fn metal_linear_cube_fallbacks_preserve_native_residual() {
+    if !available() {
+        return;
+    }
+    let width_hz = super::fixture::WIDTH_HZ;
+    let first_hz = super::fixture::FIRST_HZ;
+    let cases = [
+        ("offset_1p5", offset_linear_cube(), false),
+        (
+            "width_1",
+            SpectralResampler::channel_local(
+                SpectralAxis::new(first_hz + 0.3 * width_hz, width_hz, 3).expect("axis"),
+                SpectralKernel::Linear,
+            ),
+            false,
+        ),
+        (
+            "width_half",
+            SpectralResampler::channel_local(
+                SpectralAxis::new(first_hz + width_hz, 0.5 * width_hz, 4).expect("axis"),
+                SpectralKernel::Linear,
+            ),
+            false,
+        ),
+        (
+            "savemodel_w2",
+            SpectralResampler::channel_local(
+                SpectralAxis::new(first_hz + 0.5 * width_hz, 2.0 * width_hz, 3).expect("axis"),
+                SpectralKernel::Linear,
+            ),
+            true,
+        ),
+        (
+            "tabular_w2",
+            SpectralResampler::channel_local(
+                SpectralAxis::tabular(
+                    &[
+                        first_hz,
+                        first_hz + 2.0 * width_hz,
+                        first_hz + 4.5 * width_hz,
+                    ],
+                    2.0 * width_hz,
+                )
+                .expect("axis"),
+                SpectralKernel::Linear,
+            ),
+            false,
+        ),
+    ];
+    for (label, resampler, writes_predictions) in cases {
+        let basis = resampler.basis();
+        let operator = operator(GridPrecision::F32, basis);
+        let model = sparse_model(IMAGE, basis.planes() as usize, 107);
+        let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
+            Ok(window_of(&operator, &model, planes))
+        };
+        let mut rows = Rows::random(180, 109, operator.geometry());
+        let domain = planes(&operator, &resampler, 2);
+        let run_one = |backend, rows: &mut Rows| {
+            let pass = MajorCyclePass {
+                domains: std::slice::from_ref(&domain),
+                weighting: &WeightingGeneration::Natural { taper: None },
+                modes: ModeSet::DATA,
+                refill_scalar_sum_weight: false,
+                model: Some(&prepare),
+                residency: Residency::All,
+                native_spacing_hz: width_hz,
+                backend,
+                metal_stage_timing: false,
+                weights: None,
+                cube_weights: None,
+                chunk_placements: CHUNK_PLACEMENTS,
+                chunk_sets: 1,
+            };
+            let mut out = Vec::new();
+            let mut write = |_b: &casa_imaging_runtime::pass::NativeBlock, p: &[Complex32]| {
+                out.extend_from_slice(p);
+                Ok::<_, casa_imaging_runtime::pass::SourceError>(())
+            };
+            let mut sink = VisibilitySink {
+                predictions: true,
+                write: &mut write,
+            };
+            let mut images = Vec::new();
+            rows.restricted.clear();
+            run_major_cycle_with_metal_cache(
+                &pass,
+                rows,
+                &WorkerTeam::new(2).expect("team"),
+                &Cancel::new(),
+                &mut |_, img| {
+                    images.push(img);
+                    Ok(())
+                },
+                writes_predictions.then_some(&mut sink),
+                None,
+            )
+            .expect("fallback pass");
+            (images, rows.restricted.clone())
+        };
+        let (cpu_img, _) = run_one(BackendChoice::Cpu, &mut rows);
+        let (metal_img, metal_restrict) = run_one(BackendChoice::Metal, &mut rows);
+        assert!(
+            metal_restrict.iter().all(|&r| !r),
+            "{label} fallback must keep restrict=false: {metal_restrict:?}"
+        );
+        let worst = worst_relative(&metal_img[0], &cpu_img[0]);
+        assert!(worst <= TOLERANCE, "{label}: {worst}");
     }
 }

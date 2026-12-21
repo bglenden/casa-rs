@@ -4,7 +4,8 @@
 
 use std::ops::Range;
 
-use casa_imaging_operator::{CpuBackend, SampleBuffer};
+use casa_imaging_metal::LinearCubePair;
+use casa_imaging_operator::{CpuBackend, KernelNormalisation, SampleBuffer};
 use num_complex::Complex32;
 
 use super::CHUNKS_PER_WORKER;
@@ -40,6 +41,9 @@ pub(super) struct Chunk {
     /// Flat native cell indices (`row * channels + chan`, or `u32::MAX`) per
     /// placed sample for single-pass Metal `predict_and_grid_residual`.
     pub(super) cell_indices: Vec<u32>,
+    /// Per-owner 2-plane forward gathers for fused Metal
+    /// `linear_cube_residual` passes (empty otherwise).
+    pub(super) linear_pairs: Vec<Vec<LinearCubePair>>,
     /// Whether any row placed into this chunk had partially flagged
     /// correlations (some correlations flagged, others unflagged), which
     /// requires masking flagged entries in host predictions before writing.
@@ -77,6 +81,9 @@ pub(super) struct ChunkShape {
     /// Whether chunks store per-placement `u32` native cell indices for
     /// single-pass Metal `predict_and_grid_residual`.
     pub(super) direct_cell_indices: bool,
+    /// Whether chunks store per-owner [`LinearCubePair`] sidecars for fused
+    /// 2-plane Metal `linear_cube_residual`.
+    pub(super) linear_pairs: bool,
     /// Grid rows of the region-partitioned domain with the most: the
     /// length of the chunk's work histogram ([`Chunk::row_work`]).
     pub(super) grid_rows: usize,
@@ -86,12 +93,14 @@ impl ChunkShape {
     /// The chunk of `chunks` chunks over blocks of `block`, each taking at
     /// most `placements` placements before the owner scaling of
     /// [`chunk_placements`].
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         domains: &[PassDomain<'_>],
         block: BlockShape,
         weight: bool,
         sourced: bool,
         direct_cell_indices: bool,
+        linear_pairs: bool,
         chunks: usize,
         placements: usize,
     ) -> Self {
@@ -122,6 +131,7 @@ impl ChunkShape {
             weight,
             sourced,
             direct_cell_indices,
+            linear_pairs,
             grid_rows: domains
                 .iter()
                 .filter(|domain| domain.partition.splits_rows())
@@ -164,11 +174,22 @@ impl ChunkShape {
         }
     }
 
+    /// Placements each owner's fused linear-cube sidecar takes.
+    const fn linear_pair_placements(self) -> usize {
+        if self.linear_pairs {
+            self.placements
+        } else {
+            0
+        }
+    }
+
     /// Bytes a chunk of this shape holds: each owner's and the weight
-    /// owner's placements, its cell-index buffer (when active), and its work
-    /// histogram.
+    /// owner's placements, its cell-index or linear-pair sidecar (when
+    /// active), and its work histogram.
     pub(super) const fn bytes(self) -> u64 {
-        self.owners as u64 * self.buffer_bytes(self.placements)
+        self.owners as u64
+            * (self.buffer_bytes(self.placements)
+                + (self.linear_pair_placements() * size_of::<LinearCubePair>()) as u64)
             + SampleBuffer::bytes(self.npol, self.weight_placements())
             + (self.cell_index_placements() * size_of::<u32>()) as u64
             + (self.grid_rows * size_of::<u64>()) as u64
@@ -202,6 +223,9 @@ impl Chunk {
             row_work: Vec::with_capacity(shape.grid_rows),
             row_weights: vec![0.0_f32; cube_channels],
             cell_indices: Vec::with_capacity(shape.cell_index_placements()),
+            linear_pairs: (0..shape.owners)
+                .map(|_| Vec::with_capacity(shape.linear_pair_placements()))
+                .collect(),
             has_partial_flags: false,
             missed_rows: Vec::new(),
         }
@@ -216,6 +240,11 @@ impl Chunk {
             .sum::<u64>()
             + self.weight_owned.capacity_bytes()
             + (self.cell_indices.capacity() * size_of::<u32>()) as u64
+            + self
+                .linear_pairs
+                .iter()
+                .map(|v| (v.capacity() * size_of::<LinearCubePair>()) as u64)
+                .sum::<u64>()
             + (self.row_work.capacity() * size_of::<u64>()) as u64
     }
 }
@@ -244,6 +273,32 @@ pub(in crate::pass) fn uses_direct_metal_predict_and_residual(
         && matches!(domains, [domain] if domain.partition.owners() == 1)
 }
 
+/// Whether a single-domain Metal linear-cube residual pass without
+/// `savemodel` can fuse its 2-plane forward gather directly into the residual
+/// spread kernel, bypassing `BlockPrediction`, `NativeSource`, and
+/// `DeviceNativeCells`.
+pub(in crate::pass) fn uses_fused_linear_metal_residual(
+    domains: &[PassDomain<'_>],
+    backend: BackendChoice,
+    data_mode: bool,
+    with_model: bool,
+    writes_predictions: bool,
+    native_spacing_hz: f64,
+) -> bool {
+    backend == BackendChoice::Metal
+        && data_mode
+        && with_model
+        && !writes_predictions
+        && matches!(
+            domains,
+            [domain]
+                if domain.operator.cf().normalisation() != KernelNormalisation::KernelSum
+                    && domain
+                        .resampler
+                        .supports_fused_linear_residual(native_spacing_hz)
+        )
+}
+
 /// Bytes a wave places with on `workers` workers over blocks of `block`,
 /// gridding the weight image when `weight`: its row chunks, their
 /// prediction ([`BlockPrediction::bytes`]) and, on the CPU, each owner's
@@ -261,6 +316,7 @@ pub(in crate::pass) fn chunk_bytes(
     weight: bool,
     with_model: bool,
     writes_predictions: bool,
+    native_spacing_hz: f64,
     placements: usize,
 ) -> u64 {
     let count = chunks(workers);
@@ -271,7 +327,16 @@ pub(in crate::pass) fn chunk_bytes(
         with_model,
         writes_predictions,
     );
+    let fused_linear_metal = uses_fused_linear_metal_residual(
+        domains,
+        backend,
+        data_mode,
+        with_model,
+        writes_predictions,
+        native_spacing_hz,
+    );
     let sourced = !direct_metal_savemodel
+        && !fused_linear_metal
         && (native_residuals(domains, with_model) || (with_model && writes_predictions));
     let shape = ChunkShape::new(
         domains,
@@ -279,6 +344,7 @@ pub(in crate::pass) fn chunk_bytes(
         weight,
         sourced,
         direct_metal_savemodel,
+        fused_linear_metal,
         count,
         placements,
     );
@@ -317,8 +383,9 @@ pub(in crate::pass) fn chunk_bytes(
         .map(|domain| domain.partition.owners() as u64)
         .sum();
     let owner_records = total_owners * size_of::<super::Owner>() as u64;
-    let chunk_records =
-        size_of::<Chunk>() as u64 + shape.owners as u64 * size_of::<SampleBuffer>() as u64;
+    let chunk_records = size_of::<Chunk>() as u64
+        + shape.owners as u64
+            * (size_of::<SampleBuffer>() + size_of::<Vec<LinearCubePair>>()) as u64;
     count as u64 * (shape.bytes() + chunk_records)
         + owner_records
         + clips

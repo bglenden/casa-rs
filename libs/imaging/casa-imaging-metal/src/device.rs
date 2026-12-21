@@ -39,6 +39,8 @@ pub(crate) enum KernelKind {
     ResidualSingle,
     PredictAndGridResidual,
     PredictAndGridResidualSingle,
+    LinearCubeResidual,
+    LinearCubeResidualSingle,
 }
 
 impl KernelKind {
@@ -55,6 +57,8 @@ impl KernelKind {
             Self::ResidualSingle => "residual_single",
             Self::PredictAndGridResidual => "predict_and_grid_residual",
             Self::PredictAndGridResidualSingle => "predict_and_grid_residual_single",
+            Self::LinearCubeResidual => "linear_cube_residual",
+            Self::LinearCubeResidualSingle => "linear_cube_residual_single",
         }
     }
 }

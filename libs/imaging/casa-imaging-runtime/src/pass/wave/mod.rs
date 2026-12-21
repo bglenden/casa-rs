@@ -12,6 +12,7 @@ mod weight_sums;
 use chunk::{Chunk, ChunkShape};
 pub(super) use chunk::{
     chunk_bytes, chunks, prediction_bytes, uses_direct_metal_predict_and_residual,
+    uses_fused_linear_metal_residual,
 };
 pub use metal_cache::MetalPassCache;
 pub(super) use pipeline::pipeline_bytes;
@@ -165,6 +166,32 @@ impl Owner {
                                 parallel,
                             )?;
                         }
+                    } else if subtract.fused_linear_metal
+                        && let Some(model) = subtract.model
+                    {
+                        let linear_pairs = chunks
+                            .iter()
+                            .map(|chunk| chunk.linear_pairs[index].as_slice())
+                            .collect::<Vec<_>>();
+                        metal.linear_cube_residual(
+                            &parts,
+                            &linear_pairs,
+                            cf,
+                            model,
+                            acc,
+                            parallel,
+                        )?;
+                        if pass.modes.psf {
+                            metal.apply_parts_parallel(
+                                &parts,
+                                cf,
+                                Work::Grid {
+                                    mode: Mode::Psf,
+                                    acc,
+                                },
+                                parallel,
+                            )?;
+                        }
                     } else if pass.modes.data
                         && pass.modes.psf
                         && subtract.model.is_none()
@@ -291,6 +318,9 @@ pub(super) struct Wave<'w, 'm, 'p> {
     /// Single-pass Metal `predict_and_grid_residual` output cells when
     /// bypassing `BlockPrediction` for direct/nearest single-domain `savemodel`.
     direct_predictions: Option<DeviceNativeCells>,
+    /// True when bypassing `BlockPrediction`, `NativeSource`, and
+    /// `DeviceNativeCells` via fused 2-plane Metal `linear_cube_residual`.
+    fused_linear_metal: bool,
     check_spacing: bool,
     /// What each chunk was allocated for.
     shape: ChunkShape,
@@ -382,6 +412,7 @@ where
         models: Option<&'m [PreparedModelGrids]>,
         native_residuals: bool,
         direct_metal_savemodel: bool,
+        fused_linear_metal: bool,
         mut metal_cache: Option<&mut MetalPassCache>,
         block: BlockShape,
         workers: usize,
@@ -393,6 +424,7 @@ where
             pass.modes.weight,
             native_residuals,
             direct_metal_savemodel,
+            fused_linear_metal,
             count,
             pass.chunk_placements,
         );
@@ -554,6 +586,7 @@ where
             domains,
             native_residuals,
             direct_predictions,
+            fused_linear_metal,
             check_spacing: false,
             shape,
             chunks: (0..count)
@@ -663,6 +696,7 @@ where
             planes,
             domains,
             native_residuals,
+            fused_linear_metal,
             shape,
             chunks,
             samples,
@@ -679,6 +713,7 @@ where
             planes: *planes,
             native_residuals: *native_residuals,
             direct_predictions: None,
+            fused_linear_metal: *fused_linear_metal,
             shape: *shape,
             domains,
             chunks,
@@ -763,6 +798,7 @@ where
             planes: *planes,
             native_residuals: *native_residuals,
             direct_predictions: Some(direct_cells),
+            fused_linear_metal: false,
             shape: *shape,
             domains,
             chunks,
@@ -836,6 +872,7 @@ struct PlaceContext<'a, 'w, 'm, 'p> {
     planes: PlaneRange,
     native_residuals: bool,
     direct_predictions: Option<&'a DeviceNativeCells>,
+    fused_linear_metal: bool,
     shape: ChunkShape,
     domains: &'a mut [Domain<'m>],
     chunks: &'a mut Vec<Chunk>,
@@ -891,6 +928,7 @@ impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
             planes: self.planes,
             native_residuals: self.native_residuals,
             direct_metal_savemodel: self.direct_predictions.is_some(),
+            fused_linear_metal: self.fused_linear_metal,
             shape: self.shape,
             weights: self.weights.filter(|_| index == 0),
             cube_weights: self.pass.cube_weights,
@@ -942,6 +980,7 @@ impl<'w, 'm, 'p> PlaceContext<'_, 'w, 'm, 'p> {
             model,
             native,
             direct_predictions: self.direct_predictions,
+            fused_linear_metal: self.fused_linear_metal,
         };
         if let [owner] = domain.owners.as_mut_slice()
             && matches!(owner.backend, OwnerBackend::Metal(_))
@@ -1003,6 +1042,7 @@ where
             planes: self.planes,
             native_residuals: self.native_residuals,
             direct_metal_savemodel: self.direct_predictions.is_some(),
+            fused_linear_metal: self.fused_linear_metal,
             shape: self.shape,
             weights: self.weights.filter(|_| index == 0),
             cube_weights: self.pass.cube_weights,
@@ -1241,6 +1281,7 @@ struct Subtract<'a> {
     model: Option<&'a PreparedModelGrids>,
     native: Option<NativeModel<'a>>,
     direct_predictions: Option<&'a DeviceNativeCells>,
+    fused_linear_metal: bool,
 }
 
 /// Grid one owner's share of a slice, through `apply`, in the data and PSF

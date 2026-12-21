@@ -47,6 +47,26 @@ pub use casa_numerics::cell_noise::{MetalNoiseRow, MetalNoiseTerm};
 #[cfg(not(all(target_os = "macos", not(coverage))))]
 pub use unavailable::{DeviceKernels, MetalBackend, ParallelFor};
 
+/// Two pre-scaled output-plane forward gathers for one placed sample of a
+/// fused linear-cube residual pass ([`MetalBackend::linear_cube_residual`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LinearCubePair {
+    /// `ν_p / ν_sample` (`axis.centre_hz(plane) / sample_hz`) for each leg.
+    pub freq_scale: [f64; 2],
+    /// Complex factor `β_p · e^{i(φ_sample − φ_p)}` (`[re, im]`) for each leg.
+    pub alpha: [[f32; 2]; 2],
+    /// Output-plane index on the operator's spectral axis
+    /// ([`casa_imaging_operator::NO_CELL`] when unused).
+    pub plane: [u32; 2],
+    /// Forward convolution-function cell key at `axis.centre_hz(plane)`.
+    pub cf: [casa_imaging_operator::CfKey; 2],
+    /// Bit 0: `prediction_w_positive` for each leg.
+    pub flags: [u16; 2],
+}
+
+const _: () = assert!(size_of::<LinearCubePair>() == 56);
+
 /// The `tracing` target of the event a backend made with stage timing logs
 /// when it drops: its dispatches, samples and sub-blocks, the kernel cells
 /// it uploaded, the host's preparation time and its waits for the device,

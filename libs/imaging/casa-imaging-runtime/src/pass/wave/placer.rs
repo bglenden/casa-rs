@@ -4,7 +4,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use casa_imaging_operator::{Placement, PlaneRange, SampleBuffer, WeightSlots};
+use casa_imaging_metal::LinearCubePair;
+use casa_imaging_operator::{NO_CELL, Placement, PlaneRange, SampleBuffer, WeightSlots};
 use num_complex::Complex32;
 
 use super::PlacingStages;
@@ -23,6 +24,7 @@ pub(super) struct Placer<'b, 'w, 'p> {
     pub(super) planes: PlaneRange,
     pub(super) native_residuals: bool,
     pub(super) direct_metal_savemodel: bool,
+    pub(super) fused_linear_metal: bool,
     pub(super) shape: ChunkShape,
     /// The pass's kept weights, for the first domain.
     pub(super) weights: Option<(&'w WeightCache, bool)>,
@@ -87,6 +89,7 @@ impl Placer<'_, '_, '_> {
             planes,
             native_residuals,
             direct_metal_savemodel,
+            fused_linear_metal,
             shape,
             weights,
             cube_weights,
@@ -106,6 +109,7 @@ impl Placer<'_, '_, '_> {
             .for_each(SampleBuffer::clear);
         chunk.weight_owned.clear();
         chunk.cell_indices.clear();
+        chunk.linear_pairs[..owners].iter_mut().for_each(Vec::clear);
         chunk.has_partial_flags = false;
         chunk.missed_rows.clear();
         chunk.row_work.clear();
@@ -120,6 +124,7 @@ impl Placer<'_, '_, '_> {
                 owned,
                 weight_owned,
                 cell_indices,
+                linear_pairs,
                 placed,
                 row_work,
                 row_weights,
@@ -129,6 +134,7 @@ impl Placer<'_, '_, '_> {
                 &mut chunk.owned,
                 &mut chunk.weight_owned,
                 &mut chunk.cell_indices,
+                &mut chunk.linear_pairs,
                 &mut chunk.placed,
                 &mut chunk.row_work,
                 &mut chunk.row_weights,
@@ -204,6 +210,35 @@ impl Placer<'_, '_, '_> {
                         missed_rows.push(row_index);
                     }
                 }
+            } else if fused_linear_metal {
+                let model_planes = target
+                    .resampler
+                    .model_planes(planes, pass.native_spacing_hz);
+                let ok = target.resampler.place_each_linear_pair(
+                    target.operator,
+                    pass.weighting,
+                    &native,
+                    model_planes,
+                    slots,
+                    |placement, values, weights, legs| {
+                        if let Some(owner) = keep(&placement, values, weights) {
+                            owned[owner].push(placement, values, weights);
+                            linear_pairs[owner].push(pack_linear_pair(legs));
+                        }
+                    },
+                )?;
+                if !ok {
+                    let observed_hz = native
+                        .frequencies_hz
+                        .windows(2)
+                        .fold(0.0_f64, |widest, pair| {
+                            widest.max((pair[1] - pair[0]).abs())
+                        });
+                    return Err(PassError::NativeSpacing {
+                        observed_hz,
+                        bound_hz: pass.native_spacing_hz,
+                    });
+                }
             } else if native_residuals {
                 target.resampler.place_each_sourced(
                     target.operator,
@@ -241,6 +276,25 @@ impl Placer<'_, '_, '_> {
         );
         Ok(())
     }
+}
+
+type LinearLeg = Option<(u32, f64, Complex32, casa_imaging_operator::CfKey, bool)>;
+
+fn pack_linear_pair(legs: [LinearLeg; 2]) -> LinearCubePair {
+    let mut pair = LinearCubePair {
+        plane: [NO_CELL; 2],
+        ..LinearCubePair::default()
+    };
+    for (slot, leg) in legs.into_iter().enumerate() {
+        if let Some((plane, freq_scale, alpha, cf, w_positive)) = leg {
+            pair.freq_scale[slot] = freq_scale;
+            pair.alpha[slot] = [alpha.re, alpha.im];
+            pair.plane[slot] = plane;
+            pair.cf[slot] = cf;
+            pair.flags[slot] = u16::from(w_positive);
+        }
+    }
+    pair
 }
 
 fn elapsed_ns(since: Instant) -> u64 {
