@@ -604,7 +604,7 @@ mod tests {
         batch.data.reserve(1024);
         batch
             .data
-            .extend_from_slice(&vec![Complex32::new(1.0, 2.0); 12]);
+            .extend_from_slice(&[Complex32::new(1.0, 2.0); 12]);
         batch.clear_bounded(16);
         assert_eq!(batch.rows, 0);
         assert_eq!(batch.byte_len, 0);
