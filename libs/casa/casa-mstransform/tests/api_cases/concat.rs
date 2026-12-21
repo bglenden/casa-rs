@@ -67,13 +67,22 @@ fn scratch_union_preserves_existing_cells_and_seeds_missing_rows_on_either_side(
             pointings
         );
         let mut first = 0;
+        let canonical =
+            |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let path_canon = canonical(path);
+        let first_canon = canonical(&request.vis[0]);
         for source in report.inputs {
+            let source_canon = canonical(&source);
             let original = MeasurementSet::open(&source).unwrap();
             let row_count = original.row_count();
-            let new = &source == path;
+            let new = source_canon == path_canon;
             let input = original.main_table();
             assert_eq!(input.schema().unwrap().contains_column("MODEL_DATA"), !new);
-            let factor: f32 = if source == request.vis[0] { 0.25 } else { 4.0 };
+            let factor: f32 = if source_canon == first_canon {
+                0.25
+            } else {
+                4.0
+            };
             for row in 0..row_count {
                 let out = first + row;
                 for col in ["DATA", "CORRECTED_DATA", "MODEL_DATA"] {

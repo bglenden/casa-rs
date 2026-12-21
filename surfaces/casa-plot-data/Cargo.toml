@@ -92,6 +92,11 @@ path = "tests/ms_plots.rs"
 required-features = ["ms"]
 
 [[test]]
+name = "ms_plots_streaming"
+path = "tests/ms_plots_streaming.rs"
+required-features = ["ms"]
+
+[[test]]
 name = "ms_observation_plots"
 path = "tests/ms_observation_plots.rs"
 required-features = ["ms"]
