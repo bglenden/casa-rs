@@ -852,3 +852,50 @@ fn time_spectra_expanded_color_model_and_avgbaseline_scan_match_inline() {
         assert_streamed_plotms_case(&ms_model, &model_path, temp.path(), case);
     }
 }
+
+#[test]
+fn raw_stream_uvdist_weight_without_chan_slice_checks_entire_bin() {
+    use casa_core::{ArrayValue, Value};
+    use casa_plot_data::msexplore::*;
+    use casa_tables::{Table, TableOptions};
+
+    let (temp, _) = unpack_fixture_ms("mssel_test_small_multifield_spw.ms.tgz");
+    let wt_path = prepare_derived_fixture_ms(temp.path(), "flagged_wt_bin.ms", true, false, false);
+    let mut table = Table::open(TableOptions::new(&wt_path)).unwrap();
+    for row in 0..table.row_count() {
+        let ArrayValue::Bool(mut flags) = table
+            .cell_accessor(row, "FLAG")
+            .unwrap()
+            .array()
+            .unwrap()
+            .clone()
+        else {
+            panic!("expected bool FLAG");
+        };
+        let n_corr = flags.shape()[0];
+        let n_chan = flags.shape()[1];
+        assert!(n_chan >= 2, "fixture must have at least 2 channels");
+        for c in 0..n_corr {
+            flags[[c, 0]] = true;
+            flags[[c, 1]] = false;
+        }
+        table
+            .cell_accessor_mut(row, "FLAG")
+            .unwrap()
+            .set(Value::Array(ArrayValue::Bool(flags)))
+            .unwrap();
+    }
+    table.save(TableOptions::new(&wt_path)).unwrap();
+    drop(table);
+    let ms_wt = MeasurementSet::open(&wt_path).unwrap();
+    let case = StreamedPlotCase {
+        name: "raw_uvdist_wt_spw0_ch0_flagged_ch1_clear",
+        x_axis: MsAxis::UvDistance,
+        y_axis: MsAxis::Weight,
+        spw: Some("0"),
+        tol: 1e-10,
+        check_stream_bounds: true,
+        ..Default::default()
+    };
+    assert_streamed_plotms_case(&ms_wt, &wt_path, temp.path(), case);
+}

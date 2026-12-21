@@ -23,7 +23,7 @@ use super::{Msv2MainWriter, PaddingRows, msv2_array_columns, msv2_main_plan};
 use crate::observation_io::Msv2Observation;
 use crate::observation_io::update::{request_error, storage};
 use crate::write_session::{
-    MeasurementSetArrayColumnPlan, MeasurementSetWritePlan, ScalarColumnId,
+    ArrayColumnId, MeasurementSetArrayColumnPlan, MeasurementSetWritePlan, ScalarColumnId,
     standard_main_scalar_column_plans,
 };
 use crate::{MeasurementSet, SubtableColumnOverrides, initial_model_visibility};
@@ -181,12 +181,12 @@ pub(super) fn sigma(weight: f32) -> f32 {
     }
 }
 
-/// One sample's cells as a batch holds them: each data column's values
+/// One batch's cells as a batch holds them: each data column's values
 /// (`None` for the initial model), the flags and the weights.
 type Cells<'a, 'b> = (
     &'a [Option<ArrayView3<'b, Complex32>>],
     ArrayView3<'b, bool>,
-    ArrayView2<'b, f32>,
+    ArrayView3<'b, f32>,
 );
 
 /// The scalar columns, resolved once.
@@ -285,17 +285,45 @@ impl RowStates {
     }
 }
 
-/// Cells copied when a view is not contiguous: an MSv2 source's weights
-/// (one per correlation, a zero stride along channels) and any strided
-/// payload; and a batch's initial-model cell.
+/// Maximum buffered payload when gathering chunked array pushes.
+const MAX_SCRATCH_BYTES: usize = 512 * 1024;
+
+/// Cells copied when a view is not contiguous, reversed, reordered, padded,
+/// or initialized from a constant model; and batched small array columns.
 #[derive(Default)]
 struct Scratch {
     values: Vec<Complex32>,
     flags: Vec<bool>,
+    uvw: Vec<f64>,
     weights: Vec<f32>,
     sigmas: Vec<f32>,
     spectrum: Vec<f32>,
     model: Vec<Complex32>,
+    samples: Vec<usize>,
+    acquired: Vec<bool>,
+    reversed: Vec<bool>,
+}
+
+impl Scratch {
+    fn clear_batch(&mut self) {
+        self.uvw.clear();
+        self.weights.clear();
+        self.sigmas.clear();
+        self.samples.clear();
+        self.acquired.clear();
+        self.reversed.clear();
+    }
+}
+
+/// The array columns, resolved once.
+struct Arrays {
+    data: Vec<(ArrayColumnId, &'static str)>,
+    flag: ArrayColumnId,
+    flag_category: ArrayColumnId,
+    uvw: ArrayColumnId,
+    weight: ArrayColumnId,
+    sigma: ArrayColumnId,
+    spectra: Vec<(ArrayColumnId, &'static str)>,
 }
 
 /// What every row of an output partition shares.
@@ -312,8 +340,7 @@ pub(super) struct MainRows {
     layout: Layout,
     outputs: Vec<Output>,
     padding: PaddingRows,
-    data_columns: Vec<&'static str>,
-    spectra: Vec<&'static str>,
+    arrays: Arrays,
     scalars: Scalars,
     planned: usize,
     rows: usize,
@@ -337,6 +364,7 @@ impl MainRows {
     ) -> Result<Self, ObservationError> {
         let planned = occupancy.rows.iter().sum();
         let id = |name: &str| writer.session.scalar_column(name).map_err(storage);
+        let arr = |name: &str| writer.session.array_column(name).map_err(storage);
         let scalars = Scalars {
             antenna1: id("ANTENNA1")?,
             antenna2: id("ANTENNA2")?,
@@ -357,6 +385,21 @@ impl MainRows {
             ],
             state: id("STATE_ID")?,
         };
+        let arrays = Arrays {
+            data: data_columns
+                .into_iter()
+                .map(|name| Ok((arr(name)?, name)))
+                .collect::<Result<Vec<_>, ObservationError>>()?,
+            flag: arr("FLAG")?,
+            flag_category: arr("FLAG_CATEGORY")?,
+            uvw: arr("UVW")?,
+            weight: arr("WEIGHT")?,
+            sigma: arr("SIGMA")?,
+            spectra: spectra
+                .into_iter()
+                .map(|name| Ok((arr(name)?, name)))
+                .collect::<Result<Vec<_>, ObservationError>>()?,
+        };
         let outputs = catalogue
             .partitions
             .iter()
@@ -375,8 +418,7 @@ impl MainRows {
             layout,
             outputs,
             padding,
-            data_columns,
-            spectra,
+            arrays,
             scalars,
             planned,
             rows: 0,
@@ -448,9 +490,14 @@ impl MainRows {
         let origin = MjdHighPrec::new(0.0, 0.0);
         let interval = self.outputs[placement.output].interval;
         self.keys.clear();
+        self.scratch.clear_batch();
         let input_order = stored
             .filter(|_| self.padding == PaddingRows::Omitted)
             .and_then(|rows| rows.source_order(batch.samples_per_time()));
+        let mut any_reversed = false;
+        let mut any_padded = false;
+        let mut any_flag_override = false;
+        let inv_sqrt_scale = 1.0 / map.weight_scale.sqrt();
         for slot in 0..batch.samples() {
             let sample = input_order.as_ref().map_or(slot, |order| order[slot]);
             let coordinate = batch.sample(sample);
@@ -475,6 +522,7 @@ impl MainRows {
                 .push(preserved.is_some_and(|sample| sample.row_flag));
             let (baseline, reversed) = map.baseline(coordinate.baseline);
             let (metres, order) = if reversed {
+                any_reversed = true;
                 let order = placement
                     .reversed
                     .as_ref()
@@ -486,17 +534,24 @@ impl MainRows {
             } else {
                 (uvw.metres_at(sample), &[][..])
             };
-            self.push_cells(
-                (sample, order),
-                shape,
-                (&values, flags, sample_weights),
-                (acquisition, map.weight_scale),
+            if !acquisition {
+                any_padded = true;
+            }
+            if preserved.and_then(|sample| sample.flags).is_some() {
+                any_flag_override = true;
+            }
+            self.scratch.samples.push(sample);
+            self.scratch.acquired.push(acquisition);
+            self.scratch.reversed.push(reversed);
+            self.scratch.uvw.extend_from_slice(&metres);
+            gather_row_uncertainties(
+                &mut self.scratch,
+                shape[0],
+                sample_weights,
+                (acquisition, map.weight_scale, inv_sqrt_scale),
                 preserved,
-            )?;
-            self.writer
-                .session
-                .push_f64_row("UVW", &[3], &metres)
-                .map_err(storage)?;
+                order,
+            );
             let scan = batch.scan(sample).ok_or_else(|| missing("scans"))?;
             let keys = &mut self.keys;
             keys.antenna1.push(baseline.antenna1.0 as i32);
@@ -531,146 +586,94 @@ impl MainRows {
                 keys.exposure.push(0.0);
             }
         }
+        let count = self.keys.antenna1.len();
+        if count > 0 {
+            let direct_rows =
+                input_order.is_none() && count == batch.samples() && !any_reversed && !any_padded;
+            let reverse_order = placement
+                .reversed
+                .as_ref()
+                .map_or(&[][..], |order| &order[..shape[0]]);
+            self.push_batch_arrays(
+                count,
+                shape,
+                (&values, flags, weights),
+                (direct_rows, any_flag_override, reverse_order),
+                (map.weight_scale, inv_sqrt_scale),
+                stored,
+            )?;
+        }
         self.push_keys(placement)
     }
 
-    /// One sample's visibility, flag, weight and sigma cells; padding's
-    /// flagged throughout with NaN weights, padding's one mark. An
-    /// acquisition's weights are multiplied by `scale`; stored sigmas are
-    /// divided by its square root, or derived where the input supplies none.
-    fn push_cells(
+    fn push_batch_arrays(
         &mut self,
-        (sample, order): (usize, &[u8]),
+        count: usize,
         shape: [usize; 2],
         (values, flags, weights): Cells<'_, '_>,
-        (acquisition, scale): (bool, f32),
-        preserved: Option<super::stored_weights::StoredSample<'_>>,
+        (direct_rows, any_flag_override, reverse_order): (bool, bool, &[u8]),
+        (scale, inv_sqrt_scale): (f32, f32),
+        stored: Option<&super::stored_weights::StoredWeights>,
     ) -> Result<(), ObservationError> {
-        // A sample's `[channel, correlation]` cells, correlation fastest,
-        // are an MSv2 cell of shape `[correlation, channel]` as casacore
-        // stores it.
-        let scratch = &mut self.scratch;
-        for (column, values) in self.data_columns.iter().zip(values) {
-            let cell = match values {
-                Some(values) if !order.is_empty() => {
-                    scratch.values.clear();
-                    for channel in values.index_axis(Axis(0), sample).outer_iter() {
-                        scratch
-                            .values
-                            .extend(order.iter().map(|&corr| channel[corr as usize].conj()));
-                    }
-                    &scratch.values
-                }
-                Some(values) => contiguous(values.index_axis(Axis(0), sample), &mut scratch.values),
-                None => &scratch.model,
-            };
-            self.writer
-                .session
-                .push_complex32_row(column, &shape, cell)
-                .map_err(storage)?;
+        let cell_elems = shape[0].saturating_mul(shape[1]).max(1);
+        for (&(column, _), values) in self.arrays.data.iter().zip(values) {
+            push_data_column(
+                &mut self.writer,
+                &mut self.scratch,
+                column,
+                (count, shape, cell_elems),
+                *values,
+                (direct_rows, reverse_order),
+            )?;
         }
-        let cell = if acquisition && order.is_empty() {
-            match preserved {
-                Some(stored) => stored.flags,
-                None => contiguous(flags.index_axis(Axis(0), sample), &mut scratch.flags),
-            }
-        } else {
-            scratch.flags.clear();
-            if acquisition {
-                match preserved {
-                    Some(stored) => scratch.flags.extend_from_slice(stored.flags),
-                    None => scratch
-                        .flags
-                        .extend(flags.index_axis(Axis(0), sample).iter().copied()),
-                }
-                swap_correlation_hands(&mut scratch.flags, order);
-            } else {
-                scratch.flags.resize(shape[0] * shape[1], true);
-            }
-            &scratch.flags
-        };
+        push_flag_column(
+            &mut self.writer,
+            &mut self.scratch,
+            self.arrays.flag,
+            (count, shape, cell_elems),
+            flags,
+            (direct_rows, any_flag_override, reverse_order),
+            stored,
+        )?;
         self.writer
             .session
-            .push_bool_row("FLAG", &shape, cell)
+            .push_undefined_rows(self.arrays.flag_category, count)
             .map_err(storage)?;
         self.writer
             .session
-            .push_undefined_row("FLAG_CATEGORY")
+            .push_f64_rows(self.arrays.uvw, &[3], count, &self.scratch.uvw)
             .map_err(storage)?;
-        self.push_uncertainties(shape, weights, (acquisition, scale), preserved, order)
-    }
-
-    fn push_uncertainties(
-        &mut self,
-        shape: [usize; 2],
-        weights: ArrayView2<'_, f32>,
-        (acquisition, scale): (bool, f32),
-        preserved: Option<super::stored_weights::StoredSample<'_>>,
-        order: &[u8],
-    ) -> Result<(), ObservationError> {
-        let scratch = &mut self.scratch;
-        scratch.weights.clear();
-        if acquisition {
-            scratch
-                .weights
-                .extend(weights.row(0).iter().map(|weight| weight * scale));
-        } else {
-            scratch.weights.resize(shape[0], f32::NAN);
-        }
-        scratch.sigmas.clear();
-        if let Some(stored) = preserved {
-            scratch.weights.clear();
-            scratch
-                .weights
-                .extend(stored.weights.iter().map(|weight| *weight * scale));
-            if let Some(sigmas) = stored.sigmas {
-                scratch
-                    .sigmas
-                    .extend(sigmas.iter().map(|sigma| *sigma / scale.sqrt()));
-            }
-        }
-        if scratch.sigmas.is_empty() {
-            scratch
-                .sigmas
-                .extend(scratch.weights.iter().map(|weight| sigma(*weight)));
-        }
-        swap_correlation_hands(&mut scratch.weights, order);
-        swap_correlation_hands(&mut scratch.sigmas, order);
         let correlations = [shape[0]];
         self.writer
             .session
-            .push_f32_row("WEIGHT", &correlations, &scratch.weights)
+            .push_f32_rows(
+                self.arrays.weight,
+                &correlations,
+                count,
+                &self.scratch.weights,
+            )
             .map_err(storage)?;
         self.writer
             .session
-            .push_f32_row("SIGMA", &correlations, &scratch.sigmas)
+            .push_f32_rows(
+                self.arrays.sigma,
+                &correlations,
+                count,
+                &self.scratch.sigmas,
+            )
             .map_err(storage)?;
-        for column in &self.spectra {
-            scratch.spectrum.clear();
-            if let Some(stored) = preserved {
-                let (values, factor) = if *column == "WEIGHT_SPECTRUM" {
-                    (stored.weight_spectrum, scale)
-                } else {
-                    (stored.sigma_spectrum, 1.0 / scale.sqrt())
-                };
-                if let Some(values) = values {
-                    scratch
-                        .spectrum
-                        .extend(values.iter().map(|value| *value * factor));
-                }
-            }
-            if scratch.spectrum.is_empty() {
-                self.writer
-                    .session
-                    .push_undefined_row(column)
-                    .map_err(storage)?;
-            } else {
-                swap_correlation_hands(&mut scratch.spectrum, order);
-                self.writer
-                    .session
-                    .push_f32_row(column, &shape, &scratch.spectrum)
-                    .map_err(storage)?;
-            }
+        for index in 0..self.arrays.spectra.len() {
+            let (column, name) = self.arrays.spectra[index];
+            push_spectrum_column(
+                &mut self.writer,
+                &mut self.scratch,
+                (column, name),
+                (count, shape, cell_elems),
+                weights,
+                (direct_rows, reverse_order),
+                (scale, inv_sqrt_scale),
+                stored,
+            )?;
         }
         Ok(())
     }
@@ -770,6 +773,254 @@ impl MainRows {
     }
 }
 
+/// Gather one row's `WEIGHT` and `SIGMA` into `scratch`, scaling and
+/// swapping correlation hands for reversed baselines.
+fn gather_row_uncertainties(
+    scratch: &mut Scratch,
+    correlations: usize,
+    weights: ArrayView2<'_, f32>,
+    (acquisition, scale, inv_sqrt_scale): (bool, f32, f32),
+    preserved: Option<super::stored_weights::StoredSample<'_>>,
+    order: &[u8],
+) {
+    let w_start = scratch.weights.len();
+    let s_start = scratch.sigmas.len();
+    if let Some(stored) = preserved {
+        if let Some(stored_weights) = stored.weights {
+            scratch
+                .weights
+                .extend(stored_weights.iter().map(|weight| *weight * scale));
+        } else {
+            scratch
+                .weights
+                .extend(weights.row(0).iter().map(|weight| weight * scale));
+        }
+        if let Some(sigmas) = stored.sigmas {
+            scratch
+                .sigmas
+                .extend(sigmas.iter().map(|sigma| *sigma * inv_sqrt_scale));
+        }
+    } else if acquisition {
+        scratch
+            .weights
+            .extend(weights.row(0).iter().map(|weight| weight * scale));
+    } else {
+        scratch.weights.resize(w_start + correlations, f32::NAN);
+    }
+    if scratch.sigmas.len() == s_start {
+        let w_slice = &scratch.weights[w_start..];
+        scratch
+            .sigmas
+            .extend(w_slice.iter().map(|weight| sigma(*weight)));
+    }
+    swap_correlation_hands(&mut scratch.weights[w_start..], order);
+    swap_correlation_hands(&mut scratch.sigmas[s_start..], order);
+}
+
+fn push_data_column(
+    writer: &mut Msv2MainWriter,
+    scratch: &mut Scratch,
+    column: ArrayColumnId,
+    (count, shape, cell_elems): (usize, [usize; 2], usize),
+    values: Option<ArrayView3<'_, Complex32>>,
+    (direct_rows, reverse_order): (bool, &[u8]),
+) -> Result<(), ObservationError> {
+    if let Some(values) = values
+        && direct_rows
+        && let Some(slice) = values.as_slice()
+    {
+        return writer
+            .session
+            .push_complex32_rows(column, &shape, count, slice)
+            .map_err(storage);
+    }
+    let chunk_rows = (MAX_SCRATCH_BYTES / (cell_elems * size_of::<Complex32>()).max(1)).max(1);
+    for start in (0..count).step_by(chunk_rows) {
+        let end = (start + chunk_rows).min(count);
+        scratch.values.clear();
+        scratch.values.reserve((end - start) * cell_elems);
+        match values {
+            Some(values) => {
+                for row in start..end {
+                    let sample = scratch.samples[row];
+                    let row_view = values.index_axis(Axis(0), sample);
+                    if scratch.reversed[row] {
+                        for channel in row_view.outer_iter() {
+                            scratch.values.extend(
+                                reverse_order
+                                    .iter()
+                                    .map(|&corr| channel[corr as usize].conj()),
+                            );
+                        }
+                    } else if let Some(slice) = row_view.to_slice() {
+                        scratch.values.extend_from_slice(slice);
+                    } else {
+                        scratch.values.extend(row_view.iter().copied());
+                    }
+                }
+            }
+            None => {
+                for _ in start..end {
+                    scratch.values.extend_from_slice(&scratch.model);
+                }
+            }
+        }
+        writer
+            .session
+            .push_complex32_rows(column, &shape, end - start, &scratch.values)
+            .map_err(storage)?;
+    }
+    Ok(())
+}
+
+fn push_flag_column(
+    writer: &mut Msv2MainWriter,
+    scratch: &mut Scratch,
+    column: ArrayColumnId,
+    (count, shape, cell_elems): (usize, [usize; 2], usize),
+    flags: ArrayView3<'_, bool>,
+    (direct_rows, any_flag_override, reverse_order): (bool, bool, &[u8]),
+    stored: Option<&super::stored_weights::StoredWeights>,
+) -> Result<(), ObservationError> {
+    if direct_rows
+        && !any_flag_override
+        && let Some(slice) = flags.as_slice()
+    {
+        return writer
+            .session
+            .push_bool_rows(column, &shape, count, slice)
+            .map_err(storage);
+    }
+    let chunk_rows = (MAX_SCRATCH_BYTES / cell_elems.max(1)).max(1);
+    for start in (0..count).step_by(chunk_rows) {
+        let end = (start + chunk_rows).min(count);
+        scratch.flags.clear();
+        scratch.flags.reserve((end - start) * cell_elems);
+        for row in start..end {
+            let row_start = scratch.flags.len();
+            if !scratch.acquired[row] {
+                scratch.flags.resize(row_start + cell_elems, true);
+                continue;
+            }
+            let sample = scratch.samples[row];
+            let override_flags = stored
+                .and_then(|rows| rows.sample(sample))
+                .and_then(|sample| sample.flags);
+            if let Some(override_flags) = override_flags {
+                scratch.flags.extend_from_slice(override_flags);
+            } else {
+                let row_view = flags.index_axis(Axis(0), sample);
+                if let Some(slice) = row_view.to_slice() {
+                    scratch.flags.extend_from_slice(slice);
+                } else {
+                    scratch.flags.extend(row_view.iter().copied());
+                }
+            }
+            if scratch.reversed[row] {
+                swap_correlation_hands(&mut scratch.flags[row_start..], reverse_order);
+            }
+        }
+        writer
+            .session
+            .push_bool_rows(column, &shape, end - start, &scratch.flags)
+            .map_err(storage)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_spectrum_column(
+    writer: &mut Msv2MainWriter,
+    scratch: &mut Scratch,
+    (column, name): (ArrayColumnId, &'static str),
+    (count, shape, cell_elems): (usize, [usize; 2], usize),
+    weights: ArrayView3<'_, f32>,
+    (direct_rows, reverse_order): (bool, &[u8]),
+    (scale, inv_sqrt_scale): (f32, f32),
+    stored: Option<&super::stored_weights::StoredWeights>,
+) -> Result<(), ObservationError> {
+    let Some(stored) = stored else {
+        return writer
+            .session
+            .push_undefined_rows(column, count)
+            .map_err(storage);
+    };
+    let is_weight = name == "WEIGHT_SPECTRUM";
+    if is_weight
+        && direct_rows
+        && scale == 1.0
+        && stored.weight_spectrum_in_batch()
+        && let Some(slice) = weights.as_slice()
+    {
+        return writer
+            .session
+            .push_f32_rows(column, &shape, count, slice)
+            .map_err(storage);
+    }
+    let factor = if is_weight { scale } else { inv_sqrt_scale };
+    let chunk_rows = (MAX_SCRATCH_BYTES / (cell_elems * size_of::<f32>()).max(1)).max(1);
+    let mut row = 0;
+    while row < count {
+        let has_value = |r: usize| {
+            stored.sample(scratch.samples[r]).is_some_and(|sample| {
+                if is_weight {
+                    sample.weight_spectrum_from_batch || sample.weight_spectrum.is_some()
+                } else {
+                    sample.sigma_spectrum.is_some()
+                }
+            })
+        };
+        if !has_value(row) {
+            let start = row;
+            row += 1;
+            while row < count && !has_value(row) {
+                row += 1;
+            }
+            writer
+                .session
+                .push_undefined_rows(column, row - start)
+                .map_err(storage)?;
+            continue;
+        }
+        let end = (row + chunk_rows).min(count);
+        let mut run_end = row;
+        scratch.spectrum.clear();
+        while run_end < end && has_value(run_end) {
+            let sample_index = scratch.samples[run_end];
+            let sample = stored.sample(sample_index).expect("checked stored sample");
+            let row_start = scratch.spectrum.len();
+            if is_weight && sample.weight_spectrum_from_batch {
+                scratch.spectrum.extend(
+                    weights
+                        .index_axis(Axis(0), sample_index)
+                        .iter()
+                        .map(|value| *value * factor),
+                );
+            } else {
+                let values = if is_weight {
+                    sample.weight_spectrum
+                } else {
+                    sample.sigma_spectrum
+                }
+                .expect("checked spectrum values");
+                scratch
+                    .spectrum
+                    .extend(values.iter().map(|value| *value * factor));
+            }
+            if scratch.reversed[run_end] {
+                swap_correlation_hands(&mut scratch.spectrum[row_start..], reverse_order);
+            }
+            run_end += 1;
+        }
+        writer
+            .session
+            .push_f32_rows(column, &shape, run_end - row, &scratch.spectrum)
+            .map_err(storage)?;
+        row = run_end;
+    }
+    Ok(())
+}
+
 /// Transposition is an involution, so each pair of hands is swapped once.
 fn swap_correlation_hands<T>(values: &mut [T], order: &[u8]) {
     if order.is_empty() {
@@ -780,19 +1031,6 @@ fn swap_correlation_hands<T>(values: &mut [T], order: &[u8]) {
             if target < source as usize {
                 channel.swap(target, source as usize);
             }
-        }
-    }
-}
-
-/// `view`'s elements in order: the view itself when contiguous, else a
-/// copy in `scratch`.
-fn contiguous<'a, T: Copy>(view: ArrayView2<'a, T>, scratch: &'a mut Vec<T>) -> &'a [T] {
-    match view.to_slice() {
-        Some(slice) => slice,
-        None => {
-            scratch.clear();
-            scratch.extend(view.iter().copied());
-            scratch
         }
     }
 }

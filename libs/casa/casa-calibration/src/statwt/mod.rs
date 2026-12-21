@@ -21,15 +21,18 @@ use std::path::PathBuf;
 use casa_core::quanta::{Quantity, Unit};
 use casa_core::{ArrayValue, Complex32, ScalarValue, Value};
 use casa_ms::{MsError, MsResult, ResolvedMsSelectionRow};
-use casa_tables::{Table, TableWriteLock};
-use ndarray::ArrayD;
+use casa_tables::{RowChannelSliceMut, Table, TableWriteLock, TileReadSession};
+use ndarray::{ArrayD, IxDyn, ShapeBuilder};
 use rayon::prelude::*;
 
 use channels::Channels;
 use classic::Moments;
-use compute::{RowUpdate, SampleBatch, Samples, add_summary, estimate_variances};
+use compute::{
+    GroupUpdates, PackedUpdates, RowUpdate, SampleBatch, Samples, add_summary, estimate_variances,
+};
 use grouping::Group;
 pub use legacy::{LegacyStatWtOptions, reweight_legacy};
+use output::Output;
 pub use robust::StatWtAlgorithm;
 pub use storage::StatWtMs;
 
@@ -219,6 +222,43 @@ pub fn estimate_statwt(
     estimate_in_batches(ms, selection, options, locks, casa_ms::TARGET_BATCH_BYTES)
 }
 
+struct StatWtReadState {
+    data_session: TileReadSession,
+    model_session: TileReadSession,
+    flag_session: TileReadSession,
+    data_buf: Vec<Complex32>,
+    model_buf: Vec<Complex32>,
+    flag_buf: Vec<bool>,
+}
+
+impl StatWtReadState {
+    fn new() -> Self {
+        Self {
+            data_session: TileReadSession::new(),
+            model_session: TileReadSession::new(),
+            flag_session: TileReadSession::new(),
+            data_buf: Vec::new(),
+            model_buf: Vec::new(),
+            flag_buf: Vec::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct StatWtWriteScratch {
+    sigma_scalar: Vec<f32>,
+    sigma_spec: Vec<f32>,
+}
+
+enum OwnedSamples {
+    Packed {
+        shape: [usize; 2],
+        values: Vec<Complex32>,
+        flags: Vec<bool>,
+    },
+    PerRow(Vec<Samples>),
+}
+
 /// Run [`estimate_statwt`] with read batches of at most `batch_bytes`
 /// projected sample bytes.
 fn estimate_in_batches(
@@ -265,6 +305,21 @@ fn estimate_in_batches(
     )?;
     let output = ms.output(selection, options, locks.as_deref_mut())?;
     let columns = output.columns();
+    let row_tile = if locks.is_some() {
+        ms.output_row_tile(&columns)
+    } else {
+        1
+    };
+    let mut suffix_min_row = vec![usize::MAX; groups.len() + 1];
+    for idx in (0..groups.len()).rev() {
+        let group_min = groups[idx]
+            .rows
+            .iter()
+            .map(|row| row.row_index)
+            .min()
+            .unwrap_or(usize::MAX);
+        suffix_min_row[idx] = suffix_min_row[idx + 1].min(group_min);
+    }
     let polarizations = ms.metadata().polarization()?;
     let correlation_count = (0..polarizations.row_count())
         .map(|row| polarizations.num_corr(row).map(|count| count as usize))
@@ -278,27 +333,14 @@ fn estimate_in_batches(
         batch_bytes
     };
     let mut summary = Moments::default();
-    let mut unsaved = Vec::new();
-    let mut remaining = groups.as_slice();
-    // Memory counting law, with B = `batch_bytes` (TARGET_BATCH_BYTES = 32 MiB
-    // in production) and cells = channels x correlations per row:
-    // - Each batch holds at most MAX_BATCH_ROWS rows and, unless one group is
-    //   larger, projects at most B_eff: 128 + cells x cell_bytes per row
-    //   (cell_bytes >= 9 for Complex32 DATA + bool FLAG, or 17 with MODEL_DATA),
-    //   where B_eff = B for scalar output and B_eff = B / 2 for spectral output.
-    // - Packed reads issue one coalesced uncached read per column directly
-    //   into a single flat buffer (no concat copy and no duplicate tile reads),
-    //   and any MODEL_DATA buffer is subtracted in-place and dropped before
-    //   returning, so retained samples never exceed B_eff.
-    // - Non-spectral output retains <= B of packed samples for batch N+1,
-    //   <= B / 9 of changed FLAG updates (typically ~0) plus scalar weights
-    //   within the 128-byte row allowance, and <= B / 9 of unsaved batch N
-    //   updates being saved concurrently: peak <= 1.3 B <= 2 B.
-    // - Spectral output retains <= 0.5 B of packed samples, <= 0.5 B of
-    //   spectral + changed FLAG updates, <= 0.45 B of 8-byte summary terms,
-    //   and <= 0.5 B of batch N updates being saved concurrently: peak
-    //   <= 1.95 B <= 2 B.
-    while !remaining.is_empty() {
+    let mut unsaved_per_row = Vec::new();
+    let mut pending_packed: Option<PackedUpdates> = None;
+    let mut pending_flag_rows = Vec::new();
+    let mut read_state = StatWtReadState::new();
+    let mut write_scratch = StatWtWriteScratch::default();
+    let mut offset = 0usize;
+    while offset < groups.len() {
+        let remaining = &groups[offset..];
         let count = batch_len(
             remaining,
             &channel_plans,
@@ -306,20 +348,52 @@ fn estimate_in_batches(
             cell_bytes,
             effective_batch_bytes,
         )?;
-        let (batch, rest) = remaining.split_at(count);
-        remaining = rest;
-        let samples = read_samples(
+        let batch = &remaining[..count];
+        let next_offset = offset + count;
+        let next_min_row = suffix_min_row[next_offset];
+        let frontier_tile =
+            (next_min_row < usize::MAX && row_tile > 1).then_some(next_min_row / row_tile);
+        let owned = read_samples(
             ms,
+            &mut read_state,
             options.data_column,
             models.as_deref(),
             batch,
             &channel_plans,
             &correlation_count,
         )?;
-        let mut saving = std::mem::take(&mut unsaved);
+        let samples = match &owned {
+            None => SampleBatch::PackedRef {
+                shape: uniform_batch_shape(batch, &channel_plans, &correlation_count)
+                    .expect("reused buffers imply uniform batch shape"),
+                values: &read_state.data_buf,
+                flags: &read_state.flag_buf,
+            },
+            Some(OwnedSamples::Packed {
+                shape,
+                values,
+                flags,
+            }) => SampleBatch::PackedRef {
+                shape: *shape,
+                values,
+                flags,
+            },
+            Some(OwnedSamples::PerRow(rows)) => SampleBatch::PerRow(rows.clone()),
+        };
+        let mut saving_packed = pending_packed.as_mut().and_then(|pending| {
+            let flush = if pending.byte_len() >= effective_batch_bytes {
+                pending.drain_sorted_before(None, row_tile)
+            } else {
+                pending.drain_sorted_before(frontier_tile, row_tile)
+            };
+            (!flush.is_empty()).then_some(flush)
+        });
+        let mut saving_per_row = std::mem::take(&mut unsaved_per_row);
+        let flush_flags_now = pending_flag_rows.len() >= MAX_BATCH_ROWS;
         let mut evaluated = None;
-        // Save the previous batch on this thread while the pool evaluates
-        // this one; the table is never read and written at the same time.
+        // Save the finalized row-tile prefix of the previous batch on this
+        // thread while the pool evaluates this one; the table is never read
+        // and written at the same time.
         let saved = rayon::in_place_scope(|scope| {
             scope.spawn(|_| {
                 evaluated = Some(compute::evaluate_batch(
@@ -331,21 +405,58 @@ fn estimate_in_batches(
                     persist,
                 ));
             });
-            match locks.as_deref_mut() {
-                Some(locks) => ms.persist(&columns, &mut saving, locks),
-                None => Ok(()),
+            if let Some(locks) = locks.as_deref_mut() {
+                if let Some(mut packed) = saving_packed.take() {
+                    ms.persist_packed(&output, &mut packed, &mut write_scratch, locks)?;
+                }
+                if !saving_per_row.is_empty() {
+                    ms.persist(&columns, &mut saving_per_row, locks)?;
+                }
+                if flush_flags_now {
+                    ms.persist_flag_rows(&mut pending_flag_rows, locks)?;
+                }
             }
+            Ok::<(), MsError>(())
         });
         saved?;
         for outcome in evaluated.expect("evaluated batch")? {
             for (weight, count) in outcome.terms {
                 summary.add_repeated(f64::from(weight), count as usize);
             }
-            unsaved.extend(outcome.updates);
+            match outcome.updates {
+                GroupUpdates::None => {}
+                GroupUpdates::Packed(mut group_packed) => {
+                    pending_flag_rows.append(&mut group_packed.changed_flag_rows);
+                    if let Some(pending) = pending_packed.as_mut() {
+                        if pending.shape == group_packed.shape {
+                            pending.extend_from(group_packed);
+                        } else {
+                            if let Some(locks) = locks.as_deref_mut() {
+                                let mut flush = pending.drain_sorted_before(None, row_tile);
+                                ms.persist_packed(&output, &mut flush, &mut write_scratch, locks)?;
+                            }
+                            *pending = group_packed;
+                        }
+                    } else {
+                        pending_packed = Some(group_packed);
+                    }
+                }
+                GroupUpdates::PerRow(rows) => unsaved_per_row.extend(rows),
+            }
         }
+        offset = next_offset;
     }
     if let Some(locks) = locks {
-        ms.persist(&columns, &mut unsaved, locks)?;
+        if let Some(mut pending) = pending_packed.take() {
+            let mut flush = pending.drain_sorted_before(None, row_tile);
+            ms.persist_packed(&output, &mut flush, &mut write_scratch, locks)?;
+        }
+        if !unsaved_per_row.is_empty() {
+            ms.persist(&columns, &mut unsaved_per_row, locks)?;
+        }
+        if !pending_flag_rows.is_empty() {
+            ms.persist_flag_rows(&mut pending_flag_rows, locks)?;
+        }
     }
     Ok(StatWtSummary {
         mean: summary.mean(),
@@ -481,6 +592,184 @@ fn try_patch_bool_column<'a>(
         lock.record_write();
     }
     Ok(applied)
+}
+
+fn persist_packed_updates(
+    table: &mut Table,
+    output: &Output,
+    packed: &mut PackedUpdates,
+    scratch: &mut StatWtWriteScratch,
+    lock: &mut TableWriteLock,
+) -> MsResult<()> {
+    if packed.is_empty() {
+        return Ok(());
+    }
+    let rows = &packed.rows;
+    let shape = packed.shape;
+    let [corr, chans] = shape;
+    let cell_len = corr * chans;
+    let mut fallback_cols: Vec<&'static str> = Vec::new();
+    if output.has_weight() {
+        let applied = table
+            .prepare_patch()?
+            .using_write_lock(Some(lock))
+            .patch_tiled_float32_vec1d_rows("WEIGHT", rows, corr, &packed.scalar_weights)?;
+        if applied {
+            lock.record_write();
+        } else {
+            fallback_cols.push("WEIGHT");
+        }
+    }
+    if output.has_sigma() {
+        scratch.sigma_scalar.clear();
+        scratch
+            .sigma_scalar
+            .extend(packed.scalar_weights.iter().copied().map(output::sigma));
+        let applied = table
+            .prepare_patch()?
+            .using_write_lock(Some(lock))
+            .patch_tiled_float32_vec1d_rows("SIGMA", rows, corr, &scratch.sigma_scalar)?;
+        if applied {
+            lock.record_write();
+        } else {
+            fallback_cols.push("SIGMA");
+        }
+    }
+    if output.has_weight_spectrum() {
+        let applied = table
+            .prepare_patch()?
+            .using_write_lock(Some(lock))
+            .patch_tiled_float32_rows("WEIGHT_SPECTRUM", rows, shape, &packed.spectra)?;
+        if applied {
+            lock.record_write();
+        } else {
+            fallback_cols.push("WEIGHT_SPECTRUM");
+        }
+    }
+    if output.has_sigma_spectrum() {
+        scratch.sigma_spec.clear();
+        scratch
+            .sigma_spec
+            .extend(packed.spectra.iter().copied().map(output::sigma));
+        let applied = table
+            .prepare_patch()?
+            .using_write_lock(Some(lock))
+            .patch_tiled_float32_rows("SIGMA_SPECTRUM", rows, shape, &scratch.sigma_spec)?;
+        if applied {
+            lock.record_write();
+        } else {
+            fallback_cols.push("SIGMA_SPECTRUM");
+        }
+    }
+    if !fallback_cols.is_empty() {
+        for &col in &fallback_cols {
+            table.reserve_array_cell_updates(col, rows.len());
+        }
+        let mut writer = table.row_accessor_mut().prepare(&fallback_cols)?;
+        for (idx, &row) in rows.iter().enumerate() {
+            writer.seek(row)?;
+            for (slot, &col) in fallback_cols.iter().enumerate() {
+                let value = match col {
+                    "WEIGHT" => {
+                        let start = idx * corr;
+                        ArrayValue::Float32(
+                            ArrayD::from_shape_vec(
+                                IxDyn(&[corr]),
+                                packed.scalar_weights[start..start + corr].to_vec(),
+                            )
+                            .expect("weight shape"),
+                        )
+                    }
+                    "SIGMA" => {
+                        let start = idx * corr;
+                        ArrayValue::Float32(
+                            ArrayD::from_shape_vec(
+                                IxDyn(&[corr]),
+                                scratch.sigma_scalar[start..start + corr].to_vec(),
+                            )
+                            .expect("sigma shape"),
+                        )
+                    }
+                    "WEIGHT_SPECTRUM" => {
+                        let start = idx * cell_len;
+                        ArrayValue::Float32(
+                            ArrayD::from_shape_vec(
+                                IxDyn(&shape).f(),
+                                packed.spectra[start..start + cell_len].to_vec(),
+                            )
+                            .expect("weight spectrum shape"),
+                        )
+                    }
+                    "SIGMA_SPECTRUM" => {
+                        let start = idx * cell_len;
+                        ArrayValue::Float32(
+                            ArrayD::from_shape_vec(
+                                IxDyn(&shape).f(),
+                                scratch.sigma_spec[start..start + cell_len].to_vec(),
+                            )
+                            .expect("sigma spectrum shape"),
+                        )
+                    }
+                    _ => unreachable!(),
+                };
+                writer.set_value_at(slot, Value::Array(value))?;
+            }
+        }
+        writer.flush()?;
+        drop(writer);
+        save_and_discard(table, &fallback_cols, rows, lock)?;
+    }
+    if !packed.flag_rows.is_empty() {
+        let applied = table
+            .prepare_patch()?
+            .using_write_lock(Some(lock))
+            .patch_tiled_bool_rows("FLAG", &packed.flag_rows, shape, &packed.flag_data)?;
+        if applied {
+            lock.record_write();
+        } else {
+            table.reserve_array_cell_updates("FLAG", packed.flag_rows.len());
+            let cols = ["FLAG"];
+            let mut writer = table.row_accessor_mut().prepare(&cols)?;
+            for (idx, &row) in packed.flag_rows.iter().enumerate() {
+                let start = idx * cell_len;
+                let value = ArrayValue::Bool(
+                    ArrayD::from_shape_vec(
+                        IxDyn(&shape).f(),
+                        packed.flag_data[start..start + cell_len].to_vec(),
+                    )
+                    .expect("flag shape"),
+                );
+                writer.seek(row)?;
+                writer.set_value_at(0, Value::Array(value))?;
+            }
+            writer.flush()?;
+            drop(writer);
+            save_and_discard(table, &cols, &packed.flag_rows, lock)?;
+        }
+    }
+    Ok(())
+}
+
+fn persist_flag_rows(
+    table: &mut Table,
+    flag_rows: &mut Vec<(usize, bool)>,
+    lock: &mut TableWriteLock,
+) -> MsResult<()> {
+    if flag_rows.is_empty() {
+        return Ok(());
+    }
+    flag_rows.sort_unstable_by_key(|&(row, _)| row);
+    let cols = ["FLAG_ROW"];
+    let mut rows = Vec::with_capacity(flag_rows.len());
+    let mut writer = table.row_accessor_mut().prepare(&cols)?;
+    for (row, row_flagged) in flag_rows.drain(..) {
+        rows.push(row);
+        writer.seek(row)?;
+        writer.set_value_at(0, Value::Scalar(ScalarValue::Bool(row_flagged)))?;
+    }
+    writer.flush()?;
+    drop(writer);
+    save_and_discard(table, &cols, &rows, lock)
 }
 
 fn persist_updates(
@@ -658,12 +947,13 @@ fn save_and_discard(
 
 fn read_samples(
     ms: &StatWtMs,
+    read_state: &mut StatWtReadState,
     column: StatWtDataColumn,
     models: Option<&[VisibilityModels]>,
     batch: &[Group<'_>],
     channel_plans: &BTreeMap<i32, Channels>,
     correlation_count: &[usize],
-) -> MsResult<SampleBatch> {
+) -> MsResult<Option<OwnedSamples>> {
     let integration = batch
         .iter()
         .flat_map(|group| group.rows.iter().copied())
@@ -685,12 +975,106 @@ fn read_samples(
     if ms.is_single_part()
         && all_read_model
         && let Some(shape) = uniform_batch_shape(batch, channel_plans, correlation_count)
-        && let Some(packed) =
-            read_packed_samples(ms, column.visibility_column(), read_model, &indices, shape)?
     {
-        return Ok(packed);
+        if read_packed_samples_into_state(
+            ms,
+            read_state,
+            column.visibility_column(),
+            read_model,
+            &indices,
+            shape,
+        )? {
+            return Ok(None);
+        }
+        if let Some(packed) =
+            read_packed_samples(ms, column.visibility_column(), read_model, &indices, shape)?
+        {
+            return Ok(Some(packed));
+        }
     }
-    read_samples_per_row(ms, column, models, &integration, &indices, read_model)
+    read_samples_per_row(ms, column, models, &integration, &indices, read_model).map(Some)
+}
+
+fn subtract_model_in_place(values: &mut [Complex32], model: &[Complex32]) {
+    let chunk = values
+        .len()
+        .div_ceil(rayon::current_num_threads().max(1))
+        .max(4096);
+    values
+        .par_chunks_mut(chunk)
+        .zip(model.par_chunks(chunk))
+        .for_each(|(dst, src)| {
+            for (value, &m) in dst.iter_mut().zip(src) {
+                *value -= m;
+            }
+        });
+}
+
+fn read_packed_samples_into_state(
+    ms: &StatWtMs,
+    read_state: &mut StatWtReadState,
+    data_column: &str,
+    read_model: bool,
+    rows: &[usize],
+    shape: [usize; 2],
+) -> MsResult<bool> {
+    if read_model && !ms.has_single_part_column("MODEL_DATA") {
+        return Ok(false);
+    }
+    let total_elems = shape[0] * shape[1] * rows.len();
+    read_state
+        .data_buf
+        .resize(total_elems, Complex32::default());
+    read_state.flag_buf.resize(total_elems, false);
+    if read_model {
+        read_state
+            .model_buf
+            .resize(total_elems, Complex32::default());
+    }
+    let (data_ok, (model_ok, flag_ok)) = rayon::join(
+        || {
+            ms.fill_packed_2d_slice(
+                data_column,
+                rows,
+                shape,
+                RowChannelSliceMut::Complex32(&mut read_state.data_buf),
+                &mut read_state.data_session,
+            )
+        },
+        || {
+            rayon::join(
+                || {
+                    if read_model {
+                        ms.fill_packed_2d_slice(
+                            "MODEL_DATA",
+                            rows,
+                            shape,
+                            RowChannelSliceMut::Complex32(&mut read_state.model_buf),
+                            &mut read_state.model_session,
+                        )
+                    } else {
+                        Ok(true)
+                    }
+                },
+                || {
+                    ms.fill_packed_2d_slice(
+                        "FLAG",
+                        rows,
+                        shape,
+                        RowChannelSliceMut::Bool(&mut read_state.flag_buf),
+                        &mut read_state.flag_session,
+                    )
+                },
+            )
+        },
+    );
+    if !(data_ok? && model_ok? && flag_ok?) {
+        return Ok(false);
+    }
+    if read_model {
+        subtract_model_in_place(&mut read_state.data_buf, &read_state.model_buf);
+    }
+    Ok(true)
 }
 
 fn uniform_batch_shape(
@@ -723,7 +1107,7 @@ fn read_packed_samples(
     read_model: bool,
     rows: &[usize],
     shape: [usize; 2],
-) -> MsResult<Option<SampleBatch>> {
+) -> MsResult<Option<OwnedSamples>> {
     let expected = [shape[0], shape[1], rows.len()];
     // Issue one coalesced packed read per column concurrently (distinct TSM
     // files, zero duplicate tile reads, zero concatenation buffer).
@@ -750,18 +1134,7 @@ fn read_packed_samples(
                 let Some(model) = into_packed_vec(model, expected) else {
                     return Ok(None);
                 };
-                let chunk = values
-                    .len()
-                    .div_ceil(rayon::current_num_threads().max(1))
-                    .max(4096);
-                values
-                    .par_chunks_mut(chunk)
-                    .zip(model.par_chunks(chunk))
-                    .for_each(|(dst, src)| {
-                        for (value, &m) in dst.iter_mut().zip(src) {
-                            *value -= m;
-                        }
-                    });
+                subtract_model_in_place(&mut values, &model);
             }
             Ok(Some(values))
         },
@@ -773,7 +1146,7 @@ fn read_packed_samples(
         },
     );
     Ok(match (data_and_model?, flags?) {
-        (Some(values), Some(flags)) => Some(SampleBatch::Packed {
+        (Some(values), Some(flags)) => Some(OwnedSamples::Packed {
             shape,
             values,
             flags,
@@ -801,7 +1174,7 @@ fn read_samples_per_row(
     integration: &[&ResolvedMsSelectionRow],
     indices: &[usize],
     read_model: bool,
-) -> MsResult<SampleBatch> {
+) -> MsResult<OwnedSamples> {
     let mut names = vec![column.visibility_column(), "FLAG"];
     if read_model {
         names.push("MODEL_DATA");
@@ -862,7 +1235,7 @@ fn read_samples_per_row(
         }
         samples.push(Samples::from_arrays(values, flags).expect("checked two-dimensional cells"));
     }
-    Ok(SampleBatch::PerRow(samples))
+    Ok(OwnedSamples::PerRow(samples))
 }
 
 /// Read whole cells of each column for `rows`, preserving row order. Distinct

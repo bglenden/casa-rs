@@ -158,6 +158,9 @@ pub(super) fn run_visibility_batches<'op, 'lock>(
         )
     });
     let mut fast_arrays = fast_arrays;
+    let fast_accessors = fast_arrays
+        .as_ref()
+        .and_then(|fast| fast.accessors(context.input.main_table()));
     for batch_start in (0..row_count).step_by(context.batch_rows.max(1)) {
         context.options.check_cancelled()?;
         #[cfg(feature = "transform-test-hooks")]
@@ -165,9 +168,10 @@ pub(super) fn run_visibility_batches<'op, 'lock>(
         let batch_end = (batch_start + context.batch_rows.max(1)).min(row_count);
         let fast_pushed = fast_arrays
             .as_mut()
-            .map(|fast| {
+            .zip(fast_accessors.as_ref())
+            .map(|(fast, accessors)| {
                 fast.stage_batch(
-                    context.input.main_table(),
+                    (context.input.main_table(), accessors),
                     (
                         &context.output_input_rows[batch_start..batch_end],
                         &context.output_input_ddids[batch_start..batch_end],

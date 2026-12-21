@@ -320,6 +320,33 @@ fn tsm_data_path(table_path: &Path, dm_seq_nr: u32, file_seq_nr: u32) -> std::pa
     table_path.join(format!("table.f{dm_seq_nr}_TSM{file_seq_nr}"))
 }
 
+#[cfg(target_os = "macos")]
+fn clone_or_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let src_c = CString::new(src.as_os_str().as_bytes())
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+    let dst_c = CString::new(dst.as_os_str().as_bytes())
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+    // SAFETY: `src_c` and `dst_c` are valid NUL-terminated C strings.
+    if unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) } == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EXDEV | libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL | libc::EEXIST) => {
+            std::fs::copy(src, dst).map(|_| ())
+        }
+        _ => Err(err),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_or_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::copy(src, dst).map(|_| ())
+}
+
 /// Clone an existing tiled storage manager's header and payload files to a new
 /// data-manager sequence number.
 ///
@@ -347,7 +374,7 @@ pub(crate) fn clone_tiled_manager_files(
     for file_info in header.files.iter().flatten() {
         let source_data_path = tsm_data_path(table_path, source_dm_seq_nr, file_info.seq_nr);
         let target_data_path = tsm_data_path(table_path, target_dm_seq_nr, file_info.seq_nr);
-        std::fs::copy(&source_data_path, &target_data_path)?;
+        clone_or_copy_file(&source_data_path, &target_data_path)?;
     }
 
     header.seq_nr = target_dm_seq_nr;
@@ -380,3 +407,25 @@ impl Drop for TiledFileIO {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod clone_or_copy_tests {
+    use super::clone_or_copy_file;
+
+    #[test]
+    fn clone_or_copy_handles_fresh_and_existing_destinations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = dir.path().join("src.bin");
+        let dst = dir.path().join("dst.bin");
+        let payload = vec![0x5a_u8; 4096];
+        std::fs::write(&src, &payload).expect("write src");
+
+        clone_or_copy_file(&src, &dst).expect("fresh clone or copy");
+        assert_eq!(std::fs::read(&dst).expect("read dst"), payload);
+
+        let updated = vec![0xa5_u8; 4096];
+        std::fs::write(&src, &updated).expect("rewrite src");
+        clone_or_copy_file(&src, &dst).expect("overwrite existing dst");
+        assert_eq!(std::fs::read(&dst).expect("read overwritten dst"), updated);
+    }
+}

@@ -268,6 +268,10 @@ fn copy_entry(source: &Path, target: &Path) -> io::Result<()> {
         return copy_directory(source, target, &metadata, None, None);
     }
     if metadata.is_file() {
+        #[cfg(target_os = "macos")]
+        if try_clonefile(source, target)? {
+            return Ok(());
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use std::os::unix::fs::MetadataExt;
@@ -281,6 +285,41 @@ fn copy_entry(source: &Path, target: &Path) -> io::Result<()> {
         ErrorKind::Unsupported,
         format!("Cannot copy table entry {}", source.display()),
     ))
+}
+
+#[cfg(target_os = "macos")]
+fn try_clonefile(source: &Path, target: &Path) -> io::Result<bool> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let (Ok(src), Ok(dst)) = (
+        CString::new(source.as_os_str().as_bytes()),
+        CString::new(target.as_os_str().as_bytes()),
+    ) else {
+        return Ok(false);
+    };
+    // SAFETY: both paths are live NUL-terminated C strings.
+    // `FSOPT_NOFOLLOW` (0x1, matching Darwin's `CLONE_NOFOLLOW`) avoids
+    // following a symlink swapped in after metadata().
+    if unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), libc::FSOPT_NOFOLLOW) } == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if matches!(
+        error.raw_os_error(),
+        Some(
+            libc::EXDEV
+                | libc::ENOTSUP
+                | libc::EOPNOTSUPP
+                | libc::EINVAL
+                | libc::EROFS
+                | libc::EACCES
+                | libc::EPERM
+        )
+    ) {
+        return Ok(false);
+    }
+    Err(error)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -483,6 +522,24 @@ mod tests {
         assert_eq!(fs::read(source.join("table.dat")).unwrap(), b"original");
         fs::remove_dir_all(stage).unwrap();
         assert_eq!(fs::read(source.join(payload)).unwrap(), b"visibility");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn copy_entry_clones_regular_files_to_independent_inodes() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.bin");
+        let target = root.path().join("target.bin");
+        fs::write(&source, b"original visibility payload").unwrap();
+
+        copy_entry(&source, &target).unwrap();
+        assert_ne!(
+            fs::metadata(&source).unwrap().ino(),
+            fs::metadata(&target).unwrap().ino()
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"original visibility payload");
+        fs::write(&target, b"corrupted payload").unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"original visibility payload");
     }
 
     #[cfg(target_os = "macos")]

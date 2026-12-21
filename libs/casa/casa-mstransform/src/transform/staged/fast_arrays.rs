@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::ops::{AddAssign, Div, Mul, RangeInclusive};
 
+use casa_tables::{TableColumn, TileReadSession};
 use num_complex::Complex32;
 use rayon::prelude::*;
 
@@ -11,7 +12,9 @@ use super::fast_hanning::{
 };
 use super::*;
 
-const STRIP_ROWS: usize = 1_024;
+const MIN_STRIP_ROWS: usize = 1_024;
+const MAX_STRIP_ROWS: usize = 16_384;
+const STRIP_TARGET_BYTES: usize = 32 * 1024 * 1024;
 type ChannelBinsMap = BTreeMap<i32, Vec<Vec<usize>>>;
 
 pub(super) struct FastArrayConfig<'a> {
@@ -95,6 +98,18 @@ struct FastVisCol {
     source: OptionalMainColumn,
     output_id: ArrayColumnId,
     buffers: VisBuffers,
+    session: TileReadSession,
+}
+
+pub(super) struct FastStripAccessors<'a> {
+    flag: TableColumn<'a>,
+    uvw: TableColumn<'a>,
+    weight: TableColumn<'a>,
+    sigma: TableColumn<'a>,
+    weight_spec: Option<TableColumn<'a>>,
+    sigma_spec: Option<TableColumn<'a>>,
+    vis: Vec<TableColumn<'a>>,
+    row_tile_hint: Option<usize>,
 }
 
 pub(super) struct FastArrayPath {
@@ -108,11 +123,19 @@ pub(super) struct FastArrayPath {
     read_sigma_spec: bool,
     write_weight_spec: Option<ArrayColumnId>,
     write_sigma_spec: Option<ArrayColumnId>,
+    vis_bytes_per_sample: usize,
+    last_corr: Option<usize>,
     flag_id: ArrayColumnId,
     flag_category_id: ArrayColumnId,
     uvw_id: ArrayColumnId,
     weight_id: ArrayColumnId,
     sigma_id: ArrayColumnId,
+    flag_session: TileReadSession,
+    uvw_session: TileReadSession,
+    weight_session: TileReadSession,
+    sigma_session: TileReadSession,
+    weight_spec_session: TileReadSession,
+    sigma_spec_session: TileReadSession,
     vis_cols: Vec<FastVisCol>,
     flag_in: Vec<bool>,
     flag_out: Vec<bool>,
@@ -121,6 +144,8 @@ pub(super) struct FastArrayPath {
     sigma_in: Vec<f32>,
     weight_out: Vec<f32>,
     sigma_out: Vec<f32>,
+    w_scalar_out: Vec<f32>,
+    s_scalar_out: Vec<f32>,
     weight_spec_in: Vec<f32>,
     sigma_spec_in: Vec<f32>,
     weight_spec_out: Vec<f32>,
@@ -208,23 +233,31 @@ impl FastArrayPath {
         }
 
         let mut vis_cols = Vec::with_capacity(copies.len());
+        let mut vis_bytes_per_sample = 0usize;
         for copy in copies {
             let output_id = write_session.array_column(copy.output.name()).ok()?;
             let buffers = match copy.value_type() {
-                StreamedTiledShapeValueType::Complex32 => VisBuffers::Complex {
-                    input: Vec::new(),
-                    output: Vec::new(),
-                },
-                StreamedTiledShapeValueType::Float32 => VisBuffers::Float {
-                    input: Vec::new(),
-                    output: Vec::new(),
-                },
+                StreamedTiledShapeValueType::Complex32 => {
+                    vis_bytes_per_sample += std::mem::size_of::<Complex32>();
+                    VisBuffers::Complex {
+                        input: Vec::new(),
+                        output: Vec::new(),
+                    }
+                }
+                StreamedTiledShapeValueType::Float32 => {
+                    vis_bytes_per_sample += std::mem::size_of::<f32>();
+                    VisBuffers::Float {
+                        input: Vec::new(),
+                        output: Vec::new(),
+                    }
+                }
                 _ => return None,
             };
             vis_cols.push(FastVisCol {
                 source: copy.source,
                 output_id,
                 buffers,
+                session: TileReadSession::new(),
             });
         }
 
@@ -281,11 +314,19 @@ impl FastArrayPath {
             read_sigma_spec: config.spectra_source.contains(&"SIGMA_SPECTRUM"),
             write_weight_spec,
             write_sigma_spec,
+            vis_bytes_per_sample,
+            last_corr: None,
             flag_id,
             flag_category_id,
             uvw_id,
             weight_id,
             sigma_id,
+            flag_session: TileReadSession::new(),
+            uvw_session: TileReadSession::new(),
+            weight_session: TileReadSession::new(),
+            sigma_session: TileReadSession::new(),
+            weight_spec_session: TileReadSession::new(),
+            sigma_spec_session: TileReadSession::new(),
             vis_cols,
             flag_in: Vec::new(),
             flag_out: Vec::new(),
@@ -294,6 +335,8 @@ impl FastArrayPath {
             sigma_in: Vec::new(),
             weight_out: Vec::new(),
             sigma_out: Vec::new(),
+            w_scalar_out: Vec::new(),
+            s_scalar_out: Vec::new(),
             weight_spec_in: Vec::new(),
             sigma_spec_in: Vec::new(),
             weight_spec_out: Vec::new(),
@@ -305,9 +348,70 @@ impl FastArrayPath {
         })
     }
 
+    pub(super) fn accessors<'a>(&self, table: &'a Table) -> Option<FastStripAccessors<'a>> {
+        let flag = table.column_accessor("FLAG").ok()?;
+        let uvw = table.column_accessor("UVW").ok()?;
+        let weight = table.column_accessor("WEIGHT").ok()?;
+        let sigma = table.column_accessor("SIGMA").ok()?;
+        let weight_spec = if self.read_weight_spec {
+            Some(table.column_accessor("WEIGHT_SPECTRUM").ok()?)
+        } else {
+            None
+        };
+        let sigma_spec = if self.read_sigma_spec {
+            Some(table.column_accessor("SIGMA_SPECTRUM").ok()?)
+        } else {
+            None
+        };
+        let mut vis = Vec::with_capacity(self.vis_cols.len());
+        for col in &self.vis_cols {
+            vis.push(table.column_accessor(col.source.name()).ok()?);
+        }
+        let row_tile_hint = self
+            .vis_cols
+            .first()
+            .and_then(|col| {
+                table
+                    .array_column_tile_shape(col.source.name())
+                    .ok()
+                    .flatten()
+            })
+            .or_else(|| table.array_column_tile_shape("FLAG").ok().flatten())
+            .and_then(|shape| shape.last().copied())
+            .filter(|&rows| rows > 1);
+        Some(FastStripAccessors {
+            flag,
+            uvw,
+            weight,
+            sigma,
+            weight_spec,
+            sigma_spec,
+            vis,
+            row_tile_hint,
+        })
+    }
+
+    fn strip_row_limit(&self, span_len: usize, row_tile_hint: Option<usize>) -> usize {
+        let bytes_per_sample = 1
+            + 4 * (usize::from(self.read_weight_spec) + usize::from(self.read_sigma_spec))
+            + self.vis_bytes_per_sample;
+        let row_bytes = span_len
+            .saturating_mul(self.last_corr.unwrap_or(4).max(1))
+            .saturating_mul(bytes_per_sample)
+            .max(1);
+        let raw = (STRIP_TARGET_BYTES / row_bytes).clamp(MIN_STRIP_ROWS, MAX_STRIP_ROWS);
+        if let Some(tile) = row_tile_hint.filter(|&t| t <= raw) {
+            let aligned = (raw / tile) * tile;
+            if aligned >= MIN_STRIP_ROWS {
+                return aligned;
+            }
+        }
+        raw
+    }
+
     pub(super) fn stage_batch(
         &mut self,
-        table: &Table,
+        (table, accessors): (&Table, &FastStripAccessors<'_>),
         (input_rows, descriptions): (&[usize], &[i32]),
         (ddid_to_spw, channel_bins): (&BTreeMap<i32, i32>, &ChannelBinsMap),
         (correlations, visibility): (Option<&CorrelationSelection>, &VisibilityColumns),
@@ -317,11 +421,6 @@ impl FastArrayPath {
         let mut offset = 0;
         while offset < input_rows.len() {
             let ddid = descriptions[offset];
-            let max_end = (offset + STRIP_ROWS).min(input_rows.len());
-            let mut strip_end = offset + 1;
-            while strip_end < max_end && descriptions[strip_end] == ddid {
-                strip_end += 1;
-            }
             let Some(&spw_id) = ddid_to_spw.get(&ddid) else {
                 break;
             };
@@ -342,6 +441,12 @@ impl FastArrayPath {
                 break;
             };
             let span_len = span_end_inc - span_start + 1;
+            let strip_limit = self.strip_row_limit(span_len, accessors.row_tile_hint);
+            let max_end = (offset + strip_limit).min(input_rows.len());
+            let mut strip_end = offset + 1;
+            while strip_end < max_end && descriptions[strip_end] == ddid {
+                strip_end += 1;
+            }
             let contiguous_unit = single_channel
                 && span_len == bins.len()
                 && bins
@@ -352,6 +457,7 @@ impl FastArrayPath {
             let raw_axes = correlations.and_then(|sel| sel.axes(ddid));
             let Some(in_corr) = self.read_and_validate_strip(
                 table,
+                accessors,
                 strip,
                 span_start,
                 span_len,
@@ -360,6 +466,7 @@ impl FastArrayPath {
             ) else {
                 break;
             };
+            self.last_corr = Some(in_corr);
             let corr_axes = raw_axes.filter(|axes| {
                 !(axes.len() == in_corr && axes.iter().enumerate().all(|(i, &c)| i == c))
             });
@@ -439,9 +546,11 @@ impl FastArrayPath {
         Ok(offset)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn read_and_validate_strip(
         &mut self,
         table: &Table,
+        accessors: &FastStripAccessors<'_>,
         strip: &[usize],
         span_start: usize,
         span_len: usize,
@@ -449,13 +558,14 @@ impl FastArrayPath {
         need_row_flags: bool,
     ) -> Option<usize> {
         let n = strip.len();
-        let flag_col = table.column_accessor("FLAG").ok()?;
-        let flag_shape = flag_col
-            .fill_array_cells_2d_channel_range_typed_uncached(
+        let flag_shape = accessors
+            .flag
+            .fill_array_cells_2d_channel_range_typed_uncached_with_session(
                 strip,
                 span_start,
                 span_len,
                 SelectedArray2DCellsMut::RowChannelBool(&mut self.flag_in),
+                &mut self.flag_session,
             )
             .ok()??;
         let corr = flag_shape.axis0_count;
@@ -468,52 +578,62 @@ impl FastArrayPath {
             return None;
         }
 
-        let uvw_col = table.column_accessor("UVW").ok()?;
-        let uvw_shape = uvw_col
-            .fill_array_cells_1d_typed_uncached(
+        let uvw_shape = accessors
+            .uvw
+            .fill_array_cells_1d_typed_uncached_with_session(
                 strip,
                 SelectedArray1DCellsMut::Float64(&mut self.uvw_in),
+                &mut self.uvw_session,
             )
             .ok()?;
         if uvw_shape.row_count != n || uvw_shape.axis0_count != 3 || self.uvw_in.len() != n * 3 {
             return None;
         }
 
-        for (name, buf) in [
-            ("WEIGHT", &mut self.weight_in),
-            ("SIGMA", &mut self.sigma_in),
+        for (col, buf, session) in [
+            (
+                &accessors.weight,
+                &mut self.weight_in,
+                &mut self.weight_session,
+            ),
+            (
+                &accessors.sigma,
+                &mut self.sigma_in,
+                &mut self.sigma_session,
+            ),
         ] {
-            let col = table.column_accessor(name).ok()?;
             let shape = col
-                .fill_array_cells_1d_typed_uncached(strip, SelectedArray1DCellsMut::Float32(buf))
+                .fill_array_cells_1d_typed_uncached_with_session(
+                    strip,
+                    SelectedArray1DCellsMut::Float32(buf),
+                    session,
+                )
                 .ok()?;
             if shape.row_count != n || shape.axis0_count != corr || buf.len() != n * corr {
                 return None;
             }
         }
 
-        for (enabled, name, buf) in [
+        for (col, buf, session) in [
             (
-                self.read_weight_spec,
-                "WEIGHT_SPECTRUM",
+                accessors.weight_spec.as_ref(),
                 &mut self.weight_spec_in,
+                &mut self.weight_spec_session,
             ),
             (
-                self.read_sigma_spec,
-                "SIGMA_SPECTRUM",
+                accessors.sigma_spec.as_ref(),
                 &mut self.sigma_spec_in,
+                &mut self.sigma_spec_session,
             ),
         ] {
-            if !enabled {
-                continue;
-            }
-            let col = table.column_accessor(name).ok()?;
+            let Some(col) = col else { continue };
             let shape = col
-                .fill_array_cells_2d_channel_range_typed_uncached(
+                .fill_array_cells_2d_channel_range_typed_uncached_with_session(
                     strip,
                     span_start,
                     span_len,
                     SelectedArray2DCellsMut::RowChannelFloat32(buf),
+                    session,
                 )
                 .ok()??;
             if shape.row_count != n
@@ -538,14 +658,14 @@ impl FastArrayPath {
             }
         }
 
-        for vis in &mut self.vis_cols {
-            let col = table.column_accessor(vis.source.name()).ok()?;
+        for (vis, col) in self.vis_cols.iter_mut().zip(&accessors.vis) {
             let shape = col
-                .fill_array_cells_2d_channel_range_typed_uncached(
+                .fill_array_cells_2d_channel_range_typed_uncached_with_session(
                     strip,
                     span_start,
                     span_len,
                     vis.buffers.input_cells_mut(),
+                    &mut vis.session,
                 )
                 .ok()??;
             if shape.row_count != n
@@ -623,8 +743,6 @@ impl FastArrayPath {
         } else {
             (&self.weight_in[..], &self.sigma_in[..])
         };
-        let mut w_scalar_out = Vec::new();
-        let mut s_scalar_out = Vec::new();
         let inputs = HanningNoiseInputs {
             scalar_weight,
             scalar_sigma,
@@ -641,8 +759,8 @@ impl FastArrayPath {
             source,
         };
         let mut outputs = HanningNoiseOutputs {
-            weight: &mut w_scalar_out,
-            sigma: &mut s_scalar_out,
+            weight: &mut self.w_scalar_out,
+            sigma: &mut self.s_scalar_out,
             weight_spec: &mut self.weight_spec_out,
             sigma_spec: &mut self.sigma_spec_out,
         };
@@ -694,10 +812,10 @@ impl FastArrayPath {
             .push_f64_rows(self.uvw_id, &[3], dims.n, &self.uvw_in)
             .map_err(|err| write_err(output_path, err))?;
         write_session
-            .push_f32_rows(self.weight_id, &[dims.out_corr], dims.n, &w_scalar_out)
+            .push_f32_rows(self.weight_id, &[dims.out_corr], dims.n, &self.w_scalar_out)
             .map_err(|err| write_err(output_path, err))?;
         write_session
-            .push_f32_rows(self.sigma_id, &[dims.out_corr], dims.n, &s_scalar_out)
+            .push_f32_rows(self.sigma_id, &[dims.out_corr], dims.n, &self.s_scalar_out)
             .map_err(|err| write_err(output_path, err))?;
         for (col_id, values) in [
             (self.write_weight_spec, &self.weight_spec_out),

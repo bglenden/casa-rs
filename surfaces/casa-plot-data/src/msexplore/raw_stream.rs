@@ -637,8 +637,11 @@ fn emit_non_vis_packed(
                     let mut corr_hit = false;
                     for (bi, bin) in shape.bins.iter().enumerate() {
                         if uv_weight
-                            && f_slice.expect("uv_weight loads flags")
-                                [r_base + bin.start * n_corr + corr]
+                            && bin.channels().all(|ch| {
+                                ch < n_chan
+                                    && f_slice.expect("uv_weight loads flags")
+                                        [r_base + ch * n_corr + corr]
+                            })
                         {
                             continue;
                         }
@@ -719,8 +722,13 @@ fn emit_non_vis_packed(
                         continue;
                     }
                     let any_clear = if per_channel {
-                        let ch_base = r_base + shape.bins[bi].start * n_corr;
-                        shape.correlations.iter().any(|&c| !f_slice[ch_base + c])
+                        shape.bins[bi].channels().any(|ch| {
+                            ch < n_chan
+                                && shape
+                                    .correlations
+                                    .iter()
+                                    .any(|&c| !f_slice[r_base + ch * n_corr + c])
+                        })
                     } else {
                         (0..n_chan).any(|ch| {
                             let ch_base = r_base + ch * n_corr;
@@ -810,7 +818,12 @@ fn emit_non_vis_fallback(
                     let corr_code = shape.corr_codes[ki];
                     let mut corr_hit = false;
                     for (bi, bin) in shape.bins.iter().enumerate() {
-                        if uv_weight && f_view.expect("uv_weight loads flags")[[corr, bin.start]] {
+                        if uv_weight
+                            && bin.channels().all(|ch| {
+                                ch < shape.nchan
+                                    && f_view.expect("uv_weight loads flags")[[corr, ch]]
+                            })
+                        {
                             continue;
                         }
                         let (x_raw, x_scaled) = ctx.x_coords(shape, bi, slot, uvw, None);

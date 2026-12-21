@@ -73,6 +73,22 @@ impl Output {
         self.values().map(|(column, _)| column).collect()
     }
 
+    pub(super) fn has_weight(&self) -> bool {
+        self.weight
+    }
+
+    pub(super) fn has_sigma(&self) -> bool {
+        self.sigma
+    }
+
+    pub(super) fn has_weight_spectrum(&self) -> bool {
+        self.weight_spectrum
+    }
+
+    pub(super) fn has_sigma_spectrum(&self) -> bool {
+        self.sigma_spectrum
+    }
+
     fn values(&self) -> impl Iterator<Item = (&'static str, OutputValue)> {
         [
             (self.weight, "WEIGHT", OutputValue::Weight),
@@ -131,7 +147,7 @@ enum OutputValue {
     SigmaSpectrum,
 }
 
-fn sigma(weight: f32) -> f32 {
+pub(super) fn sigma(weight: f32) -> f32 {
     if weight == 0.0 {
         -1.0
     } else {

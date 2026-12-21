@@ -273,7 +273,7 @@ impl CreationPlan {
                 .into_iter()
                 .filter_map(|ephemeris| losses::extrapolated(ephemeris)),
         );
-        let grids = occupancy::grids(&inputs, &combined, &mut ledger)?;
+        let grids = occupancy::grids(&inputs, &combined, options.padding, &mut ledger)?;
         // What writing the subtables defaults or leaves out, found by writing
         // them in memory, and where they put each partition; the catalogue
         // read back from them stays.
@@ -527,7 +527,12 @@ impl CreationPlan {
                             .map(|msv2| row_states.of(msv2, id, &batches[0]))
                             .transpose()?;
                         let original = if let Some(source) = input.msv2() {
-                            stored.read(source, &batches[0])?;
+                            let weight_column = observation
+                                .catalogue()
+                                .partition(id)
+                                .data_group(&placement.groups[0])
+                                .map_or("WEIGHT", |(_, group)| group.weights.as_str());
+                            stored.read(source, &batches[0], weight_column)?;
                             Some(&stored)
                         } else {
                             None

@@ -65,31 +65,96 @@ pub(super) fn gather_2d_strip<T>(
 {
     let out_chans = bins.len();
     let out_corr = dims.out_corr;
-    let in_row_len = dims.span_len * dims.in_corr;
+    let in_corr = dims.in_corr;
+    let in_row_len = dims.span_len * in_corr;
     let out_row_len = out_chans * out_corr;
     output.resize(dims.n * out_row_len, zero);
-    let run_row = |in_row: &[T], out_row: &mut [T]| {
-        if let Some(axes) = corr_axes {
+    let contiguous_unit = bins_are_contiguous_unit(bins, dims.span_start);
+    let run_row = |in_row: &[T], out_row: &mut [T]| match (contiguous_unit, corr_axes) {
+        (true, None) => {
+            out_row.copy_from_slice(&in_row[..out_row_len]);
+        }
+        (true, Some(&[a])) => {
+            for (dst, src) in out_row.iter_mut().zip(in_row.chunks_exact(in_corr)) {
+                *dst = src[a];
+            }
+        }
+        (true, Some(&[a, b])) => {
+            for (dst, src) in out_row
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(in_row.chunks_exact(in_corr))
+            {
+                dst[0] = src[a];
+                dst[1] = src[b];
+            }
+        }
+        (true, Some(&[a, b, c, d])) => {
+            for (dst, src) in out_row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(in_row.chunks_exact(in_corr))
+            {
+                dst[0] = src[a];
+                dst[1] = src[b];
+                dst[2] = src[c];
+                dst[3] = src[d];
+            }
+        }
+        (true, Some(axes)) => {
+            for (dst, src) in out_row
+                .chunks_exact_mut(out_corr)
+                .zip(in_row.chunks_exact(in_corr))
+            {
+                for (c, &in_c) in axes.iter().enumerate() {
+                    dst[c] = src[in_c];
+                }
+            }
+        }
+        (false, Some(&[a])) => {
             for (out_c, bin) in bins.iter().enumerate() {
-                let src_base = (bin[0] - dims.span_start) * dims.in_corr;
+                out_row[out_c] = in_row[(bin[0] - dims.span_start) * in_corr + a];
+            }
+        }
+        (false, Some(&[a, b])) => {
+            for (out_c, bin) in bins.iter().enumerate() {
+                let src_base = (bin[0] - dims.span_start) * in_corr;
+                let dst_base = out_c * 2;
+                out_row[dst_base] = in_row[src_base + a];
+                out_row[dst_base + 1] = in_row[src_base + b];
+            }
+        }
+        (false, Some(axes)) => {
+            for (out_c, bin) in bins.iter().enumerate() {
+                let src_base = (bin[0] - dims.span_start) * in_corr;
                 let dst_base = out_c * out_corr;
                 for (c, &in_c) in axes.iter().enumerate() {
                     out_row[dst_base + c] = in_row[src_base + in_c];
                 }
             }
-        } else {
+        }
+        (false, None) => {
             for (out_c, bin) in bins.iter().enumerate() {
-                let src = (bin[0] - dims.span_start) * dims.in_corr;
+                let src = (bin[0] - dims.span_start) * in_corr;
                 let dst = out_c * out_corr;
                 out_row[dst..dst + out_corr].copy_from_slice(&in_row[src..src + out_corr]);
             }
         }
     };
-    if dims.n >= PARALLEL_ROWS {
+    if let Some(chunk_rows) = hanning_chunk_rows(dims.n, out_row_len) {
         input
-            .par_chunks_exact(in_row_len)
-            .zip(output.par_chunks_exact_mut(out_row_len))
-            .for_each(|(in_row, out_row)| run_row(in_row, out_row));
+            .par_chunks(chunk_rows * in_row_len)
+            .zip(output.par_chunks_mut(chunk_rows * out_row_len))
+            .for_each(|(in_chunk, out_chunk)| {
+                for (in_row, out_row) in in_chunk
+                    .chunks_exact(in_row_len)
+                    .zip(out_chunk.chunks_exact_mut(out_row_len))
+                {
+                    run_row(in_row, out_row);
+                }
+            });
     } else {
         input
             .chunks_exact(in_row_len)
@@ -108,12 +173,41 @@ pub(super) fn gather_1d_strip<T: Copy>(
 ) {
     let out_corr = corr_axes.len();
     output.resize(n * out_corr, zero);
-    for (in_row, out_row) in input
-        .chunks_exact(in_corr)
-        .zip(output.chunks_exact_mut(out_corr))
-    {
-        for (c, &in_c) in corr_axes.iter().enumerate() {
-            out_row[c] = in_row[in_c];
+    match *corr_axes {
+        [a] => {
+            for (in_row, out_row) in input.chunks_exact(in_corr).zip(output.iter_mut()) {
+                *out_row = in_row[a];
+            }
+        }
+        [a, b] => {
+            for (in_row, out_row) in input
+                .chunks_exact(in_corr)
+                .zip(output.as_chunks_mut::<2>().0.iter_mut())
+            {
+                out_row[0] = in_row[a];
+                out_row[1] = in_row[b];
+            }
+        }
+        [a, b, c, d] => {
+            for (in_row, out_row) in input
+                .chunks_exact(in_corr)
+                .zip(output.as_chunks_mut::<4>().0.iter_mut())
+            {
+                out_row[0] = in_row[a];
+                out_row[1] = in_row[b];
+                out_row[2] = in_row[c];
+                out_row[3] = in_row[d];
+            }
+        }
+        _ => {
+            for (in_row, out_row) in input
+                .chunks_exact(in_corr)
+                .zip(output.chunks_exact_mut(out_corr))
+            {
+                for (c, &in_c) in corr_axes.iter().enumerate() {
+                    out_row[c] = in_row[in_c];
+                }
+            }
         }
     }
 }
@@ -895,6 +989,44 @@ mod tests {
                         ss_spec_out[dst].to_bits(),
                         sigma_from_weight(ws_in[src]).to_bits()
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gather_2d_strip_specializes_contiguous_corr_subsets() {
+        let n = 80_usize;
+        let span_len = 8_usize;
+        let in_corr = 4_usize;
+        let bins: Vec<Vec<usize>> = (0..span_len).map(|c| vec![c]).collect();
+        let input: Vec<u32> = (0..(n * span_len * in_corr) as u32).collect();
+        let cases: [&[usize]; 4] = [&[2], &[0, 3], &[3, 1, 2, 0], &[0, 1, 2]];
+        for axes in cases {
+            let dims = StripDims {
+                n,
+                span_start: 0,
+                span_len,
+                in_corr,
+                out_corr: axes.len(),
+            };
+            let mut out = Vec::new();
+            gather_2d_strip(&input, &mut out, &bins, Some(axes), dims, 0);
+            for r in 0..n {
+                for ch in 0..span_len {
+                    for (oc, &ic) in axes.iter().enumerate() {
+                        let got = out[(r * span_len + ch) * axes.len() + oc];
+                        let exp = input[(r * span_len + ch) * in_corr + ic];
+                        assert_eq!(got, exp, "axes={axes:?} r={r} ch={ch} oc={oc}");
+                    }
+                }
+            }
+            let mut scalar_out = Vec::new();
+            let sw: Vec<u32> = (0..(n * in_corr) as u32).collect();
+            gather_1d_strip(&sw, &mut scalar_out, axes, n, in_corr, 0);
+            for r in 0..n {
+                for (oc, &ic) in axes.iter().enumerate() {
+                    assert_eq!(scalar_out[r * axes.len() + oc], sw[r * in_corr + ic]);
                 }
             }
         }

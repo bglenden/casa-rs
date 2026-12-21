@@ -552,7 +552,8 @@ fn refused_final_prediction_leaves_both_visibility_columns_unchanged() {
         },
         ..context_with(ResourcePolicy::Explicit {
             workers: 4,
-            memory: compile_resident() + (28_000 << 10),
+            // Leaves room for MSv2 parallel decode-lane staging while still refusing the all-planes predictor.
+            memory: compile_resident() + (32_000 << 10),
         })
     };
     let Err(error) = casa_imaging::execute(&imaging, context) else {
