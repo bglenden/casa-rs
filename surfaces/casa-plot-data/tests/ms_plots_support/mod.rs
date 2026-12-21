@@ -151,7 +151,7 @@ pub fn assert_streamed_plotms_case(
     case: StreamedPlotCase<'_>,
 ) {
     use casa_ms::{MeasurementSetSummaryOutputFormat, MsSelection};
-    use casa_plot_data::{msexplore::*, PlotLayerData};
+    use casa_plot_data::{PlotLayerData, msexplore::*};
 
     let columns = || PlotMsColumnSelection {
         x: None,
