@@ -259,7 +259,7 @@ const EMPTY_TILE_INDEX: usize = usize::MAX;
 /// Associative monoid summary of one `64×64` tile over supported non-NaN
 /// pixels, breaking ties in casacore's x-fastest (`scans_before`) order.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct TileSummary {
+pub(crate) struct TileSummary {
     min_idx: usize,
     min_val: f64,
     max_idx: usize,
@@ -339,63 +339,278 @@ fn first_unsupported_pixel(support: &Support) -> Option<usize> {
     None
 }
 
-/// Scan one `64×64` tile when every pixel in the plane is supported.
+/// Number of `64×64` tiles processed per vertical band during fused updates
+/// (`16 * 64 = 1024` contiguous `f64`s = `8 KiB` per column segment).
+pub(crate) const BAND_TILES: usize = 16;
+
+/// Branchless, auto-vectorizable column min/max scan over all pixels in `row`.
 ///
-/// Iterates `x` outer and `y` inner for contiguous memory access; because
-/// `x >= best_x` for every previously seen pixel, `scans_before((x, y),
+/// Uses strict IEEE comparisons (`>` / `<`) so `NaN` values are ignored and
+/// ties keep the earliest value in `row`.
+#[inline]
+pub(crate) fn scan_col_minmax_unmasked(row: &[f64], col_max: &mut f64, col_min: &mut f64) {
+    let mut mx = *col_max;
+    let mut mn = *col_min;
+    for &value in row {
+        if value > mx {
+            mx = value;
+        }
+        if value < mn {
+            mn = value;
+        }
+    }
+    *col_max = mx;
+    *col_min = mn;
+}
+
+/// Branchless, auto-vectorizable column min/max scan over supported pixels.
+#[inline]
+pub(crate) fn scan_col_minmax_masked(
+    row_vals: &[f64],
+    row_sup: &[bool],
+    col_max: &mut f64,
+    col_min: &mut f64,
+) {
+    let mut mx = *col_max;
+    let mut mn = *col_min;
+    for (&value, &supported) in row_vals.iter().zip(row_sup) {
+        let max_cand = if supported { value } else { f64::NEG_INFINITY };
+        let min_cand = if supported { value } else { f64::INFINITY };
+        if max_cand > mx {
+            mx = max_cand;
+        }
+        if min_cand < mn {
+            mn = min_cand;
+        }
+    }
+    *col_max = mx;
+    *col_min = mn;
+}
+
+/// Running extrema for one `64×64` tile scanned with `x` outer and `y` inner.
+///
+/// Because `x >= best_x` for every previously seen pixel, `scans_before((x, y),
 /// (best_x, best_y))` simplifies to `y < best_y` with zero integer divisions.
+#[derive(Clone, Copy)]
+pub(crate) struct TileAccumulator {
+    min_x: usize,
+    min_y: usize,
+    min_val: f64,
+    max_x: usize,
+    max_y: usize,
+    max_val: f64,
+}
+
+impl TileAccumulator {
+    pub(crate) const EMPTY: Self = Self {
+        min_x: 0,
+        min_y: usize::MAX,
+        min_val: f64::INFINITY,
+        max_x: 0,
+        max_y: usize::MAX,
+        max_val: f64::NEG_INFINITY,
+    };
+
+    /// Fold one unmasked column segment `[y0..y0 + row.len()]` at global `x`
+    /// using its precomputed `(col_max, col_min)`.
+    #[inline]
+    pub(crate) fn merge_col_unmasked(
+        &mut self,
+        x: usize,
+        y0: usize,
+        row: &[f64],
+        col_max: f64,
+        col_min: f64,
+    ) {
+        if col_max == f64::NEG_INFINITY && col_min == f64::INFINITY {
+            return;
+        }
+        let max_limit = if col_max > self.max_val {
+            row.len()
+        } else if col_max == self.max_val && y0 < self.max_y {
+            (self.max_y - y0).min(row.len())
+        } else {
+            0
+        };
+        if max_limit > 0
+            && let Some((dy, &value)) = row[..max_limit]
+                .iter()
+                .enumerate()
+                .find(|&(_, &v)| v == col_max)
+        {
+            self.max_x = x;
+            self.max_y = y0 + dy;
+            self.max_val = value;
+        }
+        let min_limit = if col_min < self.min_val {
+            row.len()
+        } else if col_min == self.min_val && y0 < self.min_y {
+            (self.min_y - y0).min(row.len())
+        } else {
+            0
+        };
+        if min_limit > 0
+            && let Some((dy, &value)) = row[..min_limit]
+                .iter()
+                .enumerate()
+                .find(|&(_, &v)| v == col_min)
+        {
+            self.min_x = x;
+            self.min_y = y0 + dy;
+            self.min_val = value;
+        }
+    }
+
+    /// Fold one masked column segment `[y0..y0 + row_vals.len()]` at global `x`
+    /// using its precomputed `(col_max, col_min)`.
+    #[inline]
+    pub(crate) fn merge_col_masked(
+        &mut self,
+        x: usize,
+        y0: usize,
+        row_vals: &[f64],
+        row_sup: &[bool],
+        col_max: f64,
+        col_min: f64,
+    ) {
+        if col_max == f64::NEG_INFINITY && col_min == f64::INFINITY {
+            return;
+        }
+        let max_limit = if col_max > self.max_val {
+            row_vals.len()
+        } else if col_max == self.max_val && y0 < self.max_y {
+            (self.max_y - y0).min(row_vals.len())
+        } else {
+            0
+        };
+        if max_limit > 0
+            && let Some((dy, (&value, _))) = row_vals[..max_limit]
+                .iter()
+                .zip(&row_sup[..max_limit])
+                .enumerate()
+                .find(|&(_, (&v, &s))| s && v == col_max)
+        {
+            self.max_x = x;
+            self.max_y = y0 + dy;
+            self.max_val = value;
+        }
+        let min_limit = if col_min < self.min_val {
+            row_vals.len()
+        } else if col_min == self.min_val && y0 < self.min_y {
+            (self.min_y - y0).min(row_vals.len())
+        } else {
+            0
+        };
+        if min_limit > 0
+            && let Some((dy, (&value, _))) = row_vals[..min_limit]
+                .iter()
+                .zip(&row_sup[..min_limit])
+                .enumerate()
+                .find(|&(_, (&v, &s))| s && v == col_min)
+        {
+            self.min_x = x;
+            self.min_y = y0 + dy;
+            self.min_val = value;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn finish(self, shape: PlaneShape) -> TileSummary {
+        if self.max_y == usize::MAX {
+            TileSummary::EMPTY
+        } else {
+            TileSummary {
+                min_idx: shape.index(self.min_x, self.min_y),
+                min_val: self.min_val,
+                max_idx: shape.index(self.max_x, self.max_y),
+                max_val: self.max_val,
+            }
+        }
+    }
+}
+
+/// Fold untouched unmasked columns `lx_range` (relative to `x_base`) across
+/// vertical tile band `band_ty0..band_ty0 + accs.len()`.
+pub(crate) fn scan_band_cols_unmasked(
+    accs: &mut [TileAccumulator],
+    values: &[f64],
+    ny: usize,
+    x_base: usize,
+    lx_range: std::ops::Range<usize>,
+    band_ty0: usize,
+) {
+    for lx in lx_range {
+        let x = x_base + lx;
+        let col = &values[lx * ny..];
+        for (k, acc) in accs.iter_mut().enumerate() {
+            let y0 = (band_ty0 + k) * TILE_SIDE;
+            let y1 = (y0 + TILE_SIDE).min(ny);
+            let row = &col[y0..y1];
+            let mut col_max = f64::NEG_INFINITY;
+            let mut col_min = f64::INFINITY;
+            scan_col_minmax_unmasked(row, &mut col_max, &mut col_min);
+            acc.merge_col_unmasked(x, y0, row, col_max, col_min);
+        }
+    }
+}
+
+/// Fold untouched masked columns `lx_range` (relative to `x_base`) across
+/// vertical tile band `band_ty0..band_ty0 + accs.len()`.
+pub(crate) fn scan_band_cols_masked(
+    accs: &mut [TileAccumulator],
+    values: &[f64],
+    support: &[bool],
+    ny: usize,
+    x_base: usize,
+    lx_range: std::ops::Range<usize>,
+    band_ty0: usize,
+) {
+    for lx in lx_range {
+        let x = x_base + lx;
+        let col_vals = &values[lx * ny..];
+        let col_sup = &support[lx * ny..];
+        for (k, acc) in accs.iter_mut().enumerate() {
+            let y0 = (band_ty0 + k) * TILE_SIDE;
+            let y1 = (y0 + TILE_SIDE).min(ny);
+            let row_vals = &col_vals[y0..y1];
+            let row_sup = &col_sup[y0..y1];
+            let mut col_max = f64::NEG_INFINITY;
+            let mut col_min = f64::INFINITY;
+            scan_col_minmax_masked(row_vals, row_sup, &mut col_max, &mut col_min);
+            acc.merge_col_masked(x, y0, row_vals, row_sup, col_max, col_min);
+        }
+    }
+}
+
+/// Write finished band summaries into one tile-column slice `row_tiles`.
+#[inline]
+pub(crate) fn flush_band(
+    accs: &[TileAccumulator],
+    row_tiles: &mut [TileSummary],
+    shape: PlaneShape,
+    band_ty0: usize,
+) {
+    for (k, acc) in accs.iter().enumerate() {
+        row_tiles[band_ty0 + k] = acc.finish(shape);
+    }
+}
+
+/// Scan one `64×64` tile when every pixel in the plane is supported.
 fn scan_tile_unmasked(shape: PlaneShape, values: &[f64], tx: usize, ty: usize) -> TileSummary {
     let x0 = tx * TILE_SIDE;
     let x1 = (x0 + TILE_SIDE).min(shape.nx);
     let y0 = ty * TILE_SIDE;
     let y1 = (y0 + TILE_SIDE).min(shape.ny);
     let ny = shape.ny;
-    let mut found = false;
-    let mut max_x = 0_usize;
-    let mut max_y = 0_usize;
-    let mut max_val = f64::NEG_INFINITY;
-    let mut min_x = 0_usize;
-    let mut min_y = 0_usize;
-    let mut min_val = f64::INFINITY;
+    let mut acc = TileAccumulator::EMPTY;
     for x in x0..x1 {
         let row = &values[x * ny + y0..x * ny + y1];
-        for (dy, &value) in row.iter().enumerate() {
-            if value.is_nan() {
-                continue;
-            }
-            let y = y0 + dy;
-            if !found {
-                found = true;
-                max_x = x;
-                max_y = y;
-                max_val = value;
-                min_x = x;
-                min_y = y;
-                min_val = value;
-            } else {
-                if value > max_val || (value == max_val && y < max_y) {
-                    max_x = x;
-                    max_y = y;
-                    max_val = value;
-                }
-                if value < min_val || (value == min_val && y < min_y) {
-                    min_x = x;
-                    min_y = y;
-                    min_val = value;
-                }
-            }
-        }
+        let mut col_max = f64::NEG_INFINITY;
+        let mut col_min = f64::INFINITY;
+        scan_col_minmax_unmasked(row, &mut col_max, &mut col_min);
+        acc.merge_col_unmasked(x, y0, row, col_max, col_min);
     }
-    if !found {
-        TileSummary::EMPTY
-    } else {
-        TileSummary {
-            min_idx: shape.index(min_x, min_y),
-            min_val,
-            max_idx: shape.index(max_x, max_y),
-            max_val,
-        }
-    }
+    acc.finish(shape)
 }
 
 /// Scan one `64×64` tile over supported non-NaN pixels.
@@ -411,54 +626,17 @@ fn scan_tile_masked(
     let y0 = ty * TILE_SIDE;
     let y1 = (y0 + TILE_SIDE).min(shape.ny);
     let ny = shape.ny;
-    let mut found = false;
-    let mut max_x = 0_usize;
-    let mut max_y = 0_usize;
-    let mut max_val = f64::NEG_INFINITY;
-    let mut min_x = 0_usize;
-    let mut min_y = 0_usize;
-    let mut min_val = f64::INFINITY;
+    let mut acc = TileAccumulator::EMPTY;
     for x in x0..x1 {
         let base = x * ny;
         let row_vals = &values[base + y0..base + y1];
         let row_sup = &support[base + y0..base + y1];
-        for (dy, (&value, &supported)) in row_vals.iter().zip(row_sup).enumerate() {
-            if !supported || value.is_nan() {
-                continue;
-            }
-            let y = y0 + dy;
-            if !found {
-                found = true;
-                max_x = x;
-                max_y = y;
-                max_val = value;
-                min_x = x;
-                min_y = y;
-                min_val = value;
-            } else {
-                if value > max_val || (value == max_val && y < max_y) {
-                    max_x = x;
-                    max_y = y;
-                    max_val = value;
-                }
-                if value < min_val || (value == min_val && y < min_y) {
-                    min_x = x;
-                    min_y = y;
-                    min_val = value;
-                }
-            }
-        }
+        let mut col_max = f64::NEG_INFINITY;
+        let mut col_min = f64::INFINITY;
+        scan_col_minmax_masked(row_vals, row_sup, &mut col_max, &mut col_min);
+        acc.merge_col_masked(x, y0, row_vals, row_sup, col_max, col_min);
     }
-    if !found {
-        TileSummary::EMPTY
-    } else {
-        TileSummary {
-            min_idx: shape.index(min_x, min_y),
-            min_val,
-            max_idx: shape.index(max_x, max_y),
-            max_val,
-        }
-    }
+    acc.finish(shape)
 }
 
 /// 2D `64×64` tiled extrema cache over one plane, maintaining an exact
@@ -501,6 +679,28 @@ impl TileExtrema {
             cache.update_window(values, support, [0, 0], [shape.nx - 1, shape.ny - 1], lanes);
         }
         cache
+    }
+
+    pub(crate) const fn tiles_y(&self) -> usize {
+        self.tiles_y
+    }
+
+    pub(crate) fn tile_strip_mut(&mut self, tx0: usize, tx1: usize) -> &mut [TileSummary] {
+        &mut self.tiles[tx0 * self.tiles_y..(tx1 + 1) * self.tiles_y]
+    }
+
+    pub(crate) fn fill_empty_window(&mut self, low: [usize; 2], high: [usize; 2]) {
+        if self.shape.is_empty() || low[0] > high[0] || low[1] > high[1] {
+            return;
+        }
+        let tx0 = (low[0] / TILE_SIDE).min(self.tiles_x - 1);
+        let tx1 = (high[0].min(self.shape.nx - 1)) / TILE_SIDE;
+        let ty0 = (low[1] / TILE_SIDE).min(self.tiles_y - 1);
+        let ty1 = (high[1].min(self.shape.ny - 1)) / TILE_SIDE;
+        for tx in tx0..=tx1 {
+            let row = &mut self.tiles[tx * self.tiles_y..(tx + 1) * self.tiles_y];
+            row[ty0..=ty1].fill(TileSummary::EMPTY);
+        }
     }
 
     /// Rescan only the tiles overlapping the inclusive pixel window

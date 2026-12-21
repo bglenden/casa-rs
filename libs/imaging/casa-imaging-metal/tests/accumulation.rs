@@ -389,3 +389,277 @@ fn multi_plane_sample_budgeted_fold_and_reset_accumulators_match_f64() {
         }
     }
 }
+
+/// Deferred `Data -> Psf -> complete()` and `Data -> fused Data+Psf -> complete()`
+/// publish exact contiguous `DeviceCells::cells()` across mode switches and
+/// overlapping term ranges without double-folding.
+#[test]
+fn deferred_mode_switches_and_overlapping_terms_publish_exact_cells() {
+    let mut rng = Rng::new(23);
+    let f64_op = operator_with_precision(
+        Kernels::Spheroidal,
+        Basis::Constant,
+        GridPrecision::F64,
+        &mut rng,
+    );
+    let f32_op = operator_with_precision(
+        Kernels::Spheroidal,
+        Basis::Constant,
+        GridPrecision::F32,
+        &mut rng,
+    );
+    let Some(backend) = metal(&f32_op) else {
+        return;
+    };
+    let mut backend = backend.with_deferred_grid_completion();
+    let layout = f32_op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+
+    let mut samples = SampleBuffer::with_capacity(2, 4_096);
+    for i in 0..4_096 {
+        let phase = ((i % 17) as f64 - 8.0) * 0.04;
+        samples.push(
+            Placement {
+                u: ((i % 9) as f64 - 4.0) * 1.5,
+                v: ((i % 11) as f64 - 5.0) * 1.5,
+                w: 0.0,
+                phase,
+                plane: 0,
+                spectral: 0.0,
+                cf: CfKey::new(0, 0),
+                gradient: [0.0; 2],
+                prediction_w_positive: false,
+            },
+            &[Complex32::new(1.3, -0.8), Complex32::new(-0.6, 0.9)],
+            &[0.8, 0.55],
+        );
+    }
+    let block = samples.block();
+
+    // Case 1: deferred Data -> Psf -> complete().
+    let mut ref_switch = GridAccumulator::new(layout.clone(), GridPrecision::F64);
+    let mut act_switch = MetalBackend::accumulator(layout.clone()).unwrap();
+    let mut cpu = CpuBackend::new();
+    for mode in [Mode::Data, Mode::Psf] {
+        cpu.apply(
+            &block,
+            f64_op.cf(),
+            Work::Grid {
+                mode,
+                acc: &mut ref_switch,
+            },
+        )
+        .unwrap();
+        backend
+            .apply(
+                &block,
+                f32_op.cf(),
+                Work::Grid {
+                    mode,
+                    acc: &mut act_switch,
+                },
+            )
+            .unwrap();
+    }
+    backend.complete().unwrap();
+    let (rel_l2, max_peak) = common::comparison::grid_error_vs_f64(
+        f32::cells(act_switch.storage()),
+        f64::cells(ref_switch.storage()),
+    );
+    assert!(
+        rel_l2 <= 1.0e-6 && max_peak <= 1.0e-6,
+        "deferred Data->Psf: rel_l2={rel_l2:e} max_peak={max_peak:e}"
+    );
+    assert_eq!(act_switch.sumwt(), ref_switch.sumwt());
+
+    // Case 2: deferred Data -> fused Data+Psf -> complete() (overlapping Data term).
+    let mut ref_overlap = GridAccumulator::new(layout.clone(), GridPrecision::F64);
+    let mut act_overlap = MetalBackend::accumulator(layout).unwrap();
+    for mode in [Mode::Data, Mode::Data, Mode::Psf] {
+        cpu.apply(
+            &block,
+            f64_op.cf(),
+            Work::Grid {
+                mode,
+                acc: &mut ref_overlap,
+            },
+        )
+        .unwrap();
+    }
+    backend
+        .apply(
+            &block,
+            f32_op.cf(),
+            Work::Grid {
+                mode: Mode::Data,
+                acc: &mut act_overlap,
+            },
+        )
+        .unwrap();
+    backend
+        .apply_data_and_psf_parts(
+            std::slice::from_ref(&block),
+            f32_op.cf(),
+            &mut act_overlap,
+            None,
+        )
+        .unwrap();
+    backend.complete().unwrap();
+    let (rel_l2, max_peak) = common::comparison::grid_error_vs_f64(
+        f32::cells(act_overlap.storage()),
+        f64::cells(ref_overlap.storage()),
+    );
+    assert!(
+        rel_l2 <= 1.0e-6 && max_peak <= 1.0e-6,
+        "deferred Data->fused Data+Psf: rel_l2={rel_l2:e} max_peak={max_peak:e}"
+    );
+    assert_eq!(act_overlap.sumwt(), ref_overlap.sumwt());
+}
+
+/// Repeated `apply -> complete() -> apply -> complete()` without `reset()`
+/// blit-zeros `tail` (`[0..count)`) while keeping `hl` intact, preserving
+/// previously published modes and `<= 1e-6` NRMS vs `f64` and single-apply sum.
+#[test]
+fn repeated_apply_and_complete_without_reset_preserves_published_cells() {
+    let mut rng = Rng::new(4);
+    let f64_op = operator_with_precision(
+        Kernels::Spheroidal,
+        Basis::Constant,
+        GridPrecision::F64,
+        &mut rng,
+    );
+    let f32_op = operator_with_precision(
+        Kernels::Spheroidal,
+        Basis::Constant,
+        GridPrecision::F32,
+        &mut rng,
+    );
+    let Some(backend) = metal(&f32_op) else {
+        return;
+    };
+    let mut backend = backend.with_deferred_grid_completion();
+    let layout = f32_op.accumulator_layout(PlaneRange::single(0), None, ModeSet::DATA_PSF);
+    let make = |count| {
+        let mut buffer = SampleBuffer::with_capacity(2, count);
+        for _ in 0..count {
+            buffer.push(
+                Placement {
+                    u: 0.0,
+                    v: 0.0,
+                    w: 0.0,
+                    phase: 0.0,
+                    plane: 0,
+                    spectral: 0.0,
+                    cf: CfKey::new(0, 0),
+                    gradient: [0.0; 2],
+                    prediction_w_positive: false,
+                },
+                &[Complex32::new(1.1, -0.7); 2],
+                &[0.7; 2],
+            );
+        }
+        buffer
+    };
+
+    // Part 1: 256 x (apply(1024) -> complete()) vs single apply(262144) -> complete().
+    let whole_buf = make(1 << 18);
+    let chunk_buf = make(1 << 10);
+    let mut ref_f64 = GridAccumulator::new(layout.clone(), GridPrecision::F64);
+    let mut whole = MetalBackend::accumulator(layout.clone()).unwrap();
+    let mut repeated = MetalBackend::accumulator(layout.clone()).unwrap();
+    CpuBackend::new()
+        .apply(
+            &whole_buf.block(),
+            f64_op.cf(),
+            Work::Grid {
+                mode: Mode::Data,
+                acc: &mut ref_f64,
+            },
+        )
+        .unwrap();
+    backend
+        .apply(
+            &whole_buf.block(),
+            f32_op.cf(),
+            Work::Grid {
+                mode: Mode::Data,
+                acc: &mut whole,
+            },
+        )
+        .unwrap();
+    backend.complete().unwrap();
+    for _ in 0..(1 << 8) {
+        backend
+            .apply(
+                &chunk_buf.block(),
+                f32_op.cf(),
+                Work::Grid {
+                    mode: Mode::Data,
+                    acc: &mut repeated,
+                },
+            )
+            .unwrap();
+        backend.complete().unwrap();
+    }
+    let mut err = 0.0_f64;
+    let mut pow = 0.0_f64;
+    for (a, b) in f32::cells(whole.storage())
+        .iter()
+        .zip(f32::cells(repeated.storage()))
+    {
+        err += f64::from((*a - *b).norm_sqr());
+        pow += f64::from(a.norm_sqr());
+    }
+    let boundary_nrms = (err / pow).sqrt();
+    let (f64_l2, f64_max) = common::comparison::grid_error_vs_f64(
+        f32::cells(repeated.storage()),
+        f64::cells(ref_f64.storage()),
+    );
+    eprintln!(
+        "apply->complete x256: boundary_nrms={boundary_nrms:e}, vs_f64_rel_l2={f64_l2:e}, vs_f64_max={f64_max:e}"
+    );
+    assert!(
+        boundary_nrms <= 1.0e-6,
+        "apply->complete boundary NRMS={boundary_nrms:e}"
+    );
+    assert!(f64_l2 <= 1.0e-6, "apply->complete vs f64 rel_l2={f64_l2:e}");
+    assert_eq!(whole.sumwt(), repeated.sumwt());
+
+    // Part 2: alternating apply(Data) -> complete() -> apply(Psf) -> complete() x 3.
+    let mut alt_ref = GridAccumulator::new(layout.clone(), GridPrecision::F64);
+    let mut alt_act = MetalBackend::accumulator(layout).unwrap();
+    let mut cpu = CpuBackend::new();
+    for _ in 0..3 {
+        for mode in [Mode::Data, Mode::Psf] {
+            cpu.apply(
+                &chunk_buf.block(),
+                f64_op.cf(),
+                Work::Grid {
+                    mode,
+                    acc: &mut alt_ref,
+                },
+            )
+            .unwrap();
+            backend
+                .apply(
+                    &chunk_buf.block(),
+                    f32_op.cf(),
+                    Work::Grid {
+                        mode,
+                        acc: &mut alt_act,
+                    },
+                )
+                .unwrap();
+            backend.complete().unwrap();
+        }
+    }
+    let (alt_l2, alt_max) = common::comparison::grid_error_vs_f64(
+        f32::cells(alt_act.storage()),
+        f64::cells(alt_ref.storage()),
+    );
+    eprintln!("alternating Data/Psf apply->complete x3: rel_l2={alt_l2:e}, max={alt_max:e}");
+    assert!(
+        alt_l2 <= 1.0e-6 && alt_max <= 1.0e-6,
+        "alternating apply->complete: rel_l2={alt_l2:e} max={alt_max:e}"
+    );
+    assert_eq!(alt_act.sumwt(), alt_ref.sumwt());
+}

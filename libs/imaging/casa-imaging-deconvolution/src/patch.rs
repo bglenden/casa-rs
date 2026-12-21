@@ -2,7 +2,22 @@
 //! Shifted subtraction of a PSF or scale patch from a residual plane.
 
 use crate::Error;
-use crate::plane::PlaneShape;
+use crate::plane::{
+    BAND_TILES, PlaneShape, Support, TILE_SIDE, TileAccumulator, TileExtrema, TileSummary,
+    flush_band, scan_band_cols_masked, scan_band_cols_unmasked, scan_col_minmax_masked,
+    scan_col_minmax_unmasked, subtract_window_bounds,
+};
+
+/// Minimum window area before engaging rayon workers in the active pool.
+const PARALLEL_AREA_THRESHOLD: usize = 65_536;
+
+fn current_pool_lanes() -> usize {
+    if rayon::current_thread_index().is_some() {
+        rayon::current_num_threads()
+    } else {
+        1
+    }
+}
 
 /// Subtract `scale × source`, shifted so that `centre` of the source lands
 /// on `at` of the target, over CASA's update box: offsets `−h ..= h − 1`
@@ -12,6 +27,7 @@ use crate::plane::PlaneShape;
 /// `MatrixCleaner::clean` (a full-image box) and of the multi-term cleaner's
 /// PSF patch (`buildImagePatches`). Their image and patch boxes stay
 /// aligned because the source centre sits `h` from its low edge.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn subtract_window(
     target: &mut [f64],
@@ -39,6 +55,7 @@ pub(crate) fn subtract_window(
 /// Parallel version of [`subtract_window`] across disjoint column strips of
 /// `target` inside the current rayon pool when `lanes > 1` and the updated
 /// box covers at least `65_536` elements.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn subtract_window_parallel(
     target: &mut [f64],
@@ -51,62 +68,526 @@ pub(crate) fn subtract_window_parallel(
     scale: f64,
     lanes: usize,
 ) -> Result<(), Error> {
-    use rayon::prelude::*;
+    subtract_multi_window_extrema(
+        target,
+        target_shape,
+        &[(source, scale)],
+        source_shape,
+        centre,
+        at,
+        half,
+        None,
+        lanes,
+    )
+    .map(|_| ())
+}
 
-    if !scale.is_finite() {
-        return Err(Error::NonFinite);
-    }
-    let axis = |at: usize, centre: usize, half: usize, target: usize, source: usize| {
-        // Offsets d with 0 <= at + d < target and 0 <= centre + d < source.
-        let low = (at.min(half)).min(centre) as isize;
-        let high = ((target - at).min(half)).min(source - centre) as isize;
-        (-low)..high
-    };
-    let xs = axis(at[0], centre[0], half[0], target_shape.nx, source_shape.nx);
-    let ys = axis(at[1], centre[1], half[1], target_shape.ny, source_shape.ny);
-    if xs.is_empty() || ys.is_empty() {
-        return Ok(());
-    }
-    let length = (ys.end - ys.start) as usize;
-    let x_count = (xs.end - xs.start) as usize;
-    let active = crate::scales::active_lanes(lanes, x_count);
-    let ty = (at[1] as isize + ys.start) as usize;
-    let sy = (centre[1] as isize + ys.start) as usize;
-    if x_count.saturating_mul(length) < 65_536 || active == 1 {
-        for dx in xs {
-            let tx = (at[0] as isize + dx) as usize;
-            let sx = (centre[0] as isize + dx) as usize;
-            let row = &mut target[tx * target_shape.ny + ty..][..length];
-            let kernel = &source[sx * source_shape.ny + sy..][..length];
-            for (value, coefficient) in row.iter_mut().zip(kernel) {
-                *value -= scale * coefficient;
+#[inline]
+fn subtract_segment_only(row: &mut [f64], sources: &[(&[f64], f64)], src_offset: usize) {
+    let len = row.len();
+    match *sources {
+        [(k0, s0)] => {
+            let k0 = &k0[src_offset..src_offset + len];
+            for (dst, &a) in row.iter_mut().zip(k0) {
+                *dst -= s0 * a;
             }
         }
-        return Ok(());
+        [(k0, s0), (k1, s1)] => {
+            let k0 = &k0[src_offset..src_offset + len];
+            let k1 = &k1[src_offset..src_offset + len];
+            for ((dst, &a), &b) in row.iter_mut().zip(k0).zip(k1) {
+                *dst = *dst - s0 * a - s1 * b;
+            }
+        }
+        [(k0, s0), (k1, s1), (k2, s2)] => {
+            let k0 = &k0[src_offset..src_offset + len];
+            let k1 = &k1[src_offset..src_offset + len];
+            let k2 = &k2[src_offset..src_offset + len];
+            for (((dst, &a), &b), &c) in row.iter_mut().zip(k0).zip(k1).zip(k2) {
+                *dst = *dst - s0 * a - s1 * b - s2 * c;
+            }
+        }
+        _ => {
+            for (i, dst) in row.iter_mut().enumerate() {
+                let mut value = *dst;
+                for &(k, s) in sources {
+                    value -= s * k[src_offset + i];
+                }
+                *dst = value;
+            }
+        }
     }
-    let tx_start = (at[0] as isize + xs.start) as usize;
-    let sx_start = (centre[0] as isize + xs.start) as usize;
-    let block_cols = x_count.div_ceil(active);
-    let col_stride = target_shape.ny;
-    target[tx_start * col_stride..(tx_start + x_count) * col_stride]
-        .par_chunks_mut(block_cols * col_stride)
-        .enumerate()
-        .for_each(|(chunk, target_block)| {
-            let cols = target_block.len() / col_stride;
-            let sx_base = sx_start + chunk * block_cols;
-            for col in 0..cols {
-                let row = &mut target_block[col * col_stride + ty..][..length];
-                let kernel = &source[(sx_base + col) * source_shape.ny + sy..][..length];
-                for (value, coefficient) in row.iter_mut().zip(kernel) {
-                    *value -= scale * coefficient;
+}
+
+#[inline]
+fn subtract_segment_minmax_unmasked(
+    row: &mut [f64],
+    sources: &[(&[f64], f64)],
+    src_offset: usize,
+    col_max: &mut f64,
+    col_min: &mut f64,
+) {
+    let len = row.len();
+    let mut mx = *col_max;
+    let mut mn = *col_min;
+    match *sources {
+        [(k0, s0)] => {
+            let k0 = &k0[src_offset..src_offset + len];
+            for (dst, &a) in row.iter_mut().zip(k0) {
+                let value = *dst - s0 * a;
+                *dst = value;
+                if value > mx {
+                    mx = value;
+                }
+                if value < mn {
+                    mn = value;
                 }
             }
-        });
-    Ok(())
+        }
+        [(k0, s0), (k1, s1)] => {
+            let k0 = &k0[src_offset..src_offset + len];
+            let k1 = &k1[src_offset..src_offset + len];
+            for ((dst, &a), &b) in row.iter_mut().zip(k0).zip(k1) {
+                let value = *dst - s0 * a - s1 * b;
+                *dst = value;
+                if value > mx {
+                    mx = value;
+                }
+                if value < mn {
+                    mn = value;
+                }
+            }
+        }
+        [(k0, s0), (k1, s1), (k2, s2)] => {
+            let k0 = &k0[src_offset..src_offset + len];
+            let k1 = &k1[src_offset..src_offset + len];
+            let k2 = &k2[src_offset..src_offset + len];
+            for (((dst, &a), &b), &c) in row.iter_mut().zip(k0).zip(k1).zip(k2) {
+                let value = *dst - s0 * a - s1 * b - s2 * c;
+                *dst = value;
+                if value > mx {
+                    mx = value;
+                }
+                if value < mn {
+                    mn = value;
+                }
+            }
+        }
+        _ => {
+            for (i, dst) in row.iter_mut().enumerate() {
+                let mut value = *dst;
+                for &(k, s) in sources {
+                    value -= s * k[src_offset + i];
+                }
+                *dst = value;
+                if value > mx {
+                    mx = value;
+                }
+                if value < mn {
+                    mn = value;
+                }
+            }
+        }
+    }
+    *col_max = mx;
+    *col_min = mn;
+}
+
+#[inline]
+fn subtract_segment_minmax_masked(
+    row: &mut [f64],
+    row_sup: &[bool],
+    sources: &[(&[f64], f64)],
+    src_offset: usize,
+    col_max: &mut f64,
+    col_min: &mut f64,
+) {
+    let len = row.len();
+    let mut mx = *col_max;
+    let mut mn = *col_min;
+    match *sources {
+        [(k0, s0)] => {
+            let k0 = &k0[src_offset..src_offset + len];
+            for ((dst, &supported), &a) in row.iter_mut().zip(row_sup).zip(k0) {
+                let value = *dst - s0 * a;
+                *dst = value;
+                let max_cand = if supported { value } else { f64::NEG_INFINITY };
+                let min_cand = if supported { value } else { f64::INFINITY };
+                if max_cand > mx {
+                    mx = max_cand;
+                }
+                if min_cand < mn {
+                    mn = min_cand;
+                }
+            }
+        }
+        [(k0, s0), (k1, s1)] => {
+            let k0 = &k0[src_offset..src_offset + len];
+            let k1 = &k1[src_offset..src_offset + len];
+            for (((dst, &supported), &a), &b) in row.iter_mut().zip(row_sup).zip(k0).zip(k1) {
+                let value = *dst - s0 * a - s1 * b;
+                *dst = value;
+                let max_cand = if supported { value } else { f64::NEG_INFINITY };
+                let min_cand = if supported { value } else { f64::INFINITY };
+                if max_cand > mx {
+                    mx = max_cand;
+                }
+                if min_cand < mn {
+                    mn = min_cand;
+                }
+            }
+        }
+        [(k0, s0), (k1, s1), (k2, s2)] => {
+            let k0 = &k0[src_offset..src_offset + len];
+            let k1 = &k1[src_offset..src_offset + len];
+            let k2 = &k2[src_offset..src_offset + len];
+            for ((((dst, &supported), &a), &b), &c) in
+                row.iter_mut().zip(row_sup).zip(k0).zip(k1).zip(k2)
+            {
+                let value = *dst - s0 * a - s1 * b - s2 * c;
+                *dst = value;
+                let max_cand = if supported { value } else { f64::NEG_INFINITY };
+                let min_cand = if supported { value } else { f64::INFINITY };
+                if max_cand > mx {
+                    mx = max_cand;
+                }
+                if min_cand < mn {
+                    mn = min_cand;
+                }
+            }
+        }
+        _ => {
+            for (i, (dst, &supported)) in row.iter_mut().zip(row_sup).enumerate() {
+                let mut value = *dst;
+                for &(k, s) in sources {
+                    value -= s * k[src_offset + i];
+                }
+                *dst = value;
+                let max_cand = if supported { value } else { f64::NEG_INFINITY };
+                let min_cand = if supported { value } else { f64::INFINITY };
+                if max_cand > mx {
+                    mx = max_cand;
+                }
+                if min_cand < mn {
+                    mn = min_cand;
+                }
+            }
+        }
+    }
+    *col_max = mx;
+    *col_min = mn;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn subtract_strip_extrema(
+    target_shape: PlaneShape,
+    source_shape: PlaneShape,
+    sources: &[(&[f64], f64)],
+    low: [usize; 2],
+    high: [usize; 2],
+    sx0: usize,
+    sy0: usize,
+    strip_tx0: usize,
+    strip_tx1: usize,
+    target_chunk: &mut [f64],
+    support_chunk: Option<&[bool]>,
+    tile_chunk: &mut [TileSummary],
+    tiles_y: usize,
+) {
+    let ny = target_shape.ny;
+    let src_ny = source_shape.ny;
+    let strip_x0 = strip_tx0 * TILE_SIDE;
+    let ty0 = low[1] / TILE_SIDE;
+    let ty1 = high[1] / TILE_SIDE;
+    let mut accs = [TileAccumulator::EMPTY; BAND_TILES];
+    for tx in strip_tx0..=strip_tx1 {
+        let tx_x0 = tx * TILE_SIDE;
+        let tx_x1 = (tx_x0 + TILE_SIDE).min(target_shape.nx);
+        let x_lo = low[0].max(tx_x0);
+        let x_hi = (high[0] + 1).min(tx_x1);
+        let row_tiles = &mut tile_chunk[(tx - strip_tx0) * tiles_y..(tx - strip_tx0 + 1) * tiles_y];
+        let mut band_ty0 = ty0;
+        while band_ty0 <= ty1 {
+            let band_len = (ty1 - band_ty0 + 1).min(BAND_TILES);
+            let band = &mut accs[..band_len];
+            band.fill(TileAccumulator::EMPTY);
+            match support_chunk {
+                None => {
+                    scan_band_cols_unmasked(
+                        band,
+                        target_chunk,
+                        ny,
+                        strip_x0,
+                        (tx_x0 - strip_x0)..(x_lo - strip_x0),
+                        band_ty0,
+                    );
+                    for x in x_lo..x_hi {
+                        let lx = x - strip_x0;
+                        let sx = sx0 + (x - low[0]);
+                        let col = &mut target_chunk[lx * ny..];
+                        for (k, acc) in band.iter_mut().enumerate() {
+                            let tile_y0 = (band_ty0 + k) * TILE_SIDE;
+                            let tile_y1 = (tile_y0 + TILE_SIDE).min(ny);
+                            let sub_y0 = low[1].max(tile_y0);
+                            let sub_y1 = (high[1] + 1).min(tile_y1);
+                            let mut col_max = f64::NEG_INFINITY;
+                            let mut col_min = f64::INFINITY;
+                            if sub_y0 > tile_y0 {
+                                scan_col_minmax_unmasked(
+                                    &col[tile_y0..sub_y0],
+                                    &mut col_max,
+                                    &mut col_min,
+                                );
+                            }
+                            let src_offset = sx * src_ny + sy0 + (sub_y0 - low[1]);
+                            subtract_segment_minmax_unmasked(
+                                &mut col[sub_y0..sub_y1],
+                                sources,
+                                src_offset,
+                                &mut col_max,
+                                &mut col_min,
+                            );
+                            if sub_y1 < tile_y1 {
+                                scan_col_minmax_unmasked(
+                                    &col[sub_y1..tile_y1],
+                                    &mut col_max,
+                                    &mut col_min,
+                                );
+                            }
+                            acc.merge_col_unmasked(
+                                x,
+                                tile_y0,
+                                &col[tile_y0..tile_y1],
+                                col_max,
+                                col_min,
+                            );
+                        }
+                    }
+                    scan_band_cols_unmasked(
+                        band,
+                        target_chunk,
+                        ny,
+                        strip_x0,
+                        (x_hi - strip_x0)..(tx_x1 - strip_x0),
+                        band_ty0,
+                    );
+                }
+                Some(sup_chunk) => {
+                    scan_band_cols_masked(
+                        band,
+                        target_chunk,
+                        sup_chunk,
+                        ny,
+                        strip_x0,
+                        (tx_x0 - strip_x0)..(x_lo - strip_x0),
+                        band_ty0,
+                    );
+                    for x in x_lo..x_hi {
+                        let lx = x - strip_x0;
+                        let sx = sx0 + (x - low[0]);
+                        let col = &mut target_chunk[lx * ny..];
+                        let col_sup = &sup_chunk[lx * ny..];
+                        for (k, acc) in band.iter_mut().enumerate() {
+                            let tile_y0 = (band_ty0 + k) * TILE_SIDE;
+                            let tile_y1 = (tile_y0 + TILE_SIDE).min(ny);
+                            let sub_y0 = low[1].max(tile_y0);
+                            let sub_y1 = (high[1] + 1).min(tile_y1);
+                            let mut col_max = f64::NEG_INFINITY;
+                            let mut col_min = f64::INFINITY;
+                            if sub_y0 > tile_y0 {
+                                scan_col_minmax_masked(
+                                    &col[tile_y0..sub_y0],
+                                    &col_sup[tile_y0..sub_y0],
+                                    &mut col_max,
+                                    &mut col_min,
+                                );
+                            }
+                            let src_offset = sx * src_ny + sy0 + (sub_y0 - low[1]);
+                            subtract_segment_minmax_masked(
+                                &mut col[sub_y0..sub_y1],
+                                &col_sup[sub_y0..sub_y1],
+                                sources,
+                                src_offset,
+                                &mut col_max,
+                                &mut col_min,
+                            );
+                            if sub_y1 < tile_y1 {
+                                scan_col_minmax_masked(
+                                    &col[sub_y1..tile_y1],
+                                    &col_sup[sub_y1..tile_y1],
+                                    &mut col_max,
+                                    &mut col_min,
+                                );
+                            }
+                            acc.merge_col_masked(
+                                x,
+                                tile_y0,
+                                &col[tile_y0..tile_y1],
+                                &col_sup[tile_y0..tile_y1],
+                                col_max,
+                                col_min,
+                            );
+                        }
+                    }
+                    scan_band_cols_masked(
+                        band,
+                        target_chunk,
+                        sup_chunk,
+                        ny,
+                        strip_x0,
+                        (x_hi - strip_x0)..(tx_x1 - strip_x0),
+                        band_ty0,
+                    );
+                }
+            }
+            flush_band(band, row_tiles, target_shape, band_ty0);
+            band_ty0 += band_len;
+        }
+    }
+}
+
+/// Inclusive `[low, high]` target pixel bounds.
+pub(crate) type WindowBounds = ([usize; 2], [usize; 2]);
+
+/// Subtract `Σ_k scale_k × source_k` from `target` in one pass over CASA's
+/// clipped update box, optionally updating `extrema` inline for every
+/// overlapping `64×64` tile without re-reading modified pixels.
+///
+/// Returns the inclusive modified target bounds, or `None` when empty.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn subtract_multi_window_extrema(
+    target: &mut [f64],
+    target_shape: PlaneShape,
+    sources: &[(&[f64], f64)],
+    source_shape: PlaneShape,
+    centre: [usize; 2],
+    at: [usize; 2],
+    half: [usize; 2],
+    extrema: Option<(&mut TileExtrema, &Support)>,
+    lanes: usize,
+) -> Result<Option<WindowBounds>, Error> {
+    use rayon::prelude::*;
+
+    if sources.iter().any(|&(_, scale)| !scale.is_finite()) {
+        return Err(Error::NonFinite);
+    }
+    let Some((low, high)) = subtract_window_bounds(target_shape, source_shape, centre, at, half)
+    else {
+        return Ok(None);
+    };
+    if sources.is_empty() {
+        return Ok(Some((low, high)));
+    }
+    let x_count = high[0] - low[0] + 1;
+    let y_len = high[1] - low[1] + 1;
+    let sx0 = centre[0] - (at[0] - low[0]);
+    let sy0 = centre[1] - (at[1] - low[1]);
+    let area = x_count.saturating_mul(y_len);
+    let col_stride = target_shape.ny;
+    let src_stride = source_shape.ny;
+
+    let empty_extrema = match extrema {
+        Some((cache, support)) if !support.is_empty() => {
+            let tx0 = low[0] / TILE_SIDE;
+            let tx1 = high[0] / TILE_SIDE;
+            let tx_count = tx1 - tx0 + 1;
+            let active = crate::scales::active_lanes(lanes, tx_count);
+            let unmasked = support.count() == target_shape.len();
+            let support_slice = support.as_slice();
+            let tiles_y = cache.tiles_y();
+            if area < PARALLEL_AREA_THRESHOLD || active == 1 {
+                let x_start = tx0 * TILE_SIDE;
+                let x_end = ((tx1 + 1) * TILE_SIDE).min(target_shape.nx);
+                let sup =
+                    (!unmasked).then_some(&support_slice[x_start * col_stride..x_end * col_stride]);
+                subtract_strip_extrema(
+                    target_shape,
+                    source_shape,
+                    sources,
+                    low,
+                    high,
+                    sx0,
+                    sy0,
+                    tx0,
+                    tx1,
+                    &mut target[x_start * col_stride..x_end * col_stride],
+                    sup,
+                    cache.tile_strip_mut(tx0, tx1),
+                    tiles_y,
+                );
+            } else {
+                let strip_tx = tx_count.div_ceil(active);
+                let x_start = tx0 * TILE_SIDE;
+                let x_end = ((tx1 + 1) * TILE_SIDE).min(target_shape.nx);
+                let target_window = &mut target[x_start * col_stride..x_end * col_stride];
+                let tile_window = cache.tile_strip_mut(tx0, tx1);
+                target_window
+                    .par_chunks_mut(strip_tx * TILE_SIDE * col_stride)
+                    .zip(tile_window.par_chunks_mut(strip_tx * tiles_y))
+                    .enumerate()
+                    .for_each(|(strip, (t_chunk, tile_chunk))| {
+                        let s_tx0 = tx0 + strip * strip_tx;
+                        let s_tx1 = (s_tx0 + strip_tx - 1).min(tx1);
+                        let sx_byte_start = s_tx0 * TILE_SIDE * col_stride;
+                        let sx_byte_end =
+                            ((s_tx1 + 1) * TILE_SIDE).min(target_shape.nx) * col_stride;
+                        let sup = (!unmasked).then_some(&support_slice[sx_byte_start..sx_byte_end]);
+                        subtract_strip_extrema(
+                            target_shape,
+                            source_shape,
+                            sources,
+                            low,
+                            high,
+                            sx0,
+                            sy0,
+                            s_tx0,
+                            s_tx1,
+                            t_chunk,
+                            sup,
+                            tile_chunk,
+                            tiles_y,
+                        );
+                    });
+            }
+            return Ok(Some((low, high)));
+        }
+        Some((cache, _)) => Some(cache),
+        None => None,
+    };
+
+    let active = crate::scales::active_lanes(lanes, x_count);
+    let ty = low[1];
+    if area < PARALLEL_AREA_THRESHOLD || active == 1 {
+        for dx in 0..x_count {
+            let tx = low[0] + dx;
+            let sx = sx0 + dx;
+            let row = &mut target[tx * col_stride + ty..][..y_len];
+            subtract_segment_only(row, sources, sx * src_stride + sy0);
+        }
+    } else {
+        let block_cols = x_count.div_ceil(active);
+        target[low[0] * col_stride..(low[0] + x_count) * col_stride]
+            .par_chunks_mut(block_cols * col_stride)
+            .enumerate()
+            .for_each(|(chunk, target_block)| {
+                let cols = target_block.len() / col_stride;
+                let sx_base = sx0 + chunk * block_cols;
+                for col in 0..cols {
+                    let row = &mut target_block[col * col_stride + ty..][..y_len];
+                    subtract_segment_only(row, sources, (sx_base + col) * src_stride + sy0);
+                }
+            });
+    }
+    if let Some(cache) = empty_extrema {
+        cache.fill_empty_window(low, high);
+    }
+    Ok(Some((low, high)))
 }
 
 /// Subtract `flux ×` the PSF shifted from its peak to `at`, over `hclean`'s
-/// box of half the plane on each side.
+/// box of half the plane on each side, parallelizing across the active rayon
+/// pool when the updated box covers at least `65_536` elements.
+#[cfg(test)]
 pub(crate) fn subtract_shifted(
     residual: &mut [f64],
     psf: &[f64],
@@ -115,7 +596,7 @@ pub(crate) fn subtract_shifted(
     at: usize,
     flux: f64,
 ) -> Result<(), Error> {
-    subtract_window(
+    subtract_window_parallel(
         residual,
         shape,
         psf,
@@ -124,7 +605,35 @@ pub(crate) fn subtract_shifted(
         shape.pixel(at),
         shape.centre(),
         flux,
+        current_pool_lanes(),
     )
+}
+
+/// Subtract `flux ×` the shifted PSF and fuse per-tile `extrema` updates into
+/// the same pass over `residual`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn subtract_shifted_extrema(
+    residual: &mut [f64],
+    psf: &[f64],
+    shape: PlaneShape,
+    psf_peak: usize,
+    at: usize,
+    flux: f64,
+    extrema: &mut TileExtrema,
+    support: &Support,
+) -> Result<(), Error> {
+    subtract_multi_window_extrema(
+        residual,
+        shape,
+        &[(psf, flux)],
+        shape,
+        shape.pixel(psf_peak),
+        shape.pixel(at),
+        shape.centre(),
+        Some((extrema, support)),
+        current_pool_lanes(),
+    )
+    .map(|_| ())
 }
 
 #[cfg(test)]
@@ -227,5 +736,184 @@ mod tests {
         })
         .unwrap();
         assert_eq!(parallel, serial);
+    }
+
+    #[test]
+    fn subtract_multi_window_extrema_matches_serial_bit_for_bit() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let target_shape = PlaneShape::new(260, 259);
+        let source_shape = PlaneShape::new(193, 195);
+        let make_plane = |seed: f64, len: usize| -> Vec<f64> {
+            (0..len)
+                .map(|i| (((i as f64 * seed).sin() * 16.0).round()) * 0.125)
+                .collect()
+        };
+        let kernels = [
+            make_plane(0.11, source_shape.len()),
+            make_plane(0.23, source_shape.len()),
+            make_plane(0.37, source_shape.len()),
+            make_plane(0.53, source_shape.len()),
+            make_plane(0.71, source_shape.len()),
+        ];
+        let scales = [0.5, -0.25, 0.75, -0.125, 0.375];
+        let full = Support::full(target_shape);
+        let partial = Support::new(
+            target_shape,
+            (0..target_shape.len())
+                .map(|i| {
+                    let [x, y] = target_shape.pixel(i);
+                    (x + 2 * y) % 5 != 0
+                })
+                .collect(),
+        );
+        let empty = Support::new(target_shape, vec![false; target_shape.len()]);
+        // Test 1, 2, 3, and 5 sources across full/partial/empty masks and border windows.
+        for count in [1_usize, 2, 3, 5] {
+            for (mask_name, support) in [("full", &full), ("partial", &partial), ("empty", &empty)]
+            {
+                for &(centre, at, half) in &[
+                    ([96, 97], [130, 129], [96, 97]),
+                    ([96, 97], [10, 250], [96, 97]),
+                    ([96, 97], [65, 65], [30, 30]),
+                ] {
+                    let base = make_plane(0.07, target_shape.len());
+                    let mut ref_target = base.clone();
+                    let mut fused_serial = base.clone();
+                    let mut fused_par = base;
+                    let mut ref_cache = TileExtrema::new(&ref_target, support, 1);
+                    let mut ser_cache = TileExtrema::new(&fused_serial, support, 1);
+                    let mut par_cache = TileExtrema::new(&fused_par, support, 1);
+                    for k in 0..count {
+                        subtract_window(
+                            &mut ref_target,
+                            target_shape,
+                            &kernels[k],
+                            source_shape,
+                            centre,
+                            at,
+                            half,
+                            scales[k],
+                        )
+                        .unwrap();
+                    }
+                    let bounds =
+                        subtract_window_bounds(target_shape, source_shape, centre, at, half);
+                    if let Some((low, high)) = bounds {
+                        ref_cache.update_window(&ref_target, support, low, high, 1);
+                    }
+                    let sources: Vec<(&[f64], f64)> = (0..count)
+                        .map(|k| (kernels[k].as_slice(), scales[k]))
+                        .collect();
+                    let ser_bounds = subtract_multi_window_extrema(
+                        &mut fused_serial,
+                        target_shape,
+                        &sources,
+                        source_shape,
+                        centre,
+                        at,
+                        half,
+                        Some((&mut ser_cache, support)),
+                        1,
+                    )
+                    .unwrap();
+                    let par_bounds = pool
+                        .install(|| {
+                            subtract_multi_window_extrema(
+                                &mut fused_par,
+                                target_shape,
+                                &sources,
+                                source_shape,
+                                centre,
+                                at,
+                                half,
+                                Some((&mut par_cache, support)),
+                                4,
+                            )
+                        })
+                        .unwrap();
+                    assert_eq!(ser_bounds, bounds, "count={count} mask={mask_name}");
+                    assert_eq!(par_bounds, bounds, "count={count} mask={mask_name}");
+                    assert!(
+                        fused_serial
+                            .iter()
+                            .zip(&ref_target)
+                            .all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "serial target mismatch count={count} mask={mask_name}"
+                    );
+                    assert!(
+                        fused_par
+                            .iter()
+                            .zip(&ref_target)
+                            .all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "par target mismatch count={count} mask={mask_name}"
+                    );
+                    assert_eq!(
+                        ser_cache.casacore_max_abs(),
+                        ref_cache.casacore_max_abs(),
+                        "serial casacore_max_abs count={count} mask={mask_name}"
+                    );
+                    assert_eq!(
+                        par_cache.casacore_max_abs(),
+                        ref_cache.casacore_max_abs(),
+                        "par casacore_max_abs count={count} mask={mask_name}"
+                    );
+                    assert_eq!(ser_cache.first_peak(), ref_cache.first_peak());
+                    assert_eq!(par_cache.first_peak(), ref_cache.first_peak());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subtract_shifted_extrema_matches_unfused_on_large_plane() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let shape = PlaneShape::new(257, 260);
+        let psf: Vec<f64> = (0..shape.len())
+            .map(|i| (((i as f64 * 0.17).cos() * 8.0).round()) * 0.25)
+            .collect();
+        let base: Vec<f64> = (0..shape.len())
+            .map(|i| (((i as f64 * 0.05).sin() * 8.0).round()) * 0.25)
+            .collect();
+        let support = Support::new(shape, (0..shape.len()).map(|i| i % 7 != 0).collect());
+        let centre = shape.centre();
+        let peak = shape.index(centre[0], centre[1]);
+        let at = shape.index(131, 127);
+        let mut ref_res = base.clone();
+        let mut fused_res = base;
+        let mut ref_ext = TileExtrema::new(&ref_res, &support, 1);
+        let mut fused_ext = TileExtrema::new(&fused_res, &support, 1);
+        subtract_shifted(&mut ref_res, &psf, shape, peak, at, 0.4).unwrap();
+        if let Some((low, high)) =
+            subtract_window_bounds(shape, shape, centre, shape.pixel(at), centre)
+        {
+            ref_ext.update_window(&ref_res, &support, low, high, 1);
+        }
+        pool.install(|| {
+            subtract_shifted_extrema(
+                &mut fused_res,
+                &psf,
+                shape,
+                peak,
+                at,
+                0.4,
+                &mut fused_ext,
+                &support,
+            )
+        })
+        .unwrap();
+        assert!(
+            fused_res
+                .iter()
+                .zip(&ref_res)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert_eq!(fused_ext.first_peak(), ref_ext.first_peak());
+        assert_eq!(fused_ext.casacore_max_abs(), ref_ext.casacore_max_abs());
     }
 }

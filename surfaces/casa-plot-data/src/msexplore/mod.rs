@@ -66,6 +66,7 @@ mod specification;
 mod spectral;
 mod time_spectra;
 mod time_spectra_columns;
+mod time_spectra_spectral;
 mod visibility;
 
 use average_keys::*;

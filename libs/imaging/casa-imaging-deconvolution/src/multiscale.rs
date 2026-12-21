@@ -5,10 +5,9 @@
 use num_complex::Complex64;
 
 use crate::Error;
-use crate::patch::subtract_window_parallel;
+use crate::patch::subtract_multi_window_extrema;
 use crate::plane::{
-    PlaneShape, Support, TileExtrema, casacore_max_abs_parallel, peak_magnitude,
-    subtract_window_bounds, tile_extrema_bytes,
+    PlaneShape, Support, TileExtrema, casacore_max_abs_parallel, peak_magnitude, tile_extrema_bytes,
 };
 use crate::scales::{
     LANE_OVERHEAD_BYTES, PlaneFft, ScaleBank, active_lanes, owned_plan_bytes, plane_bytes,
@@ -349,30 +348,20 @@ impl Solver for Multiscale {
                 delta.add(0, target, flux * value);
             }
         }
-        let updated = subtract_window_bounds(shape, shape, prepared.psf_peak, [x, y], half);
         let scales = prepared.bank.len();
         for (other, dirty) in state.dirty.iter_mut().enumerate() {
             let cross = &prepared.cross[cross_index(other.min(scale), other.max(scale), scales)];
-            subtract_window_parallel(
+            subtract_multi_window_extrema(
                 dirty,
                 shape,
-                cross,
+                &[(cross, flux)],
                 shape,
                 prepared.psf_peak,
                 [x, y],
                 half,
-                flux,
+                Some((&mut state.dirty_extrema[other], &state.masks[other])),
                 self.convolution_lanes,
             )?;
-            if let Some((low, high)) = updated {
-                state.dirty_extrema[other].update_window(
-                    dirty,
-                    &state.masks[other],
-                    low,
-                    high,
-                    self.convolution_lanes,
-                );
-            }
         }
         Ok(())
     }

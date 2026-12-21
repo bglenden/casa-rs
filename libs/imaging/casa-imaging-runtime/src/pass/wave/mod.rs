@@ -119,8 +119,16 @@ impl Owner {
                 for chunk in chunks {
                     let block = chunk.owned[index].block();
                     if !block.is_empty() {
-                        let mut apply = |work: Work<'_>| cpu.apply(&block, cf, work);
-                        accumulate(pass, &mut apply, subtract, acc)?;
+                        if pass.modes.data
+                            && pass.modes.psf
+                            && subtract.model.is_none()
+                            && subtract.native.is_none()
+                        {
+                            cpu.apply_data_and_psf(&block, cf, acc)?;
+                        } else {
+                            let mut apply = |work: Work<'_>| cpu.apply(&block, cf, work);
+                            accumulate(pass, &mut apply, subtract, acc)?;
+                        }
                     }
                 }
             }
