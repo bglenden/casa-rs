@@ -142,18 +142,19 @@ pub(super) fn run(
         let name = format!("minor cycle {ordinal}");
         let (minor, next_plans) = run_phase(name, &cancel, diagnostics, summary, || {
             let cached = cache.solver_cache_bytes();
-            let mut solving = run.admit(
-                "minor cycle",
-                run_bytes(
-                    &outcome.scientific,
-                    &mask_plans,
-                    &setup,
-                    &cycle_controls,
-                    &cache,
-                    run.teams.compute().workers(),
-                )
-                .saturating_sub(prepared.retained_bytes()),
-            )?;
+            let needed = run_bytes(
+                &outcome.scientific,
+                &mask_plans,
+                &setup,
+                &cycle_controls,
+                &cache,
+                run.teams.compute().workers(),
+            )
+            .saturating_sub(prepared.retained_bytes());
+            if casa_imaging_runtime::free_memory(&run.host, &run.policy) < needed {
+                run.drop_metal_cache();
+            }
+            let mut solving = run.admit("minor cycle", needed)?;
             let minor = run_minor_cycle(
                 prepared,
                 &outcome.scientific,

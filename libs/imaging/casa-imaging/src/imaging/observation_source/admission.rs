@@ -33,6 +33,18 @@ const SURVEY_BATCH_BYTES: usize = 1 << 18;
 /// Minimum headroom required before admitting a bounded partial-traversal cache.
 const MIN_PARTIAL_CACHE_BYTES: u64 = 256 << 20;
 
+/// Planned visibility-block cache parameters deferred until worker selection
+/// reports post-worker spare memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CachePlan {
+    /// Conservative upper bound on a full traversal in compact form (`0` when disabled).
+    pub(crate) estimated_bytes: u64,
+    /// Whether bounded partial-prefix caching is safe for the route's geometry.
+    pub(crate) partial_allowed: bool,
+    /// Reserved bytes per partial cache entry for its `field_rows` resume vector.
+    pub(crate) max_resume_bytes: usize,
+}
+
 /// How the batch route's traversals divide each partition: whole times
 /// per batch, and the most samples one batch holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,9 +54,7 @@ pub(crate) struct Batching {
     rows: usize,
     survey_bytes: usize,
     decode_lanes: usize,
-    cache_budget: usize,
-    partial_cache: bool,
-    max_resume_bytes: usize,
+    cache_plan: CachePlan,
 }
 
 impl Batching {
@@ -72,26 +82,9 @@ impl Batching {
         self.decode_lanes
     }
 
-    /// Admitted compact in-memory visibility-block cache budget in bytes.
-    pub(crate) fn cache_budget(&self) -> usize {
-        self.cache_budget
-    }
-
-    /// Whether the cache keeps a prefix when a full traversal exceeds budget.
-    pub(crate) fn partial_cache(&self) -> bool {
-        self.partial_cache
-    }
-
-    /// Reserved bytes per partial cache entry for its `field_rows` resume vector.
-    pub(crate) fn max_resume_bytes(&self) -> usize {
-        self.max_resume_bytes
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_partial_cache_for_test(&mut self, budget_bytes: usize, max_resume: usize) {
-        self.cache_budget = budget_bytes;
-        self.partial_cache = true;
-        self.max_resume_bytes = max_resume;
+    /// Planned visibility-block cache parameters admitted after worker selection.
+    pub(crate) fn cache_plan(&self) -> CachePlan {
+        self.cache_plan
     }
 }
 
@@ -346,22 +339,16 @@ pub(crate) fn admit_batches(
     let remaining = free.saturating_sub((base_source as u64).saturating_add(passes(rows)));
     let (decode_lanes, extra_decode_staging) =
         select_decode_lanes(lane_bytes, workers, max_chunks, quarter, remaining);
-    let remaining_after_decode = remaining.saturating_sub(extra_decode_staging as u64);
-    let cache_headroom = remaining_after_decode / 2;
     let estimated_cache_bytes = estimate_cache_bytes(problem, stores, &batches, layout.domains);
     let max_resume_bytes = max_fields.saturating_mul(size_of::<u64>());
-    let (raw_budget, partial_eligible) = select_cache_budget(estimated_cache_bytes, cache_headroom);
     // AW projection carries mutable epoch state across batches of a partition.
-    let partial_cache =
-        partial_eligible && !stores.iter().any(|store| store.plan.reads_aw_pointing());
-    let cache_budget = if partial_eligible && !partial_cache {
-        0
-    } else {
-        raw_budget
+    let partial_allowed = !stores.iter().any(|store| store.plan.reads_aw_pointing());
+    let cache_plan = CachePlan {
+        estimated_bytes: estimated_cache_bytes,
+        partial_allowed,
+        max_resume_bytes,
     };
-    let source = base_source
-        .saturating_add(extra_decode_staging)
-        .saturating_add(cache_budget);
+    let source = base_source.saturating_add(extra_decode_staging);
     tracing::info!(
         rows_per_block = rows,
         source_bytes = source,
@@ -374,9 +361,7 @@ pub(crate) fn admit_batches(
         decode_lanes,
         extra_decode_staging,
         estimated_cache_bytes,
-        cache_headroom_bytes = cache_headroom,
-        cache_budget_bytes = cache_budget,
-        partial_cache,
+        partial_cache_allowed = partial_allowed,
         "observation-batch source plan"
     );
     let memory = (source as u64).saturating_add(passes(rows));
@@ -402,9 +387,7 @@ pub(crate) fn admit_batches(
             rows,
             survey_bytes,
             decode_lanes,
-            cache_budget,
-            partial_cache,
-            max_resume_bytes,
+            cache_plan,
         },
         reservation,
     })

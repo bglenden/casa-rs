@@ -432,6 +432,16 @@ pub fn drive_batch_source_cycles(
         imaging::plane_bounds(&problem),
         false,
     );
+    let mut spare =
+        casa_imaging_runtime::free_memory(&native.runtime.host, &native.runtime.resource_policy);
+    source
+        .admit_cache(
+            &native.runtime.host,
+            &native.runtime.resource_policy,
+            spare / 2,
+            &mut spare,
+        )
+        .map_err(|error| ApplicationDispatchError::Native(error.to_string().into()))?;
     let mut block = NativeBlock::with_capacity(source.maximum_block());
     let capacity = block.capacity_bytes();
     let all = PlaneRange::new(0, count);
@@ -451,7 +461,11 @@ pub fn drive_batch_source_cycles(
     let stats = source.cache_stats();
     let passes = source_block_bytes(source.maximum_block());
     Ok(SourceCycleDrive {
-        charged: admitted.reservation.memory().saturating_sub(passes),
+        charged: admitted
+            .reservation
+            .memory()
+            .saturating_add(source.cache_reservation_bytes())
+            .saturating_sub(passes),
         block: capacity,
         blocks,
         cache_budget_bytes: stats.budget_bytes,
@@ -643,7 +657,6 @@ mod cache_cycle_tests {
             &native.runtime,
         )
         .expect("tight route admits without cache");
-        assert_eq!(admitted.value.batching.cache_budget(), 0);
         let count = planes(&problem);
         let mut source = ObservationSource::new(
             &problem,
@@ -652,6 +665,19 @@ mod cache_cycle_tests {
             imaging::plane_bounds(&problem),
             false,
         );
+        let mut spare = casa_imaging_runtime::free_memory(
+            &native.runtime.host,
+            &native.runtime.resource_policy,
+        );
+        source
+            .admit_cache(
+                &native.runtime.host,
+                &native.runtime.resource_policy,
+                spare / 2,
+                &mut spare,
+            )
+            .expect("admit_cache");
+        assert_eq!(source.cache_stats().budget_bytes, 0);
         let mut block = NativeBlock::with_capacity(source.maximum_block());
         let all = PlaneRange::new(0, count);
         let mut blocks = 0;
@@ -714,6 +740,18 @@ mod cache_cycle_tests {
                 imaging::plane_bounds(&problem),
                 false,
             );
+            let mut spare = casa_imaging_runtime::free_memory(
+                &native.runtime.host,
+                &native.runtime.resource_policy,
+            );
+            source
+                .admit_cache(
+                    &native.runtime.host,
+                    &native.runtime.resource_policy,
+                    spare / 2,
+                    &mut spare,
+                )
+                .expect("admit_cache");
             let maximum = source.maximum_block();
             let mut block = NativeBlock::with_capacity(maximum);
             let predictions = vec![
@@ -795,6 +833,18 @@ mod cache_cycle_tests {
             imaging::plane_bounds(&problem),
             false,
         );
+        let mut spare = casa_imaging_runtime::free_memory(
+            &native.runtime.host,
+            &native.runtime.resource_policy,
+        );
+        source
+            .admit_cache(
+                &native.runtime.host,
+                &native.runtime.resource_policy,
+                spare / 2,
+                &mut spare,
+            )
+            .expect("admit_cache");
         let mut block = NativeBlock::with_capacity(source.maximum_block());
         source
             .begin(all, false, SampleContent::Visibilities)
@@ -809,5 +859,59 @@ mod cache_cycle_tests {
         assert_eq!(source.cache_stats().cached_blocks, 0);
         assert_eq!(source.cache_stats().hits, 0);
         assert_eq!(source.cache_stats().misses, 0);
+    }
+
+    #[test]
+    fn post_worker_cache_admission_preserves_minor_cycle_budget() {
+        if !crate::counting_heap::alone(
+            "source_law::cache_cycle_tests::post_worker_cache_admission_preserves_minor_cycle_budget",
+        ) {
+            return;
+        }
+        let root = tempfile::tempdir().expect("tempdir");
+        let ms = observation(root.path(), 64);
+        let req = |name: &str| {
+            cache_request(
+                &ms,
+                &root.path().join(name),
+                json!({
+                    "imsize": 512,
+                    "deconvolver": "mtmfs",
+                    "nterms": 2,
+                    "scales": [0, 4],
+                    "weighting": "briggs",
+                    "robust": 0.0,
+                    "niter": 20,
+                    "cycleniter": 5,
+                    "backend": "cpu",
+                }),
+            )
+        };
+        let ample_ctx = RunContext {
+            host: HOST,
+            ..context(ResourcePolicy::Explicit {
+                workers: 4,
+                memory: 4 << 30,
+            })
+        };
+        let ample = crate::execute(&req("ample"), ample_ctx).expect("ample execute");
+        let base_peak = ample
+            .summary
+            .phases
+            .iter()
+            .map(|p| p.peak_reserved_bytes.saturating_sub(p.peak_extra_bytes))
+            .max()
+            .unwrap_or(ample.summary.workers_demand_bytes);
+        let tight_mem = base_peak.saturating_add(base_peak / 4);
+        let tight_ctx = RunContext {
+            host: HOST,
+            ..context(ResourcePolicy::Explicit {
+                workers: 4,
+                memory: tight_mem,
+            })
+        };
+        let tight = crate::execute(&req("tight"), tight_ctx).expect("tight execute");
+        assert!(tight.major_cycle_count >= 1);
+        assert!(tight.total_minor_iterations > 0);
     }
 }

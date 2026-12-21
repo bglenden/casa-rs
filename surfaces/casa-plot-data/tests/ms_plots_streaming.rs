@@ -899,3 +899,69 @@ fn raw_stream_uvdist_weight_without_chan_slice_checks_entire_bin() {
     };
     assert_streamed_plotms_case(&ms_wt, &wt_path, temp.path(), case);
 }
+
+#[test]
+fn raw_stream_iteraxis_baseline_color_spw_handles_fully_flagged_baseline() {
+    use casa_core::{ArrayValue, ScalarValue, Value};
+    use casa_plot_data::msexplore::*;
+    use casa_tables::{Table, TableOptions};
+
+    let (temp, _) = unpack_fixture_ms("mssel_test_small_multifield_spw.ms.tgz");
+    let bl_path = prepare_derived_fixture_ms(temp.path(), "baseline_iter.ms", true, false, false);
+    let mut table = Table::open(TableOptions::new(&bl_path)).unwrap();
+    let mut victim = None;
+    let mut flagged_rows = 0usize;
+    for row in 0..table.row_count() {
+        let ScalarValue::Int32(a1) = table
+            .cell_accessor(row, "ANTENNA1")
+            .unwrap()
+            .scalar()
+            .unwrap()
+        else {
+            panic!("expected i32 ANTENNA1");
+        };
+        let ScalarValue::Int32(a2) = table
+            .cell_accessor(row, "ANTENNA2")
+            .unwrap()
+            .scalar()
+            .unwrap()
+        else {
+            panic!("expected i32 ANTENNA2");
+        };
+        let pair = *victim.get_or_insert((*a1, *a2));
+        if (*a1, *a2) == pair {
+            let ArrayValue::Bool(mut flags) = table
+                .cell_accessor(row, "FLAG")
+                .unwrap()
+                .array()
+                .unwrap()
+                .clone()
+            else {
+                panic!("expected bool FLAG");
+            };
+            flags.fill(true);
+            table
+                .cell_accessor_mut(row, "FLAG")
+                .unwrap()
+                .set(Value::Array(ArrayValue::Bool(flags)))
+                .unwrap();
+            flagged_rows += 1;
+        }
+    }
+    assert!(flagged_rows > 0, "expected at least one baseline to flag");
+    table.save(TableOptions::new(&bl_path)).unwrap();
+    drop(table);
+    let ms_bl = MeasurementSet::open(&bl_path).unwrap();
+    let case = StreamedPlotCase {
+        name: "raw_freq_amp_iter_baseline_color_spw",
+        x_axis: MsAxis::Frequency,
+        y_axis: MsAxis::Amplitude,
+        color_by: MsColorAxis::SpectralWindow,
+        iteraxis: Some(MsIterationAxis::Baseline),
+        x_scale: 1e9,
+        tol: 1e-10,
+        check_stream_bounds: true,
+        ..Default::default()
+    };
+    assert_streamed_plotms_case(&ms_bl, &bl_path, temp.path(), case);
+}

@@ -589,13 +589,13 @@ impl<'a> Run<'a> {
         let pointing_ramp = domains
             .iter()
             .any(|domain| domain.operator.cf().pointing_ramp());
-        let mut source: Box<dyn BoundedSource + 'a> = Box::new(ObservationSource::new(
+        let mut source = ObservationSource::new(
             problem,
             route,
             planes,
             plane_bounds_for(problem, &domain_scales),
             pointing_ramp,
-        ));
+        );
         let stitch = ChartStitch::new(problem, charts.clone());
         let facet_weights = stitch.reserve_weights(&host, &policy)?;
         let visibility_write_bytes = inputs
@@ -665,17 +665,27 @@ impl<'a> Run<'a> {
             .map(|d| d.pending_kernel_bytes(choice.cores.streaming_workers))
             .sum();
         let plan_free = demand.free.saturating_sub(kernels);
+        let extra_residency = demand.all_planes_extra(choice.cores);
+        let demand_free = demand.free;
         let mut spare = unraised;
         for domain in &mut domains {
             domain.admit_kernels(admission, choice.cores.streaming_workers, &mut spare)?;
         }
+        let for_residency = if extra_residency <= spare {
+            extra_residency
+        } else {
+            spare / 2
+        };
+        let usable_spare = spare.saturating_sub(for_residency);
+        let cache_headroom = (usable_spare * 3 / 4).min(demand_free / 2);
+        source.admit_cache(&host, &policy, cache_headroom, &mut spare)?;
         let raised = unraised.saturating_sub(spare);
         let streaming = teams.streaming();
         let started = Instant::now();
         let (weighting, cube_weights, weights) = setup::weighting(
             problem,
             &domains[weight_chart],
-            source.as_mut(),
+            &mut source,
             streaming,
             &cancel,
             (&host, &policy, inputs.spill_directory, plan_free),
@@ -711,7 +721,7 @@ impl<'a> Run<'a> {
             domains,
             stitch,
             charts,
-            source,
+            source: Box::new(source),
             single_dish: inputs.single_dish,
             separate_psf: inputs.separate_psf,
             weighting,
@@ -855,6 +865,11 @@ impl<'a> Run<'a> {
             .visibility_write
             .as_ref()
             .is_some_and(|target| !target.predicts_final_model())
+    }
+
+    /// Release any cached Metal buffers and their reservation before a tighter phase.
+    pub(super) fn drop_metal_cache(&mut self) {
+        self.metal_cache = None;
     }
 
     /// Admit `memory` bytes for `phase` under the run's policy.

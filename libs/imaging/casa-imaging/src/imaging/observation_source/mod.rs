@@ -40,13 +40,16 @@ use casa_imaging_operator::PlaneRange;
 use casa_imaging_runtime::pass::{
     BlockShape, BoundedSource, NativeBlock, SampleContent, SourceError, WorkerTeam,
 };
-use casa_imaging_runtime::row_layout;
+use casa_imaging_runtime::{
+    Demand, HostResources, OwnerBytes, Reservation, ResourcePolicy, admit_owned, row_layout,
+};
 use casa_ms::observation_io::UpdateSession;
 use casa_observation::{
     AccessRequest, BatchBuffers, FieldId, FieldSelection, Observation, ObservationError, ReadEvent,
     ReadExecutor, TimeRange, TimeSelection, Traversal,
 };
 
+use crate::imaging::ImagingError;
 pub(crate) use admission::{Batching, StoreBatches, admit_batches};
 use admission::{group_is_corrected, group_is_model};
 #[cfg(test)]
@@ -365,6 +368,7 @@ pub(crate) struct ObservationSource<'a> {
     field_rows: Vec<u64>,
     scratch: PackScratch,
     cache: BlockCache,
+    cache_reservation: Reservation,
 }
 
 impl<'a> ObservationSource<'a> {
@@ -424,12 +428,75 @@ impl<'a> ObservationSource<'a> {
             keep: Vec::new(),
             field_rows: vec![0; max_fields],
             scratch: PackScratch::default(),
-            cache: BlockCache::with_policy(
-                route.batching.cache_budget(),
-                route.batching.partial_cache(),
-                route.batching.max_resume_bytes(),
-            ),
+            cache: BlockCache::with_policy(0, false, 0),
+            cache_reservation: Reservation::none(),
         }
+    }
+
+    /// Admit the visibility block cache from post-worker `spare` bytes,
+    /// capped by `headroom`. Deducts the admitted bytes from `spare`.
+    pub(crate) fn admit_cache(
+        &mut self,
+        host: &HostResources,
+        policy: &ResourcePolicy,
+        headroom: u64,
+        spare: &mut u64,
+    ) -> Result<usize, ImagingError> {
+        let plan = self.route.batching.cache_plan();
+        let spare_before = *spare;
+        let budget_cap = spare_before.min(headroom);
+        let (raw_budget, partial_eligible) =
+            admission::select_cache_budget(plan.estimated_bytes, budget_cap);
+        let partial_cache = partial_eligible && plan.partial_allowed;
+        let cache_budget = if partial_eligible && !partial_cache {
+            0
+        } else {
+            raw_budget
+        };
+        if cache_budget > 0 {
+            let reservation = admit_owned(
+                host,
+                policy,
+                &Demand {
+                    phase: "visibility block cache",
+                    memory: cache_budget as u64,
+                },
+                cache_budget as u64,
+                OwnerBytes {
+                    visibilities: cache_budget as u64,
+                    ..Default::default()
+                },
+            )?;
+            *spare = spare.saturating_sub(reservation.memory());
+            self.cache_reservation = reservation;
+            self.cache =
+                BlockCache::with_policy(cache_budget, partial_cache, plan.max_resume_bytes);
+        }
+        tracing::info!(
+            estimated_cache_bytes = plan.estimated_bytes,
+            spare_before_bytes = spare_before,
+            headroom_bytes = headroom,
+            cache_budget_bytes = cache_budget,
+            partial_cache,
+            "visibility block cache plan"
+        );
+        Ok(cache_budget)
+    }
+
+    /// Bytes currently reserved for this source's visibility block cache.
+    #[cfg(test)]
+    pub(crate) fn cache_reservation_bytes(&self) -> u64 {
+        self.cache_reservation.memory()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_cache_for_test(
+        &mut self,
+        budget_bytes: usize,
+        partial: bool,
+        max_resume: usize,
+    ) {
+        self.cache = BlockCache::with_policy(budget_bytes, partial, max_resume);
     }
 
     /// Snapshot of this source's single-run visibility block cache counters.
@@ -1257,7 +1324,7 @@ mod partial_cache_tests {
         let resolved = std::cell::Cell::new(None);
         let (problem, input, native, _resident) =
             crate::compile_run(&req, &ctx, &resolved).expect("compile");
-        let mut admitted = crate::native::batch_route(
+        let admitted = crate::native::batch_route(
             &problem,
             input.observation,
             (
@@ -1283,6 +1350,18 @@ mod partial_cache_tests {
                 crate::imaging::plane_bounds(&problem),
                 false,
             );
+            let mut spare = casa_imaging_runtime::free_memory(
+                &native.runtime.host,
+                &native.runtime.resource_policy,
+            );
+            probe
+                .admit_cache(
+                    &native.runtime.host,
+                    &native.runtime.resource_policy,
+                    spare / 2,
+                    &mut spare,
+                )
+                .expect("probe cache");
             let mut block = NativeBlock::with_capacity(probe.maximum_block());
             let mut blocks = 0usize;
             let mut first = 0usize;
@@ -1314,10 +1393,6 @@ mod partial_cache_tests {
             * size_of::<u64>();
         let prefix_budget = (full_cached_bytes / 2).max(first_block_bytes + 4096 + resume_bytes);
         assert!(prefix_budget < full_cached_bytes);
-        admitted
-            .value
-            .batching
-            .set_partial_cache_for_test(prefix_budget, resume_bytes);
 
         let mut source = ObservationSource::new(
             &problem,
@@ -1326,6 +1401,7 @@ mod partial_cache_tests {
             crate::imaging::plane_bounds(&problem),
             false,
         );
+        source.set_cache_for_test(prefix_budget, true, resume_bytes);
         let mut block = NativeBlock::with_capacity(source.maximum_block());
         let snapshot_block = |blk: &NativeBlock, dst: &mut Vec<_>| {
             for row in 0..blk.len() {

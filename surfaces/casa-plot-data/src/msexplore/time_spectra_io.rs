@@ -363,6 +363,129 @@ impl PagedSeriesStore {
     }
 }
 
+/// Multi-panel, multi-series coordinate store sharing ONE `MULTI_SINK_MEM_BYTES`
+/// RAM budget and at most ONE temporary spill file across all panels (used to
+/// demux `iteraxis='baseline'` and `iteraxis='corr'` in a single MS pass).
+pub(super) struct PagedPanelSeriesStore<P> {
+    panels: BTreeMap<P, BTreeMap<String, BufferedSeries>>,
+    spill: Option<SpillFile>,
+    resident_bytes: usize,
+}
+
+impl<P: Ord + Copy> PagedPanelSeriesStore<P> {
+    pub(super) fn new() -> Self {
+        Self {
+            panels: BTreeMap::new(),
+            spill: None,
+            resident_bytes: 0,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn push(
+        &mut self,
+        panel: P,
+        key: &str,
+        label: &str,
+        color_group: &str,
+        x_raw: f64,
+        x_scaled: f64,
+        y: f64,
+    ) -> Result<(), String> {
+        let mut pair = [0u8; PAIR_BYTES];
+        pair[..8].copy_from_slice(&x_scaled.to_le_bytes());
+        pair[8..].copy_from_slice(&y.to_le_bytes());
+        if self.resident_bytes + PAIR_BYTES > MULTI_SINK_MEM_BYTES {
+            self.spill_tails()?;
+        }
+        let series = self.panels.entry(panel).or_default();
+        let entry = match series.get_mut(key) {
+            Some(entry) => entry,
+            None => series
+                .entry(key.to_string())
+                .or_insert_with(|| BufferedSeries::new(label.to_string(), color_group.to_string())),
+        };
+        entry.tail.extend_from_slice(&pair);
+        self.resident_bytes += PAIR_BYTES;
+        update_bounds(&mut entry.bounds, x_raw, y);
+        entry.points += 1;
+        Ok(())
+    }
+
+    fn spill_tails(&mut self) -> Result<(), String> {
+        let spill = match &mut self.spill {
+            Some(spill) => spill,
+            None => self.spill.insert(SpillFile::create()?),
+        };
+        let mut flushed = 0usize;
+        for series in self.panels.values_mut() {
+            for entry in series.values_mut() {
+                if entry.tail.len() >= SPILL_MIN_TAIL_BYTES {
+                    let offset = spill.append(&entry.tail)?;
+                    entry.spilled_pages.push((offset, entry.tail.len()));
+                    flushed += entry.tail.len();
+                    entry.tail.clear();
+                }
+            }
+        }
+        if flushed == 0 {
+            let max_loc = self
+                .panels
+                .iter()
+                .flat_map(|(&p, series)| series.iter().map(move |(k, e)| (p, k, e.tail.len())))
+                .max_by_key(|(_, _, len)| *len)
+                .map(|(p, k, _)| (p, k.clone()));
+            if let Some((panel, key)) = max_loc
+                && let Some(entry) = self.panels.get_mut(&panel).and_then(|s| s.get_mut(&key))
+                && !entry.tail.is_empty()
+            {
+                let offset = spill.append(&entry.tail)?;
+                entry.spilled_pages.push((offset, entry.tail.len()));
+                flushed += entry.tail.len();
+                entry.tail.clear();
+            }
+        }
+        self.resident_bytes = self.resident_bytes.saturating_sub(flushed);
+        Ok(())
+    }
+
+    pub(super) fn finish_into(
+        self,
+        writer: &mut PlotPayloadWriter,
+        conjugate: bool,
+    ) -> Result<BTreeMap<P, Vec<SeriesStats>>, String> {
+        let Self {
+            panels, mut spill, ..
+        } = self;
+        let mut out = BTreeMap::new();
+        let mut copy_buf = Vec::new();
+        for (panel, series) in panels {
+            let mut stats = Vec::new();
+            for entry in series.into_values() {
+                let Some(bounds) = entry.bounds else {
+                    continue;
+                };
+                let start = writer.position();
+                write_entry_bytes(&entry, spill.as_mut(), writer, &mut copy_buf, false)?;
+                let mut emitted_points = entry.points;
+                if conjugate {
+                    write_entry_bytes(&entry, spill.as_mut(), writer, &mut copy_buf, true)?;
+                    emitted_points *= 2;
+                }
+                stats.push(SeriesStats {
+                    color_group: entry.color_group,
+                    label: entry.label,
+                    points: emitted_points,
+                    bounds,
+                    layer: make_layer(start, emitted_points),
+                });
+            }
+            out.insert(panel, stats);
+        }
+        Ok(out)
+    }
+}
+
 fn write_entry_bytes(
     entry: &BufferedSeries,
     spill: Option<&mut SpillFile>,

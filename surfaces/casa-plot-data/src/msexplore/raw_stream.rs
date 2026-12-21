@@ -4,7 +4,7 @@
 //! field/elevation buffers, all color axes, and spw/baseline/field/scan/corr
 //! iteration). Reuses `time_spectra_io` block reading and single-FD paged sinks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use casa_core::measures::MPosition;
@@ -19,7 +19,7 @@ use super::plotms_ordinates::channel_visibility_mean;
 use super::plotms_row_axes;
 use super::raw_output::RawScatterOutput;
 use super::raw_stream_helpers::{
-    MetaBlock, MetaCols, PanelKey, RawMode, Run, SeriesCache, Shape, block_columns,
+    MetaBlock, MetaCols, PanelKey, RawMode, SeriesCache, Shape, block_columns,
     build_shapes_and_runs, classify, prepare_elevation_engine,
 };
 use super::time_spectra::PlotMsFigureData;
@@ -27,7 +27,7 @@ use super::time_spectra_columns::{
     BlockColumns, BlockVis, DerivedOp, FallbackReader, PackedVis, RowWeightBufs, STREAM_BLOCK_ROWS,
     SeriesSink,
 };
-use super::time_spectra_io::{PagedSeriesStore, read_block_uvw_into};
+use super::time_spectra_io::{PagedPanelSeriesStore, read_block_uvw_into};
 use super::{
     MsAxis, MsColorAxis, MsExploreSpec, MsIterationAxis, MsPlotPreset, MsPlotSpec,
     MsScatterPanelPayload, MsScatterSeries, PlotMsInput, SelectedArrayColumn,
@@ -111,6 +111,17 @@ impl StreamCtx<'_> {
         plotms_row_axes::array_horizontal_value(engine, MsAxis::Elevation, t, f, pos.clone())
             .map(Some)
     }
+
+    fn panel_key(&self, slot: usize, corr_code: i32) -> PanelKey {
+        match self.plot.iteration.iteraxis {
+            Some(MsIterationAxis::Baseline) => PanelKey::Baseline(
+                self.meta.ant1.as_ref().expect("ant1")[slot],
+                self.meta.ant2.as_ref().expect("ant2")[slot],
+            ),
+            Some(MsIterationAxis::Correlation) => PanelKey::Corr(corr_code, 0),
+            _ => PanelKey::Id(0),
+        }
+    }
 }
 
 #[inline]
@@ -152,17 +163,18 @@ fn project_unaveraged_y(
 
 enum EmitTarget<'a, 'w> {
     Single(&'a mut SeriesSink<'w>),
-    ByCorr(
-        &'a mut BTreeMap<i32, PagedSeriesStore>,
-        &'a mut BTreeMap<i32, usize>,
-    ),
+    ByPanel {
+        store: &'a mut PagedPanelSeriesStore<PanelKey>,
+        row_counts: &'a mut BTreeMap<PanelKey, usize>,
+        per_corr: bool,
+    },
 }
 
 impl EmitTarget<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
-        corr_code: i32,
+        panel: PanelKey,
         key: &str,
         label: &str,
         x_raw: f64,
@@ -175,20 +187,33 @@ impl EmitTarget<'_, '_> {
                 sink.write_point(key, label, key, x_raw, x_scaled, y)?;
                 *row_hit = true;
             }
-            Self::ByCorr(stores, _) => {
-                stores
-                    .entry(corr_code)
-                    .or_default()
-                    .push(key, label, key, x_raw, x_scaled, y)?;
+            Self::ByPanel { store, .. } => {
+                store.push(panel, key, label, key, x_raw, x_scaled, y)?;
                 *row_hit = true;
             }
         }
         Ok(())
     }
 
-    fn note_row(&mut self, corr_code: i32) {
-        if let Self::ByCorr(_, row_counts) = self {
-            *row_counts.entry(corr_code).or_default() += 1;
+    fn note_corr_row(&mut self, corr_code: i32) {
+        if let Self::ByPanel {
+            row_counts,
+            per_corr: true,
+            ..
+        } = self
+        {
+            *row_counts.entry(PanelKey::Corr(corr_code, 0)).or_default() += 1;
+        }
+    }
+
+    fn note_panel_row(&mut self, panel: PanelKey) {
+        if let Self::ByPanel {
+            row_counts,
+            per_corr: false,
+            ..
+        } = self
+        {
+            *row_counts.entry(panel).or_default() += 1;
         }
     }
 }
@@ -290,7 +315,7 @@ fn emit_vis_packed(
                     bi,
                 );
                 target.push(
-                    corr_code,
+                    ctx.panel_key(slot, corr_code),
                     key,
                     label,
                     x_raw,
@@ -302,11 +327,12 @@ fn emit_vis_packed(
             }
             if corr_hit {
                 contributed = true;
-                target.note_row(corr_code);
+                target.note_corr_row(corr_code);
             }
         }
         if contributed {
             rows_out += 1;
+            target.note_panel_row(ctx.panel_key(slot, 0));
         }
     }
     Ok((rows_out, points_out))
@@ -576,7 +602,7 @@ fn emit_vis_fallback(
                     bi,
                 );
                 target.push(
-                    corr_code,
+                    ctx.panel_key(slot, corr_code),
                     key,
                     label,
                     x_raw,
@@ -588,11 +614,12 @@ fn emit_vis_fallback(
             }
             if corr_hit {
                 contributed = true;
-                target.note_row(corr_code);
+                target.note_corr_row(corr_code);
             }
         }
         if contributed {
             rows_out += 1;
+            target.note_panel_row(ctx.panel_key(slot, 0));
         }
     }
     Ok((rows_out, points_out))
@@ -657,7 +684,7 @@ fn emit_non_vis_packed(
                             bi,
                         );
                         target.push(
-                            corr_code,
+                            ctx.panel_key(slot, corr_code),
                             key,
                             label,
                             x_raw,
@@ -669,7 +696,7 @@ fn emit_non_vis_packed(
                     }
                     if corr_hit {
                         contributed = true;
-                        target.note_row(corr_code);
+                        target.note_corr_row(corr_code);
                     }
                 }
             }
@@ -706,7 +733,15 @@ fn emit_non_vis_packed(
                         0,
                         bi,
                     );
-                    target.push(0, key, label, x_raw, x_scaled, y_value, &mut contributed)?;
+                    target.push(
+                        ctx.panel_key(slot, 0),
+                        key,
+                        label,
+                        x_raw,
+                        x_scaled,
+                        y_value,
+                        &mut contributed,
+                    )?;
                     points_out += 1;
                 }
             }
@@ -752,7 +787,15 @@ fn emit_non_vis_packed(
                         0,
                         bi,
                     );
-                    target.push(0, key, label, x_raw, x_scaled, y_value, &mut contributed)?;
+                    target.push(
+                        ctx.panel_key(slot, 0),
+                        key,
+                        label,
+                        x_raw,
+                        x_scaled,
+                        y_value,
+                        &mut contributed,
+                    )?;
                     points_out += 1;
                 }
             }
@@ -760,6 +803,7 @@ fn emit_non_vis_packed(
         }
         if contributed {
             rows_out += 1;
+            target.note_panel_row(ctx.panel_key(slot, 0));
         }
     }
     Ok((rows_out, points_out))
@@ -838,7 +882,7 @@ fn emit_non_vis_fallback(
                             bi,
                         );
                         target.push(
-                            corr_code,
+                            ctx.panel_key(slot, corr_code),
                             key,
                             label,
                             x_raw,
@@ -850,7 +894,7 @@ fn emit_non_vis_fallback(
                     }
                     if corr_hit {
                         contributed = true;
-                        target.note_row(corr_code);
+                        target.note_corr_row(corr_code);
                     }
                 }
             }
@@ -894,7 +938,15 @@ fn emit_non_vis_fallback(
                         0,
                         bi,
                     );
-                    target.push(0, key, label, x_raw, x_scaled, y_value, &mut contributed)?;
+                    target.push(
+                        ctx.panel_key(slot, 0),
+                        key,
+                        label,
+                        x_raw,
+                        x_scaled,
+                        y_value,
+                        &mut contributed,
+                    )?;
                     points_out += 1;
                 }
             }
@@ -902,6 +954,7 @@ fn emit_non_vis_fallback(
         }
         if contributed {
             rows_out += 1;
+            target.note_panel_row(ctx.panel_key(slot, 0));
         }
     }
     Ok((rows_out, points_out))
@@ -1077,8 +1130,7 @@ pub(super) fn stream(
     });
     let input = effective_input.as_ref().unwrap_or(input);
     let meta = MetaCols::load(ms.main_table(), plot, input.row_order, mode, buffer_starts)?;
-    let (shapes, panels, slots, corr_labels) =
-        build_shapes_and_runs(ms, spec, plot, input, &meta, mode, skip_flag_rows)?;
+    let plan = build_shapes_and_runs(ms, spec, plot, input, &meta, mode, skip_flag_rows)?;
     let field = ms.field().map_err(|e| e.to_string())?;
     let windows = ms.spectral_window().map_err(|e| e.to_string())?;
     let antenna = (plot.iteration.iteraxis == Some(MsIterationAxis::Baseline))
@@ -1102,15 +1154,8 @@ pub(super) fn stream(
         model_weight_kind: kinds.and_then(|k| k.model).unwrap_or(WeightKind::Unit),
         primary_weight_kind: kinds.map_or(WeightKind::Unit, |k| k.primary),
     };
-    let (out_panels, spectra, total_rows, total_points) = execute_panels(
-        &ctx,
-        &shapes,
-        &panels,
-        &slots,
-        antenna.as_ref(),
-        &corr_labels,
-        arrays,
-    )?;
+    let (out_panels, spectra, total_rows, total_points) =
+        execute_panels(&ctx, &plan, antenna.as_ref(), arrays)?;
     if total_points == 0 {
         return Err(format!(
             "{} produced no unflagged visibility points for the current selection",
@@ -1152,11 +1197,8 @@ type PanelResult = (
 
 fn execute_panels(
     ctx: &StreamCtx<'_>,
-    shapes: &std::collections::HashMap<usize, Shape>,
-    panels: &BTreeMap<PanelKey, Vec<Run>>,
-    slots: &[usize],
+    plan: &super::raw_stream_helpers::RawStreamPlan,
     antenna: Option<&casa_ms::subtables::MsAntenna<'_>>,
-    corr_labels: &std::collections::HashMap<i32, String>,
     arrays: &Path,
 ) -> Result<PanelResult, String> {
     let multi = ctx.plot.color_by != MsColorAxis::None;
@@ -1165,72 +1207,38 @@ fn execute_panels(
     let mut out_panels = Vec::new();
     let mut spectra = Vec::new();
     let (mut total_rows, mut total_points) = (0usize, 0usize);
-    let mut row_w = RowWeightBufs::default();
-    let (mut w_buf, mut buf_emitted, mut buf_elev) = (Vec::new(), Vec::new(), None);
-    let mut block_rows = Vec::with_capacity(STREAM_BLOCK_ROWS);
-    let (mut uvw_buf, mut uvw_out) = (Vec::new(), Vec::new());
-    let mut cache = SeriesCache::default();
-
-    if ctx.plot.iteration.iteraxis == Some(MsIterationAxis::Correlation) {
-        let mut by_corr: BTreeMap<i32, PagedSeriesStore> = BTreeMap::new();
-        let mut row_counts: BTreeMap<i32, usize> = BTreeMap::new();
-        for runs in panels.values() {
-            let mut target = EmitTarget::ByCorr(&mut by_corr, &mut row_counts);
-            for run in runs {
-                let (r, p) = stream_run(
-                    ctx,
-                    &shapes[&run.desc],
-                    &slots[run.start..run.end],
-                    &mut row_w,
-                    &mut w_buf,
-                    &mut buf_emitted,
-                    &mut buf_elev,
-                    &mut block_rows,
-                    &mut uvw_buf,
-                    &mut uvw_out,
-                    &mut cache,
-                    &mut target,
-                )?;
-                total_rows += r;
-                total_points += p;
-            }
-        }
-        for (code, store) in by_corr {
-            let finalized = store.finish_into(&mut writer, conjugate)?;
-            if finalized.is_empty() {
-                continue;
-            }
-            let panel_points: usize = finalized.iter().map(|s| s.points).sum();
-            let panel_rows = row_counts.get(&code).copied().unwrap_or(0);
-            let (key, label) = PanelKey::Corr(code, 0).label(
-                ctx.plot.iteration.iteraxis,
-                ctx.field,
-                ctx.windows,
-                antenna,
-                corr_labels,
-            )?;
-            let (layers, series) = split_series(finalized, ctx.plot.y_axis());
-            spectra.push(layers);
-            out_panels.push(MsScatterPanelPayload {
-                key,
-                summary: format!(
-                    "{label}. Rows={panel_rows} Points={panel_points} Data column={}",
-                    ctx.plot.data_column
-                ),
-                label,
-                series,
-            });
-        }
+    let iteraxis = ctx.plot.iteration.iteraxis;
+    if matches!(
+        iteraxis,
+        Some(MsIterationAxis::Correlation | MsIterationAxis::Baseline)
+    ) {
+        let (rows, points) = execute_demuxed_panels(
+            ctx,
+            plan,
+            antenna,
+            conjugate,
+            iteraxis == Some(MsIterationAxis::Correlation),
+            &mut writer,
+            &mut out_panels,
+            &mut spectra,
+        )?;
+        total_rows += rows;
+        total_points += points;
     } else {
-        for (&panel_key, runs) in panels {
+        let mut row_w = RowWeightBufs::default();
+        let (mut w_buf, mut buf_emitted, mut buf_elev) = (Vec::new(), Vec::new(), None);
+        let mut block_rows = Vec::with_capacity(STREAM_BLOCK_ROWS);
+        let (mut uvw_buf, mut uvw_out) = (Vec::new(), Vec::new());
+        let mut cache = SeriesCache::default();
+        for (&panel_key, runs) in &plan.panels {
             let mut sink = SeriesSink::new_with_conjugate(&mut writer, multi, conjugate);
             let (mut panel_rows, mut panel_points) = (0usize, 0usize);
             for run in runs {
                 let mut target = EmitTarget::Single(&mut sink);
                 let (r, p) = stream_run(
                     ctx,
-                    &shapes[&run.desc],
-                    &slots[run.start..run.end],
+                    &plan.shapes[&run.desc],
+                    &plan.slots[run.start..run.end],
                     &mut row_w,
                     &mut w_buf,
                     &mut buf_emitted,
@@ -1245,32 +1253,21 @@ fn execute_panels(
                 panel_points += p;
             }
             let finalized = sink.finish()?;
-            let is_baseline = ctx.plot.iteration.iteraxis == Some(MsIterationAxis::Baseline);
-            if finalized.is_empty() && !is_baseline {
+            if finalized.is_empty() {
                 continue;
             }
-            let (key, label) = panel_key.label(
-                ctx.plot.iteration.iteraxis,
-                ctx.field,
-                ctx.windows,
-                antenna,
-                corr_labels,
-            )?;
+            let (key, label) =
+                panel_key.label(iteraxis, ctx.field, ctx.windows, antenna, &plan.corr_labels)?;
             let (layers, series) = split_series(finalized, ctx.plot.y_axis());
             total_rows += panel_rows;
             total_points += panel_points;
             spectra.push(layers);
-            let summary = if is_baseline {
-                format!("{label}. Points={panel_points}.")
-            } else {
-                format!(
-                    "{label}. Rows={panel_rows} Points={panel_points} Data column={}",
-                    ctx.plot.data_column
-                )
-            };
             out_panels.push(MsScatterPanelPayload {
                 key,
-                summary,
+                summary: format!(
+                    "{label}. Rows={panel_rows} Points={panel_points} Data column={}",
+                    ctx.plot.data_column
+                ),
                 label,
                 series,
             });
@@ -1278,6 +1275,86 @@ fn execute_panels(
     }
     writer.finish().map_err(|e| e.to_string())?;
     Ok((out_panels, spectra, total_rows, total_points))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_demuxed_panels(
+    ctx: &StreamCtx<'_>,
+    plan: &super::raw_stream_helpers::RawStreamPlan,
+    antenna: Option<&casa_ms::subtables::MsAntenna<'_>>,
+    conjugate: bool,
+    per_corr: bool,
+    writer: &mut PlotPayloadWriter,
+    out_panels: &mut Vec<MsScatterPanelPayload>,
+    spectra: &mut Vec<Vec<crate::PlotLayerData>>,
+) -> Result<(usize, usize), String> {
+    let mut row_w = RowWeightBufs::default();
+    let (mut w_buf, mut buf_emitted, mut buf_elev) = (Vec::new(), Vec::new(), None);
+    let mut block_rows = Vec::with_capacity(STREAM_BLOCK_ROWS);
+    let (mut uvw_buf, mut uvw_out) = (Vec::new(), Vec::new());
+    let mut cache = SeriesCache::default();
+    let mut store: PagedPanelSeriesStore<PanelKey> = PagedPanelSeriesStore::new();
+    let mut row_counts: BTreeMap<PanelKey, usize> = BTreeMap::new();
+    let (mut total_rows, mut total_points) = (0usize, 0usize);
+    for runs in plan.panels.values() {
+        let mut target = EmitTarget::ByPanel {
+            store: &mut store,
+            row_counts: &mut row_counts,
+            per_corr,
+        };
+        for run in runs {
+            let (r, p) = stream_run(
+                ctx,
+                &plan.shapes[&run.desc],
+                &plan.slots[run.start..run.end],
+                &mut row_w,
+                &mut w_buf,
+                &mut buf_emitted,
+                &mut buf_elev,
+                &mut block_rows,
+                &mut uvw_buf,
+                &mut uvw_out,
+                &mut cache,
+                &mut target,
+            )?;
+            total_rows += r;
+            total_points += p;
+        }
+    }
+    let mut finished = store.finish_into(writer, conjugate)?;
+    let keys: BTreeSet<PanelKey> = if per_corr {
+        finished.keys().copied().collect()
+    } else {
+        plan.baseline_panels.clone()
+    };
+    let iteraxis = ctx.plot.iteration.iteraxis;
+    for panel_key in keys {
+        let finalized = finished.remove(&panel_key).unwrap_or_default();
+        if finalized.is_empty() && per_corr {
+            continue;
+        }
+        let panel_points: usize = finalized.iter().map(|s| s.points).sum();
+        let panel_rows = row_counts.get(&panel_key).copied().unwrap_or(0);
+        let (key, label) =
+            panel_key.label(iteraxis, ctx.field, ctx.windows, antenna, &plan.corr_labels)?;
+        let (layers, series) = split_series(finalized, ctx.plot.y_axis());
+        spectra.push(layers);
+        let summary = if per_corr {
+            format!(
+                "{label}. Rows={panel_rows} Points={panel_points} Data column={}",
+                ctx.plot.data_column
+            )
+        } else {
+            format!("{label}. Points={panel_points}.")
+        };
+        out_panels.push(MsScatterPanelPayload {
+            key,
+            summary,
+            label,
+            series,
+        });
+    }
+    Ok((total_rows, total_points))
 }
 
 fn split_series(

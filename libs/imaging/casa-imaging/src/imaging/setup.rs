@@ -331,6 +331,49 @@ impl SetupDemand<'_> {
         Ok(self.stages(cores, |d| d.preflight_records)?.1)
     }
 
+    fn worst_case_pass_domains(&self, streaming: usize) -> Vec<PassDomain<'_>> {
+        pass_domains(self.domains, streaming, self.backend, None)
+            .into_iter()
+            .map(|domain| match domain.partition {
+                Partition::Regions { ref regions, .. } => PassDomain {
+                    partition: Partition::regions_widest(domain.operator, regions.len()),
+                    ..domain
+                },
+                Partition::Planes { .. } => domain,
+            })
+            .collect()
+    }
+
+    /// Extra bytes beyond the one-plane minimum needed to keep every plane
+    /// resident on `cores` (`0` for single-plane continuum / `mtmfs`).
+    pub(super) fn all_planes_extra(&self, cores: CoreAllocation) -> u64 {
+        let domains = self.worst_case_pass_domains(cores.streaming_workers);
+        let wave = |modes: ModeSet, with_model| WaveDemand {
+            domains: &domains,
+            modes,
+            with_model,
+            native_spacing_hz: self.native_spacing_hz,
+            workers: cores.streaming_workers,
+            backend: self.backend,
+            block: self.block,
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+            writes_predictions: false,
+            stitched_bytes_per_channel: self.stitch.pass_bytes_per_channel(modes.psf),
+        };
+        let first = wave(self.modes, self.start_model.is_some() && !self.reseeds);
+        let mut extra = first.bytes(first.planes()).saturating_sub(first.bytes(1));
+        if self.refresh.is_some() {
+            let refresh = wave(ModeSet::DATA, true);
+            extra = extra.max(
+                refresh
+                    .bytes(refresh.planes())
+                    .saturating_sub(refresh.bytes(1)),
+            );
+        }
+        extra
+    }
+
     /// [`Self::bytes`]' two parts: the setup and cycles, and the products.
     fn stages(
         &self,
@@ -375,16 +418,7 @@ impl SetupDemand<'_> {
         };
         // The first pass cuts its strips from the row work measured before
         // it; no cut holds more than the widest strips (#736).
-        let domains = pass_domains(self.domains, streaming, self.backend, None)
-            .into_iter()
-            .map(|domain| match domain.partition {
-                Partition::Regions { ref regions, .. } => PassDomain {
-                    partition: Partition::regions_widest(domain.operator, regions.len()),
-                    ..domain
-                },
-                Partition::Planes { .. } => domain,
-            })
-            .collect::<Vec<_>>();
+        let domains = self.worst_case_pass_domains(streaming);
         let (measuring, measured) = if needs_row_work(&domains) {
             let rows = domains
                 .iter()

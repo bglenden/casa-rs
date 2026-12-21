@@ -2,7 +2,7 @@
 //! Eligibility, metadata caching, run planning, and block readers for
 //! `raw_stream`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use casa_core::ArrayValue;
 use casa_ms::MeasurementSet;
@@ -321,12 +321,13 @@ pub(super) struct Run {
     pub(super) end: usize,
 }
 
-pub(super) type RunPlan = (
-    HashMap<usize, Shape>,
-    BTreeMap<PanelKey, Vec<Run>>,
-    Vec<usize>,
-    HashMap<i32, String>,
-);
+pub(super) struct RawStreamPlan {
+    pub(super) shapes: HashMap<usize, Shape>,
+    pub(super) panels: BTreeMap<PanelKey, Vec<Run>>,
+    pub(super) baseline_panels: BTreeSet<PanelKey>,
+    pub(super) slots: Vec<usize>,
+    pub(super) corr_labels: HashMap<i32, String>,
+}
 
 pub(super) fn build_shapes_and_runs(
     ms: &MeasurementSet,
@@ -336,7 +337,7 @@ pub(super) fn build_shapes_and_runs(
     meta: &MetaCols,
     mode: RawMode,
     skip_flag_rows: bool,
-) -> Result<RunPlan, String> {
+) -> Result<RawStreamPlan, String> {
     let dd = ms.data_description().map_err(|e| e.to_string())?;
     let spw = ms.spectral_window().map_err(|e| e.to_string())?;
     let pol = ms.polarization().map_err(|e| e.to_string())?;
@@ -361,6 +362,7 @@ pub(super) fn build_shapes_and_runs(
         .then(|| selected_bool_values(table, "FLAG_ROW", input.row_order))
         .transpose()?;
     let mut panel_slots: BTreeMap<PanelKey, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut baseline_panels: BTreeSet<PanelKey> = BTreeSet::new();
     for (slot, ddid) in ddids.into_iter().enumerate() {
         if flag_rows.as_ref().is_some_and(|flags| flags[slot]) {
             continue;
@@ -394,17 +396,21 @@ pub(super) fn build_shapes_and_runs(
                     .or_insert_with(|| label.clone());
             }
         }
+        if plot.iteration.iteraxis == Some(MsIterationAxis::Baseline) {
+            baseline_panels.insert(PanelKey::Baseline(
+                meta.ant1.as_ref().expect("ant1")[slot],
+                meta.ant2.as_ref().expect("ant2")[slot],
+            ));
+        }
         let panel_key = match plot.iteration.iteraxis {
-            None | Some(MsIterationAxis::Correlation) => PanelKey::Id(0),
+            None | Some(MsIterationAxis::Correlation | MsIterationAxis::Baseline) => {
+                PanelKey::Id(0)
+            }
             Some(MsIterationAxis::SpectralWindow) => PanelKey::Id(shape.window),
             Some(MsIterationAxis::Field) => {
                 PanelKey::Id(meta.fields.as_ref().expect("fields")[slot])
             }
             Some(MsIterationAxis::Scan) => PanelKey::Id(meta.scans.as_ref().expect("scans")[slot]),
-            Some(MsIterationAxis::Baseline) => PanelKey::Baseline(
-                meta.ant1.as_ref().expect("ant1")[slot],
-                meta.ant2.as_ref().expect("ant2")[slot],
-            ),
             _ => unreachable!("checked by classify"),
         };
         panel_slots.entry(panel_key).or_default().push((slot, d));
@@ -430,7 +436,13 @@ pub(super) fn build_shapes_and_runs(
         panels.insert(panel, runs);
     }
     let _ = mode;
-    Ok((shapes, panels, slots, corr_code_labels))
+    Ok(RawStreamPlan {
+        shapes,
+        panels,
+        baseline_panels,
+        slots,
+        corr_labels: corr_code_labels,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
