@@ -485,6 +485,11 @@ pub fn run_major_cycle_with_metal_cache(
         let timing = pass.metal_stage_timing && pass.backend == BackendChoice::Metal;
         summary.blocks += if wave.pipelines(visibilities.is_some(), team) {
             wave.stream_pipelined(source, cancel, timing, team)?
+        } else if direct_metal_savemodel && sink_predictions {
+            let sink = visibilities
+                .as_deref_mut()
+                .expect("sink_predictions requires visibility sink");
+            wave.stream_direct_metal_savemodel(source, cancel, timing, team, sink)?
         } else {
             stream_blocks(source, cancel, timing, Some(team), |block| {
                 wave.consume(block, team, visibilities.as_deref_mut())

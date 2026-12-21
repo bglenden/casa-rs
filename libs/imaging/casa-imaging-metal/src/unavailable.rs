@@ -29,6 +29,12 @@ impl DeviceKernels {
     }
 }
 
+/// Opaque handle to a committed GPU command buffer; this host has no Metal.
+#[derive(Clone)]
+pub struct CommandToken {
+    never: Infallible,
+}
+
 /// Host parallel loop callback: invokes `body(index)` for each `0..count`.
 pub type ParallelFor<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
 
@@ -110,6 +116,21 @@ impl MetalBackend {
     #[must_use]
     pub fn kernel_bytes_held(&self) -> u64 {
         match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
+    #[must_use]
+    pub fn last_command_token(&self) -> Option<CommandToken> {
+        match self.never {}
+    }
+
+    /// Unreachable: no backend exists on this host.
+    ///
+    /// # Errors
+    ///
+    /// None; no backend exists on this host.
+    pub fn wait_command_token(&mut self, token: CommandToken) -> Result<(), OperatorError> {
+        match token.never {}
     }
 
     /// Unreachable: no backend exists on this host.

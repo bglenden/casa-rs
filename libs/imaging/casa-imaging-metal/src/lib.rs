@@ -41,11 +41,11 @@ mod unavailable;
 use casa_imaging_operator::{AccumulatorLayout, ConvolutionFunctionSet};
 
 #[cfg(all(target_os = "macos", not(coverage)))]
-pub use backend::{DeviceKernels, MetalBackend, ParallelFor};
+pub use backend::{CommandToken, DeviceKernels, MetalBackend, ParallelFor};
 /// The rows and noise terms [`MetalBackend::add_cell_noise`] reads.
 pub use casa_numerics::cell_noise::{MetalNoiseRow, MetalNoiseTerm};
 #[cfg(not(all(target_os = "macos", not(coverage))))]
-pub use unavailable::{DeviceKernels, MetalBackend, ParallelFor};
+pub use unavailable::{CommandToken, DeviceKernels, MetalBackend, ParallelFor};
 
 /// Two pre-scaled output-plane forward gathers for one placed sample of a
 /// fused linear-cube residual pass ([`MetalBackend::linear_cube_residual`]).

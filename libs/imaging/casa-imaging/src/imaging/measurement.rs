@@ -522,7 +522,10 @@ fn w_kernel_set(
     admission: KernelAdmission<'_>,
 ) -> Result<(WPlanes, Kernels), ImagingError> {
     let screen_budget = free_memory(admission.host, admission.policy) / 2;
-    let lanes = (1..=admission.workers.max(1))
+    // No stream producer runs during setup, so W-plane generation may use the
+    // policy's full compute worker count rather than `streaming_workers`.
+    let build_workers = admission.policy.cores(admission.host).workers.max(1);
+    let lanes = (1..=build_workers)
         .rev()
         .find(|&lanes| {
             WPlanes::screens_bytes(geometry, count, lanes).is_ok_and(|bytes| bytes <= screen_budget)

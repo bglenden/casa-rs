@@ -315,7 +315,10 @@ impl WaveDemand<'_> {
     ///    chunks and prediction scratch (eligible single-domain Metal
     ///    linear-cube passes bypass `BlockPrediction`, `NativeSource`, and
     ///    `DeviceNativeCells`, charging their `LinearCubePair` chunk sidecar
-    ///    instead). `Wave::finish_gridding` completes
+    ///    sidecar instead); eligible single-domain direct/nearest Metal
+    ///    `savemodel` passes double-buffer `direct_predictions` and retain one
+    ///    pending `NativeBlock` (`+prediction_bytes(block) + block.bytes()`
+    ///    over `source_block_bytes`). `Wave::finish_gridding` completes
     ///    prediction and frees chunks, prediction scratch, weight tables, and
     ///    prepared model grids before finishing begins.
     /// 3. **Finishing** (domain by domain, releasing each domain's owners
@@ -389,10 +392,25 @@ impl WaveDemand<'_> {
             + pipeline;
         let mut tiles: u64 = per_domain.iter().map(|d| d.tiles + d.extra).sum();
         let mut workers: u64 = per_domain.iter().map(|d| d.owner_scratch).sum();
+        let direct_metal_savemodel = super::wave::uses_direct_metal_predict_and_residual(
+            self.domains,
+            self.backend,
+            self.modes.data,
+            self.with_model,
+            self.writes_predictions,
+        );
+        // Double-buffered direct Metal savemodel holds a 2nd `DeviceNativeCells`
+        // (the 1st is in `source_block_bytes`) plus 1 retained pending
+        // `NativeBlock` (the stream's 2 base slots are in `source_block_bytes`).
+        let direct_savemodel_bytes = if direct_metal_savemodel {
+            super::wave::prediction_bytes(self.block) + self.block.bytes()
+        } else {
+            0
+        };
         let gridding = OwnerBytes {
             workers: workers + row_work_all,
             grids: tiles + preparing.grids + per_domain.iter().map(|d| d.weight_sums).sum::<u64>(),
-            visibilities: chunks,
+            visibilities: chunks + direct_savemodel_bytes,
             ..Default::default()
         };
         let mut peak = preparing;

@@ -1241,21 +1241,19 @@ fn verify_wave_slice(
     }
 }
 
-/// A writing pass with a model reuses native predictions for
-/// `Work::NativeResidualGrid` and holds at most its `writes_predictions`
-/// admission (including `NativeSource` buffers and per-owner CPU batches).
+/// A writing pass with a model reuses native predictions (CPU) or
+/// double-buffers direct Metal `savemodel` (`+prediction_bytes + block.bytes`)
+/// within `WaveDemand::bytes + source_block_bytes`.
 #[test]
 fn a_writing_pass_with_model_holds_at_most_its_admission() {
-    const IMAGE: usize = 16;
     if !alone("a_writing_pass_with_model_holds_at_most_its_admission") {
         return;
     }
     let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
-    let operator = operator_of(IMAGE, GridPrecision::F64, Basis::Constant);
-    let model = sparse_model(IMAGE, 1, 19);
-    let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
-        Ok(window_of_for(&operator, &model, planes, BackendChoice::Cpu))
-    };
+    let operator = operator_of(16, GridPrecision::F64, Basis::Constant);
+    let model = sparse_model(16, 1, 19);
+    let prepare =
+        |_: usize, p: PlaneRange| Ok(window_of_for(&operator, &model, p, BackendChoice::Cpu));
     for workers in [1, 2] {
         let mut rows = Rows::at(120, 29, operator.geometry(), natives(256));
         let domains = [PassDomain {
@@ -1263,79 +1261,143 @@ fn a_writing_pass_with_model_holds_at_most_its_admission() {
             resampler: &resampler,
             partition: Partition::regions(&operator, workers),
         }];
-        let demand = WaveDemand {
-            domains: &domains,
-            modes: ModeSet::DATA,
-            with_model: true,
-            native_spacing_hz: 1.0e4,
+        let (admitted, held) = measure_writing_pass(
+            &domains,
+            &mut rows,
+            &prepare,
+            BackendChoice::Cpu,
             workers,
-            backend: BackendChoice::Cpu,
-            block: rows.maximum_block(),
-            chunk_placements: 1024,
-            chunk_sets: 1,
-            writes_predictions: true,
-            stitched_bytes_per_channel: 0,
-        };
-        let without = WaveDemand {
-            writes_predictions: false,
-            ..demand
-        };
-        assert!(
-            demand.bytes(1) > without.bytes(1),
-            "writes_predictions must charge native-residual buffers for direct sampling"
+            1024,
         );
-        let admitted = demand.bytes(1) + source_block_bytes(rows.maximum_block());
-        let weighting = WeightingGeneration::Natural { taper: None };
-        let pass = casa_imaging_runtime::pass::MajorCyclePass {
-            domains: &domains,
-            weighting: &weighting,
-            modes: ModeSet::DATA,
-            refill_scalar_sum_weight: false,
-            model: Some(&prepare),
-            residency: Residency::All,
-            native_spacing_hz: 1.0e4,
-            backend: BackendChoice::Cpu,
-            metal_stage_timing: false,
-            weights: None,
-            cube_weights: None,
-            chunk_placements: 1024,
-            chunk_sets: 1,
-        };
+        assert!(held <= admitted, "{workers}w writing: {held} > {admitted}");
+    }
+}
+
+/// Double-buffered direct Metal `savemodel` charges `+prediction_bytes(block)`
+/// and `+block.bytes()` in `WaveDemand::owners` (not `source_block_bytes`).
+#[test]
+fn a_direct_metal_savemodel_pass_fits_double_buffered_admission() {
+    if !alone("a_direct_metal_savemodel_pass_fits_double_buffered_admission")
+        || !casa_imaging_metal::available()
+    {
+        return;
+    }
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let operator = operator_of(32, GridPrecision::F32, Basis::Constant);
+    let model = sparse_model(32, 1, 149);
+    let prepare =
+        |_: usize, p: PlaneRange| Ok(window_of_for(&operator, &model, p, BackendChoice::Metal));
+    let mut rows = Rows::random(148, 151, operator.geometry());
+    rows.rows.iter_mut().for_each(|r| r.flags.fill(false));
+    let domains = [PassDomain {
+        operator: &operator,
+        resampler: &resampler,
+        partition: Partition::regions(&operator, 1),
+    }];
+    let (admitted, held) = measure_writing_pass(
+        &domains,
+        &mut rows,
+        &prepare,
+        BackendChoice::Metal,
+        2,
+        CHUNK_PLACEMENTS,
+    );
+    assert!(
+        held <= admitted,
+        "direct Metal savemodel: {held} > {admitted}"
+    );
+}
+
+fn measure_writing_pass(
+    domains: &[PassDomain<'_>],
+    rows: &mut Rows,
+    prepare: &ModelPreparation<'_>,
+    backend: BackendChoice,
+    workers: usize,
+    chunk_placements: usize,
+) -> (u64, u64) {
+    use casa_imaging_runtime::pass::{MajorCyclePass, VisibilitySink, run_major_cycle};
+    let block = rows.maximum_block();
+    let demand = WaveDemand {
+        domains,
+        modes: ModeSet::DATA,
+        with_model: true,
+        native_spacing_hz: 1.0e4,
+        workers,
+        backend,
+        block,
+        chunk_placements,
+        chunk_sets: 1,
+        writes_predictions: true,
+        stitched_bytes_per_channel: 0,
+    };
+    let without = WaveDemand {
+        writes_predictions: false,
+        ..demand
+    };
+    let extra = if backend == BackendChoice::Metal {
+        (block.rows * block.channels() * block.correlations * 8) as u64 + block.bytes()
+    } else {
+        1
+    };
+    assert!(demand.bytes(1) >= without.bytes(1) + extra);
+    let admitted = demand.bytes(1) + source_block_bytes(block);
+    let weighting = WeightingGeneration::Natural { taper: None };
+    let pass = MajorCyclePass {
+        domains,
+        weighting: &weighting,
+        modes: ModeSet::DATA,
+        refill_scalar_sum_weight: false,
+        model: Some(prepare),
+        residency: Residency::All,
+        native_spacing_hz: 1.0e4,
+        backend,
+        metal_stage_timing: false,
+        weights: None,
+        cube_weights: None,
+        chunk_placements,
+        chunk_sets: 1,
+    };
+    let team = WorkerTeam::new(workers).expect("team");
+    let expected_rows = rows.rows.len();
+    let run_once = |rows: &mut Rows| {
         let mut seen = 0_usize;
-        let mut write = |block: &casa_imaging_runtime::pass::NativeBlock,
-                         predictions: &[num_complex::Complex32]| {
-            assert_eq!(
-                predictions.len(),
-                block.len() * block.channels() * block.correlations()
-            );
-            seen += block.len();
+        let mut write = |b: &casa_imaging_runtime::pass::NativeBlock, p: &[Complex32]| {
+            assert_eq!(p.len(), b.len() * b.channels() * b.correlations());
+            seen += b.len();
             Ok::<_, casa_imaging_runtime::pass::SourceError>(())
         };
-        let mut sink = casa_imaging_runtime::pass::VisibilitySink {
+        let mut sink = VisibilitySink {
             predictions: true,
             write: &mut write,
         };
-        let team = WorkerTeam::new(workers).expect("team");
-        let baseline = LIVE.load(Ordering::Relaxed);
-        PEAK.store(baseline, Ordering::Relaxed);
-        MEASURING.store(true, Ordering::Relaxed);
-        casa_imaging_runtime::pass::run_major_cycle(
+        run_major_cycle(
             &pass,
-            &mut rows,
+            rows,
             &team,
             &Cancel::new(),
             &mut |_, _| Ok(()),
             Some(&mut sink),
         )
         .expect("writing pass");
-        MEASURING.store(false, Ordering::Relaxed);
-        let held = PEAK.load(Ordering::Relaxed) - baseline;
-        assert_eq!(seen, 120);
-        assert!(
-            held <= admitted,
-            "{workers}w writing pass held {held} > {admitted} admitted"
-        );
+        assert_eq!(seen, expected_rows);
+    };
+    if backend == BackendChoice::Metal {
+        run_once(rows);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let (heap, device) = held_in_a_clean_window("Metal direct savemodel", || {
+            let before = casa_imaging_metal::device_bytes();
+            run_once(rows);
+            casa_imaging_metal::device_bytes().saturating_sub(before)
+        });
+        return (admitted, heap + device);
     }
+    let baseline = LIVE.load(Ordering::Relaxed);
+    PEAK.store(baseline, Ordering::Relaxed);
+    MEASURING.store(true, Ordering::Relaxed);
+    run_once(rows);
+    MEASURING.store(false, Ordering::Relaxed);
+    (admitted, PEAK.load(Ordering::Relaxed) - baseline)
 }
 
 /// Fused 2-plane Metal linear-cube residual bypasses `BlockPrediction`,
@@ -1344,7 +1406,6 @@ fn a_writing_pass_with_model_holds_at_most_its_admission() {
 /// peak heap + device allocations within `WaveDemand::bytes + source_block_bytes`.
 #[test]
 fn a_fused_linear_cube_metal_pass_bypasses_block_prediction_and_fits_admission() {
-    const IMAGE: usize = 32;
     if !alone("a_fused_linear_cube_metal_pass_bypasses_block_prediction_and_fits_admission") {
         return;
     }
@@ -1361,16 +1422,10 @@ fn a_fused_linear_cube_metal_pass_bypasses_block_prediction_and_fits_admission()
         SpectralAxis::new(1.0e9 + 1.5e5, 1.5 * step_hz, 2).expect("axis"),
         SpectralKernel::Linear,
     );
-    let operator = operator_of(IMAGE, GridPrecision::F32, fused.basis());
-    let model = sparse_model(IMAGE, 2, 113);
-    let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
-        Ok(window_of_for(
-            &operator,
-            &model,
-            planes,
-            BackendChoice::Metal,
-        ))
-    };
+    let operator = operator_of(32, GridPrecision::F32, fused.basis());
+    let model = sparse_model(32, 2, 113);
+    let prepare =
+        |_: usize, p: PlaneRange| Ok(window_of_for(&operator, &model, p, BackendChoice::Metal));
     let mut rows = Rows::at(
         120,
         115,
@@ -1394,8 +1449,8 @@ fn a_fused_linear_cube_metal_pass_bypasses_block_prediction_and_fits_admission()
         writes_predictions: false,
         stitched_bytes_per_channel: 0,
     };
-    let fused_demand = demand_for(&fused_domains);
-    let fallback_demand = demand_for(&fallback_domains);
+    let (fused_demand, fallback_demand) =
+        (demand_for(&fused_domains), demand_for(&fallback_domains));
     assert!(
         fused_demand.bytes(2) < fallback_demand.bytes(2),
         "fused linear cube ({}) must cost strictly less than NativeResidual ({})",
@@ -1413,7 +1468,6 @@ fn a_fused_linear_cube_metal_pass_bypasses_block_prediction_and_fits_admission()
         backend: BackendChoice::Metal,
         ..Run::initial()
     };
-    // Warm device libraries and thread pool before measuring a clean window.
     let _ = try_run_on(&fused_domains, &mut rows, &run, &team).expect("warm pass");
     std::thread::sleep(std::time::Duration::from_millis(50));
     let (heap, device) = held_in_a_clean_window("Metal fused linear cube", || {

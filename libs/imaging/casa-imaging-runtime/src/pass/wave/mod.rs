@@ -4,6 +4,7 @@
 //! transforms.
 
 mod chunk;
+mod direct_savemodel;
 mod metal_cache;
 mod pipeline;
 mod placer;
@@ -29,11 +30,11 @@ pub(super) fn weight_sums_bytes(npol: usize) -> u64 {
 use std::sync::PoisonError;
 use std::time::Duration;
 
-use casa_imaging_metal::{DeviceKernels, MetalBackend};
+use casa_imaging_metal::{CommandToken, DeviceKernels, MetalBackend};
 use casa_imaging_operator::{
     ConvolutionFunctionSet, CpuBackend, DeviceNativeCells, GridAccumulator, GridBackend,
-    GridPrecision, Mode, NativeModel, NormalImages, PlaneRange, PredictionScratch,
-    PreparedModelGrids, SampleBlock, Work,
+    GridPrecision, Mode, NativeModel, NormalImages, PlaneRange, PreparedModelGrids, SampleBlock,
+    Work,
 };
 use num_complex::Complex32;
 
@@ -70,6 +71,24 @@ impl Owner {
         match &mut self.backend {
             OwnerBackend::Cpu(_) => Ok(()),
             OwnerBackend::Metal(backend) => Ok(backend.complete()?),
+        }
+    }
+
+    /// Handle to the chronologically latest Metal command committed by this
+    /// owner, if any command is tracked.
+    fn last_command_token(&self) -> Option<CommandToken> {
+        match &self.backend {
+            OwnerBackend::Cpu(_) => None,
+            OwnerBackend::Metal(backend) => backend.last_command_token(),
+        }
+    }
+
+    /// Wait for `token` (and earlier commands on the shared queue) without
+    /// waiting for later commands.
+    fn wait_command_token(&mut self, token: CommandToken) -> Result<(), PassError> {
+        match &mut self.backend {
+            OwnerBackend::Cpu(_) => unreachable!("wait_command_token is Metal-only"),
+            OwnerBackend::Metal(backend) => Ok(backend.wait_command_token(token)?),
         }
     }
 
@@ -315,9 +334,10 @@ pub(super) struct Wave<'w, 'm, 'p> {
     planes: PlaneRange,
     domains: Vec<Domain<'m>>,
     native_residuals: bool,
-    /// Single-pass Metal `predict_and_grid_residual` output cells when
-    /// bypassing `BlockPrediction` for direct/nearest single-domain `savemodel`.
-    direct_predictions: Option<DeviceNativeCells>,
+    /// Double-buffered single-pass Metal `predict_and_grid_residual` output
+    /// cells when bypassing `BlockPrediction` for direct/nearest single-domain
+    /// `savemodel`.
+    direct_predictions: Option<[DeviceNativeCells; 2]>,
     /// True when bypassing `BlockPrediction`, `NativeSource`, and
     /// `DeviceNativeCells` via fused 2-plane Metal `linear_cube_residual`.
     fused_linear_metal: bool,
@@ -564,7 +584,13 @@ where
             },
         )?;
         let direct_predictions = direct_metal_savemodel
-            .then(|| MetalBackend::native_cells(block.rows * shape.cells))
+            .then(|| -> Result<_, PassError> {
+                let cells = block.rows * shape.cells;
+                Ok([
+                    MetalBackend::native_cells(cells)?,
+                    MetalBackend::native_cells(cells)?,
+                ])
+            })
             .transpose()?;
         drop(metal_kernels);
         let (cube_row_channels, cube_block_weights, cube_channel_map) = match pass.cube_weights {
@@ -626,12 +652,9 @@ where
     /// sample's observed value is gridded less that model at its native
     /// endpoints ([`Work::NativeResidualGrid`]); otherwise the domain's model
     /// is subtracted at each placed sample.
-    pub(super) fn consume(
-        &mut self,
-        block: &NativeBlock,
-        team: &WorkerTeam,
-        visibilities: Option<&mut VisibilitySink<'_>>,
-    ) -> Result<(), PassError> {
+    /// Load spilled cube weights (if any) and validate native spacing bounds
+    /// for `block`.
+    fn prepare_block(&mut self, block: &NativeBlock) -> Result<(), PassError> {
         let rows = block.len();
         if let Some(store) = self.pass.cube_weights {
             self.cube_mapping = store.prepare_block_mapping(block, &mut self.cube_channel_map);
@@ -662,6 +685,17 @@ where
                 }
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn consume(
+        &mut self,
+        block: &NativeBlock,
+        team: &WorkerTeam,
+        visibilities: Option<&mut VisibilitySink<'_>>,
+    ) -> Result<(), PassError> {
+        let rows = block.len();
+        self.prepare_block(block)?;
         let sink_predictions = visibilities.as_ref().is_some_and(|sink| sink.predictions);
         // Chunks take rows by position in the block's locality order, and
         // predictions are stored by position, unless the sink reads them in
@@ -670,9 +704,7 @@ where
         let cells = block.channels() * block.correlations();
         if self.direct_predictions.is_some() && sink_predictions {
             let sink = visibilities.expect("sink_predictions requires visibility sink");
-            self.consume_direct_metal_savemodel(block, team, sink)?;
-            self.weight_base += rows * block.channels();
-            return Ok(());
+            return self.consume_direct_metal_savemodel(block, team, sink);
         }
         if self.native_residuals || sink_predictions {
             // The same slices of chunks as placement.
@@ -752,118 +784,6 @@ where
         }
         self.weight_base += rows * block.channels();
         Ok(())
-    }
-
-    /// Single-pass Metal `predict_and_grid_residual` path for direct/nearest
-    /// single-domain `savemodel`, bypassing `BlockPrediction` and
-    /// `NativeResidualGrid`.
-    fn consume_direct_metal_savemodel(
-        &mut self,
-        block: &NativeBlock,
-        team: &WorkerTeam,
-        sink: &mut VisibilitySink<'_>,
-    ) -> Result<(), PassError> {
-        let rows = block.len();
-        let cells = block.channels() * block.correlations();
-        let total_cells = rows * cells;
-        {
-            let direct_cells = self
-                .direct_predictions
-                .as_ref()
-                .expect("direct_predictions checked above");
-            self.domains[0].owners[0].zero_native_cells(direct_cells, total_cells)?;
-        }
-        let Wave {
-            pass,
-            planes,
-            domains,
-            native_residuals,
-            direct_predictions,
-            shape,
-            chunks,
-            samples,
-            weights,
-            cube_block_weights,
-            cube_channel_map,
-            cube_mapping,
-            weight_base,
-            stages,
-            ..
-        } = self;
-        let direct_cells = direct_predictions
-            .as_ref()
-            .expect("direct_predictions checked above");
-        let mut ctx = PlaceContext {
-            pass,
-            planes: *planes,
-            native_residuals: *native_residuals,
-            direct_predictions: Some(direct_cells),
-            fused_linear_metal: false,
-            shape: *shape,
-            domains,
-            chunks,
-            samples,
-            weights: *weights,
-            cube_block_weights,
-            cube_channel_map,
-            cube_mapping: *cube_mapping,
-            weight_base: *weight_base,
-            stages,
-            native_model: None,
-            missed_rows: Vec::new(),
-            has_partial_flags: false,
-        };
-        ctx.place_slices(block, team, false)?;
-        let missed_rows = std::mem::take(&mut ctx.missed_rows);
-        let has_partial_flags = ctx.has_partial_flags;
-        self.domains[0].owners[0].complete()?;
-        let direct_cells = self
-            .direct_predictions
-            .as_ref()
-            .expect("direct_predictions checked above");
-        // SAFETY: `owner.complete()` waited for every `predict_and_grid_residual`
-        // command writing `direct_cells`, and no new commands are issued while
-        // `host_preds` lives.
-        let host_preds = unsafe { &direct_cells.host_cells()[..total_cells] };
-        if missed_rows.is_empty() && !has_partial_flags {
-            return (sink.write)(block, host_preds).map_err(PassError::VisibilityWrite);
-        }
-        let mut adjusted = host_preds.to_vec();
-        let target = &self.pass.domains[0];
-        let model = self.domains[0]
-            .model
-            .expect("direct Metal savemodel has a prepared model");
-        if !missed_rows.is_empty() {
-            let mut cpu = CpuBackend::new();
-            let mut scratch = PredictionScratch::default();
-            for row_index in missed_rows {
-                let pred_row = block.prediction_row(0, row_index);
-                let row_slice = &mut adjusted[row_index * cells..(row_index + 1) * cells];
-                row_slice.fill(Complex32::default());
-                target.resampler.predict_row(
-                    target.operator,
-                    &mut cpu,
-                    model,
-                    &pred_row,
-                    &mut scratch,
-                    row_slice,
-                )?;
-            }
-        }
-        if has_partial_flags {
-            let channels = block.channels();
-            let npol = block.correlations();
-            for row_index in 0..rows {
-                let native = block.row(0, row_index);
-                let base = row_index * cells;
-                for idx in 0..channels * npol {
-                    if native.flags[idx] {
-                        adjusted[base + idx] = Complex32::default();
-                    }
-                }
-            }
-        }
-        (sink.write)(block, &adjusted).map_err(PassError::VisibilityWrite)
     }
 }
 

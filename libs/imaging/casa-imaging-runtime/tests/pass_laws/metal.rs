@@ -438,6 +438,135 @@ fn metal_direct_savemodel_single_pass_matches_cpu_predictions_and_residuals() {
     assert!(worst_img <= TOLERANCE, "residual image diff {worst_img}");
 }
 
+/// Double-buffered direct Metal `savemodel` preserves block-by-block ordering
+/// and CPU parity across clean blocks, an all-flagged block (where only
+/// `zero_native_cells` runs), partial flags, and `missed_rows` (zero-weight
+/// rows), and drains in-flight work cleanly when `sink.write` fails mid-stream.
+#[test]
+fn metal_direct_savemodel_double_buffered_edge_blocks_and_error_drain() {
+    if !available() {
+        return;
+    }
+    let operator = operator(GridPrecision::F32, Basis::Constant);
+    let resampler = SpectralResampler::direct(Basis::Constant).expect("direct");
+    let model = sparse_model(IMAGE, 1, 131);
+    let prepare = |_: usize, planes: PlaneRange| -> Result<_, PassError> {
+        Ok(window_of(&operator, &model, planes))
+    };
+    let mut rows = Rows::random(60, 137, operator.geometry());
+    rows.block_rows = 12;
+    for row in &mut rows.rows {
+        row.flags.fill(false);
+    }
+    // Block 1 (12..24): all flagged (only `zero_native_cells` executes).
+    for row in &mut rows.rows[12..24] {
+        row.flags.fill(true);
+    }
+    // Block 2 (24..36): partial polarization flag + zero-weight missed row.
+    rows.rows[25].flags[0] = true;
+    rows.rows[29].weights.fill(0.0);
+    // Block 4 (48..60): zero-weight missed row in the final drained block.
+    rows.rows[55].weights.fill(0.0);
+
+    let domain = PassDomain {
+        operator: &operator,
+        resampler: &resampler,
+        partition: Partition::regions(&operator, 1),
+    };
+    let weighting = WeightingGeneration::Natural { taper: None };
+    let team = WorkerTeam::new(2).expect("team");
+    let mut run_case = |backend, fail_at: Option<usize>| {
+        let pass = MajorCyclePass {
+            domains: std::slice::from_ref(&domain),
+            weighting: &weighting,
+            modes: ModeSet::DATA,
+            refill_scalar_sum_weight: false,
+            model: Some(&prepare),
+            residency: Residency::All,
+            native_spacing_hz: super::fixture::WIDTH_HZ,
+            backend,
+            metal_stage_timing: false,
+            weights: None,
+            cube_weights: None,
+            chunk_placements: CHUNK_PLACEMENTS,
+            chunk_sets: 1,
+        };
+        let mut per_block = Vec::<(Vec<u64>, Vec<Complex32>)>::new();
+        let mut seen_blocks = 0usize;
+        let mut write = |block: &casa_imaging_runtime::pass::NativeBlock, preds: &[Complex32]| {
+            let ids = (0..block.len())
+                .map(|r| block.header(r).address.physical_row)
+                .collect();
+            per_block.push((ids, preds.to_vec()));
+            seen_blocks += 1;
+            if fail_at == Some(seen_blocks - 1) {
+                return Err(Box::<dyn std::error::Error + Send + Sync>::from(
+                    "sink boom",
+                ));
+            }
+            Ok(())
+        };
+        let mut sink = VisibilitySink {
+            predictions: true,
+            write: &mut write,
+        };
+        let mut images = Vec::new();
+        let result = run_major_cycle_with_metal_cache(
+            &pass,
+            &mut rows,
+            &team,
+            &Cancel::new(),
+            &mut |_, img| {
+                images.push(img);
+                Ok(())
+            },
+            Some(&mut sink),
+            None,
+        );
+        (result, images, per_block)
+    };
+    let (cpu_res, cpu_img, cpu_blocks) = run_case(BackendChoice::Cpu, None);
+    let (metal_res, metal_img, metal_blocks) = run_case(BackendChoice::Metal, None);
+    assert_eq!(
+        metal_res.expect("metal ok").samples,
+        cpu_res.expect("cpu ok").samples
+    );
+    assert_eq!(metal_blocks.len(), 5);
+    assert_eq!(metal_blocks.len(), cpu_blocks.len());
+    for (idx, ((m_ids, m_pred), (c_ids, c_pred))) in
+        metal_blocks.iter().zip(&cpu_blocks).enumerate()
+    {
+        assert_eq!(m_ids, c_ids, "block {idx} row order changed");
+        assert_eq!(m_pred.len(), c_pred.len(), "block {idx} len mismatch");
+        if idx == 1 {
+            assert!(
+                m_pred.iter().all(|v| *v == Complex32::default()),
+                "all-flagged block 1 must stay zeroed"
+            );
+            continue;
+        }
+        let peak = c_pred.iter().map(|c| c.norm()).fold(0.0_f32, f32::max);
+        let worst = m_pred
+            .iter()
+            .zip(c_pred)
+            .map(|(m, c)| (m - c).norm())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            peak > 0.0 && f64::from(worst / peak) <= TOLERANCE,
+            "block {idx} pred rel diff {} > {TOLERANCE}",
+            worst / peak
+        );
+    }
+    let worst_img = worst_relative(&metal_img[0], &cpu_img[0]);
+    assert!(worst_img <= TOLERANCE, "residual image diff {worst_img}");
+    // Verify clean GPU drain when `sink.write` fails mid-stream while block N is in flight.
+    let (err_res, _, _) = run_case(BackendChoice::Metal, Some(1));
+    assert!(
+        matches!(err_res, Err(PassError::VisibilityWrite(_))),
+        "expected VisibilityWrite, got {err_res:?}"
+    );
+}
+
 /// Reusing a [`MetalPassCache`] across initial and residual major cycles matches
 /// uncached passes while keeping cached device kernels and owner backends live.
 #[test]

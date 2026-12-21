@@ -58,6 +58,16 @@ impl<T: FftScalar> PlaneFft<T> {
         shift_even(plane, self.shape);
         Ok(())
     }
+
+    /// Transform an already corner-wrapped `plane` in place without quadrant swaps.
+    pub(crate) fn transform_unshifted(
+        &mut self,
+        plane: &mut [Complex<T>],
+        inverse: bool,
+    ) -> Result<(), OperatorError> {
+        self.fft.transform(plane, inverse)?;
+        Ok(())
+    }
 }
 
 /// Swap the four quadrants of an even `[nx, ny]` plane so the centre cell

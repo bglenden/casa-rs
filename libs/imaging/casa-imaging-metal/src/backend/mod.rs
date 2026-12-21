@@ -96,6 +96,13 @@ pub struct MetalBackend {
     noise_command: Option<Command>,
 }
 
+/// Opaque handle to a committed GPU command buffer returned by
+/// [`MetalBackend::last_command_token`], used to wait for that specific
+/// command (and everything committed before it on the shared queue) via
+/// [`MetalBackend::wait_command_token`] without waiting for later commands.
+#[derive(Clone)]
+pub struct CommandToken(Command);
+
 /// Host parallel loop callback: invokes `body(index)` for each `0..count`.
 pub type ParallelFor<'a> = &'a (dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync);
 
@@ -205,6 +212,37 @@ impl MetalBackend {
     pub fn with_deferred_grid_completion(mut self) -> Self {
         self.defer_grid = true;
         self
+    }
+
+    /// Handle to the chronologically latest command committed to this
+    /// backend's queue (compute, fold, or [`Self::zero_native_cells`] blit),
+    /// if any command is still tracked since the last [`Self::complete`] or
+    /// [`Self::reset_accumulators`].
+    #[must_use]
+    pub fn last_command_token(&self) -> Option<CommandToken> {
+        self.last_committed.clone().map(CommandToken)
+    }
+
+    /// Wait for `token` (and all earlier commands on the shared queue) to
+    /// finish without waiting for commands committed after `token`.
+    ///
+    /// GPU time is recorded once when the backend later retires the command
+    /// through [`Self::complete`] or ring slot reuse.
+    ///
+    /// # Errors
+    ///
+    /// [`OperatorError::Device`] when `token` failed on the device.
+    pub fn wait_command_token(&mut self, token: CommandToken) -> Result<(), OperatorError> {
+        let Command(command) = token.0;
+        let started = std::time::Instant::now();
+        command.waitUntilCompleted();
+        self.usage.wait += started.elapsed();
+        if command.status() == MTLCommandBufferStatus::Error {
+            let code = command.error().map_or(-1, |error| error.code() as i64);
+            self.usage.failed = true;
+            return Err(OperatorError::Device(DeviceFailure::CommandFailed { code }));
+        }
+        Ok(())
     }
 
     /// Flush any deferred compensated folds, wait for every dispatch still
@@ -342,6 +380,7 @@ impl MetalBackend {
             command.commit();
             Ok::<_, OperatorError>(Command(command))
         })?;
+        self.last_committed = Some(command.clone());
         // Retire a previous aux command if already done; wait only if needed
         // in complete().
         if let Some(prev) = self.aux_command.replace(command) {

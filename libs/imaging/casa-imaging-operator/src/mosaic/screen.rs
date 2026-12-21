@@ -390,47 +390,102 @@ fn block_sum_re(plane: &[Complex32], side: usize, support: usize) -> f64 {
 
 /// `HetArrayConvFunc::resample`: the `side × side` plane resampled to
 /// `out_side` per axis, output pixel `j` reading input coordinate
-/// `j · side / out_side` through the Lanczos-3 window on the real and
-/// imaginary parts, zero within three input pixels of the edges.
+/// `j · side / out_side` through the separable Lanczos-3 window on the real
+/// and imaginary parts, zero within three input pixels of the edges.
+///
+/// Precomputes 1D Lanczos-3 tap weights once per output coordinate and reuses
+/// a six-row complex ring cache so each input row is horizontally resampled
+/// at most once.
 fn lanczos_resample(input: &[Complex32], side: usize, out_side: usize) -> Vec<Complex32> {
-    let real = input.iter().map(|value| value.re).collect::<Vec<_>>();
-    let imag = input.iter().map(|value| value.im).collect::<Vec<_>>();
-    let mut out = Vec::with_capacity(out_side * out_side);
-    for k in 0..out_side {
-        let y = k as f64 / out_side as f64 * side as f64;
-        for j in 0..out_side {
-            let x = j as f64 / out_side as f64 * side as f64;
-            out.push(Complex32::new(
-                interp_lanczos(x, y, side, &real),
-                interp_lanczos(x, y, side, &imag),
-            ));
+    const TAPS: usize = (2 * LANCZOS_A) as usize;
+    let mut out = vec![Complex32::default(); out_side * out_side];
+    let x_axis = AxisTaps::build(side, out_side);
+    if x_axis.entries.is_empty() {
+        return out;
+    }
+    let nx = x_axis.entries.len();
+    let mut row_cache = vec![Complex64::default(); TAPS * nx];
+    let mut cached_rows = [usize::MAX; TAPS];
+    let scale = side as f64 / out_side as f64;
+    for (k, out_row) in out.chunks_exact_mut(out_side).enumerate() {
+        let Some((y_start, wy)) = lanczos_taps(k as f64 * scale, side) else {
+            continue;
+        };
+        for offset in 0..TAPS {
+            let input_row = y_start + offset;
+            let slot = input_row % TAPS;
+            if cached_rows[slot] != input_row {
+                let src = &input[input_row * side..][..side];
+                let dst = &mut row_cache[slot * nx..][..nx];
+                for (target, tap) in dst.iter_mut().zip(&x_axis.entries) {
+                    let mut acc = Complex64::default();
+                    for (&sample, &wx) in src[tap.start..][..TAPS].iter().zip(&tap.weights) {
+                        acc.re += f64::from(sample.re) * wx;
+                        acc.im += f64::from(sample.im) * wx;
+                    }
+                    *target = acc;
+                }
+                cached_rows[slot] = input_row;
+            }
+        }
+        let target = &mut out_row[x_axis.start_out..][..nx];
+        for (j, slot_out) in target.iter_mut().enumerate() {
+            let mut acc = Complex64::default();
+            for (offset, &w) in wy.iter().enumerate() {
+                let cached = row_cache[((y_start + offset) % TAPS) * nx + j];
+                acc.re += cached.re * w;
+                acc.im += cached.im * w;
+            }
+            *slot_out = Complex32::new(acc.re as f32, acc.im as f32);
         }
     }
     out
 }
 
-/// `HetArrayConvFunc::interpLanczos` with `a = 3`.
-fn interp_lanczos(x: f64, y: f64, side: usize, data: &[f32]) -> f32 {
-    let floor_x = x.floor() as i64;
-    let floor_y = y.floor() as i64;
+/// One output coordinate's six-tap Lanczos-3 support and weights.
+struct LanczosTaps {
+    start: usize,
+    weights: [f64; (2 * LANCZOS_A) as usize],
+}
+
+/// Precomputed horizontal Lanczos-3 taps over the contiguous interior output range.
+struct AxisTaps {
+    start_out: usize,
+    entries: Vec<LanczosTaps>,
+}
+
+impl AxisTaps {
+    fn build(side: usize, out_side: usize) -> Self {
+        let scale = side as f64 / out_side as f64;
+        let mut start_out = out_side;
+        let mut entries = Vec::new();
+        for j in 0..out_side {
+            if let Some((start, weights)) = lanczos_taps(j as f64 * scale, side) {
+                if start_out == out_side {
+                    start_out = j;
+                }
+                entries.push(LanczosTaps { start, weights });
+            }
+        }
+        Self { start_out, entries }
+    }
+}
+
+/// Six-tap Lanczos-3 weights centered on `coord`, or `None` within three pixels of an edge.
+fn lanczos_taps(coord: f64, side: usize) -> Option<(usize, [f64; (2 * LANCZOS_A) as usize])> {
+    let floor = coord.floor() as i64;
     let n = side as i64;
-    if floor_x < LANCZOS_A
-        || floor_x >= n - LANCZOS_A
-        || floor_y < LANCZOS_A
-        || floor_y >= n - LANCZOS_A
-    {
-        return 0.0;
+    if floor < LANCZOS_A || floor >= n - LANCZOS_A {
+        return None;
     }
     let a = LANCZOS_A as f64;
-    let mut result = 0.0_f64;
-    for i in floor_x - LANCZOS_A + 1..=floor_x + LANCZOS_A {
-        let wx = sinc(x - i as f64) * sinc((x - i as f64) / a);
-        for j in floor_y - LANCZOS_A + 1..=floor_y + LANCZOS_A {
-            let wy = sinc(y - j as f64) * sinc((y - j as f64) / a);
-            result += f64::from(data[(j * n + i) as usize]) * wx * wy;
-        }
+    let first = floor - LANCZOS_A + 1;
+    let mut weights = [0.0_f64; (2 * LANCZOS_A) as usize];
+    for (offset, weight) in weights.iter_mut().enumerate() {
+        let d = coord - (first + offset as i64) as f64;
+        *weight = sinc(d) * sinc(d / a);
     }
-    result as f32
+    Some((first as usize, weights))
 }
 
 /// `HetArrayConvFunc::sinc`: `sin(πx)/(πx)`, one at zero.
@@ -507,5 +562,75 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(weight_plane_support(&narrow, side).expect("support"), 6);
+    }
+
+    fn lanczos_resample_2d_ref(
+        input: &[Complex32],
+        side: usize,
+        out_side: usize,
+    ) -> Vec<Complex32> {
+        let interp = |x: f64, y: f64, get: &dyn Fn(usize) -> f32| -> f32 {
+            let floor_x = x.floor() as i64;
+            let floor_y = y.floor() as i64;
+            let n = side as i64;
+            if floor_x < LANCZOS_A
+                || floor_x >= n - LANCZOS_A
+                || floor_y < LANCZOS_A
+                || floor_y >= n - LANCZOS_A
+            {
+                return 0.0;
+            }
+            let a = LANCZOS_A as f64;
+            let mut result = 0.0_f64;
+            for i in floor_x - LANCZOS_A + 1..=floor_x + LANCZOS_A {
+                let wx = sinc(x - i as f64) * sinc((x - i as f64) / a);
+                for j in floor_y - LANCZOS_A + 1..=floor_y + LANCZOS_A {
+                    let wy = sinc(y - j as f64) * sinc((y - j as f64) / a);
+                    result += f64::from(get((j * n + i) as usize)) * wx * wy;
+                }
+            }
+            result as f32
+        };
+        let mut out = Vec::with_capacity(out_side * out_side);
+        for k in 0..out_side {
+            let y = k as f64 / out_side as f64 * side as f64;
+            for j in 0..out_side {
+                let x = j as f64 / out_side as f64 * side as f64;
+                out.push(Complex32::new(
+                    interp(x, y, &|idx| input[idx].re),
+                    interp(x, y, &|idx| input[idx].im),
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn separable_lanczos_matches_2d_reference_on_complex_planes() {
+        for (side, out_side) in [(16, 64), (24, 24), (28, 19), (6, 24)] {
+            let input = (0..side * side)
+                .map(|index| {
+                    let x = (index % side) as f64 - side as f64 / 2.0;
+                    let y = (index / side) as f64 - side as f64 / 2.0;
+                    let env = (-(x * x + y * y) / 18.0).exp();
+                    Complex32::new(
+                        (env * (0.4 * x - 0.3 * y).cos()) as f32,
+                        (env * (0.4 * x + 0.2 * y).sin()) as f32,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let got = lanczos_resample(&input, side, out_side);
+            let want = lanczos_resample_2d_ref(&input, side, out_side);
+            assert_eq!(got.len(), want.len(), "({side} -> {out_side})");
+            let max_diff = got
+                .iter()
+                .zip(&want)
+                .map(|(a, b)| (*a - *b).norm())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_diff <= 1.0e-6,
+                "({side} -> {out_side}): max_diff={max_diff}"
+            );
+        }
     }
 }
